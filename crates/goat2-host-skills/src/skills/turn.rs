@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use goat2_contracts::{GOAT_SKILL_SCOPE, SkillSource, is_valid_skill_folder_name};
 
+use super::budget::{BUILTIN_SKILL_TURN_BUDGET_CHARS, MAX_BUILTIN_SKILLS_PER_TURN};
 use super::disk::{
     find_plugin_skill_in_roots, find_skill_in_ordered_roots, is_disk_skill_disabled,
     read_skill_file_nofollow, sanitize_skill_body,
@@ -172,6 +173,7 @@ impl GlobalSkills {
 
         let mut seen: HashSet<String> = HashSet::new();
         let mut resolved: Vec<ResolvedSource> = Vec::new();
+        let mut builtin_slots = 0usize;
 
         for raw in names {
             if resolved.len() >= MAX_SKILLS_PER_TURN {
@@ -182,11 +184,13 @@ impl GlobalSkills {
             }
 
             if !personal_skills {
-                if let Some(skill) = builtin::parse_built_in_skill(raw)
+                if builtin_slots < MAX_BUILTIN_SKILLS_PER_TURN
+                    && let Some(skill) = builtin::parse_built_in_skill(raw)
                     && builtin::is_named_built_in_skill(skill)
                     && !disabled_builtin.contains(builtin::built_in_skill_str(skill))
                     && let Some(body) = builtin::named_built_in_skill_body(skill, &listed)
                 {
+                    builtin_slots += 1;
                     resolved.push(ResolvedSource::BuiltIn {
                         name: raw.clone(),
                         body,
@@ -257,10 +261,13 @@ impl GlobalSkills {
                 continue;
             }
 
-            // 4. Named built-in skills ($goat-discipline, $goat-docs, $phone-use) at lowest precedence.
-            if !disabled_builtin.contains(raw.as_str())
+            // 4. Named built-in skills ($goat-discipline, $goat-docs, $phone-use) at lowest precedence,
+            //    bounded to MAX_BUILTIN_SKILLS_PER_TURN so custom skills keep >= 5 of 8 slots.
+            if builtin_slots < MAX_BUILTIN_SKILLS_PER_TURN
+                && !disabled_builtin.contains(raw.as_str())
                 && let Some(body) = builtin::named_built_in_skill_body_by_name(raw, &listed)
             {
+                builtin_slots += 1;
                 resolved.push(ResolvedSource::BuiltIn {
                     name: raw.clone(),
                     body,
@@ -273,8 +280,10 @@ impl GlobalSkills {
             return String::new();
         }
 
+        const MIN_SLICE_BODY_UNITS: usize = 64;
         let mut blocks: Vec<String> = Vec::new();
         let mut unread: Vec<(String, Option<PathBuf>)> = Vec::new();
+        let mut builtin_units_used = 0usize;
         let all_candidates: Vec<(String, Option<PathBuf>)> = resolved
             .iter()
             .map(|r| match r {
@@ -284,23 +293,64 @@ impl GlobalSkills {
             .collect();
         let worst_notice = read_in_full_paths_notice(&all_candidates);
 
+        // Builds a `<goat_skill>` block guaranteed not to exceed `max_block_units` UTF-16 code
+        // units even after `sanitize_skill_body` expands `</goat_skill` closing tags.
+        let build_bounded_block =
+            |open_tag: &str, raw_body: &str, max_block_units: usize| -> Option<(String, bool)> {
+                const CLOSE_TAG: &str = "\n</goat_skill>";
+                let wrapper_units =
+                    open_tag.encode_utf16().count() + 1 + CLOSE_TAG.encode_utf16().count();
+                if max_block_units <= wrapper_units + MIN_SLICE_BODY_UNITS {
+                    return None;
+                }
+                let mut body_budget = MAX_SKILL.min(max_block_units - wrapper_units);
+                loop {
+                    let (slice, sliced) = slice_utf16(raw_body, body_budget);
+                    let safe_slice = sanitize_skill_body(slice);
+                    let block = format!("{open_tag}\n{safe_slice}{CLOSE_TAG}");
+                    let block_units = block.encode_utf16().count();
+                    if block_units <= max_block_units {
+                        return Some((block, sliced));
+                    }
+                    let overflow = block_units - max_block_units;
+                    if body_budget <= overflow + MIN_SLICE_BODY_UNITS {
+                        return None;
+                    }
+                    body_budget -= overflow;
+                }
+            };
+
         for item in resolved {
+            let base_with_notice = joined_utf16_len(&blocks, None, Some(&worst_notice));
+            let sep_units = if blocks.is_empty() { 0 } else { 2 };
+            let remaining_total = MAX_TOTAL.saturating_sub(base_with_notice + sep_units);
+
             match item {
                 ResolvedSource::BuiltIn { name, body } => {
                     let attr_name = escape_xml_attr(&name);
-                    let (slice, was_truncated) = slice_utf16(&body, MAX_SKILL);
-                    let safe_slice = sanitize_skill_body(slice);
-                    let block =
-                        format!("<goat_skill name=\"{attr_name}\">\n{safe_slice}\n</goat_skill>");
-                    let candidate_len =
-                        joined_utf16_len(&blocks, Some(&block), Some(&worst_notice));
-                    if candidate_len > MAX_TOTAL {
-                        unread.push((name, None));
-                    } else {
-                        blocks.push(block);
-                        if was_truncated {
-                            unread.push((name, None));
+                    let open_tag = format!("<goat_skill name=\"{attr_name}\">");
+                    let remaining_builtin =
+                        BUILTIN_SKILL_TURN_BUDGET_CHARS.saturating_sub(builtin_units_used);
+                    let max_block_units = remaining_builtin.min(remaining_total);
+                    match build_bounded_block(&open_tag, &body, max_block_units) {
+                        Some((block, was_truncated)) => {
+                            let block_units = block.encode_utf16().count();
+                            let candidate_len =
+                                joined_utf16_len(&blocks, Some(&block), Some(&worst_notice));
+                            if candidate_len > MAX_TOTAL
+                                || builtin_units_used + block_units
+                                    > BUILTIN_SKILL_TURN_BUDGET_CHARS
+                            {
+                                unread.push((name, None));
+                            } else {
+                                builtin_units_used += block_units;
+                                blocks.push(block);
+                                if was_truncated {
+                                    unread.push((name, None));
+                                }
+                            }
                         }
+                        None => unread.push((name, None)),
                     }
                 }
                 ResolvedSource::File {
@@ -316,20 +366,22 @@ impl GlobalSkills {
                     };
                     let attr_name = escape_xml_attr(&name);
                     let attr_path = escape_xml_attr(&dir.to_string_lossy());
-                    let (slice, was_truncated) = slice_utf16(&text, MAX_SKILL);
-                    let safe_slice = sanitize_skill_body(slice);
-                    let block = format!(
-                        "<goat_skill name=\"{attr_name}\" path=\"{attr_path}\">\n{safe_slice}\n</goat_skill>"
-                    );
-                    let candidate_len =
-                        joined_utf16_len(&blocks, Some(&block), Some(&worst_notice));
-                    if candidate_len > MAX_TOTAL {
-                        unread.push((name, Some(dir)));
-                    } else {
-                        blocks.push(block);
-                        if was_truncated {
-                            unread.push((name, Some(dir)));
+                    let open_tag =
+                        format!("<goat_skill name=\"{attr_name}\" path=\"{attr_path}\">");
+                    match build_bounded_block(&open_tag, &text, remaining_total) {
+                        Some((block, was_truncated)) => {
+                            let candidate_len =
+                                joined_utf16_len(&blocks, Some(&block), Some(&worst_notice));
+                            if candidate_len > MAX_TOTAL {
+                                unread.push((name, Some(dir)));
+                            } else {
+                                blocks.push(block);
+                                if was_truncated {
+                                    unread.push((name, Some(dir)));
+                                }
+                            }
                         }
+                        None => unread.push((name, Some(dir))),
                     }
                 }
             }

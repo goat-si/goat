@@ -581,4 +581,101 @@ fn list_unified_discovers_all_roots_preserves_distinct_harnesses_and_matches_rea
     }
 }
 
+#[test]
+fn builtin_skill_turn_budget_is_isolated_and_never_evicts_custom_skills() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let ws = tmp.path().join("ws");
+    let skills = GlobalSkills::for_data_dir(&data_dir);
+    // Two large custom workspace skills totaling ~27,000 chars (like $aside-jun + $test-goat-mobile).
+    write_skill(
+        &ws.join(".agents/skills"),
+        "custom-alpha",
+        &format!(
+            "CUSTOM_ALPHA_START\n{}\nCUSTOM_ALPHA_END",
+            "a".repeat(14_000)
+        ),
+    );
+    write_skill(
+        &ws.join(".agents/skills"),
+        "custom-beta",
+        &format!("CUSTOM_BETA_START\n{}\nCUSTOM_BETA_END", "b".repeat(13_000)),
+    );
+    let search_roots = discover_skill_roots(&data_dir, Some(&ws), None, true);
+    let ctx = TurnSkillContext {
+        disabled_global_skills: &[],
+        disabled_built_in_skills: &[],
+        search_roots: &search_roots,
+        discovered_roots: &[],
+        workspace_boundary: Some(&ws),
+    };
+    // Mention ALL 3 named built-ins (~21k+ total) BEFORE both custom skills (~27k total).
+    // Without built-in 20k isolation, built-ins consume >20k and push custom-beta past MAX_TOTAL (48k).
+    let rendered = skills.read_for_turn_with_roots(
+        &[
+            "phone-use".into(),
+            "goat-discipline".into(),
+            "goat-docs".into(),
+            "custom-alpha".into(),
+            "custom-beta".into(),
+        ],
+        &ctx,
+        |_| true,
+    );
+    assert!(
+        rendered.contains("CUSTOM_ALPHA_START") && rendered.contains("CUSTOM_ALPHA_END"),
+        "custom-alpha must load in full"
+    );
+    assert!(
+        rendered.contains("CUSTOM_BETA_START") && rendered.contains("CUSTOM_BETA_END"),
+        "custom-beta must NOT be evicted by built-in skill pool growth"
+    );
+    assert!(
+        rendered.encode_utf16().count() <= MAX_TOTAL,
+        "total turn skill output must stay within MAX_TOTAL ({MAX_TOTAL}), got {}",
+        rendered.encode_utf16().count()
+    );
+    // Built-in blocks combined must stay within BUILTIN_SKILL_TURN_BUDGET_CHARS (20,000).
+    let builtin_len: usize = ["phone-use", "goat-discipline", "goat-docs"]
+        .iter()
+        .filter_map(|name| {
+            let open = format!("<goat_skill name=\"{name}\">");
+            let start = rendered.find(&open)?;
+            let end = rendered[start..].find("</goat_skill>")? + "</goat_skill>".len();
+            Some(rendered[start..start + end].encode_utf16().count())
+        })
+        .sum();
+    assert!(
+        builtin_len <= BUILTIN_SKILL_TURN_BUDGET_CHARS,
+        "built-in blocks exceeded isolated 20k budget: {builtin_len}"
+    );
+
+    // Verify mention order is preserved (built-ins appear before custom-alpha, before custom-beta).
+    let pos_phone = rendered.find("<goat_skill name=\"phone-use\">").unwrap();
+    let pos_alpha = rendered.find("CUSTOM_ALPHA_START").unwrap();
+    let pos_beta = rendered.find("CUSTOM_BETA_START").unwrap();
+    assert!(pos_phone < pos_alpha && pos_alpha < pos_beta);
+
+    // Verify sanitize_skill_body expansion (`</goat_skill` -> `&lt;/goat_skill`) never overshoots MAX_TOTAL.
+    write_skill(
+        &ws.join(".agents/skills"),
+        "tag-flood",
+        &"</goat_skill>".repeat(4_000),
+    );
+    let expanded = skills.read_for_turn_with_roots(
+        &[
+            "custom-alpha".into(),
+            "custom-beta".into(),
+            "tag-flood".into(),
+        ],
+        &ctx,
+        |_| true,
+    );
+    assert!(
+        expanded.encode_utf16().count() <= MAX_TOTAL,
+        "sanitized tag expansion overshot MAX_TOTAL: {}",
+        expanded.encode_utf16().count()
+    );
+}
+
 include!("discovery_tests.rs");
