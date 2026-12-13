@@ -618,6 +618,8 @@ pub struct CuaDriver {
     _active_helper: Option<ActiveHelperGuard>,
     shared_session: Option<super::helper::SharedHelperSessionLease>,
     mcp_flags: std::sync::atomic::AtomicU8,
+    #[cfg(test)]
+    in_memory_test_driver: bool,
 }
 
 impl CuaDriver {
@@ -630,6 +632,43 @@ impl CuaDriver {
     pub fn set_mcp_flags(&self, flags: McpSessionFlags) {
         self.mcp_flags
             .store(flags.to_bits(), std::sync::atomic::Ordering::Release);
+    }
+
+    /// Cross-platform in-memory MCP driver for unit tests (runs on Windows, macOS, and Linux
+    /// without spawning external shells or child processes).
+    #[cfg(test)]
+    pub(crate) fn from_test_mcp_service(
+        client: RunningService<RoleClient, ()>,
+        version: String,
+        manifest: String,
+    ) -> Self {
+        let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
+        Self {
+            backend: DriverBackend::McpStdio(client),
+            manifest,
+            pid: None,
+            version,
+            helper: None,
+            abort_tx,
+            abort_rx,
+            #[cfg(not(target_os = "macos"))]
+            transport_eof: None,
+            overlay_tx: None,
+            overlay_seq: std::sync::atomic::AtomicU64::new(0),
+            overlay_acks: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
+            _overlay_tasks: OverlayTaskGuard(Vec::new()),
+            _group: None,
+            #[cfg(target_os = "macos")]
+            child_lifecycle: None,
+            #[cfg(windows)]
+            win_lifecycle: None,
+            _active_helper: None,
+            shared_session: None,
+            mcp_flags: std::sync::atomic::AtomicU8::new(0),
+            in_memory_test_driver: true,
+        }
     }
 }
 

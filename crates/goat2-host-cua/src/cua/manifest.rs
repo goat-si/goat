@@ -301,11 +301,21 @@ pub const GOAT_EXCLUDED_BUNDLE_IDS: &[&str] = &[
 /// desktop names (scripts/release/package-platform-release.ts linuxDesktopExeName) matter once a Linux bind names
 /// an app by its executable (#5789).
 pub const GOAT_EXCLUDED_EXECUTABLES: &[&str] = &[
+    "cua-cursor-theme",
+    "cua-cursor-theme.exe",
     "cua-driver",
+    "cua-driver-uia.exe",
     "cua-driver.exe",
+    "goat 2 (dev).exe",
+    "goat 2 (nightly).exe",
+    "goat 2.exe",
     "goat computer use.exe",
     "goat2-desktop",
     "goat2-desktop-nightly",
+    "goat2-host",
+    "goat2-host.exe",
+    "goat2-pen",
+    "goat2-pen.exe",
 ];
 
 /// Protected OS security/authentication prompts, credential vaults, and password managers.
@@ -360,6 +370,7 @@ pub const PROTECTED_BUNDLE_PREFIXES: &[&str] = &[
     "com.yubico.",
     "in.sinew.enpass",
     "org.keepassxc.",
+    "windows.immersivecontrolpanel",
 ];
 
 /// Whether `id` (any case, surrounding space ignored) is an exact protected bundle id or starts
@@ -513,7 +524,18 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     if crate::cua::desktop::webapp_shim::is_shim(&lower) {
         return true;
     }
-    let basename = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    let raw_basename = lower
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
+    // Defense-in-depth on Windows: strip NTFS alternate data stream (`:stream`) and trailing
+    // dots/spaces that Win32 resolves to the same executable (`taskmgr.exe::$DATA`, `regedit.exe.`).
+    let basename = raw_basename
+        .split(':')
+        .next()
+        .unwrap_or(raw_basename)
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if host.contains(&app_key(id))
         || GOAT_EXCLUDED_BUNDLE_IDS.contains(&lower.as_str())
         || GOAT_EXCLUDED_EXECUTABLES.contains(&basename)

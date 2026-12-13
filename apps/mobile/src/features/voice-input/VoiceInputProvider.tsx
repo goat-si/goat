@@ -14,6 +14,7 @@ import { AppState, Platform } from "react-native";
 import * as Option from "effect/Option";
 import { useSharedValue } from "react-native-reanimated";
 
+import { currentLiveCall, setDictating } from "../../state/liveCall";
 import { getLocalVoiceTranscriber } from "../../native/voiceTranscription";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import {
@@ -68,6 +69,7 @@ export function createDeferredVoiceInputSession(create: () => VoiceInputRuntime)
       return runtime?.session.label ?? null;
     },
     start(target: VoiceInputTarget): Promise<void> {
+      if (currentLiveCall()) return Promise.resolve();
       runtime ??= create();
       return runtime.session.start(target);
     },
@@ -75,6 +77,7 @@ export function createDeferredVoiceInputSession(create: () => VoiceInputRuntime)
       runtime?.session.cancel(ownerKey);
     },
     retry(): Promise<void> {
+      if (currentLiveCall()) return Promise.resolve();
       return runtime?.session.retry() ?? Promise.resolve();
     },
   };
@@ -130,8 +133,10 @@ function useVoiceInputRuntime() {
     createDeferredVoiceInputSession(() =>
       loadVoiceInputRuntime().createVoiceInputRuntime({
         registry,
-        onStateChange: (nextState, nextOwnerKey, nextLabel) =>
-          setState({ state: nextState, ownerKey: nextOwnerKey, label: nextLabel }),
+        onStateChange: (nextState, nextOwnerKey, nextLabel) => {
+          setDictating(voiceInputBlocksSubmission(nextState));
+          setState({ state: nextState, ownerKey: nextOwnerKey, label: nextLabel });
+        },
       }),
     ),
   );
@@ -148,6 +153,7 @@ function useVoiceInputRuntime() {
     () => () => {
       const runtime = session.runtime;
       if (runtime === null) return;
+      setDictating(false);
       runtime.session.controller.dispose();
       runtime.recorder.release();
     },

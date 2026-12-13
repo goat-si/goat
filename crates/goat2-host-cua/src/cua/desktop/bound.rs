@@ -351,6 +351,19 @@ pub fn apply_desktop_read_extras(args: &mut Value, extras: &DesktopReadExtras) {
     }
 }
 
+/// Strip only encoding options unknown to older drivers. Keep the target, read limits,
+/// session and diff settings identical to the admitted request.
+pub(super) fn strip_screenshot_options(args: &mut Value) -> bool {
+    let Some(map) = args.as_object_mut() else {
+        return false;
+    };
+    let mut removed = false;
+    for key in ["screenshot_format", "screenshot_fit", "screenshot_quality"] {
+        removed |= map.remove(key).is_some();
+    }
+    removed
+}
+
 /// v1 buildDesktopReadArgs.
 #[allow(clippy::too_many_arguments)]
 pub fn build_desktop_read_args(

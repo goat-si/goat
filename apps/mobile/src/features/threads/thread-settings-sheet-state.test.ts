@@ -209,7 +209,8 @@ vi.mock("../../components/ui/GlassSurface", () => ({ GlassSurface: () => null })
 vi.mock("../../components/ui/Menu", () => ({ Menu: () => null }));
 vi.mock("../../components/ComposerEditor", () => ({ ComposerEditor: () => null }));
 vi.mock("../../components/ComposerToolbar", () => ({
-  ComposerActionButton: () => null,
+  ComposerActionButton: (props: { accessibilityLabel: string }) =>
+    createElement("button", { "aria-label": props.accessibilityLabel }),
   ComposerToolbarRow: () => null,
 }));
 vi.mock("../../components/FilePreviewModal", () => ({ FilePreviewModal: () => null }));
@@ -346,6 +347,7 @@ describe("thread settings sheet state", () => {
     const root = createRoot(container);
     try {
       await act(async () => root.render(createElement(ThreadComposer, props)));
+      expect(container.querySelector('[aria-label="Start live voice"]')).not.toBeNull();
       const button = container.querySelector("button");
       if (!button) throw new Error("Model settings control was not rendered");
       await act(async () => button.click());

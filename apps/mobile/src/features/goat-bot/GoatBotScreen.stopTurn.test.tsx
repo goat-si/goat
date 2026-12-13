@@ -91,7 +91,7 @@ const mainBot = {
   avatar: null,
 } as unknown as BotProfile;
 
-it("shows an enabled Stop button during an active turn, sends one interrupt, disables while pending, and returns to Send once idle", async () => {
+it("shows an enabled Stop button during an active turn, sends one interrupt, disables while pending, and returns to Live once idle", async () => {
   let resolveStop!: (value: { ok: true }) => void;
   const stopTurn = vi.fn(
     () =>
@@ -133,7 +133,7 @@ it("shows an enabled Stop button during an active turn, sends one interrupt, dis
   await view.rerender(<GoatBotScreen visible main={mainBot} onStopBotTurn={stopTurn} />);
   expect(button(view.container, "Stop GOAT's current turn")).toBeNull();
   expect(button(view.container, "Stopping GOAT's current turn")).toBeNull();
-  expect(button(view.container, "Send message")).not.toBeNull();
+  expect(button(view.container, "Start live voice")).not.toBeNull();
 
   await view.unmount();
 });
@@ -307,6 +307,6 @@ it("hides Stop once the resident projection marks the active run's provider turn
 
   const view = await render(<GoatBotScreen visible main={mainBot} onStopBotTurn={stopTurn} />);
   expect(button(view.container, "Stop GOAT's current turn")).toBeNull();
-  expect(button(view.container, "Send message")).not.toBeNull();
+  expect(button(view.container, "Start live voice")).not.toBeNull();
   await view.unmount();
 });

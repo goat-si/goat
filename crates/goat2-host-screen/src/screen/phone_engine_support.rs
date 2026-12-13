@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) fn invalid_arg(message: &'static str) -> PhoneError {
     PhoneError::new("invalid_argument", message, Effect::NotSent)
+        .with_next_step("Correct the indicated argument before calling the phone method again.")
 }
 
 /// This engine drives only this host's phones; `screen.phone({ host })` goes through the host's
@@ -154,9 +155,28 @@ pub(super) fn unknown_phone_error(raw: &str) -> PhoneError {
         "Phone action outcome is unverifiable; physical input may have committed.",
         Effect::Unknown,
     )
-    .with_next_step("Observe the phone in a new cell and clear taint before retrying.")
+    .with_next_step(UNCERTAIN_INPUT_STEP)
     .with_raw_code(token.clone())
     .with_detail(token)
+}
+
+const UNCERTAIN_INPUT_STEP: &str =
+    "Do not repeat the input. Call phone.observe() in a new cell and verify what changed.";
+
+// Registered drivers wrap guard denials in policy_denied with a nested code.
+// Only known policy codes can select guidance. Never relay the free-form reason.
+fn policy_code(code: &str) -> &str {
+    match code {
+        "hard_denied_app"
+        | "blocked_bundle"
+        | "secure_screen_detected"
+        | "secure_element_blocked"
+        | "secure_field_requires_fill_secret"
+        | "control_disabled"
+        | "foreground_app_unknown"
+        | "foreground_changed" => code,
+        _ => "policy_denied",
+    }
 }
 
 pub(super) fn map_receipt(
@@ -179,13 +199,18 @@ pub(super) fn map_receipt(
         }
         (CommandVerdict::Refused, ActionEffect::NotSent)
         | (CommandVerdict::Confirmed, ActionEffect::NotSent) => {
-            let raw_str = receipt.error_code.as_deref().unwrap_or("phone_refused");
-            let (code, message, next_step) = static_refusal_info(raw_str);
-            let token = SafeRefusalCode::parse_or_unknown(raw_str);
-            Err(PhoneError::new(code, message, Effect::NotSent)
-                .with_next_step(next_step)
-                .with_raw_code(token.clone())
-                .with_detail(token))
+            let raw = match receipt.error_code.as_deref() {
+                Some("policy_denied") => policy_code(
+                    receipt
+                        .detail
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                ),
+                Some(code) => code,
+                None => "phone_refused",
+            };
+            Err(refusal(raw))
         }
         (CommandVerdict::Refused, ActionEffect::Done) => {
             Err(unknown_phone_error("refused_after_done"))
@@ -339,10 +364,40 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "The requested application could not be launched on this phone; nothing was sent.",
             "Verify the app bundle or package identifier is installed and launchable, then retry.",
         ),
+        "hard_denied_app" | "blocked_bundle" => (
+            "hard_denied_app",
+            "Phone Use cannot open, observe or control this sensitive app.",
+            "Stop and let the person handle this app. Resume with phone.observe() only after they switch to an allowed app.",
+        ),
+        "secure_screen_detected" | "secure_element_blocked" => (
+            "secure_screen_detected",
+            "Phone Use cannot interact with this protected screen or element.",
+            "Ask the person to complete the protected step on the phone, then call phone.observe() on the next screen.",
+        ),
+        "secure_field_requires_fill_secret" => (
+            "secure_field_requires_fill_secret",
+            "A secure field requires a secret handle.",
+            "Call phone.observe() and use phone.fillSecret with the secure field's ref. Never type the secret as text.",
+        ),
+        "foreground_app_unknown" => (
+            "foreground_app_unknown",
+            "The foreground app could not be identified.",
+            "Ask the person to bring an allowed app to the foreground, then call phone.observe() to verify it.",
+        ),
+        "foreground_changed" => (
+            "foreground_changed",
+            "The foreground app changed since the last observation.",
+            "Call phone.observe() and verify the intended app before selecting a new target.",
+        ),
+        "control_disabled" => (
+            "control_disabled",
+            "The device is read-only.",
+            "Ask the person to grant control in Devices, then call phone.claimControl() before sending input.",
+        ),
         "policy_denied" => (
             "policy_denied",
             "Phone action denied by policy guard.",
-            "Check device policy constraints.",
+            "Stop and ask the person to handle the blocked step on the phone. Resume only on an allowed screen.",
         ),
         "wait_timeout" => (
             "wait_timeout",
@@ -367,7 +422,7 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
         _ => (
             "phone_refused",
             "Phone command was refused before sending.",
-            "Observe the phone state and retry with a valid action.",
+            "Call phone.observe() to check the current app and target. If the cause is unclear, ask the person to take over.",
         ),
     }
 }
@@ -574,7 +629,7 @@ pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> P
         AdapterError::StaleSnapshot { .. } => "stale_snapshot",
         AdapterError::PolicyDenied { code, .. } if code == "launch_rejected" => "launch_rejected",
         AdapterError::PolicyDenied { code, .. } => {
-            goat2_phone::secure_fill_refusal_code(code).unwrap_or("policy_denied")
+            goat2_phone::secure_fill_refusal_code(code).unwrap_or_else(|| policy_code(code))
         }
         AdapterError::SecretScopeMismatch { .. } => "secret_scope_mismatch",
         AdapterError::DeviceNotFound(_) => "device_not_found",
@@ -584,6 +639,15 @@ pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> P
         _ => "phone_refused",
     };
     let (code, message, next_step) = static_refusal_info(raw);
+    // TouchBegin may already have landed when TouchEnd was refused.
+    let (message, next_step) = if default_effect.may_have_landed() {
+        (
+            "Phone input may have been delivered before the refusal.",
+            UNCERTAIN_INPUT_STEP,
+        )
+    } else {
+        (message, next_step)
+    };
     let token = SafeRefusalCode::parse_or_unknown(raw);
     PhoneError::new(code, message, default_effect)
         .with_next_step(next_step)
@@ -682,5 +746,143 @@ mod bind_error_tests {
             bind.detail().map(SafeRefusalCode::as_str),
             Some("exit_status_101")
         );
+    }
+}
+
+#[cfg(test)]
+mod phone_guard_tests {
+    use super::*;
+
+    fn denied(code: &str) -> AdapterError {
+        AdapterError::PolicyDenied {
+            code: code.into(),
+            reason: "private reason".into(),
+        }
+    }
+
+    fn receipt(code: &str, detail: Value) -> CommandReceipt {
+        CommandReceipt {
+            verdict: CommandVerdict::Refused,
+            effect: ActionEffect::NotSent,
+            snapshot_id: None,
+            error_code: Some(code.into()),
+            nothing_sent: true,
+            detail,
+        }
+    }
+
+    #[test]
+    fn known_policy_refusals_have_fixed_human_or_recovery_steps() {
+        for (code, step) in [
+            ("hard_denied_app", "person"),
+            ("foreground_app_unknown", "phone.observe()"),
+            ("control_disabled", "phone.claimControl()"),
+            ("secure_screen_detected", "person"),
+            ("foreground_changed", "phone.observe()"),
+        ] {
+            let detail = json!({"code":code, "reason":"private reason"});
+            for err in [
+                map_adapter_error(&denied(code), Effect::NotSent),
+                map_receipt(receipt(code, detail.clone()), true).unwrap_err(),
+                map_receipt(receipt("policy_denied", detail), true).unwrap_err(),
+            ] {
+                assert_eq!(err.code(), code);
+                assert_eq!(err.raw_code().map(SafeRefusalCode::as_str), Some(code));
+                assert!(err.nothing_sent());
+                assert!(err.next_step().unwrap().contains(step));
+                assert!(!format!("{err:?}").contains("private"));
+            }
+        }
+    }
+
+    #[test]
+    fn unrecognized_policy_details_do_not_select_recovery_or_leak() {
+        for err in [
+            map_adapter_error(&denied("private_token"), Effect::NotSent),
+            map_receipt(
+                receipt("policy_denied", json!({"code":"private_token"})),
+                true,
+            )
+            .unwrap_err(),
+            map_receipt(
+                receipt("policy_denied", json!({"code":"stale_reference"})),
+                true,
+            )
+            .unwrap_err(),
+        ] {
+            assert_eq!(err.code(), "policy_denied");
+            assert!(err.next_step().unwrap().contains("person"));
+            assert!(!format!("{err:?}").contains("private"));
+        }
+    }
+
+    #[test]
+    fn uncertain_input_never_uses_unsent_recovery() {
+        let mut uncertain = receipt("hard_denied_app", Value::Null);
+        uncertain.effect = ActionEffect::Unknown;
+        uncertain.nothing_sent = false;
+        for err in [
+            map_adapter_error(&denied("hard_denied_app"), Effect::Unknown),
+            map_receipt(uncertain, true).unwrap_err(),
+        ] {
+            assert_eq!(err.effect(), Effect::Unknown);
+            assert!(!err.nothing_sent());
+            assert!(!err.message().contains("nothing was sent"));
+            let step = err.next_step().unwrap();
+            assert!(step.contains("new cell") && step.contains("Do not repeat"));
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_open_app_stops_batch_with_structured_next_step() {
+        use crate::screen::phone_port::{AllowAllPhonePolicy, AppLimits};
+        let driver = Arc::new(goat2_phone::MockPhoneDriver::default());
+        driver.set_locked(false);
+        let adapter = Arc::new(Goat2PhoneAdapter::default());
+        let device_id = driver.descriptor().device_id;
+        adapter
+            .register_device_driver(driver.descriptor(), driver)
+            .await;
+        let lease = adapter
+            .claim_control(&device_id, "policy-test")
+            .await
+            .unwrap();
+        let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
+        let ctx = PhoneCallCtx {
+            thread: ThreadId::new("policy-test"),
+            run_id: goat2_contracts::RunId::new("policy-test"),
+            turn_id: "turn".into(),
+            cell_id: "cell".into(),
+            call_id: 1,
+            binding: Some(PhoneBinding {
+                device_id,
+                control_epoch: Some(lease.control_epoch),
+                host: None,
+            }),
+            target_ref: None,
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+            secret_requests: None,
+            cursor_batch_hook: None,
+        };
+        let reply = engine
+            .call(
+                ctx,
+                PhoneMethod::PhoneBatch,
+                json!({"steps":[
+                    {"method":"open_app","args":{"bundleId":"com.vivarepublica.cash"}},
+                    {"method":"observe"}
+                ]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(reply.effect, Effect::NotSent);
+        assert_eq!(reply.value["haltedAtStep"], 0);
+        assert_eq!(reply.value["refusal"]["code"], "hard_denied_app");
+        let next = &reply.value["refusal"]["nextStep"];
+        assert!(next.as_str().unwrap().contains("person"));
+        assert_eq!(*next, reply.value["steps"][0]["nextStep"]);
+        assert_eq!(reply.value["steps"].as_array().unwrap().len(), 1);
+        assert!(!reply.value.to_string().contains("vivarepublica"));
     }
 }

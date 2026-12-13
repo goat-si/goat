@@ -92,6 +92,29 @@ async fn a_snapshot_answer_is_never_cached_for_app_calls() {
     );
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_restart_failed_probe_is_not_reused_by_the_next_full_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = DriverLaunch {
+        executable: dir.path().join("missing-driver.exe"),
+        state_dir: dir.path().join("probe"),
+        helper: None,
+    };
+    let engine = CuaAppEngine::new(Some(launch.clone()), Some(launch), Arc::new(Desk::default()));
+    let result = engine
+        .readiness_waiting(crate::cua::status::ProbeWait::Full)
+        .await;
+    assert!(matches!(
+        result,
+        AppReadiness::NotReady {
+            code: "computer_use_unavailable",
+            ..
+        }
+    ));
+    assert!(engine.ready.lock().unwrap().is_none());
+}
+
 // A separate process keeps the session variables private to this test, even under parallel cargo test.
 #[cfg(target_os = "linux")]
 #[tokio::test]

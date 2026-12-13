@@ -36,3 +36,4 @@ include!("tests/idle_reclaim_tests.rs");
 include!("tests/live_retro_s2m1_tests.rs");
 include!("tests/linux_bound_identity_tests.rs");
 include!("tests/reliability_safety_tests.rs");
+include!("tests/full_access_run_gate_tests.rs");

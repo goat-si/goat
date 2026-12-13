@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 // Lane F seam tests (devlog 070 wp6): GOAT 2 log lines -> v1 projected items -> v1's own timeline logic.
 import { blankCard, line, item } from "../host/fakeHost.ts";
 import type { LogLine } from "../host/wire.ts";
-import { HANDOFF_NO_PROVIDER_THREAD, composeGoat2History, createDecodeCache, projectGoat2Lines, projectGoat2Thread } from "./projectThread.ts";
+import { HANDOFF_NO_PROVIDER_THREAD, composeGoat2History, createDecodeCache, projectGoat2Lines, projectGoat2Thread, withStreaming } from "./projectThread.ts";
 import { createForkHistoryProjection } from "./forkHistoryProjection.ts";
-import { deriveTimelineEntriesFromVisibleTurnItems } from "../session-logic.ts";
-import { deriveMessagesTimelineRows } from "../components/chat/MessagesTimeline.logic.ts";
+import { deriveTimelineEntriesFromVisibleTurnItems, deriveTimelineEntriesFromVisibleTurnItemsWithState } from "../session-logic.ts";
+import { deriveMessagesTimelineRows, deriveMessagesTimelineRowsWithState } from "../components/chat/MessagesTimeline.logic.ts";
 import { deriveRevertTurnCountByUserMessageId } from "../sessionRevert.ts";
 import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 
@@ -871,3 +871,60 @@ describe("bot placeholder answers (Codex NO_REPLY / No response.)", () => {
   });
 });
 
+it("does not scan an expanded command group on assistant-only text deltas", () => {
+  const lines = [accepted(1, "input", "check"), started(2, "r", ["input"]),
+    ...Array.from({ length: 1000 }, (_, i) => command(i + 3, "r", "cmd-" + i, "check " + i))];
+  const base = projectGoat2Lines("t", lines);
+  const stream = (text: string) => ({
+    visibleTurnItems: withStreaming(base, { threadId: "t", streaming: { live: text } }).visibleTurnItems,
+    optimisticMessages: [],
+  });
+  let timeline = deriveTimelineEntriesFromVisibleTurnItemsWithState(stream("Starting"));
+  const input = { timelineEntries: timeline.entries, isWorking: true, turnDiffSummaries: [], supportsConversationRollback: false };
+  const toggle = deriveMessagesTimelineRows(input).find((row) => row.kind === "work-toggle");
+  if (!toggle) throw new Error("Expected a collapsed group");
+  const expanded = { ...input, expandedWorkGroupIds: new Set([toggle.groupId]) };
+  let projection = deriveMessagesTimelineRowsWithState(expanded);
+  const work = projection.rows.find((row) => row.kind === "work");
+  if (!work) throw new Error("Expected the expanded work row");
+  expect(work.groupedEntries).toHaveLength(1000);
+  let visits = 0;
+  const observed = { ...work, groupedEntries: new Proxy(work.groupedEntries, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) visits++;
+      return Reflect.get(target, key, receiver);
+    },
+  }) };
+  projection = { ...projection, rows: projection.rows.map((row) => row === work ? observed : row) };
+  for (let i = 0; i < 10; i++) {
+    const text = "Starting " + i;
+    timeline = deriveTimelineEntriesFromVisibleTurnItemsWithState(stream(text), timeline);
+    projection = deriveMessagesTimelineRowsWithState({ ...expanded, timelineEntries: timeline.entries }, projection);
+    expect(projection.rows.find((row) => row.kind === "work")).toBe(observed);
+    expect(projection.rows.some((row) => row.kind === "message" && row.message.text === text)).toBe(true);
+  }
+  expect(visits).toBe(0);
+  expect(projection.rows).toEqual(deriveMessagesTimelineRows(projection.input));
+});
+
+it("keeps mixed reasoning and assistant updates equivalent to a full projection", () => {
+  const base = projectGoat2Lines("t", [started(1, "r", [])]);
+  const stream = (text: string) => ({
+    visibleTurnItems: withStreaming(base, {
+      threadId: "t", streaming: { thought: "Thinking " + text, live: "Answer " + text },
+      streamKinds: { thought: "reasoning_text" },
+    }).visibleTurnItems,
+    optimisticMessages: [],
+  });
+  const first = deriveTimelineEntriesFromVisibleTurnItemsWithState(stream("one"));
+  const input = { timelineEntries: first.entries, isWorking: true, turnDiffSummaries: [], supportsConversationRollback: false };
+  const previous = deriveMessagesTimelineRowsWithState(input);
+  const second = deriveTimelineEntriesFromVisibleTurnItemsWithState(stream("two"), first);
+  const next = deriveMessagesTimelineRowsWithState({ ...input, timelineEntries: second.entries }, previous);
+  expect(second.entries.some((entry) => entry.kind === "work" && entry.entry.detail === "Thinking two")).toBe(true);
+  expect(next.rows).toEqual(deriveMessagesTimelineRows(next.input));
+  const completed = project([started(1, "r", []), answer(2, "r", "live", "Done"), finished(3, "r")]);
+  const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: completed.visibleTurnItems, optimisticMessages: [] });
+  const final = { ...input, timelineEntries, isWorking: false };
+  expect(deriveMessagesTimelineRowsWithState(final, next).rows).toEqual(deriveMessagesTimelineRows(final));
+});

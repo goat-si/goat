@@ -82,7 +82,7 @@ where
         // Preserve only non-dangerous safe baseline keys (including HOME so goat2-sandbox-exec
         // step-3 $HOME write-root protection validates before clearing env again).
         for key in DEFAULT_SANDBOX_ENV_ALLOW_KEYS {
-            if !is_dangerous_env_key(key)
+            if !goat2_sandbox::policy::is_dangerous_inherited_env_key(key)
                 && let Some(val) = std::env::var_os(key)
             {
                 cmd.env(key, val);
@@ -103,4 +103,38 @@ where
             "Windows filesystem/network sandbox enforcement is not yet implemented; dynamic workflow execution fails closed",
         )))
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn captured_command_keeps_only_the_host_search_path() {
+    let policy = SandboxPolicy::default();
+    let exe = std::env::current_exe().unwrap();
+    let command = prepare_sandboxed_captured_tokio_command(
+        &exe,
+        ["arg"],
+        exe.parent().unwrap(),
+        &[
+            ("PATH".into(), "/override".into()),
+            ("Path".into(), "/override".into()),
+            ("LD_DEBUG".into(), "value".into()),
+            ("GIT_SSH_COMMAND".into(), "value".into()),
+            ("APP_PATH".into(), "kept".into()),
+        ],
+        &policy,
+        Some(&exe),
+    )
+    .unwrap();
+    let value = |name: &str| {
+        command
+            .as_std()
+            .get_envs()
+            .find_map(|(k, v)| (k == name).then_some(v))
+            .flatten()
+    };
+    assert!(value("PATH") == std::env::var_os("PATH").as_deref());
+    for key in ["Path", "LD_DEBUG", "GIT_SSH_COMMAND"] {
+        assert!(value(key).is_none(), "{key}");
+    }
+    assert_eq!(value("APP_PATH"), Some(OsStr::new("kept")));
 }

@@ -32,6 +32,8 @@ mod answer;
 pub use answer::*;
 
 mod bounded;
+#[cfg(all(test, windows))]
+mod restart_tests;
 use bounded::{Bounded, Deadlines, ProbeSlot};
 
 #[cfg(test)]

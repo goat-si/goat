@@ -301,6 +301,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   magnifyingglass: IconSearch,
   message: IconMessage,
   mic: IconMicrophone,
+  waveform: IconChartBar,
   "minus.magnifyingglass": IconZoomOut,
   paintbrush: IconPalette,
   pencil: IconPencil,

@@ -15,6 +15,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { cn } from "~/lib/utils";
 import { observeResize } from "~/lib/observeResize";
+import { useStableCallback } from "~/hooks/useStableCallback";
 
 // A release outside the window can skip `mouseup`, so the next button-free
 // `mousemove` also counts.
@@ -155,6 +156,18 @@ export function TimelineMinimap({
     });
   };
 
+  const selectPrevious = useStableCallback(() => {
+    const index = resolveIndex();
+    const item = index === null ? null : items[index - 1];
+    if (item) onSelect(item);
+  });
+  const selectNext = useStableCallback(() => {
+    const position = readPosition();
+    const index = resolveIndex(position);
+    const item = index === null || position.atEnd ? null : items[index + 1];
+    if (item) onSelect(item);
+  });
+
   if (items.length < TIMELINE_MINIMAP_MIN_ITEMS) {
     return null;
   }
@@ -197,11 +210,7 @@ export function TimelineMinimap({
             direction="previous"
             disabled={(availability & 1) === 0}
             interactive={navigationInteractive}
-            onClick={() => {
-              const index = resolveIndex();
-              const item = index === null ? null : items[index - 1];
-              if (item) onSelect(item);
-            }}
+            onClick={selectPrevious}
           />
           <button
             aria-label={`Jump to message: ${activeItem?.userText ?? "User message"}`}
@@ -315,12 +324,7 @@ export function TimelineMinimap({
             direction="next"
             disabled={(availability & 2) === 0}
             interactive={navigationInteractive}
-            onClick={() => {
-              const position = readPosition();
-              const index = resolveIndex(position);
-              const item = index === null || position.atEnd ? null : items[index + 1];
-              if (item) onSelect(item);
-            }}
+            onClick={selectNext}
           />
         </div>
       </div>

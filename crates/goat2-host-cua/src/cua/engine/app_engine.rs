@@ -531,8 +531,11 @@ impl CuaAppEngine {
             return self.record_linux_display(display, ready);
             #[cfg(not(target_os = "linux"))]
             {
+                // A failed Windows launch can recover immediately after a restart. Let the
+                // next request rejoin the probe slot instead of replaying ten seconds of failure.
+                let reuse = !(cfg!(windows) && answer.state == R::DriverUnavailable);
                 *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some((std::time::Instant::now(), ready.clone()));
+                    reuse.then(|| (std::time::Instant::now(), ready.clone()));
             }
         }
         ready

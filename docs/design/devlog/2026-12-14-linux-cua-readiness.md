@@ -37,3 +37,10 @@ Astra's second pass on `2874d3071b` found two related interleavings. A newly adm
 - `cargo fmt --check`, `cargo clippy -p goat2-host-cua --all-targets -- -D warnings`, `pnpm check:ratchets`, `cargo metadata --format-version 1 --no-deps | python3 scripts/check-layers.py` and `node scripts/check-discipline.ts origin/goat2 HEAD` all passed. The layer check covered 65 crates. No host-core changes or dSYM bundles. The largest touched Rust file has 959 lines.
 - NOT RUN: Interactive Wayland consent and capture after approval. The probe checked availability without requesting a grant.
 - NOT RUN: Six ignored macOS-only tests on this Linux host.
+
+## Conflict resolution with Windows restart recovery
+
+Merged `goat2` at `02c9b890c6ef` into the PR branch at `44c6448a7040` following the repository's open-PR history rule. In `crates/goat2-host-cua/src/cua/engine/app_engine.rs`, Linux records the admitted display and Windows retains #5980's immediate re-probe after DriverUnavailable. Preserved both platform tests in `engine/tests/readiness_snapshot_tests.rs`. Compared the desktop capture and retry paths against the new base and found no changes.
+
+On the resolved tree, `cargo test -p goat2-host-cua --lib -- linux_display_ linux_session_ desktop::observe::resilience` passed all 13 selected tests including the four capture retry tests. `cargo test -p goat2-host-cua --quiet` passed 959, failed zero and ignored 10. `cargo fmt --check` and `cargo clippy -p goat2-host-cua --all-targets -- -D warnings` exited zero.
+NOT RUN: Native Windows-only tests on this Linux host. The PR Fast Windows Rust check verifies cross-compilation.
