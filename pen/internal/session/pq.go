@@ -80,14 +80,19 @@ func ConfigurePQ(v string) error {
 }
 
 // ErrPQRequired marks a session refused because this side requires the hybrid exchange and the peer answered
-// classically. On the initiator it also wraps ErrBadMessage2: an attacker able to forge the node's X25519 key could
-// have written that answer, so a race across paths goes on.
-var ErrPQRequired = errors.New("session: the peer did not use the hybrid key exchange this node requires")
+// classically. The sentinel text is PQ_REQUIRED. The close is 4400 (wire.CodeCrypto), never 4401: a phone reads
+// 4401 as this key is no longer listed and drops the peer. On the initiator the error also wraps ErrBadMessage2,
+// because an attacker able to forge the node's X25519 key could have written that answer, so a race across paths
+// goes on.
+var ErrPQRequired = errors.New("PQ_REQUIRED")
 
 // pqAcceptLine is message 2's payload when the responder accepts the offer.
 type pqAcceptLine struct {
 	V  int    `json:"v"`
-	PQ string `json:"pq"`
+	PQ string `json:"pq,omitempty"`
+	// Rekey echoes the initiator offer of 65536. Omitted when the offer was absent, so a legacy
+	// initiator still reads the pq accept line byte for byte.
+	Rekey int `json:"rekey,omitempty"`
 }
 
 // kemSource makes the ML-KEM-768 key pair (responder) and encapsulates (initiator); tests and vectors fix both.

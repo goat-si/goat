@@ -309,7 +309,7 @@ Every session kind may add ML-KEM-768 (FIPS 203) to the X25519 handshake, so tha
 
 **Hybrid keys.** With `k_i2r` and `k_r2i` the two cipher keys from Noise's `Split()` and `h` the handshake hash after message 2: `okm = HKDF-SHA256(ikm = ss || k_i2r || k_r2i, salt = h, info = P + "/1 pq mlkem768" || ct, L = 64)`. The initiator's direction uses `okm[0..32]` and the responder's `okm[32..64]`, both ChaCha20-Poly1305 with nonces from 0 and the record layer's REKEY rule. `h` covers the offer and the encapsulation key (both inside Noise payloads), and `ct` enters `info`. The handshake hash a pairing code is read from (section "Service invites") stays Noise's `h`: it binds both static keys and the encapsulation key but not `ct`, and pairing authenticates the static keys, which remain X25519.
 
-**Policy.** The environment variable `GOAT2_PEN_PQ` (`GOAT2_DEV_PEN_PQ` in a Dev build) sets it for every session of the process, rolled out in two phases:
+**Policy.** The environment variable `GOAT2_PEN_PQ` (`GOAT2_DEV_PEN_PQ` in a Dev build) sets it for every session of the process. The flag --require-pq forces require the same way, even when the variable is unset, prefer, or off. Rolled out in two phases:
 
 | Value | Initiator | Responder |
 |---|---|---|
@@ -326,7 +326,7 @@ Any other value is read as `require` and reported on standard error. The require
 
 After the handshake each direction is a Noise transport cipher (ChaCha20-Poly1305, nonce counting from 0, no associated data), or, after a hybrid key exchange, that direction's hybrid cipher from its record 0. Every relay or direct-listener message carries exactly one record. A record's plaintext is at most 65,519 bytes, so its ciphertext is at most 65,535. The key confirmation is record 0 of the initiator's direction.
 
-After a record is encrypted or decrypted, if the direction's next nonce is a multiple of 2^20, that direction's cipher is rekeyed with Noise `REKEY()`; the nonce keeps counting. A record that fails to decrypt closes the session with 4400.
+After a record is encrypted or decrypted, if the direction's next nonce is a multiple of that session's rekey interval, that direction's cipher is rekeyed with Noise `REKEY()`; the nonce keeps counting. The interval is 65536 when message 1 offered rekey 65536 and message 2 echoed it, and 2^20 when the field was absent, which keeps a legacy peer's message 2 byte for byte. Any other rekey value closes 4400. A record that fails to decrypt closes the session with 4400.
 
 ### Receive queue
 

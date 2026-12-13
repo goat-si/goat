@@ -140,7 +140,11 @@ func run(t *testing.T, kind byte, resp, init *ident.Identity, psk []byte, payloa
 		t.Fatal("responder record", err)
 	}
 	line, _, _ := withOffer(payload, initMode)
-	p2, sent := msg2Payload, ra.sent[1:]
+	sent := ra.sent[1:]
+	p2 := msg2Payload
+	if bytes.Contains(line, []byte(`"rekey":65536`)) && !is.Hybrid {
+		p2, _ = EncodePayload(pqAcceptLine{V: 1, Rekey: NegotiatedRekeyInterval})
+	}
 	if is.Hybrid {
 		p2 = nil // filled below
 	}
@@ -194,7 +198,7 @@ func buildSessionVectors(t *testing.T) sessionFile {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accept, _ := EncodePayload(pqAcceptLine{V: 1, PQ: ident.B64.EncodeToString(dk.EncapsulationKey().Bytes())})
+	accept, _ := EncodePayload(pqAcceptLine{V: 1, PQ: ident.B64.EncodeToString(dk.EncapsulationKey().Bytes()), Rekey: NegotiatedRekeyInterval})
 	_, ct, err := mlkemtest.Encapsulate768(dk.EncapsulationKey(), m)
 	if err != nil {
 		t.Fatal(err)

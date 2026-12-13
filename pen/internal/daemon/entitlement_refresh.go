@@ -352,18 +352,11 @@ func (d *Daemon) entitlementRefreshLoop(ctx context.Context) {
 					// Force an immediate bounded refresh after relay 401/403.
 				}
 			} else {
-				timer := time.NewTimer(delay)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
+				switch waitUntilWall(ctx, delay, d.now, d.entRefreshCh, d.entAuthRejectedCh) {
+				case 0:
 					return
-				case <-d.entRefreshCh:
-					timer.Stop()
+				case 1:
 					continue
-				case <-d.entAuthRejectedCh:
-					timer.Stop()
-					// Fall through to bounded refresh attempt.
-				case <-timer.C:
 				}
 			}
 		}
@@ -371,18 +364,13 @@ func (d *Daemon) entitlementRefreshLoop(ctx context.Context) {
 		// Bound refresh frequency so repeated 403s or server outages never hammer auth.trygoat.ai.
 		if !lastAttempt.IsZero() {
 			if wait := backoff - d.now().Sub(lastAttempt); wait > 0 {
-				timer := time.NewTimer(wait)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
+				switch waitUntilWall(ctx, wait, d.now, d.entRefreshCh, nil) {
+				case 0:
 					return
-				case <-d.entRefreshCh:
-					timer.Stop()
-					// Account changed (e.g. fresh login): re-evaluate immediately.
+				case 1:
 					backoff = minBackoff
 					lastAttempt = time.Time{}
 					continue
-				case <-timer.C:
 				}
 			}
 		}

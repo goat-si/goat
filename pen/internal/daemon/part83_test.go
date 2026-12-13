@@ -1,0 +1,52 @@
+package daemon
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/mesh"
+)
+
+func TestWaitUntilWallNoticesAClockJumpWithinOneSlice(t *testing.T) {
+	prev := wallSleepSlice
+	wallSleepSlice = 15 * time.Millisecond
+	t.Cleanup(func() { wallSleepSlice = prev })
+	start := time.Unix(1_700_000_000, 0)
+	var calls int
+	now := func() time.Time {
+		calls++
+		if calls >= 3 {
+			return start.Add(time.Hour)
+		}
+		return start
+	}
+	began := time.Now()
+	got := waitUntilWall(context.Background(), time.Hour, now, nil, nil)
+	if got != 3 {
+		t.Fatalf("result %d", got)
+	}
+	if time.Since(began) > time.Second {
+		t.Fatal("a wall-clock jump waited out the original hour")
+	}
+}
+
+func TestRemoteCallerCannotLogoutUnbindOrSwitch(t *testing.T) {
+	n := bootTestNode(t, "lockout", nil)
+	for _, op := range []string{"account.logout", "account-unbind", "login-bind", "account.login"} {
+		var reply map[string]any
+		req := Request{Op: op, Caller: "remote"}
+		if op == "login-bind" {
+			req.Account = &mesh.Account{Sub: "remote-switch", LoginURL: "https://login.example"}
+		}
+		err := Call(n.st, req, &reply)
+		if err == nil || !strings.Contains(err.Error(), "remote_self_lockout_blocked") {
+			t.Fatalf("%s: %v", op, err)
+		}
+	}
+	var reply map[string]any
+	if err := Call(n.st, Request{Op: "account.logout", Caller: "local"}, &reply); err != nil {
+		t.Fatalf("local logout: %v", err)
+	}
+}

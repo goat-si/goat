@@ -65,6 +65,10 @@ func main() {
 	if err := session.ConfigurePQ(os.Getenv(state.Env("PQ"))); err != nil {
 		fmt.Fprintln(os.Stderr, "goat2-pen:", err)
 	}
+	args, requirePQ := cli.StripRequirePQ(os.Args[1:])
+	if requirePQ {
+		fmt.Fprintln(os.Stderr, "goat2-pen: --require-pq: PQ_REQUIRED (classical sessions close 4400)")
+	}
 	cli.Version, cli.ServiceUnit, cli.LaunchdPlist, cli.TaskXML = version, serviceUnit, launchdPlist, taskXML
 	daemon.Version = version
 	verbs := map[string]verb{
@@ -74,11 +78,11 @@ func main() {
 		"login": cli.RunLogin, "logout": cli.RunLogout, "lock": cli.RunLock, "approve": cli.RunApprove,
 		"deny": cli.RunDeny, "account": cli.RunAccount, "dashboard": cli.RunDashboard, "service": cli.RunService,
 	}
-	if len(os.Args) < 2 {
+	if len(args) < 1 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	switch os.Args[1] {
+	switch args[0] {
 	case "version", "--version", "-v":
 		fmt.Println("pen", version)
 		return
@@ -86,10 +90,10 @@ func main() {
 		fmt.Print(usage)
 		return
 	}
-	run, ok := verbs[os.Args[1]]
+	run, ok := verbs[args[0]]
 	if !ok {
-		fmt.Fprintf(os.Stderr, "pen: unknown command %q\n\n%s", os.Args[1], usage)
+		fmt.Fprintf(os.Stderr, "pen: unknown command %q\n\n%s", args[0], usage)
 		os.Exit(2)
 	}
-	os.Exit(run(os.Args[2:], os.Stdout, os.Stderr))
+	os.Exit(run(args[1:], os.Stdout, os.Stderr))
 }

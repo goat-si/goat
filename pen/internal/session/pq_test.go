@@ -281,8 +281,8 @@ func TestOffIgnoresAnOfferAndNeverMakesOne(t *testing.T) {
 	}
 	exchange(t, is, rs)
 	line, offered, err := withOffer(Payload{V: 1, Stream: "mesh", PQ: pqKEM}, PQOff)
-	if err != nil || offered || string(line) != "{\"v\":1,\"stream\":\"mesh\"}\n" {
-		t.Fatalf("off payload %q offered %v", line, offered)
+	if err != nil || offered || string(line) != "{\"v\":1,\"stream\":\"mesh\",\"rekey\":65536}\n" {
+		t.Fatalf("off payload %q offered %v err %v", line, offered, err)
 	}
 }
 
