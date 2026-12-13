@@ -3,11 +3,10 @@ import { noteIdleReclaimCandidate } from "./idleMemoryReclaim.ts";
 import {
   PERCEIVED_PERF_HOOK_DELAY_MS,
   PERCEIVED_PERF_HOOK_IDS,
-  composePrewarmProps,
   createPrewarmIntentController,
-  createPrewarmRegistry,
   runPerceivedPerfPrewarm,
 } from "./perceivedPerfPrewarm.ts";
+import { createPrewarmRegistry } from "./perceivedPerfPrewarmRegistry.ts";
 
 describe("perceivedPerfPrewarm", () => {
   beforeEach(() => {
@@ -130,26 +129,5 @@ describe("perceivedPerfPrewarm", () => {
     a.onPointerDown();
     vi.advanceTimersByTime(200);
     expect(fired).toEqual(["usage"]);
-  });
-
-  it("composePrewarmProps chains pointer/focus handlers without clobbering existing listeners", () => {
-    const order: string[] = [];
-    const merged = composePrewarmProps(
-      {
-        onPointerEnter: () => order.push("existing-enter"),
-        onPointerDown: () => order.push("existing-down"),
-      },
-      {
-        onPointerEnter: () => order.push("prewarm-enter"),
-        onPointerLeave: () => order.push("prewarm-leave"),
-        onPointerDown: () => order.push("prewarm-down"),
-        onFocus: () => order.push("prewarm-focus"),
-        onBlur: () => order.push("prewarm-blur"),
-      },
-    );
-
-    merged.onPointerEnter?.({} as never);
-    merged.onPointerDown?.({} as never);
-    expect(order).toEqual(["existing-enter", "prewarm-enter", "existing-down", "prewarm-down"]);
   });
 });

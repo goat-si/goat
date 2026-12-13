@@ -39,6 +39,7 @@ import { shortcutLabelForCommand, type ShortcutMatchContext } from "~/keybinding
 import { readLocalApi } from "~/localApi";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { usePerceivedPerfPrewarmList } from "~/hooks/usePerceivedPerfPrewarm";
 import { Button } from "~/components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { Kbd } from "~/components/ui/kbd";
@@ -112,7 +113,7 @@ export interface RightPanelTabsProps {
   agentsCount?: number;
   onActivate: (surface: RightPanelSurface) => void;
   /** Optional Hook 4 (right-panel-tab): speculative prewarm when hovering/focusing an inactive tab. */
-  onPrewarmSurface?: ((surface: RightPanelSurface) => void) | undefined;
+  onPrewarmSurface?: ((key: string) => void) | undefined;
   onRenameDevice?: (surfaceId: string, title: string) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
   onCloseOtherSurfaces: (surface: RightPanelSurface) => void;
@@ -421,9 +422,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
     releaseTabLayout();
     props.onActivate(surface);
   });
-  const onPrewarmTab = useStableCallback((surface: RightPanelSurface) => {
-    props.onPrewarmSurface?.(surface);
-  });
+  const tabPrewarm = usePerceivedPerfPrewarmList("right-panel-tab", props.onPrewarmSurface);
   const onCloseTab = useStableCallback((surface: RightPanelSurface, pointer: boolean) => {
     if (pointer) prepareClose(surface.id);
     else releaseTabLayout();
@@ -491,6 +490,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         >
           <div className="flex h-full w-max min-w-full items-center gap-1">
             <div
+              {...tabPrewarm.containerProps}
               role="tablist"
               aria-label={t("rightPanel.tabs")}
               aria-orientation="horizontal"
@@ -555,7 +555,13 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                       tabId={tabIdOf(surface.id)}
                       panelId={panelId}
                       onActivate={onActivateTab}
-                      onPrewarm={props.onPrewarmSurface ? onPrewarmTab : undefined}
+                      prewarmHandlers={
+                        props.onPrewarmSurface &&
+                        surface.id !== props.activeSurfaceId &&
+                        (surface.kind === "preview" || surface.kind === "device")
+                          ? tabPrewarm.propsFor(`${surface.kind}:${surface.id}`)
+                          : undefined
+                      }
                       onClose={onCloseTab}
                       onAuxClick={onTabAuxClick}
                       onContextMenu={onTabContextMenu}

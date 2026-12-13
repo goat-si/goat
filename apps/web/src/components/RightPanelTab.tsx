@@ -48,8 +48,7 @@ import { type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import type { RightPanelSurface } from "~/rightPanelStore";
 import { cn } from "~/lib/utils";
-import { composePrewarmProps, type PrewarmElementHandlers } from "~/lib/perceivedPerfPrewarm";
-import { usePerceivedPerfPrewarm } from "~/hooks/usePerceivedPerfPrewarm";
+import type { PrewarmElementHandlers } from "~/lib/perceivedPerfPrewarm";
 import { AndroidIcon, AppleIcon } from "~/components/Icons";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { faviconUrlForOrigin } from "~/lib/favicon";
@@ -336,7 +335,7 @@ export function SortableTabList(props: {
 
 interface RightPanelTabHandlers {
   onActivate: (surface: RightPanelSurface) => void;
-  onPrewarm?: ((surface: RightPanelSurface) => void) | undefined;
+  prewarmHandlers?: PrewarmElementHandlers | undefined;
   onClose: (surface: RightPanelSurface, pointer: boolean) => void;
   onAuxClick: (event: ReactMouseEvent, surface: RightPanelSurface) => void;
   onContextMenu: (event: ReactMouseEvent, surface: RightPanelSurface) => void;
@@ -389,7 +388,7 @@ export function RightPanelTab(
     audio,
     audioRuntimeTabId,
     onActivate,
-    onPrewarm,
+    prewarmHandlers,
     onClose,
     onAuxClick,
     onContextMenu,
@@ -400,12 +399,6 @@ export function RightPanelTab(
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: surface.id,
     disabled: props.dragDisabled,
-  });
-  const prewarm = usePerceivedPerfPrewarm({
-    hook: "right-panel-tab",
-    key: `${surface.kind}:${surface.id}`,
-    prewarm: () => onPrewarm?.(surface),
-    enabled: !props.active && !isDragging && onPrewarm !== undefined,
   });
   const content = (
     <>
@@ -492,14 +485,7 @@ export function RightPanelTab(
     <div
       role="presentation"
       data-right-panel-tab=""
-      ref={(node) => {
-        setNodeRef(node);
-        const cleanup = prewarm.ref(node);
-        return () => {
-          setNodeRef(null);
-          cleanup();
-        };
-      }}
+      ref={setNodeRef}
       style={{ width: props.width, transform: CSS.Translate.toString(transform), transition }}
       // Pointer handling stays on the whole visual tab (its padding included), as before the split; the buttons stop
       // their own events.
@@ -511,10 +497,12 @@ export function RightPanelTab(
       onMouseUp={preventTabMiddleButtonDefault}
       onAuxClick={(event) => onAuxClick(event, surface)}
       onContextMenu={(event) => onContextMenu(event, surface)}
-      {...(composePrewarmProps(
-        listeners as Record<string, unknown> | undefined,
-        prewarm as unknown as PrewarmElementHandlers,
-      ) as Record<string, unknown>)}
+      {...(prewarmHandlers && !isDragging ? prewarmHandlers : undefined)}
+      {...listeners}
+      onPointerDown={(event) => {
+        if (!isDragging) prewarmHandlers?.onPointerDown?.(event);
+        (listeners?.onPointerDown as ((e: unknown) => void) | undefined)?.(event);
+      }}
       className={cn(
         "cursor-pointer group/tab flex h-8 shrink-0 select-none items-center rounded-(--control-radius) text-sm transition-colors",
         narrow ? "gap-1 px-1.5" : "gap-1.5 pr-2.5 pl-1.5",

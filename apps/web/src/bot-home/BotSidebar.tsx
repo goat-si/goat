@@ -19,7 +19,7 @@ import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
 import "./botHome.css";
 import "./botSidebarHeader.css";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { usePerceivedPerfPrewarm, usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
+import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 
 const DRAG_TYPE = "text/x-goat2-bot";
 /** About three rows of 44 px tiles with their names and gaps. */
@@ -36,9 +36,7 @@ export interface BotSidebarProps {
   readonly connection: string;
   readonly onNewBot: () => void;
   readonly onOpenPalette: () => void;
-  readonly onPrewarmBot?: ((threadId: string) => void) | undefined;
-  readonly onPrewarmPalette?: (() => void) | undefined;
-  readonly onPrewarmNewBot?: (() => void) | undefined;
+  readonly onPrewarm?: ((target: string) => void) | undefined;
   readonly onSelectBot?: (() => void) | undefined;
   /** The Connect Hub, pinned under the roster (HostConnectHub in the app). */
   readonly connectHub: ReactNode;
@@ -87,24 +85,12 @@ function ClearSearchIcon({ size = 12 }: { readonly size?: number }) {
   );
 }
 
-export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarmBot, onPrewarmPalette, onPrewarmNewBot, onSelectBot, connectHub }: BotSidebarProps) {
+export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, connectHub }: BotSidebarProps) {
   const copy = useBotSidebarCopy();
   const { now } = useHostContext();
   const rosterTitleId = useId();
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const botPrewarm = usePerceivedPerfPrewarmList("sidebar-thread", onPrewarmBot);
-  const palettePrewarm = usePerceivedPerfPrewarm({
-    hook: "composer-palette",
-    key: "palette",
-    prewarm: () => onPrewarmPalette?.(),
-    enabled: onPrewarmPalette !== undefined,
-  });
-  const newBotPrewarm = usePerceivedPerfPrewarm({
-    hook: "composer-palette",
-    key: "new-bot",
-    prewarm: () => onPrewarmNewBot?.(),
-    enabled: onPrewarmNewBot !== undefined,
-  });
+  const sidebarPrewarm = usePerceivedPerfPrewarmList("sidebar-thread", onPrewarm);
   const [searchQuery, setSearchQuery] = useState("");
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
@@ -192,7 +178,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           data-selected={selected}
           data-bot-state={r.state}
           {...onActivate(() => select(r.botId))}
-          {...(r.threadId ? botPrewarm.propsFor(r.threadId, !selected) : {})}
+          {...(r.threadId ? sidebarPrewarm.propsFor(r.threadId, !selected) : {})}
           onContextMenu={(e) => { e.preventDefault(); unpinBot(r.botId); }}
           {...dragFrom(r.botId)}
           {...dropOnTiles(index)}
@@ -242,7 +228,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           data-selected={selected}
           data-bot-state={r.state}
           {...onActivate(() => select(r.botId))}
-          {...(r.threadId ? botPrewarm.propsFor(r.threadId, !selected) : {})}
+          {...(r.threadId ? sidebarPrewarm.propsFor(r.threadId, !selected) : {})}
           {...dragFrom(r.botId)}
         >
           <span style={{ flexShrink: 0, height: 36, width: 36 }}><Face bot={r} size={36} /></span>
@@ -263,9 +249,9 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
   return (
     <P.Sidebar>
       {/* display: contents keeps the Paper sidebar's column layout and resizing; the font reaches every child. */}
-      <div {...botPrewarm.containerProps} data-bot-sidebar="" className="bh-font" style={{ display: "contents" }}>
+      <div {...sidebarPrewarm.containerProps} data-bot-sidebar="" className="bh-font" style={{ display: "contents" }}>
       <div className="bh-header-row" data-bot-sidebar-header="">
-        <div className="bh-header-search" {...palettePrewarm}>
+        <div className="bh-header-search" {...sidebarPrewarm.propsFor("\0palette")}>
           <span className="bh-header-search-icon"><SearchChromeIcon size={14} /></span>
           <input
             ref={searchInputRef}
@@ -313,7 +299,7 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
             data-new-bot-button=""
             aria-label={copy.newBotLabel}
             onClick={onNewBot}
-            {...newBotPrewarm}
+            {...sidebarPrewarm.propsFor("\0new-bot")}
           >
             <ComposeBotIcon size={15} />
           </button>

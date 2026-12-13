@@ -68,11 +68,7 @@ function listen(): void {
     rpcListening = true;
     // H-23: subscribe to desktop low-memory watchdog pushes over the unified MessagePort RPC bridge.
     window.goat2Desktop.rpc.subscribe("memory:watchdog", (payload) => {
-      const severity =
-        typeof payload === "object" && payload !== null && "severity" in payload
-          ? (payload as { readonly severity?: unknown }).severity
-          : undefined;
-      if (severity === "critical") {
+      if ((payload as { readonly severity?: unknown } | null)?.severity === "critical") {
         queued = "memory-watchdog";
         runPass();
       } else {

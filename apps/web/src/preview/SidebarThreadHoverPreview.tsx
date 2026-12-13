@@ -19,9 +19,9 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
+import { useLatestRef } from "../lib/useLatest.ts";
 import { createHoverIntent } from "../lib/hoverPrefetch.ts";
-import { isPrewarmFocusVisible, PERCEIVED_PERF_HOOK_DELAY_MS } from "../lib/perceivedPerfPrewarm.ts";
+import { isPrewarmFocusVisible } from "../lib/perceivedPerfPrewarm.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { useShallow } from "zustand/react/shallow";
 import { useRightPanelStore, type RightPanelSurface } from "../rightPanelStore";
@@ -97,12 +97,6 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
   const cardRef = useRef<HTMLDivElement | null>(null);
   const pointerDownInsideRef = useRef(false);
   const [anchorRect, setAnchorRect] = useState<HoverAnchorRect | null>(null);
-  const runPrewarm = useStableCallback(() => {
-    onPrewarm?.();
-  });
-  const [prewarmIntent] = useState(() =>
-    createHoverIntent(runPrewarm, { delayMs: PERCEIVED_PERF_HOOK_DELAY_MS["sidebar-thread"] }),
-  );
   const prewarmEnabled = !isActive && !dragging && onPrewarm !== undefined;
 
   const resolvedEnvId =
@@ -186,6 +180,7 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
   const latestHandlersRef = useLatestRef({
     enabled,
     prewarmEnabled,
+    onPrewarm,
     open: hover.open,
     isActive: hover.isActive,
     onTriggerEnter: hover.onTriggerEnter,
@@ -206,6 +201,7 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
       document.querySelector<HTMLElement>(`[data-thread-item="${escaped}"]`);
     triggerRef.current = targetEl;
     if (!targetEl) return;
+    const prewarmIntent = createHoverIntent(() => latestHandlersRef.current.onPrewarm?.());
 
     if (hasSpace) {
       targetEl.setAttribute("data-sidebar-hover-preview-trigger", threadId);

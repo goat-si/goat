@@ -3,7 +3,7 @@
 // time, stops as soon as the thread catches up or hits a 2.5s cap, and releases on idle reclaim.
 import type { HostClient } from "./client.ts";
 import { registerIdleReclaimer } from "../lib/idleMemoryReclaim.ts";
-import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
+import { runRegistryPrewarm } from "../lib/perceivedPerfPrewarmRegistry.ts";
 
 const THREAD_PREWARM_TIMEOUT_MS = 2_500;
 
@@ -42,7 +42,7 @@ export function prewarmSidebarThread(client: HostClient | null | undefined, thre
   if (snap.connection !== "open") return;
   if (snap.state.threads[threadKey]?.caughtUp === true) return;
   ensureReclaimer();
-  void runPerceivedPerfPrewarm("sidebar-thread", threadKey, () => {
+  void runRegistryPrewarm("sidebar-thread", threadKey, () => {
     const latest = client.getSnapshot();
     if (latest.connection !== "open" || latest.state.threads[threadKey]?.caughtUp === true) return;
     if (activeWatch?.key === threadKey) return;

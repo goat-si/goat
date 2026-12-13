@@ -2,8 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { usePerceivedPerfPrewarm, usePerceivedPerfPrewarmList } from "./usePerceivedPerfPrewarm.ts";
+import { usePerceivedPerfPrewarmList } from "./usePerceivedPerfPrewarm.ts";
 import { noteIdleReclaimCandidate } from "~/lib/idleMemoryReclaim";
+import { runPerceivedPerfPrewarm } from "~/lib/perceivedPerfPrewarm";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -14,15 +15,15 @@ function SingleHookHarness({
   readonly onPrewarm: () => void;
   readonly enabled?: boolean;
 }) {
-  const prewarm = usePerceivedPerfPrewarm({
-    hook: "right-panel-tab",
-    key: "preview:tab-1",
-    prewarm: onPrewarm,
-    enabled,
-    delayMs: 80,
-  });
+  const prewarm = usePerceivedPerfPrewarmList(
+    "right-panel-tab",
+    (key) => {
+      void runPerceivedPerfPrewarm("right-panel-tab", key, onPrewarm).catch(() => undefined);
+    },
+    { delayMs: 80 },
+  );
   return (
-    <button type="button" data-testid="tab" {...prewarm}>
+    <button type="button" data-testid="tab" {...prewarm.containerProps} {...prewarm.propsFor("preview:tab-1", enabled)}>
       Browser
     </button>
   );
@@ -43,13 +44,11 @@ function ListHookHarness({ onPrewarm }: { readonly onPrewarm: (key: string) => v
 }
 
 function FoldedTurnHarness({ onExpand }: { readonly onExpand: (runId: string) => void }) {
-  const prewarm = usePerceivedPerfPrewarm({
-    hook: "folded-turn",
-    key: "run-42",
-    prewarm: () => onExpand("run-42"),
+  const prewarm = usePerceivedPerfPrewarmList("folded-turn", (key) => {
+    void runPerceivedPerfPrewarm("folded-turn", key, () => onExpand(key)).catch(() => undefined);
   });
   return (
-    <button type="button" data-testid="folded" {...prewarm}>
+    <button type="button" data-testid="folded" {...prewarm.containerProps} {...prewarm.propsFor("run-42")}>
       Expand
     </button>
   );
@@ -104,7 +103,8 @@ describe("usePerceivedPerfPrewarm", () => {
     await act(async () => {
       dispatchPointer(button, "pointerover", "mouse");
     });
-    vi.advanceTimersByTime(80);
+    await vi.advanceTimersByTimeAsync(80);
+    await vi.dynamicImportSettled();
     expect(spy).toHaveBeenCalledTimes(1);
 
     // Unmount cancels a pending prewarm.
@@ -160,7 +160,8 @@ describe("usePerceivedPerfPrewarm", () => {
     await act(async () => {
       dispatchPointer(folded, "pointerover", "mouse");
     });
-    vi.advanceTimersByTime(120);
+    await vi.advanceTimersByTimeAsync(120);
+    await vi.dynamicImportSettled();
     expect(expand).toHaveBeenCalledWith("run-42");
   });
 });
