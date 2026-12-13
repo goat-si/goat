@@ -83,6 +83,62 @@ pub fn is_dispatched_agent_input(i: &goat2_contracts::InputAccepted) -> bool {
         && i.creation_source == Some(CreationSource::Mcp)
 }
 
+/// Whether an `InputAccepted` is a candidate initial remote-launch prompt written by
+/// `peer_launch.rs` (`from: User`, `kind: None`, `created_by: Agent`, `sender_thread_id: None`,
+/// `creation_source: Mcp`, `client_request_id: "remote:..."`). Never authorizes a run on its own;
+/// preserved in `DeskEvents` (`slim_desk_input`) so a direct human mid-run steer into Turn 1 of a
+/// Pen-2-launched thread can match the thread's exact launch key (`is_remote_launch_input_for`).
+pub fn is_remote_launch_input_candidate(i: &goat2_contracts::InputAccepted) -> bool {
+    i.from == InputSource::User
+        && i.kind.is_none()
+        && i.created_by == Some(Actor::Agent)
+        && i.sender_thread_id.is_none()
+        && i.creation_source == Some(CreationSource::Mcp)
+        && i.client_request_id.starts_with("remote:")
+}
+
+/// Identifying metadata for a Pen-2-launched `ThreadKind::User` thread used to recognize its own
+/// initial remote-launch prompt (`peer_launch.rs:767-815`) during run provenance inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteLaunchOrigin {
+    pub thread_id: ThreadId,
+    pub origin_thread_id: String,
+}
+
+/// Whether `i` is the exact initial remote-launch prompt for `origin` (either unkeyed
+/// `remote:{thread_id}:launch` or keyed `remote:{peer_node_id}:{origin_thread_id}:launch:{key}`).
+/// Colon-safe: strips `"remote:"`, splits a single non-empty `peer_node_id`, then matches the exact
+/// `{origin_thread_id}:launch:` prefix with a non-empty trimmed dedupe key.
+pub fn is_remote_launch_input_for(
+    i: &goat2_contracts::InputAccepted,
+    origin: &RemoteLaunchOrigin,
+) -> bool {
+    if !is_remote_launch_input_candidate(i)
+        || origin.thread_id.as_str().is_empty()
+        || origin.origin_thread_id.is_empty()
+    {
+        return false;
+    }
+    if i.client_request_id == format!("remote:{}:launch", origin.thread_id) {
+        return true;
+    }
+    let Some(rest) = i.client_request_id.strip_prefix("remote:") else {
+        return false;
+    };
+    let Some((peer_node_id, after_peer)) = rest.split_once(':') else {
+        return false;
+    };
+    if peer_node_id.is_empty() {
+        return false;
+    }
+    let Some(after_origin) = after_peer.strip_prefix(origin.origin_thread_id.as_str()) else {
+        return false;
+    };
+    after_origin
+        .strip_prefix(":launch:")
+        .is_some_and(|key| !key.trim().is_empty())
+}
+
 /// `client_request_id` prefixes of the System inputs the host itself writes to relay what it
 /// observed: a pull request watch update (`core/pr_watch`) and a background wait's result
 /// (`core/wait_promotion.rs`). A scheduled firing, an approved escalation or a merge receipt is
@@ -309,9 +365,34 @@ pub fn inspect_run_inputs_before<'a>(
     allow_child_wakes: bool,
     late_steers: &std::collections::HashSet<goat2_contracts::InputId>,
 ) -> RunInputProvenance {
+    inspect_run_inputs_with_origin(
+        events,
+        run,
+        allowed_senders,
+        allow_child_wakes,
+        late_steers,
+        None,
+    )
+}
+
+/// [inspect_run_inputs_before] with optional `remote_launch` metadata for a Pen-2-launched
+/// `ThreadKind::User` thread. When `remote_launch` is `Some(origin)`, that thread's exact initial
+/// remote-launch prompt (`is_remote_launch_input_for`) is waived ONLY when it is in `started_set`
+/// AND an accepted on-time person input drives the run (`has_person == true`). Without a person
+/// input — or if such an input ever arrives as a mid-run steer (`!started_set.contains(id)`) — it
+/// fails closed (`RunInputProvenance::Unauthorized`).
+pub fn inspect_run_inputs_with_origin<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    run: &RunId,
+    allowed_senders: &std::collections::HashSet<ThreadId>,
+    allow_child_wakes: bool,
+    late_steers: &std::collections::HashSet<goat2_contracts::InputId>,
+    remote_launch: Option<&RemoteLaunchOrigin>,
+) -> RunInputProvenance {
     let mut trusted_inputs: std::collections::HashMap<goat2_contracts::InputId, TrustedInputKind> =
         std::collections::HashMap::new();
     let mut wake_inputs = std::collections::HashSet::new();
+    let mut remote_launch_inputs = std::collections::HashSet::new();
     let mut started: Option<Vec<goat2_contracts::InputId>> = None;
     let mut in_flight_steers = std::collections::HashSet::new();
     let mut delivered_inputs = std::collections::HashSet::new();
@@ -323,6 +404,10 @@ pub fn inspect_run_inputs_before<'a>(
             LogEvent::InputAccepted(i) => {
                 if is_host_wake_input(i) {
                     wake_inputs.insert(i.input_id.clone());
+                } else if let Some(origin) = remote_launch
+                    && is_remote_launch_input_for(i, origin)
+                {
+                    remote_launch_inputs.insert(i.input_id.clone());
                 }
                 if is_person_authored_input(i) {
                     trusted_inputs.insert(i.input_id.clone(), TrustedInputKind::Person);
@@ -427,13 +512,17 @@ pub fn inspect_run_inputs_before<'a>(
                     is_steer: !started_set.contains(id),
                 });
             }
-            None if wake_inputs.contains(id) => untrusted_wakes = true,
+            None if wake_inputs.contains(id)
+                || (remote_launch_inputs.contains(id) && started_set.contains(id)) =>
+            {
+                untrusted_wakes = true;
+            }
             None => return RunInputProvenance::Unauthorized,
         }
     }
     if has_person {
-        // The person's run: wakes and ancestors' inputs in it are data, so none of them needs a
-        // provenance check.
+        // The person's run: wakes, ancestors' inputs, and the thread's own remote-launch start
+        // input are data, so none of them needs a provenance check.
         child_wake_deps.clear();
         agent_deps.clear();
     } else if untrusted_wakes {
@@ -697,257 +786,5 @@ pub enum RequestState {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_child_wake_run_id_supports_local_report_and_question_and_rejects_remote() {
-        let child = ThreadId::new("thr_child_1");
-        let hash = "a".repeat(64);
-        assert_eq!(
-            parse_child_wake_run_id("child:thr_child_1:run_1", &child),
-            Some(RunId::new("run_1"))
-        );
-        assert_eq!(
-            parse_child_wake_run_id("child:thr_child_1:restart", &child),
-            None
-        );
-        assert_eq!(
-            parse_child_wake_run_id("local-complete:corr_1:run_2", &child),
-            Some(RunId::new("run_2"))
-        );
-        assert_eq!(
-            parse_child_wake_run_id("local-preparation:corr_1:run_3", &child),
-            Some(RunId::new("run_3"))
-        );
-        assert_eq!(
-            parse_child_wake_run_id("local-report:corr_1:run:run_4:seq:1", &child),
-            Some(RunId::new("run_4"))
-        );
-        assert_eq!(
-            parse_child_wake_run_id("local-report:corr_1:run:run_5:key:seq:2", &child),
-            Some(RunId::new("run_5"))
-        );
-        assert_eq!(
-            parse_child_wake_run_id("local-report:corr_1:run:run_6:key:a:seq:9", &child),
-            Some(RunId::new("run_6"))
-        );
-        assert_eq!(
-            parse_child_wake_run_id(&format!("local-question:corr_1:run_7:{hash}"), &child),
-            Some(RunId::new("run_7"))
-        );
-        assert_eq!(
-            parse_child_wake_run_id(&format!("local-question:corr_1:{hash}"), &child),
-            None
-        );
-        assert_eq!(
-            parse_legacy_local_question_hash(&format!("local-question:corr_1:{hash}")),
-            Some(hash.clone())
-        );
-        // Remote and malformed keys must fail closed (None).
-        assert_eq!(
-            parse_child_wake_run_id("remote-report:corr_1:run:run_x:seq:1", &child),
-            None
-        );
-        assert_eq!(
-            parse_child_wake_run_id("remote-complete:corr_1:run_x", &child),
-            None
-        );
-        assert_eq!(
-            parse_child_wake_run_id("local-report:corr_1:seq:1", &child),
-            None
-        );
-        assert_eq!(
-            parse_child_wake_run_id("local-report:corr_1:run:bad:run:key:k", &child),
-            None
-        );
-        assert_eq!(
-            parse_child_wake_run_id("local-question:corr_1:run_7:not_a_sha256", &child),
-            None
-        );
-        assert_eq!(
-            parse_legacy_local_question_hash(&format!("local-question:corr_1:run_7:{hash}")),
-            None
-        );
-    }
-
-    fn accepted(
-        id: &str,
-        from: serde_json::Value,
-        key: &str,
-        extra: serde_json::Value,
-    ) -> LogEvent {
-        let mut v = serde_json::json!({
-            "inputId": id,
-            "from": from,
-            "mode": "followup",
-            "text": "t",
-            "clientRequestId": key,
-        });
-        if let (Some(obj), Some(more)) = (v.as_object_mut(), extra.as_object()) {
-            for (k, val) in more {
-                obj.insert(k.clone(), val.clone());
-            }
-        }
-        LogEvent::InputAccepted(serde_json::from_value(v).unwrap())
-    }
-
-    fn person(id: &str) -> LogEvent {
-        accepted(
-            id,
-            serde_json::json!({"kind": "user"}),
-            &format!("c-{id}"),
-            serde_json::json!({}),
-        )
-    }
-
-    fn remote_report(id: &str) -> LogEvent {
-        accepted(
-            id,
-            serde_json::json!({"kind": "child", "threadId": "thr_remote_peer"}),
-            "remote-report:corr_live:seq:1",
-            serde_json::json!({}),
-        )
-    }
-
-    fn pr_watch(id: &str) -> LogEvent {
-        accepted(
-            id,
-            serde_json::json!({"kind": "system"}),
-            "pr-watch:progress:batch_1",
-            serde_json::json!({}),
-        )
-    }
-
-    fn scheduled(id: &str) -> LogEvent {
-        accepted(
-            id,
-            serde_json::json!({"kind": "system"}),
-            "firing_1",
-            serde_json::json!({}),
-        )
-    }
-
-    fn started(run: &str, inputs: &[&str]) -> LogEvent {
-        LogEvent::RunStarted(goat2_contracts::RunStarted {
-            run_id: RunId::new(run),
-            input_ids: inputs
-                .iter()
-                .map(|i| goat2_contracts::InputId::new(*i))
-                .collect(),
-            generation: 1,
-            engine_ref: None,
-        })
-    }
-
-    fn steered(run: &str, input: &str) -> LogEvent {
-        LogEvent::InputDelivered(goat2_contracts::InputDelivered {
-            input_id: goat2_contracts::InputId::new(input),
-            run_id: RunId::new(run),
-            delivered_as: goat2_contracts::DeliveredAs::Steer,
-            outcome: goat2_contracts::DeliveryOutcome::Accepted,
-        })
-    }
-
-    fn authorized(events: &[LogEvent], allow_child_wakes: bool) -> RunInputProvenance {
-        inspect_run_inputs_in(
-            events.iter(),
-            &RunId::new("run_1"),
-            &std::collections::HashSet::new(),
-            allow_child_wakes,
-        )
-    }
-
-    /// Live coordinator bug: a person's message and a remote report / PR watch update that
-    /// arrives seconds later land in the same run (batched start or steer). The wake is data the
-    /// host relays; it must not strip the person's run of its FullAccess provenance.
-    #[test]
-    fn person_run_with_concurrent_host_wakes_stays_authorized() {
-        let no_deps = RunInputProvenance::Authorized {
-            agent_deps: Vec::new(),
-            child_wake_deps: Vec::new(),
-        };
-        for allow_child_wakes in [false, true] {
-            // Remote report and PR watch update steered into the person's run.
-            let events = [
-                person("in_p"),
-                started("run_1", &["in_p"]),
-                remote_report("in_r"),
-                steered("run_1", "in_r"),
-                pr_watch("in_w"),
-                steered("run_1", "in_w"),
-            ];
-            assert_eq!(authorized(&events, allow_child_wakes), no_deps);
-            // Both batched into the run's start with the person's message.
-            let events = [
-                person("in_p"),
-                remote_report("in_r"),
-                pr_watch("in_w"),
-                started("run_1", &["in_p", "in_r", "in_w"]),
-            ];
-            assert_eq!(authorized(&events, allow_child_wakes), no_deps);
-        }
-    }
-
-    /// The boundary stays: a run with no person input fails closed on remote data, and a person
-    /// run still fails closed on inputs that are not host wakes (a scheduled firing, Slack).
-    #[test]
-    fn wake_only_runs_and_non_wake_untrusted_inputs_still_fail_closed() {
-        for allow_child_wakes in [false, true] {
-            let events = [remote_report("in_r"), started("run_1", &["in_r"])];
-            let result = authorized(&events, allow_child_wakes);
-            if allow_child_wakes {
-                // Classified as a child wake whose owner the caller must verify (it fails there).
-                assert!(matches!(
-                    result,
-                    RunInputProvenance::Authorized { ref child_wake_deps, .. } if child_wake_deps.len() == 1
-                ));
-            } else {
-                assert_eq!(result, RunInputProvenance::Unauthorized);
-            }
-            let events = [pr_watch("in_w"), started("run_1", &["in_w"])];
-            assert_eq!(
-                authorized(&events, allow_child_wakes),
-                RunInputProvenance::Unauthorized
-            );
-            let events = [
-                person("in_p"),
-                started("run_1", &["in_p"]),
-                scheduled("in_s"),
-                steered("run_1", "in_s"),
-            ];
-            assert_eq!(
-                authorized(&events, allow_child_wakes),
-                RunInputProvenance::Unauthorized
-            );
-            let slack = accepted(
-                "in_k",
-                serde_json::json!({
-                    "kind": "slack", "connectionId": "c", "teamId": "t", "channelId": "ch",
-                    "userId": "u", "messageTs": "1", "replyAddress": {"kind": "channel", "channelId": "ch"}
-                }),
-                "slack:c:1",
-                serde_json::json!({}),
-            );
-            let events = [person("in_p"), slack, started("run_1", &["in_p", "in_k"])];
-            assert_eq!(
-                authorized(&events, allow_child_wakes),
-                RunInputProvenance::Unauthorized
-            );
-            // An agent-created input that imitates a wake key is not a host wake.
-            let forged = accepted(
-                "in_f",
-                serde_json::json!({"kind": "system"}),
-                "pr-watch:progress:forged",
-                serde_json::json!({"createdBy": "agent", "creationSource": "mcp"}),
-            );
-            let events = [person("in_p"), forged, started("run_1", &["in_p", "in_f"])];
-            assert_eq!(
-                authorized(&events, allow_child_wakes),
-                RunInputProvenance::Unauthorized
-            );
-        }
-    }
-
-    include!("log_reads_person_run_tests.rs");
-}
+#[path = "log_reads_person_run_tests.rs"]
+mod tests;

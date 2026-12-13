@@ -240,9 +240,10 @@ pub trait ApprovalDesk: Send + Sync {
     /// person-started run on a `FullAccess` person-facing thread, or a run on a dispatched
     /// `FullAccess` child/launched thread whose entire ancestry chain stays `FullAccess`
     /// (non-Plan, non-external, non-scheduled) and whose inputs (and ancestor spawning/sending
-    /// runs) trace back to authorized provenance. Default delegates to [Self::person_started].
+    /// runs) trace back to authorized provenance. Default requires both [Self::full_access] and
+    /// [Self::person_started].
     async fn full_access_run(&self, thread: &ThreadId, run: &RunId) -> bool {
-        self.person_started(thread, run).await
+        self.full_access(thread).await && self.person_started(thread, run).await
     }
     /// Live provenance check for `thread`'s currently active run (used by live preview frames and
     /// live view control so an unauthorized mid-run steer or run switch revokes access immediately

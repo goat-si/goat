@@ -10,18 +10,20 @@ impl crate::cua::live_frames::LiveControlProvider for EngineLiveControlProvider 
     ) -> crate::cua::live_frames::LiveControlSnapshot {
         let engine = &self.0;
         let plan_mode = engine.desk.plan_mode(&watch.thread_id).await;
-        let full_access = engine.desk.full_access(&watch.thread_id).await;
         let run_active = engine.desk.run_active(&watch.thread_id).await
             && engine.activity_handle().is_thread_active(&watch.thread_id);
-        let person_run = match engine.desk.active_run_full_access(&watch.thread_id).await {
+        let full_access_run = match engine.desk.active_run_full_access(&watch.thread_id).await {
             Some(allowed) => allowed,
-            None => engine
-                .live_person_runs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&watch.thread_id)
-                .copied()
-                .unwrap_or(false),
+            None => {
+                engine.desk.full_access(&watch.thread_id).await
+                    && engine
+                        .live_person_runs
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(&watch.thread_id)
+                        .copied()
+                        .unwrap_or(false)
+            }
         };
         let target = engine.resolve_live_target(watch);
         let candidate_key = target
@@ -40,7 +42,7 @@ impl crate::cua::live_frames::LiveControlProvider for EngineLiveControlProvider 
             .is_some_and(|key| engine.desk.is_revoked_pending(&watch.thread_id, key));
         let approved_apps = if target_denied || target_revoked {
             Some(Vec::new())
-        } else if full_access && person_run {
+        } else if full_access_run {
             // Privacy Rule 2: never pass an unrestricted `None` wildcard to the helper; scope
             // live frame capture strictly to the exact bound admitted target app key.
             Some(candidate_key.into_iter().collect())
@@ -253,16 +255,18 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "Permission for this app was revoked or denied.",
             ));
         }
-        let full_access = engine.desk.full_access(thread_id).await;
-        let person_run = match engine.desk.active_run_full_access(thread_id).await {
+        let full_access_run = match engine.desk.active_run_full_access(thread_id).await {
             Some(allowed) => allowed,
-            None => engine
-                .live_person_runs
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(thread_id)
-                .copied()
-                .unwrap_or(false),
+            None => {
+                engine.desk.full_access(thread_id).await
+                    && engine
+                        .live_person_runs
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(thread_id)
+                        .copied()
+                        .unwrap_or(false)
+            }
         };
         let explicitly_approved = engine
             .live_approved
@@ -270,7 +274,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             .unwrap_or_else(|e| e.into_inner())
             .get(thread_id)
             .is_some_and(|apps| apps.contains(&candidate_key));
-        if !(explicitly_approved || (full_access && person_run)) {
+        if !(explicitly_approved || full_access_run) {
             return Err(LiveViewControlError::new(
                 "not_allowed",
                 "This app is not approved for live view control on this thread.",
@@ -496,18 +500,20 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             .get(thread_id)
             .is_some_and(|apps| apps.contains(&target.app_key));
         if !explicitly_approved {
-            let full_access = engine.desk.full_access(thread_id).await;
             let active_allowed = match engine.desk.active_run_full_access(thread_id).await {
                 Some(allowed) => allowed,
-                None => engine
-                    .live_person_runs
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(thread_id)
-                    .copied()
-                    .unwrap_or(false),
+                None => {
+                    engine.desk.full_access(thread_id).await
+                        && engine
+                            .live_person_runs
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(thread_id)
+                            .copied()
+                            .unwrap_or(false)
+                }
             };
-            if !(full_access && active_allowed) {
+            if !active_allowed {
                 engine.live_control_state.revoke_thread(thread_id);
                 return Err(LiveViewControlError::new(
                     "not_allowed",

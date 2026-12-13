@@ -84,7 +84,7 @@ pub(super) async fn handle_computer_use_request(
     // thread-scoped `@App` / `@Window` mention admission for bound scheduled / follow-up runs on
     // the same FullAccess thread (#4443).
     let full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
-    let full_access = full_access_thread && caller_full_access_cua_run(host, caller).await;
+    let full_access = caller_full_access_cua_run(host, caller).await;
 
     let mut unapproved = Vec::new();
     let mut mention_admitted_apps = Vec::new();
@@ -342,19 +342,21 @@ pub(super) async fn handle_computer_use_foreground_request(
             false,
         ),
         CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => granted_ok(),
-        CuaRequestState::None if full_access => {
-            if caller_full_access_cua_run(host, caller).await {
+        state @ (CuaRequestState::None | CuaRequestState::Open(_) | CuaRequestState::ClosedAt(_)) => {
+            if full_access && caller_full_access_cua_run(host, caller).await {
                 return granted_ok();
             }
-            open_card(0)
+            match state {
+                CuaRequestState::Open(existing_id) => needs_foreground_human(
+                    existing_id,
+                    "Allow GOAT foreground computer use?".to_owned(),
+                    expires_at.clone(),
+                ),
+                CuaRequestState::None => open_card(0),
+                CuaRequestState::ClosedAt(n) => open_card(n.saturating_add(1)),
+                CuaRequestState::Decided(_) => unreachable!(),
+            }
         }
-        CuaRequestState::Open(existing_id) => needs_foreground_human(
-            existing_id,
-            "Allow GOAT foreground computer use?".to_owned(),
-            expires_at.clone(),
-        ),
-        CuaRequestState::None => open_card(0),
-        CuaRequestState::ClosedAt(n) => open_card(n.saturating_add(1)),
     }
 }
 
@@ -515,7 +517,7 @@ pub(super) async fn handle_computer_use_update(
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
     let mut full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
-    let mut full_access = full_access_thread && caller_full_access_cua_run(host, caller).await;
+    let mut full_access = caller_full_access_cua_run(host, caller).await;
 
     if requested_apps.is_empty() {
         return SurfaceResult::ok(json!({

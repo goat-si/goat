@@ -422,7 +422,7 @@ fn classify_type_secret_reply(envelope: &Value) -> StepOutcome {
 }
 
 impl CuaAppEngine {
-    async fn prepare_secret_fill_context(
+    pub(super) async fn prepare_secret_fill_context(
         &self,
         inner: &mut Inner,
         ctx: &AppCallCtx,
@@ -456,8 +456,7 @@ impl CuaAppEngine {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             let explicit_foreground = !inner.foreground_ended.contains(&run_key)
                 && self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await;
-            let full_access_foreground = self.desk.full_access(&ctx.thread).await
-                && self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
+            let full_access_foreground = self.desk.full_access_run(&ctx.thread, &ctx.run_id).await
                 && !self.desk.foreground_denied(&ctx.thread, &ctx.run_id).await;
             if !(explicit_foreground || full_access_foreground) {
                 return Err(not_sent(
