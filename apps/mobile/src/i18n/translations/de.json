@@ -3786,5 +3786,7 @@
   "138db1629c59a68a": "GOAT konnte beim Start seine Labs-Einstellungen nicht aktualisieren, daher sind Labs-Funktionen bis zum nächsten Start aus.",
   "b60ef0a6a84c7814": "Zeigt Threads in der eigenen Listenansicht des Telefons für flüssigeres Scrollen. Threads mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste.",
   "416aa9c2ac694d85": "Zeigt GOAT Bot-Chats in der eigenen Listenansicht des Telefons. Chats mit Inhalten, die sie noch nicht darstellen kann, behalten die Standardliste.",
-  "f06c85816552a6b0": "Öffnet eine sichere Browser-Anmeldung und bringt dich nach Abschluss zurück zu GOAT. Neue Telefone erfordern eine 1-Klick-Genehmigung auf dem Desktop. Die QR-Kopplung unten funktioniert jederzeit ohne Konto."
+  "f06c85816552a6b0": "Öffnet eine sichere Browser-Anmeldung und bringt dich nach Abschluss zurück zu GOAT. Neue Telefone erfordern eine 1-Klick-Genehmigung auf dem Desktop. Die QR-Kopplung unten funktioniert jederzeit ohne Konto.",
+  "08edb0dc001ce135": "Aktuelle Runde von {title} stoppen",
+  "a7e42e3b7cd67a47": "Aktuelle Runde von {title} wird gestoppt"
 }
