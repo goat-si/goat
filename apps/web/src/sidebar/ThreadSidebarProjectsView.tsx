@@ -82,23 +82,23 @@ function bucketArtifacts(
 
 const COLLAPSED_PROJECTS_STORAGE_KEY = "goat2:sidebar:collapsed-projects";
 
-function readCollapsedProjects(): ReadonlySet<string> {
+function readCollapsedProjects(): ReadonlySet<string> | null {
   try {
-    if (typeof window === "undefined" || typeof window.localStorage === "undefined") return new Set();
+    if (typeof window === "undefined" || typeof window.localStorage === "undefined") return null;
     const raw = window.localStorage.getItem(COLLAPSED_PROJECTS_STORAGE_KEY);
-    if (!raw) return new Set();
+    if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return new Set();
+    if (!Array.isArray(parsed)) return null;
     return new Set(parsed.filter((item): item is string => typeof item === "string"));
   } catch {
-    return new Set();
+    return null;
   }
 }
 
-function writeCollapsedProjects(collapsed: ReadonlySet<string>): void {
+function writeCollapsedProjects(collapsed: ReadonlySet<string>, largeList: boolean): void {
   try {
     if (typeof window === "undefined" || typeof window.localStorage === "undefined") return;
-    if (collapsed.size === 0) {
+    if (collapsed.size === 0 && !largeList) {
       window.localStorage.removeItem(COLLAPSED_PROJECTS_STORAGE_KEY);
     } else {
       window.localStorage.setItem(COLLAPSED_PROJECTS_STORAGE_KEY, JSON.stringify([...collapsed]));
@@ -321,9 +321,8 @@ export function ThreadSidebarProjectsView({
 }: ThreadSidebarProjectsViewProps) {
   const webT = useWebT();
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
-  const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => readCollapsedProjects());
-  // Persist only what React committed: an updater may run twice or be thrown away with an abandoned render.
-  useEffect(() => writeCollapsedProjects(collapsedKeys), [collapsedKeys]);
+  const [savedKeys, setCollapsedKeys] = useState(readCollapsedProjects);
+  const collapsedKeys = savedKeys ?? new Set<string>();
   const localBudgets = useProjectBudgets();
   const limits = budgets ?? localBudgets;
   const [localSnoozedOpen, setLocalSnoozedOpen] = useState(false);
@@ -341,8 +340,8 @@ export function ThreadSidebarProjectsView({
     // back on its preview, so opening it again lists the short list. New threads arriving while it is open leave it alone.
     if (!bucketCollapsed(collapsedKeys, bucket)) limits.reset([bucket]);
     setCollapsedKeys((current) => {
-      const next = new Set(current);
-      if (bucketCollapsed(current, bucket)) expandBucket(next, bucket);
+      const next = new Set(current ?? []);
+      if (bucketCollapsed(next, bucket)) expandBucket(next, bucket);
       else next.add(projectKey);
       return next;
     });
@@ -539,6 +538,17 @@ export function ThreadSidebarProjectsView({
     ),
   ];
 
+  // A large workspace starts with at most three previews. Keep explicit choices,
+  // including Expand all, through reordering, filtering and remounts.
+  const largeList = orderedBuckets.length > 3;
+  if (savedKeys === null && largeList && scopedKeys === null && (pages.length > 3 || roots.length > 30)) {
+    setCollapsedKeys(new Set(orderedBuckets.slice(3).map(bucket => bucket.key)));
+  }
+  const rememberOpen = largeList || scopedKeys !== null;
+  useEffect(() => {
+    if (savedKeys !== null) writeCollapsedProjects(savedKeys, rememberOpen);
+  }, [savedKeys, rememberOpen]);
+
   for (const bucket of orderedBuckets) {
     sortSettledSidebarThreads(bucket.threads, cardByKey, keyOf, sidebarThreadSortOrder);
   }
@@ -624,7 +634,7 @@ export function ThreadSidebarProjectsView({
   const toggleAllProjects = () => {
     if (allVisibleCollapsed) {
       setCollapsedKeys((current) => {
-        const next = new Set(current);
+        const next = new Set(current ?? []);
         for (const bucket of orderedBuckets) expandBucket(next, bucket);
         return next;
       });
@@ -632,7 +642,7 @@ export function ThreadSidebarProjectsView({
     }
     limits.reset(orderedBuckets);
     setCollapsedKeys((current) => {
-      const next = new Set(current);
+      const next = new Set(current ?? []);
       for (const key of visibleBucketKeys) next.add(key);
       return next;
     });

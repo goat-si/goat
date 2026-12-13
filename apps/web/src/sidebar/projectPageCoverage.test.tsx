@@ -84,3 +84,43 @@ it("fills both filtered members to the preference even when the union is large e
     restore[Symbol.dispose]();
   }
 });
+
+it("does not open every large project on first visit or request pages from untouched groups", async () => {
+  const restore = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarThreadPreviewCount: 15 });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const ids = ["one", "two", "three", "four", "five"];
+  const all = sidebarProjectGroupsOf(environmentProjectsOf(ids.map(id => ({
+    ...projects[2]!, id, title: id, workspaceRoot: "/work/" + id,
+  }))), { grouping: { sidebarProjectGroupingMode: "repository", sidebarProjectGroupingOverrides: {} }, sortOrder: "manual" });
+  const cards = new Map(ids.flatMap(id => rows(id, 0, 10)).map(card => [card.id, card]));
+  const requests: ProjectCardRequest[] = [];
+  const pager = new ProjectCardPager(async request => {
+    requests.push(request);
+    if (request.kind !== "next") throw new Error("unexpected request");
+    return { cards: [], pages: [{ projectId: request.projectId, before: "30", remaining: 970, totalCount: 1000 }] };
+  }, () => {});
+  pager.replace(ids.map(projectId => ({ projectId, before: "10", remaining: 990, totalCount: 1000 })));
+  function View() {
+    const pages = useSidebarPages(pager);
+    const index = Object.fromEntries(cards);
+    return <ThreadSidebarProjectsView roots={[...cards.values()].map(card => cardShell(card, index)!)}
+      pinnedRows={[]} projectGroups={all} scopedKeys={null} pager={pager} pages={pages} cardByKey={cards}
+      activeRootKey="five9" sidebarThreadSortOrder="updated_at" keyOf={thread => thread.id}
+      sectionOf={() => "settled"} renderRow={thread => <li key={thread.id} data-id={thread.id}>{thread.title}</li>} />;
+  }
+  try {
+    await act(async () => root.render(<View />));
+    const openCount = () => host.querySelectorAll('[data-project-group-toggle][aria-expanded="true"]').length;
+    expect(openCount()).toBe(3);
+    expect(host.querySelector('[data-id="five9"]')).toBeTruthy();
+    expect(requests).toHaveLength(3);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-project-group-toggle][aria-expanded="false"]')!.click());
+    expect(openCount()).toBe(4);
+    expect(requests).toHaveLength(4);
+  } finally {
+    act(() => root.unmount());
+    localStorage.removeItem("goat2:sidebar:collapsed-projects");
+    restore[Symbol.dispose]();
+  }
+});
