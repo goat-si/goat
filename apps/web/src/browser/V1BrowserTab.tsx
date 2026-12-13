@@ -1,4 +1,4 @@
-import { useLatestRef } from "../lib/useLatest";
+import { useLatestRef, useStableCallback } from "../lib/useLatest";
 import { useWebT } from "../i18n/index";
 // GOAT 2 right-panel Browser tab body.
 // Renders navigation and address bar chrome (with trailing menu and Ask button), mounts the
@@ -62,6 +62,7 @@ import { BrowserFindBar } from "./BrowserFindBar";
 import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { PreviewUnreachable } from "./PreviewUnreachable";
+import { resetPreviewAutoRetry } from "./previewAutoRetry.ts";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { handlePreviewCapture } from "./previewCapture";
 import { addThreadPreviewAnnotation } from "./threadPreviewAnnotations";
@@ -235,6 +236,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const handleSubmitUrl = async (next: string) => {
     try {
       const resolved = resolveAddressBarInput(next, resolveSearchUrlTemplate(getClientSettings()));
+      if (runtimeTabId) resetPreviewAutoRetry(runtimeTabId);
       await navigateToResolvedUrl(resolved);
       recordVisitForThread(threadRef, resolved);
     } catch (error) {
@@ -244,15 +246,24 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const handleRefresh = () => {
     if (previewBridge && runtimeTabId) void previewBridge.refresh(runtimeTabId).catch(() => undefined);
   };
+  const clearAutoRetryRef = useStableCallback((node: HTMLSpanElement | null) => {
+    if (node && runtimeTabId) resetPreviewAutoRetry(runtimeTabId);
+  });
   const handleStopLoading = () => {
     if (runtimeTabId) void previewBridge?.stopLoading?.(runtimeTabId).catch(() => undefined);
   };
   const canStopLoading = Boolean(previewBridge?.stopLoading);
   const handleBack = () => {
-    if (previewBridge && runtimeTabId) void previewBridge.goBack(runtimeTabId).catch(() => undefined);
+    if (previewBridge && runtimeTabId) {
+      resetPreviewAutoRetry(runtimeTabId);
+      void previewBridge.goBack(runtimeTabId).catch(() => undefined);
+    }
   };
   const handleForward = () => {
-    if (previewBridge && runtimeTabId) void previewBridge.goForward(runtimeTabId).catch(() => undefined);
+    if (previewBridge && runtimeTabId) {
+      resetPreviewAutoRetry(runtimeTabId);
+      void previewBridge.goForward(runtimeTabId).catch(() => undefined);
+    }
   };
   const handleZoomIn = () => {
     if (previewBridge && runtimeTabId) void previewBridge.zoomIn(runtimeTabId).catch(() => undefined);
@@ -264,7 +275,10 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     if (previewBridge && runtimeTabId) void previewBridge.resetZoom(runtimeTabId).catch(() => undefined);
   };
   const handleHardReload = () => {
-    if (previewBridge && runtimeTabId) void previewBridge.hardReload(runtimeTabId).catch(() => undefined);
+    if (previewBridge && runtimeTabId) {
+      resetPreviewAutoRetry(runtimeTabId);
+      void previewBridge.hardReload(runtimeTabId).catch(() => undefined);
+    }
   };
   const handleOpenDevTools = () => {
     if (previewBridge && runtimeTabId) void previewBridge.openDevTools(runtimeTabId).catch(() => undefined);
@@ -664,6 +678,14 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         {snapshot && desktopOverlay ? (
           <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
         ) : null}
+        {runtimeTabId && (navStatus._tag === "Success" || navStatus._tag === "Idle") ? (
+          <span
+            key={`retry-clear:${runtimeTabId}:${navStatus._tag}`}
+            ref={clearAutoRetryRef}
+            aria-hidden="true"
+            hidden
+          />
+        ) : null}
         {navStatus._tag === "LoadFailed" ? (
           <div className="absolute inset-0 z-10 bg-background">
             <PreviewUnreachable
@@ -671,6 +693,11 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
               code={navStatus.code}
               description={navStatus.description}
               onReload={handleRefresh}
+              autoRetry={
+                runtimeTabId
+                  ? { scopeKey: runtimeTabId, active: visible, loading }
+                  : undefined
+              }
             />
           </div>
         ) : null}
