@@ -50,6 +50,12 @@ export function useAndroid24HourClock(): boolean | undefined {
         setIs24Hour(next);
       });
     };
+    // Re-seed cache if a prior keyed unmount (e.g. thread-to-thread switch) cleared it before this
+    // mount effect ran; otherwise onChange() would overwrite is24Hour with undefined.
+    if (!clockInitialized) {
+      cached24HourClock = readSystem24HourClock();
+      clockInitialized = true;
+    }
     clockListeners.add(onChange);
     // Sync in case another consumer refreshed cached24HourClock between render and effect mount.
     onChange();

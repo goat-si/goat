@@ -101,19 +101,22 @@ Both R1 reviewers (`codex / anthropic/claude-opus-5-5` and `antigravity / gemini
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/e7099854` | ResumeFreeze-L3 | React tree, state stores, `App.tsx`, workspace/home/threads/goat-bot | Baseline `ee3d6f25e56d0a0e408ecd6c4c62235187f77718`; C-Gate R1 at `83bdcf663c7ce0e7a4c80659f7c187ef759f9de1`; C-Gate R1 fixes committed next (2026-12-14) |
+| `goat/e7099854` | ResumeFreeze-L3 | React tree, state stores, `App.tsx`, workspace/home/threads/goat-bot | Baseline `ee3d6f25e56d0a0e408ecd6c4c62235187f77718`; C-Gate R1 `83bdcf663c7ce0e7a4c80659f7c187ef759f9de1`; C-Gate R2 `fdb4172911100646cba0a73b52c24b143a2972ef`; R2 fixes committed as final PR head (2026-12-14) |
 
 ## Verification Proofs
 - **Phase P + Dual A-Gate (R1 & R2):** Both Opus 5.5 and Gemini 4 Neon audited the design; all P0/P1/P2 findings resolved.
-- **Dual C-Gate R1 (2x independent `antigravity / gemini-4-neon` reviewers per owner directive):** Resolved 1 P0 (sub-minute duration snooze 50ms spin loop), 8 P1s (asymmetric leave/return in draft flush & feed return landing, Android `blur` mid-resume & late `attach()` flag notification, hidden-tab re-renders & unconditional `useAppActive()` clocks in Home/Sidebar/Bots, Split View `HomeRouteScreen` & retained `LibraryTabScreen` visibility, `WorkspaceRootScreen` `useEffectEvent` prop, stale Android 24h clock after unmount), and P2 cleanups (`pinnedBots` structural equality, `Object.hasOwn`, `unknown` initial state, `widgetWebViewLru` epoch, top-of-file import).
-- **Touched Mobile Test Suites + All 4 Guard Suites (fresh after C-Gate R1 fixes):**
-  - `pnpm --filter @goat/mobile test src/state src/features/workspace src/features/home src/features/threads src/features/goat-bot src/reactCompilerCoverage.test.ts src/colorClassCoverage.test.ts src/startupModuleGraph.test.ts src/hermesRuntimeSafety.test.ts`
-  - Result: **501 / 501 test files passed, 5,515 / 5,515 tests passed, 0 failures, 0 skips** (including `reactCompilerCoverage`: 1,987/1,987, `colorClassCoverage`, `startupModuleGraph`, `hermesRuntimeSafety`, plus all new regression tests in `foreground-resume-coordinator.test.tsx`, `use-visible-atom-value.test.tsx`, `resume-freeze-regression.test.tsx`, and `use-composer-drafts.test.ts`).
-- **Workspace Typecheck (fresh):** `pnpm -r typecheck` -> exit `0` across all 22 workspace packages.
+- **Dual C-Gate R1 & R2 (2x independent `antigravity / gemini-4-neon` reviewers per owner directive):**
+  - R1: Resolved 1 P0 (sub-minute duration snooze 50ms spin loop), 8 P1s (asymmetric leave/return in draft flush & feed return landing, Android `blur` mid-resume & late `attach()` flag notification, hidden-tab re-renders & unconditional `useAppActive()` clocks in Home/Sidebar/Bots, Split View `HomeRouteScreen` & retained `LibraryTabScreen` visibility, `WorkspaceRootScreen` `useEffectEvent` prop, stale Android 24h clock after unmount), and P2 cleanups (`pinnedBots` structural equality, `Object.hasOwn`, `unknown` initial state, `widgetWebViewLru` epoch, top-of-file import).
+  - R2: Verified all R1 P0/P1/P2 fixes clean; resolved both narrow R2 delta findings: (1) `use-visible-atom-value.ts` `{ visible, paused }` React state with `readCurrentPauseState` updater (`[visible]`-only effect deps), directly verified via Metro Babel + React Compiler (`supportsReactCompiler: true`) output showing `var paused = pauseState.paused; var active = visible && !paused;` with zero `visible`-only memoization; (2) `useMessageTimeFormatter.ts` re-seeding `cached24HourClock` inside `useEffect` when `!clockInitialized` so keyed Android remounts (thread-to-thread switches) never clobber `is24Hour` to `undefined`, proven by keyed-swap regression test.
+- **Touched Mobile Test Suites + All 4 Guard Suites (fresh):**
+  - Full touched suites (`src/state`, `src/features/workspace`, `src/features/home`, `src/features/threads`, `src/features/goat-bot`, plus all 4 guard suites) on R1-fix head: **501 / 501 test files passed, 5,515 / 5,515 tests passed, 0 failures, 0 skips**.
+  - Regression + all 4 guard suites fresh on final head (`use-visible-atom-value.test.tsx`, `resume-freeze-regression.test.tsx`, `foreground-resume-coordinator.test.tsx`, `use-composer-drafts.test.ts`, `home-route-visibility*.test.tsx`, `reactCompilerCoverage.test.ts` `1,987/1,987`, `hermesRuntimeSafety.test.ts`, `colorClassCoverage.test.ts`, `startupModuleGraph.test.ts`): **10 / 10 test files passed, 2,146 / 2,146 tests passed, 0 failures**.
+- **Typecheck (fresh):** `pnpm -r typecheck` -> exit `0` across all 22 workspace packages; `pnpm --filter @goat/mobile typecheck` -> exit `0` on final head.
 - **Lint (fresh):** `pnpm lint:oxlint` -> `Found 0 warnings and 0 errors` across 12,340 files.
 - **Ratchets (fresh):** `pnpm check:ratchets` -> exit `0` (`mobile-file-lines-over-1000: 26/26`, `non-null-assertions: 0/0`, `casts-to-any: 0/0`, `frontend-layer-violations: 0/0`).
+- **Discipline Check (fresh):** `node scripts/check-discipline.ts ee3d6f25e56d0a0e408ecd6c4c62235187f77718 HEAD` -> `discipline: 0 finding(s)`.
 - **Disk Preflight:** `scripts/disk-preflight.sh` -> ok (`154 GB free`, kache 2.4.0 ok).
-- `NOT RUN:` real-device Hermes sampling profile / live iOS or Android device timing measurement (no physical device attached to this lane; deterministic render-count, recomputation-count, listener-count, flush-count, and phase-ordering tests prove all L3 invariants).
+- `NOT RUN:` real-device Hermes sampling profile / live iOS or Android device timing measurement (no physical device attached to this lane; deterministic render-count, recomputation-count, listener-count, flush-count, Metro React Compiler output inspection, and phase-ordering tests prove all L3 invariants).
 
 ## Open Gaps
-- Dual C-Gate R2 sign-off on committed fix commit before Phase D PR open and Fast CI watch.
+- Phase D Ready PR open (`0 ci:* labels`, Release Freeze active — do not merge) and Fast CI green watch.

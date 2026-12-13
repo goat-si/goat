@@ -23,37 +23,54 @@ function readOptionalExport<T, K extends keyof T>(mod: T, key: K): T[K] | undefi
 
 const REGISTRY_CONTEXT = readOptionalExport(AtomReact, "RegistryContext");
 
+interface PauseState {
+  readonly visible: boolean;
+  readonly paused: boolean;
+}
+
+function readPauseState(visible: boolean): PauseState {
+  return {
+    visible,
+    paused: visible && foregroundResumeCoordinator.isBackgroundRenderPaused(),
+  };
+}
+
 function useAtomValueWhileVisibleWithRegistry<A>(
   atom: Atom.Atom<A>,
   visible: boolean,
   registryContext: Context<AtomRegistry.AtomRegistry>,
 ): A {
   const registry = useContext(registryContext);
-  // Only visible consumers subscribe to background-pause transitions; hidden screens hold 0
-  // subscriptions and perform 0 re-renders across background, Frame 0, and afterPaint.
-  const [, setPauseRevision] = useState(0);
-  const paused = visible && foregroundResumeCoordinator.isBackgroundRenderPaused();
-  const observedPausedRef = useRef(paused);
+  // Store `{ visible, paused }` in React state and read the coordinator inside state updaters
+  // (matching lib/clock.ts) so Metro's React Compiler never caches `paused` solely on `visible`
+  // while hidden (`visible === false`) consumers hold zero coordinator subscriptions.
+  const readCurrentPauseState = () => readPauseState(visible);
+  const [pauseState, setPauseState] = useState<PauseState>(readCurrentPauseState);
+  if (pauseState.visible !== visible) {
+    setPauseState(readCurrentPauseState);
+  }
+  const paused = pauseState.paused;
 
   // oxlint-disable-next-line goat/react-effect-budget -- pauses visible external store subscriptions while backgrounded and unfreezes on afterPaint via startTransition; no-ops while hidden
   useEffect(() => {
     if (!visible) return;
     const sync = () => {
       const nextPaused = foregroundResumeCoordinator.isBackgroundRenderPaused();
-      if (observedPausedRef.current === nextPaused) return;
-      observedPausedRef.current = nextPaused;
       if (nextPaused) {
-        setPauseRevision((revision) => revision + 1);
+        setPauseState((prev) =>
+          prev.visible && prev.paused ? prev : { visible: true, paused: true },
+        );
       } else {
         startTransition(() => {
-          setPauseRevision((revision) => revision + 1);
+          setPauseState((prev) =>
+            prev.visible && !prev.paused ? prev : { visible: true, paused: false },
+          );
         });
       }
     };
-    observedPausedRef.current = paused;
     sync();
     return foregroundResumeCoordinator.subscribeBackgroundRenderPaused(sync);
-  }, [visible, paused]);
+  }, [visible]);
 
   const active = visible && !paused;
   const held = useRef<{

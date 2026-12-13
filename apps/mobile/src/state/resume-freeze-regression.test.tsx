@@ -420,14 +420,21 @@ describe("ResumeFreeze-L3 regression proofs", () => {
     }
 
     const root1 = createRoot(document.createElement("div"));
-    act(() => root1.render(<ClockProbe />));
+    act(() => root1.render(<ClockProbe key="t1" />));
     expect(seen.at(-1)).toBe(true);
+
+    // Keyed remount in the same root (e.g., Android thread-to-thread switch): t1 cleanup runs before
+    // t2 mount effect and must NEVER overwrite is24Hour with undefined.
+    act(() => root1.render(<ClockProbe key="t2" />));
+    expect(seen.at(-1)).toBe(true);
+    expect(seen.includes(undefined)).toBe(false);
+
     act(() => root1.unmount());
 
     // System setting changes while zero consumers are mounted.
     expoClockMock.is24Hour = false;
     const root2 = createRoot(document.createElement("div"));
-    act(() => root2.render(<ClockProbe />));
+    act(() => root2.render(<ClockProbe key="t3" />));
     expect(seen.at(-1)).toBe(false);
     act(() => root2.unmount());
     rnPlatformMock.os = "ios";
