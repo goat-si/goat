@@ -25,7 +25,18 @@ exit 1
 
 fn write_executable(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, body).unwrap();
+    // Written by a separate process: a sibling test thread forking while this process held the
+    // file open for writing would make running it fail with "text file busy" (ETXTBSY), which the
+    // version check reports as a launch failure instead of the loader's own error.
+    let src = path.with_extension("src");
+    std::fs::write(&src, body).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg(&src)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::remove_file(&src).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -75,8 +86,7 @@ async fn version_check_reports_plain_exit_code_and_spawn_failure() {
     );
 
     let garbage = dir.path().join("not-an-executable");
-    write_executable(&garbage, "");
-    std::fs::write(&garbage, [0x7f, b'E', b'L', b'F', 0, 0, 0, 0]).unwrap();
+    write_executable(&garbage, "\u{7f}ELF\0\0\0\0");
     let err = SystemProvisionOps
         .read_sidecar_version(&garbage)
         .await
