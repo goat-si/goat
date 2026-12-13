@@ -73,18 +73,14 @@ const LazyGoatBotNativeFeed = lazy(() =>
 import { GoatBotConnectionSweep } from "./GoatBotConnectionSweep";
 import { MobileProactiveBriefingCard } from "./MobileProactiveBriefingCard";
 import { matchesProactiveBotId, useMobileProactiveState } from "./proactiveClient";
-import { PoolFailoverBanner } from "./pool/PoolFailoverBanner";
+import { PoolFailoverBanner, useHasVisiblePoolFailover } from "./pool/PoolFailoverBanner";
 import { MobileBotChatSwitcher, useMobileBotChatTabs, type MobileBotChatTabRun } from "./MobileBotChatSwitcher";
-import { MobileBotTagBar } from "./MobileBotTagBar";
 import { GoatBotComposerPane, type GoatBotComposerPaneHandle } from "./GoatBotComposerPane";
 import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
-import { useGoatBotDraftOwner } from "./useGoatBotDraftOwner";
 import {
   buildGoatBotFilesReplies,
   goatBotChatItemType,
-  selectActiveRosterBots,
-  selectTopTagBarBots,
-  type GoatBotTagTarget,
+  selectBotTriggerTargets,
 } from "./goatBotAtTag";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
@@ -296,17 +292,22 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   }, []);
   const rosterBots = props.rosterBots ?? EMPTY_ROSTER_BOTS;
   const currentBotId = member ? String(member.botId) : String(props.main?.botId ?? MAIN_BOT_ID);
-  const activeRosterBots = useMemo(() => selectActiveRosterBots(rosterBots), [rosterBots]);
-  const topTagBarBots = useMemo(
-    () => selectTopTagBarBots(rosterBots, currentBotId),
+  const triggerBots = useMemo(
+    () => selectBotTriggerTargets(rosterBots, currentBotId),
     [rosterBots, currentBotId],
   );
-  const triggerBots = topTagBarBots.length > 0 ? topTagBarBots : activeRosterBots;
-  const showTopTagBar = taskId === undefined && topTagBarBots.length >= 2;
-  const showChatSwitcher = Boolean(
+  const chatTabsEnabled = Boolean(
     chatBot && chatTabs && (session.chatTabsSupported || chatTabs.supported),
   );
+  const showChatSwitcher = Boolean(chatTabsEnabled && chatTabs && chatTabs.chats.length > 1);
+  const onNewChat = chatTabsEnabled && chatTabs ? chatTabs.open : undefined;
+  const newChatDisabled = Boolean(chatTabs?.busy);
+  const reopenChat =
+    chatTabsEnabled && chatTabs && chatTabs.canReopen
+      ? { disabled: chatTabs.busy, onPress: chatTabs.reopen }
+      : null;
   const proactiveEnvId = member === null && !taskId ? session.historyEnvironmentId : null;
+  const hasPoolFailover = useHasVisiblePoolFailover(proactiveEnvId);
   const proactiveState = useMobileProactiveState(proactiveEnvId);
   const mainBotId = String(props.main?.botId ?? MAIN_BOT_ID);
   const hasUnreadProactiveBriefing =
@@ -323,49 +324,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     member?.state === "deleted" ||
     hasBanner ||
     Boolean(homeError) ||
-    showTopTagBar ||
     showChatSwitcher ||
+    hasPoolFailover ||
     hasUnreadProactiveBriefing;
   const topChromeInset =
     Platform.OS === "android" ? insets.top : hasIosTopChrome ? topInset : 0;
   const feedTopOverlayOffset = Platform.OS === "ios" && !hasIosTopChrome ? topInset : 0;
-  const [taggedBotId, setTaggedBotId] = useState<string | null>(null);
-  useGoatBotDraftOwner(
-    {
-      botId: member?.botId ?? null,
-      taskId: taskId ?? null,
-      environmentId: session.sendEnvironmentId,
-      threadId: session.sendThreadId,
-    },
-    () => setTaggedBotId(null),
-  );
-  const taggedBot = useMemo(
-    () =>
-      !showTopTagBar || taggedBotId === null
-        ? null
-        : (topTagBarBots.find((entry) => entry.botId === taggedBotId) ?? null),
-    [showTopTagBar, topTagBarBots, taggedBotId],
-  );
-  const toggleTagBot = useCallback((botId: string) => {
-    setTaggedBotId((current) => (current === botId ? null : botId));
-  }, []);
-  const pinTagBot = useCallback((botId: string) => {
-    setTaggedBotId(botId);
-  }, []);
-  const clearTaggedBot = useCallback(() => {
-    setTaggedBotId(null);
-  }, []);
-  const switchToBot = useCallback(
-    (target: GoatBotTagTarget) => {
-      setTaggedBotId(null);
-      composerPaneRef.current?.dismiss();
-      selectDetail({
-        name: "GoatBot",
-        params: target.role === "member" ? { botId: target.botId } : {},
-      });
-    },
-    [selectDetail],
-  );
   // The home sheet never opens over a keyboard left up behind it.
   const openHome = useCallback(() => {
     composerPaneRef.current?.dismiss();
@@ -842,10 +806,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             imageCrop={botAvatarCrop}
             accent={accent}
             onPress={taskId ? undefined : openHome}
+            onNewChat={onNewChat}
+            newChatDisabled={newChatDisabled}
+            trailingItemCount={(reopenChat ? 1 : 0) + (findKey !== null ? 1 : 0)}
             conversation={conversation}
           />
         ) : null}
-        <BotFindHeaderButton findKey={findKey} />
+        <BotFindHeaderButton findKey={findKey} reopenChat={reopenChat} />
         <View style={{ paddingTop: topChromeInset }}>
           <MobileBotWork
             taskId={taskId}
@@ -878,8 +845,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 />
               ) : null
             }
-            chipTrailing={<BotFindChipButton findKey={findKey} />}
+            chipTrailing={<BotFindChipButton findKey={findKey} reopenChat={reopenChat} />}
             onBack={canGoBack ? onAndroidBack : undefined}
+            onNewChat={onNewChat}
+            newChatDisabled={newChatDisabled}
             visible={props.visible}
             seen={props.seen ?? props.visible}
             onOpenTask={onSelectTask}
@@ -1001,16 +970,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           >
             {homeError}
           </Text>
-        ) : null}
-        {showTopTagBar ? (
-          <MobileBotTagBar
-            bots={topTagBarBots}
-            currentBotId={currentBotId}
-            taggedBotId={taggedBot?.botId ?? null}
-            onToggleTag={toggleTagBot}
-            onClearTag={clearTaggedBot}
-            onSwitchBot={switchToBot}
-          />
         ) : null}
         {chatBot && chatTabs ? <MobileBotChatSwitcher bot={chatBot} tabs={chatTabs} hostSupports={session.chatTabsSupported} /> : null}
         <MobileGoatBotAlertRequest
@@ -1161,8 +1120,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           taskChips={session.taskChips}
           paddingStyle={composerPaddingStyle}
           triggerBots={triggerBots}
-          taggedBot={taggedBot}
-          onTagBotById={showTopTagBar ? pinTagBot : undefined}
           onSend={session.onSend}
           onAnswer={onAnswer}
           turnStop={turnStop.composer}

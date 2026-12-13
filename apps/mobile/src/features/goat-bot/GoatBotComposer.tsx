@@ -8,6 +8,7 @@ import Animated, { FadeOut, ReduceMotion } from "react-native-reanimated";
 
 import { ComposerActionButton } from "../../components/ComposerToolbar";
 import { useSafeGT } from "../../i18n/safeGT";
+import type { ComposerBotMentionTarget } from "../../lib/composerBotMentions";
 import { MOBILE_COMPOSER } from "../../lib/designTokens";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
@@ -78,12 +79,12 @@ export function GoatBotComposer(props: {
   /** Its bottom padding, which follows the keyboard. */
   readonly paddingStyle: ComponentProps<typeof Animated.View>["style"];
   /**
-   * What `$` (skills), `@` (threads, machines) and `/` (commands) suggest while typing; absent where
-   * the box offers no suggestions.
+   * What `$` (skills), `@` (bots, threads, machines) and `/` (commands) suggest while typing;
+   * absent where the box offers no suggestions.
    */
   readonly triggerSources?: GoatBotTriggerSources | null | undefined;
-  /** Called when the person picks a `@bot` suggestion at the start of the message. */
-  readonly onSelectBotSuggestion?: ((botId: string) => void) | undefined;
+  /** Active bots rendered as inline bot avatar chips when `@<handle>` is typed in the composer. */
+  readonly botMentions?: ReadonlyArray<ComposerBotMentionTarget> | undefined;
   /** The cards above the surface: live status, approvals, naming, model notice, question chip. */
   readonly children?: ReactNode;
 }) {
@@ -153,7 +154,7 @@ export function GoatBotComposer(props: {
       ? detectGoatBotTrigger(props.text, selection.end)
       : null;
   const triggerKey =
-    trigger === null ? null : `${trigger.kind}:${trigger.rangeStart}:${trigger.query}`;
+    trigger === null ? null : `${trigger.kind}:${trigger.rangeStart}`;
   const suggestions =
     trigger && props.triggerSources && triggerKey !== dismissedTriggerKey
       ? goatBotSuggestions(trigger, props.triggerSources, {
@@ -161,10 +162,18 @@ export function GoatBotComposer(props: {
           canClear: props.onClearSession !== undefined,
         })
       : [];
+  const syncDismissedTrigger = (nextText: string, nextCursor: number) => {
+    if (dismissedTriggerKey === null) return;
+    const nextTrigger = detectGoatBotTrigger(nextText, nextCursor);
+    const nextKey = nextTrigger === null ? null : `${nextTrigger.kind}:${nextTrigger.rangeStart}`;
+    if (nextKey !== dismissedTriggerKey) {
+      setDismissedTriggerKey(null);
+    }
+  };
   const changeText = (next: string) => {
     const at = goatBotCaretAfterEdit(latestText.current ?? props.text, next);
     setCaret({ text: next, start: at, end: at });
-    setDismissedTriggerKey(null);
+    syncDismissedTrigger(next, at);
     latestText.current = next === props.text ? null : next;
     onChangeText(next);
   };
@@ -173,25 +182,20 @@ export function GoatBotComposer(props: {
     // which may have been replaced from outside since this box last emitted.
     const basis = latestText.current ?? props.text;
     setCaret({ text: basis, start: next.start, end: next.end });
-    setDismissedTriggerKey(null);
+    syncDismissedTrigger(basis, next.end);
     dictation.onSelectionChange(next);
   };
   const pickSuggestion = (item: GoatBotSuggestion) => {
     if (trigger === null) return;
-    // When the top `@` tag bar is visible and the user picks a bot at the very start of the box,
-    // promote it to the top tag pill cleanly instead of duplicating `@handle` inside the text.
-    const promoteToTopTag =
-      item.kind === "bot" &&
-      item.botId !== undefined &&
-      trigger.rangeStart === 0 &&
-      props.onSelectBotSuggestion !== undefined;
-    const result = promoteToTopTag
-      ? applyGoatBotSuggestion(props.text, trigger, { ...item, insert: undefined, action: "model" })
-      : applyGoatBotSuggestion(props.text, trigger, item);
+    const result = applyGoatBotSuggestion(props.text, trigger, item);
     const placed = { start: result.cursor, end: result.cursor };
     latestText.current = result.text === props.text ? null : result.text;
     setCaret({ text: result.text, ...placed });
-    setDismissedTriggerKey(null);
+    // Dismiss any residual multi-token `@` trigger on the just-inserted `@handle ` so the tray closes cleanly.
+    const residual = detectGoatBotTrigger(result.text, result.cursor);
+    setDismissedTriggerKey(
+      residual === null ? null : `${residual.kind}:${residual.rangeStart}`,
+    );
     onChangeText(result.text);
     dictation.onSelectionChange(placed);
     if (item.action === "model") {
@@ -201,9 +205,6 @@ export function GoatBotComposer(props: {
     if (item.action === "clear") {
       props.onClearSession?.();
       return;
-    }
-    if (promoteToTopTag && item.botId !== undefined) {
-      props.onSelectBotSuggestion?.(item.botId);
     }
     // The native editor takes the caret once the new text has committed.
     requestAnimationFrame(() => inputRef.current?.setSelection(placed));
@@ -235,6 +236,7 @@ export function GoatBotComposer(props: {
       {props.children}
       <GoatBotSuggestTray
         items={suggestions}
+        environmentId={props.environmentId}
         onSelect={pickSuggestion}
         onDismiss={triggerKey !== null ? () => setDismissedTriggerKey(triggerKey) : undefined}
       />
@@ -284,6 +286,7 @@ export function GoatBotComposer(props: {
                 ref={inputRef}
                 multiline
                 value={props.text}
+                botMentions={props.botMentions}
                 replaceRevision={props.replaceRevision}
                 replaceKeepsTyping={props.replaceKeepsTyping}
                 placeholder={gt("Message {title}", { title: props.title })}

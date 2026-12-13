@@ -164,6 +164,11 @@ vi.mock("./GoatBotComposerAttachments", () => ({
   GoatBotAttachmentStrip: () => <div data-testid="attachment-strip" />,
   discardGoatBotPaste: editor.discarded,
 }));
+vi.mock("./GoatBotFace", () => ({
+  GoatBotFaceAvatar: (props: { emoji?: string | null; accent?: { background?: string } | null }) => (
+    <span data-bot-avatar="" data-emoji={props.emoji ?? ""} data-accent={props.accent?.background ?? ""} />
+  ),
+}));
 vi.mock("./GoatBotModelPill", () => ({
   GoatBotModelPill: (props: { menu: { accessibilityLabel: string }; iconOnly?: boolean }) => (
     <button
@@ -636,6 +641,31 @@ it("opens the mention tray on @ with machines and threads first, inserting a ref
   await typeIntoBox("Run it on @mac");
   await act(async () => chat.button("Mention machine Mac Studio")?.click());
   expect(chat.box()?.value).toBe("Run it on @Mac-Studio ");
+});
+
+it("shows bot avatars in @ autocomplete and inserts @handle directly into the composer", async () => {
+  const botSources: GoatBotTriggerSources = {
+    ...triggerSources,
+    bots: [
+      { botId: "shuffle", name: "셔플", role: "member", avatar: "squircle", color: "wheat", purpose: "요약" },
+      { botId: "main", name: "GOAT", role: "main", avatar: null, purpose: "Coordinator" },
+    ],
+  };
+  const chat = await draw({ triggerSources: botSources });
+  await typeIntoBox("@셔");
+  expect(trayRows(chat.container)).toEqual(["Tag bot @셔플"]);
+  expect(tray(chat.container)?.querySelector("[data-bot-avatar]")).not.toBeNull();
+  await act(async () => chat.button("Tag bot @셔플")?.click());
+  expect(chat.box()?.value).toBe("@셔플 ");
+  expect(tray(chat.container)).toBeNull();
+  // Caret sync or typing message words matching the bot's purpose must not reopen the tray.
+  await act(async () => editor.props?.onSelectionChange?.({ start: 4, end: 4 }));
+  expect(tray(chat.container)).toBeNull();
+  await typeIntoBox("@셔플 요약");
+  expect(tray(chat.container)).toBeNull();
+  // Typing a fresh @ mention later in the message still opens the tray.
+  await typeIntoBox("@셔플 요약 @");
+  expect(tray(chat.container)).not.toBeNull();
 });
 
 it("lists bot commands on /, leaves coding-only ones out, and sends an unknown /command as plain text", async () => {

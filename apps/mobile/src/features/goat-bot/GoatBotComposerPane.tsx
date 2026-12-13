@@ -11,6 +11,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -20,6 +21,7 @@ import {
 import { Alert, Keyboard, Platform } from "react-native";
 import type Animated from "react-native-reanimated";
 
+import type { ComposerBotMentionTarget } from "../../lib/composerBotMentions";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ComposerEditorHandle } from "../../native/GoatComposerEditor";
 import {
@@ -31,11 +33,12 @@ import { GoatBotComposer } from "./GoatBotComposer";
 import type { GoatBotComposerStopControl } from "./useGoatBotTurnStop";
 import { GoatBotAttachButton, goatBotAttachmentPaste } from "./GoatBotComposerAttachments";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
-import { composeTaggedBotMessage, type GoatBotTagTarget } from "./goatBotAtTag";
+import { formatGoatBotAtHandle } from "./goatBotAtTag";
 import type { GoatBotTriggerBot } from "./goatBotComposerTriggers";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
+import { directMobileBotAvatarUri } from "./mobileBotAvatarPath";
 import { useGoatBotDraftAttachments } from "./useGoatBotDraftAttachments";
 import { useGoatBotDraftOwnerState } from "./useGoatBotDraftOwner";
 import { useGoatBotSettingsSheet } from "./useGoatBotSettingsSheet";
@@ -79,11 +82,8 @@ export interface GoatBotComposerPaneProps {
   readonly modelMenu: GoatBotModelPillMenu | null;
   readonly taskChips: Parameters<typeof useGoatBotAnswering>[0];
   readonly paddingStyle: ComponentProps<typeof Animated.View>["style"];
-  /** Active bots suggested first under `@` in the composer tray. */
+  /** Active bots suggested first under `@` in the composer tray and rendered as bot avatar chips. */
   readonly triggerBots: ReadonlyArray<GoatBotTriggerBot>;
-  /** Currently pinned top `@` bot tag, prepended on normal sends when absent from draft. */
-  readonly taggedBot: Pick<GoatBotTagTarget, "botId" | "name"> | null;
-  readonly onTagBotById?: ((botId: string) => void) | undefined;
   readonly onSend: (text: string, attachments: ReadonlyArray<DraftComposerAttachment>) => boolean;
   readonly onAnswer: (
     text: string,
@@ -132,8 +132,6 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     taskChips,
     paddingStyle,
     triggerBots,
-    taggedBot,
-    onTagBotById,
     onSend,
     onAnswer,
     turnStop,
@@ -279,8 +277,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       onClearSession();
       return;
     }
-    const outgoing = composeTaggedBotMessage(text, taggedBot, attachments.length > 0);
-    if (onSend(outgoing, attachments)) {
+    if (onSend(text, attachments)) {
       onClearUnread();
       files.sent();
       clearSent();
@@ -315,6 +312,21 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     bots: triggerBots,
   });
 
+  const botMentions = useMemo<ReadonlyArray<ComposerBotMentionTarget>>(
+    () =>
+      triggerBots.map((bot) => ({
+        botId: bot.botId,
+        handle: formatGoatBotAtHandle(bot.name, bot.botId),
+        name: bot.name,
+        role: bot.role ?? "member",
+        avatar: bot.avatar ?? null,
+        color: bot.color,
+        avatarImageUri: directMobileBotAvatarUri(bot.avatarImageUrl),
+        avatarCrop: bot.avatarCrop,
+      })),
+    [triggerBots],
+  );
+
   return (
     <GoatBotComposer
       title={title}
@@ -330,7 +342,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       modelMenu={modelMenu}
       onOpenModelSettings={openModelSettings}
       onClearSession={taskId === undefined && canSend ? onClearSession : undefined}
-      onSelectBotSuggestion={onTagBotById}
+      botMentions={botMentions}
       voice={
         visible && sendEnvironmentId !== null && sendThreadId !== null
           ? {
