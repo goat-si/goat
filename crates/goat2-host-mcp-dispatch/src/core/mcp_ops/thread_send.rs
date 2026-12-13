@@ -234,12 +234,8 @@ impl McpSurface {
                             "This thread cannot send chats.",
                         );
                     }
-                    if args.text.len() > BLOB_THRESHOLD_BYTES {
-                        return err(
-                            ErrorCode::InvalidRequest,
-                            "payload_too_large",
-                            "text is larger than 64 KB",
-                        );
+                    if let Err(refused) = crate::mcp::remote_dispatch::precheck_thread_send(&args) {
+                        return refused;
                     }
                     let _approval_lock = crate::bot::escalation::transaction().await;
                     let _fenced = match self.fence(caller).await {

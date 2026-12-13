@@ -16,8 +16,7 @@ use goat2_contracts::{
     Actor, ClientFrame, ComposerContextRecord, CreationSource, DeliveredAs, DeliveryOutcome,
     HostFrame, InputDelivered, InputId, InputMode, InputSource, InputSteering, LaunchLineage,
     LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, MeshHello, ModelSelection,
-    ParentRef, ProjectText, ProviderInteractionMode, RequestId, RequestKind, RequestOpened,
-    RequestOutcome, RequestResponseMode, RunId, RuntimeMode, ThreadId, ThreadKind,
+    ParentRef, ProjectText, ProviderInteractionMode, RunId, RuntimeMode, ThreadId, ThreadKind,
 };
 use goat2_host_peer::access::PeerAccess;
 use goat2_host_peer::peer::{MESH_CAPABILITIES, PeerRole};
@@ -28,8 +27,7 @@ use crate::api::{
     Caller, McpHost, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSearchArgs,
     ThreadSendArgs, ThreadTurnDiffArgs, ThreadWaitArgs, WsHost,
 };
-use crate::core::actor::{Msg, Resolution};
-use crate::core::commands::{NewThread, ask, create_thread, engine_config};
+use crate::core::commands::{NewThread, create_thread, engine_config};
 use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::mcp::remote_dispatch::{
@@ -40,15 +38,16 @@ use crate::stall::StallRecorder;
 use crate::surface::HostMcp;
 use crate::ws::peer::Peer;
 
-const HUB_NODE: &str = "3c8c75d1-921f-40c9-9642-4a7c436875bf";
-const WIN_NODE: &str = "win-desktop-7ita50e";
+pub(super) const HUB_NODE: &str = "3c8c75d1-921f-40c9-9642-4a7c436875bf";
+pub(super) const WIN_NODE: &str = "win-desktop-7ita50e";
 const ORIGIN_THREAD: &str = "thr_origin_on_mbp_hub";
 
-struct TwoHostDialer {
-    local_node: String,
-    remote_node: String,
-    receiver: Host,
-    receiver_access: Arc<PeerAccess>,
+pub(super) struct TwoHostDialer {
+    pub(super) local_node: String,
+    pub(super) remote_node: String,
+    pub(super) receiver: Host,
+    pub(super) receiver_access: Arc<PeerAccess>,
+    pub(super) on_wait: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[async_trait]
@@ -62,6 +61,7 @@ impl PeerDialer for TwoHostDialer {
         let access = self.receiver_access.clone();
         let peer_id = self.local_node.clone();
         let remote_id = self.remote_node.clone();
+        let on_wait = self.on_wait.clone();
         tokio::spawn(async move {
             let mut ws = tokio_tungstenite::accept_async(b).await.unwrap();
             let hello = HostFrame::MeshHello {
@@ -84,7 +84,15 @@ impl PeerDialer for TwoHostDialer {
                 name: peer_id,
             };
             while let Some(Ok(Message::Text(text))) = ws.next().await {
-                let req = serde_json::from_str(&text).unwrap();
+                let req: goat2_host_peer::rpc::PeerRpcRequest =
+                    serde_json::from_str(&text).unwrap();
+                if matches!(
+                    req.body,
+                    goat2_host_peer::rpc::PeerRpcBody::WaitThread { .. }
+                ) && let Some(notify) = &on_wait
+                {
+                    notify.notify_one();
+                }
                 let resp = handle_peer_rpc_with_access(&receiver, &peer, req, Some(&access)).await;
                 let _ = ws
                     .send(Message::Text(serde_json::to_string(&resp).unwrap().into()))
@@ -104,16 +112,17 @@ impl PeerDialer for TwoHostDialer {
     }
 }
 
-async fn open_host(dir: &Path, node: &str) -> Host {
+pub(super) async fn open_host_with_engine(dir: &Path, node: &str) -> (Host, Arc<FakeEngine>) {
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
+    let engine = Arc::new(FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    }));
     let host = Host::open(
         HostOptions::new(dir.to_path_buf(), 1, "t".into(), dir.display().to_string())
             .with_peer_tools(Arc::new(crate::McpDispatch)),
         Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript {
-            auto_finish: false,
-            ..Default::default()
-        })),
+        engine.clone(),
         StallRecorder::open(dir).unwrap(),
     )
     .unwrap();
@@ -123,10 +132,14 @@ async fn open_host(dir: &Path, node: &str) -> Host {
         name: node.into(),
     });
     host.start(&[]).await.unwrap();
-    host
+    (host, engine)
 }
 
-fn full_access_peer_table(self_node: &str, other_node: &str) -> Arc<PeerAccess> {
+async fn open_host(dir: &Path, node: &str) -> Host {
+    open_host_with_engine(dir, node).await.0
+}
+
+pub(super) fn full_access_peer_table(self_node: &str, other_node: &str) -> Arc<PeerAccess> {
     let access = PeerAccess::new(self_node);
     access.set_members(BTreeSet::from([
         self_node.to_owned(),
@@ -157,7 +170,7 @@ fn remote_lineage() -> LaunchLineage {
 }
 
 #[allow(clippy::too_many_arguments)] // reason: test fixture builder for remote-launched thread permutations
-fn create_remote_launched(
+pub(super) fn create_remote_launched(
     host: &Host,
     id: &str,
     kind: ThreadKind,
@@ -216,7 +229,7 @@ fn create_remote_launched(
     card.id
 }
 
-fn create_local_thread(host: &Host, id: &str, mode: RuntimeMode) -> ThreadId {
+pub(super) fn create_local_thread(host: &Host, id: &str, mode: RuntimeMode) -> ThreadId {
     create_thread(
         host,
         Some(ThreadId::new(id)),
@@ -258,7 +271,12 @@ async fn wait_active_run(host: &Host, thread_id: &ThreadId) -> RunId {
     panic!("timed out waiting for active run on {thread_id}");
 }
 
-fn active_caller(host: &Host, thread_id: &ThreadId, run_id: RunId, kind: ThreadKind) -> Caller {
+pub(super) fn active_caller(
+    host: &Host,
+    thread_id: &ThreadId,
+    run_id: RunId,
+    kind: ThreadKind,
+) -> Caller {
     let generation = host
         .runtime_of(thread_id)
         .map_or(1, |rt| rt.process_generation);
@@ -270,7 +288,7 @@ fn active_caller(host: &Host, thread_id: &ThreadId, run_id: RunId, kind: ThreadK
     }
 }
 
-async fn send_person_turn(
+pub(super) async fn send_person_turn(
     host: &Host,
     thread_id: &ThreadId,
     key: &str,
@@ -353,7 +371,7 @@ fn input_accepted(
     }
 }
 
-fn err_reason(res: &SurfaceResult) -> Option<&str> {
+pub(super) fn err_reason(res: &SurfaceResult) -> Option<&str> {
     res.error().map(|e| e.reason.as_str())
 }
 
@@ -377,12 +395,14 @@ async fn pen2_full_access_person_turn_allows_local_and_remote_read_send_wait_dif
         remote_node: HUB_NODE.into(),
         receiver: hub.clone(),
         receiver_access: hub_access.clone(),
+        on_wait: None,
     }));
     hub.set_peer_dialer(Arc::new(TwoHostDialer {
         local_node: HUB_NODE.into(),
         remote_node: WIN_NODE.into(),
         receiver: win.clone(),
         receiver_access: win_access.clone(),
+        on_wait: None,
     }));
 
     let remote_target = create_local_thread(
@@ -593,6 +613,7 @@ async fn unattended_tainted_downgraded_and_restricted_cases_stay_strictly_denied
         remote_node: HUB_NODE.into(),
         receiver: hub.clone(),
         receiver_access: hub_access.clone(),
+        on_wait: None,
     }));
 
     let remote_target = create_local_thread(&hub, "thr_hub_secret", RuntimeMode::FullAccess);
@@ -645,8 +666,17 @@ async fn unattended_tainted_downgraded_and_restricted_cases_stay_strictly_denied
                 )
                 .await;
             assert!(
-                s_remote.error().is_some(),
-                "{label}: remote thread.send must be denied, got {s_remote:?}"
+                matches!(
+                    err_reason(&s_remote),
+                    Some(
+                        "cross_context_capability_denied"
+                            | "capability_denied"
+                            | "plan_mode_read_only"
+                            | "read_only_worker_parent_only"
+                            | "runtime_mode_escalation_denied"
+                    )
+                ),
+                "{label}: remote thread.send must fail with a policy denial, got {s_remote:?}"
             );
             let s_local = win
                 .mcp()
@@ -660,8 +690,17 @@ async fn unattended_tainted_downgraded_and_restricted_cases_stay_strictly_denied
                 )
                 .await;
             assert!(
-                s_local.error().is_some(),
-                "{label}: local thread.send must be denied, got {s_local:?}"
+                matches!(
+                    err_reason(&s_local),
+                    Some(
+                        "cross_context_capability_denied"
+                            | "capability_denied"
+                            | "plan_mode_read_only"
+                            | "read_only_worker_parent_only"
+                            | "runtime_mode_escalation_denied"
+                    )
+                ),
+                "{label}: local thread.send must fail with a policy denial, got {s_local:?}"
             );
         }
     };
@@ -875,93 +914,4 @@ async fn unattended_tainted_downgraded_and_restricted_cases_stay_strictly_denied
 
     win.shutdown().await;
     hub.shutdown().await;
-}
-
-#[tokio::test]
-async fn agent_answered_restart_message_mode_question_does_not_spoof_person_input() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = open_host(dir.path(), WIN_NODE).await;
-    let access = full_access_peer_table(WIN_NODE, HUB_NODE);
-    host.secrets_state().memory().set_peer_access(Some(access));
-
-    let tid = create_remote_launched(
-        &host,
-        "thr_restart_q",
-        ThreadKind::User,
-        RuntimeMode::FullAccess,
-        None,
-        RemoteWorkKind::Launch,
-        true,
-        true,
-    );
-    let req_id = RequestId::new("req_restart_1");
-    host.append(
-        &tid,
-        vec![LogEvent::RequestOpened(RequestOpened {
-            request_id: req_id.clone(),
-            kind: RequestKind::Question,
-            summary: "Pick one".into(),
-            options: None,
-            origin: Some(goat2_contracts::RequestOrigin::Engine),
-            item_id: None,
-            item: None,
-            expires_at: None,
-            response_mode: Some(RequestResponseMode::Message),
-            resumed_after_restart: Some(true),
-            restart_questions: Some(vec![goat2_contracts::UserInputQuestion {
-                id: "q1".into(),
-                header: "Q".into(),
-                question: "Continue?".into(),
-                options: vec![],
-                multi_select: None,
-                allow_custom_answer: Some(true),
-                initial_answer: None,
-                required: None,
-            }]),
-            opened_at: None,
-            run_id: None,
-            context: None,
-            recommended: None,
-            secret: None,
-            handoff: None,
-            computer_use_app: None,
-            code_cell_approval: None,
-        })],
-    )
-    .unwrap();
-
-    // Agent answers the post-restart message_mode question (`answered_by: Some(...)`).
-    ask(&host, &tid, |tx| {
-        Msg::Resolve(
-            Resolution {
-                request_id: req_id.clone(),
-                outcome: RequestOutcome::Answered,
-                option_id: None,
-                text: Some("yes".into()),
-                answers: None,
-                answered_by: Some("remote-launcher".into()),
-            },
-            tx,
-        )
-    })
-    .await
-    .unwrap();
-
-    let lines = host.store().read_after(&tid, 0).unwrap();
-    let accepted = lines
-        .iter()
-        .find_map(|l| match &l.event {
-            LogEvent::InputAccepted(a) if a.client_request_id == "answer:req_restart_1" => Some(a),
-            _ => None,
-        })
-        .expect("answer InputAccepted recorded");
-    assert_eq!(
-        accepted.from,
-        InputSource::System,
-        "agent-answered restart question must NOT emit InputSource::User"
-    );
-    assert_eq!(accepted.created_by, Some(Actor::Agent));
-    assert_eq!(accepted.creation_source, Some(CreationSource::Mcp));
-
-    host.shutdown().await;
 }

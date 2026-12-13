@@ -201,6 +201,8 @@ pub struct Runtime {
     pub process_generation: u64,
     pub session_alive: bool,
     pub active_run: Option<RunId>,
+    /// Active run tainted by an agent-answered live engine request (`answered_by.is_some()`).
+    pub agent_answered_run: Option<RunId>,
     /// Native turn when the engine has acknowledged it; MCP can also run during start.
     pub screen_turn_id: Option<String>,
     /// A stop or interrupt has reached the run. Cleared when the run ends or a new run is

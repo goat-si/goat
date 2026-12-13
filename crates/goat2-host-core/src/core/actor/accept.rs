@@ -430,22 +430,17 @@ impl Actor {
         let verified_non_scheduled_run = if is_mcp_agent_send
             && approved.is_none()
             && let Some(sender_id) = input.sender_thread_id.as_ref()
-            && crate::bot::capabilities::remote_launch_personal_capabilities(
-                &self.host, sender_id, true, true,
-            ) == Some(goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES)
             && let Some(active_run) = input
                 .caller_run
                 .as_ref()
                 .map(|run| run.run_id.clone())
                 .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run))
-            && !self
-                .host
-                .inner
-                .bot
-                .scheduled_tasks()
-                .is_scheduled_task_origin(&self.host, sender_id, &active_run)
-                .await
-                .unwrap_or(true)
+            && crate::bot::capabilities::eligible_and_not_scheduled(
+                &self.host,
+                sender_id,
+                &active_run,
+            )
+            .await
         {
             Some(active_run)
         } else {

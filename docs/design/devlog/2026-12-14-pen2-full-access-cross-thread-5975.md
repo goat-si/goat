@@ -299,24 +299,42 @@ It returns `true` **if and only if ALL 9 conditions hold**:
 - `typed_local_thread_send_validates_mode_and_key_before_dedup_or_child_registration`:
   FAILED (`invalid mode must not register idle child on parent`)
 
-### GREEN & Regression Suites
+### GREEN & Regression Suites (Final Head)
 - `cargo test --locked -p goat2-host-ports --lib cross_thread` -> `2 passed; 0 failed`
 - `cargo test --locked -p goat2-host-ports --lib remote_dispatch` -> `2 passed; 0 failed`
 - `cargo test --locked -p goat2-host-core --lib bot::capabilities` -> `3 passed; 0 failed`
 - `cargo test --locked -p goat2-host-core --lib owner_context_mentions_tests` -> `4 passed; 0 failed`
 - `cargo test --locked -p goat2-host-core --lib remote_dispatch` -> `37 passed; 0 failed`
-- `cargo test --locked -p goat2-host-mcp-dispatch --lib pen2_cross_thread_tests` -> `3 passed; 0 failed`
-- `cargo test --locked -p goat2-host-mcp-dispatch --lib thread_send_validation_tests` -> `1 passed; 0 failed`
+- `cargo test --locked -p goat2-host-mcp-dispatch --lib pen2_cross_thread` -> `7 passed; 0 failed`
+  (2 in `pen2_cross_thread_tests` + 5 in `pen2_cross_thread_wait_tests`)
+- `cargo test --locked -p goat2-host-mcp-dispatch --lib thread_send_validation` -> `1 passed; 0 failed`
 - `cargo test --locked -p goat2-host-mcp-dispatch --lib mcp3b_contract_tests` -> `65 passed; 0 failed`
 - `cargo test --locked -p goat2-host-mcp-dispatch --lib symmetry_tests` -> `6 passed; 0 failed`
 - `cargo test --locked -p goat2-host-mcp-dispatch --lib surface_tests` -> `6 passed; 0 failed`
+- **Total fresh tests:** `133 passed; 0 failed`
 - `cargo clippy --locked -p goat2-host-ports -p goat2-host-core -p goat2-host-mcp-dispatch --all-targets -- -D warnings` -> exit 0
-- `rustfmt --edition 2024 --check` on all 18 touched Rust files -> exit 0
-- `crates/goat2-host-core/src/` net prod lines: `-2` (`+327 / -329`, strictly `<= 0`)
-- All 18 touched Rust files strictly `< 1,000` lines (max prod file `resolve.rs` at 953 lines, max test file `pen2_cross_thread_tests.rs` at 967 lines)
-- Zero CUA files touched; `mcp_ops.rs` untouched.
+- `rustfmt --edition 2024 --check` on all 20 touched Rust files -> exit 0
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> `0 finding(s)`, exit 0
+- `crates/goat2-host-core/src/` net prod lines vs base `39c89a0694695fc223d06b9a038abf55936528c0`: `-4` (`+326 / -330`, strictly `<= 0`)
+- All 20 touched Rust files strictly `< 1,000` lines (max prod file `resolve.rs` at 945 lines, max test file `pen2_cross_thread_tests.rs` at 867 lines)
+- Zero CUA files touched; `mcp_ops.rs` and `routing.rs` untouched.
 - `NOT RUN:` Full workspace `cargo test --workspace`, `pnpm check:ratchets` (no `node_modules` in Rust-only Windows worktree), macOS/Linux host runs, `goat2-host` integration test binaries.
 
 ## Dual C-Gate Reviews
 
-(Pending)
+- **Round 1 — Security Reviewer (`antigravity / gemini-4-neon`):** `REQUEST_CHANGES` (1 P1:
+  live in-turn engine `RequestKind::Question` answered by an agent (`r.answered_by.is_some()` in
+  `resolve.rs`) bypassed log-based tainting because `session.answer_request` writes no
+  `InputAccepted`/`InputSteering`/`InputDelivered`). Fixed by recording `agent_answered_run: Option<RunId>`
+  on `Runtime` (`core/mod.rs`) before `session.answer_request` (`resolve.rs`), checking it in
+  `owner_interactive_remote_launch_cross_thread_sync` (`capabilities.rs`), and adding
+  `live_agent_answered_engine_question_taints_active_run_and_revokes_cross_thread_access`
+  (including human-answered control).
+- **Round 1 — Correctness Reviewer (`antigravity / gemini-4-neon`):** `REQUEST_CHANGES` (0 P0/P1 in
+  prod code; 1 P1 test gap: positive local/remote `thread.wait` & `waitForReply`, negative
+  `gate_wait_result_if_override` post-wait recheck, negative `RuntimeMode::Unknown(_)` recipient;
+  2 P2s: tighten `assert_both_denied` exact denial reason set, use `precheck_thread_send(&args)`
+  in `NeedsHumanApproval`; 1 P3: oversized text test in `thread_send_validation_tests.rs`). All
+  addressed in `pen2_cross_thread_wait_tests.rs`, `pen2_cross_thread_tests.rs`, `thread_send.rs`,
+  and `thread_send_validation_tests.rs`.
+- **Round 2:** (Pending)

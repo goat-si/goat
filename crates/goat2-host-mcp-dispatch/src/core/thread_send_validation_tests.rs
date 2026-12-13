@@ -206,6 +206,39 @@ async fn typed_local_thread_send_validates_mode_and_key_before_dedup_or_child_re
         "invalid clientRequestId must not register idle child on parent"
     );
 
+    // 2b. Oversized text (> 64 KB) must also be refused with payload_too_large before registration.
+    let too_big = host
+        .mcp()
+        .thread_send(
+            &caller,
+            ThreadSendArgs {
+                thread_id: child.clone(),
+                host: None,
+                text: "x".repeat(goat2_contracts::limits::BLOB_THRESHOLD_BYTES + 1),
+                mode: Some(InputMode::Followup),
+                client_request_id: Some("k-oversized".into()),
+                wait_for_reply: None,
+                wait_timeout_ms: None,
+                reply_to: None,
+                attachments: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        too_big.error().map(|e| e.reason.as_str()),
+        Some("payload_too_large"),
+        "{too_big:?}"
+    );
+    assert!(
+        !host
+            .store()
+            .fold(&parent)
+            .unwrap()
+            .running_child_ids
+            .contains(&child),
+        "oversized text must not register idle child on parent"
+    );
+
     // 3. Valid send accepts with key "k-valid", then replaying the SAME key with an invalid mode
     //    must be refused with invalid_params instead of returning deduplicated: true.
     let ok = host

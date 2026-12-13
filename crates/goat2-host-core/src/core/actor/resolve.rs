@@ -325,6 +325,13 @@ impl Actor {
                 .map(|(k, _)| k.clone())
         });
         if let (Some(key), Some(session)) = (&engine_key, &self.session) {
+            if r.answered_by.is_some()
+                && let Phase::Running(run) = &self.phase
+            {
+                let tainted = run.run_id.clone();
+                self.host
+                    .runtime_update(&self.id, |rt| rt.agent_answered_run = Some(tainted));
+            }
             session
                 .session
                 .answer_request(

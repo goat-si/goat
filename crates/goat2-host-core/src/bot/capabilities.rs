@@ -50,25 +50,22 @@ pub fn remote_launch_personal_capabilities(
     card.launched_by
         .as_ref()
         .filter(|launch| launch.environment_id.is_some())?;
-    let origin_peer = {
-        let guard = host
-            .inner
-            .mesh
-            .remote_dispatch()
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        guard
-            .persisted
-            .origin_bindings
-            .get(thread_id.as_str())
-            .filter(|b| {
-                b.personal_origin
-                    && (!launch_only
-                        || b.work_kind == crate::mcp::remote_dispatch::RemoteWorkKind::Launch)
-            })
-            .map(|b| b.origin_peer_node_id.clone())
-    }?;
+    let origin_peer = host
+        .inner
+        .mesh
+        .remote_dispatch()
+        .state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .persisted
+        .origin_bindings
+        .get(thread_id.as_str())
+        .filter(|b| {
+            b.personal_origin
+                && (!launch_only
+                    || b.work_kind == crate::mcp::remote_dispatch::RemoteWorkKind::Launch)
+        })
+        .map(|b| b.origin_peer_node_id.clone())?;
     if require_live_peer_trust
         && !host.inner.secrets.memory().peer_access().is_some_and(|a| {
             a.peer_may(
@@ -91,21 +88,24 @@ pub(crate) fn remote_launch_is_the_only_context_boundary(
         .is_some_and(|caps| caps.context_awareness)
 }
 
+fn remote_launch_user_eligible(host: &Host, thread_id: &ThreadId) -> bool {
+    host.inner.store.card(thread_id).is_some_and(|card| {
+        is_full_access_remote_launch_user_card(&card, host.supplied_card_in_plan_mode(&card))
+    }) && remote_launch_personal_capabilities(host, thread_id, true, true)
+        == Some(BotSessionCapabilities::PERSONAL_CAPABILITIES)
+}
+
 pub fn owner_interactive_remote_launch_cross_thread_sync(
     host: &Host,
     thread_id: &ThreadId,
     run_id: &RunId,
     not_scheduled: bool,
 ) -> bool {
-    let Some(card) = not_scheduled
-        .then(|| host.inner.store.card(thread_id))
-        .flatten()
-    else {
-        return false;
-    };
-    is_full_access_remote_launch_user_card(&card, host.supplied_card_in_plan_mode(&card))
-        && remote_launch_personal_capabilities(host, thread_id, true, true)
-            == Some(BotSessionCapabilities::PERSONAL_CAPABILITIES)
+    not_scheduled
+        && remote_launch_user_eligible(host, thread_id)
+        && host
+            .runtime_of(thread_id)
+            .is_none_or(|rt| rt.agent_answered_run.as_ref() != Some(run_id))
         && host
             .inner
             .store
@@ -114,29 +114,31 @@ pub fn owner_interactive_remote_launch_cross_thread_sync(
             .is_some_and(|lines| is_person_driven_run_in_log(&lines, run_id))
 }
 
+pub(crate) async fn eligible_and_not_scheduled(
+    host: &Host,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+) -> bool {
+    remote_launch_user_eligible(host, thread_id)
+        && !host
+            .inner
+            .bot
+            .scheduled_tasks()
+            .is_scheduled_task_origin(host, thread_id, run_id)
+            .await
+            .unwrap_or(true)
+}
+
 pub async fn owner_interactive_remote_launch_cross_thread(
     host: &Host,
     thread_id: &ThreadId,
     run_id: &RunId,
 ) -> bool {
-    let Some(card) = host.inner.store.card(thread_id) else {
-        return false;
-    };
-    if !is_full_access_remote_launch_user_card(&card, host.supplied_card_in_plan_mode(&card))
-        || remote_launch_personal_capabilities(host, thread_id, true, true)
-            != Some(BotSessionCapabilities::PERSONAL_CAPABILITIES)
-    {
+    if !eligible_and_not_scheduled(host, thread_id, run_id).await {
         return false;
     }
-    let not_scheduled = !host
-        .inner
-        .bot
-        .scheduled_tasks()
-        .is_scheduled_task_origin(host, thread_id, run_id)
-        .await
-        .unwrap_or(true);
     let _fence = host.inner.secrets.memory().send_fence_read().await;
-    owner_interactive_remote_launch_cross_thread_sync(host, thread_id, run_id, not_scheduled)
+    owner_interactive_remote_launch_cross_thread_sync(host, thread_id, run_id, true)
 }
 
 pub(crate) async fn remote_cross_thread_write_fence(
@@ -157,16 +159,8 @@ pub(crate) async fn remote_cross_thread_write_fence(
             caps.history
         }
     };
-    let not_scheduled = !raw_ok()
-        && remote_launch_personal_capabilities(host, &caller.thread_id, true, true)
-            == Some(BotSessionCapabilities::PERSONAL_CAPABILITIES)
-        && !host
-            .inner
-            .bot
-            .scheduled_tasks()
-            .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
-            .await
-            .unwrap_or(true);
+    let not_scheduled =
+        !raw_ok() && eligible_and_not_scheduled(host, &caller.thread_id, &caller.run_id).await;
     let fence = host.inner.secrets.memory().send_fence_read().await;
     if raw_ok() {
         return Ok(None);
