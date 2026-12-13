@@ -84,7 +84,7 @@ pub use self::send::{AgentSendError, send_with_agent_attachments};
 pub use self::thread_change::*;
 use self::turn_item::*;
 use self::workspace::*;
-use goat2_host_channels::bot_address::{addresses_a_bot, route_bot_target, same_logged_records};
+use goat2_host_channels::bot_address::route_send_input;
 
 // The command core, by topic, re-exported at its old paths.
 mod admission;

@@ -288,3 +288,19 @@ pub struct InFlight {
 
 const DEDUPE_KEEP: usize = 4096;
 const START_OUTCOME_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Whether a resent `send_input` addresses a bot: the host logged it on that bot's chat, not the one it names.
+fn addresses_a_bot(records: &Option<Vec<goat2_contracts::ComposerContextRecord>>) -> bool {
+    records.iter().flatten().any(|r| r.bot_target().is_some())
+}
+
+/// A resent `send_input`'s records against the ones logged for it, without the `bot` record the host consumed.
+fn same_logged_records(
+    sent: &Option<Vec<goat2_contracts::ComposerContextRecord>>,
+    logged: &[goat2_contracts::ComposerContextRecord],
+) -> bool {
+    sent.iter()
+        .flatten()
+        .filter(|r| r.bot_target().is_none())
+        .eq(logged)
+}

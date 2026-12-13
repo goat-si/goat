@@ -199,20 +199,21 @@ pub fn route_bot_target(
     }
 }
 
-/// Whether a resent `send_input` addresses a bot: the host logged it on that bot's chat, not the one it names.
-pub fn addresses_a_bot(records: &Option<Vec<ComposerContextRecord>>) -> bool {
-    records.iter().flatten().any(|r| r.bot_target().is_some())
-}
-
-/// A resent `send_input`'s records against the ones logged for it, without the `bot` record the host consumed.
-pub fn same_logged_records(
-    sent: &Option<Vec<ComposerContextRecord>>,
-    logged: &[ComposerContextRecord],
-) -> bool {
-    sent.iter()
-        .flatten()
-        .filter(|r| r.bot_target().is_none())
-        .eq(logged)
+/// A `send_input`'s context records routed by [route_bot_target], then checked like every composer record list.
+pub fn route_send_input(
+    bots: &[BotProfile],
+    thread: ThreadId,
+    records: Option<Vec<ComposerContextRecord>>,
+) -> Result<(ThreadId, Vec<ComposerContextRecord>), Box<CommandError>> {
+    let (thread, records) = route_bot_target(bots, thread, records.unwrap_or_default())?;
+    goat2_contracts::validate_composer_context_records(&records).map_err(|msg| {
+        refusal(
+            AgentSurfaceErrorCode::InvalidRequest,
+            "invalid_request",
+            msg,
+        )
+    })?;
+    Ok((thread, records))
 }
 
 #[cfg(test)]
