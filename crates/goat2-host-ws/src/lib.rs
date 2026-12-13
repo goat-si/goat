@@ -109,9 +109,9 @@ pub mod search {
 // Path aliases for the moved bodies: `crate::api::WsHost`, `crate::phones::...`, `crate::screen::...`
 // and the rest name what goat2-host re-exports at those paths.
 pub(crate) use goat2_host_assets::assets;
-pub(crate) use goat2_host_core::{control, secrets};
 #[cfg(test)]
 pub(crate) use goat2_host_core::stall;
+pub(crate) use goat2_host_core::{control, secrets};
 pub(crate) use goat2_host_cua as cua;
 pub(crate) use goat2_host_diagnostics as diagnostics;
 #[cfg(test)]

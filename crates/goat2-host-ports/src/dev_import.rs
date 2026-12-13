@@ -27,7 +27,6 @@ use goat2_contracts::{
 use goat2_mesh::pen::PenChannel;
 use serde::{Deserialize, Serialize};
 
-use goat2_host_peer::pen::pen_channel;
 use crate::projects::{PROJECTS_FILE_NAME, paths as project_paths};
 use crate::providers::settings as provider_settings;
 use crate::providers::{ProviderInstance, valid_instance_id};
@@ -35,6 +34,7 @@ use crate::worktree::setup_script::{
     APPROVED_SETUP_SCRIPTS_FILE, ApprovedScriptDigests, has_existing_approved_setup_scripts,
     import_approved_setup_scripts_if_absent,
 };
+use goat2_host_peer::pen::pen_channel;
 
 /// Host-side persistence callbacks used by [`run_import`] so the staging/validation engine
 /// lives in `goat2-host-ports` without naming `goat2_host_core::core::Host`.
@@ -975,4 +975,3 @@ pub fn run_import(
         approved_setup_scripts_imported,
     })
 }
-

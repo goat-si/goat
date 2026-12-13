@@ -125,8 +125,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     let (_tid, caller) = start_active_caller(&host, &engine, "appearance-basic", &cwd).await;
 
     // Initially disabled.
-    let SurfaceResult::Ok { value: initial, .. } =
-        crate::appearance::mcp::theme_read(&host).await
+    let SurfaceResult::Ok { value: initial, .. } = crate::appearance::mcp::theme_read(&host).await
     else {
         panic!("expected ok theme_read");
     };
@@ -275,8 +274,7 @@ async fn theme_and_machine_color_handlers_enforce_toggle_and_sanitizer() {
     };
     assert_eq!(mc_v["machineColor"]["color"], "#0169cc");
 
-    let SurfaceResult::Ok { value: after, .. } =
-        crate::appearance::mcp::theme_read(&host).await
+    let SurfaceResult::Ok { value: after, .. } = crate::appearance::mcp::theme_read(&host).await
     else {
         panic!("expected ok theme_read");
     };
@@ -606,10 +604,7 @@ async fn layout_cannot_hide_protected_controls_and_the_toggle_still_gates_it() {
         }
         // The precheck (before approval) refuses it the same way.
         let args = serde_json::json!({"clientRequestId": "p", "layout": {"toolbarVisibility": {key: false}}});
-        assert!(
-            crate::appearance::mcp::precheck(&host, "appearance.theme_set", &args)
-                .is_err()
-        );
+        assert!(crate::appearance::mcp::precheck(&host, "appearance.theme_set", &args).is_err());
     }
     let client = host.appearance_store().read_client();
     assert!(client.layout.is_none() && client.theme_review.is_none());
@@ -699,8 +694,7 @@ async fn layout_only_keeps_the_persons_palette_and_person_actions_answer_the_rev
     );
     // Save preset is atomic with Keep.
     let value = ok_value(
-        crate::appearance::mcp::theme_set(&host, &caller, warm_theme("k-warm2", None))
-            .await,
+        crate::appearance::mcp::theme_set(&host, &caller, warm_theme("k-warm2", None)).await,
     );
     let generation = value["review"]["generation"].as_u64().unwrap() as u32;
     let saved = host

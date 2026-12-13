@@ -1381,7 +1381,6 @@ async fn unbound_task_picks_enabled_non_codex_provider_and_refuses_zero_provider
         .await
         .unwrap();
     let card = host1
-        
         .store()
         .card(&goat2_contracts::ThreadId::new(outcome.thread_id.clone()))
         .unwrap();
@@ -1502,8 +1501,7 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
         .unwrap();
 
     let count_started_runs = || {
-        host
-            .store()
+        host.store()
             .read_after(&bound_tid, 0)
             .unwrap()
             .iter()
@@ -1762,12 +1760,7 @@ async fn concurrent_manual_run_now_burst_coalesces_on_busy_bound_thread() {
     assert_eq!(o1.firing_id, o2.firing_id);
     assert_eq!(o1.firing_id, o3.firing_id);
     assert_eq!(
-        host
-            .store()
-            .fold(&bound_tid)
-            .unwrap()
-            .queued_inputs
-            .len(),
+        host.store().fold(&bound_tid).unwrap().queued_inputs.len(),
         1
     );
     let view = svc.get_task_view(&task.scheduled_task_id).unwrap().unwrap();
@@ -1776,8 +1769,7 @@ async fn concurrent_manual_run_now_burst_coalesces_on_busy_bound_thread() {
     // Finish busy turn, then confirm exactly one scheduled turn runs.
     assert!(fake.finish_turn(&bound_tid, "busy done"));
     let count_runs = || {
-        host
-            .store()
+        host.store()
             .read_after(&bound_tid, 0)
             .unwrap()
             .iter()
@@ -1918,12 +1910,7 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
         .unwrap();
     assert_ne!(f3.firing_id, f2.firing_id);
     assert_eq!(
-        host
-            .store()
-            .fold(&bound_tid)
-            .unwrap()
-            .queued_inputs
-            .len(),
+        host.store().fold(&bound_tid).unwrap().queued_inputs.len(),
         2
     );
 

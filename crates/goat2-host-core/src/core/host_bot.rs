@@ -85,7 +85,10 @@ impl BotState {
     pub fn lock_slack(
         &self,
     ) -> std::sync::LockResult<
-        std::sync::MutexGuard<'_, Option<Arc<dyn crate::channels::slack_runtime::SlackRuntimeHandle>>>,
+        std::sync::MutexGuard<
+            '_,
+            Option<Arc<dyn crate::channels::slack_runtime::SlackRuntimeHandle>>,
+        >,
     > {
         self.slack.lock()
     }

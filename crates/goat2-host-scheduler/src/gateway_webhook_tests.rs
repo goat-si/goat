@@ -141,7 +141,6 @@ mod tests {
             .thread_id
             .unwrap();
         let admitted = host
-            
             .store()
             .read_after(&ThreadId::new(target.clone()), 0)
             .unwrap();
@@ -200,8 +199,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert_eq!(
-            host
-                .store()
+            host.store()
                 .read_after(&ThreadId::new(target.clone()), 0)
                 .unwrap()
                 .iter()

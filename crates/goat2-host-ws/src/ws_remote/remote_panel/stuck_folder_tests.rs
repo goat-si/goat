@@ -13,10 +13,10 @@ use goat2_contracts::{
 use goat2_host_worktree::fs_gate::test_hooks::stick;
 use serde_json::json;
 
-use goat2_host_core::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::{LaneAStore, ThreadStore};
+use goat2_host_core::core::{Host, HostOptions};
 
 const STUCK_REQUESTS: usize = 8;
 

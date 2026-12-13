@@ -251,7 +251,11 @@ fn downcast_handle(
 
 /// The host's Slack runtime, when it opened.
 pub fn runtime(host: &Host) -> Option<Arc<SlackRuntime>> {
-    let handle = host.bot_state().lock_slack().expect("slack runtime").clone()?;
+    let handle = host
+        .bot_state()
+        .lock_slack()
+        .expect("slack runtime")
+        .clone()?;
     downcast_handle(handle)
 }
 
@@ -277,7 +281,9 @@ pub(crate) fn install(host: &Host, factory: Option<TransportFactory>) -> Option<
         .bot_state()
         .lock_slack()
         .expect("slack runtime")
-        .replace(rt.clone() as Arc<dyn goat2_host_core::channels::slack_runtime::SlackRuntimeHandle>);
+        .replace(
+            rt.clone() as Arc<dyn goat2_host_core::channels::slack_runtime::SlackRuntimeHandle>
+        );
     if let Some(old) = old.and_then(downcast_handle) {
         abort_all(&old);
     }

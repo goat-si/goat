@@ -375,7 +375,10 @@ async fn start_inner(
     };
     let default_cwd = goat2_host_service::config::default_thread_cwd()?;
     let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd)
-        .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch)).with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch)).with_scheduler_runner(Arc::new(goat2_host_scheduler::SchedulerDispatch)).with_slack_runtime(Arc::new(goat2_host_slack::SlackDispatch));
+        .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch))
+        .with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch))
+        .with_scheduler_runner(Arc::new(goat2_host_scheduler::SchedulerDispatch))
+        .with_slack_runtime(Arc::new(goat2_host_slack::SlackDispatch));
     opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
     opts.host_owner = cfg.owner;
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
@@ -815,9 +818,7 @@ async fn start_inner(
         if let Some(index) = search {
             crate::search::catch_up_at_start(index, recovering.store().clone()).await;
         }
-        let started = recovering.start(&settled).await;
-        let tasks = recovering.scheduled_tasks();
-        match started {
+        match recovering.start(&settled).await {
             Ok(()) => recovering.start_scheduler_webhook_consumer(gateway_store),
             Err(err) => tracing::error!(%err, "recovery failed: writes and new runs stay closed"),
         }

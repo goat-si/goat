@@ -9,11 +9,11 @@ use goat2_contracts::{
 };
 use serde_json::json;
 
-use goat2_host_core::core::HostOptions;
 use crate::engine::EngineFactory;
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
+use goat2_host_core::core::HostOptions;
 
 async fn open_test_host() -> (Host, FakeEngine, tempfile::TempDir) {
     open_test_host_with(false).await
@@ -304,7 +304,10 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
     .unwrap();
     assert_eq!(replay["enabled"], false);
     assert!(
-        host.provider_registry().instance("codex-race").unwrap().enabled,
+        host.provider_registry()
+            .instance("codex-race")
+            .unwrap()
+            .enabled,
         "replayed client_request_id must not re-apply old disable over person's later enable"
     );
     let conflict = execute_peer_patch_provider_instance(
@@ -320,7 +323,10 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
 
     // 3. Concurrent delete while command_lock is held -> MUST return provider_not_found and
     // NEVER recreate the deleted instance.
-    let lock = host.command_lock_for_test().lock("test-interleave-del").await;
+    let lock = host
+        .command_lock_for_test()
+        .lock("test-interleave-del")
+        .await;
     let host_bg = host.clone();
     let del_patch_task = tokio::spawn(async move {
         execute_peer_patch_provider_instance(
@@ -542,7 +548,11 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
     .expect_err("retry against pending unfinalized receipt must return unknown_outcome");
     assert_eq!(pending_err.reason, "unknown_outcome", "{pending_err:?}");
     assert!(
-        host2.provider_registry().instance("codex-dur").unwrap().enabled,
+        host2
+            .provider_registry()
+            .instance("codex-dur")
+            .unwrap()
+            .enabled,
         "pending receipt retry must NOT mutate provider state"
     );
     host2.shutdown().await;
@@ -727,7 +737,13 @@ async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_k
     .await
     .unwrap_err();
     assert_eq!(missing.reason, "mcp_server_not_found", "{missing:?}");
-    assert!(!host.settings_store().get().mcp_servers.contains_key("fresh"));
+    assert!(
+        !host
+            .settings_store()
+            .get()
+            .mcp_servers
+            .contains_key("fresh")
+    );
 }
 
 #[tokio::test]
@@ -929,7 +945,9 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
         1,
         Some(format!("failed: {LONG_SECRET}")),
     ));
-    host.forge_state().storage_cleanup().publish(report("run-1"));
+    host.forge_state()
+        .storage_cleanup()
+        .publish(report("run-1"));
 
     let snapshot = execute_peer_settings_frame(
         &host,

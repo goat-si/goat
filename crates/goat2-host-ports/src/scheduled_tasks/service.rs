@@ -18,9 +18,9 @@ use crate::api::WsHost;
 use crate::scheduled_tasks::edit::{new_task_record, updated_task_record};
 #[cfg(any(test, feature = "test-support"))]
 use crate::scheduled_tasks::guards::DispatchGuard;
-use crate::scheduled_tasks::guards::{ActiveScheduledRun, ScheduleWakes, add_wake};
 #[cfg(test)]
 use crate::scheduled_tasks::guards::{ActiveRunGuard, MAX_TICK_SLEEP, next_tick_backoff};
+use crate::scheduled_tasks::guards::{ActiveScheduledRun, ScheduleWakes, add_wake};
 use crate::scheduled_tasks::run_log::{active_run_matches, scheduled_ancestry};
 use crate::scheduled_tasks::store::ScheduleStore;
 use crate::scheduled_tasks::{

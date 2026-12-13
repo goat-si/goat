@@ -96,7 +96,8 @@ impl Runner {
             _ => unreachable!(),
         };
         let filtered =
-            goat2_host_ports::scheduled_tasks::webhook_template::failed_filter(filters, delivery).is_some();
+            goat2_host_ports::scheduled_tasks::webhook_template::failed_filter(filters, delivery)
+                .is_some();
         let (prompt, missing) = goat2_host_ports::scheduled_tasks::webhook_template::render(
             &task.prompt,
             delivery,
@@ -159,10 +160,7 @@ nothing_to_do: None,
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .webhook_target(&delivery.delivery_id, &target)?;
-            if host.store()
-                .card(&ThreadId::new(target.clone()))
-                .is_some()
-            {
+            if host.store().card(&ThreadId::new(target.clone())).is_some() {
                 task.bound_thread_id = Some(target);
             }
         }

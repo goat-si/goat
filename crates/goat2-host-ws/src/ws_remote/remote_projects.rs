@@ -10,9 +10,9 @@
 use goat2_contracts::{ClientFrame, CommandError, CommandValue, Project};
 use serde_json::Value;
 
+use super::remote_settings::PeerSecretFilter;
 use crate::api::{Reason, WsHost, command_error};
 use goat2_host_core::core::Host;
-use super::remote_settings::PeerSecretFilter;
 
 pub(crate) use goat2_host_peer::remote_projects::projects_machine;
 

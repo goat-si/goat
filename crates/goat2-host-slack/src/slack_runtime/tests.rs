@@ -13,7 +13,6 @@ use goat2_contracts::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 use super::{
     DEFAULT_CONNECTION_ID, TransportFactory, flush_once, handle_command, install, runtime,
     scan_thread,
@@ -21,8 +20,10 @@ use super::{
 use crate::api::{CommandValue, Reason, WsHost};
 use crate::core::{Host, HostOptions};
 use crate::stall::StallRecorder;
+use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 
 mod agent;
+mod attachments;
 mod quiet_parent;
 
 const APP_TOKEN: &str = concat!("xap", "p-1-A0TEST-1234567890-abcdefabcdef0123456789");
@@ -411,7 +412,6 @@ async fn workspace_unlinked_input_is_framed_and_headers_neutralized() {
     let thread = goat2_contracts::ThreadId::new(conversation.thread_id);
     let inputs: Vec<_> = h
         .host
-        
         .store()
         .read_after(&thread, 0)
         .unwrap()
@@ -485,12 +485,7 @@ async fn a_linked_mention_becomes_one_bot_thread_input_committed_before_the_ack(
         .unwrap()
         .expect("conversation recorded");
     let thread = goat2_contracts::ThreadId::new(conversation.thread_id.clone());
-    let card = h
-        .host
-        
-        .store()
-        .card(&thread)
-        .expect("bot thread created");
+    let card = h.host.store().card(&thread).expect("bot thread created");
     assert_eq!(card.kind, ThreadKind::Bot);
     let main = h
         .host
@@ -503,8 +498,7 @@ async fn a_linked_mention_becomes_one_bot_thread_input_committed_before_the_ack(
         Some(main.session_thread_id)
     );
     let inputs = |host: &Host| {
-        host
-            .store()
+        host.store()
             .read_after(&thread, 0)
             .unwrap()
             .into_iter()

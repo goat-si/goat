@@ -12,8 +12,8 @@
 
 pub(crate) use goat2_host_core::{
     api, assets, auth, channels, checkpoint, device, diagnostics, files, forge, grants,
-    html_render, mcp_servers, memory, pen_links, projects, providers, secrets,
-    skills, ssh, ssh_connect, thread_actions, util, vcs_refs, ws,
+    html_render, mcp_servers, memory, pen_links, projects, providers, secrets, skills, ssh,
+    ssh_connect, thread_actions, util, vcs_refs, ws,
 };
 
 // Paths the moved tests and mcp::extra_dispatch::test_support name.

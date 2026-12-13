@@ -160,8 +160,7 @@ async fn wait_settled(svc: &ScheduledTaskService, id: &str) -> TaskView {
 }
 
 fn notified_texts(host: &Host, thread: &ThreadId) -> Vec<String> {
-    host
-        .store()
+    host.store()
         .read_after(thread, 0)
         .unwrap()
         .into_iter()

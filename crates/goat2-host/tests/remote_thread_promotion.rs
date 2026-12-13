@@ -318,7 +318,8 @@ async fn test_host(device: &str) -> TestHost {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch)).with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch));
+        .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch))
+        .with_ws_remote(Arc::new(goat2_host_ws::WsRemoteDispatch));
     opts.memory_sample = Duration::from_secs(3600);
     let store = LaneAStore::open(&path).unwrap().0;
     let fake = FakeEngine::new(FakeScript {

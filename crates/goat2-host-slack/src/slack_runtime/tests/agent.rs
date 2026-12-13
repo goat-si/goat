@@ -135,13 +135,7 @@ async fn stop_in_slack_interrupts_the_run_only_for_an_allowed_person() {
     let root = "1700000700.000100";
     let thread = ask_bot(&h, &rt, lease_seq, "EvStop1", root).await;
     turn_of(&h, &thread).await;
-    let active = |h: &Harness| {
-        h.host
-            
-            .store()
-            .card(&thread)
-            .and_then(|c| c.active_run_id)
-    };
+    let active = |h: &Harness| h.host.store().card(&thread).and_then(|c| c.active_run_id);
     wait_for(|| active(&h)).await;
 
     // Linked policy: an unlinked person's Stop changes nothing.
@@ -259,7 +253,6 @@ fn click(
 
 fn open_requests(h: &Harness, thread: &ThreadId) -> Vec<String> {
     h.host
-        
         .store()
         .fold(thread)
         .map(|f| {
@@ -516,7 +509,6 @@ async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
     }))
     .unwrap();
     h.host
-        
         .store()
         .append(&thread_cell, vec![LogEvent::RequestOpened(opened_cell)])
         .unwrap();
@@ -929,7 +921,6 @@ async fn non_single_choice_questions_post_needs_you_in_goat_fallback_cards() {
         }))
         .unwrap();
         h.host
-            
             .store()
             .append(&thread, vec![LogEvent::RequestOpened(opened)])
             .unwrap();
@@ -1126,7 +1117,6 @@ async fn a_streamed_answer_is_not_posted_again_after_a_restart() {
     turn_of(&h, &thread).await;
     let run = h
         .host
-        
         .store()
         .card(&thread)
         .and_then(|c| c.active_run_id)
@@ -1426,22 +1416,10 @@ async fn workspace_unlinked_user_cannot_stop_full_access_session() {
             ))],
         )
         .unwrap();
-    let active = |h: &Harness| {
-        h.host
-            
-            .store()
-            .card(&thread)
-            .and_then(|c| c.active_run_id)
-    };
+    let active = |h: &Harness| h.host.store().card(&thread).and_then(|c| c.active_run_id);
     wait_for(|| active(&h)).await;
     assert_eq!(
-        h.host
-            
-            .store()
-            .card(&thread)
-            .unwrap()
-            .engine
-            .runtime_mode,
+        h.host.store().card(&thread).unwrap().engine.runtime_mode,
         goat2_contracts::RuntimeMode::FullAccess
     );
 

@@ -15,13 +15,6 @@ use goat2_host_core::scheduled_tasks::{
 pub mod quiet;
 pub mod runner;
 
-#[cfg(test)]
-mod cadence_tests;
-#[cfg(test)]
-mod gateway_webhook_tests;
-#[cfg(test)]
-mod tests;
-
 // Path aliases so moved files keep resolving `crate::...` paths cleanly.
 pub(crate) use goat2_host_core::{api, bot, core, gateway, util};
 #[cfg(test)]
@@ -33,12 +26,6 @@ pub(crate) use goat2_host_ports::scheduled_tasks::{
     LastRunRecord, RunSettlement, ScheduleClock, ScheduleStore, StoredSchedule, TaskRecord,
     WebhookDeliveryRecord, time,
 };
-
-#[cfg(test)]
-pub(crate) mod scheduled_tasks {
-    #[allow(unused_imports)] // reason: re-exported for moved test modules
-    pub use goat2_host_ports::scheduled_tasks::*;
-}
 
 /// Installs the scheduled-task background runner on [HostOptions::with_scheduler_runner].
 pub struct SchedulerDispatch;
@@ -82,3 +69,16 @@ impl SchedulerPort for SchedulerDispatch {
             .await;
     }
 }
+
+#[cfg(test)]
+pub(crate) mod scheduled_tasks {
+    #[allow(unused_imports)] // reason: re-exported for moved test modules
+    pub use goat2_host_ports::scheduled_tasks::*;
+}
+
+#[cfg(test)]
+mod cadence_tests;
+#[cfg(test)]
+mod gateway_webhook_tests;
+#[cfg(test)]
+mod tests;

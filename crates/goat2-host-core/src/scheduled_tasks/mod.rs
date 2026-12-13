@@ -55,7 +55,10 @@ impl Host {
     }
 
     /// Start the scheduled-task webhook consumer if a runner is installed.
-    pub fn start_scheduler_webhook_consumer(&self, gateway: Arc<crate::gateway::store::GatewayStore>) {
+    pub fn start_scheduler_webhook_consumer(
+        &self,
+        gateway: Arc<crate::gateway::store::GatewayStore>,
+    ) {
         if let Some(runner) = &self.inner.opts.scheduler_runner {
             runner.start_webhook_consumer(self.scheduled_tasks(), self, gateway);
         }
@@ -76,11 +79,7 @@ impl Host {
     }
 
     /// Cancel queued wakes of a deleted scheduled task through the installed runner.
-    pub async fn purge_scheduled_task_wakes(
-        &self,
-        task_id: &str,
-        wakes: guards::ScheduleWakes,
-    ) {
+    pub async fn purge_scheduled_task_wakes(&self, task_id: &str, wakes: guards::ScheduleWakes) {
         if let Some(runner) = &self.inner.opts.scheduler_runner {
             runner
                 .purge_wakes(self.scheduled_tasks(), self, task_id, wakes)

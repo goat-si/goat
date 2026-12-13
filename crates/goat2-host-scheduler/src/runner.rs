@@ -163,10 +163,7 @@ impl Runner {
         let fold = host.store().fold(&bound_tid)?;
 
         let existing_firing_id = {
-            let active = self
-                .active_runs()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
+            let active = self.active_runs().lock().unwrap_or_else(|p| p.into_inner());
             fold.queued_inputs.iter().find_map(|queued| {
                 if queued.text != task.prompt
                     || fold.active_run_input_ids.contains(&queued.input_id)
@@ -232,7 +229,9 @@ pub(crate) trait ServiceRunnerTestExt {
         task_id: &str,
         caller_project_id: Option<&str>,
     ) -> Result<RunNowOutcome, ScheduleError> {
-        self.runner().run_now(host, task_id, caller_project_id).await
+        self.runner()
+            .run_now(host, task_id, caller_project_id)
+            .await
     }
     async fn purge_wakes(&self, host: &Host, task_id: &str, wakes: ScheduleWakes) {
         self.runner().purge_wakes(host, task_id, wakes).await;

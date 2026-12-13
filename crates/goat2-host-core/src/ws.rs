@@ -68,6 +68,7 @@ pub trait WsRemoteSurface: Send + Sync + 'static {
 }
 
 impl Host {
+    #[allow(clippy::result_large_err)] // reason: returns CommandError directly to peer frame callers
     pub(crate) fn ws_remote(&self) -> Result<&Arc<dyn WsRemoteSurface>, CommandError> {
         self.inner
             .opts

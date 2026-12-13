@@ -43,7 +43,8 @@ async fn node(node_id: &str, members: &[&str]) -> Node {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
-        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch)).with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
+        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
+        .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
     opts.memory_sample = Duration::from_secs(3600);
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();

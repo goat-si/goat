@@ -329,7 +329,8 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 )
                 .into());
             };
-            host.purge_scheduled_task_wakes(&scheduled_task_id, wakes).await;
+            host.purge_scheduled_task_wakes(&scheduled_task_id, wakes)
+                .await;
             Ok(CommandValue {
                 scheduled_task_deleted: Some(true),
                 ..CommandValue::default()

@@ -4,10 +4,10 @@ use super::*;
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_host_core::core::HostOptions;
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
+use goat2_host_core::core::HostOptions;
 
 const SECRET: &str = "ownerOnlyApprovalCanary7741";
 

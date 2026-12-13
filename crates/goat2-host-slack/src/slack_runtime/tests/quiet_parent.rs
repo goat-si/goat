@@ -57,7 +57,6 @@ async fn three_routine_slack_conversations_never_wake_the_main_bot() {
 
     let main_events = || {
         h.host
-            
             .store()
             .read_after(&main, 0)
             .unwrap()

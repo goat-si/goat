@@ -470,7 +470,8 @@ impl Runner {
             .map(|t| t.to_view())
             .unwrap_or_else(|| task.to_view());
 
-        let link = host.store()
+        let link = host
+            .store()
             .card(&target_tid)
             .map(|card| format!("[{}](goat-thread://v1/{})", card.title, card.id));
 
