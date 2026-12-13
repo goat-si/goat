@@ -174,9 +174,9 @@ async fn replace_index_with_selection(
         )
         .await
         .map_err(map_git_error)?;
-    let index = repo_root.join(index_path.trim());
     let prepare_error =
         || GitActionError::GitFailed("Could not prepare the selected Git files.".into());
+    let index = resolve_index_path(repo_root.join(index_path.trim())).ok_or_else(prepare_error)?;
     let mut lock_name = index.file_name().ok_or_else(prepare_error)?.to_os_string();
     lock_name.push(".lock");
     // Hold Git's normal index lock across the snapshot and publish. Another Git client
@@ -268,6 +268,17 @@ async fn replace_index_with_selection(
     text_context::copy_index(&private_index, &lock).map_err(|_| prepare_error())?;
     lock.persist(&index).map_err(|_| prepare_error())?;
     Ok(())
+}
+
+fn resolve_index_path(mut index: PathBuf) -> Option<PathBuf> {
+    // Git's lockfile.c follows up to five index symlinks before adding ".lock".
+    for _ in 0..5 {
+        let Ok(target) = std::fs::read_link(&index) else {
+            return Some(index);
+        };
+        index = index.parent()?.join(target);
+    }
+    std::fs::read_link(&index).is_err().then_some(index)
 }
 
 async fn stage_paths(

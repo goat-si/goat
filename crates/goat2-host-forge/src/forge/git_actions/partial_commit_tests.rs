@@ -232,6 +232,33 @@ async fn partial_commit_with_a_locked_file_preserves_the_staged_version() {
     );
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn partial_commit_updates_the_target_of_a_linked_index() {
+    let (_dir, work) = init_repo(&[]);
+    let index = work.join(".git/index");
+    let target = work.join(".git/linked-index");
+    std::fs::rename(&index, &target).unwrap();
+    std::os::unix::fs::symlink("linked-index", &index).unwrap();
+    std::fs::write(work.join("c.txt"), "selected edit\n").unwrap();
+
+    run_stacked_action(
+        &Git::default(),
+        &NoPrDriver,
+        commit_input(&work, &["c.txt"]),
+    )
+    .await
+    .map_err(|failure| failure.error)
+    .expect("the linked index should allow a selected commit");
+
+    assert_eq!(
+        std::fs::read_link(&index).unwrap(),
+        Path::new("linked-index")
+    );
+    assert_eq!(git_ok(&work, &["show", ":c.txt"]), "selected edit");
+    assert_eq!(git_ok(&work, &["show", "HEAD:c.txt"]), "selected edit");
+}
+
 /// v1 commitOperationHeads.ts:5: a cherry-pick sequence whose CHERRY_PICK_HEAD was already
 /// committed still has `sequencer/`, and a partial commit would break it.
 #[tokio::test]
