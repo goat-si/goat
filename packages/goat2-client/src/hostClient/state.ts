@@ -1,3 +1,5 @@
+import { createChunkedCowMap, createStreamingDeltaDraft, type ChunkedCowMap, type StreamingDeltaDraft } from "../chunkedCow.ts";
+import type { ThreadView } from "../hostStore.ts";
 import { ThreadGroupsFeedController } from "../threadGroups.ts";
 // HostClient layer 0: every piece of client state (fields in their original order) and the transport, cache and outbox.
 import { HostCapabilityFeed } from "../computerUsePermissions.ts";
@@ -42,7 +44,15 @@ export abstract class HostClientState {
   };
   protected intentionallyClosed = false;
   protected snapshot!: HostSnapshot;
+  protected lastNotifiedSnapshot!: HostSnapshot;
   protected listeners = new Set<() => void>();
+  protected readonly threadListeners = new Map<string, Set<() => void>>();
+  protected readonly toolOutputListeners = new Map<string, Set<() => void>>();
+  protected readonly cardsListeners = new Set<() => void>();
+  /** Chunked CoW streaming delta draft buffering high-frequency text_append frames until flush. */
+  protected readonly streamDraft: StreamingDeltaDraft = createStreamingDeltaDraft();
+  /** Chunked CoW mirror of published ThreadViews for O(chunks) structural diffing. */
+  protected threadChunks: ChunkedCowMap<ThreadView> = createChunkedCowMap<ThreadView>();
   /** Threads no view shows any more, oldest first (their lines are dropped past CLOSED_THREADS_KEPT). */
   protected closedThreads: string[] = [];
   protected watched = new Map<string, number>();

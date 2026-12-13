@@ -8,8 +8,8 @@ import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 
 import { reviewCommentContextLabel, reviewCommentContextRecord } from "../lib/composerContextRecords";
-import { serializeLegacyContextMessage } from "../../../../packages/shared/src/composerContextLegacySend";
-import { upgradeLegacyContextMessage } from "../../../../packages/shared/src/composerContextLegacy";
+import { serializeLegacyContextMessage } from "@goat2/shared/composerContextLegacySend";
+import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
 import type { ReviewCommentContext } from "../reviewCommentContext";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";

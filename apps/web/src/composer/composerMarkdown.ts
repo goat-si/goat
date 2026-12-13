@@ -7,12 +7,12 @@ import type { EditorState } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { ClientSettings } from "@goat2/contracts/settings";
 import type { ComposerContextRecord } from "@goat2/contracts-rs";
-import { composerFileLinkPath } from "../../../../packages/shared/src/composerTrigger.ts";
+import { composerFileLinkPath } from "@goat2/client/composer-trigger";
 import {
   isMarkdownFileLinkLabel,
   parseMarkdownFileLink,
   safeDecodeURIComponent,
-} from "../../../../packages/shared/src/markdownLinks.ts";
+} from "@goat2/client/markdown-links";
 import {
   createCapabilityChipAttrs,
   type SkillChipAttrs,

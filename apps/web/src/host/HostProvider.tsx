@@ -6,7 +6,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncE
 import type { MachineRef } from "@goat2/contracts-rs";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
-import type { MachineOpenState } from "@goat2/client";
+import type { HostClientActions, MachineOpenState } from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { localStorageOutbox } from "./outbox.ts";
@@ -260,6 +260,45 @@ export function useHostSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T,
   return useSyncExternalStore(client.subscribe, read);
 }
 export function useClient(): HostClient { return useHostContext().client; }
+/** Frozen static HostClient action bundle separated from reactive HostSnapshot state (H-21). */
+export function useClientActions(): HostClientActions {
+  const client = useHostContext().client;
+  return client.actions ?? (client as unknown as HostClientActions);
+}
+
+const threadSubscribersByClient = new WeakMap<object, Map<string, (cb: () => void) => () => void>>();
+function threadSubscriberFor(client: HostClient, threadId: string | null): (cb: () => void) => () => void {
+  if (threadId === null) return NOOP_SUBSCRIBE;
+  if (typeof client.subscribeThread !== "function") return client.subscribe;
+  let byId = threadSubscribersByClient.get(client);
+  if (!byId) {
+    byId = new Map();
+    threadSubscribersByClient.set(client, byId);
+  }
+  let sub = byId.get(threadId);
+  if (!sub) {
+    sub = (cb: () => void) => client.subscribeThread(threadId, cb);
+    byId.set(threadId, sub);
+  }
+  return sub;
+}
+
+function cardsSubscriberFor(client: HostClient): (cb: () => void) => () => void {
+  return typeof client.subscribeCards === "function" ? client.subscribeCards : client.subscribe;
+}
+
+function useCardsSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T) => boolean = shallowEqual): T {
+  const { client } = useHostContext();
+  const last = useRef<{ value: T } | null>(null);
+  const read = () => {
+    const value = select(client.getSnapshot());
+    const prev = last.current;
+    if (prev && equal(prev.value, value)) return prev.value;
+    last.current = { value };
+    return value;
+  };
+  return useSyncExternalStore(cardsSubscriberFor(client), read);
+}
 
 const subscribeWithoutHost = () => () => {};
 
@@ -351,20 +390,24 @@ export function useThread(threadId: string | null): ThreadResult {
   useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
   // A machine-scoped key whose card has not arrived (a child or link of a thread on another machine) still names its
   // machine: hold interest in it so the host links that machine and the card can arrive (owner bug 2026-12-04).
-  const remoteMachine = useHostSelector(
+  const remoteMachine = useCardsSelector(
     (s) => (threadId ? s.state.cards[threadId]?.machine ?? keyMachine(s.state.cards, threadId) : null),
     (a, b) => a?.nodeId === b?.nodeId && a?.name === b?.name,
   );
   useMachineInterest(remoteMachine, "focus", { open: true });
   const view = useThreadView(threadId);
   // Lane C C5-3: a fenced thread's transcript stops where its log stops (no live run, queue, starting rows or asks).
-  const fencedAt = useHostSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);
+  const fencedAt = useCardsSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);
   const derived = withFence(deriveThreadCached(view), fencedAt);
   return withThreadMeta(derived, view?.caughtUp ?? false, view?.hasOlder ?? false);
 }
 
 /** The raw view of a thread (log lines, streaming text) for the v1 timeline; subscribe with useThread. */
 export function useThreadView(threadId: string | null): ThreadView | undefined {
-  // Only this thread's changes re-render (the store replaces a thread's view only when that thread changes).
-  return useHostSelector((s) => (threadId ? s.state.threads[threadId] : undefined), Object.is);
+  // Slice-scoped subscription: streaming deltas on other threads or card updates never wake this hook.
+  const { client } = useHostContext();
+  return useSyncExternalStore(
+    threadSubscriberFor(client, threadId),
+    () => (threadId ? client.getSnapshot().state.threads[threadId] : undefined),
+  );
 }

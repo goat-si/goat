@@ -633,7 +633,7 @@ export function startIndependentWindowsHelper(
       stdio: ["ignore", "pipe", "ignore"],
       env: { ...env, GOAT_UPDATE_PROGRAM: file, GOAT_UPDATE_ARGUMENTS: quoteWindowsArguments(args), GOAT_UPDATE_SPAWNER: WINDOWS_HELPER_SPAWNER_SOURCE },
     });
-    let output = "";
+    const outputChunks: string[] = [];
     let settled = false;
     const settle = (line: string): void => {
       if (settled) return;
@@ -643,7 +643,9 @@ export function startIndependentWindowsHelper(
       else reject(new UpdateDiagnostic("updateDiagnostic77", { v1: "could not start the update helper: " + parsed.error }));
     };
     launcher.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-      output += chunk;
+      outputChunks.push(chunk);
+      if (!chunk.includes("\n")) return;
+      const output = outputChunks.join("");
       const end = output.indexOf("\n");
       if (end < 0) return;
       settle(output.slice(0, end));
@@ -655,7 +657,10 @@ export function startIndependentWindowsHelper(
       reject(error);
     });
     launcher.once("close", () => {
-      if (output.trim().length > 0 && !output.includes("\n")) settle(output);
+      if (!settled) {
+        const output = outputChunks.join("");
+        if (output.trim().length > 0 && !output.includes("\n")) settle(output);
+      }
       if (settled) return;
       settled = true;
       reject(new UpdateDiagnostic("updateDiagnostic77", { v1: "the Windows launcher exited without reporting an update helper PID" }));

@@ -68,10 +68,10 @@ function run(file: string, args: readonly string[], timeoutMs = 300_000): Promis
 function runOutput(file: string, args: readonly string[]): Promise<{ code: number; stdout: string }> {
   return new Promise((resolveRun, reject) => {
     const child = spawn(file, [...args], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-    let stdout = "";
-    child.stdout.on("data", (chunk) => (stdout += String(chunk)));
+    const stdoutChunks: string[] = [];
+    child.stdout.on("data", (chunk) => { stdoutChunks.push(String(chunk)); });
     child.once("error", reject);
-    child.once("exit", (code) => resolveRun({ code: code ?? -1, stdout }));
+    child.once("exit", (code) => resolveRun({ code: code ?? -1, stdout: stdoutChunks.join("") }));
   });
 }
 

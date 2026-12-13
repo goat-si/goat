@@ -7,7 +7,7 @@ import type { GlobalSkillEntry, ServerProviderEntry, ThreadCard } from "@goat2/c
 import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,
-} from "../../../../packages/contracts/src/server.ts";
+} from "@goat2/contracts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import {
   createAppChipAttrs,

@@ -2,33 +2,46 @@
 // effect the browser used to get from a global now goes through the platform member that names it.
 import { describe, expect, it, vi } from "vitest";
 import type { ClientFrame, HostFrame, ThreadCard } from "@goat2/contracts-rs";
-import { CARD_PUBLISH_HIDDEN_MS, CARD_PUBLISH_MS } from "../clientSharedTypes.ts";
+import { CARD_PUBLISH_HIDDEN_MS, CARD_PUBLISH_MS, TOOL_OUTPUT_BATCH_MS } from "../clientSharedTypes.ts";
+import { compareSeen, itemSeenKey, sendSeenKey } from "@goat2/contracts-rs";
 import { memoryStorage } from "../outbox.ts";
+import type { HostAccessRefusal } from "../connectionLifecycle.ts";
 import { HostClientCore } from "./core.ts";
 import type { HostClientPlatform, HostClientTransport } from "./platform.ts";
 
 type Pending = { readonly run: () => void; readonly ms: number; cleared: boolean };
 
-function setup(options: { readonly hidden?: boolean } = {}) {
+function setup(options: { readonly hidden?: boolean; readonly raf?: boolean } = {}) {
   const sent: ClientFrame[] = [];
   let deliver: (frame: HostFrame) => void = () => {};
+  let deliverRefusal: (reason: HostAccessRefusal) => void = () => {};
   const transport: HostClientTransport = {
     state: "open",
     send: (frame) => { sent.push(frame); },
     onFrame: (cb) => { deliver = cb; return () => {}; },
     onState: () => () => {},
+    onRefusal: (cb) => { deliverRefusal = cb; return () => {}; },
     close: () => {},
   };
   const timers: Pending[] = [];
+  const rafQueue: Array<{ id: number; run: () => void; cancelled: boolean }> = [];
+  let nextRaf = 1;
   const platform = {
     timers: {
       setTimeout: (run: () => void, ms: number) => { const timer: Pending = { run, ms, cleared: false }; timers.push(timer); return timer; },
       clearTimeout: (handle: unknown) => { (handle as Pending).cleared = true; },
     },
     queueMicrotask: vi.fn<(run: () => void) => void>(),
-    hasAnimationFrames: () => false,
-    requestAnimationFrame: vi.fn<(run: () => void) => number>(() => 0),
-    cancelAnimationFrame: vi.fn<(handle: number) => void>(),
+    hasAnimationFrames: () => options.raf ?? false,
+    requestAnimationFrame: vi.fn<(run: () => void) => number>((run) => {
+      const id = nextRaf++;
+      rafQueue.push({ id, run, cancelled: false });
+      return id;
+    }),
+    cancelAnimationFrame: vi.fn<(handle: number) => void>((handle) => {
+      const entry = rafQueue.find((r) => r.id === handle);
+      if (entry) entry.cancelled = true;
+    }),
     documentHidden: () => options.hidden ?? false,
     perfHook: () => undefined,
     monotonicNow: () => 0,
@@ -45,7 +58,19 @@ function setup(options: { readonly hidden?: boolean } = {}) {
     error: vi.fn(),
   } satisfies HostClientPlatform;
   const client = new HostClientCore(transport, { outbox: memoryStorage(), cache: null, demo: null, platform });
-  return { client, platform, sent, timers, deliver: (frame: unknown) => deliver(frame as HostFrame) };
+  const flushRaf = () => {
+    const pending = rafQueue.splice(0, rafQueue.length);
+    for (const item of pending) if (!item.cancelled) item.run();
+  };
+  return {
+    client,
+    platform,
+    sent,
+    timers,
+    flushRaf,
+    deliver: (frame: unknown) => deliver(frame as HostFrame),
+    deliverRefusal: (reason: HostAccessRefusal) => deliverRefusal(reason),
+  };
 }
 
 const card = (id: string): ThreadCard => ({ id, kind: "thread", title: id, status: "idle", cardSeq: 1, updatedAt: "2026-12-09T00:00:00Z" }) as unknown as ThreadCard;
@@ -140,5 +165,123 @@ describe("HostClientCore on its platform", () => {
     stop();
     deliver({ ...frame, sequence: 4 });
     expect(seen).toHaveLength(1);
+  });
+
+  it("coalesces high-frequency streaming deltas per frame and wakes only matching slice subscribers", () => {
+    const { client, sent, flushRaf, deliver } = setup({ raf: true });
+    client.watchThread("t1");
+    client.watchThread("t2");
+    const sub1 = sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t1") as { subId: string };
+    flushRaf();
+
+    const snapBefore = client.getSnapshot();
+    const allWakes = vi.fn();
+    const t1Wakes = vi.fn();
+    const t2Wakes = vi.fn();
+    const toolWakes = vi.fn();
+    const cardWakes = vi.fn();
+    client.subscribe(allWakes);
+    client.subscribeThread("t1", t1Wakes);
+    client.subscribeThread("t2", t2Wakes);
+    client.subscribeToolOutput("t1", toolWakes);
+    client.subscribeCards(cardWakes);
+
+    for (let i = 0; i < 30; i++) {
+      deliver({
+        type: "text_append",
+        subId: sub1.subId,
+        threadId: "t1",
+        itemId: "m1",
+        offset: i * 2,
+        text: "hi",
+        streamKind: "assistant_text",
+      });
+    }
+    expect(allWakes).toHaveBeenCalledTimes(0);
+
+    flushRaf();
+    expect(allWakes).toHaveBeenCalledTimes(1);
+    expect(t1Wakes).toHaveBeenCalledTimes(1);
+    expect(t2Wakes).toHaveBeenCalledTimes(0);
+    expect(toolWakes).toHaveBeenCalledTimes(0);
+    expect(cardWakes).toHaveBeenCalledTimes(0);
+
+    const snapAfter = client.getSnapshot();
+    expect(snapAfter.state.threads["t1"]?.streaming["m1"]).toBe("hi".repeat(30));
+    expect(snapAfter.state.threads["t2"]).toBe(snapBefore.state.threads["t2"]);
+    expect(snapAfter.state.cards).toBe(snapBefore.state.cards);
+    // Previously read snapshot remains immutable.
+    expect(snapBefore.state.threads["t1"]?.streaming["m1"]).toBeUndefined();
+  });
+
+  it("materializes buffered toolOutput silently on getSnapshot() without clearing the batch timer, and wakes toolOutput slice only", () => {
+    const { client, sent, timers, deliver } = setup({ raf: false });
+    client.watchThread("t1");
+    const sub1 = sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t1") as { subId: string };
+
+    const allWakes = vi.fn();
+    const t1Wakes = vi.fn();
+    const toolWakes = vi.fn();
+    client.subscribe(allWakes);
+    client.subscribeThread("t1", t1Wakes);
+    client.subscribeToolOutput("t1", toolWakes);
+
+    deliver({ type: "text_append", subId: sub1.subId, threadId: "t1", itemId: "cmd1", offset: 0, text: "a", streamKind: "command_output" });
+    deliver({ type: "text_append", subId: sub1.subId, threadId: "t1", itemId: "cmd1", offset: 1, text: "b" });
+    expect(allWakes).toHaveBeenCalledTimes(0);
+    // getSnapshot() flushes silently with 0 wakes and preserves the pending TOOL_OUTPUT_BATCH_MS timer.
+    expect(client.getSnapshot().state.toolOutput["t1"]?.["cmd1"]?.text).toBe("ab");
+    expect(allWakes).toHaveBeenCalledTimes(0);
+
+    const batchTimer = timers.find((t) => t.ms === TOOL_OUTPUT_BATCH_MS && !t.cleared);
+    expect(batchTimer).toBeDefined();
+    batchTimer?.run();
+    expect(allWakes).toHaveBeenCalledTimes(1);
+    expect(toolWakes).toHaveBeenCalledTimes(1);
+    expect(t1Wakes).toHaveBeenCalledTimes(0);
+  });
+
+  it("preserves firstSeen ordering when noteSteerSent runs while the first streaming delta is buffered", () => {
+    const { client, sent, flushRaf, deliver } = setup({ raf: true });
+    client.watchThread("t1");
+    const sub1 = sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t1") as { subId: string };
+    deliver({ type: "thread_event", subId: sub1.subId, threadId: "t1", line: { v: 1, seq: 1, at: "2026-12-13T00:00:00Z", type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null } });
+    deliver({ type: "thread_caught_up", subId: sub1.subId, threadId: "t1", cursor: { epoch: "e1", seq: 1 } });
+    flushRaf();
+
+    // Delta 1 is buffered in streamDraft (rAF not yet flushed), then user sends a steer.
+    deliver({ type: "text_append", subId: sub1.subId, threadId: "t1", itemId: "m1", offset: 0, text: "hello", streamKind: "assistant_text" });
+    const entry = client.actions.sendMessage({ threadId: "t1" }, "steer now", "steer");
+    flushRaf();
+
+    const marks = client.getSnapshot().state.threads["t1"]?.firstSeen?.marks;
+    const itemMark = marks?.[itemSeenKey("r1", "m1")];
+    const sendMark = marks?.[sendSeenKey(entry.clientRequestId)];
+    expect(itemMark).toBeDefined();
+    expect(sendMark).toBeDefined();
+    expect(compareSeen(itemMark!, sendMark!)).toBeLessThan(0);
+  });
+
+  it("discards buffered drafts and cancels toolOutputTimer on refusal, unwatch, and close, and keeps frozen static actions (H-21)", () => {
+    const { client, sent, timers, deliver, deliverRefusal } = setup({ raf: false });
+    const actionsRef = client.actions;
+    expect(Object.isFrozen(actionsRef)).toBe(true);
+    expect("sendMessage" in client.getSnapshot()).toBe(false);
+
+    const stopWatch = client.actions.watchThread("t1");
+    const sub1 = sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t1") as { subId: string };
+    deliver({ type: "text_append", subId: sub1.subId, threadId: "t1", itemId: "cmd1", offset: 0, text: "pending", streamKind: "command_output" });
+    stopWatch();
+    expect(client.getSnapshot().state.toolOutput["t1"]).toBeUndefined();
+
+    // Refusal cancels toolOutputTimer and clears drafts.
+    client.actions.watchThread("t2");
+    const sub2 = sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t2") as { subId: string };
+    deliver({ type: "text_append", subId: sub2.subId, threadId: "t2", itemId: "cmd2", offset: 0, text: "x", streamKind: "command_output" });
+    const timer = timers.findLast((t) => t.ms === TOOL_OUTPUT_BATCH_MS);
+    deliverRefusal("authentication");
+    expect(timer?.cleared).toBe(true);
+    expect(client.actions).toBe(actionsRef);
+    client.actions.close();
   });
 });

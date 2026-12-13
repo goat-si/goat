@@ -33,6 +33,7 @@ export abstract class HostClientThreads extends HostClientCommands {
     }
     return () => {
       if (!releaseThreadWatch(this.watched, threadId)) return;
+      this.discardStreamDrafts(threadId);
       this.remoteThreadRecovery.forget(threadId);
       this.clearBrowserOwners(threadId);
       this.clearThreadAgentCursorsInternal(threadId);
@@ -46,7 +47,11 @@ export abstract class HostClientThreads extends HostClientCommands {
       const threads = { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } };
       // A closed thread receives no more output; reopening resubscribes and the host resends live text from offset 0.
       let state = dropToolOutput(this.snapshot.state, threadId);
-      for (const id of evicted) { delete threads[id]; state = dropToolOutput(state, id); }
+      for (const id of evicted) {
+        this.discardStreamDrafts(id);
+        delete threads[id];
+        state = dropToolOutput(state, id);
+      }
       this.setState({ ...state, threads });
     };
   }
@@ -61,6 +66,7 @@ export abstract class HostClientThreads extends HostClientCommands {
       return;
     }
     this.clearBrowserOwners(threadId);
+    this.discardStreamDrafts(threadId);
     this.send({ type: "unsubscribe", subId: view.subId });
     const fresh = { ...emptyThread(threadId, `thread-${++this.subCounter}`), resetCount: view.resetCount + 1 };
     const next = this.subscribeThreadView(fresh);
@@ -70,6 +76,7 @@ export abstract class HostClientThreads extends HostClientCommands {
   /** A watched view whose machine could not be reached subscribes again from its cursor: its lines stay on screen and
    * the error stays until the host catches it up (remoteThreadRecovery.ts). */
   protected resumeRemoteThreadView(threadId: string): void {
+    this.flushStreamDrafts();
     const view = this.snapshot.state.threads[threadId];
     if (!view?.subId || !this.watched.has(threadId) || this.snapshot.connection !== "open" || !isRecoverableThreadViewError(view.subscriptionErrorCode)) {
       this.remoteThreadRecovery.forget(threadId);
