@@ -708,10 +708,10 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     void executeFork(req.threadId, runId, undefined, req.messageText);
   };
 
-  const handleEditFromHereRestore = () => {
-    if (!supportsConversationRollback || !editFromHereMenu) return;
-    const req = editFromHereMenu.request;
+  const handleEditFromHereRestore = (req: CheckpointRollbackDialogRequest) => {
+    if (!supportsConversationRollback || !editFromHereMenu || isWorking || isRevertingCheckpoint) return;
     setEditFromHereMenu(null);
+    if (req.threadId !== threadId || !readyHostTurns.some((t) => t.turn === req.turn && t.runId === req.runId)) return;
     setRollbackDialog(req);
   };
 
@@ -951,7 +951,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
           {editFromHereMenu?.request.threadId === threadId ? (
             <EditFromHereMenu
               state={editFromHereMenu}
-              busy={forking}
+              busy={forking || isWorking || isRevertingCheckpoint}
               onForkAndEdit={handleEditFromHereFork}
               onRestoreFiles={handleEditFromHereRestore}
               checkpointPending={checkpointPending} onRetry={retryCheckpoints}

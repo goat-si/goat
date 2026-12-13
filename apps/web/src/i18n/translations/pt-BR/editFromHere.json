@@ -3,6 +3,8 @@
   "editFromHere.forkUnavailableFirstMessage": "Indisponível na primeira mensagem",
   "editFromHere.forking": "Bifurcando…",
   "editFromHere.menuLabel": "Editar a partir daqui",
+  "editFromHere.restoreAndEdit": "Restaura os arquivos e abre o prompt para edição",
   "editFromHere.restoreFiles": "Restaurar arquivos nesta conversa",
-  "editFromHere.restoreFilesSubtitle": "Reescreve apenas os arquivos; mantém a conversa"
+  "editFromHere.restoreFilesSubtitle": "Reescreve apenas os arquivos; mantém a conversa",
+  "editFromHere.revert": "Reverter até aqui"
 }
