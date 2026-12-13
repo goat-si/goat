@@ -3,6 +3,18 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+vi.mock("react-native-reanimated", () => ({
+  default: { View: (props: { children?: ReactNode }) => <div>{props.children}</div> },
+  Easing: { bezier: () => "ease", inOut: (fn: unknown) => fn, ease: "ease" },
+  ReduceMotion: { System: "system" },
+  useReducedMotion: () => true,
+  useSharedValue: (initial: number) => ({ value: initial }),
+  useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+  withRepeat: (v: unknown) => v,
+  withSequence: (...steps: ReadonlyArray<unknown>) => steps[steps.length - 1],
+  withTiming: (v: unknown) => v,
+  cancelAnimation: () => {},
+}));
 vi.mock("react-native", () => ({
   View: (props: {
     children?: ReactNode;

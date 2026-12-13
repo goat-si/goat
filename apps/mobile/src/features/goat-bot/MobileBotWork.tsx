@@ -43,6 +43,7 @@ import type { MobileNoteWording, MobileNoteWordings } from "./mobileNoteWordings
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { useMobileHomeTaskReads } from "./useMobileAcknowledgeTaskRead";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import {
   type MobileBotHomeItem,
   isMobileWorkRowCollapsed,
@@ -631,11 +632,7 @@ export function MobileBotWork(props: {
         homeItems.push(
           message(
             "tasks-loading",
-            <View accessible accessibilityLabel="Loading tasks…" className="gap-3 py-3">
-              {[0, 1, 2].map((index) => (
-                <View key={index} className="h-8 rounded bg-subtle-strong" />
-              ))}
-            </View>,
+            <PerceivedLatencySkeleton variant="bot-hub" label="Loading tasks…" />,
           ),
         );
       if (listData !== null || (props.chatTasks ?? []).length > 0) {

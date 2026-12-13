@@ -440,6 +440,9 @@ export const GoatBotRouteScreen = deferredScreen(() => loadGoatBotRouteScreen().
 /** The routes a workspace list row opens, which run their modules ahead of the first tap. */
 export type ConversationRouteName = "Thread" | "GoatBot";
 
+/** Lightweight, webview-free detail route groups warmed in idle time once a conversation opens. */
+export type DetailRouteGroup = "thread" | "goat-bot";
+
 /**
  * Runs a conversation route's module now, so its first tap renders without evaluating it.
  * Metro runs each module once; a later call, or the route's own first render, reuses it.
@@ -447,6 +450,59 @@ export type ConversationRouteName = "Thread" | "GoatBot";
 export function preloadConversationRouteScreen(name: ConversationRouteName): void {
   if (name === "Thread") loadThreadRouteScreen();
   else loadGoatBotRouteScreen();
+}
+
+/**
+ * Warms webview-free, lazy-native-free detail sub-screens linked from Thread or GOAT Bot in idle
+ * time. Heavy WebView/video routes (Files, Note, Decisions, BrowserPreview, DevicePreview) stay
+ * strictly on-demand so opening a conversation never eagerly evaluates `react-native-webview` or
+ * `expo-video`.
+ */
+export function preloadDetailRouteGroup(group: DetailRouteGroup): void {
+  if (group === "thread") {
+    loadReviewSheet();
+    loadThreadTerminalRouteScreen();
+    return;
+  }
+  loadNotesRouteScreen();
+}
+
+type IdleRequest = (run: () => void) => unknown;
+
+const preloadedDetailGroups = new Set<DetailRouteGroup>();
+const scheduledDetailGroups = new Set<DetailRouteGroup>();
+
+/**
+ * Schedules a one-shot idle warmup of a lightweight detail route group so subsequent navigation
+ * from Thread or GOAT Bot into Review, Terminal, or Notes avoids a cold synchronous require stall.
+ */
+export function scheduleDetailRouteGroupPreload(
+  group: DetailRouteGroup,
+  requestIdle: IdleRequest | null = typeof requestIdleCallback === "function"
+    ? (run) => requestIdleCallback(run)
+    : null,
+  preload: (target: DetailRouteGroup) => void = preloadDetailRouteGroup,
+): void {
+  if (requestIdle === null) return;
+  if (preloadedDetailGroups.has(group) || scheduledDetailGroups.has(group)) return;
+  scheduledDetailGroups.add(group);
+  requestIdle(() => {
+    scheduledDetailGroups.delete(group);
+    if (preloadedDetailGroups.has(group)) return;
+    preloadedDetailGroups.add(group);
+    try {
+      preload(group);
+    } catch {
+      // Metro retains module load errors and rethrows them inside the route's error boundary;
+      // throwing inside an idle callback would crash the app.
+    }
+  });
+}
+
+/** Test seam: clears scheduled and completed detail preload groups. */
+export function resetDetailRoutePreloadsForTests(): void {
+  preloadedDetailGroups.clear();
+  scheduledDetailGroups.clear();
 }
 
 const loadSettingsRouteScreen = () =>

@@ -17,7 +17,12 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions } from "react-native";
 import { useResolveClassNames } from "uniwind";
 import { AppText as Text } from "./components/ui/AppText";
-import { androidWorkspaceDestinationAnimation } from "./lib/android-workspace-navigation";
+import { useMotionReduced } from "./components/motion/useMotionReduced";
+import {
+  buildRootStackScreenOptions,
+  extractRoutePresentations,
+} from "./components/motion/stackTransitionOptions";
+import { useUniwindTheme } from "./lib/useUniwindTheme";
 import { getCompactBrandHeaderOptions } from "./components/CompactBrandTitle";
 import { WorkspaceConnectionStatusProvider } from "./features/home/WorkspaceConnectionTitle";
 import { WorkspaceRootScreen } from "./features/workspace/WorkspaceRootScreen";
@@ -441,8 +446,17 @@ function RootStackLayout(props: {
       .filter((route) => !isWorkspaceOverlayRoute(route.name)),
   );
   const draftFlowProps = draftRouteFlowProps(props.state);
+  const activeRouteName = props.state.routes[props.state.index]?.name;
   useAgentNotificationNavigation(workspaceLocation.pathname, props.state);
   useAppShortcuts(props.state);
+  // oxlint-disable-next-line goat/react-effect-budget -- schedules one-shot idle warmup of lightweight detail routes once Thread or GoatBot opens
+  useEffect(() => {
+    if (activeRouteName === "Thread") {
+      Deferred.scheduleDetailRouteGroupPreload("thread");
+    } else if (activeRouteName === "GoatBot") {
+      Deferred.scheduleDetailRouteGroupPreload("goat-bot");
+    }
+  }, [activeRouteName]);
   useEffect(() => {
     const transition = transitionIncomingSharePresentation(sharePresentationRef.current, {
       isShareSheetPresented: isDraftThreadRoute(props.state.routes[props.state.index]),
@@ -1029,30 +1043,39 @@ function ScreenRenderFallback(props: RenderFailureProps & { readonly routeName: 
   return <RenderFailureView {...props} exit={exit} />;
 }
 
+const ROOT_ROUTE_PRESENTATIONS = extractRoutePresentations(
+  RootStackConfig.config.screens as Readonly<Record<string, unknown>> | undefined,
+);
+
 registerPresentedRoutes(
-  Object.entries(RootStackConfig.config.screens ?? {}).flatMap(([name, screen]) => {
-    const options = (screen as { readonly options?: unknown }).options;
-    const presentation =
-      options && typeof options === "object"
-        ? (options as { readonly presentation?: string }).presentation
-        : undefined;
-    return presentation !== undefined && presentation !== "card" ? [name] : [];
-  }),
+  Object.entries(ROOT_ROUTE_PRESENTATIONS).flatMap(([name, presentation]) =>
+    presentation !== "card" ? [name] : [],
+  ),
 );
 
 export const RootStack = RootStackConfig.with(function AdaptiveRootStack({ Navigator }) {
   const { width, height } = useWindowDimensions();
   const nativeMetrics = useNativeLayoutMetrics();
   const usesSplitView = deriveLayout({ width, height, nativeMetrics }).usesSplitView;
+  const reducedMotion = useMotionReduced();
+  const themeVariables = useUniwindTheme();
+  const screenBackgroundColor = String(themeVariables["--color-screen"]);
+  const sheetBackgroundColor = String(themeVariables["--color-sheet"]);
 
   /* oxlint-disable react/no-unstable-nested-components -- React Navigation invokes screenLayout as a render callback. */
   return (
     <Navigator
       screenLayout={(props) => <GuardedScreenLayout {...props} />}
       screenOptions={({ route }) =>
-        Platform.OS === "android"
-          ? { animation: androidWorkspaceDestinationAnimation(route.name, usesSplitView) }
-          : {}
+        buildRootStackScreenOptions({
+          routeName: route.name,
+          platform: Platform.OS,
+          presentation: ROOT_ROUTE_PRESENTATIONS[route.name] ?? "card",
+          usesSplitView,
+          reducedMotion,
+          screenBackgroundColor,
+          sheetBackgroundColor,
+        })
       }
     />
   );

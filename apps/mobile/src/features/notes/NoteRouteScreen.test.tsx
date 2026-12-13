@@ -8,6 +8,14 @@ import { NoteConflictError } from "@goat2/contracts";
 import type { NoteOutboxRow } from "@goat2/client-runtime/notes";
 import { document as noteDocument, row } from "./test-fixtures";
 
+vi.mock("react-native-reanimated", () => ({
+  default: { View: (props: { readonly children?: ReactNode }) => <div>{props.children}</div> },
+  useReducedMotion: () => true,
+  useSharedValue: (initial: number) => ({ value: initial }),
+  useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+  cancelAnimation: () => {},
+}));
+
 const { mocks, Children } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => children,
   mocks: {

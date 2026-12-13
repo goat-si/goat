@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { useSafeGT } from "../../i18n/safeGT";
+import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { GoatBotShimmerText } from "./GoatBotShimmerText";
 import { MobileBotSvgIcon, type MobileBotSvgIconName } from "./MobileBotSvgChips";
 
@@ -59,8 +60,9 @@ export function GoatBotEmptyChat(props: {
         accessible
         accessibilityRole="progressbar"
         accessibilityLabel="Loading messages"
-        className="min-h-[400px] flex-row items-center justify-center py-6"
+        className="min-h-[400px] items-center justify-center gap-4 px-4 py-6"
       >
+        <PerceivedLatencySkeleton variant="conversation-compact" className="max-w-[320px]" />
         <GoatBotShimmerText label="Loading messages…" animate style={{ textAlign: "center" }} />
       </View>
     );

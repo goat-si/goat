@@ -28,6 +28,7 @@ import { ThreadScreenFallback } from "./ThreadScreenHost";
 
 function ThreadRouteFallbackLayout(props: {
   readonly title?: string;
+  readonly hydrating?: boolean;
   readonly children: ReactNode;
 }) {
   const gt = useSafeGT();
@@ -35,7 +36,7 @@ function ThreadRouteFallbackLayout(props: {
   const { layout } = useAdaptiveWorkspaceLayout();
   const { themeVariables } = useAppearancePreferences();
   if (Platform.OS !== "android")
-    return <ThreadScreenFallback>{props.children}</ThreadScreenFallback>;
+    return <ThreadScreenFallback hydrating={props.hydrating}>{props.children}</ThreadScreenFallback>;
 
   return (
     <>
@@ -45,7 +46,7 @@ function ThreadRouteFallbackLayout(props: {
         onBack={layout.usesSplitView ? undefined : goBack}
         hideBottomBorder
       />
-      <ThreadScreenFallback>{props.children}</ThreadScreenFallback>
+      <ThreadScreenFallback hydrating={props.hydrating}>{props.children}</ThreadScreenFallback>
     </>
   );
 }
@@ -146,7 +147,7 @@ export function ThreadHydratingShell(props: {
   const title = props.title ?? gt("Thread");
 
   return (
-    <ThreadRouteFallbackLayout title={title}>
+    <ThreadRouteFallbackLayout title={title} hydrating>
       <View
         className="flex-1 bg-screen"
         style={{ paddingBottom: Math.max(insets.bottom, 12) }}

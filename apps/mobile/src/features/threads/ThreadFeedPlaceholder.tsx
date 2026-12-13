@@ -2,6 +2,7 @@ import { View } from "react-native";
 import Animated, { type SharedValue, useAnimatedStyle } from "react-native-reanimated";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 
@@ -42,7 +43,8 @@ export function ThreadFeedPlaceholder(props: {
       <View className="flex-1 items-center justify-center overflow-hidden">
         <View className="max-w-[320px] items-center gap-2">
           {props.loading ? (
-            <View className="mb-1">
+            <View className="mb-1 w-full items-center gap-2">
+              <PerceivedLatencySkeleton variant="conversation-compact" />
               <AppActivityIndicator
                 size="small"
                 accessibilityRole="progressbar"

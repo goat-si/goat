@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreen";
-import { ThreadScreenBinding, ThreadScreenHost } from "./ThreadScreenHost";
+import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./ThreadScreenHost";
 
 const screen = vi.hoisted(() => ({
   renders: 0,
@@ -12,6 +12,19 @@ const screen = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("react-native-reanimated", () => ({
+  default: {
+    View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  },
+  Easing: { bezier: () => "ease-out", inOut: (fn: unknown) => fn, ease: "ease" },
+  ReduceMotion: { System: "system" },
+  useReducedMotion: () => false,
+  useSharedValue: (initial: number) => ({ value: initial }),
+  useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+  withTiming: (toValue: unknown) => toValue,
+  cancelAnimation: () => {},
+  runOnJS: <T extends (...args: never[]) => void>(fn: T) => fn,
 }));
 vi.mock("./ThreadDetailScreen", () => ({
   ThreadDetailScreen: (props: Record<string, unknown>) => {
@@ -97,5 +110,46 @@ describe("ThreadScreenHost", () => {
     expect(sendOnA()).toBe("from a");
     const sendOnB = screen.props!.onSendMessage as () => string;
     expect(sendOnB()).toBe("from b");
+  });
+
+  it("unmounts hydrating fallback immediately on handoff and keeps screen.renders isolated", () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+    screen.renders = 0;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+
+    act(() => {
+      root.render(
+        <ThreadScreenHost>
+          <ThreadScreenFallback hydrating>
+            <div data-testid="hydrating-shell">Hydrating</div>
+          </ThreadScreenFallback>
+        </ThreadScreenHost>,
+      );
+    });
+    expect(container.querySelector('[data-testid="hydrating-shell"]')).not.toBeNull();
+    expect(screen.renders).toBe(0);
+
+    act(() => {
+      root.render(
+        <ThreadScreenHost>
+          <Controller title="Loaded" feed={["m1"]} onSendMessage={() => "ok"} />
+        </ThreadScreenHost>,
+      );
+    });
+    expect(container.querySelector('[data-testid="hydrating-shell"]')).toBeNull();
+    expect(screen.renders).toBe(1);
+
+    // Header-only change still must not re-render ThreadDetailScreen.
+    act(() => {
+      root.render(
+        <ThreadScreenHost>
+          <Controller title="Renamed" feed={["m1"]} onSendMessage={() => "ok"} />
+        </ThreadScreenHost>,
+      );
+    });
+    expect(screen.renders).toBe(1);
   });
 });
