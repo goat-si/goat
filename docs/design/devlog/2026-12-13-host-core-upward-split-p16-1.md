@@ -20,7 +20,7 @@ Reduce `crates/goat2-host-core/src` production line count from `119,794` (`119,8
 3. **Wave C1.3 (`ws/`)**: Bumped `goat2-host-ws` from L5 to L6 (only L8 `goat2-host` depends on it) and moved `ws/remote_{panel,projects,settings,storage}` + their unit tests into `goat2-host-ws::ws_remote` behind `WsRemoteSurface` on `HostOptions::ws_remote`. Pure frame helpers stay in `goat2-host-peer` / `goat2-host-ports`.
 4. **Wave C1.4 (`scheduled_tasks/`)**: Moved `ScheduledTaskService` pure store/CRUD/origin checks into L4 `goat2-host-ports::scheduled_tasks::service`, moved `scheduled_tasks/gate.rs` into L7 `goat2-host-mcp-dispatch::scheduled_tasks::gate`, and moved the background ticker, dispatch runner, watch settlement, webhook consumer, and tests into new L6 `goat2-host-scheduler` behind `SchedulerPort` on `HostOptions::scheduler_runner`.
 5. **Wave C1.5 (`channels/slack_runtime/`)**: Moved `channels/slack_runtime*` + tests into new L6 `goat2-host-slack` behind `SlackRuntimeHandle` + `SlackRuntimePort` on `HostOptions::slack_runtime`.
-6. **Ratchet lock-in**: Lowered `host-core-src-lines` ceiling in `scripts/ratchets.json` from `119810` to `110319` (`-9,491` prod LOC in Wave C1).
+6. **Ratchet lock-in**: Lowered `host-core-src-lines` ceiling in `scripts/ratchets.json` from `119810` to `110330` (`-9,480` prod LOC in Wave C1).
 
 ## Active Branches/SHAs
 | Branch | Scope | Tip or landed SHA (date) |
@@ -33,7 +33,7 @@ All checks observed on `goat/cf70eac8` Wave C1:
 - `cargo fmt --all -- --check` -> exit 0
 - `cargo clippy -p goat2-host-assets -p goat2-host-ports -p goat2-host-core -p goat2-host-ws -p goat2-host-scheduler -p goat2-host-slack -p goat2-host-bot -p goat2-host-mcp-dispatch -p goat2-host --all-targets -- -D warnings` -> exit 0
 - `pnpm -r typecheck` -> exit 0
-- `pnpm check:ratchets` -> exit 0 (`host-core-src-lines: 110319 / 110319`, `host-core-internal-deps: 35 / 35`, `host-core-inner-fields: 60 / 61`, `host-core-inner-locks: 28 / 29`, `goat2-host-src-lines: 14355 / 14355`, `crates-without-layer: 0 / 0`, `crate-layer-violations: 0 / 0`)
+- `pnpm check:ratchets` -> exit 0 (`host-core-src-lines: 110330 / 110330`, `host-core-internal-deps: 35 / 35`, `host-core-inner-fields: 60 / 61`, `host-core-inner-locks: 28 / 29`, `goat2-host-src-lines: 14355 / 14355`, `crates-without-layer: 0 / 0`, `crate-layer-violations: 0 / 0`)
 - `cargo test -p goat2-host-assets appearance` -> PASS
 - `cargo test -p goat2-host-mcp-dispatch appearance` -> 6 passed, 0 failed
 - `cargo test -p goat2-host-mcp-dispatch scheduled_tasks::gate` -> 1 passed, 0 failed
