@@ -256,7 +256,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     if (!approved.ok) throw new Error((approved.error?.message ? localizeHostError(approved.error.message) : null) ?? webT("worktree.setupRefusal.failed"));
   });
   const { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange } = useThreadModelSelection({ card, newTarget, providerEntries });
-  const usage = useProviderUsage(displayedSelection);
+  const usageMachine = (card ? card.machine : newTarget.machine) ?? null;
+  const usage = useProviderUsage(displayedSelection, usageMachine);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
   const locale = useWebLocale();
   const navigate = useNavigate();
@@ -275,8 +276,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     fenced,
     fencedReason: card?.fenced?.reason ?? null,
     diskFull,
-    // This host's quota is not another machine's (its own account and limits): none for a remote thread or draft.
-    providerUsage: (card ? card.machine : newTarget.machine) ? null : usage,
+    // Scoped to (usageMachine, displayedSelection.instanceId): local quota never leaks to remote threads or drafts.
+    providerUsage: usage,
     lines: view?.lines,
     usageLimitRecovery: usageLimit !== null,
     cardStatus: card?.status ?? null,
@@ -810,7 +811,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         <V1ThreadComposer
           variant="thread"
           onShortcutStop={running && card && !effectiveStopButton.isStopping ? requestStopFromComposer : undefined}
-          providerUsage={card?.machine ? null : undefined}
+          providerUsage={usage}
           statusStrip={
             showCuaStrip ? (
               <ThreadComputerUseStrip

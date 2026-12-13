@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use crate::engine::AcpEngineFactory;
 use crate::items::{normalize_rfc3339, now_ms, parse_rfc3339_ms, rfc3339_ms};
-use crate::probe::support::{instance_environment, safe_process_cwd};
+use crate::probe::support::{command_environments, safe_process_cwd};
 use crate::probe::{ProbeConfig, effective_command};
 
 /// v1 `GROK_USAGE_URL` (`packages/provider-grok/src/server/usageLimits.ts:24`).
@@ -91,9 +91,12 @@ fn non_blank(value: Option<&String>) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn resolve_grok_home(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+fn resolve_grok_home(env: &BTreeMap<String, String>, allow_default_home: bool) -> Option<PathBuf> {
     if let Some(home) = non_blank(env.get("GROK_HOME")) {
         return Some(PathBuf::from(home));
+    }
+    if !allow_default_home {
+        return None;
     }
     let user_home = non_blank(env.get("HOME"))
         .or_else(|| non_blank(env.get("USERPROFILE")))
@@ -105,6 +108,7 @@ fn resolve_grok_home(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 async fn read_grok_credential(
     env: &BTreeMap<String, String>,
     system_config_paths: &[&Path],
+    allow_default_home: bool,
 ) -> CredentialLookup {
     if non_blank(env.get("XAI_API_KEY")).is_some() {
         return CredentialLookup::Unsupported;
@@ -115,7 +119,7 @@ async fn read_grok_credential(
     {
         return CredentialLookup::Unsupported;
     }
-    let Some(home) = resolve_grok_home(env) else {
+    let Some(home) = resolve_grok_home(env, allow_default_home) else {
         return CredentialLookup::Unsupported;
     };
     let mut config_paths = vec![
@@ -313,18 +317,20 @@ pub async fn probe_grok_usage_with_budget(
     system_config_paths: &[&Path],
     budget: Duration,
 ) -> ProbeUsageUpdate {
+    let allow_default_home = instance_id.as_str() == "grok";
     let run = async {
-        let credential = match read_grok_credential(env, system_config_paths).await {
-            CredentialLookup::Found(cred) => cred,
-            CredentialLookup::Unsupported => return ProbeUsageUpdate::Clear,
-            CredentialLookup::Failed => {
-                return unavailable(
-                    instance_id,
-                    rfc3339_ms(now_ms()),
-                    "Could not read Grok account credentials",
-                );
-            }
-        };
+        let credential =
+            match read_grok_credential(env, system_config_paths, allow_default_home).await {
+                CredentialLookup::Found(cred) => cred,
+                CredentialLookup::Unsupported => return ProbeUsageUpdate::Clear,
+                CredentialLookup::Failed => {
+                    return unavailable(
+                        instance_id,
+                        rfc3339_ms(now_ms()),
+                        "Could not read Grok account credentials",
+                    );
+                }
+            };
 
         let Ok(client) = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -412,7 +418,7 @@ pub async fn probe_grok_usage(
     let Ok(command) = effective_command(factory, config, &spawn_cwd) else {
         return ProbeUsageUpdate::Unchanged;
     };
-    let environment = instance_environment([command.env.as_slice()]);
+    let (environment, _) = command_environments(&command);
     let system_paths: Vec<&Path> = SYSTEM_CONFIG_PATHS.iter().map(Path::new).collect();
     probe_grok_usage_with_budget(
         instance_id,
@@ -767,5 +773,59 @@ mod tests {
             }
             other => panic!("expected unavailable snapshot on timeout, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn secondary_grok_instance_never_falls_back_to_default_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let default_grok = dir.path().join(".grok");
+        std::fs::create_dir_all(&default_grok).unwrap();
+        std::fs::write(
+            default_grok.join("auth.json"),
+            json!({
+                PRIMARY_CREDENTIAL_KEY: {
+                    "key": "primary-grok-token",
+                    "auth_mode": "oauth"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_for_server = Arc::clone(&hits);
+        let url = spawn_mock_billing(move |_req| {
+            hits_for_server.fetch_add(1, Ordering::SeqCst);
+            (
+                200,
+                json!({
+                    "config": {
+                        "currentPeriod": {
+                            "type": "USAGE_PERIOD_TYPE_WEEKLY",
+                            "start": "2026-12-01T00:00:00Z",
+                            "end": "2026-12-08T00:00:00Z"
+                        },
+                        "creditUsagePercent": 24.0
+                    }
+                })
+                .to_string(),
+            )
+        })
+        .await;
+
+        let mut env = BTreeMap::new();
+        env.insert("HOME".to_owned(), dir.path().to_string_lossy().into_owned());
+        let secondary = ProviderInstanceId::new("grok-2");
+        let update = probe_grok_usage_with(&secondary, &env, &url, &[]).await;
+        assert_eq!(
+            update,
+            ProbeUsageUpdate::Clear,
+            "secondary Grok instance without explicit GROK_HOME must never read primary ~/.grok"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "billing endpoint must not be called with primary ~/.grok credentials"
+        );
     }
 }

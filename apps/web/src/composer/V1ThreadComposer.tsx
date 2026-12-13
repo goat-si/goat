@@ -64,16 +64,18 @@ const NOOP_SUBSCRIBE = () => () => {};
 interface ActiveThreadEngineMeta {
   readonly providerInstanceId: string | null;
   readonly modelId: string | null;
+  readonly isRemote: boolean;
 }
 
 const EMPTY_ENGINE_META: ActiveThreadEngineMeta = {
   providerInstanceId: null,
   modelId: null,
+  isRemote: false,
 };
 
 const GET_EMPTY_ENGINE_META = () => EMPTY_ENGINE_META;
 
-/** Narrow HostClient selector for only the active thread's engine identity (providerInstanceId + modelId).
+/** Narrow HostClient selector for only the active thread's engine identity (providerInstanceId + modelId + remote).
  * Avoids subscribing V1ThreadComposer to the whole HostSnapshot so 60fps streaming deltas and unrelated card
  * churn never re-render the composer tree. */
 function useActiveThreadEngineMeta(threadId: string | null): ActiveThreadEngineMeta {
@@ -89,13 +91,19 @@ function useActiveThreadEngineMeta(threadId: string | null): ActiveThreadEngineM
   const getSnapshot = (): ActiveThreadEngineMeta => {
     if (!hasStore) return EMPTY_ENGINE_META;
     const card = client.getSnapshot()?.state?.cards?.[threadId];
-    const providerInstanceId = card?.engine?.providerInstanceId ?? null;
+    const providerInstanceId =
+      card?.engine?.providerInstanceId || card?.engine?.modelSelection?.instanceId || null;
     const modelId = card?.engine?.modelSelection?.model ?? null;
+    const isRemote = card?.machine != null;
     const prev = lastRef.current;
-    if (prev.providerInstanceId === providerInstanceId && prev.modelId === modelId) {
+    if (
+      prev.providerInstanceId === providerInstanceId &&
+      prev.modelId === modelId &&
+      prev.isRemote === isRemote
+    ) {
       return prev;
     }
-    const next: ActiveThreadEngineMeta = { providerInstanceId, modelId };
+    const next: ActiveThreadEngineMeta = { providerInstanceId, modelId, isRemote };
     lastRef.current = next;
     return next;
   };
@@ -206,10 +214,13 @@ export function V1ThreadComposer(props: {
   const providerEntries = useProviderEntries();
   const providerFeed = useProviderFeed();
   const activeInstanceId = props.providerInstanceId ?? activeEngineMeta.providerInstanceId;
+  const isRemoteThread = props.folderDropRemote === true || activeEngineMeta.isRemote;
+  const exactProviderEntry =
+    !isRemoteThread && activeInstanceId
+      ? (providerEntries?.find((entry) => entry.instanceId === activeInstanceId) ?? null)
+      : null;
   const activeProviderEntry =
-    (activeInstanceId
-      ? providerEntries?.find((entry) => entry.instanceId === activeInstanceId)
-      : undefined) ??
+    exactProviderEntry ??
     (props.providerDriver
       ? providerEntries?.find((entry) => entry.driver === props.providerDriver)
       : undefined) ??
@@ -231,9 +242,11 @@ export function V1ThreadComposer(props: {
     activeProviderEntry?.probe.models,
     activeModelId,
   );
+  // Usage limits must strictly match the thread's exact local providerInstanceId — never fall back
+  // by bare providerDriver (primary account) and never read local host usage for a remote thread.
   const liveUsageSource =
-    activeProviderEntry?.usage?.providerInstanceId === activeProviderEntry?.instanceId
-      ? activeProviderEntry?.usage
+    exactProviderEntry?.usage?.providerInstanceId === exactProviderEntry?.instanceId
+      ? exactProviderEntry?.usage
       : undefined;
   const autoUsageSelection: UsageSelection | null =
     liveUsageSource && activeModelId
