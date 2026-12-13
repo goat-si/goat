@@ -468,13 +468,19 @@ it.each(["rn", "native"])("opens the %s reader only on a long completed response
     readerTest.preview.mockClear();
     await show(text, true);
     expect(read()).toBeNull();
+    await show(text);
+    // Each platform uses its existing footer timing. Only RN delays Copy after streaming.
+    const copy = () => container.querySelector('[aria-label="Copy message"]');
+    expect(read() !== null).toBe(copy() !== null);
+    expect(readerTest.preview).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(STREAM_SETTLING_GUARD_MS); });
+    expect(read()).not.toBeNull();
     await show(text, false, "running");
     expect(read()).toBeNull();
     if (mode === "native") {
       act(() => readerTest.stale!());
       expect(container.querySelector('[role="dialog"]')).toBeNull();
     }
-    act(() => { vi.advanceTimersByTime(STREAM_SETTLING_GUARD_MS); });
     vi.useRealTimers();
     expect(read()).toBeNull();
     await show(text, false, "failed");
@@ -483,7 +489,7 @@ it.each(["rn", "native"])("opens the %s reader only on a long completed response
     expect(read()).toBeNull();
     await show(text);
     expect(readerTest.preview).not.toHaveBeenCalled();
-    expect(container.querySelector('[aria-label="Copy message"]')).not.toBeNull();
+    expect(copy()).not.toBeNull();
     expect(read()).not.toBeNull();
     await act(async () => {
       read()!.click();

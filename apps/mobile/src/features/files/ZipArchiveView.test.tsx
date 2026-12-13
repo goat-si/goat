@@ -173,6 +173,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   }),
 }));
 
+import { ArchiveHtmlPreview } from "./ArchiveHtmlPreview";
 import { ZipArchiveView } from "./ZipArchiveView";
 import { AttachmentFileScreen } from "./AttachmentFileScreen";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -384,4 +385,12 @@ it.each([
   act(() => preview!.click());
   expect(screen.container.querySelector("pre")).toBeNull();
   expect(screen.container.textContent).toContain(expected);
+});
+
+it("reads the archive body when HTML omits the closing head tag", () => {
+  const screen = setup();
+  act(() => screen.root.render(
+    <ArchiveHtmlPreview html="<head><title>Hidden</title><body><p>Visible</p></body>" />,
+  ));
+  expect(screen.container.textContent).toBe("Visible");
 });

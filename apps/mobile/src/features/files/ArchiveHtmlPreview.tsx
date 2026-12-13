@@ -19,6 +19,8 @@ function archiveHtmlText(html: string): string {
     if (!name) continue;
     append(html.slice(offset, tag.index));
     offset = tag.index + tag[0].length;
+    // HTML permits omitting </head> before the body.
+    if (hidden === "head" && name === "body") hidden = "";
     if (hidden) {
       if (name === "/" + hidden) hidden = "";
     } else if (["head", "script", "style", "template"].includes(name)) {
