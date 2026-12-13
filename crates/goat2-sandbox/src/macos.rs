@@ -425,7 +425,7 @@ pub fn apply_seatbelt_for_homes(
     policy: &SandboxPolicy,
     homes: &[String],
 ) -> Result<(), SandboxError> {
-    use std::ffi::{CStr, CString};
+    use std::ffi::CString;
 
     unsafe extern "C" {
         fn sandbox_init(
@@ -444,22 +444,32 @@ pub fn apply_seatbelt_for_homes(
     let mut errorbuf: *mut libc::c_char = std::ptr::null_mut();
     let rc = unsafe { sandbox_init(c_profile.as_ptr(), 0, &mut errorbuf) };
     if rc != 0 {
-        let detail = if errorbuf.is_null() {
-            format!("sandbox_init returned error code {rc}")
-        } else {
-            let msg = unsafe { CStr::from_ptr(errorbuf) }
-                .to_string_lossy()
-                .into_owned();
-            unsafe { sandbox_free_error(errorbuf) };
-            msg
-        };
-        return Err(SandboxError::EnforcementFailed {
-            stage: "macos_seatbelt",
-            detail,
-        });
+        // SAFETY: only sandbox_init supplies this buffer. Release it once on failure.
+        return Err(seatbelt_init_failure(rc, errorbuf, |buf| unsafe {
+            sandbox_free_error(buf)
+        }));
     }
-
     Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn seatbelt_init_failure(
+    rc: i32,
+    errorbuf: *mut std::ffi::c_char,
+    release: impl FnOnce(*mut std::ffi::c_char),
+) -> SandboxError {
+    // Attribute only this process's call. Free-form text can contain paths
+    // or extra lines and cannot establish which process a denial belongs to.
+    if !errorbuf.is_null() {
+        release(errorbuf);
+    }
+    SandboxError::EnforcementFailed {
+        stage: "macos_seatbelt",
+        detail: format!(
+            "sandbox_init failed for pid {} (code {rc})",
+            std::process::id()
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -467,6 +477,28 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn seatbelt_failure_reports_only_the_calling_process_and_result() {
+        let pid = std::process::id();
+        let mut foreign = format!("Sandbox: other({pid}0) deny(1) file-read-data\nSandbox: local({pid}) deny(1) file-write-data\0").into_bytes();
+        for buf in [foreign.as_mut_ptr().cast(), std::ptr::null_mut()] {
+            let mut released = false;
+            let err = seatbelt_init_failure(-1, buf, |ptr| {
+                assert_eq!(ptr, buf);
+                released = true;
+            });
+            assert_eq!(released, !buf.is_null());
+            let SandboxError::EnforcementFailed { stage, detail } = err else {
+                panic!("expected Seatbelt enforcement failure")
+            };
+            assert_eq!(stage, "macos_seatbelt");
+            assert_eq!(
+                detail,
+                format!("sandbox_init failed for pid {pid} (code -1)")
+            );
+        }
+    }
 
     #[test]
     fn escape_sbpl_rejects_control_chars_and_escapes_quotes() {
