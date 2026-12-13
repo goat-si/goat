@@ -82,11 +82,12 @@ impl SidecarFailure {
         PhoneError::Transport(self.to_message())
     }
 
-    /// Finds an encoded failure anywhere in `text` (a transport message or a discovery error
-    /// string such as `"transport error: agent-iphone sidecar unavailable [...]"`).
+    /// Reads an encoded failure from the start of `text`: a transport message, or a discovery
+    /// error string `"transport error: agent-iphone sidecar unavailable [...]"`. The marker is
+    /// accepted only there, so text a sidecar sends inside its own error cannot forge one.
     pub fn parse(text: &str) -> Option<Self> {
-        let start = text.find(MARKER)? + MARKER.len();
-        let rest = &text[start..];
+        let rest = text.strip_prefix("transport error: ").unwrap_or(text);
+        let rest = rest.strip_prefix(MARKER)?;
         let body = &rest[..rest.find(']')?];
         let (code, detail) = body.split_once(':')?;
         let kind = SidecarFailureKind::from_code(code)?;
@@ -171,16 +172,20 @@ pub fn classify_exit(stderr: &str, exit_code: Option<i32>) -> SidecarFailure {
     }
 }
 
-/// Classifies an error from spawning the sidecar executable.
-pub fn classify_spawn_error(err: &std::io::Error) -> SidecarFailure {
+/// Classifies an error from spawning the sidecar executable at `exe`.
+pub fn classify_spawn_error(err: &std::io::Error, exe: &std::path::Path) -> SidecarFailure {
     // ENOEXEC: the kernel cannot run this executable format (wrong architecture or OS).
     #[cfg(unix)]
     if err.raw_os_error() == Some(8) {
         return SidecarFailure::new(SidecarFailureKind::HostAbi, "exec_format_error");
     }
+    // The file is there but the kernel reports "not found": its ELF interpreter (loader) is
+    // missing on this host, for example a glibc binary on a musl system.
+    if err.kind() == std::io::ErrorKind::NotFound && exe.is_file() {
+        return SidecarFailure::new(SidecarFailureKind::HostAbi, "loader_not_found");
+    }
     let detail = match err.kind() {
-        // An existing binary whose ELF interpreter is missing also reports "not found".
-        std::io::ErrorKind::NotFound => "executable_or_loader_not_found",
+        std::io::ErrorKind::NotFound => "executable_not_found",
         std::io::ErrorKind::PermissionDenied => "permission_denied",
         _ => "spawn_failed",
     };
@@ -249,6 +254,14 @@ version `GLIBC_2.38' not found (required by /data/tools/agent-iphone)
 
         assert_eq!(SidecarFailure::parse("transport error: broken pipe"), None);
         assert_eq!(
+            SidecarFailure::parse(&format!(
+                "transport error: sidecar said: {}",
+                SidecarFailure::new(SidecarFailureKind::HostAbi, "glibc_9_9_required").to_message()
+            )),
+            None,
+            "a marker inside another error's text must not be trusted"
+        );
+        assert_eq!(
             SidecarFailure::parse(&format!("{MARKER}sidecar_launch_failed:Bad/Token]")),
             None
         );
@@ -269,12 +282,27 @@ version `GLIBC_2.38' not found (required by /data/tools/agent-iphone)
     #[cfg(unix)]
     #[test]
     fn spawn_errors_map_exec_format_to_host_abi() {
+        let missing = std::path::Path::new("/nonexistent/agent-iphone");
         let enoexec = std::io::Error::from_raw_os_error(8);
         assert_eq!(
-            classify_spawn_error(&enoexec).kind,
+            classify_spawn_error(&enoexec, missing).kind,
             SidecarFailureKind::HostAbi
         );
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert_eq!(classify_spawn_error(&denied).detail(), "permission_denied");
+        assert_eq!(
+            classify_spawn_error(&denied, missing).detail(),
+            "permission_denied"
+        );
+        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(
+            classify_spawn_error(&not_found, missing).detail(),
+            "executable_not_found"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("agent-iphone");
+        std::fs::write(&present, b"x").unwrap();
+        let loader = classify_spawn_error(&not_found, &present);
+        assert_eq!(loader.kind, SidecarFailureKind::HostAbi);
+        assert_eq!(loader.detail(), "loader_not_found");
     }
 }

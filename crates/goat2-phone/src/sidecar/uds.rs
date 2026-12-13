@@ -406,8 +406,11 @@ pub(super) async fn wait_for_sidecar_ready(
     // pre-dispatch sidecar marker (#5820).
     match tokio::time::timeout(super::SIDECAR_START_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => {
-            let detail = match child.try_wait() {
-                Ok(Some(status)) => match status.code() {
+            // stdout closed: give the exiting child a moment to be reaped so the exit code is
+            // reported reliably.
+            let waited = tokio::time::timeout(std::time::Duration::from_millis(500), child.wait());
+            let detail = match waited.await {
+                Ok(Ok(status)) => match status.code() {
                     Some(code) => format!("exited_before_ready_{}", code.unsigned_abs()),
                     None => "killed_before_ready".to_owned(),
                 },

@@ -482,8 +482,9 @@ impl ProvisionOps for SystemProvisionOps {
         #[cfg(unix)]
         cmd.process_group(0);
 
-        let mut child = spawn_locked(|| cmd.spawn())
-            .map_err(|e| ProvisionError::Unrunnable(sidecar_failure::classify_spawn_error(&e)))?;
+        let mut child = spawn_locked(|| cmd.spawn()).map_err(|e| {
+            ProvisionError::Unrunnable(sidecar_failure::classify_spawn_error(&e, sidecar_exe))
+        })?;
         let mut stdout = child
             .stdout
             .take()

@@ -467,7 +467,8 @@ impl SidecarTransport {
 
         let mut child = spawn_locked(|| cmd.spawn()).map_err(|err| {
             cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
-            crate::sidecar_failure::classify_spawn_error(&err).into_phone_error()
+            crate::sidecar_failure::classify_spawn_error(&err, &provisioned.executable)
+                .into_phone_error()
         })?;
 
         // Wait for the sidecar to emit its readiness line or bind its UDS socket.

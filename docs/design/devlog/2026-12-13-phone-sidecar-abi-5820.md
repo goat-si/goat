@@ -42,6 +42,16 @@ a manylinux_2_28 / AlmaLinux 8 builder), publish a new immutable tag with the An
 test, and run the script (exit 0) plus a booted-AVD bind/observe smoke test on Ubuntu 22.04. Until then Linux Phone
 Use on glibc < 2.39 refuses bind with `sidecar_abi_unsupported` / `glibc_2_39_required`.
 
+Other follow-ups from the C-gate (P3, not blocking): wire `verify-phone-sidecar-abi.ts` into the release prepare step in
+the same change as the repin (it exits 1 on today's pin, so wiring it now would block every release); and remember an
+unrunnable pinned archive per SHA so a host that cannot run it does not download and extract it again on every bind.
+
+## C-gate
+
+- Round 1, `codex` `anthropic/claude-opus-5-5` xhigh: no P0/P1. Fixed its P3s: the marker is accepted only at the
+  start of a message (a sidecar's own error text cannot forge it); the readiness exit code waits up to 500 ms for the
+  child to be reaped; a spawn `NotFound` for an existing file is `sidecar_abi_unsupported` / `loader_not_found`.
+
 ## Verification
 
 - `cargo test -p goat2-phone`: 129 passed. `cargo test -p goat2-host-screen -- --skip direct_cdp`: 553 passed.
