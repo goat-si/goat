@@ -55,7 +55,7 @@ run_multi_check() {
 }
 
 run_multi_check "McpModeFlagsTests.swift" \
-  "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" "$SRC/McpNativeToolContract.swift" \
+  "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" "$SRC/McpObject.swift" "$SRC/McpNativeToolContract.swift" \
   "$SRC/OverlayOrder.swift" "$SRC/tests/McpModeFlagsTests.swift"
 
 run_multi_check "NativeRecordingTests.swift" \

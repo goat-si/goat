@@ -112,13 +112,16 @@ final class FrameCapture {
 
   private func goatOwns(pid: Int, bundleId: String?) -> Bool {
     let ownerPids = Set(goatPids.compactMap { Int32(exactly: $0) })
-    let ownership = PidOwnership.classify(targetPid: Int32(clamping: pid), ownerPids: ownerPids)
+    let ownership = PidOwnership.classify(
+      targetPid: Int32(clamping: pid),
+      ownerPids: ownerPids,
+      referenceBundlePath: Bundle.main.executablePath)
     return HostIdentity.ownsWindow(
       ownerPid: pid,
       ownerBundleId: bundleId
         ?? NSRunningApplication(processIdentifier: pid_t(clamping: pid))?.bundleIdentifier,
       goatPids: goatPids,
-      isDescendantOfHost: ownership.kind == .selfOrDescendant)
+      isDescendantOfHost: ownership.kind == .selfOrDescendant || ownership.kind == .sameBundleFamily)
   }
 
   func frames(_ params: [String: Any]) throws -> [String: Any] {
@@ -249,7 +252,7 @@ final class FrameCapture {
     let capturedAt = Int((Date().timeIntervalSince1970 * 1000).rounded(.down))
     captureImage(window, maxWidth: target.maxWidth) { [weak self] image in
       guard let self else { return }
-      let data = image.flatMap(jpeg)
+      let data = image.flatMap { jpeg($0) }
       self.queue.async {
         // A replaced request's capture neither clears the new one's busy flag nor says anything.
         // Also bail if termination already removed this target so captureFailed cannot overwrite windowGone.
@@ -372,6 +375,8 @@ final class FrameCapture {
   /// One-shot ephemeral final window screenshot: strictly in-memory single-window capture via
   /// `SCContentFilter(desktopIndependentWindow:)` with zero disk writes and zero retained buffers,
   /// enforcing both pre-capture and post-capture privacy, host-ownership, and session-lock checks.
+  /// Captures the frame with a bounded JPEG byte limit (256 KiB default for live thumbnails;
+  /// ephemeral full-window screenshots pass a larger in-memory cap).
   func captureEphemeralFrame(_ params: [String: Any]) throws -> [String: Any] {
     guard let pid = params["pid"] as? Int, pid > 0,
       let windowId = params["windowId"] as? Int, windowId > 0
@@ -441,7 +446,7 @@ final class FrameCapture {
         return fail(refusal, "Window refused for ephemeral capture.")
       }
       self.captureImage(window, maxWidth: maxWidth) { image in
-        guard let image, let data = jpeg(image) else {
+        guard let image, let data = jpeg(image, maxBytes: 2 * 1024 * 1024) else {
           return fail("captureFailed", "The ephemeral capture returned no image.")
         }
         let sessionNow = self.currentSessionInfo()
@@ -497,7 +502,7 @@ final class FrameCapture {
 }
 
 /// JPEG bytes within the frame size limit, lowering quality once before giving up.
-func jpeg(_ image: CGImage) -> Data? {
+func jpeg(_ image: CGImage, maxBytes: Int = frameMaxBytes) -> Data? {
   for quality in [0.6, 0.35] {
     let data = NSMutableData()
     guard
@@ -507,7 +512,7 @@ func jpeg(_ image: CGImage) -> Data? {
     CGImageDestinationAddImage(
       destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
     guard CGImageDestinationFinalize(destination) else { return nil }
-    if data.length <= frameMaxBytes { return data as Data }
+    if data.length <= maxBytes { return data as Data }
   }
   return nil
 }

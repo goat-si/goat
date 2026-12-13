@@ -435,7 +435,7 @@ pub(super) fn parse_machines(args: &[String], json: bool) -> Result<CliCommand, 
 }
 
 pub(super) fn parse_computer_use(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
-    let usage = "usage: goat2 computer-use on|off|install-driver|snapshot --pid <pid> --window-id <id> [--since <snapshot_id>] [--compact] [--read-only]";
+    let usage = "usage: goat2 computer-use on|off|install-driver|snapshot --pid <pid> --window-id <id> [--app <bundle_id_or_path>] [--since <snapshot_id>] [--compact] [--read-only]";
     match args {
         [mode] => match mode.as_str() {
             "on" => Ok(CliCommand::ComputerUse { enabled: true }),
@@ -449,9 +449,10 @@ pub(super) fn parse_computer_use(args: &[String], json: bool) -> Result<CliComma
 }
 
 fn parse_computer_use_snapshot(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
-    let usage = "usage: goat2 computer-use snapshot --pid <pid> --window-id <id> [--since <snapshot_id>] [--compact] [--read-only]";
+    let usage = "usage: goat2 computer-use snapshot --pid <pid> --window-id <id> [--app <bundle_id_or_path>] [--since <snapshot_id>] [--compact] [--read-only]";
     let mut pid: Option<u64> = None;
     let mut window_id: Option<u64> = None;
+    let mut app: Option<String> = None;
     let mut since: Option<String> = None;
     let mut compact = false;
     let mut read_only = false;
@@ -486,6 +487,17 @@ fn parse_computer_use_snapshot(args: &[String], json: bool) -> Result<CliCommand
                 })?;
                 window_id = Some(parsed);
             }
+            "--app" => {
+                i += 1;
+                let Some(raw) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--app requires a non-empty bundle id or executable path",
+                        json,
+                    ));
+                };
+                app = Some(raw.to_owned());
+            }
             "--since" => {
                 i += 1;
                 let Some(raw) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
@@ -509,6 +521,7 @@ fn parse_computer_use_snapshot(args: &[String], json: bool) -> Result<CliCommand
     Ok(CliCommand::ComputerUseSnapshot {
         pid,
         window_id,
+        app,
         since,
         compact,
         read_only,

@@ -57,6 +57,21 @@ struct McpModeFlagsTests {
       escEnabled: true, escapeAvailable: true, cancelBanner: .stopping(reason: "person_panic_chord"))
     check("renders Stopping banner immediately on cancel", stoppingCopy == "Stopping… (Notes)")
 
+    // Duplicate-key JSON smuggling in menu_bar_extras must fail closed.
+    let smuggled = Data(#"{"operation":"open","operation":"list"}"#.utf8)
+    check(
+      "duplicate operation key in menu_bar_extras is refused",
+      !McpReadOnlyPolicy.isAllowed(toolName: "menu_bar_extras", rawArguments: smuggled))
+    let extraKey = Data(#"{"operation":"list","extra":"x"}"#.utf8)
+    check(
+      "unknown extra key in menu_bar_extras is refused",
+      !McpReadOnlyPolicy.isAllowed(toolName: "menu_bar_extras", rawArguments: extraKey))
+    let cleanList = Data(#"{"operation":"list"}"#.utf8)
+    check(
+      "single clean operation:list returns canonical args",
+      (McpReadOnlyPolicy.sanitizedMenuBarExtrasArguments(rawArguments: cleanList)?["operation"]
+        as? String) == "list")
+
     exit(failed ? 1 : 0)
   }
 }

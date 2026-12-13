@@ -537,15 +537,16 @@ impl CuaAppEngine {
             false,
             written_value.as_deref(),
         );
-        let (pre_write_ax, stale_fingerprint) = inner.bound.get(&key).map_or((None, None), |b| {
-            let tok = prepared.element_token.as_deref();
-            (
-                Self::capture_pre_write_ax_snapshot(b, tool, tok, written_value.as_deref()),
-                Self::capture_element_fingerprint(b, tok),
-            )
-        });
+        let (mut pre_write_ax, stale_fingerprint) =
+            inner.bound.get(&key).map_or((None, None), |b| {
+                let tok = prepared.element_token.as_deref();
+                (
+                    Self::capture_pre_write_ax_snapshot(b, tool, tok, written_value.as_deref()),
+                    Self::capture_element_fingerprint(b, tok),
+                )
+            });
         let mut ambiguous_error: Option<Box<crate::cua::screen_error::ScreenRunError>> = None;
-        let (dispatch, recovered_evidence_tag) = self
+        let (dispatch, recovered_evidence_tag, recovered_token) = self
             .send_input_with_stale_recovery_locked(
                 inner,
                 ctx,
@@ -565,6 +566,9 @@ impl CuaAppEngine {
                 &driver_version,
             )
             .await?;
+        if let (Some(pre), Some(new_tok)) = (pre_write_ax.as_mut(), recovered_token) {
+            pre.element_token = new_tok;
+        }
         let reply = match dispatch {
             InputDispatch::Envelope(envelope) => envelope,
             InputDispatch::PassThroughRefusal(refused) => return Ok(refused),

@@ -156,6 +156,7 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         args::CliCommand::ComputerUseSnapshot {
             pid,
             window_id,
+            app,
             since,
             compact,
             read_only,
@@ -164,6 +165,7 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
                 &data_dir,
                 *pid,
                 *window_id,
+                app.as_deref(),
                 since.as_deref(),
                 *compact,
                 *read_only,

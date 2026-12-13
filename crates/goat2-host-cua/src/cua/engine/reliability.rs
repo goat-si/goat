@@ -10,14 +10,13 @@
 //!   and menubar AX shortcut cache refresh.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
 use super::*;
 use crate::cua::desktop::ax_text::{
-    StructuredTextRead, apply_readback_verdict, evaluate_ax_value_readback,
-    is_secure_ax_role_or_subrole,
+    apply_readback_verdict, evaluate_ax_value_readback, is_secure_ax_role_or_subrole,
 };
 use crate::cua::desktop::display_guard::{
     DisplayLayoutAssessment, DisplayLayoutProbe, probe_display_layout,
@@ -29,11 +28,9 @@ use crate::cua::desktop::element_recovery::{
 };
 use crate::cua::desktop::ephemeral_screenshot::EphemeralWindowFrame;
 use crate::cua::desktop::frames::Rect;
-use crate::cua::desktop::menubar_shortcuts::MenubarShortcutCache;
 use crate::cua::desktop::snapshot_delta::{SnapshotRowDigest, SnapshotScopeKey};
 use crate::cua::desktop::tree_state::parse_desktop_tree_state;
 use crate::cua::driver::McpSessionFlags;
-use crate::cua::native_recording::{NativeRecordingRequest, validate_start_request};
 use crate::cua::pid_ownership::is_host_owned_pid;
 
 /// Pre-write snapshot captured before `set_value` dispatch for silent `AXValue` readback detection.
@@ -42,6 +39,7 @@ use crate::cua::pid_ownership::is_host_owned_pid;
 pub(super) struct PreWriteAxSnapshot {
     pub(super) element_token: String,
     pub(super) element_id: Option<String>,
+    pub(super) fingerprint: Option<ElementFingerprint>,
     pub(super) role: String,
     pub(super) subrole: Option<String>,
     pub(super) is_secure: bool,
@@ -171,23 +169,23 @@ impl CuaAppEngine {
                     .map(str::to_owned)
             })
             .unwrap_or_default();
-        let is_partial = bound.last_read_cut
+        let is_partial = bound.full_rows.is_none()
+            || bound.last_read_cut
             || args.get("query").is_some_and(|v| !v.is_null())
             || args.get("interactiveOnly") == Some(&Value::Bool(true))
             || args.contains_key("within")
             || args.contains_key("after");
         let rows = bound.rows.as_deref().unwrap_or(&[]);
         let elements_by_token = bound.elements_by_token.as_ref();
-        let digests: Vec<SnapshotRowDigest> = rows
-            .iter()
-            .map(|row| {
-                let subrole = elements_by_token
-                    .and_then(|m| m.get(&row.driver_token))
-                    .map(|g| g.subrole.as_str());
-                let explicit_secure = is_secure_role_or_subrole(&row.role, subrole.unwrap_or(""));
-                SnapshotRowDigest::from_desktop_row(row, subrole, explicit_secure)
-            })
-            .collect();
+        let digests = SnapshotRowDigest::build_list(
+            rows,
+            |tok| {
+                elements_by_token
+                    .and_then(|m| m.get(tok))
+                    .map(|g| g.subrole.as_str())
+            },
+            |row, subrole| is_secure_role_or_subrole(&row.role, subrole.unwrap_or("")),
+        );
         let now = now_ms();
         let requested_since = args
             .get("since")
@@ -308,9 +306,11 @@ impl CuaAppEngine {
         } else {
             row.and_then(|r| r.text.clone())
         };
+        let fingerprint = Self::capture_element_fingerprint(bound, Some(token));
         Some(PreWriteAxSnapshot {
             element_token: token.to_owned(),
             element_id: row.and_then(|r| r.id.clone()),
+            fingerprint,
             role,
             subrole,
             is_secure,
@@ -427,20 +427,62 @@ impl CuaAppEngine {
             && state.get("truncated") != Some(&Value::Bool(true))
             && state.get("elements_complete") != Some(&Value::Bool(false));
         let parsed = parse_desktop_tree_state(state, false, None, false);
-        let live_row = parsed.rows.iter().find(|r| {
+        let mut live_row = parsed.rows.iter().find(|r| {
             r.driver_token == pre.element_token
                 || (pre.element_id.is_some()
                     && r.id == pre.element_id
                     && r.role.eq_ignore_ascii_case(&pre.role))
         });
+        // When `cua-driver` rotates snapshot-scoped tokens on unidentified controls, fall back to
+        // deterministic fingerprint recovery to locate the exact target row for readback.
+        if live_row.is_none()
+            && let Some(fp) = pre.fingerprint.as_ref()
+        {
+            let entries: Vec<Map<String, Value>> = state
+                .get("elements")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(|v| v.as_object().cloned()).collect())
+                .unwrap_or_default();
+            let guard_map = crate::cua::desktop::guards::inspect_tree_elements(
+                &entries,
+                &parsed.rows,
+                None,
+                None,
+            );
+            let frames = crate::cua::desktop::frames::element_frames(&entries);
+            let candidates: Vec<RecoveryCandidate> = parsed
+                .rows
+                .iter()
+                .filter(|r| !r.driver_token.is_empty())
+                .map(|row| {
+                    let subrole = guard_map
+                        .get(&row.driver_token)
+                        .map(|g| g.subrole.clone())
+                        .filter(|s| !s.is_empty());
+                    let frame = frames.get(&row.driver_token).map(|p| p.frame);
+                    RecoveryCandidate {
+                        driver_token: row.driver_token.clone(),
+                        fingerprint: fingerprint_from_row(row, &parsed.rows, frame, subrole),
+                    }
+                })
+                .collect();
+            if let Some(matched) = recover_element(fp, &candidates, true) {
+                live_row = parsed
+                    .rows
+                    .iter()
+                    .find(|r| r.driver_token == matched.driver_token);
+            }
+        }
+        let live_token = live_row
+            .map(|r| r.driver_token.as_str())
+            .unwrap_or(pre.element_token.as_str());
         // Check live element secure status too (fail closed if control turned secure).
         let live_subrole = state
             .get("elements")
             .and_then(Value::as_array)
             .and_then(|els| {
                 els.iter().find(|el| {
-                    el.get("element_token").and_then(Value::as_str)
-                        == Some(pre.element_token.as_str())
+                    el.get("element_token").and_then(Value::as_str) == Some(live_token)
                         || (pre.element_id.is_some()
                             && el.get("identifier").and_then(Value::as_str)
                                 == pre.element_id.as_deref())
@@ -554,6 +596,7 @@ impl CuaAppEngine {
             None,
             None,
         );
+        let read_args_for_surface = read_args.clone();
         let env = driver
             .call_envelope("get_window_state", read_args, ctx.deadline)
             .await;
@@ -609,6 +652,11 @@ impl CuaAppEngine {
             return Ok(None);
         };
         if let Some(bound) = inner.bound.get_mut(key) {
+            crate::cua::desktop::browser_surface::record(
+                bound,
+                &read_args_for_surface,
+                driver_value(&env.envelope),
+            );
             bound.rows = Some(parsed.rows);
             bound.elements_by_token = Some(guard_map);
             bound.frames = Some(frames);
@@ -626,9 +674,9 @@ impl CuaAppEngine {
         )))
     }
 
-    /// Re-runs full desktop input guard admission (`prepare_desktop_input`, `menubar_refusal`,
-    /// `is_secure_role_or_subrole`, `browser_surface`, `clipboard_paste`) against the recovered
-    /// element token before issuing the single retry.
+    /// Re-runs full desktop input guard admission (`browser_surface::guard`, `prepare_desktop_input`,
+    /// `menubar_refusal`, `is_secure_role_or_subrole`, and `clipboard_intent` / `paste_still_owned`)
+    /// against the recovered element token before issuing the single retry.
     #[allow(
         clippy::too_many_arguments,
         clippy::result_large_err,
@@ -636,6 +684,7 @@ impl CuaAppEngine {
         reason = "internal locked helper re-running full input guard pipeline on recovered element token"
     )]
     pub(super) fn reprepare_recovered_input_locked(
+        &self,
         inner: &mut Inner,
         ctx: &AppCallCtx,
         key: &(ThreadId, String),
@@ -652,6 +701,8 @@ impl CuaAppEngine {
         let Inner {
             bound,
             cell_trackers,
+            clipboard_intent,
+            clipboard_copy_before,
             ..
         } = inner;
         let bound = bound
@@ -667,8 +718,11 @@ impl CuaAppEngine {
             return Err(secure_refusal());
         }
         let tracker = cell_trackers.entry(tracker_key).or_default();
+        // Re-observe live pasteboard counter so cell paste ownership is fresh before retry.
+        tracker.clipboard.observe(self.pasteboard.change_count());
         let tok_owned = recovered_token.to_owned();
         let resolve = |_el: &Map<String, Value>, _b: &BoundWindow| Some(tok_owned.clone());
+        crate::cua::desktop::browser_surface::guard(bound, tool, args_map, &resolve)?;
         let prepared = prepare_desktop_input(
             tool,
             normalized_args,
@@ -678,6 +732,20 @@ impl CuaAppEngine {
             driver_versions_for_input(driver_version),
         )
         .map_err(|e| app_error(&e))?;
+        *clipboard_copy_before = None;
+        *clipboard_intent = if prepared.admission.pastes_cell_clipboard {
+            let Some(owned) = tracker.clipboard.owned() else {
+                return Err(app_error(
+                    &crate::cua::desktop::guards::clipboard_paste_refusal(),
+                ));
+            };
+            Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Paste { owned })
+        } else if prepared.admission.copies_clipboard {
+            tracker.clipboard.revoke();
+            Some(crate::cua::desktop::clipboard_owner::ClipboardIntent::Copy)
+        } else {
+            None
+        };
         let mut forwarded = if cfg!(target_os = "macos") {
             without_window_watch(tool, &prepared.forwarded, args_map)
         } else {
@@ -704,6 +772,7 @@ impl CuaAppEngine {
     /// recovered element before dispatching the single retry.
     #[allow(
         clippy::too_many_arguments,
+        clippy::type_complexity,
         reason = "internal locked helper keeping engine/input.rs under the 1000-line ratchet cap"
     )]
     pub(super) async fn send_input_with_stale_recovery_locked(
@@ -724,7 +793,7 @@ impl CuaAppEngine {
         foreground_granted: bool,
         active_foreground_lease: bool,
         driver_version: &str,
-    ) -> Result<(InputDispatch, Option<&'static str>), AppError> {
+    ) -> Result<(InputDispatch, Option<&'static str>, Option<String>), AppError> {
         let first = self
             .send_input(
                 inner,
@@ -737,10 +806,10 @@ impl CuaAppEngine {
             )
             .await?;
         let InputDispatch::PassThroughRefusal(refused) = first else {
-            return Ok((first, None));
+            return Ok((first, None, None));
         };
         let Some(fp) = stale_fingerprint else {
-            return Ok((InputDispatch::PassThroughRefusal(refused), None));
+            return Ok((InputDispatch::PassThroughRefusal(refused), None, None));
         };
         let Some((new_token, tag)) = self
             .try_recover_stale_element_locked(
@@ -754,9 +823,9 @@ impl CuaAppEngine {
             )
             .await?
         else {
-            return Ok((InputDispatch::PassThroughRefusal(refused), None));
+            return Ok((InputDispatch::PassThroughRefusal(refused), None, None));
         };
-        let (retry_fwd, retry_pt) = Self::reprepare_recovered_input_locked(
+        let (retry_fwd, retry_pt) = self.reprepare_recovered_input_locked(
             inner,
             ctx,
             key,
@@ -780,209 +849,6 @@ impl CuaAppEngine {
                 retry_pt,
             )
             .await?;
-        Ok((second, Some(tag)))
-    }
-
-    /// Queries the live helper's `menubarShortcuts` RPC (1.5s bounded timeout) and caches the
-    /// result on `bound.menubar_shortcuts` for synchronous destructive shortcut enforcement.
-    pub async fn refresh_menubar_shortcuts(
-        &self,
-        thread: &ThreadId,
-        target_id: &str,
-    ) -> Result<usize, AppError> {
-        let (pid, helper_bundle) = {
-            let inner = self.inner.lock().await;
-            let bound = inner
-                .bound
-                .get(&(thread.clone(), target_id.to_owned()))
-                .ok_or_else(super::errors_redaction::not_bound)?;
-            let bundle = inner
-                .driver
-                .as_ref()
-                .and_then(|d| d.helper())
-                .map(|h| h.bundle_id.clone());
-            (bound.pid, bundle)
-        };
-        let Some(bundle_id) = helper_bundle else {
-            return Ok(0);
-        };
-        let reply = crate::cua::helper::HelperServiceManager::global()
-            .call_active_service_rpc(
-                &bundle_id,
-                "menubarShortcuts",
-                json!({ "pid": pid }),
-                Duration::from_millis(1500),
-            )
-            .await
-            .map_err(|_| {
-                not_sent(
-                    "downstream_failure",
-                    "Failed to query menubar shortcuts from helper.",
-                    "Retry after helper reconnects.",
-                )
-            })?;
-        let Some(cache) = MenubarShortcutCache::from_helper_json(&reply) else {
-            return Ok(0);
-        };
-        let count = cache.len();
-        let mut inner = self.inner.lock().await;
-        if let Some(bound) = inner.bound.get_mut(&(thread.clone(), target_id.to_owned())) {
-            bound.menubar_shortcuts = Some(cache);
-        }
-        Ok(count)
-    }
-
-    /// Reads structured AX text from the focused control in `pid` via the TCC-granted macOS helper.
-    pub async fn read_structured_text_via_helper(
-        &self,
-        pid: u32,
-    ) -> Result<StructuredTextRead, AppError> {
-        if is_host_owned_pid(pid) {
-            return Err(not_sent(
-                "app_excluded",
-                "GOAT's own processes are excluded from structured text reads.",
-                "Target an approved external application window.",
-            ));
-        }
-        if self.is_secure_input_active() {
-            return Err(secure_refusal());
-        }
-        let bundle_id = {
-            let inner = self.inner.lock().await;
-            inner
-                .driver
-                .as_ref()
-                .and_then(|d| d.helper())
-                .map(|h| h.bundle_id.clone())
-        }
-        .ok_or_else(|| {
-            not_sent(
-                "computer_use_helper_unreachable",
-                "Structured AX text read requires an active macOS Computer Use helper.",
-                "Ensure GOAT Computer Use helper is running and Accessibility is granted.",
-            )
-        })?;
-        let reply = crate::cua::helper::HelperServiceManager::global()
-            .call_active_service_rpc(
-                &bundle_id,
-                "readStructuredText",
-                json!({ "pid": pid }),
-                Duration::from_secs(2),
-            )
-            .await
-            .map_err(|_| {
-                not_sent(
-                    "ax_structured_text_refused",
-                    "Helper refused structured AX text read.",
-                    "Observe the window instead.",
-                )
-            })?;
-        StructuredTextRead::from_helper_json(&reply).ok_or_else(|| {
-            not_sent(
-                "ax_structured_text_refused",
-                "Helper returned an unreadable structured text payload.",
-                "Observe the window instead.",
-            )
-        })
-    }
-
-    /// Starts a host-managed macOS `SCRecordingOutput` window recording on the active helper
-    /// service. Never accepts caller file paths and fails closed in `--read-only`, lock, disable,
-    /// or emergency-stop states.
-    pub async fn start_native_recording(
-        &self,
-        req: &NativeRecordingRequest,
-    ) -> Result<Value, AppError> {
-        if !self.is_enabled() {
-            return Err(Self::disabled_error());
-        }
-        if self.is_emergency_stopped() {
-            return Err(Self::emergency_stopped_error());
-        }
-        if self.is_session_locked() {
-            return Err(Self::screen_locked_error());
-        }
-        let params = validate_start_request(req, self.mcp_flags().read_only)
-            .map_err(|e| not_sent(e.code, e.message, "Adjust the recording request and retry."))?;
-        let bundle_id = {
-            let inner = self.inner.lock().await;
-            inner
-                .driver
-                .as_ref()
-                .and_then(|d| d.helper())
-                .map(|h| h.bundle_id.clone())
-        }
-        .ok_or_else(|| {
-            not_sent(
-                "computer_use_helper_unreachable",
-                "Native recording requires an active macOS Computer Use helper.",
-                "Ensure GOAT Computer Use helper is running on macOS 15+.",
-            )
-        })?;
-        let reply = crate::cua::helper::HelperServiceManager::global()
-            .call_active_service_rpc(&bundle_id, "startRecording", params, Duration::from_secs(5))
-            .await
-            .map_err(|_| {
-                not_sent(
-                    "native_recording_failed",
-                    "Helper failed to start native window recording.",
-                    "Check Screen Recording permission and macOS 15+.",
-                )
-            })?;
-        if let Some(id) = reply.get("recordingId").and_then(Value::as_str) {
-            let inner = self.inner.lock().await;
-            inner.active_recordings.set_active(id.to_owned());
-        }
-        Ok(reply)
-    }
-
-    /// Stops (and optionally discards + unlinks) an active native recording on the helper service.
-    pub async fn stop_native_recording(
-        &self,
-        recording_id: &str,
-        discard: bool,
-    ) -> Result<Value, AppError> {
-        let bundle_id = {
-            let inner = self.inner.lock().await;
-            let _ = inner.active_recordings.take_active();
-            inner
-                .driver
-                .as_ref()
-                .and_then(|d| d.helper())
-                .map(|h| h.bundle_id.clone())
-        }
-        .ok_or_else(|| {
-            not_sent(
-                "computer_use_helper_unreachable",
-                "No active macOS Computer Use helper is running.",
-                "Start Computer Use first.",
-            )
-        })?;
-        crate::cua::helper::HelperServiceManager::global()
-            .call_active_service_rpc(
-                &bundle_id,
-                "stopRecording",
-                json!({ "recordingId": recording_id, "discard": discard }),
-                Duration::from_secs(5),
-            )
-            .await
-            .map_err(|_| {
-                not_sent(
-                    "native_recording_failed",
-                    "Helper failed to stop native window recording.",
-                    "Check recording status.",
-                )
-            })
-    }
-
-    /// Best-effort abort + unlink of any active native recording across all live helper services.
-    pub(super) async fn abort_active_recordings(&self, reason: &str) {
-        {
-            let inner = self.inner.lock().await;
-            let _ = inner.active_recordings.take_active();
-        }
-        crate::cua::helper::HelperServiceManager::global()
-            .abort_all_recordings(reason)
-            .await;
+        Ok((second, Some(tag), Some(new_token)))
     }
 }

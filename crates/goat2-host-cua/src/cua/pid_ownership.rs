@@ -290,12 +290,37 @@ impl ProcessInspector for SystemProcessInspector {
 }
 
 /// Convenience helper returning true when `target_pid` is owned by this host process tree
-/// (either directly or as a verified descendant).
+/// (directly, as a verified descendant, or inside the same enclosing `.app` bundle family such as
+/// Electron main/renderer siblings in a packaged GOAT app).
 pub fn is_host_owned_pid(target_pid: u32) -> bool {
     let self_pid = std::process::id();
-    let owners = HashSet::from([self_pid]);
-    let res = classify_pid_ownership(target_pid, &owners, None, None, &SystemProcessInspector);
-    res.kind == PidOwnershipKind::SelfOrDescendant
+    let mut owners = HashSet::from([self_pid]);
+    if let Ok(raw) = std::env::var("GOAT2_COMPUTER_USE_HOST_PID")
+        && let Ok(host_pid) = raw.trim().parse::<u32>()
+        && host_pid > 1
+    {
+        owners.insert(host_pid);
+    }
+    let ref_exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)))
+        .map(|p| p.to_string_lossy().into_owned());
+    let res = classify_pid_ownership(
+        target_pid,
+        &owners,
+        None,
+        ref_exe.as_deref(),
+        &SystemProcessInspector,
+    );
+    matches!(
+        res.kind,
+        PidOwnershipKind::SelfOrDescendant | PidOwnershipKind::SameBundleFamily
+    )
+}
+
+/// Inspects a live process identity via the platform inspector (public `libproc` on macOS).
+pub fn inspect_live_pid(target_pid: u32) -> Option<PidIdentity> {
+    SystemProcessInspector.inspect(target_pid)
 }
 
 #[cfg(test)]

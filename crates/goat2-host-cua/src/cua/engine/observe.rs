@@ -7,10 +7,13 @@ use super::*;
 /// cropped later. A fresh screenshot sets a new basis.
 fn retire_refused_capture(inner: &mut Inner, key: &(ThreadId, String)) {
     if let Some(bound) = inner.bound.get_mut(key) {
+        let (pid, wid) = (bound.pid, bound.window_id);
         if let Some(shot) = bound.latest_screenshot.take() {
             bound.screenshots.remove(&shot.region_id);
         }
         bound.snapshot_id = None;
+        inner.snapshot_deltas.purge_window(key.0.as_str(), pid, wid);
+        inner.ephemeral_frames.purge_window(&key.0, wid);
     }
 }
 
@@ -135,6 +138,8 @@ impl CuaAppEngine {
             bound,
             observations,
             epoch,
+            snapshot_deltas,
+            ephemeral_frames,
             ..
         } = inner;
         let Some(driver) = driver.as_ref() else {
@@ -192,6 +197,8 @@ impl CuaAppEngine {
                 admission_title,
                 reason,
             );
+            snapshot_deltas.purge_window(ctx.thread.as_str(), overlay_pid, overlay_window_id);
+            ephemeral_frames.purge_window(&ctx.thread, overlay_window_id);
             return Err(error);
         }
         // Spans the driver call of a screenshot and of a tree read alike: secure input that turns
@@ -651,6 +658,8 @@ impl CuaAppEngine {
                     map.insert("redactRects".into(), json!(redact_rects));
                 }
                 if !capture {
+                    self.refresh_menubar_shortcuts_if_needed(inner, &key, overlay_pid)
+                        .await;
                     Self::apply_snapshot_delta_after_observe(
                         inner,
                         &ctx.thread,
@@ -893,8 +902,10 @@ impl CuaAppEngine {
                 {
                     map.remove("imageRef");
                 }
-                if args_map.get("ephemeral") == Some(&Value::Bool(true))
-                    && let Some(ref img) = image
+                self.apply_display_layout_guard(args_map, shot_basis, &mut value)?;
+                if crate::cua::desktop::ephemeral_screenshot::requests_ephemeral_screenshot(
+                    args_map,
+                ) && let Some(ref img) = image
                 {
                     Self::store_ephemeral_frame_locked(
                         inner,
@@ -904,7 +915,6 @@ impl CuaAppEngine {
                         img,
                     );
                 }
-                self.apply_display_layout_guard(args_map, shot_basis, &mut value)?;
                 Ok(AppReply {
                     value,
                     effect: Effect::NotSent,

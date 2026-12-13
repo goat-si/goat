@@ -133,6 +133,7 @@ mod observe;
 mod press_key_batch;
 mod readiness_wedge;
 mod reliability;
+mod reliability_rpc;
 mod secret_fill;
 mod session;
 mod settings_overlay;

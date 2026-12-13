@@ -603,4 +603,87 @@ fn cached_menubar_shortcuts_block_destructive_app_chord_synchronously() {
         )
         .is_ok()
     );
+
+    // Virtual-key normalization: Cmd+Shift+Backspace ("Empty Trash...") matches `press_key(backspace)`.
+    let finder_reply = json!({
+        "pid": 42,
+        "items": [
+            {
+                "path": ["Finder", "Empty Trash..."],
+                "title": "Empty Trash...",
+                "modifiers": ["cmd", "shift"],
+                "key": "backspace",
+                "enabled": true
+            }
+        ]
+    });
+    bound.menubar_shortcuts = MenubarShortcutCache::from_helper_json(&finder_reply);
+    let empty_trash = json!({"key": "backspace", "modifiers": ["cmd", "shift"]});
+    let err2 = prepare_desktop_input(
+        "press_key",
+        empty_trash.as_object().unwrap(),
+        &mut bound,
+        &|_, _| None,
+        None,
+        driver_versions_for_input(crate::cua::pin::DRIVER_VERSION),
+    )
+    .unwrap_err();
+    assert_eq!(err2.code, "permission_denied");
+    assert_eq!(
+        err2.detail.as_deref(),
+        Some("destructive_menubar_shortcut_requires_flag")
+    );
+}
+
+#[test]
+fn snapshot_delta_store_keys_unidentified_rows_stably_across_token_rotation_and_persists() {
+    use crate::cua::desktop::observe_read::DesktopRow;
+    use crate::cua::desktop::snapshot_delta::{
+        SnapshotDeltaStore, SnapshotRowDigest, SnapshotScopeKey,
+    };
+
+    let row = |tok: &str, text: &str| DesktopRow {
+        role: "AXTextField".into(),
+        name: "Notes".into(),
+        text: Some(text.into()),
+        driver_token: tok.into(),
+        index: Some(1),
+        parent: Some(0),
+        ..DesktopRow::default()
+    };
+
+    let d1 = SnapshotRowDigest::build_list(&[row("s1:1", "hello")], |_| None, |_, _| false);
+    // Token rotated from "s1:1" -> "s2:1" with NO identifier and identical value -> unchanged!
+    let d2 = SnapshotRowDigest::build_list(&[row("s2:1", "hello")], |_| None, |_, _| false);
+    // Token rotated from "s2:1" -> "s3:1" with updated text -> updated (not added+removed)!
+    let d3 = SnapshotRowDigest::build_list(&[row("s3:1", "world")], |_| None, |_, _| false);
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache_path = dir.path().join("cli-baselines.json");
+    let scope = |sid: &str| SnapshotScopeKey {
+        thread_id: "cli".into(),
+        pid: 42,
+        window_id: 7,
+        snapshot_id: sid.into(),
+    };
+    let mut store = SnapshotDeltaStore::default();
+    assert!(store.record_full_baseline(scope("snap-1"), d1, 1000));
+    store.save_to_file(&cache_path).expect("save cache");
+
+    let mut reloaded = SnapshotDeltaStore::load_from_file(&cache_path);
+    let same = reloaded
+        .diff_since(&scope("snap-1"), "snap-2", &d2, false, 1500)
+        .expect("diff snap-2");
+    assert_eq!(same.unchanged, Some(true));
+    assert!(same.added.is_empty());
+    assert!(same.updated.is_empty());
+    assert_eq!(same.removed.as_deref(), Some(&[][..]));
+
+    let changed = reloaded
+        .diff_since(&scope("snap-1"), "snap-3", &d3, false, 1600)
+        .expect("diff snap-3");
+    assert_eq!(changed.unchanged, Some(false));
+    assert!(changed.added.is_empty());
+    assert_eq!(changed.updated.len(), 1);
+    assert_eq!(changed.removed.as_deref(), Some(&[][..]));
 }

@@ -12,7 +12,9 @@
 //!   window baseline.
 
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::ax_text::is_secure_ax_role_or_subrole;
@@ -27,7 +29,7 @@ pub const DEFAULT_TTL_MS: i64 = 5 * 60 * 1000;
 /// Maximum tombstones retained for `expired` / `pruned` diagnostics.
 const MAX_TOMBSTONES: usize = 256;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SnapshotScopeKey {
     pub thread_id: String,
     pub pid: u64,
@@ -35,7 +37,7 @@ pub struct SnapshotScopeKey {
     pub snapshot_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotRowDigest {
     pub key: String,
     pub role: String,
@@ -49,19 +51,23 @@ pub struct SnapshotRowDigest {
 
 impl SnapshotRowDigest {
     /// Builds a scrubbed row digest from a `DesktopRow`, redacting any secure field value so
-    /// secrets are never cached or hashed.
+    /// secrets are never cached or hashed. Keys on stable identity (never snapshot-scoped
+    /// `driver_token`, which rotates per snapshot).
     pub fn from_desktop_row(
         row: &DesktopRow,
         subrole: Option<&str>,
         explicit_secure: bool,
     ) -> Self {
         let secure = explicit_secure || is_secure_ax_role_or_subrole(&row.role, subrole);
+        let parent = row
+            .parent
+            .map_or_else(|| "root".to_owned(), |p| p.to_string());
         let key = if let Some(id) = row.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             format!("id:{id}:{}", row.role)
-        } else if !row.driver_token.is_empty() {
-            format!("tok:{}", row.driver_token)
+        } else if !secure && !row.name.trim().is_empty() {
+            format!("name:{}:{}:{}", row.role, row.name.trim(), parent)
         } else {
-            format!("idx:{}:{}", row.index.unwrap_or(0), row.role)
+            format!("pos:{}:{}:{}", row.role, parent, row.index.unwrap_or(0))
         };
         Self {
             key,
@@ -77,6 +83,29 @@ impl SnapshotRowDigest {
             focused: row.focused,
             secure,
         }
+    }
+
+    /// Builds deterministically keyed scrubbed digests from `rows`, disambiguating duplicate
+    /// non-id keys with `#2`/`#3` suffixes without relying on rotating `driver_token`s.
+    pub fn build_list<'a>(
+        rows: &[DesktopRow],
+        subrole_of: impl Fn(&str) -> Option<&'a str>,
+        explicit_secure_of: impl Fn(&DesktopRow, Option<&str>) -> bool,
+    ) -> Vec<Self> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        rows.iter()
+            .map(|row| {
+                let subrole = subrole_of(&row.driver_token);
+                let explicit = explicit_secure_of(row, subrole);
+                let mut digest = Self::from_desktop_row(row, subrole, explicit);
+                let occ = counts.entry(digest.key.clone()).or_insert(0);
+                *occ += 1;
+                if *occ > 1 {
+                    digest.key = format!("{}#{}", digest.key, *occ);
+                }
+                digest
+            })
+            .collect()
     }
 
     fn to_json(&self) -> Value {
@@ -115,7 +144,7 @@ impl SnapshotRowDigest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SnapshotNotFoundReason {
     Expired,
     Pruned,
@@ -189,10 +218,16 @@ impl SnapshotDelta {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredBaseline {
     stored_at_ms: i64,
     rows: Vec<SnapshotRowDigest>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedSnapshotStore {
+    entries: Vec<(SnapshotScopeKey, StoredBaseline)>,
+    tombstones: Vec<(SnapshotScopeKey, SnapshotNotFoundReason)>,
 }
 
 /// Bounded in-memory cache of full-window scrubbed baselines for `snapshot --since`.
@@ -369,6 +404,91 @@ impl SnapshotDeltaStore {
         self.tombstones.clear();
         self.tombstone_order.clear();
     }
+
+    /// Loads a scrubbed CLI baseline cache from `path` (malformed/symlink/oversized files fall back empty).
+    pub fn load_from_file(path: &Path) -> Self {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return Self::default();
+        };
+        if !meta.file_type().is_file() || meta.len() > (MAX_BASELINE_BYTES as u64 * 4) {
+            return Self::default();
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            return Self::default();
+        };
+        let Ok(persisted) = serde_json::from_slice::<PersistedSnapshotStore>(&bytes) else {
+            return Self::default();
+        };
+        let mut store = Self::default();
+        for (key, baseline) in persisted.entries {
+            if store.entries.len() >= store.max_entries {
+                break;
+            }
+            let rows: Vec<SnapshotRowDigest> = baseline
+                .rows
+                .into_iter()
+                .map(|mut r| {
+                    if r.secure {
+                        r.name.clear();
+                        r.text = None;
+                    }
+                    r
+                })
+                .collect();
+            store.order.push_back(key.clone());
+            store.entries.insert(
+                key,
+                StoredBaseline {
+                    stored_at_ms: baseline.stored_at_ms,
+                    rows,
+                },
+            );
+        }
+        for (key, reason) in persisted.tombstones.into_iter().take(MAX_TOMBSTONES) {
+            store.record_tombstone(key, reason);
+        }
+        store
+    }
+
+    /// Persists the scrubbed baseline cache atomically (`0600` on Unix) for cross-invocation
+    /// `goat2 computer-use snapshot --since <id>` CLI calls.
+    pub fn save_to_file(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let persisted = PersistedSnapshotStore {
+            entries: self
+                .order
+                .iter()
+                .filter_map(|k| self.entries.get(k).map(|v| (k.clone(), v.clone())))
+                .collect(),
+            tombstones: self
+                .tombstone_order
+                .iter()
+                .filter_map(|k| self.tombstones.get(k).map(|v| (k.clone(), *v)))
+                .collect(),
+        };
+        let bytes = serde_json::to_vec(&persisted).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::OpenOptionsExt as _;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&tmp, &bytes)?;
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -422,7 +542,10 @@ mod tests {
         assert_eq!(diff.unchanged, Some(false));
         assert_eq!(diff.added.len(), 1);
         assert_eq!(diff.updated.len(), 1);
-        assert_eq!(diff.removed.as_deref(), Some(&["tok:t1".to_owned()][..]));
+        assert_eq!(
+            diff.removed.as_deref(),
+            Some(&["name:AXButton:Save:root".to_owned()][..])
+        );
 
         // Partial read omits `removed` and `unchanged`.
         let partial = store

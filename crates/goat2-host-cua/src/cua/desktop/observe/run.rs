@@ -724,7 +724,7 @@ pub async fn run_observe(
         return Err(err("downstream_failure", OBSERVE_AND_RETRY));
     };
     let mut metadata = captured.metadata;
-    let ephemeral = args.get("ephemeral") == Some(&Value::Bool(true));
+    let ephemeral = crate::cua::desktop::ephemeral_screenshot::requests_ephemeral_screenshot(args);
     if ephemeral {
         // Ephemeral final window screenshots are single-use visual verification frames: never
         // populate `observations.index` (`cached_zoom`), `bound.screenshots`, `bound.latest_screenshot`,

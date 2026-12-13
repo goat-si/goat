@@ -15,6 +15,7 @@ struct McpObject {
     "jsonrpc", "id", "method", "params", "name", "arguments", "result", "error", "tools",
     "requestId", "code", "message", "structuredContent", "content", "pid", "window_id",
     "since", "invalidated_snapshot_ids", "session", "timeout_ms",
+    "operation", "item", "menu_item", "open_handle",
   ]
   private static let keyLength = keys.map(\.utf8.count).max() ?? 0
 

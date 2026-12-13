@@ -268,12 +268,29 @@ impl MenubarShortcutCache {
 }
 
 fn canonical_chord(modifiers: &[String], key: &str) -> String {
-    let mut set: BTreeSet<String> = modifiers
-        .iter()
-        .map(|m| m.trim().to_ascii_lowercase())
-        .filter(|m| !m.is_empty())
-        .collect();
-    let k = key.trim().to_ascii_lowercase();
+    let mut args = Map::new();
+    let trimmed = key.trim();
+    // Normalize Swift AXMenuItemCmdVirtualKey names (`Return`/`Delete`/`ForwardDelete`) and all
+    // driver key spellings through `resolve_key_press` so stored chords match `prepare_desktop_input`.
+    let lower = trimmed.to_ascii_lowercase();
+    let mapped_key = match lower.as_str() {
+        "return" => "enter",
+        "forwarddelete" => "forward_delete",
+        other => other,
+    };
+    args.insert("key".into(), json!(mapped_key));
+    args.insert(
+        "modifiers".into(),
+        Value::Array(
+            modifiers
+                .iter()
+                .map(|m| Value::String(m.trim().to_ascii_lowercase()))
+                .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                .collect(),
+        ),
+    );
+    let (resolved_key, resolved_mods) = super::guards::resolve_key_press(&args);
+    let mut set: BTreeSet<String> = resolved_mods.into_iter().collect();
     let mut parts: Vec<String> = Vec::with_capacity(set.len() + 1);
     for ordered in ["cmd", "ctrl", "option", "shift"] {
         if set.remove(ordered) {
@@ -281,7 +298,7 @@ fn canonical_chord(modifiers: &[String], key: &str) -> String {
         }
     }
     parts.extend(set);
-    parts.push(k);
+    parts.push(resolved_key);
     parts.join("+")
 }
 

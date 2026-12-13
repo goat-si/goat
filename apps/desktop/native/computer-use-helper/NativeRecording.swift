@@ -294,8 +294,11 @@ private final class NativeRecordingImpl15: NSObject, SCRecordingOutputDelegate {
 
   private func goatOwns(pid: Int, bundleId: String?) -> Bool {
     let ownerPids = Set(goatPids.compactMap { Int32(exactly: $0) })
-    let ownership = PidOwnership.classify(targetPid: Int32(clamping: pid), ownerPids: ownerPids)
-    if ownership.kind == .selfOrDescendant { return true }
+    let ownership = PidOwnership.classify(
+      targetPid: Int32(clamping: pid),
+      ownerPids: ownerPids,
+      referenceBundlePath: Bundle.main.executablePath)
+    if ownership.kind == .selfOrDescendant || ownership.kind == .sameBundleFamily { return true }
     return HostIdentity.ownsWindow(
       ownerPid: pid,
       ownerBundleId: bundleId
@@ -410,6 +413,9 @@ private final class NativeRecordingImpl15: NSObject, SCRecordingOutputDelegate {
     }
 
     let began: Bool = queue.sync {
+      if state.phase == .aborted {
+        state = NativeRecordingState()
+      }
       guard state.phase == .idle else { return false }
       _ = state.begin(recordingId: recId, pid: req.pid, windowId: req.windowId)
       activeStream = stream
@@ -424,7 +430,10 @@ private final class NativeRecordingImpl15: NSObject, SCRecordingOutputDelegate {
       return true
     }
     if !began {
-      stream.stopCapture { _ in }
+      let stopSem = DispatchSemaphore(value: 0)
+      stream.stopCapture { _ in stopSem.signal() }
+      _ = stopSem.wait(timeout: .now() + 2)
+      try? stream.removeRecordingOutput(recOutput)
       NativeRecordingPolicy.safeUnlinkRecording(dirPath: target.dirPath, fileName: target.fileName)
       throw HelperError(code: "busy", message: "A native recording became active concurrently.")
     }
@@ -440,6 +449,9 @@ private final class NativeRecordingImpl15: NSObject, SCRecordingOutputDelegate {
 
   func stop(_ params: [String: Any]) throws -> [String: Any] {
     let requestedId = params["recordingId"] as? String
+    let discard = params["discard"] as? Bool == true
+    let discardReason =
+      (params["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
     let snapshot: (stream: SCStream, output: SCRecordingOutput?, id: String, dir: String, file: String, path: String, req: NativeRecordingPolicy.StartRequest, bundleId: String?)? =
       queue.sync {
         guard state.phase == .recording, let currentId = state.recordingId,
@@ -450,7 +462,11 @@ private final class NativeRecordingImpl15: NSObject, SCRecordingOutputDelegate {
         let bundle = activeBundleId
         let out = activeOutput
         stopWatchdogLocked()
-        _ = state.stop()
+        if discard {
+          _ = state.abort(reason: (discardReason?.isEmpty == false ? discardReason! : "discarded"))
+        } else {
+          _ = state.stop()
+        }
         clearActiveLocked()
         return (stream, out, currentId, dir, file, path, req, bundle)
       }
@@ -463,6 +479,17 @@ private final class NativeRecordingImpl15: NSObject, SCRecordingOutputDelegate {
     _ = stopSem.wait(timeout: .now() + 5)
     if let out = snapshot.output {
       try? snapshot.stream.removeRecordingOutput(out)
+    }
+
+    if discard {
+      NativeRecordingPolicy.safeUnlinkRecording(dirPath: snapshot.dir, fileName: snapshot.file)
+      return [
+        "stopped": true,
+        "recordingId": snapshot.id,
+        "aborted": true,
+        "discarded": true,
+        "reason": (discardReason?.isEmpty == false ? discardReason! : "discarded"),
+      ]
     }
 
     // Post-stop privacy & size verification; unlink on any violation.

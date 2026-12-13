@@ -40,18 +40,42 @@ enum McpReadOnlyPolicy {
     listMenubarShortcutsToolName,
   ]
 
+  /// Validates `menu_bar_extras` raw JSON arguments strictly without allowing duplicate keys
+  /// (e.g. `{"operation":"open","operation":"list"}`) or forbidden keys (`item`/`menu_item`/`open_handle`),
+  /// returning the sanitized canonical read-only arguments (`operation` plus optional positive `pid`).
+  static func sanitizedMenuBarExtrasArguments(rawArguments: Data?) -> [String: Any]? {
+    guard let rawArguments, let argsObj = McpObject(rawArguments) else { return nil }
+    // Reject duplicate "operation"/"pid" keys and any occurrence of mutating keys.
+    guard argsObj.count("operation") == 1,
+      argsObj.count("pid") <= 1,
+      argsObj.count("item") == 0,
+      argsObj.count("menu_item") == 0,
+      argsObj.count("open_handle") == 0,
+      let op = argsObj.string("operation"),
+      op == "system" || op == "list"
+    else { return nil }
+    // Cross-check with Foundation parser so no extra unknown mutating keys sneak through.
+    guard let parsed = try? JSONSerialization.jsonObject(with: rawArguments) as? [String: Any],
+      Set(parsed.keys).isSubset(of: ["operation", "pid"]),
+      (parsed["operation"] as? String) == op
+    else { return nil }
+    var clean: [String: Any] = ["operation": op]
+    if let pidVal = parsed["pid"] {
+      guard let pidNum = pidVal as? NSNumber,
+        CFGetTypeID(pidNum) != CFBooleanGetTypeID(),
+        pidNum.intValue > 0,
+        Double(pidNum.intValue) == pidNum.doubleValue
+      else { return nil }
+      clean["pid"] = pidNum.intValue
+    }
+    return clean
+  }
+
   /// Returns true ONLY when `toolName` (and its arguments for `menu_bar_extras`) is strictly read-only.
   static func isAllowed(toolName: String, rawArguments: Data?) -> Bool {
     if allowedTools.contains(toolName) { return true }
     guard toolName == "menu_bar_extras" else { return false }
-    guard let rawArguments,
-      let obj = try? JSONSerialization.jsonObject(with: rawArguments) as? [String: Any]
-    else { return false }
-    for forbidden in ["item", "menu_item", "open_handle"] {
-      if obj[forbidden] != nil { return false }
-    }
-    guard let op = obj["operation"] as? String else { return false }
-    return op == "system" || op == "list"
+    return sanitizedMenuBarExtrasArguments(rawArguments: rawArguments) != nil
   }
 
   static func isToolListedInReadOnly(_ toolName: String) -> Bool {

@@ -463,7 +463,17 @@ impl HelperServiceManager {
     pub async fn abort_all_recordings(&self, reason: &str) {
         let entries: Vec<std::sync::Arc<SharedServiceEntry>> = {
             let state = self.state.lock().await;
-            state.by_bundle.values().cloned().collect()
+            let mut entries: Vec<_> = state.by_bundle.values().cloned().collect();
+            for weak in &state.generations {
+                if let Some(entry) = weak.upgrade()
+                    && !entries
+                        .iter()
+                        .any(|known| std::sync::Arc::ptr_eq(known, &entry))
+                {
+                    entries.push(entry);
+                }
+            }
+            entries
         };
         for entry in entries {
             let mut guard = entry.client.lock().await;

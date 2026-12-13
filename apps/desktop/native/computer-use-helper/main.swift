@@ -463,6 +463,33 @@ final class DriverService {
         guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
           throw HelperError(code: "bad_request", message: "readStructuredText needs positive pid.")
         }
+        let targetBundle = NSRunningApplication(processIdentifier: pid32)?.bundleIdentifier
+        let ownerPids = Set(
+          [
+            Int(ProcessInfo.processInfo.environment[HostIdentity.hostPidVariable] ?? ""),
+            Int(getppid()), Int(getpid()),
+          ].compactMap { $0 }.filter { $0 > 1 }.compactMap { Int32(exactly: $0) })
+        let ownership = PidOwnership.classify(
+          targetPid: pid32,
+          ownerPids: ownerPids,
+          referenceBundlePath: Bundle.main.executablePath)
+        if ownership.kind == .selfOrDescendant || ownership.kind == .sameBundleFamily
+          || targetBundle.map(HostIdentity.isGoatBundleId) == true
+          || HelperSafety.isBlockedApp(
+            bundleId: targetBundle,
+            extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+        {
+          throw HelperError(
+            code: "app_excluded", message: "Target app is excluded from structured text reads.")
+        }
+        if let approved = params["apps"] as? [String],
+          !approved.isEmpty,
+          let targetBundle,
+          !approved.contains(where: { $0.caseInsensitiveCompare(targetBundle) == .orderedSame })
+        {
+          throw HelperError(
+            code: "app_not_approved", message: "Target app is not approved for structured text.")
+        }
         switch AXStructuredTextReader.readFocused(pid: pid32) {
         case .success(let text):
           var payload = text.toDictionary()

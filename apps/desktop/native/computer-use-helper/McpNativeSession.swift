@@ -283,6 +283,7 @@ final class McpNativeSession {
       else { throw McpFrameError.invalidObject }
       let params = object.object("params")
       let tool = method == "tools/call" ? params?.string("name") : nil
+      var canonicalMenuBarArgs: [String: Any]? = nil
       if flags.readOnly && method == "tools/call" {
         guard object.count("method") == 1,
           object.count("params") == 1,
@@ -295,6 +296,17 @@ final class McpNativeSession {
           return try refusal(
             id, code: "read_only_mode",
             message: "This MCP session is running in --read-only mode; mutating tools are refused.")
+        }
+        if toolName == "menu_bar_extras" {
+          guard
+            let cleanArgs = McpReadOnlyPolicy.sanitizedMenuBarExtrasArguments(
+              rawArguments: params.raw("arguments"))
+          else {
+            return try refusal(
+              id, code: "read_only_mode",
+              message: "This MCP session is running in --read-only mode; mutating tools are refused.")
+          }
+          canonicalMenuBarArgs = cleanArgs
         }
       }
       if tool == readStructuredTextToolName || tool == listMenubarShortcutsToolName {
@@ -333,6 +345,9 @@ final class McpNativeSession {
         return try effects(op, op.state.begin())
       }
       var outgoing = frame
+      if let cleanArgs = canonicalMenuBarArgs, let params {
+        outgoing = params.replacing("arguments", with: try mcpJSON(cleanArgs))
+      }
       var recovering = false
       if method == "tools/call" {
         guard active == nil, samples.isEmpty else {

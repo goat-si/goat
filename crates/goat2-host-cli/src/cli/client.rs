@@ -743,6 +743,7 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::ComputerUseSnapshot {
             pid,
             window_id,
+            app,
             since,
             compact,
             read_only,
@@ -751,6 +752,7 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
                 data_dir,
                 *pid,
                 *window_id,
+                app.as_deref(),
                 since.as_deref(),
                 *compact,
                 *read_only,

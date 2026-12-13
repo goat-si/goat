@@ -150,16 +150,18 @@ enum AXStructuredTextReader {
       }
     }
 
-    // Re-verify OS secure input and element chain after read so a mid-read transition drops text.
+    // Read selected text BEFORE post-read re-verification so a mid-read transition drops it too.
+    let selectedText: String? = copyString(element, kAXSelectedTextAttribute).map { raw in
+      raw.count > maxCharacters ? String(raw.prefix(maxCharacters)) : raw
+    }
+
+    // Re-verify OS secure input, screen lock, and element chain after ALL reads.
     guard !isOSSecureInputActive() else { return .failure(.secureInputActive) }
     if let failure = secureRefusalForChain(element, app: app) {
       return .failure(failure)
     }
 
     guard let finalText = text else { return .failure(.unreadable) }
-    let selectedText: String? = copyString(element, kAXSelectedTextAttribute).map { raw in
-      raw.count > maxCharacters ? String(raw.prefix(maxCharacters)) : raw
-    }
 
     return .success(
       AXStructuredTextResult(
@@ -174,7 +176,13 @@ enum AXStructuredTextReader {
   }
 
   private static func isOSSecureInputActive() -> Bool {
-    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    // Fail closed when session dictionary cannot be read or console screen is locked.
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+    if (session["CGSSessionScreenIsLocked"] as? Bool) == true
+      || ((session["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue == true)
+    {
+      return true
+    }
     if let pid = (session["kCGSSessionSecureInputPID"] as? NSNumber)?.intValue, pid > 0 {
       return true
     }
@@ -208,7 +216,8 @@ enum AXStructuredTextReader {
 
       var parentRef: CFTypeRef?
       let parentErr = AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentRef)
-      if parentErr == .noValue || parentErr == .attributeUnsupported { return nil }
+      // Fail closed on detached/missing AXParent before reaching the AXApplication root so an
+      // element cannot escape secure-ancestor verification.
       guard parentErr == .success, let parentRef,
         CFGetTypeID(parentRef) == AXUIElementGetTypeID()
       else { return .secureFieldRefused }
@@ -361,35 +370,36 @@ enum AXMenubarShortcuts {
     return result
   }
 
-  /// Maps common macOS virtual key codes from `AXMenuItemCmdVirtualKey` to canonical key names.
+  /// Maps common macOS virtual key codes from `AXMenuItemCmdVirtualKey` to canonical key names
+  /// matching Rust `guards/keys.rs` (`enter`, `backspace`, `forward_delete`).
   static func virtualKeyName(_ code: Int) -> String? {
     switch code {
-    case 36: return "Return"
-    case 48: return "Tab"
-    case 49: return "Space"
-    case 51: return "Delete"
+    case 36: return "enter"
+    case 48: return "tab"
+    case 49: return "space"
+    case 51: return "backspace"
     case 53: return "Escape"
-    case 115: return "Home"
-    case 116: return "PageUp"
-    case 117: return "ForwardDelete"
-    case 119: return "End"
-    case 121: return "PageDown"
-    case 123: return "Left"
-    case 124: return "Right"
-    case 125: return "Down"
-    case 126: return "Up"
-    case 122: return "F1"
-    case 120: return "F2"
-    case 99: return "F3"
-    case 118: return "F4"
-    case 96: return "F5"
-    case 97: return "F6"
-    case 98: return "F7"
-    case 100: return "F8"
-    case 101: return "F9"
-    case 109: return "F10"
-    case 103: return "F11"
-    case 111: return "F12"
+    case 115: return "home"
+    case 116: return "pageup"
+    case 117: return "forward_delete"
+    case 119: return "end"
+    case 121: return "pagedown"
+    case 123: return "left"
+    case 124: return "right"
+    case 125: return "down"
+    case 126: return "up"
+    case 122: return "f1"
+    case 120: return "f2"
+    case 99: return "f3"
+    case 118: return "f4"
+    case 96: return "f5"
+    case 97: return "f6"
+    case 98: return "f7"
+    case 100: return "f8"
+    case 101: return "f9"
+    case 109: return "f10"
+    case 103: return "f11"
+    case 111: return "f12"
     default: return nil
     }
   }
@@ -450,17 +460,21 @@ enum AXMenubarShortcuts {
     }
     let menuBar = unsafeBitCast(menuBarRef, to: AXUIElement.self)
     var out: [AXMenubarShortcut] = []
-    walkChildren(menuBar, prefix: [], depth: 0, into: &out)
+    var visited = 0
+    walkChildren(menuBar, prefix: [], depth: 0, visited: &visited, into: &out)
     return .success(out)
   }
+
+  private static let maxVisitedNodes = 2048
 
   private static func walkChildren(
     _ container: AXUIElement,
     prefix: [String],
     depth: Int,
+    visited: inout Int,
     into out: inout [AXMenubarShortcut]
   ) {
-    guard depth < maxDepth, out.count < maxItems else { return }
+    guard depth < maxDepth, out.count < maxItems, visited < maxVisitedNodes else { return }
     var childrenRef: CFTypeRef?
     guard
       AXUIElementCopyAttributeValue(container, kAXChildrenAttribute as CFString, &childrenRef)
@@ -469,7 +483,10 @@ enum AXMenubarShortcuts {
     else { return }
 
     for raw in list {
-      guard out.count < maxItems, CFGetTypeID(raw) == AXUIElementGetTypeID() else { continue }
+      guard out.count < maxItems, visited < maxVisitedNodes,
+        CFGetTypeID(raw) == AXUIElementGetTypeID()
+      else { continue }
+      visited += 1
       let el = unsafeBitCast(raw, to: AXUIElement.self)
       var roleRef: CFTypeRef?
       _ = AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef)
@@ -482,7 +499,7 @@ enum AXMenubarShortcuts {
       if depth == 0 && (title == "Apple" || title == "\u{F8FF}") { continue }
 
       if role == "AXMenu" {
-        walkChildren(el, prefix: prefix, depth: depth + 1, into: &out)
+        walkChildren(el, prefix: prefix, depth: depth + 1, visited: &visited, into: &out)
         continue
       }
 
@@ -501,14 +518,16 @@ enum AXMenubarShortcuts {
           cmdChar: cmdCharRef as? String,
           modifiersBits: (cmdModsRef as? NSNumber)?.intValue,
           virtualKey: (cmdVkRef as? NSNumber)?.intValue)
-        if !isBlockedShortcut(modifiers: mods, key: key) {
+        // Only collect items that actually carry a shortcut so shortcut-less rows cannot crowd out
+        // real shortcuts against `maxItems`.
+        if shortcut != nil && !isBlockedShortcut(modifiers: mods, key: key) {
           out.append(
             AXMenubarShortcut(
               path: nextPath, title: title, shortcut: shortcut, modifiers: mods, key: key,
               enabled: enabled))
         }
       }
-      walkChildren(el, prefix: nextPath, depth: depth + 1, into: &out)
+      walkChildren(el, prefix: nextPath, depth: depth + 1, visited: &visited, into: &out)
     }
   }
 }
