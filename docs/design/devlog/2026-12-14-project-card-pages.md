@@ -110,3 +110,11 @@ byte-identical diagnostics after replacing a new ungenerated cursor class.
 A combined Rust run was interrupted at the unrelated mesh socket test
 `pen_dial::tests::a_short_write_can_be_followed_by_shutdown_at_once` after
 more than two minutes. No transport changes were made.
+
+On `32e5ea80b2`, Grok confirmed both corrections. Astra confirmed Status,
+None and popouts and identified one more scoped-search case. A peer with
+only five threads sends no continuation, so deriving message scope solely
+from unfinished pages omitted that peer. The last regression failed before
+the alias fix, then the three focused suites passed 24 tests. The search
+adapter now includes every physical project represented by the scoped
+shells, including fully loaded peers. No third independent review round.

@@ -256,6 +256,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const memberPages = scopedKeys === null ? pages : pages.filter(page => scopedKeys.has(pageScope(page)));
   const threadSearch = usePagedThreadSearch(
     memberPages.some((page) => page.remaining > 0) ? pager : undefined, search.query, scopedProjectIds, memberPages,
+    shellsData.shells, scopedKeys,
   );
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
   // The reveal is spent once the open thread is listed (v1 completes it when the open row mounts), so a scope the person

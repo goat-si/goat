@@ -33,3 +33,24 @@ it("limits both searches to the selected project and its matching checkout befor
     vi.useRealTimers();
   }
 });
+
+it("keeps a fully loaded remote checkout in message search while a local member is partial", async () => {
+  const root = createRoot(document.createElement("div"));
+  const pager = new ProjectCardPager(async () => ({ cards: [], pages: [] }), () => {});
+  pager.replace([{ projectId: "atlas", totalCount: 31, remaining: 21, before: "ten" }]);
+  const shells = [
+    { environmentId: "peer", projectId: "checkout" },
+    { environmentId: "peer", projectId: "unrelated" },
+  ];
+  function Probe() {
+    usePagedThreadSearch(pager, "unique-token", [ProjectId.make("atlas")], pager.getSnapshot(),
+      shells, new Set(["peer:checkout"]));
+    return null;
+  }
+  try {
+    await act(async () => root.render(<Probe />));
+    expect(messages).toHaveBeenLastCalledWith(expect.any(Array), "unique-token", { projectIds: ["atlas", "checkout"] });
+  } finally {
+    act(() => root.unmount());
+  }
+});

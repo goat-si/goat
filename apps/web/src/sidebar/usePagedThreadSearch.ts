@@ -16,6 +16,8 @@ const SEARCH_ENVIRONMENT_IDS = [GOAT2_ENVIRONMENT_ID] as const;
 export function usePagedThreadSearch(
   pager: ProjectCardPager | undefined, rawQuery: string,
   projectIds: readonly ProjectId[] | undefined, pages: readonly ProjectPageState[],
+  shells: readonly { environmentId: string; projectId: string }[] = [],
+  scopedKeys: ReadonlySet<string> | null = null,
 ) {
   const query = rawQuery.trim();
   const partial = pager !== undefined;
@@ -23,8 +25,18 @@ export function usePagedThreadSearch(
   const scopes = projectIds && pages.flatMap(({ projectId, nodeId }) =>
     projectId === null ? [] : [{ projectId, ...(nodeId ? { nodeId } : {}) }]);
   const scopeKey = scopes && JSON.stringify(scopes);
-  const ids = projectIds && [...new Set([...projectIds, ...(scopes ?? []).map(s => ProjectId.make(s.projectId))])];
-  const messages = useThreadSearch(SEARCH_ENVIRONMENT_IDS, query, ids ? { projectIds: ids } : undefined);
+  // Fully loaded checkouts have no page metadata. Retain their physical
+  // ids for message-only hits even when the local project is still paged.
+  const ids = projectIds && new Set(projectIds);
+  if (ids && query) {
+    for (const { projectId } of scopes ?? []) ids.add(ProjectId.make(projectId));
+    if (scopedKeys) {
+      for (const { environmentId, projectId } of shells) {
+        if (scopedKeys.has(environmentId + ":" + projectId)) ids.add(ProjectId.make(projectId));
+      }
+    }
+  }
+  const messages = useThreadSearch(SEARCH_ENVIRONMENT_IDS, query, ids ? { projectIds: [...ids] } : undefined);
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ query: string; ok: boolean; attempt: number } | null>(null);
   const active = Boolean(partial && query);
