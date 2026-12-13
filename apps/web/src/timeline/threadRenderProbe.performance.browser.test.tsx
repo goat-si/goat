@@ -107,6 +107,8 @@ it('keeps historical messages quiet during tool bursts on a 1,000-turn thread', 
   push('Checking module 39. ')
   await until(() => timeline().includes('Checking module 39.'))
   await quiet()
+  // A missing or renamed component in the counter must not look like a successful bailout.
+  expect(readRenderCounts().byName.get('UserMessageRow')).toBeGreaterThan(0)
   const mounted = host.querySelectorAll('.messages-timeline-row-frame').length
   expect(mounted).toBeGreaterThan(0)
   expect(mounted).toBeLessThan(100)
