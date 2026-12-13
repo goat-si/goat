@@ -21,6 +21,29 @@ impl CuaDriver {
         Self::start_with_callbacks(launch, manifest_text, None).await
     }
 
+    /// Start the driver with explicit `--compact` / `--read-only` MCP session flags enforced on
+    /// both the Rust transport layer and GOAT's Swift helper (never forwarded to external
+    /// `cua-driver` argv).
+    pub async fn start_with_mcp_flags(
+        launch: &DriverLaunch,
+        transport: DriverTransport,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+        extra_env: &[(String, String)],
+        mcp_flags: McpSessionFlags,
+    ) -> Result<Self, CuaError> {
+        Self::start_with_transport_phase_and_flags(
+            launch,
+            transport,
+            manifest_text,
+            callbacks,
+            extra_env,
+            None,
+            mcp_flags,
+        )
+        .await
+    }
+
     /// Start the driver with an optional immediate emergency-stop callback wired to the helper's
     /// fd 3 overlay/safety channel (`{"personStop": ...}`).
     pub async fn start_with_callbacks(
@@ -121,15 +144,47 @@ impl CuaDriver {
         extra_env: &[(String, String)],
         phase: Option<&StartupPhaseTracker>,
     ) -> Result<Self, CuaError> {
+        Self::start_with_transport_phase_and_flags(
+            launch,
+            transport,
+            manifest_text,
+            callbacks,
+            extra_env,
+            phase,
+            McpSessionFlags::default(),
+        )
+        .await
+    }
+
+    /// Like [CuaDriver::start_with_transport_and_phase], propagating `--compact` / `--read-only`
+    /// flags into GOAT's helper and Rust dispatch enforcement across both transports.
+    pub async fn start_with_transport_phase_and_flags(
+        launch: &DriverLaunch,
+        transport: DriverTransport,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+        extra_env: &[(String, String)],
+        phase: Option<&StartupPhaseTracker>,
+        mcp_flags: McpSessionFlags,
+    ) -> Result<Self, CuaError> {
         if let Some(tracker) = phase {
             tracker.set(DriverStartupPhase::Spawn);
         }
         match transport {
             DriverTransport::McpStdio => {
-                Self::start_mcp_stdio(launch, manifest_text, callbacks, extra_env, phase).await
+                Self::start_mcp_stdio(
+                    launch,
+                    manifest_text,
+                    callbacks,
+                    extra_env,
+                    phase,
+                    mcp_flags,
+                )
+                .await
             }
             DriverTransport::EmbeddedDaemon => {
-                Self::start_embedded_daemon(launch, manifest_text, extra_env, phase).await
+                Self::start_embedded_daemon(launch, manifest_text, extra_env, phase, mcp_flags)
+                    .await
             }
         }
     }
@@ -148,6 +203,28 @@ impl CuaDriver {
         extra_env: &[(String, String)],
         manager: &crate::cua::helper::HelperServiceManager,
     ) -> Result<Self, CuaError> {
+        Self::start_shared_helper_session_with_flags(
+            launch,
+            manifest_text,
+            callbacks,
+            extra_env,
+            manager,
+            McpSessionFlags::default(),
+        )
+        .await
+    }
+
+    /// Like [Self::start_shared_helper_session], propagating `--compact` / `--read-only` mode
+    /// flags into `openSession` and enforcing them on every `CuaDriver` call.
+    #[cfg(unix)]
+    pub async fn start_shared_helper_session_with_flags(
+        launch: &DriverLaunch,
+        manifest_text: &str,
+        callbacks: DriverCallbacks,
+        extra_env: &[(String, String)],
+        manager: &crate::cua::helper::HelperServiceManager,
+        mcp_flags: McpSessionFlags,
+    ) -> Result<Self, CuaError> {
         let Some(helper_app) = launch.helper.as_ref() else {
             return Err(CuaError::Start(
                 "shared helper session requires a configured helper app".into(),
@@ -157,7 +234,7 @@ impl CuaDriver {
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         let active_helper = ActiveHelperGuard::acquire(Some(helper_app));
         let lease = manager
-            .open_agent_session(helper_app, &manifest_path, extra_env)
+            .open_agent_session_with_flags(helper_app, &manifest_path, extra_env, mcp_flags)
             .await
             .map_err(CuaError::Start)?;
         let descriptor = lease.descriptor().clone();
@@ -235,6 +312,7 @@ impl CuaDriver {
             win_lifecycle: None,
             _active_helper: Some(active_helper),
             shared_session: Some(lease),
+            mcp_flags: std::sync::atomic::AtomicU8::new(mcp_flags.to_bits()),
         };
         if driver.version != pin::DRIVER_VERSION {
             let got = driver.version.clone();

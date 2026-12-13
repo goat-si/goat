@@ -38,6 +38,10 @@ impl CuaDriver {
     /// A tool outside the contract's typed slice (`check_permissions`, `launch_app`, ...).
     /// Refused here, before anything is sent, when the manifest does not allow it.
     pub async fn call_raw(&self, tool: &str, args: Value) -> Result<ToolReply, CuaError> {
+        let flags = self.mcp_flags();
+        if !flags.allows_tool(tool, &args) {
+            return Err(CuaError::NotAllowed { tool: tool.into() });
+        }
         if manifest::is_host_only_tool(tool)
             || !manifest::manifest_allows_tool(&self.manifest, tool)
         {
@@ -46,12 +50,18 @@ impl CuaDriver {
         if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
-        let Value::Object(arguments) = args else {
+        let Value::Object(mut arguments) = args else {
             return Err(CuaError::Invalid {
                 tool: tool.into(),
                 reason: "arguments must be a JSON object".into(),
             });
         };
+        if flags.compact && tool == "get_window_state" {
+            arguments
+                .entry("compact_tree".to_owned())
+                .or_insert(Value::Bool(true));
+            arguments.insert("full_output".to_owned(), Value::Bool(false));
+        }
         match &self.backend {
             DriverBackend::McpStdio(client) => {
                 let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
@@ -157,6 +167,19 @@ impl CuaDriver {
         args: Value,
         deadline: tokio::time::Instant,
     ) -> EnvelopeReply {
+        if self.mcp_flags().read_only {
+            return EnvelopeReply {
+                envelope: serde_json::json!({
+                    "status": "not_started",
+                    "result": {
+                        "isError": true,
+                        "content": [{"type": "text", "text": "type_secret is refused in --read-only mode; nothing was sent."}],
+                        "structuredContent": {"dispatched": false, "effect": "refused", "code": "read_only_mode"},
+                    },
+                }),
+                images: Vec::new(),
+            };
+        }
         let valid_authority = args
             .get("host_authority")
             .and_then(Value::as_str)
@@ -197,6 +220,29 @@ impl CuaDriver {
             }),
             images: Vec::new(),
         };
+        let flags = self.mcp_flags();
+        if !flags.allows_tool(tool, &args) {
+            let message =
+                format!("{tool} is refused while --read-only mode is active; nothing was sent.");
+            return EnvelopeReply {
+                envelope: serde_json::json!({
+                    "status": "not_started",
+                    "result": {
+                        "isError": true,
+                        "content": [{"type": "text", "text": message}],
+                        "structuredContent": {
+                            "dispatched": false,
+                            "effect": "refused",
+                            "code": "read_only_mode",
+                            "refused": "read_only_mode",
+                            "detail": "read_only_mode",
+                            "message": message,
+                        },
+                    },
+                }),
+                images: Vec::new(),
+            };
+        }
         if !host_only_type_secret
             && (manifest::is_host_only_tool(tool)
                 || !manifest::manifest_allows_tool(&self.manifest, tool))
@@ -214,12 +260,18 @@ impl CuaDriver {
             );
         }
         let sent_args = (!host_only_type_secret).then(|| args.clone());
-        let Value::Object(arguments) = args else {
+        let Value::Object(mut arguments) = args else {
             return refused(
                 "invalid_target",
                 format!("{tool} arguments must be a JSON object; nothing was sent."),
             );
         };
+        if flags.compact && tool == "get_window_state" {
+            arguments
+                .entry("compact_tree".to_owned())
+                .or_insert(Value::Bool(true));
+            arguments.insert("full_output".to_owned(), Value::Bool(false));
+        }
         let lost = |reason: String, transport_lost: bool, timed_out: bool| EnvelopeReply {
             envelope: serde_json::json!({
                 "status": "unknown_outcome",
