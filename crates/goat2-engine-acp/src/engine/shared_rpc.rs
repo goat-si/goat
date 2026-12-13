@@ -547,6 +547,19 @@ impl Shared {
             {
                 return false;
             }
+            // Drop Antigravity's generic `"stopped due to server restart"` wire notice on the
+            // first resumed turn after a verified planned idle reclaim (idle_resume.rs).
+            if subagent_event.is_none()
+                && child.is_none()
+                && kind == "notice"
+                && state.turn.as_ref().is_some_and(|turn| {
+                    state.suppress_false_restart_notice_turn_id.as_deref()
+                        == Some(turn.turn_id.as_str())
+                })
+                && idle_resume::is_false_server_restart_notice(update)
+            {
+                return false;
+            }
             // ACP: after session/cancel the agent may still report what it was doing until it
             // answers the prompt; those updates belong to the turn.
             let mut updated_tool_id: Option<String> = None;

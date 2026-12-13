@@ -123,7 +123,9 @@ async fn on_launch_forwards_the_send_gate() {
 /// asks `program_status`, the runningPrograms list `running_program`.
 #[tokio::test]
 async fn on_launch_forwards_idle_reclaim_and_program_state() {
-    struct Reporting;
+    struct Reporting {
+        idle_reclaimed: Arc<std::sync::atomic::AtomicBool>,
+    }
     #[async_trait]
     impl EngineSession for Reporting {
         async fn start_turn(&self, _: Vec<EngineInput>, _: &TurnSettings) -> TurnStartResult {
@@ -161,10 +163,17 @@ async fn on_launch_forwards_idle_reclaim_and_program_state() {
             true
         }
         async fn shutdown(&self) {}
+        async fn shutdown_for_idle_reclaim(&self) {
+            self.idle_reclaimed
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
     let dir = tempfile::tempdir().unwrap();
+    let idle_reclaimed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let session = OnLaunch {
-        session: Box::new(Reporting),
+        session: Box::new(Reporting {
+            idle_reclaimed: Arc::clone(&idle_reclaimed),
+        }),
         _launch: Arc::new(RegistryAgentFactory {
             factory: grok_factory(dir.path(), None),
             runtime_temp: None,
@@ -185,6 +194,11 @@ async fn on_launch_forwards_idle_reclaim_and_program_state() {
         ("agent", Some("1.2.3"))
     );
     assert!(session.reports_turn_started());
+    session.shutdown_for_idle_reclaim().await;
+    assert!(
+        idle_reclaimed.load(std::sync::atomic::Ordering::SeqCst),
+        "OnLaunch must forward shutdown_for_idle_reclaim"
+    );
 }
 
 fn attachment(path: &str) -> ChatAttachment {

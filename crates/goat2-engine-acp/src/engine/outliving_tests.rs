@@ -421,3 +421,130 @@ fn the_process_ending_releases_the_commands_that_outlived_their_run() {
     shared.on_exit("the agent exited (exit status: 1)".into());
     assert!(!session.has_pending_background_work());
 }
+
+#[tokio::test]
+async fn has_pending_background_work_covers_starting_pending_requests_and_mcp_in_flight() {
+    let (shared, _rx) = test_shared();
+    let session = AcpSession {
+        shared: Arc::clone(&shared),
+    };
+    assert!(!session.has_pending_background_work());
+
+    // 1. Turn start in flight (`state.starting`)
+    shared.state.lock().unwrap().starting = true;
+    assert!(
+        session.has_pending_background_work(),
+        "in-flight turn start must block idle reclaim"
+    );
+    shared.state.lock().unwrap().starting = false;
+    assert!(!session.has_pending_background_work());
+
+    // 2. Open pending request (`state.pending`)
+    let (responder, _out) = test_responder("session/request_permission", json!({})).await;
+    shared.state.lock().unwrap().pending.insert(
+        "req-1".into(),
+        Pending::Elicitation {
+            responder,
+            form: None,
+            nested: false,
+        },
+    );
+    assert!(
+        session.has_pending_background_work(),
+        "open pending ACP request must block idle reclaim"
+    );
+    shared.state.lock().unwrap().pending.clear();
+    assert!(!session.has_pending_background_work());
+}
+
+#[test]
+fn v2_echo_suppression_consumes_multi_block_user_message_chunks() {
+    let init = InitializeInfo {
+        protocol_version: 2,
+        ..Default::default()
+    };
+    let blocks = vec![
+        ContentBlock::Text(TextContent::new("[GOAT runtime note: idle resume]")),
+        ContentBlock::Text(TextContent::new("continue please")),
+    ];
+    let mut turn = active_turn(2, "continue please");
+    turn.set_outgoing_prompt(outgoing_v2_prompt(Some(&init), &blocks));
+
+    assert!(
+        turn.consumes_echoed_prompt(
+            "user_message_chunk",
+            &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "[GOAT runtime note: idle resume]"}})
+        ),
+        "first echoed block of multi-block prompt must be consumed"
+    );
+    assert!(
+        turn.consumes_echoed_prompt(
+            "user_message_chunk",
+            &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "continue please"}})
+        ),
+        "second echoed block of multi-block prompt must be consumed"
+    );
+    assert!(
+        !turn.consumes_echoed_prompt(
+            "user_message_chunk",
+            &json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "injected later"}})
+        ),
+        "subsequent injected user chunk after echo must not be consumed"
+    );
+}
+
+#[tokio::test]
+async fn stop_for_idle_reclaim_records_only_when_clean_and_crash_clears_marker() {
+    // 1. Clean idle reclaim records marker and is idempotent on repeat calls.
+    let (shared, _rx) = test_shared();
+    shared.stop_for_idle_reclaim().await;
+    shared.stop_for_idle_reclaim().await;
+    assert!(
+        shared.idle_reclaimed.take("test", "sess-1"),
+        "clean idle reclaim must record marker and preserve it across idempotent calls"
+    );
+
+    // 2. Concurrent crash (`on_exit`) before idle reclaim leaves no marker and clears stale ones.
+    let (shared2, _rx2) = test_shared();
+    shared2.idle_reclaimed.record("test", "sess-1");
+    shared2.on_exit("the agent exited (exit status: 1)".into());
+    assert!(
+        !shared2.idle_reclaimed.take("test", "sess-1"),
+        "unexpected exit must clear any stale idle-reclaim marker"
+    );
+
+    // 3. Session already marked `closing` (e.g. restart-after-error) refuses idle-reclaim marker.
+    let (shared3, _rx3) = test_shared();
+    shared3.closing.store(true, Ordering::SeqCst);
+    shared3.stop_for_idle_reclaim().await;
+    assert!(
+        !shared3.idle_reclaimed.take("test", "sess-1"),
+        "closing session must not record planned idle-reclaim marker"
+    );
+
+    // 4. `force_stop` after/racing `stop_for_idle_reclaim` clears the recorded marker.
+    let (shared4, _rx4) = test_shared();
+    shared4.stop_for_idle_reclaim().await;
+    shared4.force_stop("force-stop".into()).await;
+    assert!(
+        !shared4.idle_reclaimed.take("test", "sess-1"),
+        "force_stop losing `stopping` to stop_for_idle_reclaim must still clear the marker"
+    );
+}
+
+#[test]
+fn outliving_capacity_eviction_marks_had_expired() {
+    let mut kept = super::outliving::OutlivingCommands::default();
+    let t0 = Instant::now();
+    for i in 0..=super::outliving::MAX_OUTLIVING_COMMANDS {
+        kept.keep(
+            &format!("task-{i}"),
+            t0 + Duration::from_millis(i as u64),
+            Duration::from_secs(600),
+        );
+    }
+    assert!(
+        kept.had_expired(),
+        "capacity eviction of an unreported outliving command must trip had_expired"
+    );
+}

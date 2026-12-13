@@ -307,6 +307,21 @@ impl EngineSession for SigninPending {
         }
     }
 
+    async fn shutdown_for_idle_reclaim(&self) {
+        let _starting = self.starting.lock().await;
+        if self.stopped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        match self.live() {
+            Some(live) => live.shutdown_for_idle_reclaim().await,
+            None => {
+                let _ = self.events.send(EngineEvent::Exited {
+                    reason: "idle".into(),
+                });
+            }
+        }
+    }
+
     /// The live session's hard teardown; before the agent started, the same as [Self::shutdown].
     async fn force_shutdown(&self, reason: &str) {
         match self.live() {

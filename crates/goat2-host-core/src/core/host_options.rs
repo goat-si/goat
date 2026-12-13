@@ -94,6 +94,8 @@ pub struct HostOptions {
     pub idle_stop: Duration,
     /// Part 4 P4-D: idle time before an unfocused resumable engine stops (at most [Self::idle_stop]).
     pub idle_stop_unfocused: Duration,
+    /// Whether either `GOAT2_ENGINE_IDLE_RECLAIM_*_SECS` env override was explicitly set.
+    pub idle_stop_env_overridden: bool,
     /// Part 4 P4-D: how long a thread actor stays after its idle engine stopped; None keeps it.
     pub actor_idle_retention: Option<Duration>,
     /// How long a run waits on a retrying or silent model ([provider_wait::WaitBudgets]: GOAT 1's
@@ -403,6 +405,7 @@ impl HostOptions {
             max_children: DEFAULT_MAX_CHILDREN_PER_PARENT,
             idle_stop: goat2_host_kit::idle_reclaim::focused_ttl_from_env(),
             idle_stop_unfocused: goat2_host_kit::idle_reclaim::unfocused_ttl_from_env(),
+            idle_stop_env_overridden: goat2_host_kit::idle_reclaim::ttl_override_active_in_env(),
             actor_idle_retention: Some(goat2_host_kit::idle_reclaim::ACTOR_IDLE_RETENTION),
             provider_wait: provider_wait::WaitBudgets::default(),
             usage_limit_recheck: Duration::from_secs(5 * 60),

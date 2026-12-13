@@ -1,7 +1,9 @@
 //! Actor methods: Fenced settle, idle, sign-in keys and session drop and memory withdrawal.
 
 use super::*;
-use goat2_host_kit::idle_reclaim::{IdleEngine, IdleTtl, IdleVerdict, idle_verdict};
+use goat2_host_kit::idle_reclaim::{
+    IdleEngine, IdleTtl, IdleVerdict, idle_verdict_for_driver, memory_pressure_active,
+};
 use std::time::Duration;
 
 impl Actor {
@@ -102,9 +104,17 @@ impl Actor {
             background_work: holds_work || session.session.has_pending_background_work(),
             focused: self.host.holds_warm_slot(&self.id),
         };
-        match idle_verdict(engine, self.idle_since.elapsed(), self.idle_ttl()) {
+        let verdict = idle_verdict_for_driver(
+            engine,
+            self.idle_since.elapsed(),
+            self.idle_ttl(),
+            Some(&session.engine_ref.driver),
+            memory_pressure_active(&self.host.pressure()),
+            self.host.inner.opts.idle_stop_env_overridden,
+        );
+        match verdict {
             IdleVerdict::Reclaim => {
-                self.stop_session("idle").await;
+                self.stop_session_inner("idle", true).await;
                 self.idle_since = Instant::now();
                 if let Some(after) = self.host.inner.opts.actor_idle_retention {
                     self.arm_idle_in(after);
@@ -211,11 +221,24 @@ impl Actor {
         true
     }
 
-    /// Decline one engine sign-in request while the session lives. The engine's error text can
-    /// name the key, so only the reason is logged.
-    /// A failed decline keeps the key for [Self::retry_undeclined_signin_keys].
-    /// Callers remove their own entry first; a key that another open sign-in still holds (the
-    /// session and a run can share one) is never declined.
+    /// Send a bounded Decline answer for a sign-in request key; returns true on acknowledgement.
+    async fn send_decline(session: &Session, key: &str) -> bool {
+        let answer = RequestAnswer {
+            outcome: RequestOutcome::Decline,
+            text: None,
+            answers: None,
+        };
+        matches!(
+            tokio::time::timeout(
+                crate::core::ENGINE_SHUTDOWN_BUDGET,
+                session.session.answer_request(key, answer),
+            )
+            .await,
+            Ok(Ok(_))
+        )
+    }
+
+    /// Decline a sign-in key not held by an open sign-in or settled; log only `why` (never the key/error).
     pub(super) async fn decline_signin_key(&mut self, key: &str, why: &str) {
         if self.signin_keys.iter().any(|(_, live)| live == key)
             || self.settled_signin_keys.contains(key)
@@ -223,19 +246,7 @@ impl Actor {
             return;
         }
         let Some(session) = &self.session else { return };
-        let answer = RequestAnswer {
-            outcome: RequestOutcome::Decline,
-            text: None,
-            answers: None,
-        };
-        // An engine that does not take the answer within the shutdown budget counts as a failed
-        // decline (retried later): the actor never waits on it longer.
-        let declined = tokio::time::timeout(
-            crate::core::ENGINE_SHUTDOWN_BUDGET,
-            session.session.answer_request(key, answer),
-        )
-        .await;
-        if !matches!(declined, Ok(Ok(_))) {
+        if !Self::send_decline(session, key).await {
             tracing::warn!(thread = %self.id, why, "failed to decline a sign-in; will retry");
             if !self.undeclined_signin_keys.iter().any(|k| k == key) {
                 self.undeclined_signin_keys.push(key.to_owned());
@@ -548,6 +559,11 @@ impl Actor {
         tracing::warn!(thread = %self.id, why, "retiring an unresponsive engine process");
         self.host
             .retire_engine_session(&self.id, live.pgen, live.session.clone(), withdrawal);
+        self.finish_session_drop();
+    }
+
+    /// Drop the live session and advance `pgen` so late events from the stopped process are ignored.
+    fn finish_session_drop(&mut self) {
         self.drop_session();
         self.pgen += 1;
         let pgen = self.pgen;
@@ -559,47 +575,32 @@ impl Actor {
 
     #[inline(never)]
     pub(super) fn stop_session<'a>(&'a mut self, why: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(self.stop_session_inner(why))
+        Box::pin(self.stop_session_inner(why, false))
     }
 
-    pub(super) async fn stop_session_inner(&mut self, why: &str) {
-        // P0-01.8: withdrawn memory leaves the engine's copy before the engine stops.
+    pub(super) async fn stop_session_inner(&mut self, why: &str, idle_reclaim: bool) {
+        // P0-01.8: withdraw before dropping the live session; kill group if shutdown exceeds budget.
         self.withdraw_before_stop().await;
-        // Last chance for declines that failed earlier; the session ends after this.
         self.retry_undeclined_signin_keys().await;
+        // Last chance to decline open sign-ins before stop; never log the key.
         if let Some(s) = &self.session {
             let mut declined: Vec<&String> = Vec::new();
             for (id, key) in &self.signin_keys {
-                // Each key is declined once; the engine's error text can name it, so it is not
-                // logged.
                 if declined.contains(&key) || self.settled_signin_keys.contains(key) {
                     continue;
                 }
                 declined.push(key);
-                if self.is_open(id)
-                    && !matches!(
-                        tokio::time::timeout(
-                            crate::core::ENGINE_SHUTDOWN_BUDGET,
-                            s.session.answer_request(
-                                key,
-                                RequestAnswer {
-                                    outcome: RequestOutcome::Decline,
-                                    text: None,
-                                    answers: None,
-                                },
-                            ),
-                        )
-                        .await,
-                        Ok(Ok(_))
-                    )
-                {
+                if self.is_open(id) && !Self::send_decline(s, key).await {
                     tracing::warn!(thread = %self.id, "failed to decline a sign-in before stopping the engine");
                 }
             }
             tracing::info!(thread = %self.id, why, "stopping engine process");
-            // An engine that does not stop within the shutdown budget has its process group
-            // killed, as on host shutdown: a stop, delete or restart never waits on it longer.
-            if tokio::time::timeout(crate::core::ENGINE_SHUTDOWN_BUDGET, s.session.shutdown())
+            let shutdown = if idle_reclaim {
+                s.session.shutdown_for_idle_reclaim()
+            } else {
+                s.session.shutdown()
+            };
+            if tokio::time::timeout(crate::core::ENGINE_SHUTDOWN_BUDGET, shutdown)
                 .await
                 .is_err()
                 && let Some(group) = s.session.process_group_id()
@@ -607,13 +608,6 @@ impl Actor {
                 crate::core::host_lifecycle::kill_engine_group(group);
             }
         }
-        self.drop_session();
-        // Events from the stopped process are ignored from here on.
-        self.pgen += 1;
-        let pgen = self.pgen;
-        self.host.runtime_update(&self.id, |rt| {
-            rt.session_alive = false;
-            rt.process_generation = pgen;
-        });
+        self.finish_session_drop();
     }
 }
