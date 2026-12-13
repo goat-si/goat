@@ -26,22 +26,34 @@ pub trait GitTextGenerator: Send + Sync {
     }
 }
 
-// v1 apps/server/src/git/promptContextLimits.ts:5-8 @ 064e2b2814d.
-// Unlike JS slice, a Rust String cannot contain a lone UTF-16 surrogate, so a
-// supplementary character crossing the limit is omitted instead of split.
-pub fn limit_context(value: &str, max: usize) -> String {
-    if value.encode_utf16().count() <= max {
-        return value.to_owned();
+// v1 apps/server/src/git/promptContextLimits.ts:5-8 @ bd37d35b333b uses UTF-16.
+// One budget unit is an ASCII byte (a quarter of an estimated token). Charging
+// UTF-8 bytes also bounds UTF-16 units. Reserve at least one token per CJK scalar.
+fn prompt_units(c: char) -> usize {
+    match c as u32 {
+        0x1100..=0x11ff
+        | 0x2e80..=0x9fff
+        | 0xa960..=0xa97f
+        | 0xac00..=0xd7ff
+        | 0xf900..=0xfaff
+        | 0xff61..=0xff9f
+        | 0x1aff0..=0x1b16f
+        | 0x20000..=0x323af => 4,
+        _ => c.len_utf8(),
     }
-    let mut used = 0;
-    let prefix: String = value
-        .chars()
-        .take_while(|c| {
-            used += c.len_utf16();
-            used <= max
-        })
-        .collect();
-    format!("{prefix}\n\n[truncated]")
+}
+
+pub fn limit_context(value: &str, max: usize) -> String {
+    let mut remaining = max;
+    for (offset, cluster) in value.grapheme_indices(true) {
+        for c in cluster.chars() {
+            let Some(next) = remaining.checked_sub(prompt_units(c)) else {
+                return format!("{}\n\n[truncated]", &value[..offset]);
+            };
+            remaining = next;
+        }
+    }
+    value.to_owned()
 }
 
 // v1 apps/server/src/git/commitMessage.ts:5-36, :68-74 and
