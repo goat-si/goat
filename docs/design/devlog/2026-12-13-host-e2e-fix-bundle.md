@@ -2,7 +2,7 @@
 
 ## Goal
 
-Fix five host/Linux/macOS E2E defects on `goat2` (built on `origin/goat2` @ `3981a027f9f4`, then merged with `origin/goat2` @ `ab4dc06082` after the `goat2-host-scheduler` split in #5842):
+Fix five host/Linux/macOS E2E defects on `goat2` (built on `origin/goat2` @ `3981a027f9f4`, then merged with `origin/goat2` @ `4e165245d4` after the `goat2-host-scheduler` split in #5842):
 
 1. **#5822** (`Closes #5822`): Persist a sealed, non-authenticating pending-revocation record before deleting an MCP OAuth record on removal/sign-out, and retry RFC 7009 revocation across network outages and host restarts until upstream accepts or permanently rejects it.
 2. **#5820** (`Refs #5820` — in-repo partial fix): Surface pre-dispatch `AdapterError::Transport` failures during `handle_bind` as `Effect::NotSent` `phone_unavailable` refusals with actionable diagnostics rather than `unknown_outcome` (`possibleCommit: true`), while preserving `Effect::Unknown` for post-bind input calls. *(Rebuilding and publishing the external `agent-iphone` Linux x86_64 archive on Ubuntu 22.04 glibc 2.35 in `goat-si/agent-iphone-releases` remains external and cannot be closed solely from this repository.)*
@@ -34,13 +34,13 @@ Fix five host/Linux/macOS E2E defects on `goat2` (built on `origin/goat2` @ `398
 
 | Branch | Owner | Scope | Tip SHA (date) |
 |---|---|---|---|
-| `goat/7e8174cc` | E2E fix bundle | #5822, #5820 (partial), #5819, #5818, #5817 | base `3981a027f9f4`, merged `origin/goat2` @ `ab4dc06082` (2026-12-13) |
+| `goat/7e8174cc` | E2E fix bundle | #5822, #5820 (partial), #5819, #5818, #5817 | base `3981a027f9f4`, merged `origin/goat2` @ `4e165245d4` (2026-12-13) |
 
 ## Verification Proofs
 
 Pre-split head `4979072a2e` (base `3981a027f9f4`): every gate below was green, including `cargo test -p goat2-host-core scheduled_tasks::tests::` (23 passed, RED on base -> GREEN).
 
-After merging `origin/goat2` @ `ab4dc06082` and folding the C-gate findings:
+After merging `origin/goat2` @ `4e165245d4` and folding the C-gate findings:
 
 - `cargo fmt --check` -> exit 0
 - `cargo clippy -p goat2-host-secrets -p goat2-host-mcp -p goat2-host-screen -p goat2-host-channels -p goat2-host-cua -p goat2-host-core -p goat2-host-scheduler --tests -- -D warnings` -> exit 0
@@ -48,7 +48,7 @@ After merging `origin/goat2` @ `ab4dc06082` and folding the C-gate findings:
 - `cargo test -p goat2-host-mcp oauth::` -> 54 passed; 0 failed (includes the network-outage restart retry, crash-window guard and DNS-failure retry)
 - `cargo test -p goat2-host-screen bind_transport_error` -> 2 passed; 0 failed (RED on base -> GREEN; includes the post-bind `Effect::Unknown` negative case)
 - `cargo test -p goat2-host-channels slack::` -> 72 passed; 0 failed (includes `managed_transport_status_transitions_only_enabled_managed_rows`)
-- `cargo test -p goat2-host-cua audit_log` -> 33 passed; 0 failed (the new torn-line test fails on the old line scan: 1 row appended instead of 2)
+- `cargo test -p goat2-host-cua` -> 868 passed; 0 failed (the new torn-line test fails on the old line scan: 1 row appended instead of 2)
 - `cargo test -p goat2-host-scheduler` -> 43 passed; 0 failed (includes `fresh_headless_unbound_task_waits_for_providers_and_picks_ready_claude_over_missing_codex`)
 - `cargo test -p goat2-host-core cua::desk` -> 33 passed; 0 failed (covers the `attach.rs` refactor)
 - `pnpm --filter @goat2/web exec vitest run src/settings/botChannelHostAdapter.test.tsx` -> 2 passed; 0 failed
@@ -63,3 +63,4 @@ After merging `origin/goat2` @ `ab4dc06082` and folding the C-gate findings:
 ## Open Gaps
 
 1. **#5820 (P1 external)**: Rebuilding `agent-iphone` Linux x86_64 on Ubuntu 22.04 (glibc 2.35), publishing a new immutable release to `goat-si/agent-iphone-releases`, and pinning the new archive/SHA-256 in `crates/goat2-phone/src/pin.rs` remains outside this repository's build scope.
+2. **Settings > Channels live status (P2, fix forward)**: `useBotChannelsHost` (`apps/web/src/settings/botChannelHostAdapter.ts`) polls only while a row is `connecting` or `reconnecting`, and the host does not push channel status. A bridge drop after the page has shown `connected` stays hidden until the page remounts or the host socket reconnects (both C-gate reviewers). The fix is a status push from the host or a slow poll while the page is open.
