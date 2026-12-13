@@ -186,7 +186,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     } else {
       diff.removed.forEach(forgetRow)
       diff.reloaded.forEach(forgetRow)
-      if !(diff.removed.isEmpty && diff.inserted.isEmpty) {
+      if !(diff.removed.isEmpty && diff.inserted.isEmpty && diff.reloaded.isEmpty) {
         // The list takes the model's order in one O(rows) step and the data source diffs it: inserting row by row
         // cost O(rows x inserts) on the main thread, which a catch-up batch after a return from the background hit.
         snapshot = NSDiffableDataSourceSnapshot<Int, String>()

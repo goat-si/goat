@@ -95,7 +95,7 @@ direct-address cache file I/O off dial paths) are on this baseline and were chec
 ## Verification Proofs
 - Observed: Mac Catalyst run of the goat-thread-feed harness (the step 2 of `tests/run-ios.sh`) on the baseline
   sources with the new `checkCatchUpBatch`: 345/345 checks passed, catch-up batch 188.6 ms.
-- Observed: same harness with the fix: 345/345 checks passed, catch-up batch 81.0 ms (the model's share fell from
+- Observed: same harness with the fix (final head, after the gate fix below): 347/347 checks passed, catch-up batch 76-85 ms (the model's share fell from
   about 110 ms to 2.3 ms; the rest is UIKit's own diff, apply and layout of 3637 items); streaming append p50 0.99 ms,
   p95 1.25 ms (unchanged).
 - NOT RUN: `tests/run-ios.sh` step 1 (iOS simulator SDK compile): this build machine has Command Line Tools, no Xcode.
@@ -107,4 +107,18 @@ direct-address cache file I/O off dial paths) are on this baseline and were chec
    Kotlin toolchain can run `tests/run-kotlin.sh`.
 2. The 10-15 s itself was not reproduced in the native layer; L2/L3 own the JS paths (socket silence watchdog, resume
    ordering of `evictPenTunnelSessions` before the first dial, JS-thread work on AppState "active").
+
+
+## 2026-12-14 dual gate (opus-5-5 via Codex, gemini-4-neon via Antigravity) on `1ffd5530e6`
+- Both reviewers confirmed the audit: no 10-15 s main-thread, JS-thread or Expo shared-queue wait in the native layer
+  at `ee3d6f25e56` (each `MAY_RUN_ON_EXPO_QUEUE` entry traced through Go; `AckRelay`'s `ackMu` is only taken on the
+  I/O queue).
+- Both found the same diff bug (opus P2, neon P1): a batch whose only structural change is a reload that moves its row
+  (remove + insert of one id elsewhere) did not rebuild the snapshot, so the list kept the old order. Fixed: the
+  rebuild also runs when `diff.reloaded` is not empty. RED (with the old condition, observed): "a moved reload takes
+  its new position: [u1, st1, a1]"; GREEN: 347/347 checks.
+- P3s taken: `LinkedRows.link` spells out the double optional; the catch-up check now requires the reloaded row's
+  cell instead of accepting nil (the helper scrolls until estimated heights settle).
+- P3 not taken: a single-op structural batch now builds the linked order (three dictionaries over the rows) where it
+  used to insert into the array once; under a millisecond at 3000 rows, and one code path is simpler to keep correct.
 

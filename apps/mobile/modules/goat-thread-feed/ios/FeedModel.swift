@@ -271,7 +271,8 @@ struct FeedModel: Sendable {
     }
 
     mutating func link(_ row: FeedRow, after: String?) {
-      let following = after.map { next[$0] } ?? head
+      let following: String?
+      if let after { following = next[after] } else { following = head }
       rowById[row.id] = row
       prev[row.id] = after
       next[row.id] = following
