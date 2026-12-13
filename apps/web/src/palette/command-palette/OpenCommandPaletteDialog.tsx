@@ -264,12 +264,12 @@ export function OpenCommandPaletteDialog(props: OpenCommandPaletteDialogProps) {
         <div
           role="alert"
           data-palette-notice=""
-          className="px-4 py-3 text-sm text-[var(--signal-danger-text)]"
+          className="px-4 py-3 text-sm text-[var(--goat2-danger-text)]"
         >
           {paletteNotice}
         </div>
       ) : browseAccessError ? (
-        <div role="alert" className="px-4 py-3 text-sm text-[var(--signal-danger-text)]">
+        <div role="alert" className="px-4 py-3 text-sm text-[var(--goat2-danger-text)]">
           {browseAccessError}
         </div>
       ) : isBrowsePending && browseResult === null ? (

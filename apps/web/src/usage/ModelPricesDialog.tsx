@@ -1,6 +1,6 @@
 import { HostErrorText } from "../i18n/HostErrorText";
 import { useWebT } from "../i18n/index.ts";
-import { useId, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import type { UsageModelPriceOverride } from "@goat2/contracts";
 import { formatUsd } from "./usageNumberFormat";
 import { RotateCcwIcon, XIcon } from "~/components/solar";
@@ -57,7 +57,6 @@ function ModelPricesDialogBody({
   onResetAll,
 }: Omit<ModelPricesDialogProps, "open" | "onOpenChange">) {
   const imeForm = useImeSafeFormProps();
-  const id = useId();
   const t = useWebT();
   const [form, setForm] = useState<UsagePriceForm>(() =>
     usagePriceForm(initialModel ?? "", lookupOverride(overrides, initialModel)),
@@ -192,11 +191,11 @@ function ModelPricesDialogBody({
           ) : null}
 
           <div className="flex flex-col gap-1">
-            <Label htmlFor={`${id}-model`} className="text-xs text-muted-foreground">
+            <Label htmlFor="usage-price-model" className="text-xs text-muted-foreground">
               {t("usage.prices.modelId")}
             </Label>
             <Input
-              id={`${id}-model`}
+              id="usage-price-model"
               size="sm"
               placeholder="gpt-6.1-sol"
               value={form.model}
@@ -211,13 +210,13 @@ function ModelPricesDialogBody({
             {USAGE_PRICE_FIELDS.map((field) => (
               <div key={field.key} className="flex flex-col gap-1">
                 <Label
-                  htmlFor={`${id}-${field.key}`}
+                  htmlFor={`usage-price-${field.key}`}
                   className="text-xs text-muted-foreground"
                 >
                   {t(({ inputCostPerMillionTokens: "usage.prices.inputField", outputCostPerMillionTokens: "usage.prices.outputField", cacheReadCostPerMillionTokens: "usage.prices.readField", cacheWriteCostPerMillionTokens: "usage.prices.writeField" } as const)[field.key])}
                 </Label>
                 <Input
-                  id={`${id}-${field.key}`}
+                  id={`usage-price-${field.key}`}
                   size="sm"
                   inputMode="decimal"
                   placeholder={field.optional ? t("usage.prices.inputRate") : "0.00"}

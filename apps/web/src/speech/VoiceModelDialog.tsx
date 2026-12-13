@@ -147,7 +147,7 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
           <DialogDescription>{local ? t("voice.models.consentLocal") : t("voice.models.consentRemote")}</DialogDescription>
         </DialogHeader>
         <DialogPanel className="flex flex-col gap-3">
-          {error ? <p role="alert" className="text-xs text-[var(--signal-danger-text)]">{error}</p> : null}
+          {error ? <p role="alert" className="text-xs text-[var(--goat2-danger-text)]">{error}</p> : null}
           {busy ? <p role="status" className="text-xs text-muted-foreground">{t("voice.models.updating")}</p> : null}
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <label className="flex flex-1 min-w-44 items-center gap-2 text-xs font-medium text-muted-foreground">
@@ -195,7 +195,7 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
                   ) : mine?.state === "verifying" ? (
                     <p role="status" className="mt-1 text-xs text-muted-foreground">{t("voice.models.verifying")}</p>
                   ) : mine?.state === "failed" ? (
-                    <p role="alert" className="mt-1 text-xs text-[var(--signal-danger-text)]">{t("voice.models.failed", { error: mine.error ?? "" })}</p>
+                    <p role="alert" className="mt-1 text-xs text-[var(--goat2-danger-text)]">{t("voice.models.failed", { error: mine.error ?? "" })}</p>
                   ) : null}
                 </div>
                 <div className="flex shrink-0 gap-1">

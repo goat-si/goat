@@ -494,7 +494,7 @@ export function ReportProblemDialog({
           </div>
 
           {error ? (
-            <p role="alert" data-report-error="" style={{ margin: 0, fontSize: 12.5, color: "var(--signal-danger-text)" }}>
+            <p role="alert" data-report-error="" style={{ margin: 0, fontSize: 12.5, color: "var(--goat2-danger-text)" }}>
               {error}
             </p>
           ) : null}

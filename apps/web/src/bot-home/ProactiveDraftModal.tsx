@@ -294,7 +294,7 @@ export function ProactiveDraftModal({
               role="alert"
               data-proactive-draft-error=""
               style={{
-                color: "var(--signal-danger-text)",
+                color: "var(--goat2-danger-text)",
                 fontSize: 12,
                 lineHeight: "17px",
               }}

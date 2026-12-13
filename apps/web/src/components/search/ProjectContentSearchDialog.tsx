@@ -349,7 +349,7 @@ export function ProjectContentSearchDialog(props: {
           </div>
         ) : error ? (
           <div
-            className="px-4 py-8 text-center text-sm text-[var(--signal-danger-text)]"
+            className="px-4 py-8 text-center text-sm text-[var(--goat2-danger-text)]"
             role="alert"
           >
             {localizeHostError(error)}

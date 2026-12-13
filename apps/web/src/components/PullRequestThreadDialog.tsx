@@ -74,7 +74,7 @@ export function PullRequestThreadDialog({
             </p>
           ) : null}
           {message ? (
-            <p role="alert" className="mt-2 text-xs text-[var(--signal-danger-text)]">
+            <p role="alert" className="mt-2 text-xs text-[var(--goat2-danger-text)]">
               {message}
             </p>
           ) : null}

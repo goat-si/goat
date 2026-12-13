@@ -208,7 +208,7 @@ export function CheckpointRollbackDialog({
             </p>
           ) : null}
           {!planActive && activeFreshCheck?.status === "error" ? (
-            <p role="alert" className="text-xs text-[var(--signal-danger-text)]">
+            <p role="alert" className="text-xs text-[var(--goat2-danger-text)]">
               {tr("rollback.dialog.checkFailed")} · <button type="button" data-checkpoint-safety-retry="" className="cursor-pointer rounded-sm underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setRetry((value) => value + 1)}>{tr("rollback.dialog.retry")}</button>
             </p>
           ) : null}

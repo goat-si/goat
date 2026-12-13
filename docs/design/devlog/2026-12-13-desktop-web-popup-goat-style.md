@@ -78,13 +78,16 @@ Eliminate stock T3 Code styling, raw unstyled fixed-div modals, `< 12px` typogra
 
 - **Round 1 — Opus 5.5 (`codex / anthropic/claude-opus-5-5`, `thr_b2589a6acf8822021f79a0d985fca653`):** `NEEDS_CHANGES` on `bc7e557982`:
   - **P1-1 (fixed):** Restored fixed `EXTERNAL_EDITS_LIST_ID = "checkpoint-external-edits-list"` in `CheckpointRollbackDialog.tsx` (fixes `checkpointRollback.test.tsx:681`).
-  - **P1-2 & P3-8 (fixed):** Replaced fixed white-on-red `.goat2-modal-btn[data-variant="danger"]` fill (2.77:1 Dark / 1.90:1 Dark high-contrast) with AA+ token-only outlined danger button (`border-color: var(--goat2-danger-border)`, `color: var(--signal-danger-text, var(--goat2-danger-text))`, 6.2:1+ contrast).
+  - **P1-2 & P3-8 (fixed):** Replaced fixed white-on-red `.goat2-modal-btn[data-variant="danger"]` fill (2.77:1 Dark / 1.90:1 Dark high-contrast) with AA+ token-only outlined danger button (`border-color: var(--goat2-danger-border)`, `color: var(--goat2-danger-text)`, 6.21:1–9.05:1 contrast across Light/Dark/HC).
   - **P1-3 (fixed):** Switched `ProactiveDraftModal.tsx` Escape/focus-restore effect to `useLatestRef` (`busyRef`, `onCloseRef`) so cleanup restores focus ONLY on unmount, never on parent re-renders or `busy` changes (0 net new `useEffect`s).
   - **P2-4 (fixed):** Replaced `className="size-4"` on `XIcon` outside `[data-v1]` with explicit `style={{ width: 16, height: 16 }}` in `ProactiveDraftModal`, `SplitThreadDialog`, `FleetDecommissionDialog`, and `ContinueOnMachineDialog`.
   - **P2-5 (documented):** Removing `onMouseEnter` state mutation in `ProjectContentSearchDialog.tsx` is required by `DESIGN.md` §8.2 (`MOTION-HOVER-01`: 100% pure CSS `:hover`, reserving JS `data-keyboard-highlighted` strictly for keyboard navigation).
   - **P2-6 (fixed):** Restored `data-provider-action` attributes on `FleetDecommissionDialog.tsx` footer buttons.
   - **P3-7, P3-9, P3-10 (fixed):** Removed redundant ternary in `ReportProblemDialog.tsx`, restored `<Button type="submit">` in `ModelPricesDialog.tsx` so initial focus stays on the first field, and removed permanent `will-change: transform, opacity` on `.goat2-modal-dialog`.
-- **Round 1 — Gemini 4 Neon (`antigravity / gemini-4-neon`, `thr_86bc754aec262962229b04fa85e00c87`):** Hit quota window prior to 23:40 KST reset; launching Round 2 against both Opus 5.5 and Gemini 4 Neon after fixing all Round 1 findings.
+- **Round 2 — Opus 5.5 (`codex / anthropic/claude-opus-5-5`, `thr_b2589a6acf8822021f79a0d985fca653`):** `NEEDS_CHANGES` on `8f0fb2973e`:
+  - Confirmed all 7 Round 1 fixes clean; caught **new P1** where `useId()` in `ModelPricesDialog.tsx` broke `#usage-price-model` / `#usage-price-<field>` lookups in `usage.test.tsx:764` and `usageLedger.test.tsx:482` (3 failures), and noted `--signal-danger-text` is undefined in `apps/web`.
+  - **Resolved:** Restored fixed `usage-price-model` and `usage-price-${field.key}` IDs in `ModelPricesDialog.tsx` (`usage.test.tsx` + `usageLedger.test.tsx` now pass), and replaced every bare `var(--signal-danger-text)` / `var(--signal-needs)` across all 13 touched files (`popupPolish.css` + 12 dialog/modal files) with defined tokens `var(--goat2-danger-text)` and `var(--goat2-accent-blue)`.
+- **Round 2 — Gemini 4 Neon (`antigravity / gemini-4-neon`):** Launching fresh full-diff review on exact post-Round-2 HEAD alongside Opus 5.5 confirmation.
 
 ## Active Branches/SHAs
 

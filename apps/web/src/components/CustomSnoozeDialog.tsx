@@ -229,7 +229,7 @@ export function CustomSnoozeDialog() {
               </div>
             </div>
             {error && (
-              <p role="alert" className="text-xs text-[var(--signal-danger-text)]">
+              <p role="alert" className="text-xs text-[var(--goat2-danger-text)]">
                 {error}
               </p>
             )}

@@ -259,7 +259,7 @@ html.dark[data-high-contrast="true"] {
 .goat2-modal-btn[data-variant="danger"] {
   border-color: var(--goat2-danger-border);
   background-color: transparent;
-  color: var(--signal-danger-text, var(--goat2-danger-text));
+  color: var(--goat2-danger-text);
 }
 
 .goat2-modal-btn[data-variant="danger"]:hover:not(:disabled) {

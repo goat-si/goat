@@ -206,7 +206,7 @@ function LinkPullRequestDialog({ open, threadRef, cwd, onOpenChange }: LinkPullR
             </p>
           ) : null}
           {(validation ?? submitError) ? (
-            <p role="alert" className="text-xs text-[var(--signal-danger-text)]">{validation ?? submitError}</p>
+            <p role="alert" className="text-xs text-[var(--goat2-danger-text)]">{validation ?? submitError}</p>
           ) : null}
         </DialogPanel>
         <DialogFooter>

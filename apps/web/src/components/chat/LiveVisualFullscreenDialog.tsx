@@ -333,7 +333,7 @@ export function LiveVisualFullscreenDialog(props: LiveVisualFullscreenDialogProp
                 className="mt-2 flex items-center justify-between gap-2 rounded-[10px] border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-2.5 py-1.5 text-xs text-foreground"
               >
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--signal-danger-text)]" />
+                  <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-[var(--goat2-danger-text)]" />
                   <span className="truncate text-muted-foreground">
                     {t("chat.visualError", { error: runtimeError.message })}
                   </span>

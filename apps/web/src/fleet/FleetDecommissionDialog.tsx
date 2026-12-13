@@ -227,7 +227,7 @@ export function FleetDecommissionDialog({ machineId, machineLabel, record, onReq
                 <li key={s.stage} data-decommission-stage={s.stage} data-status={s.status} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                   <span style={{ display: "flex", gap: 8, justifyContent: "space-between", fontSize: 13, fontWeight: 500, color: "var(--fg-primary, var(--goat2-ink))" }}>
                     <span>{webT(STAGE_KEY[s.stage])}</span>
-                    <span style={{ fontSize: 12, color: s.status === "failed" ? "var(--signal-danger-text, var(--goat2-danger-text))" : "var(--fg-muted, var(--goat2-muted))" }}>{webT(STATUS_KEY[s.status])}</span>
+                    <span style={{ fontSize: 12, color: s.status === "failed" ? "var(--goat2-danger-text)" : "var(--fg-muted, var(--goat2-muted))" }}>{webT(STATUS_KEY[s.status])}</span>
                   </span>
                   {s.detail ? <span style={{ fontSize: 12, color: "var(--fg-muted, var(--goat2-muted))" }}>{s.detail}</span> : null}
                 </li>
@@ -261,7 +261,7 @@ export function FleetDecommissionDialog({ machineId, machineLabel, record, onReq
           ) : null}
 
           {error !== null ? (
-            <div role="alert" style={{ fontSize: 12.5, color: "var(--signal-danger-text, var(--goat2-danger-text))" }}><HostErrorText message={error} /></div>
+            <div role="alert" style={{ fontSize: 12.5, color: "var(--goat2-danger-text)" }}><HostErrorText message={error} /></div>
           ) : null}
         </div>
 
