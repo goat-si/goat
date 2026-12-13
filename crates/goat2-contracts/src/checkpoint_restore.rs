@@ -41,6 +41,17 @@ crate::open_enum! {
     }
 }
 
+/// Which side of the restore/undo toggle the thread's latest redo record holds:
+/// `restored` means files currently reflect the restore (clicking Undo brings back the pre-restore
+/// files); `undone` means an undo brought them back (clicking Redo re-applies the restore).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckpointRedoPhase {
+    #[default]
+    Restored,
+    Undone,
+}
+
 /// A structured refusal: the reason, a sentence for the person and what to do instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

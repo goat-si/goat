@@ -3,7 +3,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { HostClient } from "../host/client.ts";
 import { applyCheckpointPlan, redoCheckpointRestore } from "./checkpointPlanRestore.ts";
-import { useCheckpointRollbackStore } from "./checkpointRollback.ts";
+import { refreshThreadCheckpoints, useCheckpointRollbackStore } from "./checkpointRollback.ts";
 
 beforeEach(() => useCheckpointRollbackStore.getState().resetForTests());
 
@@ -56,4 +56,27 @@ it("drops the strip when the host says the redo record is no longer the latest",
   const undo = useCheckpointRollbackStore.getState().undoByThread.t!;
   await expect(redoCheckpointRestore({ client, threadId: "t", undo })).resolves.toBe(false);
   expect(useCheckpointRollbackStore.getState().undoByThread.t).toBeUndefined();
+});
+
+it("hydrates redoPhase from DiffList after a reload so Undo and Redo never swap", async () => {
+  const client = {
+    getSnapshot: () => ({ connection: "open", state: { cards: { t: { id: "t", status: "idle" } }, threads: {} } }),
+    vcsDiff: vi.fn().mockResolvedValue({
+      scope: "working",
+      state: "ready",
+      files: [],
+      totals: { count: 0, additions: 0, deletions: 0 },
+      turns: [],
+      hasUndo: false,
+      restoreSafety: { externalEditCount: 0, externalEditPaths: [], truncated: false },
+      redoId: "r2",
+      redoPhase: "undone",
+    }),
+  } as unknown as HostClient;
+  await refreshThreadCheckpoints({ client, threadId: "t" });
+  expect(useCheckpointRollbackStore.getState().undoByThread.t).toMatchObject({
+    redoId: "r2",
+    redoPhase: "undone",
+    durable: true,
+  });
 });

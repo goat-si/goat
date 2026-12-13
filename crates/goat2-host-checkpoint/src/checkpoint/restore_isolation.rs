@@ -47,7 +47,13 @@ pub struct RestoreSubject {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtherThreadFolders {
     pub thread_id: ThreadId,
+    /// Workspace or live-runtime folders: conflict when equal, ancestor, or descendant of the
+    /// restoring worktree.
     pub folders: Vec<PathBuf>,
+    /// Engine folders of an idle card without a workspace binding: conflict when equal to or
+    /// inside the restoring worktree, without letting an idle home-folder thread block every
+    /// worktree nested under `$HOME`.
+    pub descendant_only_folders: Vec<PathBuf>,
 }
 
 /// The folder's canonical path; a folder that does not exist resolves through its nearest
@@ -136,6 +142,7 @@ pub async fn check_isolation(
         if other.thread_id == subject.thread_id {
             continue;
         }
+        let mut hit = false;
         for folder in &other.folders {
             if folder.as_os_str().is_empty() {
                 continue;
@@ -144,12 +151,33 @@ pub async fn check_isolation(
                 Some(key) if !overlaps(&key, &worktree) => {}
                 Some(_) => {
                     conflicting.push(other.thread_id.clone());
+                    hit = true;
                     break;
                 }
                 None => {
                     unresponsive = true;
                     conflicting.push(other.thread_id.clone());
+                    hit = true;
                     break;
+                }
+            }
+        }
+        if !hit {
+            for folder in &other.descendant_only_folders {
+                if folder.as_os_str().is_empty() {
+                    continue;
+                }
+                match canonical_folder(folder).await {
+                    Some(key) if !key.starts_with(&worktree) => {}
+                    Some(_) => {
+                        conflicting.push(other.thread_id.clone());
+                        break;
+                    }
+                    None => {
+                        unresponsive = true;
+                        conflicting.push(other.thread_id.clone());
+                        break;
+                    }
                 }
             }
         }
@@ -182,6 +210,8 @@ pub async fn check_linked_worktree_top(cwd: &Path) -> Result<(), CheckpointResto
     let out = match Git::new(
         cwd,
         [
+            "-c",
+            "core.fsmonitor=false",
             "rev-parse",
             "--path-format=absolute",
             "--show-toplevel",
@@ -241,6 +271,7 @@ mod tests {
         OtherThreadFolders {
             thread_id: ThreadId::from(id),
             folders: folders.iter().map(|f| f.to_path_buf()).collect(),
+            descendant_only_folders: Vec::new(),
         }
     }
 

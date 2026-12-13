@@ -50,10 +50,13 @@ pub fn restore_subject(card: &ThreadCard) -> RestoreSubject {
 }
 
 /// Another thread's folders: its worktree, else its workspace root (GOAT 1 counts the project
-/// root of a thread without a worktree); while it is live also the folders it runs in. A live
-/// thread that names no folder may run anywhere: it gets the root of `near` (fail closed).
+/// root of a thread without a worktree); while it is live also the folders it runs in. An idle
+/// thread without a workspace binding still counts its engine folder when that folder equals or
+/// sits inside the worktree (skipping only strict ancestors like `$HOME`). A live thread that
+/// names no folder may run anywhere: it gets the root of `near` (fail closed).
 pub fn other_folders(card: &ThreadCard, live: bool, near: &Path) -> OtherThreadFolders {
     let mut folders: Vec<PathBuf> = Vec::new();
+    let mut descendant_only_folders: Vec<PathBuf> = Vec::new();
     if let Some(w) = &card.workspace {
         match w
             .worktree_path
@@ -74,12 +77,19 @@ pub fn other_folders(card: &ThreadCard, live: bool, near: &Path) -> OtherThreadF
         if folders.is_empty() {
             folders.extend(near.ancestors().last().map(Path::to_path_buf));
         }
+    } else if folders.is_empty()
+        && let Some(folder) = card.resolved_cwd_option()
+    {
+        descendant_only_folders.push(PathBuf::from(folder));
     }
     folders.sort();
     folders.dedup();
+    descendant_only_folders.sort();
+    descendant_only_folders.dedup();
     OtherThreadFolders {
         thread_id: card.id.clone(),
         folders,
+        descendant_only_folders,
     }
 }
 
@@ -304,5 +314,47 @@ mod tests {
             other_folders(&bare, true, near).folders,
             vec![PathBuf::from("/home/me")]
         );
+        let idle_engine = other_folders(&bare, false, near);
+        assert!(idle_engine.folders.is_empty());
+        assert_eq!(
+            idle_engine.descendant_only_folders,
+            vec![PathBuf::from("/home/me")]
+        );
+    }
+
+    #[tokio::test]
+    async fn idle_card_without_workspace_conflicts_inside_worktree_but_not_at_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let wt = home.join("worktrees").join("wt1");
+        let inside = wt.join("packages").join("app");
+        std::fs::create_dir_all(&inside).unwrap();
+
+        let subj = RestoreSubject {
+            thread_id: ThreadId::from("owner"),
+            worktree: Some(wt.clone()),
+            cwd: wt.clone(),
+        };
+        // Idle card with engine.cwd at an ancestor ($HOME): must NOT block wt1.
+        let mut ancestor_card = card("home-thread", serde_json::json!({}));
+        ancestor_card.workspace = None;
+        ancestor_card.engine.cwd = home.to_string_lossy().into_owned();
+        let ok = check_isolation(&subj, &[other_folders(&ancestor_card, false, &wt)]).await;
+        assert!(ok.is_ok(), "idle ancestor engine.cwd should not conflict");
+
+        // Idle card with engine.cwd equal to or inside wt1: MUST conflict.
+        for folder in [&wt, &inside] {
+            let mut worker = card("idle-worker", serde_json::json!({}));
+            worker.workspace = None;
+            worker.engine.cwd = folder.to_string_lossy().into_owned();
+            let err = check_isolation(&subj, &[other_folders(&worker, false, &wt)])
+                .await
+                .unwrap_err();
+            assert_eq!(err.reason, CheckpointRestoreRefusalReason::SharedWorkspace);
+            assert_eq!(
+                err.conflicting_thread_ids,
+                vec![ThreadId::from("idle-worker")]
+            );
+        }
     }
 }

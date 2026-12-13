@@ -1767,6 +1767,7 @@ dependencies = [
  "goat2-host-testkit",
  "goat2-thread-store",
  "ignore",
+ "libc",
  "serde",
  "serde_json",
  "sha1",

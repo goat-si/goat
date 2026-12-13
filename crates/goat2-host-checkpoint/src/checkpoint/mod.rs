@@ -33,6 +33,7 @@ mod restore_diff;
 pub mod restore_isolation;
 mod restore_ops;
 mod restore_plan;
+mod restore_plan_checks;
 mod restore_plan_ops;
 mod reverts;
 pub mod turn_start;

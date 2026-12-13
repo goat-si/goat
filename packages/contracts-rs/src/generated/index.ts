@@ -130,6 +130,7 @@ export type * from "./CheckpointCapabilities.ts";
 export type * from "./CheckpointFileSummary.ts";
 export type * from "./CheckpointFileTotals.ts";
 export type * from "./CheckpointId.ts";
+export type * from "./CheckpointRedoPhase.ts";
 export type * from "./CheckpointRestoreAlternative.ts";
 export type * from "./CheckpointRestoreAnswer.ts";
 export type * from "./CheckpointRestorePlan.ts";

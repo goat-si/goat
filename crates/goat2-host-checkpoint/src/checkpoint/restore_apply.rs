@@ -11,8 +11,9 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
+use goat2_contracts::CheckpointRedoPhase;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
@@ -142,6 +143,79 @@ pub(crate) struct Record {
     pub after: BTreeMap<String, State>,
     /// The thread's restored baseline before the operation.
     pub parent: Option<String>,
+    /// Which direction the next `checkpoint_redo` moves (`Restored` -> Undo; `Undone` -> Redo).
+    pub phase: CheckpointRedoPhase,
+}
+
+/// Validates a repository-relative path stored in a redo record (rejects empty, absolute, `.`,
+/// `..`, backslashes, line breaks and NULs so `root.join` can never escape the worktree).
+pub(crate) fn is_safe_rel_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\0')
+        || path.contains('\n')
+        || path.contains('\r')
+        || path.contains('\\')
+    {
+        return false;
+    }
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return false;
+        }
+    }
+    let mut saw_normal = false;
+    for comp in Path::new(path).components() {
+        match comp {
+            Component::Normal(_) => saw_normal = true,
+            _ => return false,
+        }
+    }
+    saw_normal
+}
+
+fn phase_trailer_value(phase: CheckpointRedoPhase) -> &'static str {
+    match phase {
+        CheckpointRedoPhase::Restored => "restored",
+        CheckpointRedoPhase::Undone => "undone",
+    }
+}
+
+fn parse_redo_phase(message: &str) -> CheckpointRedoPhase {
+    for line in message.lines().rev() {
+        if let Some(value) = line.trim().strip_prefix("Goat-Redo-Phase:") {
+            return match value.trim() {
+                "undone" => CheckpointRedoPhase::Undone,
+                _ => CheckpointRedoPhase::Restored,
+            };
+        }
+    }
+    CheckpointRedoPhase::Restored
+}
+
+/// Reads the thread's redo slot commit id and its toggle phase, if any.
+pub(crate) async fn read_redo_slot(
+    cwd: &Path,
+    slot: &str,
+) -> Option<(String, CheckpointRedoPhase)> {
+    let oid = read_only(cwd, ["rev-parse", "--verify", "-q", slot])
+        .allow_nonzero()
+        .run()
+        .await
+        .ok()
+        .filter(|out| out.code == 0)
+        .map(|out| out.line())
+        .filter(|line| !line.is_empty())?;
+    let phase = read_only(cwd, ["show", "-s", "--format=%B", &oid])
+        .allow_nonzero()
+        .run()
+        .await
+        .ok()
+        .filter(|out| out.code == 0)
+        .map(|out| parse_redo_phase(&out.text()))
+        .unwrap_or(CheckpointRedoPhase::Restored);
+    Some((oid, phase))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -239,11 +313,14 @@ pub(crate) async fn write_record(
     if let Some(parent) = &record.parent {
         args.extend(["-p".to_owned(), parent.clone()]);
     }
-    // A nonce keeps each record (and so each redoId) unique: a redo of a redo can rebuild a byte-identical tree.
-    args.extend([
-        "-m".to_owned(),
-        format!("GOAT checkpoint redo record\n\nGoat-Redo-Nonce: {}", uuid::Uuid::new_v4().simple()),
-    ]);
+    // A nonce keeps each record (and so each redoId) unique: a redo of a redo can rebuild a
+    // byte-identical tree. The phase trailer lets reloads keep Undo vs Redo straight.
+    let message = format!(
+        "GOAT checkpoint redo record\n\nGoat-Redo-Nonce: {}\nGoat-Redo-Phase: {}",
+        uuid::Uuid::new_v4().simple(),
+        phase_trailer_value(record.phase),
+    );
+    args.extend(["-m".to_owned(), message]);
     let mut commit_tree = Git::new(cwd, args);
     for (key, value) in AUTHOR_ENV {
         commit_tree = commit_tree.env(key, value);
@@ -266,6 +343,7 @@ pub(crate) async fn read_record(cwd: &Path, commit: &str) -> Result<Record, Chec
         .await?;
     let mut record = Record::default();
     let mut after_oid = None;
+    let unreadable = || unsupported("The redo record is unreadable.");
     for raw in tree.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
         let Some(tab) = raw.iter().position(|b| *b == b'\t') else {
             continue;
@@ -281,12 +359,14 @@ pub(crate) async fn read_record(cwd: &Path, commit: &str) -> Result<Record, Chec
         } else if let (Some(rest), Ok(mode)) =
             (path.strip_prefix("before/"), u32::from_str_radix(mode, 8))
         {
+            if !is_safe_rel_path(rest) {
+                return Err(unreadable());
+            }
             record
                 .before
                 .insert(rest.to_owned(), (mode, oid.to_owned()));
         }
     }
-    let unreadable = || unsupported("The redo record is unreadable.");
     let after_oid = after_oid.ok_or_else(unreadable)?;
     let text = read_only(cwd, ["cat-file", "blob", &after_oid])
         .run()
@@ -297,6 +377,9 @@ pub(crate) async fn read_record(cwd: &Path, commit: &str) -> Result<Record, Chec
         return Err(unreadable());
     }
     for (path, state) in file.after {
+        if !is_safe_rel_path(&path) {
+            return Err(unreadable());
+        }
         record
             .after
             .insert(path, decode_state(state.as_deref()).ok_or_else(unreadable)?);
@@ -306,6 +389,15 @@ pub(crate) async fn read_record(cwd: &Path, commit: &str) -> Result<Record, Chec
         .run()
         .await?;
     record.parent = (parent.code == 0 && !parent.line().is_empty()).then(|| parent.line());
+    let body = read_only(cwd, ["show", "-s", "--format=%B", commit])
+        .allow_nonzero()
+        .run()
+        .await?;
+    record.phase = if body.code == 0 {
+        parse_redo_phase(&body.text())
+    } else {
+        CheckpointRedoPhase::Restored
+    };
     Ok(record)
 }
 
@@ -410,6 +502,17 @@ pub(crate) fn apply_changes(
                         change.path
                     )));
                 }
+                // After all removals have run, a create must not collide with any on-disk entry
+                // (including a differently cased file on a case-insensitive disk).
+                if change.expect.is_none()
+                    && change.write.is_some()
+                    && std::fs::symlink_metadata(root.join(&change.path)).is_ok()
+                {
+                    return Err(std::io::Error::other(format!(
+                        "{} already exists on disk (possible case variant)",
+                        change.path
+                    )));
+                }
             }
             match &change.write {
                 None => remove_path(root, &change.path),
@@ -421,14 +524,26 @@ pub(crate) fn apply_changes(
     Ok(())
 }
 
-/// Creates the folders above `path`; a link or a file in the way is an error (never followed).
+/// Creates the folders above `path`; a link, a file, or a differently cased folder in the way is
+/// an error (never followed, never written into under another spelling).
 fn ensure_parents(root: &Path, path: &str) -> std::io::Result<()> {
     let parts: Vec<&str> = path.split('/').collect();
     let mut at = root.to_path_buf();
     for part in &parts[..parts.len().saturating_sub(1)] {
+        let parent = at.clone();
         at.push(part);
         match std::fs::symlink_metadata(&at) {
-            Ok(meta) if meta.is_dir() => {}
+            Ok(meta) if meta.is_dir() => {
+                let exact = std::fs::read_dir(&parent)?
+                    .flatten()
+                    .any(|entry| entry.file_name() == std::ffi::OsStr::new(part));
+                if !exact {
+                    return Err(std::io::Error::other(format!(
+                        "{} exists with a different spelling on disk",
+                        at.display()
+                    )));
+                }
+            }
             Ok(_) => {
                 return Err(std::io::Error::other(format!(
                     "{} is in the way of {path}",
@@ -489,7 +604,105 @@ fn write_atomic(root: &Path, path: &str, mode: u32, bytes: &[u8]) -> std::io::Re
     Ok(())
 }
 
+#[cfg(unix)]
 fn remove_path(root: &Path, path: &str) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    if !is_safe_rel_path(path) {
+        return Err(std::io::Error::other(format!(
+            "unsafe restore path: {path}"
+        )));
+    }
+    let root_c = CString::new(root.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("root path contains NUL"))?;
+    // SAFETY: `root_c` is a valid NUL-terminated path; the returned fd is immediately owned.
+    let root_fd = unsafe {
+        libc::open(
+            root_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if root_fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `root_fd >= 0` is a freshly opened file descriptor owned exclusively here.
+    let root_fd = unsafe { OwnedFd::from_raw_fd(root_fd) };
+
+    let parts: Vec<&str> = path.split('/').collect();
+    let Some((leaf, parents)) = parts.split_last() else {
+        return Ok(());
+    };
+    // Walk parent directories component-by-component with O_NOFOLLOW so a concurrent symlink swap
+    // on any parent component cannot redirect unlinkat outside the worktree.
+    let mut chain: Vec<(OwnedFd, CString)> = Vec::with_capacity(parents.len());
+    for part in parents {
+        let name_c = CString::new(*part)
+            .map_err(|_| std::io::Error::other("path component contains NUL"))?;
+        let dir_fd = chain
+            .last()
+            .map_or(root_fd.as_raw_fd(), |(fd, _)| fd.as_raw_fd());
+        // SAFETY: `dir_fd` is a valid open directory fd and `name_c` is NUL-terminated.
+        let next = unsafe {
+            libc::openat(
+                dir_fd,
+                name_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if next < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::NotFound {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        // SAFETY: `next >= 0` is a freshly opened directory fd owned exclusively here.
+        chain.push((unsafe { OwnedFd::from_raw_fd(next) }, name_c));
+    }
+
+    let leaf_c =
+        CString::new(*leaf).map_err(|_| std::io::Error::other("leaf component contains NUL"))?;
+    let parent_fd = chain
+        .last()
+        .map_or(root_fd.as_raw_fd(), |(fd, _)| fd.as_raw_fd());
+    // SAFETY: `parent_fd` is a pinned directory fd and `leaf_c` is a single component name.
+    // `unlinkat(..., 0)` refuses to unlink a directory and never follows a leaf symlink.
+    let rc = unsafe { libc::unlinkat(parent_fd, leaf_c.as_ptr(), 0) };
+    if rc < 0 {
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::NotFound {
+            return Ok(());
+        }
+        return Err(err);
+    }
+    // SAFETY: `parent_fd` is a valid open directory fd.
+    let _ = unsafe { libc::fsync(parent_fd) };
+
+    while let Some((dir_fd, name_c)) = chain.pop() {
+        drop(dir_fd);
+        let upper_fd = chain
+            .last()
+            .map_or(root_fd.as_raw_fd(), |(fd, _)| fd.as_raw_fd());
+        // SAFETY: `upper_fd` is a pinned parent directory fd and `name_c` is a single component.
+        let rc = unsafe { libc::unlinkat(upper_fd, name_c.as_ptr(), libc::AT_REMOVEDIR) };
+        if rc != 0 {
+            break;
+        }
+        // SAFETY: `upper_fd` is a valid open directory fd.
+        let _ = unsafe { libc::fsync(upper_fd) };
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn remove_path(root: &Path, path: &str) -> std::io::Result<()> {
+    if !is_safe_rel_path(path) {
+        return Err(std::io::Error::other(format!(
+            "unsafe restore path: {path}"
+        )));
+    }
     let full = root.join(path);
     match std::fs::symlink_metadata(&full) {
         Ok(meta) if meta.is_dir() => {

@@ -251,6 +251,10 @@ async fn a_worktree_thread_previews_applies_and_redoes_over_the_websocket() {
         diff["diff"]["redoId"], redo_id,
         "the redo record survives a reload: {diff}"
     );
+    assert_eq!(
+        diff["diff"]["redoPhase"], "restored",
+        "the redo phase is restored right after restore: {diff}"
+    );
 
     let redone = ask(
         &mut ws,
@@ -263,6 +267,15 @@ async fn a_worktree_thread_previews_applies_and_redoes_over_the_websocket() {
         std::fs::read_to_string(h.wt.join("a.txt")).unwrap(),
         "turn one\n",
         "redo brings the files back"
+    );
+    let diff2 = ask(
+        &mut ws,
+        json!({"type": "vcs_diff", "reqId": "d2", "threadId": h.owner, "scope": "turn"}),
+    )
+    .await;
+    assert_eq!(
+        diff2["diff"]["redoPhase"], "undone",
+        "the redo phase flips to undone after undo: {diff2}"
     );
 
     let stale = ask(

@@ -38,8 +38,6 @@ pub(crate) const DIFF_TOTAL_MAX: usize = 1024 * 1024;
 const PREVIEW_READ_MAX: usize = 16 * 1024 * 1024;
 /// Bytes git checks for a NUL to call a file binary.
 const BINARY_PROBE: usize = 8000;
-/// Entries walked inside a folder the checkpoint replaces with a file.
-const FOLDER_WALK_MAX: usize = 10_000;
 
 /// A restore or redo that did not run: refused (nothing changed) or failed.
 #[derive(Debug, thiserror::Error)]
@@ -98,13 +96,19 @@ pub(crate) struct Scan {
     pub file_mode: bool,
 }
 
-/// A read-only git call (`GIT_OPTIONAL_LOCKS=0`: no opportunistic index refresh).
+/// A read-only git call (`GIT_OPTIONAL_LOCKS=0`: no opportunistic index refresh;
+/// `core.fsmonitor=false`: never run a configured fsmonitor hook or start the built-in daemon).
 pub(crate) fn read_only<I, S>(cwd: &Path, args: I) -> Git
 where
     I: IntoIterator<Item = S>,
     S: Into<std::ffi::OsString>,
 {
-    Git::new(cwd, args).env("GIT_OPTIONAL_LOCKS", "0")
+    let mut full: Vec<std::ffi::OsString> = vec![
+        std::ffi::OsString::from("-c"),
+        std::ffi::OsString::from("core.fsmonitor=false"),
+    ];
+    full.extend(args.into_iter().map(Into::into));
+    Git::new(cwd, full).env("GIT_OPTIONAL_LOCKS", "0")
 }
 
 fn checked_path(raw: &[u8]) -> Result<String, CheckpointPlanError> {
@@ -553,65 +557,6 @@ fn same(current: Option<&Blob>, target: Option<&Blob>, file_mode: bool) -> bool 
     }
 }
 
-/// Refuses a link or a file on the way to a planned path (unless it is deleted first) and a
-/// folder where the checkpoint has a file (unless everything inside it is deleted).
-fn check_parents(root: &Path, entries: &[Entry]) -> Result<(), CheckpointPlanError> {
-    let deleted: HashSet<&str> = entries
-        .iter()
-        .filter(|e| e.target.is_none())
-        .map(|e| e.path.as_str())
-        .collect();
-    let mut seen: HashSet<String> = HashSet::new();
-    let refuse = |path: &str| {
-        unsupported(&format!(
-            "The path to {path} goes through a link, a file or a folder that a restore would have to replace, so this restore cannot apply it."
-        ))
-    };
-    for entry in entries {
-        let parts: Vec<&str> = entry.path.split('/').collect();
-        for end in 1..parts.len() {
-            let prefix = parts[..end].join("/");
-            if !seen.insert(prefix.clone()) {
-                continue;
-            }
-            match std::fs::symlink_metadata(root.join(&prefix)) {
-                Err(_) => break,
-                Ok(meta) if meta.is_dir() => {}
-                Ok(_) if deleted.contains(prefix.as_str()) => break,
-                Ok(_) => return Err(refuse(&entry.path)),
-            }
-        }
-        if entry.target.is_some()
-            && let Ok(meta) = std::fs::symlink_metadata(root.join(&entry.path))
-            && meta.is_dir()
-        {
-            let mut stack = vec![entry.path.clone()];
-            let mut walked = 0usize;
-            while let Some(dir) = stack.pop() {
-                let Ok(children) = std::fs::read_dir(root.join(&dir)) else {
-                    return Err(refuse(&entry.path));
-                };
-                for child in children.flatten() {
-                    walked += 1;
-                    let name = child.file_name();
-                    let Some(name) = name.to_str() else {
-                        return Err(refuse(&entry.path));
-                    };
-                    let rel = format!("{dir}/{name}");
-                    let is_dir = child.file_type().is_ok_and(|t| t.is_dir());
-                    if walked > FOLDER_WALK_MAX || (!is_dir && !deleted.contains(rel.as_str())) {
-                        return Err(refuse(&entry.path));
-                    }
-                    if is_dir {
-                        stack.push(rel);
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The paths a restore to `target_commit` changes, sorted by path.
 pub(crate) async fn scan(cwd: &Path, target_commit: &str) -> Result<Scan, CheckpointPlanError> {
     let target = tree_entries(cwd, target_commit).await?;
@@ -642,7 +587,7 @@ pub(crate) async fn scan(cwd: &Path, target_commit: &str) -> Result<Scan, Checkp
     }
     let root = cwd.to_path_buf();
     let checked = entries.clone();
-    tokio::task::spawn_blocking(move || check_parents(&root, &checked))
+    tokio::task::spawn_blocking(move || super::restore_plan_checks::check_parents(&root, &checked))
         .await
         .map_err(std::io::Error::other)??;
     Ok(Scan { entries, file_mode })

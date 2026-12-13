@@ -33,6 +33,9 @@ tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 goat2-engine-api = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true

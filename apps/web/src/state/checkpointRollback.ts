@@ -585,6 +585,7 @@ function applyDiffListCheckpoints(
   const hasUndo = readDiffListHasUndo(list);
   const restoreSafety = readDiffListRestoreSafety(list);
   const redoId = typeof list.redoId === "string" && list.redoId.length > 0 ? list.redoId : null;
+  const redoPhase = list.redoPhase === "undone" ? "undone" : "restored";
   store.setThreadCheckpoints(threadId, {
     turns: list.state === "not_repository" ? EMPTY_TURNS : (list.turns ?? EMPTY_TURNS),
     isGitRepo: list.state !== "not_repository",
@@ -594,7 +595,8 @@ function applyDiffListCheckpoints(
     restoreSafety,
   });
   if (redoId !== null) {
-    // A checkpoint_restore record outlives a reload; the one this browser already shows keeps its label and phase.
+    // A checkpoint_restore record outlives a reload; keep the browser's label when the id matches,
+    // and hydrate the host's phase so Undo and Redo never swap after a reload or in another window.
     const existing = store.undoByThread[threadId] ?? null;
     if (existing?.redoId !== redoId && !store.dismissedUndoByThread[threadId]) {
       store.setUndoAvailable(threadId, {
@@ -602,8 +604,11 @@ function applyDiffListCheckpoints(
         durable: true,
         runMarker: readClientThreadRunMarker(client, threadId),
         redoId,
+        redoPhase,
         ...(completedRunCount !== undefined ? { completedRunCount } : {}),
       });
+    } else if (existing && existing.redoId === redoId && list.redoPhase && existing.redoPhase !== redoPhase) {
+      store.setUndoAvailable(threadId, { ...existing, redoPhase });
     }
   } else if (hasUndo === true) {
     const existing = store.undoByThread[threadId] ?? null;

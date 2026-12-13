@@ -1,6 +1,6 @@
 # 2026-12-13 Checkpoint restore dry run, redo and the restore safety gate (Part 2-02 §3.1-3.2)
 
-Status: P (plan) locked for A-gate. Base: `origin/goat2` @ `6b22610466`. Branch `goat/55165be8`.
+Status: C-gate round 1 findings folded; C-gate round 2 pending. Base: `origin/goat2` @ `6b22610466`. Branch `goat/55165be8`.
 
 ## Goal
 
@@ -164,3 +164,63 @@ Reviewers: codex `anthropic/claude-opus-5-5` (xhigh) and codex `xai/grok-4.7` (x
 | Grok P2: Design section text. | Superseded statements are corrected in the Design section at D. |
 
 A-gate verdict: near-pass after folds; residual P2 items above are fix-forward. The legacy `revert_checkpoint` command stays ungated (coordinator decision, PR body).
+
+## C (check) on `f18b4f67c7` (base `6b22610466`)
+
+RED proof. The feature and its tests landed together, so each safety mechanism was switched off in turn and its test
+re-run (sources restored after each):
+
+| Mutation | Test that went red |
+|---|---|
+| keep untracked files the checkpoint's `.gitignore` ignores (off) | `restore_then_redo_is_exact_through_gitignore_changes_links_modes_and_autocrlf` |
+| parent link/file walk (off) | `a_link_on_the_way_to_a_checkpoint_file_refuses` |
+| filter-driver refusal (off) | `a_filter_driver_refuses_the_dry_run_before_it_can_run` |
+| linked-worktree execution check (off) | `execution_refuses_a_main_checkout_and_any_gate_refusal_without_writing` |
+| raw (`--no-filters`) redo blobs (off) | `restore_then_redo_is_exact_...autocrlf` |
+| stale plan hash check (off) | `apply_refuses_a_stale_hash_without_writing_then_restores_the_checkpoint_exactly` |
+| dry run hashing with `-w` | `a_dry_run_writes_no_byte_anywhere_and_plans_every_kind_of_change` |
+| redo conflict check (off) | `redo_refuses_when_a_restored_file_changed_and_a_new_turn_drops_the_record` |
+| store-backed gate always allows | host e2e `admission_refuses_a_local_folder_and_a_shared_worktree_with_both_ways_forward` |
+| dialog confirm drops the plan hash / blocked plan still confirms / redo keeps the old id | `CheckpointRollbackDialog.plan.test.tsx`, `checkpointPlanRestore.test.ts` |
+
+A flake found in C: a redo-of-redo record could be byte-identical to the original restore record in the same second
+(same tree, parent and message), so the "old" redo id was the current one. Records now carry a nonce line; the test
+then passed 5 of 5 runs in a row.
+
+Fresh runs on this head (all exit 0 unless noted):
+
+- `cargo fmt --check` (touched crates); `cargo clippy -p goat2-host-checkpoint -p goat2-host-ports -p goat2-host-ws -p goat2-contracts -p goat2-host-core --all-targets -- -D warnings`; `cargo check --workspace --tests` (before the last edits).
+- `cargo test --no-fail-fast -p goat2-host-checkpoint -p goat2-contracts`: 147 suites, 959 passed (includes 14 new restore tests, contracts `generated` drift and `roundtrip` with 4 new fixtures).
+- `cargo test -p goat2-host-ports -p goat2-host-ws`: passed (the earlier `--no-fail-fast` run's only failures were the two fixed above).
+- `cargo test -p goat2-host --test checkpoint_restore_plan --test checkpoint_revert --test admission`: 3 suites, 32 passed.
+- `pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm lint:oxlint` (no finding in touched files), `pnpm check:i18n` (9 languages, 0 missing), `python3 scripts/check-layers.py --manifests`, `node scripts/check-discipline.ts 6b22610466 HEAD` (0 findings).
+- `@goat2/client` vitest: 249 files, 2381 passed. `apps/web` vitest unit `src/timeline src/state src/changes src/host`: 202 files, 1279 passed; browser `CheckpointRollbackDialog.browser.test.tsx`: 3 passed.
+- `crates/goat2-host-core/src/`: `git diff --numstat` +10 / -10, net 0.
+- UI rendered in Chromium with the app CSS (light and dark, preview and blocked states) and looked at against `DESIGN.md`.
+
+NOT RUN: the full `apps/web` unit and browser suites, Playwright e2e, `cargo test` for `goat2-host-core` and the rest of
+`goat2-host`'s integration tests, Windows (symlink and permission paths are Unix-tested only), and a packaged-app
+check against a live host. `node apps/web/scripts/check-web-flat.mjs` exits 1 on six files this change does not touch.
+
+## C-gate round 1 (2026-12-13) on `f18b4f67c7`: opus FAIL (1 P1), grok FAIL (2 P1s); all folded
+
+| Finding | Disposition |
+|---|---|
+| Opus P1: ignored case-variant file or parent folder overwritten outside redo record on case-insensitive disk. | Folded: plan-time `check_parents` (`restore_plan_checks.rs`, split from `restore_plan.rs` to stay under the 1,000-line ratchet) resolves each component to its on-disk spelling (Unix `(dev, ino)` match) and refuses `unsupported` when a target-only file or parent folder collides under another spelling not scheduled for deletion. Write-time `apply_changes` refuses a create when `symlink_metadata(full)` succeeds after removals, and `ensure_parents` checks exact component spelling. Test: `an_ignored_case_variant_file_or_parent_refuses_without_overwriting`. |
+| Grok P1-1 / Opus P2-5: second-gate refusal or failed write drops or clobbers the previous redo slot and archives legacy undo early. | Folded: `checkpoint_restore_apply` and `checkpoint_redo` capture `previous_slot`, defer `archive_and_delete_undo_ref` until after `apply_or_recover` succeeds, and restore `slot` to `previous_slot` on second-gate refusal or when `done == 0` / full recovery succeeds; incomplete recovery keeps the new `slot` so `checkpoint_redo` can finish restoring `before/`. Test: `a_second_gate_refusal_keeps_the_previous_redo_slot_and_legacy_undo_ref`. |
+| Grok P1-2: `hold_for_restore` held `thread_lock` while awaiting `starting` marks (ABBA deadlock with `before_run_with`). | Folded: `hold_for_restore` waits out any earlier overlapping `restoring` mark, inserts its `restoring` mark, and awaits overlapping `starting` marks *before* calling `wait_for_pending_seal` and taking `thread_lock` / `folder_lock` / `claim`; `RestoreHold` drops `_restoring` last. Test: `a_restore_and_a_run_start_on_the_same_thread_never_deadlock`. |
+| Opus P2-2: dry run ran `core.fsmonitor`. | Folded: `read_only`, `check_linked_worktree_top`, and dry-run `is_work_tree` / `resolve_commit` pass `-c core.fsmonitor=false`. Test: `a_core_fsmonitor_hook_never_runs_during_dry_run`. |
+| Opus P2-3: idle cards without workspace binding whose `engine.cwd` equals or sits inside the worktree missed by `other_folders`. | Folded: `OtherThreadFolders.descendant_only_folders` captures idle workspace-less cards' `resolved_cwd_option()`, checked with `key.starts_with(&worktree)` in `check_isolation` (keeping ancestor `$HOME` threads non-conflicting). Test: `idle_card_without_workspace_conflicts_inside_worktree_but_not_at_ancestor`. |
+| Opus P2-4 / Grok P2-4: Undo/Redo phase swapped after reload or across windows. | Folded: redo commits carry `Goat-Redo-Phase: restored\|undone`; additive `CheckpointRedoPhase` exposed on `DiffList.redoPhase` (contracts re-blessed); web hydration sets `redoPhase` from `list.redoPhase`. Tests: `redo_slot_reports_restored_and_undone_phase_across_toggles`, host e2e `checkpoint_restore_plan`, web `checkpointPlanRestore.test.ts`. |
+| Opus P2-6: `cargo fmt --check` failed at `restore_apply.rs:245`. | Folded: formatted all touched crates; `cargo fmt --check` passes. |
+| Grok P2-3: `remove_path` did not pin parent directories against symlink swaps. | Folded: Unix `remove_path` walks parents with `openat(..., O_RDONLY \| O_DIRECTORY \| O_NOFOLLOW \| O_CLOEXEC)` and unlinks with `unlinkat` (`AT_REMOVEDIR` for empty parent pruning). Test: `safe_rel_path_rejects_escapes_and_unix_delete_refuses_symlink_parents`. |
+| Opus P3-7: `read_record` trusted stored paths. | Folded: `is_safe_rel_path` rejects empty, absolute, `.`, `..`, `\\`, `//`, NUL and newlines in `before/` and `after.json`. Test: `safe_rel_path_rejects_escapes_and_unix_delete_refuses_symlink_parents`. |
+| Opus P3-8: client applied the 30 s diff-read timeout to `checkpoint_restore` / `checkpoint_redo`. | Folded: `checkpointRequest` passes `Math.max(this.vcsTimeoutMs, 120_000)`. |
+
+Fresh verification on round-2 head (all exit 0):
+
+- `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` on `goat2-contracts`, `goat2-host-checkpoint`, `goat2-host-ports`, `goat2-host-ws`, `goat2-host-core`.
+- `cargo test -p goat2-host-checkpoint --lib` (124 passed), `cargo test -p goat2-contracts` (all suites including `generated` drift check), `cargo test -p goat2-host-ports --lib`, `cargo test -p goat2-host-ws --lib`, `cargo test -p goat2-host --test checkpoint_restore_plan --test checkpoint_revert --test admission` (32 passed).
+- `pnpm -r typecheck`, `pnpm check:ratchets` (0 regressions), `pnpm lint:oxlint` (0 errors, 0 warnings in touched files), `pnpm check:i18n` (9 languages, 0 missing), `python3 scripts/check-layers.py --manifests` (61 crates, 0 violations).
+- Vitest: `@goat2/client` (249 files, 2381 passed), `apps/web` unit `src/timeline src/state src/changes src/host` (202 files, 1280 passed), browser `CheckpointRollbackDialog.browser.test.tsx` (3 passed).
+- `crates/goat2-host-core/src/`: +10 / -10, net 0.

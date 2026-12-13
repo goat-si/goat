@@ -2982,6 +2982,14 @@
       "description": "A turn checkpoint (v1 `CheckpointId`).",
       "type": "string"
     },
+    "CheckpointRedoPhase": {
+      "description": "Which side of the restore/undo toggle the thread's latest redo record holds:\n`restored` means files currently reflect the restore (clicking Undo brings back the pre-restore\nfiles); `undone` means an undo brought them back (clicking Redo re-applies the restore).",
+      "enum": [
+        "restored",
+        "undone"
+      ],
+      "type": "string"
+    },
     "CheckpointRestoreAlternative": {
       "anyOf": [
         {
@@ -6734,6 +6742,17 @@
             "string",
             "null"
           ]
+        },
+        "redoPhase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointRedoPhase"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which direction the thread's `redoId` moves next (`restored`: Undo brings back pre-restore\nfiles; `undone`: Redo re-applies the restore)."
         },
         "restoreSafety": {
           "anyOf": [

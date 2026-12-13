@@ -1,15 +1,17 @@
 //! Checkpoint restore with a dry-run plan, redo, and the execution half of the restore safety gate
-//! (part 2-02 §3.1-3.2). A restore and a redo take the same hold as `restore_ref` (pending seal,
-//! thread lock, restoring mark and the run starts already marked in an overlapping folder, folder
-//! lock, folder claim), then re-run the caller's gate, check the folder is the top of a linked
-//! worktree, and only then read, hash, record and write.
+//! (part 2-02 §3.1-3.2). A restore and a redo publish the restoring mark and wait for overlapping
+//! run starts without holding the thread lock (avoiding ABBA with `before_run_with`), then wait
+//! for any pending seal, take the thread lock, folder lock and folder claim, re-run the caller's
+//! gate, check the folder is the top of a linked worktree, and only then read, hash, record and
+//! write.
 
 use super::restore_apply::{self, Change, ObjectFormat, Record, State};
 use super::restore_isolation::{self, RestoreGate, refusal};
 use super::restore_plan::{self, CheckpointPlanError, MODE_LINK, unsupported};
 use super::*;
 use goat2_contracts::{
-    CheckpointRestorePlan, CheckpointRestoreRefusalReason, checkpoint_restore_turn,
+    CheckpointRedoPhase, CheckpointRestorePlan, CheckpointRestoreRefusalReason,
+    checkpoint_restore_turn,
 };
 use std::collections::BTreeMap;
 
@@ -25,12 +27,13 @@ pub struct CheckpointRestoreApplied {
     pub deleted: u32,
 }
 
-/// Held for a restore's whole rewrite; drops claim, folder, restoring mark, thread in that order.
+/// Held for a restore's whole rewrite; drops claim, folder, thread, restoring mark in that order
+/// so waiting run starts wake only after all locks are released.
 struct RestoreHold<'a> {
     _claim: Option<Box<dyn std::any::Any + Send>>,
     _folder: tokio::sync::OwnedMutexGuard<()>,
-    _restoring: RestoringGuard<'a>,
     _thread: tokio::sync::OwnedMutexGuard<()>,
+    _restoring: RestoringGuard<'a>,
 }
 
 fn busy(message: &str) -> CheckpointPlanError {
@@ -157,28 +160,80 @@ async fn store_states(
     Ok(stored)
 }
 
+async fn restore_slot(cwd: &Path, slot: &str, previous: Option<&str>) {
+    match previous {
+        Some(commit) => {
+            if let Err(err) = restore::update_undo_ref(cwd, slot, commit).await {
+                tracing::warn!(
+                    target: "goat2_host_checkpoint::checkpoint",
+                    error = %err,
+                    "checkpoint redo slot rollback failed"
+                );
+            }
+        }
+        None => restore::delete_undo_ref(cwd, slot).await,
+    }
+}
+
+async fn is_work_tree_read_only(cwd: &Path) -> bool {
+    restore_plan::read_only(cwd, ["rev-parse", "--is-inside-work-tree"])
+        .allow_nonzero()
+        .run()
+        .await
+        .is_ok_and(|out| out.code == 0 && out.line() == "true")
+}
+
+async fn resolve_commit_read_only(
+    cwd: &Path,
+    rev: &str,
+) -> Result<Option<String>, CheckpointPlanError> {
+    let out = restore_plan::read_only(cwd, ["rev-parse", "--verify", "-q", rev])
+        .allow_nonzero()
+        .run()
+        .await?;
+    Ok((out.code == 0 && !out.line().is_empty()).then(|| out.line()))
+}
+
 impl CheckpointService {
     async fn hold_for_restore(
         &self,
         thread: &ThreadId,
         cwd: &Path,
     ) -> Result<RestoreHold<'_>, CheckpointPlanError> {
-        self.wait_for_pending_seal(thread).await;
-        let thread_guard = self.thread_lock(thread).lock_owned().await;
-        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         let Some(key) = folder_key(cwd).await else {
             return Err(busy(restore_isolation::UNRESPONSIVE_MESSAGE));
         };
-        let starts: Vec<tokio::sync::watch::Receiver<bool>> = {
-            let mut restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
-            restoring.insert(key.clone(), done_rx);
-            self.starting
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .filter(|(_, folder, _)| overlaps_key(folder.as_deref(), Some(&key)))
-                .map(|(_, _, rx)| rx.clone())
-                .collect()
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        // Publish the restoring mark and wait for overlapping run starts WITHOUT holding
+        // `thread_lock`: `before_run_with` holds a start mark across `baseline`, which takes
+        // `thread_lock`, so holding `thread_lock` here would ABBA deadlock. Also wait out any
+        // earlier overlapping restore before inserting so two concurrent restores cannot clobber
+        // each other's mark in the map.
+        let starts: Vec<tokio::sync::watch::Receiver<bool>> = loop {
+            let existing = {
+                let mut restoring = self.restoring.lock().unwrap_or_else(|e| e.into_inner());
+                match restoring
+                    .iter()
+                    .find(|(held, _)| overlaps_key(Some(held), Some(&key)))
+                {
+                    Some((_, rx)) => Some(rx.clone()),
+                    None => {
+                        restoring.insert(key.clone(), done_rx.clone());
+                        let starts = self
+                            .starting
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .iter()
+                            .filter(|(_, folder, _)| overlaps_key(folder.as_deref(), Some(&key)))
+                            .map(|(_, _, rx)| rx.clone())
+                            .collect();
+                        break starts;
+                    }
+                }
+            };
+            if let Some(mut rx) = existing {
+                let _ = rx.wait_for(|done| *done).await;
+            }
         };
         let restoring = RestoringGuard {
             svc: self,
@@ -188,6 +243,8 @@ impl CheckpointService {
         for mut start in starts {
             let _ = start.wait_for(|done| *done).await;
         }
+        self.wait_for_pending_seal(thread).await;
+        let thread_guard = self.thread_lock(thread).lock_owned().await;
         let folder = self.lock_for(cwd).await.lock_owned().await;
         let claim = match self.folder_claim.get() {
             Some(claim) => Some(claim(cwd).map_err(|message| busy(&message))?),
@@ -196,8 +253,8 @@ impl CheckpointService {
         Ok(RestoreHold {
             _claim: claim,
             _folder: folder,
-            _restoring: restoring,
             _thread: thread_guard,
+            _restoring: restoring,
         })
     }
 
@@ -233,7 +290,7 @@ impl CheckpointService {
     ) -> Result<(u32, String), CheckpointPlanError> {
         let turn = checkpoint_restore_turn(checkpoint_id)
             .ok_or_else(|| unsupported("The checkpoint id is not turn:<n>."))?;
-        let target = capture::resolve_commit(cwd, &checkpoint_ref(thread.as_str(), turn))
+        let target = resolve_commit_read_only(cwd, &checkpoint_ref(thread.as_str(), turn))
             .await?
             .ok_or_else(|| {
                 RestoreCheckpointError::MissingCheckpoint(format!(
@@ -245,13 +302,21 @@ impl CheckpointService {
 
     /// The thread's redo slot: the latest restore's (or redo's) record id, if any.
     pub async fn checkpoint_redo_id(&self, thread: &ThreadId, cwd: &str) -> Option<String> {
+        self.checkpoint_redo_slot(thread, cwd)
+            .await
+            .map(|(id, _)| id)
+    }
+
+    /// The thread's redo slot commit id and toggle phase, if any.
+    pub async fn checkpoint_redo_slot(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+    ) -> Option<(String, CheckpointRedoPhase)> {
         if cwd.trim().is_empty() {
             return None;
         }
-        capture::resolve_commit(Path::new(cwd), &redo_ref(thread.as_str()))
-            .await
-            .ok()
-            .flatten()
+        restore_apply::read_redo_slot(Path::new(cwd), &redo_ref(thread.as_str())).await
     }
 
     /// `checkpoint_restore` with `dryRun: true`: the plan, written nowhere.
@@ -262,7 +327,7 @@ impl CheckpointService {
         checkpoint_id: &str,
     ) -> Result<CheckpointRestorePlan, CheckpointPlanError> {
         let cwd = Path::new(cwd);
-        if cwd.as_os_str().is_empty() || !capture::is_work_tree(cwd).await {
+        if cwd.as_os_str().is_empty() || !is_work_tree_read_only(cwd).await {
             return Err(RestoreCheckpointError::NotRepository.into());
         }
         ensure_top(cwd).await?;
@@ -355,13 +420,14 @@ impl CheckpointService {
                 })
                 .collect(),
             parent: capture::resolve_commit(&cwd, &restored_ref(thread.as_str())).await?,
+            phase: CheckpointRedoPhase::Restored,
         };
         let slot = redo_ref(thread.as_str());
+        let previous_slot = capture::resolve_commit(&cwd, &slot).await?;
         let redo_id = restore_apply::write_record(&cwd, &slot, &record).await?;
-        restore::archive_and_delete_undo_ref(&cwd, &undo_ref(thread.as_str())).await;
         self.restore_test_pause().await;
         if let Err(refused) = gate().await {
-            restore::delete_undo_ref(&cwd, &slot).await;
+            restore_slot(&cwd, &slot, previous_slot.as_deref()).await;
             return Err(CheckpointPlanError::refused(refused));
         }
         let mut changes: Vec<Change> = states
@@ -383,8 +449,16 @@ impl CheckpointService {
                 .count(),
             changes.iter().filter(|c| c.write.is_none()).count(),
         );
-        self.apply_or_recover(&cwd, &mut changes, &before, format, &slot)
-            .await?;
+        self.apply_or_recover(
+            &cwd,
+            &mut changes,
+            &before,
+            format,
+            &slot,
+            previous_slot.as_deref(),
+        )
+        .await?;
+        restore::archive_and_delete_undo_ref(&cwd, &undo_ref(thread.as_str())).await;
         self.after_files_written(thread, &cwd, Some(&target)).await;
         let last_turn = self
             .index(thread, &cwd)
@@ -468,6 +542,10 @@ impl CheckpointService {
             );
         }
         let before_now = store_states(&cwd, &states).await?;
+        let next_phase = match record.phase {
+            CheckpointRedoPhase::Restored => CheckpointRedoPhase::Undone,
+            CheckpointRedoPhase::Undone => CheckpointRedoPhase::Restored,
+        };
         let new_record = Record {
             before: before_now.clone(),
             after: record
@@ -476,11 +554,12 @@ impl CheckpointService {
                 .map(|p| (p.clone(), record.before.get(p).cloned()))
                 .collect(),
             parent: capture::resolve_commit(&cwd, &restored_ref(thread.as_str())).await?,
+            phase: next_phase,
         };
         let new_id = restore_apply::write_record(&cwd, &slot, &new_record).await?;
         self.restore_test_pause().await;
         if let Err(refused) = gate().await {
-            restore::delete_undo_ref(&cwd, &slot).await;
+            restore_slot(&cwd, &slot, Some(redo_id)).await;
             return Err(CheckpointPlanError::refused(refused));
         }
         let mut changes: Vec<Change> = states
@@ -505,8 +584,15 @@ impl CheckpointService {
                 .count(),
             changes.iter().filter(|c| c.write.is_none()).count(),
         );
-        self.apply_or_recover(&cwd, &mut changes, &before_now, format, &slot)
-            .await?;
+        self.apply_or_recover(
+            &cwd,
+            &mut changes,
+            &before_now,
+            format,
+            &slot,
+            Some(redo_id),
+        )
+        .await?;
         self.after_files_written(thread, &cwd, record.parent.as_deref())
             .await;
         self.update_reverts(thread, |markers| {
@@ -523,7 +609,9 @@ impl CheckpointService {
     }
 
     /// Writes `changes`; on a failure puts back what was already changed (best effort, from the
-    /// stored `before` blobs) and clears the slot.
+    /// stored `before` blobs). If nothing was written or every touched file was restored back to
+    /// its pre-apply state, restores `slot` to `previous_slot`; if recovery is incomplete, leaves
+    /// the new `slot` in place so `checkpoint_redo` can still finish bringing `before/` back.
     async fn apply_or_recover(
         &self,
         cwd: &Path,
@@ -531,6 +619,7 @@ impl CheckpointService {
         before: &BTreeMap<String, (u32, String)>,
         format: ObjectFormat,
         slot: &str,
+        previous_slot: Option<&str>,
     ) -> Result<(), CheckpointPlanError> {
         let file_mode = file_mode(cwd).await?;
         let root = cwd.to_path_buf();
@@ -545,12 +634,17 @@ impl CheckpointService {
             *changes = owned;
             return Ok(());
         };
+        if done == 0 {
+            restore_slot(cwd, slot, previous_slot).await;
+            return Err(RestoreCheckpointError::Io(err).into());
+        }
         // Only the changes written in full: the one that failed may hold someone's newer edit.
         let touched: Vec<&Change> = owned.iter().take(done).collect();
         let wanted: Vec<(String, Option<String>)> = touched
             .iter()
             .filter_map(|c| before.get(&c.path).map(|(_, oid)| (oid.clone(), None)))
             .collect();
+        let mut recovered_all = false;
         match restore_apply::blob_bytes(cwd, &wanted).await {
             Ok(contents) => {
                 let mut contents = contents.into_iter();
@@ -569,15 +663,19 @@ impl CheckpointService {
                     restore_apply::apply_changes(&root, &mut back, format, file_mode, false)
                 })
                 .await;
-                if !matches!(recovered, Ok(Ok(()))) {
-                    tracing::warn!(target: "goat2_host_checkpoint::checkpoint", "checkpoint restore could not put back every file after a failed write");
+                if matches!(recovered, Ok(Ok(()))) {
+                    recovered_all = true;
+                } else {
+                    tracing::warn!(target: "goat2_host_checkpoint::checkpoint", "checkpoint restore could not put back every file after a failed write; keeping redo slot for recovery");
                 }
             }
             Err(error) => {
-                tracing::warn!(target: "goat2_host_checkpoint::checkpoint", %error, "checkpoint restore could not read the files to put back");
+                tracing::warn!(target: "goat2_host_checkpoint::checkpoint", %error, "checkpoint restore could not read the files to put back; keeping redo slot for recovery");
             }
         }
-        restore::delete_undo_ref(cwd, slot).await;
+        if recovered_all {
+            restore_slot(cwd, slot, previous_slot).await;
+        }
         Err(RestoreCheckpointError::Io(err).into())
     }
 

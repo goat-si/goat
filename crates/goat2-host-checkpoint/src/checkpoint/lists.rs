@@ -147,6 +147,7 @@ impl CheckpointService {
             has_undo: None,
             restore_safety: None,
             redo_id: None,
+            redo_phase: None,
         };
         if !capture::is_work_tree(&cwd).await {
             list.state = DiffListState::NotRepository;
@@ -157,10 +158,12 @@ impl CheckpointService {
             capture::resolve_commit(&cwd, &undo_ref(thread.as_str())).await,
             Ok(Some(_))
         ));
-        list.redo_id = capture::resolve_commit(&cwd, &redo_ref(thread.as_str()))
-            .await
-            .ok()
-            .flatten();
+        if let Some((redo_id, redo_phase)) =
+            restore_apply::read_redo_slot(&cwd, &redo_ref(thread.as_str())).await
+        {
+            list.redo_id = Some(redo_id);
+            list.redo_phase = Some(redo_phase);
+        }
         let index = self.index(thread, &cwd).await;
         let markers = self.read_reverts(thread);
         list.turns = index

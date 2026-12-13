@@ -94,6 +94,7 @@ pub async fn serve_diff(
                 has_undo: None,
                 restore_safety: None,
                 redo_id: None,
+                redo_phase: None,
             });
         }
     };

@@ -194,12 +194,13 @@ export abstract class HostClientThreads extends HostClientCommands {
 
   private checkpointRequest<T extends "checkpoint_restore" | "checkpoint_redo">(type: T, input: VcsRequestInput<T>): Promise<VcsAnswerValue<T>> {
     if (this.resolveThreadTarget(input.threadId, undefined).machine) return Promise.reject(new Error(CHECKPOINT_RESTORE_REMOTE_MESSAGE));
-    return this.vcsRead(type, input);
+    // Large restores hash, store and rename many files; allow more than the 30 s diff-read timeout.
+    return this.vcsRead(type, input, Math.max(this.vcsTimeoutMs, 120_000));
   }
 
   /** Every diff read waits its turn in the gate of the machine that serves it and is asked again while that machine
    * answers busy (#5672); each attempt is a new request, sent only if the connection is open then. */
-  private vcsRead<T extends VcsRequestType>(type: T, input: VcsRequestInput<T>): Promise<VcsAnswerValue<T>> {
+  private vcsRead<T extends VcsRequestType>(type: T, input: VcsRequestInput<T>, timeoutMs = this.vcsTimeoutMs): Promise<VcsAnswerValue<T>> {
     const scope = input as { readonly threadId: string; readonly machine?: MachineRef };
     const target = this.resolveThreadTarget(scope.threadId, scope.machine);
     return readWithBusyRetry(this.vcsReads.for(target.machine?.nodeId), this.timers, async () => {
@@ -207,7 +208,7 @@ export abstract class HostClientThreads extends HostClientCommands {
       const answer = await requestVcs({
         connected: this.snapshot.connection === "open", remotePanels: this.hostFlags.remotePanels,
         remotePanelsOutdatedMessage: (machine) => this.remotePanelsOutdatedError(machine).message,
-        pending: this.vcsPending, send: (f) => this.send(f), timers: this.timers, timeoutMs: this.vcsTimeoutMs,
+        pending: this.vcsPending, send: (f) => this.send(f), timers: this.timers, timeoutMs,
       }, frame);
       return vcsAnswerValue(type, answer);
     });
