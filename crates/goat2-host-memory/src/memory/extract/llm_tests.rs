@@ -198,13 +198,14 @@ fn routing_enforces_cross_provider_egress_consent_and_follows_exact_lightweight_
     ]);
     let session = model_sel("claudeAgent", "claude-opus-5-5");
 
-    // Without cross-provider consent or configured text-gen provider, NEVER egress to codex/antigravity.
+    // Without cross-provider consent, NEVER egress to codex/antigravity even when
+    // configured_text_gen_instance defaults to "codex".
     let no_consent = resolve_stage1_extraction_routes(
         Some(&session),
         Some(150_000),
         &all,
         &DreamModelConsentConfig::default(),
-        None,
+        Some("codex"),
         |_| true,
         |_| (None, None),
     );
@@ -610,7 +611,7 @@ impl EpisodicLlmExtractor for SlowCancellableLlm {
         }
         tokio::select! {
             _ = cancel_notify.notified() => Err("stage1_cancelled".to_owned()),
-            _ = tokio::time::sleep(Duration::from_secs(30)) => Ok(None),
+            _ = std::future::pending::<()>() => Ok(None),
         }
     }
 }
@@ -673,4 +674,136 @@ async fn worker_picks_up_late_bound_llm_and_shutdown_cancels_slow_llm_within_gra
         "shutdown should abort slow LLM call promptly, took {:?}",
         t0.elapsed()
     );
+}
+
+#[tokio::test]
+async fn cjk_and_korean_user_facts_ground_reliably_while_ungrounded_and_pem_bodies_are_blocked() {
+    // 1. Korean (inflected eojeols), Japanese (unspaced), and Chinese (unspaced) user turns
+    //    must ground concise extracted `userFacts` cleanly.
+    let cases = [
+        (
+            "앞으로 배포는 항상 오전에 진행하고 보고서는 개조식으로 정리해줘.",
+            "배포는 항상 오전 진행, 보고서는 개조식 정리 선호",
+        ),
+        (
+            "今後は必ず日本語で簡潔に回答してください。",
+            "日本語で簡潔に回答する方針",
+        ),
+        (
+            "所有生产部署都必须先通过集成测试再合并。",
+            "生产部署必须先通过集成测试",
+        ),
+    ];
+    for (idx, (user_msg, extracted_bullet)) in cases.iter().enumerate() {
+        let dir = tempdir().unwrap();
+        let mock: Arc<dyn EpisodicLlmExtractor> = Arc::new(MockLlm {
+            out: Stage1LlmOutput {
+                user_facts: vec![(*extracted_bullet).to_owned()],
+                assistant_decisions: Vec::new(),
+            },
+            seen_prompts: Arc::new(Mutex::new(Vec::new())),
+        });
+        let mut digest = sample_digest();
+        digest.thread_id = format!("thr-cjk-{idx}");
+        digest.user_messages = vec![(*user_msg).to_owned()];
+        digest.final_assistant_answer = None;
+        let out = extract_digest_with_llm_async(
+            Stage1ExtractContext {
+                memory_root: dir.path().to_path_buf(),
+                device_id: "home-mac".to_owned(),
+                memory_enabled: true,
+                llm: Some(mock),
+                shard_write_lock: Arc::new(Mutex::new(())),
+                cancel: Arc::new(AtomicBool::new(false)),
+                cancel_notify: Arc::new(Notify::new()),
+            },
+            digest,
+        )
+        .await
+        .unwrap();
+        assert!(
+            out.appended,
+            "CJK/Korean case {idx} must ground and append: {out:?}"
+        );
+        assert_eq!(out.entries[0].provenance, EpisodicProvenance::User);
+        assert_eq!(out.entries[0].bullets, vec![(*extracted_bullet).to_owned()]);
+    }
+
+    // 2. Un-fenced PEM private-key body (both closed and unclosed) must NEVER reach the LLM prompt.
+    let dir_pem = tempdir().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let pem_mock: Arc<dyn EpisodicLlmExtractor> = Arc::new(MockLlm {
+        out: Stage1LlmOutput {
+            user_facts: vec!["Always run cargo fmt before pushing.".to_owned()],
+            assistant_decisions: Vec::new(),
+        },
+        seen_prompts: Arc::clone(&seen),
+    });
+    let mut pem_digest = sample_digest();
+    pem_digest.user_messages = vec![
+        "Always run cargo fmt before pushing.\n\
+         -----BEGIN RSA PRIVATE KEY-----\n\
+         MIIEowIBAAKCAQEAnFakePrivateKeyBodyLineOne1234567890abcdef\n\
+         Q29udGludWVkUHJpdmF0ZUtleUJvZHlMaW5lVHdvMTIzNDU2Nzg5MA==\n\
+         -----END RSA PRIVATE KEY-----\n\
+         -----BEGIN PRIVATE KEY-----\n\
+         VW5jbG9zZWRQZW1Cb2R5TGluZVNob3VsZE5ldmVyTGVhazEyMzQ1Njc4OTA="
+            .to_owned(),
+    ];
+    pem_digest.final_assistant_answer = None;
+    let out_pem = extract_digest_with_llm_async(
+        Stage1ExtractContext {
+            memory_root: dir_pem.path().to_path_buf(),
+            device_id: "home-mac".to_owned(),
+            memory_enabled: true,
+            llm: Some(pem_mock),
+            shard_write_lock: Arc::new(Mutex::new(())),
+            cancel: Arc::new(AtomicBool::new(false)),
+            cancel_notify: Arc::new(Notify::new()),
+        },
+        pem_digest,
+    )
+    .await
+    .unwrap();
+    assert!(out_pem.appended);
+    let prompts = seen.lock().unwrap().clone();
+    assert_eq!(prompts.len(), 1);
+    assert!(!prompts[0].contains("BEGIN RSA PRIVATE KEY"));
+    assert!(!prompts[0].contains("MIIEowIBAAKCAQEAnFake"));
+    assert!(!prompts[0].contains("Q29udGludWVkUHJpdmF0ZUtleQ"));
+    assert!(!prompts[0].contains("VW5jbG9zZWRQZW1Cb2R5"));
+
+    // 3. If the LLM translates a Korean user turn into English (0 token overlap), fall back
+    //    to Priority 3 deterministic extraction instead of silently dropping the user fact.
+    let dir_xlang = tempdir().unwrap();
+    let xlang_mock: Arc<dyn EpisodicLlmExtractor> = Arc::new(MockLlm {
+        out: Stage1LlmOutput {
+            user_facts: vec!["Always keep all production services deployed in Tokyo.".to_owned()],
+            assistant_decisions: Vec::new(),
+        },
+        seen_prompts: Arc::new(Mutex::new(Vec::new())),
+    });
+    let mut xlang_digest = sample_digest();
+    xlang_digest.user_messages =
+        vec!["앞으로 항상 프로덕션 서비스는 도쿄 리전에 배포하기로 하자.".to_owned()];
+    xlang_digest.final_assistant_answer = None;
+    let out_xlang = extract_digest_with_llm_async(
+        Stage1ExtractContext {
+            memory_root: dir_xlang.path().to_path_buf(),
+            device_id: "home-mac".to_owned(),
+            memory_enabled: true,
+            llm: Some(xlang_mock),
+            shard_write_lock: Arc::new(Mutex::new(())),
+            cancel: Arc::new(AtomicBool::new(false)),
+            cancel_notify: Arc::new(Notify::new()),
+        },
+        xlang_digest,
+    )
+    .await
+    .unwrap();
+    assert!(
+        out_xlang.appended,
+        "translated ungrounded LLM summary must fall back to deterministic extraction"
+    );
+    assert!(out_xlang.entries[0].bullets[0].contains("도쿄"));
 }
