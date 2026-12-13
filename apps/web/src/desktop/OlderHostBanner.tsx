@@ -1,9 +1,14 @@
 import { useSyncExternalStore } from "react";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
+import { syncDocumentPlatformAttribute } from "../lib/platform.ts";
 import { V1Alert, V1AlertDescription } from "../surfaces.shell.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useDesktopUpdates } from "./desktopUpdates.ts";
 import { olderHostWarning } from "./olderHostWarning.ts";
+
+// Stamp document.documentElement[data-platform] synchronously before the first React frame
+// across both the main workspace and popout routes (OlderHostBanner is statically imported by main.tsx).
+syncDocumentPlatformAttribute();
 
 const subscribe = (notify: () => void) => subscribeDesktopHostEndpoint(notify);
 const getServiceVersion = () => desktopHostEndpoint()?.serviceVersion;
