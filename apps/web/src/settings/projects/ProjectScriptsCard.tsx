@@ -184,7 +184,7 @@ export function ProjectScriptsCard({
                       <div style={text(13, INK, 500)}>{script.name}</div>
                       <code style={{ ...text(12, MUTED), ...MONO_TEXT }}>{script.command}</code>
                       {script.previewUrl && (
-                        <span style={{ ...text(11, MUTED), ...MONO_TEXT }}>{webT("settings.projects.scripts.previewLine", { url: script.previewUrl })}</span>
+                        <span style={{ ...text(12, MUTED), ...MONO_TEXT }}>{webT("settings.projects.scripts.previewLine", { url: script.previewUrl })}</span>
                       )}
                     </div>
                   </div>
@@ -318,7 +318,7 @@ export function ProjectScriptsCard({
                   <span style={text(12, MUTED)}>{webT("settings.projects.scripts.waitForSetup")}</span>
                 </label>
                 {setupOwner && (
-                  <span style={text(11, "var(--goat2-status-warn, #C27A0E)")}>
+                  <span style={text(12, "var(--goat2-status-warn, #C27A0E)")}>
                     {webT("settings.projects.scripts.setupOwnerMove", { name: setupOwner.name })}
                   </span>
                 )}
@@ -335,7 +335,7 @@ export function ProjectScriptsCard({
               <span style={text(12, INK)}>{webT("settings.projects.scripts.runOnSettle")}</span>
             </label>
             {settleOwner && (
-              <span style={{ ...text(11, "var(--goat2-status-warn, #C27A0E)"), paddingLeft: 22 }}>
+              <span style={{ ...text(12, "var(--goat2-status-warn, #C27A0E)"), paddingLeft: 22 }}>
                 {webT("settings.projects.scripts.settleOwnerMove", { name: settleOwner.name })}
               </span>
             )}
@@ -378,7 +378,7 @@ export function ProjectScriptsCard({
                   <span style={text(12, MUTED)}>{webT("settings.projects.scripts.checkInShared")}</span>
                 </label>
                 {checkOwner && (
-                  <span style={text(11, "var(--goat2-status-warn, #C27A0E)")}>
+                  <span style={text(12, "var(--goat2-status-warn, #C27A0E)")}>
                     {webT("settings.projects.scripts.checkOwnerMove", { name: checkOwner.name })}
                   </span>
                 )}

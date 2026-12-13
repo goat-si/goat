@@ -32,6 +32,7 @@
   "orchestration.section.newWithThread": "Новый раздел",
   "orchestration.section.openBoard": "Открыть доску",
   "orchestration.section.openBoardFor": "Открыть доску {title}",
+  "orchestration.section.openPrCount": "Открытых PR: {count}",
   "orchestration.section.removeFrom": "Убрать из {title}",
   "orchestration.section.rename": "Переименовать",
   "orchestration.section.untitled": "Раздел без названия",

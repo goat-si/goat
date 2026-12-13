@@ -9,6 +9,19 @@ impl Shared {
         inputs: &[EngineInput],
         preamble: Option<String>,
     ) -> Result<(Vec<ContentBlock>, bool), String> {
+        let (blocks, sent_preamble, _) =
+            self.prompt_blocks_with_clarification(inputs, preamble, None)?;
+        Ok((blocks, sent_preamble))
+    }
+
+    /// [Self::prompt_blocks] with an optional one-shot `resume_clarification` block prepended
+    /// after `preamble` (still skipped on `/` slash commands and never counting as user content).
+    pub(super) fn prompt_blocks_with_clarification(
+        &self,
+        inputs: &[EngineInput],
+        preamble: Option<String>,
+        resume_clarification: Option<String>,
+    ) -> Result<(Vec<ContentBlock>, bool, bool), String> {
         let init = self.init.get().cloned().unwrap_or_default();
         let resolve =
             |a: &ChatAttachment| self.resolver.as_ref().and_then(|r| r(&self.thread_id, a));
@@ -49,13 +62,22 @@ impl Shared {
         let mut blocks = Vec::new();
         // Slash commands must stay first: v1 acpAppContext.ts:63-64 skips the context for them and
         // does not commit it, so the next prompt still carries it (final review finding 10).
+        let is_slash = text.trim_start().starts_with('/');
         let mut sent_preamble = false;
+        let mut sent_clarification = false;
         if let Some(preamble) = preamble.filter(|p| !p.trim().is_empty())
-            && !text.trim_start().starts_with('/')
+            && !is_slash
         {
             blocks.push(ContentBlock::Text(TextContent::new(preamble)));
             sent_preamble = true;
         }
+        if let Some(clarification) = resume_clarification.filter(|c| !c.trim().is_empty())
+            && !is_slash
+        {
+            blocks.push(ContentBlock::Text(TextContent::new(clarification)));
+            sent_clarification = true;
+        }
+        let synthetic_prefix_len = blocks.len();
         if !text.is_empty() {
             blocks.push(ContentBlock::Text(TextContent::new(text)));
         }
@@ -215,10 +237,10 @@ impl Shared {
                 }
             }
         }
-        if blocks.is_empty() {
+        if blocks.len() <= synthetic_prefix_len {
             return Err("A turn requires text or supported attachments.".into());
         }
-        Ok((blocks, sent_preamble))
+        Ok((blocks, sent_preamble, sent_clarification))
     }
 
     /// Send one `session/prompt` for `turn_id`; its answer settles the turn in the background.

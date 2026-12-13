@@ -236,5 +236,10 @@
   "botHome.work.noProgress": "Sem progresso · {duration}",
   "botHome.work.queued": "Na fila",
   "botHome.work.waitingReset": "Aguardando a renovação do limite de uso",
-  "botHome.work.waitingResetUntil": "Aguardando a renovação do limite de uso · retoma às {time}"
+  "botHome.work.waitingResetUntil": "Aguardando a renovação do limite de uso · retoma às {time}",
+  "botHome.worker.stepsOne": "{count} etapa",
+  "botHome.worker.stepsOther": "{count} etapas",
+  "botHome.worker.stoppedAfter": "Você parou após {elapsed}",
+  "botHome.worker.workedFor": "Trabalhou por {elapsed}",
+  "botHome.worker.workingFor": "Trabalhando há {elapsed}"
 }

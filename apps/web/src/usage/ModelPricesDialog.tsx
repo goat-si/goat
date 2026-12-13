@@ -118,21 +118,21 @@ function ModelPricesDialogBody({
                 {t("usage.prices.clear")}
               </Button>
             </div>
-            <div className="overflow-x-auto rounded-lg border border-border/70">
+            <div className="overflow-x-auto rounded-[10px] border border-[var(--goat2-overlay-divider)]">
               <table className="w-full border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-border/70 bg-muted/35 text-left text-muted-foreground">
-                    <th scope="col" className="px-3 py-2 font-medium">{t("settings.projects.modelLabel")}</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.prices.inputColumn")}</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.prices.outputColumn")}</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("usage.prices.readColumn")}</th>
-                    <th scope="col" className="px-3 py-2 text-right font-medium">{t("fleet.table.colActionsAria")}</th>
+                  <tr className="border-b border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] text-left text-muted-foreground">
+                    <th scope="col" className="px-3 py-2 font-semibold">{t("settings.projects.modelLabel")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">{t("usage.prices.inputColumn")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">{t("usage.prices.outputColumn")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">{t("usage.prices.readColumn")}</th>
+                    <th scope="col" className="px-3 py-2 text-right font-semibold">{t("fleet.table.colActionsAria")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {savedEntries.map(([model, price]) => (
-                    <tr key={model} className="border-t border-border/50">
-                      <td className="px-3 py-2 font-mono text-[11px] text-foreground">{model}</td>
+                    <tr key={model} className="border-t border-[var(--goat2-overlay-divider)]">
+                      <td className="px-3 py-2 font-mono text-xs text-foreground">{model}</td>
                       <td className="px-3 py-2 text-right tabular-nums text-foreground">
                         {formatUsd(price.inputCostPerMillionTokens)}
                       </td>
@@ -182,7 +182,7 @@ function ModelPricesDialogBody({
                   key={model}
                   type="button"
                   onClick={() => fillModel(model)}
-                  className="rounded-md border border-border bg-background px-2 py-0.5 font-mono text-[11px] text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="cursor-pointer rounded-md border border-[var(--goat2-overlay-border)] bg-[var(--surface-code-well)] px-2 py-0.5 font-mono text-xs text-foreground transition-colors duration-[90ms] ease-out hover:duration-0 hover:bg-[var(--goat2-overlay-item-hover)] motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {model}
                 </button>

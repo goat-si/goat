@@ -25,7 +25,7 @@ import { askAnswer } from "../host/askAnswer.ts";
 import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
-import { createBotNotifyDeduper, createBotResultWatermarks, isBotNoReplyPlaceholder, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
+import { couldBeBotNoReplyPlaceholderPrefix, createBotNotifyDeduper, createBotResultWatermarks, isBotNoReplyPlaceholder, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 import {
   createComputerUseHistoryTracker,
   cuaHistoryEntryAttachmentId,
@@ -281,6 +281,8 @@ export interface ProjectedLines extends ProjectedThread {
   readonly nextOrdinal: number;
   /** Which run owns each item id (itemKeys.ts), for the live items drawn after the lines. */
   readonly itemOwners: ItemIdOwners;
+  /** Whether this thread is a bot thread (for live placeholder prefix suppression in `withStreaming`). */
+  readonly botThread?: boolean | undefined;
   /** Bot threads: runs whose result already reached the person; their live assistant text is turn-closing chatter. */
   readonly postResultRunIds?: ReadonlySet<string> | undefined;
 }
@@ -807,7 +809,7 @@ export function projectGoat2Lines(
   const orderedRuns = [...runs.values()].sort((a, b) => Number(inferredRunIds.has(b.runId)) - Number(inferredRunIds.has(a.runId)));
   const answeredRuns = botThread ? resultWatermarks.hiddenRunIds() : undefined;
   const postResultRunIds = answeredRuns && answeredRuns.size > 0 ? answeredRuns : undefined;
-  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, nextOrdinal: ordinal, itemOwners: owners, postResultRunIds };
+  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, nextOrdinal: ordinal, itemOwners: owners, botThread, postResultRunIds };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */
@@ -820,15 +822,17 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
   const { activeRunId, activeRunStartedAt } = projected;
   // Bot threads: the live run already delivered its result, so its assistant text is turn-closing chatter.
   const hidesLiveText = activeRunId !== null && projected.postResultRunIds?.has(activeRunId) === true;
+  const hidesLivePlaceholder = (text: string) => projected.botThread === true && couldBeBotNoReplyPlaceholderPrefix(text);
   let ordinal = projected.nextOrdinal;
   const owners = projected.itemOwners;
   const order: Encoded[] = running
     .filter(shownAsRow)
     .filter((item) => !(item.type === "assistant_message" && item.runId !== null && projected.postResultRunIds?.has(item.runId) === true))
+    .filter((item) => !(item.type === "assistant_message" && hidesLivePlaceholder(input.streaming[item.id] ?? item.text)))
     .map((item) => ({ ...keyed(fromTurnItem(item), owners, item.runId, owners.key(item.id, item.runId)), ordinal: ordinal++ }));
   for (const [itemId, text] of entries) {
     const kind = input.streamKinds?.[itemId] ?? "assistant_text";
-    if (hidesLiveText && kind === "assistant_text") continue;
+    if (kind === "assistant_text" && (hidesLiveText || hidesLivePlaceholder(text))) continue;
     const at = activeRunStartedAt ?? new Date(0).toISOString();
     // A live stream belongs to the live run (itemKeys.ts).
     const key = owners.key(itemId, activeRunId);

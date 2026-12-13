@@ -236,5 +236,10 @@
   "botHome.work.noProgress": "Kein Fortschritt · {duration}",
   "botHome.work.queued": "In Warteschlange",
   "botHome.work.waitingReset": "Wartet auf Nutzungs-Reset",
-  "botHome.work.waitingResetUntil": "Wartet auf Nutzungs-Reset · weiter um {time}"
+  "botHome.work.waitingResetUntil": "Wartet auf Nutzungs-Reset · weiter um {time}",
+  "botHome.worker.stepsOne": "{count} Schritt",
+  "botHome.worker.stepsOther": "{count} Schritte",
+  "botHome.worker.stoppedAfter": "Nach {elapsed} gestoppt",
+  "botHome.worker.workedFor": "Arbeitete {elapsed}",
+  "botHome.worker.workingFor": "Arbeitet seit {elapsed}"
 }

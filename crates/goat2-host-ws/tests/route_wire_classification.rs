@@ -84,6 +84,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/bots/avatars/{filename}", Wire::Immutable),
     // no-store: secrets, tokens, per-request state, one-shot reads (snapshot passes them through).
     ("/api/artifacts/render/{token}/{slug}", Wire::NoStore),
+    ("/api/browser/chrome-bridge/status", Wire::NoStore),
     (
         "/api/threads/{thread_id}/code-cell-scripts/{blob_id}",
         Wire::NoStore,

@@ -9,7 +9,7 @@ import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
 export { SETTINGS_DEVELOPER_PATH };
 
-export function DeveloperSettingsMain() {
+export function DeveloperSettingsMain({ embedded = false }: { readonly embedded?: boolean | undefined } = {}) {
   const { build, desktop } = useHostContext();
   const snapshot = useHostSelector((s) => ({
     connection: s.connection,
@@ -86,14 +86,12 @@ export function DeveloperSettingsMain() {
     <V1Boundary
       data-settings-page="developer"
       style={{
-        backgroundColor: "var(--background)",
+        backgroundColor: "var(--surface-well, var(--background))",
         display: "flex",
-        flex: "1 1 0%",
         flexDirection: "column",
-        minHeight: 0,
         minWidth: 0,
-        overflow: "auto",
-        paddingBlock: 28,
+        ...(embedded ? { flex: "none" } : { flex: "1 1 0%", minHeight: 0, overflow: "auto" }),
+        paddingBlock: embedded ? 16 : 28,
       }}
     >
       <DeveloperSettingsScreen data={data} />

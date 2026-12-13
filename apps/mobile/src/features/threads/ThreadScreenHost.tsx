@@ -7,12 +7,13 @@ import {
   type ReactNode,
 } from "react";
 import { View } from "react-native";
+import { ScreenContentReveal } from "../../components/motion/ScreenContentReveal";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
 import { createWorkShimmerArbiter, WorkShimmerArbiterContext } from "./work-shimmer-arbiter";
 
 type ThreadScreenContent =
   | { readonly props: ThreadDetailScreenProps; readonly header?: ReactNode }
-  | { readonly fallback: ReactNode; readonly header?: ReactNode };
+  | { readonly fallback: ReactNode; readonly hydrating?: boolean; readonly header?: ReactNode };
 
 type Handler = (...args: never[]) => unknown;
 
@@ -131,10 +132,22 @@ function ThreadScreenOutlet() {
   if (content === null) return null;
   const screenProps = "props" in content ? content.props : null;
   const fallback = "fallback" in content ? content.fallback : null;
+  const isHydrating = "fallback" in content && content.hydrating === true;
   return (
     <>
       {content.header}
-      {screenProps === null ? fallback : <ThreadDetailScreen {...screenProps} />}
+      {screenProps === null && !isHydrating ? (
+        fallback
+      ) : (
+        <ScreenContentReveal
+          loading={isHydrating}
+          skeleton={fallback}
+          opacityOnly
+          retainSkeletonOverlay={false}
+        >
+          {screenProps !== null ? <ThreadDetailScreen {...screenProps} /> : null}
+        </ScreenContentReveal>
+      )}
     </>
   );
 }
@@ -168,10 +181,16 @@ export function ThreadScreenBinding({
   return null;
 }
 
-export function ThreadScreenFallback({ children }: { readonly children: ReactNode }) {
+export function ThreadScreenFallback({
+  children,
+  hydrating,
+}: {
+  readonly children: ReactNode;
+  readonly hydrating?: boolean;
+}) {
   const store = useContext(ThreadScreenContext)!;
   useLayoutEffect(() => {
-    store.publish({ fallback: children });
+    store.publish({ fallback: children, hydrating });
   });
   return null;
 }

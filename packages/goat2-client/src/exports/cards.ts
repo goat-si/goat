@@ -17,9 +17,11 @@ export {
   type HostStatusFeedSource,
 } from "../artifactsFeed.ts";
 export {
+  BOT_NO_REPLY_HOLD_MAX_BYTES,
   BOT_RESULT_SEED_RANGES_KEPT,
   USER_REQUEST_MESSAGE_ID_PREFIX,
   botResultWatermarkSeed,
+  couldBeBotNoReplyPlaceholderPrefix,
   createBotNotifyDeduper,
   createBotResultWatermarks,
   isBotNoReplyPlaceholder,

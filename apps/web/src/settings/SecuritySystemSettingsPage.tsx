@@ -88,7 +88,7 @@ export function VaultSecretsPage() {
     <div
       data-settings-page="secrets"
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -153,7 +153,7 @@ export function SecuritySystemSettingsMain({
       data-settings-page="security-system"
       data-security-system-tab={activeTab}
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -190,14 +190,14 @@ export function SecuritySystemSettingsMain({
       </div>
 
       {activeTab === "os-permissions" ? (
-        <div id="os-permissions" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        <div key="os-permissions" id="os-permissions" data-settings-tab-panel="os-permissions" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
           {remote ? (
             <RemoteNote data="data-os-permissions-remote">
               <span>{webT("settings.securitySystem.remoteOsPermissions", { machine: remote.label })}</span>
               {onOpenComputerUse ? <Button onClick={onOpenComputerUse}>{webT("settings.section.computerUse")}</Button> : null}
             </RemoteNote>
           ) : osPermissionsSupported ? (
-            <PermissionsSettingsMain {...(onOpenComputerUse ? { onOpenComputerUse } : {})} />
+            <PermissionsSettingsMain embedded {...(onOpenComputerUse ? { onOpenComputerUse } : {})} />
           ) : (
             <div
               style={{
@@ -215,17 +215,17 @@ export function SecuritySystemSettingsMain({
           )}
         </div>
       ) : activeTab === "developer" ? (
-        <div id="developer" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        <div key="developer" id="developer" data-settings-tab-panel="developer" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
           {remote ? <RemoteNote data="data-this-app-note">{webT("settings.securitySystem.remoteThisApp", { machine: remote.label })}</RemoteNote> : null}
-          <DeveloperSettingsMain />
+          <DeveloperSettingsMain embedded />
         </div>
       ) : activeTab === "about" ? (
-        <div id="about" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        <div key="about" id="about" data-settings-tab-panel="about" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
           {remote ? <RemoteNote data="data-this-app-note">{webT("settings.securitySystem.remoteThisApp", { machine: remote.label })}</RemoteNote> : null}
           <AboutSettingsMain />
         </div>
       ) : (
-        <div id="secrets" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        <div key="secrets" id="secrets" data-settings-tab-panel="secrets" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
           {scoped?.pending ? null : !remote ? (
             <>
               <SecretsSettingsMain />

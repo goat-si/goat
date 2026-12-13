@@ -19,6 +19,8 @@ function buildBotSidebarCopy(locale: WebLocale) {
     botsHeader: t("botSidebar.botsHeader", undefined, locale),
     botsLoading: t("botSidebar.botsLoading", undefined, locale),
     botsOffline: t("botSidebar.botsOffline", undefined, locale),
+    searchNoMatch: t("botSidebar.searchNoMatch", undefined, locale),
+    clearSearch: t("botSidebar.clearSearch", undefined, locale),
     statusWorking: t("botSidebar.statusWorking", undefined, locale),
     statusNeedsYou: t("botSidebar.statusNeedsYou", undefined, locale),
     needsYouDot: t("botSidebar.needsYouDot", undefined, locale),

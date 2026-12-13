@@ -98,7 +98,7 @@ function renderHighlightedLine(
     }
     parts.push(
       <mark
-        className="rounded-xs bg-amber-500/25 px-0.5 text-foreground"
+        className="rounded-xs bg-[var(--goat2-overlay-item-selected)] px-0.5 font-medium text-foreground"
         key={`mark-${start}-${end}`}
       >
         {lineContent.slice(start, end)}
@@ -259,10 +259,10 @@ export function ProjectContentSearchDialog(props: {
 
   const toggleButtonClass = (pressed: boolean) =>
     cn(
-      "inline-flex h-6 min-w-6 cursor-pointer items-center justify-center rounded-md border px-1.5 font-mono text-xs transition-colors",
+      "inline-flex h-6 min-w-6 cursor-pointer items-center justify-center rounded-[6px] border px-1.5 font-mono text-xs transition-colors duration-[90ms] ease-out hover:duration-0 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
       pressed
-        ? "border-accent bg-accent text-accent-foreground"
-        : "border-border/70 bg-transparent text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground",
+        ? "border-[var(--border-bevel-inner)] bg-[var(--goat2-overlay-item-selected)] font-medium text-foreground"
+        : "border-transparent bg-transparent text-muted-foreground hover:bg-[var(--goat2-overlay-item-hover)] hover:text-foreground",
     );
 
   return (
@@ -327,7 +327,7 @@ export function ProjectContentSearchDialog(props: {
 
       {regexFallbackError && (
         <div
-          className="border-b border-amber-500/30 bg-amber-500/10 px-3.5 py-1.5 text-xs text-amber-700 dark:text-amber-300"
+          className="border-b border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-3.5 py-1.5 text-xs text-muted-foreground"
           role="status"
         >
           {t("search.regexFallback", { error: regexFallbackError })}
@@ -349,7 +349,7 @@ export function ProjectContentSearchDialog(props: {
           </div>
         ) : error ? (
           <div
-            className="px-4 py-8 text-center text-sm text-destructive"
+            className="px-4 py-8 text-center text-sm text-[var(--goat2-danger-text)]"
             role="alert"
           >
             {localizeHostError(error)}
@@ -375,16 +375,16 @@ export function ProjectContentSearchDialog(props: {
                 <button
                   aria-selected={isSelected}
                   className={cn(
-                    "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-1.5 text-left transition-colors",
+                    "flex w-full cursor-pointer flex-col gap-0.5 rounded-[7px] px-2.5 py-1.5 text-left transition-colors duration-[90ms] ease-out hover:duration-0 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     isSelected
-                      ? "bg-accent text-accent-foreground"
-                      : "text-foreground hover:bg-foreground/[0.06]",
+                      ? "bg-[var(--goat2-overlay-item-selected)] text-foreground"
+                      : "text-foreground hover:bg-[var(--goat2-overlay-item-hover)]",
                   )}
                   data-active={isSelected || undefined}
+                  data-keyboard-highlighted={isSelected ? "true" : undefined}
                   id={`project-content-option-${index}`}
                   key={`${match.path}:${match.lineNumber}:${index}`}
                   onClick={() => openMatch(match)}
-                  onMouseEnter={() => updateActiveIndex(index)}
                   ref={(node) => {
                     if (node) {
                       itemRefs.current.set(index, node);
@@ -398,21 +398,13 @@ export function ProjectContentSearchDialog(props: {
                   <div className="flex min-w-0 items-center gap-1.5 text-xs">
                     <FileIcon
                       aria-hidden="true"
-                      className={cn(
-                        "size-3.5 shrink-0",
-                        isSelected ? "text-accent-foreground/80" : "text-icon-muted",
-                      )}
+                      className="size-3.5 shrink-0 text-icon-muted"
                     />
-                    <span className="truncate font-medium">
+                    <span className="truncate font-medium tabular-nums">
                       {match.path}:{match.lineNumber}
                     </span>
                   </div>
-                  <code
-                    className={cn(
-                      "block w-full truncate pl-5 font-mono text-xs",
-                      isSelected ? "text-accent-foreground/85" : "text-muted-foreground",
-                    )}
-                  >
+                  <code className="block w-full truncate pl-5 font-mono text-xs text-muted-foreground">
                     {renderHighlightedLine(match.lineContent, match.matchRanges)}
                   </code>
                 </button>
@@ -422,7 +414,7 @@ export function ProjectContentSearchDialog(props: {
         )}
       </div>
 
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-foreground/[0.025] px-3.5 py-2 text-xs text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 border-t border-[var(--goat2-overlay-divider)] bg-[var(--goat2-overlay-footer-bg)] px-3.5 py-2 text-xs text-muted-foreground">
         <span>
           {!canSearch
             ? t("files.openWorkspaceThread")

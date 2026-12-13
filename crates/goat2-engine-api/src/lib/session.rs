@@ -407,6 +407,15 @@ pub trait EngineSession: Send + Sync {
     }
     /// Stop the process group (lane B `kill_group()`). Idempotent.
     async fn shutdown(&self);
+    /// Stop an idle, resumable session for planned idle engine reclaim (Part 4 P4-D).
+    ///
+    /// Distinct from [Self::shutdown] (crash recovery, user stop, settings/workspace change) so a
+    /// driver whose runtime injects a generic "server restart" notice on `session/resume` can
+    /// verify zero interrupted work and clarify the next resumed turn without masking genuine
+    /// crashes or host restarts. Default delegates to [Self::shutdown].
+    async fn shutdown_for_idle_reclaim(&self) {
+        self.shutdown().await;
+    }
     /// The hard teardown of `thread.force_stop`: stop the process group at once, without the graceful wait
     /// `shutdown` gives. It must return promptly (the thread's actor awaits it before it ends the run), it is
     /// idempotent, and a later `shutdown` finds nothing left to stop. Default: nothing, so the host's stop

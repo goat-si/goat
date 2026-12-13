@@ -14,6 +14,7 @@ import {
   type TailscaleStatusReason,
 } from "./fleetRuntimeClient.ts";
 import { RoutingMachineScope } from "./RoutingMachineScope.tsx";
+import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export interface TailscaleProxyRoutingSectionProps {
@@ -377,13 +378,13 @@ function TailscaleProxyRoutingBody({
 
         {runtime.phase === "error" && runtime.error ? (
           <div role="alert" data-routing-probe-error="" style={ALERT_FLAT}>
-            {runtime.error}
+            {formatFleetErrorMessage(runtime.error)}
           </div>
         ) : null}
 
         {mutationError ? (
           <div role="alert" data-routing-mutation-error="" style={ALERT_FLAT}>
-            {mutationError}
+            {formatFleetErrorMessage(mutationError)}
           </div>
         ) : null}
 

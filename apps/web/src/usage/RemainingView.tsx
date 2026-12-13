@@ -1,4 +1,6 @@
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
+import "../motion/microMotion.css";
 import { Fragment } from "react";
 import type { ServerProviderEntry } from "@goat2/contracts-rs";
 import type { TimestampFormat } from "@goat2/contracts";
@@ -106,7 +108,7 @@ function QuotaProviderSection({
             className="flex flex-col gap-0.5"
           >
             {group.heading !== null ? (
-              <h3 className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground/90">
+              <h3 className="mb-1 text-xs font-medium tracking-wide text-muted-foreground/90">
                 {group.heading}
               </h3>
             ) : null}
@@ -194,16 +196,50 @@ export function RemainingView({
   const t = useWebT();
   if (providersRefused) {
     return (
-      <div role="status" className="py-6 text-sm text-muted-foreground">
-        {providersRefused}
+      <div
+        role="alert"
+        data-usage-providers-refused=""
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/8 px-4 py-3.5 text-sm text-foreground"
+      >
+        <span>{localizeHostError(providersRefused)}</span>
+        <div className="flex items-center gap-2">
+          <Button size="xs" variant="outline" disabled={refreshing} onClick={onRefresh}>
+            {t("usage.fleet.retry")}
+          </Button>
+          {onOpenProviderSettings ? (
+            <Button size="xs" variant="outline" onClick={() => onOpenProviderSettings()}>
+              {t("providers.modelChip.openProviders")}
+            </Button>
+          ) : null}
+        </div>
       </div>
     );
   }
 
   if (entries === null) {
     return (
-      <div role="status" className="py-6 text-sm text-muted-foreground">
-        {t("usage.remaining.loading")}
+      <div
+        role="status"
+        aria-busy="true"
+        data-usage-remaining-skeleton=""
+        className="flex flex-col gap-5 py-2"
+      >
+        <span className="sr-only">{t("usage.remaining.loading")}</span>
+        <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-5">
+          {[0, 1].map((index) => (
+            <div key={index} className="flex flex-col gap-3 border-b border-border/60 pb-5 last:border-b-0">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="goat2-skeleton-bar size-6 rounded-md" />
+                  <span className="goat2-skeleton-bar h-4 w-36" />
+                </div>
+                <span className="goat2-skeleton-bar h-3.5 w-20" />
+              </div>
+              <span className="goat2-skeleton-bar h-3.5 w-full rounded-full" />
+              <span className="goat2-skeleton-bar h-3.5 w-4/5 rounded-full" />
+            </div>
+          ))}
+        </div>
       </div>
     );
   }

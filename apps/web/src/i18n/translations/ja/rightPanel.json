@@ -49,5 +49,6 @@
   "rightPanel.threadNoLinkedPr": "このスレッドにリンクされたプルリクエストはありません。",
   "rightPanel.unmuteTitle": "{title} のミュートを解除",
   "rightPanel.watchDevice": "iOS シミュレーターまたは Android エミュレーターを表示します。",
-  "rightPanel.whenProject": "プロジェクトを開いているときに利用できます。"
+  "rightPanel.whenProject": "プロジェクトを開いているときに利用できます。",
+  "rightPanel.workspacePanel": "ワークスペースパネル"
 }

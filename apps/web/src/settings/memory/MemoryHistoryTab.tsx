@@ -30,6 +30,7 @@ export interface MemoryHistoryTabProps {
   readonly onFilterChange: (next: MemoryHistoryFilter) => void;
   readonly onRevertRun: (runId: string) => void;
   readonly onDismissRevertNotice?: (() => void) | undefined;
+  readonly onRetry?: (() => void) | undefined;
 }
 
 const FILTER_OPTIONS: ReadonlyArray<{
@@ -266,6 +267,7 @@ export function MemoryHistoryTab({
   onFilterChange,
   onRevertRun,
   onDismissRevertNotice,
+  onRetry,
 }: MemoryHistoryTabProps) {
   const webT = useWebT();
   const [expandedRunIds, setExpandedRunIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -327,8 +329,26 @@ export function MemoryHistoryTab({
       </div>
 
       {error ? (
-        <div role="alert" data-memory-history-error="" style={{ backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-danger, #D83A3A)", borderRadius: 10, padding: "10px 14px", ...text(12, "var(--goat2-danger, #D83A3A)", 500) }}>
+        <div
+          role="alert"
+          data-memory-history-error=""
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            border: "1px solid var(--goat2-danger, #D83A3A)",
+            borderRadius: 10,
+            padding: "10px 14px",
+            ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))", 500),
+          }}
+        >
           <HostErrorText message={error} />
+          {onRetry ? (
+            <ActionButton onClick={onRetry}>{webT("settings.memory.retry")}</ActionButton>
+          ) : null}
         </div>
       ) : null}
 
@@ -371,8 +391,25 @@ export function MemoryHistoryTab({
       ) : loading && runs.length === 0 ? (
         <LoadingSkeleton />
       ) : dayGroups.length === 0 ? (
-        <section data-memory-history-empty="" style={{ ...CARD_STYLE, padding: "20px 18px", ...text(13, MUTED) }}>
-          {webT("settings.memory.history.empty")}
+        <section
+          data-memory-history-empty=""
+          style={{
+            ...CARD_STYLE,
+            padding: "20px 18px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            flexWrap: "wrap",
+            ...text(13, MUTED),
+          }}
+        >
+          <span>{webT("settings.memory.history.empty")}</span>
+          {runs.length > 0 && filter !== "all" ? (
+            <ActionButton onClick={() => onFilterChange("all")}>
+              {webT("settings.memory.history.showAll")}
+            </ActionButton>
+          ) : null}
         </section>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>

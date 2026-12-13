@@ -42,6 +42,19 @@ impl BridgeChannel {
     pub fn manifest_filename(self) -> String {
         format!("{}.json", self.host_name())
     }
+
+    /// Derive the default Native Messaging registration channel for a GOAT data home so a Dev app
+    /// does not collide with Stable/Nightly registrations.
+    pub fn for_data_dir(data_dir: &Path) -> Self {
+        let is_dev = data_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.ends_with("-dev") || lower.contains("goat2-dev") || lower == "dev"
+            });
+        if is_dev { Self::Dev } else { Self::Stable }
+    }
 }
 
 /// Target operating system for path discovery (injectable for cross-OS unit tests).
@@ -411,13 +424,77 @@ pub fn install(env: &InstallEnv, opts: &InstallOptions) -> Result<BridgeCliRepor
 
 /// Remove all installed Native Messaging manifests, registry keys (Windows), and wrapper script.
 pub fn uninstall(env: &InstallEnv, channel: BridgeChannel) -> Result<BridgeCliReport, String> {
+    uninstall_inner(env, channel, false)
+}
+
+/// Returns true iff the wrapper at `env.wrapper_path()` belongs to `env`.
+/// On macOS/Linux each `data_dir` has its own wrapper path; on Windows the executable under
+/// `%LOCALAPPDATA%\GOAT\chrome-bridge` is shared across installs, so ownership requires the
+/// adjacent data-dir sidecar file to match `env.data_dir`.
+pub fn wrapper_owned_by_env(env: &InstallEnv) -> bool {
+    if env.os != TargetOs::Windows {
+        return true;
+    }
+    let wrapper_path = env.wrapper_path();
+    let Some(parent) = wrapper_path.parent() else {
+        return false;
+    };
+    let sidecar = parent.join(super::shim::WRAPPER_DATA_DIR_SIDECAR);
+    let Ok(raw) = std::fs::read_to_string(sidecar) else {
+        return false;
+    };
+    raw.trim() == env.data_dir.to_string_lossy().as_ref()
+}
+
+/// Returns true iff a Native Messaging manifest's `path` belongs to THIS GOAT installation.
+pub fn manifest_owned_by_env(env: &InstallEnv, manifest_path_field: &str) -> bool {
+    manifest_path_field == env.wrapper_path().to_string_lossy().as_ref()
+        && wrapper_owned_by_env(env)
+}
+
+/// Remove only Native Messaging manifests owned by THIS host (never deleting
+/// registrations owned by another GOAT installation), plus this host's wrapper script.
+pub fn uninstall_owned(
+    env: &InstallEnv,
+    channel: BridgeChannel,
+) -> Result<BridgeCliReport, String> {
+    uninstall_inner(env, channel, true)
+}
+
+fn uninstall_inner(
+    env: &InstallEnv,
+    channel: BridgeChannel,
+    only_owned: bool,
+) -> Result<BridgeCliReport, String> {
     let wrapper_path = env.wrapper_path();
     let manifest_file = channel.manifest_filename();
     let mut results = Vec::new();
     let mut warnings = Vec::new();
+    let mut any_foreign_kept = false;
 
     for target in env.browser_targets(channel) {
         let manifest_path = target.manifest_dir.join(&manifest_file);
+        let parsed = std::fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<NativeMessagingManifest>(&raw).ok());
+        let owned_by_other = only_owned
+            && parsed
+                .as_ref()
+                .is_some_and(|manifest| !manifest_owned_by_env(env, &manifest.path));
+        if owned_by_other {
+            any_foreign_kept = true;
+            let allowed = parsed.map(|m| m.allowed_origins).unwrap_or_default();
+            results.push(BrowserRegistrationStatus {
+                browser_id: target.id.to_owned(),
+                display_name: target.display_name.to_owned(),
+                detected: target.detect_dir.exists(),
+                installed: true,
+                manifest_path: manifest_path.display().to_string(),
+                wrapper_matches: false,
+                allowed_origins: allowed,
+            });
+            continue;
+        }
         if manifest_path.exists()
             && let Err(err) = std::fs::remove_file(&manifest_path)
         {
@@ -453,7 +530,9 @@ pub fn uninstall(env: &InstallEnv, channel: BridgeChannel) -> Result<BridgeCliRe
         .iter()
         .any(|t| t.manifest_dir.join(&other_file).exists());
 
-    if !other_channel_installed {
+    let may_remove_wrapper = !other_channel_installed
+        && (!only_owned || (!any_foreign_kept && wrapper_owned_by_env(env)));
+    if may_remove_wrapper {
         if wrapper_path.exists()
             && let Err(err) = std::fs::remove_file(&wrapper_path)
         {

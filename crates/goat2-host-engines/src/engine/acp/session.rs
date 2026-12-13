@@ -131,6 +131,9 @@ impl EngineSession for OnLaunch {
     async fn shutdown(&self) {
         self.session.shutdown().await
     }
+    async fn shutdown_for_idle_reclaim(&self) {
+        self.session.shutdown_for_idle_reclaim().await
+    }
     async fn force_shutdown(&self, reason: &str) {
         self.session.force_shutdown(reason).await
     }

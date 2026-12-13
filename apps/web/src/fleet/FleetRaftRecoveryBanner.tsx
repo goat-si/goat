@@ -7,6 +7,7 @@ import {
   type HostControlPlaneState,
 } from "./fleetControlMeta.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -177,7 +178,7 @@ export function FleetRaftRecoveryBanner(props: FleetRaftRecoveryBannerProps) {
           ) : null}
           {controlPlane.error !== null ? (
             <div data-fleet-raft-error="" style={textStyle(12, 16, DANGER)}>
-              {controlPlane.error}
+              {formatFleetErrorMessage(controlPlane.error)}
             </div>
           ) : null}
         </div>

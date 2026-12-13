@@ -132,6 +132,11 @@ pub(super) async fn flush(
     if live.broken || live.skip || live.sent >= live.text.len() {
         return;
     }
+    if live.ts.is_none()
+        && goat2_host_kit::push::silence::could_be_no_reply_placeholder_prefix(&live.text)
+    {
+        return;
+    }
     let Some(target) = rt.agent.target(thread_id) else {
         live.skip = true;
         return;

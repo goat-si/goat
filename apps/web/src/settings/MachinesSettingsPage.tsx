@@ -262,7 +262,7 @@ function RouteBadge({ machine }: { readonly machine: FleetMachine }) {
     <span
       data-machine-route-badge={kind}
       style={{
-        ...mText(11, 16, MUTED, 500),
+        ...mText(12, 16, MUTED, 500),
         borderRadius: 999,
         boxShadow: "var(--goat2-border) 0px 0px 0px 1px inset",
         flexShrink: 0,
@@ -400,7 +400,7 @@ function Detail({
             boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
             paddingBlock: 8,
             paddingInline: 12,
-            ...mText(12, 16, SECURITY_RED),
+            ...mText(12, 16, "var(--goat2-danger-text, #B42318)"),
           }}
         >
           {openError}
@@ -426,6 +426,7 @@ function Detail({
       </div>
 
       <HubRoleSection
+        key={machine.status.machine.nodeId}
         machine={machine}
         snapshot={snapshot}
         live={live}
@@ -655,8 +656,8 @@ function MachineList(props: {
         }}
       >
         <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0 }}>
-          <circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          <path d="m20 20-3.5-3.5" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="m20 20-3.5-3.5" fill="none" stroke={FAINT} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
         <input
           value={query}

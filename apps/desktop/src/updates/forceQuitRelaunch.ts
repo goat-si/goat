@@ -3,7 +3,7 @@ import { constants as fsConstants } from "node:fs";
 import { access } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { resolveMacAppBundlePath } from "./detectUpdateEnvironment.ts";
-import { helperEnvironment } from "./swapHelperScript.ts";
+import { helperEnvironment, RELAUNCH_IDENTITY_SH, relaunchIdentityArgs } from "./swapHelperScript.ts";
 
 export interface ForceQuitAndRelaunchDeps {
   readonly platform?: NodeJS.Platform;
@@ -31,10 +31,12 @@ const DEFAULT_SPAWN_WAIT_TIMEOUT_MS = 2_000;
  * is released) and then reopens the macOS `.app` bundle via LaunchServices (`open -n`, falling
  * back to `open`, then direct bundle executable launch) or re-executes a Linux `$APPIMAGE`
  * directly (retrying with `APPIMAGE_EXTRACT_AND_RUN=1` if FUSE fails, then `$FALLBACK`),
- * recording any failure to `$LOG` when provided.
+ * recording any failure to `$LOG` when provided. $7/$8 carry an absolute GOAT2_DATA_DIR and a custom
+ * GOAT2_HOST_PORT back to the reopened app (#5946; the scrubbed helper env has neither).
  */
 const POSIX_RELAUNCH_SCRIPT = [
-  'PID=$1; KIND=$2; TARGET=$3; LOG=$4; FALLBACK=$5; ALLOW_UI=$6',
+  'PID=$1; KIND=$2; TARGET=$3; LOG=$4; FALLBACK=$5; ALLOW_UI=$6; RELAUNCH_DATA_DIR=${7:-}; RELAUNCH_HOST_PORT=${8:-}',
+  RELAUNCH_IDENTITY_SH,
   'log_err() { if [ -n "$LOG" ]; then mkdir -p "$(dirname "$LOG")" 2>/dev/null || true; printf "%s %s\\n" "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo now)" "$1" >> "$LOG" 2>/dev/null; fi; }',
   'notify_failure() {',
   '  [ "$ALLOW_UI" = "1" ] || return 0',
@@ -71,6 +73,7 @@ const POSIX_RELAUNCH_SCRIPT = [
   "}",
   "i=0",
   'while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done',
+  "export_relaunch_identity",
   'if [ "$KIND" = open ]; then',
   '  open -n "$TARGET" >/dev/null 2>&1 && exit 0',
   '  rc=$?',
@@ -161,6 +164,7 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
   const shellPath = deps.shellPath ?? "/bin/sh";
   const relaunchLogPath = deps.relaunchLogPath ?? "";
   const allowFailureUi = deps.allowFailureUi === false ? "0" : "1";
+  const identity = relaunchIdentityArgs(env["GOAT2_DATA_DIR"], env["GOAT2_HOST_PORT"]);
   const isTargetLaunchable = deps.isTargetLaunchable ?? defaultIsTargetLaunchable;
   const stopTimeoutMs = Math.max(50, deps.hostStopTimeoutMs ?? DEFAULT_HOST_STOP_TIMEOUT_MS);
 
@@ -189,7 +193,7 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
       try {
         await spawnDetached(
           shellPath,
-          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "open", bundlePath, relaunchLogPath, macFallbackExec, allowFailureUi],
+          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "open", bundlePath, relaunchLogPath, macFallbackExec, allowFailureUi, ...identity],
           helperEnvironment(env),
         );
         launchedViaHelper = true;
@@ -203,7 +207,7 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
       try {
         await spawnDetached(
           shellPath,
-          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "exec", appImagePath, relaunchLogPath, deps.execPath, allowFailureUi],
+          ["-c", POSIX_RELAUNCH_SCRIPT, "goat2-relaunch", String(pid), "exec", appImagePath, relaunchLogPath, deps.execPath, allowFailureUi, ...identity],
           helperEnvironment(env),
         );
         launchedViaHelper = true;

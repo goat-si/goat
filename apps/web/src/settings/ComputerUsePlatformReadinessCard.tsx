@@ -81,7 +81,7 @@ export function ComputerUseStatusPill({
         border: "1px solid var(--goat2-border, #ECECEC)",
         borderRadius: 999,
         padding: "2px 9px",
-        ...text(11, INK, 600),
+        ...text(12, INK, 600),
         whiteSpace: "nowrap",
       }}
     >
@@ -364,7 +364,7 @@ export function ComputerUsePlatformReadinessCard({
             </div>
 
             {!canOpenGuide && !canOpenSettings ? (
-              <p style={{ ...text(11, FAINT), margin: 0 }}>
+              <p style={{ ...text(12, FAINT), margin: 0 }}>
                 {t("settings.computerUse.mac.desktopHint")}
               </p>
             ) : null}
@@ -629,7 +629,7 @@ export function ComputerUsePlatformReadinessCard({
                       <code
                         data-cua-readiness-command={item.id}
                         style={{
-                          ...text(11, INK),
+                          ...text(12, INK),
                           fontFamily: "var(--font-mono, ui-monospace, monospace)",
                           overflowWrap: "anywhere",
                         }}

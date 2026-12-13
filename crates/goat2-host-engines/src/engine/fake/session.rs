@@ -705,6 +705,18 @@ impl EngineSession for FakeSession {
     async fn shutdown(&self) {
         self.stop_process(true).await;
     }
+
+    async fn shutdown_for_idle_reclaim(&self) {
+        self.engine
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .calls
+            .push(FakeCall::IdleReclaimShutdown {
+                thread_id: self.thread_id.clone(),
+            });
+        self.stop_process(true).await;
+    }
 }
 
 impl FakeSession {

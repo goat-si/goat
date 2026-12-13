@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import type { MediaLibraryItem } from "@goat2/client";
 import { useWebT } from "../i18n/index.ts";
+import { MediaRevealFrame } from "../motion/index.ts";
 import { deleteMediaLibraryItemViaApi, fetchMediaLibraryItemForAttachment, updateMediaLibraryItemViaApi } from "./api.ts";
-import { ExpandViewerIcon, GalleryIcon } from "./icons.tsx";
+import { AlertSmallIcon, ExpandViewerIcon, GalleryIcon } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
 import { MediaInspector } from "./MediaInspector.tsx";
 import { MediaLightbox } from "./MediaLightbox.tsx";
@@ -21,6 +22,7 @@ export function MediaPanelSurface({ threadId, attachmentId }: { readonly threadI
   const key = `${threadId}\u0000${attachmentId}`;
   const [lookup, setLookup] = useState<Lookup | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
   const current = lookup && lookup.key === key ? lookup : null;
   const item = current?.status === "ready" ? current.item : null;
   const src = useMediaFileSrc(item?.url);
@@ -37,13 +39,40 @@ export function MediaPanelSurface({ threadId, attachmentId }: { readonly threadI
       },
     );
     return () => controller.abort();
-  }, [attachmentId, threadId, key]);
+  }, [attachmentId, threadId, key, retryNonce]);
 
-  if (!current) return <div className="ms-panel" data-right-panel="media" role="status" aria-label={t("mediaGen.library.loading")} />;
+  if (!current) {
+    return (
+      <div className="ms-panel" data-right-panel="media" role="status" aria-label={t("mediaGen.library.loading")}>
+        <div className="ms-panel-skeleton" data-goat-skeleton-delay="">
+          <div className="ms-panel-skeleton-media" aria-hidden="true">
+            <MediaRevealFrame phase="loading" className="ms-reveal-fill" style={{ aspectRatio: "4 / 3" }} />
+          </div>
+          <div className="ms-panel-skeleton-line" />
+          <div className="ms-panel-skeleton-line" data-short="" />
+        </div>
+      </div>
+    );
+  }
   if (!item) {
     return (
       <div className="ms-panel" data-right-panel="media">
-        <p className="ms-panel-state">{current.status === "error" ? t("mediaGen.library.loadFailed") : t("mediaGen.panel.missing")}</p>
+        <div className="ms-panel-state" role={current.status === "error" ? "alert" : undefined}>
+          {current.status === "error" ? <AlertSmallIcon className="size-4" /> : null}
+          <p className="m-0">{current.status === "error" ? t("mediaGen.library.loadFailed") : t("mediaGen.panel.missing")}</p>
+          {current.status === "error" ? (
+            <button
+              type="button"
+              className="ms-pill"
+              onClick={() => {
+                setLookup(null);
+                setRetryNonce((n) => n + 1);
+              }}
+            >
+              {t("mediaGen.action.retry")}
+            </button>
+          ) : null}
+        </div>
       </div>
     );
   }
@@ -89,9 +118,14 @@ export function MediaPanelSurface({ threadId, attachmentId }: { readonly threadI
           </>
         }
       />
-      {expanded ? (
-        <MediaLightbox items={[item]} activeId={item.id} onNavigate={() => undefined} onClose={() => setExpanded(false)} findItem={() => undefined} actions={actions} />
-      ) : null}
+      <MediaLightbox
+        items={[item]}
+        activeId={expanded ? item.id : null}
+        onNavigate={() => undefined}
+        onClose={() => setExpanded(false)}
+        findItem={() => undefined}
+        actions={actions}
+      />
     </div>
   );
 }

@@ -849,5 +849,25 @@ describe("bot placeholder answers (Codex NO_REPLY / No response.)", () => {
     // Outside a bot thread the model's words show as written.
     expect(texts(project(lines))).toContain("No response.");
   });
+
+  it("suppresses streaming NO_REPLY prefixes on bot threads and releases immediately on divergence", () => {
+    const baseLines: LogLine[] = [accepted(1, "i-1", "ping"), started(2, "r-1", ["i-1"])];
+    for (const prefix of ["N", "NO", "NO_", "NO_REPLY", "  \nNO_REPLY", "No response.", "[SILENT] reason"]) {
+      expect(
+        texts(projectGoat2Thread({ threadId: "t", lines: baseLines, streaming: { "a-1": prefix }, isBotThread: true })),
+        prefix,
+      ).toEqual([]);
+    }
+    expect(
+      texts(projectGoat2Thread({ threadId: "t", lines: baseLines, streaming: { "a-1": "NO_PROBLEM!" }, isBotThread: true })),
+    ).toEqual(["NO_PROBLEM!"]);
+    expect(
+      texts(projectGoat2Thread({ threadId: "t", lines: baseLines, streaming: { "a-1": "NO_REPLY: actually..." }, isBotThread: true })),
+    ).toEqual(["NO_REPLY: actually..."]);
+    // Non-bot threads keep streaming NO_REPLY as written.
+    expect(
+      texts(projectGoat2Thread({ threadId: "t", lines: baseLines, streaming: { "a-1": "NO_REPLY" }, isBotThread: false })),
+    ).toEqual(["NO_REPLY"]);
+  });
 });
 

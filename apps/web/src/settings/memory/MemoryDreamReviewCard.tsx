@@ -1,6 +1,7 @@
 import type { MemoryDreamReviewState } from "./useMemoryDreamReview.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { SettingsSkeleton } from "../SettingsPageShell.tsx";
 
 export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDreamReviewState }) {
   const webT = useWebT();
@@ -9,7 +10,7 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
     ? new Date(review.proposal.at).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" })
     : null;
   if (review.loading && !review.proposal) {
-    return <div role="status" style={{ ...text(12, MUTED) }}>{webT("settings.memory.dreamReview.loading")}</div>;
+    return <SettingsSkeleton compact rows={2} label={webT("settings.memory.dreamReview.loading")} />;
   }
   if (review.error && !review.proposal) {
     return (
@@ -86,7 +87,7 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
             {hasMultiple && item.path ? (
               <span
                 style={{
-                  ...text(11, MUTED, 600),
+                  ...text(12, MUTED, 600),
                   fontFamily: "var(--font-mono, ui-monospace, monospace)",
                 }}
               >

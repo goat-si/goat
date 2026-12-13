@@ -49,6 +49,7 @@ import {
   serializeComposerDoc,
   type ComposerSendShortcut,
 } from "./composerMarkdown.ts";
+import { handleMarkdownListTabKey } from "./composerListIndent.ts";
 import {
   detectTriggerInEditorState,
   type EditorTriggerMatch,
@@ -357,6 +358,11 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
               if (event.key === "Enter") {
                 lastMenuEnterPickAtRef.current = now;
               }
+              return true;
+            }
+
+            // Tab / Shift+Tab indents or outdents Markdown list items in plain-text prompts.
+            if (handleMarkdownListTabKey(view, event, cb.disabled)) {
               return true;
             }
 

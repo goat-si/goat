@@ -20,6 +20,7 @@ import {
   type RoutinesGlobalSettingsMainProps,
 } from "./routines/RoutinesGlobalSettingsMain.tsx";
 import { RoutineRowCard } from "./routines/RoutineRowCard.tsx";
+import { getRoutineStarterTemplates } from "./routines/starterTemplates.ts";
 import {
   useRoutinesController,
   type RoutinesController,
@@ -199,12 +200,14 @@ function RoutinesSettingsView({
     searchQuery,
     selectedRoutine,
     createOpen,
+    selectedTemplate,
     canCreate,
     statusNotice,
     setStatusFilter,
     setSearchQuery,
     selectRoutine,
     openCreate,
+    openCreateWithTemplate,
     closeCreate,
     toggleCreate,
     clearFilters,
@@ -320,7 +323,7 @@ function RoutinesSettingsView({
 
         {defaultsOpen ? (
           <div data-routines-defaults-sheet="" style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 12, overflow: "hidden" }}>
-            <RoutinesGlobalSettingsMain />
+            <RoutinesGlobalSettingsMain embedded />
           </div>
         ) : null}
 
@@ -350,11 +353,12 @@ function RoutinesSettingsView({
 
         {createOpen && canCreate ? (
           <RoutineCreatePanel
-            key={draftBotThreadId ?? ""}
+            key={`${draftBotThreadId ?? ""}:${selectedTemplate?.id ?? ""}`}
             locale={locale}
             copy={copy}
             bots={bots}
             initialBotThreadId={draftBotThreadId}
+            initialTemplate={selectedTemplate}
             onSubmit={handleCreateRoutine}
             onCancel={closeCreate}
           />
@@ -406,19 +410,19 @@ function RoutinesSettingsView({
             {routines.length > 0 && !showingSingleDetail ? (
               <section aria-label={copy.summaryTotalLabel} style={SUMMARY_GRID}>
                 <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryActiveLabel}</span>
+                  <span style={text(12, FAINT, 500)}>{copy.summaryActiveLabel}</span>
                   <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
                     {summary.active}
                   </span>
                 </div>
                 <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryPausedLabel}</span>
+                  <span style={text(12, FAINT, 500)}>{copy.summaryPausedLabel}</span>
                   <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
                     {summary.paused}
                   </span>
                 </div>
                 <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryFailedLabel}</span>
+                  <span style={text(12, FAINT, 500)}>{copy.summaryFailedLabel}</span>
                   <span
                     style={{
                       ...text(
@@ -433,7 +437,7 @@ function RoutinesSettingsView({
                   </span>
                 </div>
                 <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryTotalLabel}</span>
+                  <span style={text(12, FAINT, 500)}>{copy.summaryTotalLabel}</span>
                   <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
                     {summary.total}
                   </span>
@@ -475,7 +479,7 @@ function RoutinesSettingsView({
                         }}
                       >
                         <span>{copy.statusFilters[filterItem]}</span>
-                        <span style={text(11, active ? MUTED : FAINT)}>
+                        <span style={text(12, active ? MUTED : FAINT)}>
                           {filterCounts[filterItem]}
                         </span>
                       </button>
@@ -509,19 +513,78 @@ function RoutinesSettingsView({
             ) : null}
 
             {routines.length === 0 ? (
-              <section style={{ ...CARD_STYLE, padding: "24px 20px" }}>
-                <div style={text(15, INK, 600)}>{copy.emptyTitle}</div>
-                <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.emptyBody}</p>
-                {!createOpen ? (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={openCreate}
-                      style={PRIMARY_BUTTON}
+              <section style={{ ...CARD_STYLE, padding: "24px 20px", gap: 16 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={text(15, INK, 600)}>{copy.emptyTitle}</div>
+                  <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.emptyBody}</p>
+                </div>
+                {canCreate && !createOpen ? (
+                  <>
+                    <div>
+                      <button
+                        type="button"
+                        onClick={openCreate}
+                        style={PRIMARY_BUTTON}
+                      >
+                        {copy.createRoutineButton}
+                      </button>
+                    </div>
+                    <div
+                      data-routine-starters=""
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 10,
+                        paddingTop: 14,
+                        borderTop: "1px solid var(--goat2-border, #ECECEC)",
+                      }}
                     >
-                      {copy.createRoutineButton}
-                    </button>
-                  </div>
+                      <div style={text(12, FAINT, 600)}>{copy.starters.heading}</div>
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                          gap: 10,
+                        }}
+                      >
+                        {getRoutineStarterTemplates(copy).map((template) => (
+                          <button
+                            key={template.id}
+                            type="button"
+                            data-routine-starter={template.id}
+                            onClick={() => openCreateWithTemplate(template)}
+                            className="rt-starter-card"
+                          >
+                            <span style={text(13, INK, 600)}>{template.title}</span>
+                            <span style={{ ...text(12, MUTED), lineHeight: "17px" }}>
+                              {template.description}
+                            </span>
+                            <div
+                              style={{
+                                marginTop: "auto",
+                                paddingTop: 8,
+                                display: "flex",
+                                width: "100%",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 8,
+                              }}
+                            >
+                              <span
+                                style={{
+                                  ...text(11, FAINT, 500),
+                                  fontVariantNumeric: "tabular-nums",
+                                }}
+                              >
+                                {template.scheduleBadge}
+                              </span>
+                              <span style={text(11, INK, 500)}>{copy.starters.useTemplate}</span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
                 ) : null}
               </section>
             ) : visibleRoutines.length === 0 ? (

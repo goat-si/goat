@@ -276,6 +276,7 @@ pub(crate) struct FolderFacts {
 }
 
 fn newest_stamp(meta: &fs::Metadata, include_ctime: bool) -> Option<SystemTime> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut best = meta.modified().ok();
     #[cfg(unix)]
     if include_ctime {

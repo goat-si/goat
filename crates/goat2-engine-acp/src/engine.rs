@@ -247,6 +247,9 @@ pub struct AcpEngineFactory {
     /// The step message each finished turn of this factory's sessions ended on, for a fork from
     /// that turn (src/engine/fork.rs); clones share it.
     fork_points: Arc<fork::ForkPoints>,
+    /// Sessions cleanly stopped by planned GOAT idle reclaim (src/engine/idle_resume.rs); clones
+    /// share it so it survives `Actor::evict` while starting empty after a real host restart.
+    idle_reclaimed: Arc<idle_resume::IdleReclaimedSessions>,
     /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
     strict_mcp_only_tools: Option<Vec<String>>,
 }
@@ -472,6 +475,15 @@ struct State {
     setup: SessionSetup,
     /// Text that goes in front of the next prompt (preamble, instructions without a system channel).
     preamble: Option<String>,
+    /// One-shot neutral clarification for the first non-slash prompt after a planned Antigravity
+    /// idle-reclaim resume; carries no GOAT memory and never triggers `session_gate`.
+    idle_reclaim_clarification: Option<String>,
+    /// Pending wire-notice filter armed at handshake and bound to the resumed turn's `turn_id`.
+    pending_suppress_false_restart_notice: bool,
+    /// The exact `turn_id` carrying `idle_reclaim_clarification`, for which spurious
+    /// `"stopped due to server restart"` wire notices are suppressed (automatically inactive for
+    /// every subsequent turn without needing cleanup in settlement paths).
+    suppress_false_restart_notice_turn_id: Option<String>,
     runtime_mode: Option<goat2_contracts::RuntimeMode>,
     interaction_mode: Option<goat2_contracts::ProviderInteractionMode>,
     /// GOAT's last full-access mode write: (the mode the session was in before, the mode written).
@@ -628,6 +640,8 @@ struct Shared {
     strict_mcp_only_tools: Option<Vec<String>>,
     /// The factory's fork points ([AcpEngineFactory::fork_points]).
     fork_points: Arc<fork::ForkPoints>,
+    /// The factory's planned idle-reclaim registry ([AcpEngineFactory::idle_reclaimed]).
+    idle_reclaimed: Arc<idle_resume::IdleReclaimedSessions>,
 }
 
 impl Drop for Shared {
@@ -677,6 +691,7 @@ mod factory_handshake;
 mod factory_start;
 mod fork;
 mod idle;
+mod idle_resume;
 mod launch;
 mod outliving;
 mod session;

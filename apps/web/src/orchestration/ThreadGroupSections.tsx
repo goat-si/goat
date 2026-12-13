@@ -4,7 +4,7 @@
 import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem } from "@goat2/contracts";
 import type { OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
-import { ChevronRightIcon, Columns2Icon, EllipsisIcon } from "../components/solar/index.tsx";
+import { ChevronRightIcon, Columns2Icon, EllipsisIcon, GitPullRequestArrowIcon } from "../components/solar/index.tsx";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import "../i18n/groups/orchestration.ts";
@@ -17,7 +17,12 @@ export interface ThreadGroupSectionsProps {
    * The project's sections, each with the sidebar's own rows for the threads it holds and, of those, the rows a folded
    * section keeps showing (running, needs-you and the open thread), as a folded project does.
    */
-  readonly sections: ReadonlyArray<{ readonly group: ThreadGroup; readonly rows: ReadonlyArray<ReactNode>; readonly urgentRows: ReadonlyArray<ReactNode> }>;
+  readonly sections: ReadonlyArray<{
+    readonly group: ThreadGroup;
+    readonly rows: ReadonlyArray<ReactNode>;
+    readonly urgentRows: ReadonlyArray<ReactNode>;
+    readonly openPrCount?: number;
+  }>;
   /** Every group the host keeps, in sidebar order (moves renumber against it). */
   readonly groups: readonly ThreadGroup[];
   readonly port: SectionCommandPort;
@@ -73,7 +78,7 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
 
   return (
     <ul role="presentation" data-thread-sections="" className="flex flex-col gap-px pl-2">
-      {sections.map(({ group, rows, urgentRows }) => {
+      {sections.map(({ group, rows, urgentRows, openPrCount }) => {
         const open = !collapsed.has(group.groupId);
         const title = sectionTitle(group);
         return (
@@ -106,6 +111,18 @@ export function ThreadGroupSections({ sections, groups, port, onOpenBoard, onErr
                 >
                   <ChevronRightIcon aria-hidden="true" className={"size-3 shrink-0 transition-transform duration-150 " + (open ? "rotate-90" : "")} />
                   <span className="min-w-0 flex-1 truncate">{title}</span>
+                  {(openPrCount ?? 0) > 0 ? (
+                    <span
+                      data-thread-section-pr-count={openPrCount}
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded bg-sidebar-accent/70 px-1 py-0.5 text-[11px] leading-none tabular-nums text-sidebar-muted-foreground"
+                    >
+                      <GitPullRequestArrowIcon aria-hidden="true" className="size-3 shrink-0" />
+                      <span aria-hidden="true">{openPrCount}</span>
+                      <span className="sr-only">
+                        {webT("orchestration.section.openPrCount", { count: openPrCount ?? 0 })}
+                      </span>
+                    </span>
+                  ) : null}
                   <span className="shrink-0 tabular-nums">{rows.length}</span>
                 </button>
               )}

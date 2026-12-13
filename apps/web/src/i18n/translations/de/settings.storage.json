@@ -36,6 +36,7 @@
   "settings.storage.manualCleanupUnavailable": "Die manuelle Bereinigung ist auf diesem Host noch nicht verfügbar.",
   "settings.storage.remotePreviewPending": "Worktrees, die auf eine Bestätigung warten, werden auf {environment} bestätigt.",
   "settings.storage.unavailable": "Speichereinstellungen sind auf diesem Host nicht verfügbar.",
+  "settings.storage.worktreeCleanupFailed": "Die Einstellungen für die Worktree-Bereinigung konnten nicht gespeichert werden.",
   "settings.storage.worktreeLocationUnavailable": "Der Worktree-Speicherort ist auf diesem Host noch nicht verfügbar.",
   "settings.storage.worktreeRules.description": "GOAT fügt diese Regeln den Anweisungen jedes Agenten hinzu, der in einem von GOAT verwalteten Worktree arbeitet. Threads im gemeinsamen Checkout erhalten sie nicht.",
   "settings.storage.worktreeRules.previewLabel": "Vorschau der Agentenregeln für Worktrees",

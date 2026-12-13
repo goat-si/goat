@@ -22,6 +22,7 @@ import {
   withPreservedScope,
 } from "./SettingsMode.tsx";
 import { SETTINGS_GROUPS, SettingsNav } from "./SettingsNav.tsx";
+import { SettingsSegmentTabs, SettingsSkeleton } from "./SettingsPageShell.tsx";
 import { UiStore, buildReturnPatch } from "../ui-state/uiState.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 
@@ -324,5 +325,58 @@ describe("Settings 5-group · 15-page IA + permanent redirects", () => {
       settingsPath: SETTINGS_DEVICES_PATH,
     });
     localStorage.removeItem(key);
+  });
+
+  it("supports WAI-ARIA roving tabIndex and arrow/Home/End navigation in SettingsSegmentTabs and renders accessible SettingsSkeleton", () => {
+    const onSelect = vi.fn();
+    const tabs = [
+      { id: "general", label: "General" },
+      { id: "notifications", label: "Notifications" },
+      { id: "shortcuts", label: "Shortcuts" },
+    ] as const;
+
+    const container = mount(
+      <div>
+        <SettingsSegmentTabs
+          ariaLabel="General sections"
+          dataGroup="general"
+          tabs={tabs}
+          activeId="general"
+          onSelect={onSelect}
+        />
+        <SettingsSkeleton compact rows={2} label="Loading settings" dataAttr={{ "data-test-skeleton": "" }} />
+      </div>,
+    );
+
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(buttons).toHaveLength(3);
+    expect(buttons[0]?.tabIndex).toBe(0);
+    expect(buttons[1]?.tabIndex).toBe(-1);
+    expect(buttons[2]?.tabIndex).toBe(-1);
+
+    buttons[0]?.focus();
+    act(() => {
+      buttons[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    });
+    expect(onSelect).toHaveBeenCalledWith("notifications");
+    expect(document.activeElement).toBe(buttons[1]);
+
+    act(() => {
+      buttons[1]?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true }));
+    });
+    expect(onSelect).toHaveBeenCalledWith("shortcuts");
+    expect(document.activeElement).toBe(buttons[2]);
+
+    act(() => {
+      buttons[2]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+    });
+    expect(onSelect).toHaveBeenCalledWith("general");
+    expect(document.activeElement).toBe(buttons[0]);
+
+    const skeleton = container.querySelector<HTMLElement>("[data-test-skeleton]");
+    expect(skeleton?.getAttribute("role")).toBe("status");
+    expect(skeleton?.getAttribute("aria-busy")).toBe("true");
+    expect(skeleton?.textContent).toContain("Loading settings");
+    expect(skeleton?.querySelectorAll("[data-settings-skeleton-bar]").length).toBe(2);
   });
 });

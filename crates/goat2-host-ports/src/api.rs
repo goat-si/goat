@@ -668,6 +668,14 @@ pub trait WsHost: Send + Sync + 'static {
     fn desktop_screen_supervisor(&self) -> Option<Arc<crate::screen::supervisor::Supervisor>> {
         None
     }
+    /// The Chrome MV3 Native Messaging broker handle on this machine, resolved through the screen
+    /// supervisor's tab port with zero extra state in `goat2-host-core`.
+    fn chrome_bridge_broker(
+        &self,
+    ) -> Option<goat2_host_screen::chrome_bridge::broker::ChromeBridgeBrokerHandle> {
+        self.desktop_screen_supervisor()
+            .and_then(|supervisor| supervisor.chrome_bridge_broker())
+    }
     /// This host's test-only overflow trigger (the mesh test switch, debug builds only); None everywhere else.
     fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
         None

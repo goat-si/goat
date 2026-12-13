@@ -11,6 +11,7 @@ import {
   SIDEBAR_VIRTUALIZE_THRESHOLD,
   ThreadSidebarVirtualSearchList,
 } from "./ThreadSidebarVirtualList.tsx";
+import "../motion/microMotion.css";
 
 const SETSIZE_MARKER = "data-goat2-capped-setsize";
 
@@ -104,9 +105,34 @@ export function SidebarSearchResults(props: SidebarSearchResultsProps) {
           </ul>
         )
       ) : showEmptyFallback ? (
-        <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
-          {t(isPending ? "sidebar.search.searching" : "sidebar.search.noResults")}
-        </p>
+        isPending ? (
+          <div
+            role="status"
+            aria-busy="true"
+            data-sidebar-search-loading=""
+            className="flex flex-col gap-2 px-2 py-3"
+          >
+            <span className="sr-only">{t("sidebar.search.searching")}</span>
+            <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-2.5">
+              {[0, 1, 2].map((index) => (
+                <div key={index} className="flex flex-col gap-1.5 px-1">
+                  <span
+                    className="goat2-skeleton-bar h-3"
+                    style={{ width: index === 0 ? "78%" : index === 1 ? "62%" : "70%" }}
+                  />
+                  <span
+                    className="goat2-skeleton-bar h-2.5"
+                    style={{ width: index === 0 ? "46%" : index === 1 ? "54%" : "40%" }}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">
+            {t("sidebar.search.noResults")}
+          </p>
+        )
       ) : null}
       {/* Keep SearchStatusFooter mounted across pending query transitions so its live region and announcement history persist. */}
       <SearchStatusFooter

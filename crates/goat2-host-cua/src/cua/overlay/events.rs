@@ -100,6 +100,9 @@ impl NativeOverlayBridge {
                 point: carried_point,
                 label: event.snapshot.label.clone(),
                 needs_you: event.snapshot.needs_you,
+                action: event.snapshot.action.clone(),
+                target_bounds: event.snapshot.target_bounds,
+                swipe_trail: event.snapshot.swipe_trail,
             };
             let legacy_cursor = carried_point.map(|point| PreviewFrameCursor {
                 window_id: binding.window_id,

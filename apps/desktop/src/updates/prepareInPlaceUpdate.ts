@@ -42,7 +42,7 @@ export interface InPlaceUpdateRequest {
   readonly updatesDir: string;
   /** Optional Electron userDataDir (used for verified stray SingletonLock cleanup). */
   readonly userDataDir?: string;
-  /** Resolved desktop data root for the Windows app relaunch. */
+  /** Resolved desktop data root the relaunched app gets back as GOAT2_DATA_DIR (Windows helper and POSIX swap helper). */
   readonly relaunchDataDir?: string;
   readonly processId: number;
   readonly isPackaged: boolean;

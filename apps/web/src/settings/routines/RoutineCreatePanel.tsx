@@ -1,5 +1,5 @@
 import { HostErrorText } from "../../i18n/HostErrorText";
-import { useId, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useId, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent } from "react";
 import type { WebLocale } from "../../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import {
@@ -15,6 +15,7 @@ import {
 } from "../projects/styles.tsx";
 import type { RoutinesCopy } from "./copy.ts";
 import { CREATABLE_SCHEDULE_TYPES, loadRoutinesGlobalSettings } from "./globalSettings.ts";
+import type { RoutineStarterTemplate } from "./starterTemplates.ts";
 import {
   allowedNotificationPolicies,
   getWeekdayLabels,
@@ -63,11 +64,13 @@ export interface RoutineCreatePanelProps {
   readonly bots?: readonly RoutineBotOption[];
   /** The bot chat the form starts bound to (opened from that bot's Home); no bot when omitted. */
   readonly initialBotThreadId?: string | null;
+  /** Optional empty-state starter template that pre-fills the form fields on mount. */
+  readonly initialTemplate?: RoutineStarterTemplate | null;
   readonly onSubmit: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onCancel: () => void;
 }
 
-export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId = null, onSubmit, onCancel }: RoutineCreatePanelProps) {
+export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId = null, initialTemplate = null, onSubmit, onCancel }: RoutineCreatePanelProps) {
   const imeForm = useImeSafeFormProps();
   const idPrefix = useId();
   const titleId = `${idPrefix}-title`;
@@ -80,19 +83,23 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
 
   const [initialDefaults] = useState(() => loadRoutinesGlobalSettings());
   const [botThreadId, setBotThreadId] = useState<string | null>(initialBotThreadId);
-  const [title, setTitle] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const [title, setTitle] = useState(initialTemplate?.title ?? "");
+  const [prompt, setPrompt] = useState(initialTemplate?.prompt ?? "");
   const [scheduleType, setScheduleType] = useState<RoutineScheduleType>(
-    initialDefaults.defaultScheduleType,
+    initialTemplate?.scheduleType ?? initialDefaults.defaultScheduleType,
   );
   const [intervalMinutes, setIntervalMinutes] = useState(
     String(initialDefaults.defaultIntervalMinutes),
   );
-  const [timeOfDay, setTimeOfDay] = useState(initialDefaults.defaultTimeOfDay);
-  const [weekdays, setWeekdays] = useState<readonly number[]>([]);
+  const [timeOfDay, setTimeOfDay] = useState(
+    initialTemplate?.timeOfDay ?? initialDefaults.defaultTimeOfDay,
+  );
+  const [weekdays, setWeekdays] = useState<readonly number[]>(
+    () => (initialTemplate ? [...initialTemplate.weekdays] : []),
+  );
   const [webhookHeader, setWebhookHeader] = useState("");
   const [notificationPolicy, setNotificationPolicy] = useState<RoutineNotificationPolicy>(
-    () => policyFor(initialDefaults.defaultNotificationPolicy, initialBotThreadId),
+    () => policyFor(initialTemplate?.notificationPolicy ?? initialDefaults.defaultNotificationPolicy, initialBotThreadId),
   );
   const botChoices = routineBotChoices(bots, botThreadId, { none: copy.botNone, otherThread: copy.botOtherThread });
   const chooseBot = (value: string) => {
@@ -181,10 +188,13 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
           boundThreadId: botThreadId,
         });
         if (result.ok) {
+          const nextDefaults = loadRoutinesGlobalSettings();
           setTitle("");
           setPrompt("");
-          setIntervalMinutes("30");
-          setTimeOfDay("09:00");
+          setScheduleType(nextDefaults.defaultScheduleType);
+          setIntervalMinutes(String(nextDefaults.defaultIntervalMinutes));
+          setTimeOfDay(nextDefaults.defaultTimeOfDay);
+          setNotificationPolicy(policyFor(nextDefaults.defaultNotificationPolicy, botThreadId));
           setWeekdays([]);
           setWebhookHeader("");
           setFormError(null);
@@ -256,7 +266,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                 </option>
               ))}
             </select>
-            <div id={`${botId}-hint`} style={text(11, FAINT)}>
+            <div id={`${botId}-hint`} style={text(12, FAINT)}>
               {copy.botFieldHint}
             </div>
           </div>
@@ -314,7 +324,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
         <div style={FIELD_STYLE}>
           <span style={text(12, INK, 500)}>{copy.scheduleTypeFieldLabel}</span>
           <div role="radiogroup" aria-label={copy.scheduleTypeFieldLabel} style={SEGMENT_TRACK}>
-            {SCHEDULE_TYPES.map((item) => {
+            {SCHEDULE_TYPES.map((item, idx) => {
               const active = scheduleType === item;
               return (
                 <button
@@ -322,7 +332,23 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                   type="button"
                   role="radio"
                   aria-checked={active}
+                  tabIndex={active ? 0 : -1}
                   disabled={submitting}
+                  onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
+                    let nextIdx: number | null = null;
+                    if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIdx = (idx + 1) % SCHEDULE_TYPES.length;
+                    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIdx = (idx - 1 + SCHEDULE_TYPES.length) % SCHEDULE_TYPES.length;
+                    else if (event.key === "Home") nextIdx = 0;
+                    else if (event.key === "End") nextIdx = SCHEDULE_TYPES.length - 1;
+                    if (nextIdx === null) return;
+                    const nextItem = SCHEDULE_TYPES[nextIdx];
+                    if (!nextItem) return;
+                    event.preventDefault();
+                    setScheduleType(nextItem);
+                    setScheduleError(null);
+                    const radios = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+                    radios?.[nextIdx]?.focus();
+                  }}
                   onClick={() => {
                     setScheduleType(item);
                     setScheduleError(null);
@@ -362,7 +388,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                 {scheduleError}
               </div>
             ) : (
-              <div id={`${intervalId}-hint`} style={text(11, FAINT)}>
+              <div id={`${intervalId}-hint`} style={text(12, FAINT)}>
                 {copy.intervalMinutesHint}
               </div>
             )}
@@ -394,7 +420,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                   {scheduleError}
                 </div>
               ) : (
-                <div id={`${timeId}-hint`} style={text(11, FAINT)}>
+                <div id={`${timeId}-hint`} style={text(12, FAINT)}>
                   {copy.timeOfDayHint}
                 </div>
               )}
@@ -434,7 +460,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
                   );
                 })}
               </div>
-              <div style={text(11, FAINT)}>{copy.weekdaysHint}</div>
+              <div style={text(12, FAINT)}>{copy.weekdaysHint}</div>
             </div>
           </div>
         ) : (
@@ -452,7 +478,7 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
               onChange={(event) => setWebhookHeader(event.target.value)}
               style={{ ...INPUT_STYLE, maxWidth: 320 }}
             />
-            <div style={text(11, FAINT)}>{copy.webhookHint}</div>
+            <div style={text(12, FAINT)}>{copy.webhookHint}</div>
           </div>
         )}
 

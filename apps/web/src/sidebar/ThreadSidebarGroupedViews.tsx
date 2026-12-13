@@ -737,7 +737,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
           type="button"
           data-archived-exit=""
           onClick={() => setSidebarArchivedOnly(false)}
-          className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+          className="cursor-pointer rounded px-1.5 py-0.5 text-xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         >
           {t("sidebar.archived.showActive")}
         </button>
@@ -778,7 +778,7 @@ export function ThreadSidebarArchivedView(props: ThreadSidebarArchivedViewProps)
                     {card.title}
                   </span>
                   {projectLabel ? (
-                    <span className="truncate text-[11px] text-sidebar-muted-foreground">
+                    <span className="truncate text-xs text-sidebar-muted-foreground">
                       {projectLabel}
                     </span>
                   ) : null}

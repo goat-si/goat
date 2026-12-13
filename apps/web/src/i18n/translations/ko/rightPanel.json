@@ -49,5 +49,6 @@
   "rightPanel.threadNoLinkedPr": "이 스레드에 연결된 풀 리퀘스트가 없어요.",
   "rightPanel.unmuteTitle": "{title} 음소거 해제",
   "rightPanel.watchDevice": "iOS 시뮬레이터 또는 Android 에뮬레이터를 확인해요.",
-  "rightPanel.whenProject": "프로젝트가 열려 있을 때 사용할 수 있어요."
+  "rightPanel.whenProject": "프로젝트가 열려 있을 때 사용할 수 있어요.",
+  "rightPanel.workspacePanel": "작업 공간 패널"
 }

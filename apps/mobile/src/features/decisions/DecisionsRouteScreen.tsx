@@ -21,6 +21,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { AppBar } from "../../components/ui/AppBar";
@@ -149,9 +150,14 @@ function FocusedDecisionsContent(props: {
             onPress={() => navigation.navigate("SettingsDecisionInbox")}
           />
           {state.loadingRefs.length > 0 || loadingHandoff ? (
-            <Text className="text-sm text-foreground-muted">
-              {current ? gt("Checking more decisions…") : gt("Loading decisions…")}
-            </Text>
+            <View className="gap-2">
+              <Text className="text-sm text-foreground-muted">
+                {current ? gt("Checking more decisions…") : gt("Loading decisions…")}
+              </Text>
+              {current === null ? (
+                <PerceivedLatencySkeleton variant="decisions" label={gt("Loading decisions…")} />
+              ) : null}
+            </View>
           ) : null}
           {paused ? (
             <Text className="text-sm text-foreground-muted">

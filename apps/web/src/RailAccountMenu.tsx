@@ -363,7 +363,7 @@ export function RailAccountMenu({
           >
             <span
               aria-hidden
-              className="flex size-[22px] items-center justify-center rounded-full bg-muted text-muted-foreground text-[11px] font-semibold"
+              className="flex size-[22px] items-center justify-center rounded-full bg-muted text-muted-foreground text-xs font-semibold leading-none"
             >
               {initial ? <span data-rail-account-initial="">{initial}</span> : <UserRoundIcon className="size-3.5" />}
             </span>

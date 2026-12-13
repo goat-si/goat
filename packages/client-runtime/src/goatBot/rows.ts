@@ -7,6 +7,7 @@ import type {
   OrchestrationV2TurnItem,
   ThreadId,
 } from "@goat2/contracts";
+import { couldBeBotNoReplyPlaceholderPrefix, isBotNoReplyPlaceholder } from "@goat2/client";
 import * as DateTime from "effect/DateTime";
 
 import type { HtmlRenderReference } from "@goat2/shared/htmlRender";
@@ -434,13 +435,16 @@ const attachmentLabels = (
  * Reception replies to every input it reads, even when it fails, so an input stays
  * unanswered only while its reply is being written.
  */
+const isHiddenPlaceholderMessage = (item: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>) =>
+  item.streaming ? couldBeBotNoReplyPlaceholderPrefix(item.text) : isBotNoReplyPlaceholder(item.text);
+
 export function goatBotReplyingSince(input: {
   readonly visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
   readonly readers: GoatBotItemReaders;
 }): string | null {
   const answered = new Set<string>();
   for (const { item } of input.visibleTurnItems) {
-    if (item.type !== "assistant_message") continue;
+    if (item.type !== "assistant_message" || isHiddenPlaceholderMessage(item)) continue;
     const replyTo = input.readers.message(item)?.replyToKey;
     if (replyTo) answered.add(replyTo);
   }
@@ -449,7 +453,11 @@ export function goatBotReplyingSince(input: {
     const item = input.visibleTurnItems[index]?.item;
     if (item === undefined) continue;
     if (item.type === "assistant_message") {
-      if (item.text.trim().length > 0 && input.readers.message(item)?.replyToKey == null) {
+      if (
+        item.text.trim().length > 0 &&
+        !isHiddenPlaceholderMessage(item) &&
+        input.readers.message(item)?.replyToKey == null
+      ) {
         unkeyedReplyRuns.add(item.runId);
       }
       continue;
@@ -522,7 +530,7 @@ export function buildGoatBotTimeline(input: {
   // the generation both carry. A message without one cannot be matched and leaves the card shown.
   const toldGenerations = new Map<string, Set<number>>();
   for (const { item } of input.visibleTurnItems) {
-    if (item.type !== "assistant_message") continue;
+    if (item.type !== "assistant_message" || isHiddenPlaceholderMessage(item)) continue;
     const presentation = input.readers.message(item);
     if (presentation?.taskId == null || presentation.taskGeneration == null) continue;
     if (!isOutcome(presentation)) continue;
@@ -666,7 +674,7 @@ export function buildGoatBotTimeline(input: {
       continue;
     }
     if (item.type === "assistant_message") {
-      if (item.text.trim().length === 0) continue;
+      if (item.text.trim().length === 0 || isHiddenPlaceholderMessage(item)) continue;
       const presentation = input.readers.message(item);
       const hasOptions = (presentation?.options?.length ?? 0) > 0;
       const repliesToAnswer =

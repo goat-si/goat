@@ -8,6 +8,7 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "../settings/DevicesSection.tsx";
 import { SETTINGS_DEVICES_PATH, SETTINGS_PROVIDERS_PATH } from "../settings/SettingsMode.tsx";
+import "../motion/microMotion.css";
 
 const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
@@ -52,7 +53,24 @@ export function FleetDevicesTab() {
         <V1Boundary style={{ backgroundColor: "var(--background)", display: "flex", flexDirection: "column", width: "100%" }}>
           {/* Its own boundary and marker: the Fleet route's marker commits before this lazy screen (DevicesSettingsPage.tsx). */}
           <LazyRouteBoundary route="fleet-devices-screen">
-            <Suspense fallback={<div style={{ fontFamily: FONT, fontSize: 13, color: MUTED, paddingBlock: 16 }}>{tr("settings.deviceSettings.scanningPhysical")}</div>}>
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-busy="true"
+                  data-fleet-devices-loading=""
+                  style={{ display: "flex", flexDirection: "column", gap: 12, paddingBlock: 12 }}
+                >
+                  <span style={{ fontFamily: FONT, fontSize: 13, color: MUTED }}>
+                    {tr("settings.deviceSettings.scanningPhysical")}
+                  </span>
+                  <div data-goat-skeleton-delay="" aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <span className="goat2-skeleton-bar" style={{ borderRadius: 10, height: 52, width: "100%" }} />
+                    <span className="goat2-skeleton-bar" style={{ borderRadius: 10, height: 52, width: "100%" }} />
+                  </div>
+                </div>
+              }
+            >
               <DeviceSettingsScreen target={{ kind: "local" }} projectTitles={projectTitles} />
               <LazyRouteLoaded route="fleet-devices-screen" />
             </Suspense>

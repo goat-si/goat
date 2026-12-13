@@ -1,7 +1,6 @@
 //! Integration tests for PRD Part 90 Wave 90-B (`G-06` live window-stack safety,
 //! `H-08` surrogate-safe `<= 32` UTF-16 chunked typing, and PID-refcounted AX leases).
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -198,8 +197,40 @@ def ok_result(structured):
         "isError": False,
     }}
 
+def proven_screenshot():
+    # Off macOS a pixel click needs a screenshot whose window position the driver proved
+    # (target_points refuses stale_reference without one): a 500x400 picture of window 7 at 1x.
+    import base64, struct, zlib
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+    rows = b"".join(b"\x00" * 501 for _ in range(400))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 500, 400, 8, 0, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    return {{
+        "isError": False,
+        "content": [
+            {{"type": "text", "text": "window"}},
+            {{"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode("ascii")}},
+        ],
+        "structuredContent": {{
+            "pid": 42,
+            "window_id": 7,
+            "window_title": "Notes.txt",
+            "snapshot_id": "snap-w90b",
+            "window_bounds": {{"x": 0, "y": 0, "width": 500, "height": 400}},
+            "screenshot_width": 500,
+            "screenshot_height": 400,
+            "screenshot_scale": 1.0,
+            "capture_id": "cap-w90b",
+            "window_basis": {{"snapshot_id": "basis-w90b", "capture_width": 500, "capture_height": 400, "pid": 42, "window_id": 7}},
+        }},
+    }}
+
 def handle_call(name, args):
     log_event({{"tool": name, "args": args}})
+    if name == "get_window_state" and args.get("include_screenshot"):
+        return proven_screenshot()
+    if name == "set_agent_cursor_enabled":
+        return ok_result({{"session": args.get("session", "goat-host"), "enabled": bool(args.get("enabled", True))}})
     if name == "bind_app":
         return ok_result({{
             "pid": 42,
@@ -207,6 +238,12 @@ def handle_call(name, args):
             "bundle_id": "com.apple.TextEdit",
             "app_name": "TextEdit",
             "window_bounds": {{"x": 0, "y": 0, "width": 500, "height": 400}},
+        }})
+    if name == "list_apps":
+        # The app row names the program, as the macOS driver's rows do: without it a Linux bind
+        # identifies the window by /proc/42/exe and refuses this fixture's made-up pid (#5789).
+        return ok_result({{
+            "apps": [{{"pid": 42, "name": "TextEdit", "bundle_id": "com.apple.TextEdit"}}]
         }})
     if name == "list_windows":
         return ok_result({{
@@ -282,10 +319,8 @@ if "serve" in sys.argv and "--socket" in sys.argv:
 "#
     );
     let exe = dir.join("fake-wave90b-driver");
-    std::fs::write(&exe, script).expect("write fake driver");
-    let mut perms = std::fs::metadata(&exe).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&exe, perms).unwrap();
+    // Copied in by another process, so a sibling test's fork cannot make it "text file busy".
+    crate::cua::test_script::write_fake_executable(&exe, script);
     exe
 }
 
@@ -310,6 +345,24 @@ fn setup_engine(dir: &Path) -> (CuaAppEngine, PathBuf) {
     (engine, log)
 }
 
+/// Takes the screenshot whose proven basis the pixel clicks count in off macOS; macOS maps pixels
+/// to window points without one, so its path stays as it was.
+async fn prove_pixel_basis_off_mac(engine: &CuaAppEngine) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let mut ctx = wave90b_ctx(Some(AppBinding {
+        pid: 42,
+        window_id: 7,
+    }));
+    ctx.call_id = 100;
+    let shot = engine
+        .call(ctx, AppMethod::Screenshot, json!({}))
+        .await
+        .expect("screenshot with a proven window basis");
+    assert!(shot.image.is_some(), "the capture delivered its picture");
+}
+
 #[tokio::test]
 async fn window_stack_occlusion_refuses_click_not_sent_and_redacts_peer_metadata() {
     let dir = tempfile::Builder::new()
@@ -330,6 +383,7 @@ async fn window_stack_occlusion_refuses_click_not_sent_and_redacts_peer_metadata
         excluded_occluder(),
         target_window(),
     ]));
+    prove_pixel_basis_off_mac(&engine).await;
 
     let err = engine
         .call(
@@ -495,6 +549,7 @@ async fn ax_pid_leases_reuse_warm_entries_and_force_release_on_emergency_stop() 
         .await
         .expect("bind");
     engine.set_window_stack_probe(SequenceProbe::fixed(vec![target_window()]));
+    prove_pixel_basis_off_mac(&engine).await;
 
     let bound = Some(AppBinding {
         pid: 42,

@@ -14,8 +14,10 @@ export function normalizeBotBubbleText(text: string): string {
   return text.trim().replace(/\r\n?/g, "\n").replace(/\s+/g, " ");
 }
 
-const SILENT_EXACT = new Set(["nothing_to_do", "[nothing_to_do]", "no_report", "no_reply"]);
-const NO_REPLY_PHRASES = new Set([
+const SILENT_PREFIX = "[SILENT]";
+const SILENT_EXACT_LIST = ["nothing_to_do", "[nothing_to_do]", "no_report", "no_reply"] as const;
+const SILENT_EXACT = new Set<string>(SILENT_EXACT_LIST);
+const NO_REPLY_PHRASE_LIST = [
   "no response",
   "no reply",
   "no final message",
@@ -24,9 +26,47 @@ const NO_REPLY_PHRASES = new Set([
   "no reply needed",
   "응답 없음",
   "답변 없음",
-]);
+] as const;
+const NO_REPLY_PHRASES = new Set<string>(NO_REPLY_PHRASE_LIST);
 // Brackets, emphasis, quotes and closing punctuation; never backticks (a marker quoted as code is ordinary text).
 const NO_REPLY_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]+|[\s()[\]<>*_"'.!…\-—–。]+$/gu;
+const NO_REPLY_LEADING_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]+/u;
+const NO_REPLY_ALL_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]*$/u;
+const NO_REPLY_NON_SEP_WRAPPING = /[()[\]<>*."'!…—–。]/u;
+const NO_REPLY_TRAILING_SEP = /[\s_-]$/u;
+
+/** Upper bound on UTF-8 bytes held while an incomplete prefix could still become a bot no-reply placeholder. */
+export const BOT_NO_REPLY_HOLD_MAX_BYTES = 64;
+
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function isAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) > 0x7f) return false;
+  }
+  return true;
+}
 
 /**
  * Whether a bot's whole message says nothing for the person: a silent marker (`NO_REPLY`, `[SILENT]`,
@@ -37,10 +77,55 @@ const NO_REPLY_WRAPPING = /^[\s()[\]<>*_"'.!…\-—–。]+|[\s()[\]<>*_"'.!…
 export function isBotNoReplyPlaceholder(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length === 0) return false;
-  if (SILENT_EXACT.has(trimmed.toLowerCase())) return true;
-  if (trimmed === "[SILENT]" || /^\[SILENT\]\s/u.test(trimmed)) return true;
+  if (isAscii(trimmed) && SILENT_EXACT.has(trimmed.toLowerCase())) return true;
+  if (trimmed === SILENT_PREFIX || /^\[SILENT\]\s/u.test(trimmed)) return true;
   const core = trimmed.replace(NO_REPLY_WRAPPING, "").replace(/[_-]/g, " ").toLowerCase().split(/\s+/u).filter(Boolean).join(" ");
   return NO_REPLY_PHRASES.has(core);
+}
+
+function couldBeSilentPrefix(text: string): boolean {
+  const trimmed = text.trimStart();
+  if (trimmed.length === 0) return true;
+  if (trimmed.length <= SILENT_PREFIX.length) {
+    if (SILENT_PREFIX.startsWith(trimmed)) return true;
+  } else if (trimmed.startsWith(SILENT_PREFIX) && /^\s/u.test(trimmed.slice(SILENT_PREFIX.length))) {
+    return true;
+  }
+  const body = trimmed.trimEnd();
+  if (!isAscii(body)) return false;
+  const lowerBody = body.toLowerCase();
+  if (trimmed.length > body.length) {
+    return SILENT_EXACT.has(lowerBody);
+  }
+  return SILENT_EXACT_LIST.some((marker) => marker.startsWith(lowerBody));
+}
+
+function couldBeNoReplyPhrasePrefix(text: string): boolean {
+  const rest = text.replace(NO_REPLY_LEADING_WRAPPING, "");
+  if (rest.length === 0) return true;
+  const splitIdx = rest.search(NO_REPLY_NON_SEP_WRAPPING);
+  if (splitIdx >= 0) {
+    const body = rest.slice(0, splitIdx);
+    const tail = rest.slice(splitIdx);
+    if (!NO_REPLY_ALL_WRAPPING.test(tail)) return false;
+    const core = body.replace(/[_-]/g, " ").toLowerCase().split(/\s+/u).filter(Boolean).join(" ");
+    return NO_REPLY_PHRASES.has(core);
+  }
+  const coreTrimmed = rest.replace(/[_-]/g, " ").toLowerCase().split(/\s+/u).filter(Boolean).join(" ");
+  if (NO_REPLY_PHRASES.has(coreTrimmed)) return true;
+  const normalized = NO_REPLY_TRAILING_SEP.test(rest) ? `${coreTrimmed} ` : coreTrimmed;
+  return NO_REPLY_PHRASE_LIST.some((phrase) => phrase.startsWith(normalized));
+}
+
+/**
+ * Whether a streaming bot reply prefix could still end up as a whole-reply no-reply placeholder (`NO_REPLY`,
+ * `No response.`, `[SILENT] ...`, etc.). Held until the stream diverges or completes so the placeholder never
+ * flashes in chat. Host twin: goat2-host-kit `push::silence::could_be_no_reply_placeholder_prefix`.
+ */
+export function couldBeBotNoReplyPlaceholderPrefix(text: string): boolean {
+  if (isBotNoReplyPlaceholder(text)) return true;
+  if (utf8ByteLength(text) > BOT_NO_REPLY_HOLD_MAX_BYTES) return false;
+  return couldBeSilentPrefix(text) || couldBeNoReplyPhrasePrefix(text);
 }
 
 /**

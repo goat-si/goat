@@ -6,6 +6,7 @@ import type { AgentCursorPhase, AgentCursorSnapshot } from "@goat2/contracts-rs"
 import {
   isBrowserTabCursorTargetId,
   isDesktopComputerUseCursor,
+  isPhoneCursorTargetId,
 } from "../host/agentCursor.ts";
 import { ComputerUseStatusPill } from "./ComputerUseStatusPill.tsx";
 import { useCuaCopy, type ComputerUseSessionStatus, type CuaLocale } from "./cuaCopy.ts";
@@ -76,7 +77,7 @@ export function deriveThreadComputerUseStatus(input: ThreadComputerUseStatusInpu
     phase = input.cursor?.phase ?? null;
     needsYou = input.cursor?.needsYou === true;
   } else {
-    if (isBrowserTabCursorTargetId(input.cursorTargetId)) {
+    if (isBrowserTabCursorTargetId(input.cursorTargetId) || isPhoneCursorTargetId(input.cursorTargetId)) {
       return { status: null, pausedByHumanInput: false };
     }
     phase = input.cursorPhase ?? null;

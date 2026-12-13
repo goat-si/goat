@@ -43,7 +43,24 @@ import { formatShortTimestamp } from "../timestampFormat.ts";
 import { getClientSettings } from "../hooks/useSettings.ts";
 import { getSnoozeSettings } from "../generalSnoozePrefs.ts";
 import { webT } from "../i18n/index.ts";
+import { shortcutLabelForCommand } from "../keybindings.ts";
+import { getResolvedKeybindings } from "../keybindingsStore.ts";
 import { popOutThread, threadPopoutRefOf, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
+
+function activeThreadShortcutLabels(): Partial<Record<ThreadActionMenuId, string | null>> {
+  const keybindings = getResolvedKeybindings();
+  const pin = shortcutLabelForCommand(keybindings, "thread.pin");
+  const settle = shortcutLabelForCommand(keybindings, "thread.settle");
+  return {
+    find: shortcutLabelForCommand(keybindings, "chat.find"),
+    pin,
+    unpin: pin,
+    settle,
+    unsettle: settle,
+    rename: shortcutLabelForCommand(keybindings, "thread.rename"),
+    "copy-thread": shortcutLabelForCommand(keybindings, "thread.copyReference"),
+  };
+}
 
 /** GOAT 2's note on a menu item whose host command comes later (settings/MachinesSettingsPage.tsx wording). */
 export const LATER_UPDATE = "Comes with a later update";
@@ -203,6 +220,8 @@ export function threadMenuItems(
     readonly remoteThreadCommands?: boolean | null;
     /** The host forwards a remote thread's fork to its machine (host status remoteSideChatFork). */
     readonly remoteSideChatFork?: boolean | null;
+    /** True when the menu belongs to the currently active thread, so active-thread keyboard shortcuts apply. */
+    readonly isActiveThread?: boolean;
   } = {},
 ): { readonly items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>; readonly snoozePresets: ReadonlyArray<SnoozePreset> } {
   const presetSettings = options.presets ?? getSnoozeSettings().snoozePresets;
@@ -231,6 +250,7 @@ export function threadMenuItems(
     hasCompletedRun: true,
     supports: { settlement: true, autoSettleOptOut: true, snooze: true, pinning: true, titleRegeneration: true },
     snoozePresets,
+    ...(options.isActiveThread ? { shortcutLabels: activeThreadShortcutLabels() } : {}),
   });
   // GOAT 2 calls them chats (owner 2026-12-11): v1's "New thread on <branch>" reads "New chat on <branch>".
   const labelled = items.map((item) =>
@@ -397,6 +417,8 @@ export function runThreadMenuPick(
     readonly remoteThreadCommands?: boolean | null;
     /** The host forwards a remote thread's fork to its machine (host status remoteSideChatFork). */
     readonly remoteSideChatFork?: boolean | null;
+    /** True when the menu belongs to the currently active thread, so active-thread keyboard shortcuts apply. */
+    readonly isActiveThread?: boolean;
   } = {},
 ): void {
   if (card.machine && isRemoteAction(picked) && !remoteActionRuns(picked, options)) return;
@@ -592,6 +614,8 @@ export function openSidebarThreadMenu(input: {
   readonly card: ThreadCard;
   readonly position: { readonly x: number; readonly y: number };
   readonly fromSearch?: boolean;
+  /** True when the row is the currently selected active thread, enabling shortcut hints on the menu. */
+  readonly isActiveThread?: boolean;
   readonly projectGroups: ReadonlyArray<SidebarProjectSnapshot>;
   readonly scopeKeys: ReadonlyArray<string>;
   readonly setScopeKeys: (keys: ReadonlyArray<string>) => void;
@@ -631,6 +655,7 @@ export function openSidebarThreadMenu(input: {
   });
   const { items, snoozePresets } = threadMenuItems(card, new Date(), {
     ...(input.fromSearch !== undefined ? { fromSearch: input.fromSearch } : {}),
+    ...(input.isActiveThread !== undefined ? { isActiveThread: input.isActiveThread } : {}),
     projectFilter,
     fork,
     remoteThreadCommands,

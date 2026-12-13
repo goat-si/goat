@@ -45,13 +45,16 @@ describe("Media Studio page, light and dark", () => {
         const src = swatch(w / 8, h / 8, 20 + i * 50);
         return {
           id: `ml_${String(i).padStart(32, "0")}`, kind: "image", operation: "generate_image", origin: "studio",
-          provider: "openai", model: "img-1", prompt: `Sample ${i}`, aspectRatio: ratio, width: w, height: h,
+          provider: "openai", model: "gpt-image-2.6-sunburst", prompt: `Minimal studio composition ${i + 1}`, aspectRatio: ratio, width: w, height: h,
           mimeType: "image/png", sizeBytes: 1, sha256: "x", createdAtMs: 1_700_000_000_000 - i, saved: i === 1,
           inputPath: `/x/${i}.png`, fileName: `goat-image-${i}.png`, url: src, thumbUrl: src, urlsExpireAtMs: Date.now() + 3_600_000,
         };
       });
       vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
         const url = String(input);
+        if (url.endsWith("/api/media-gen/generate-image")) {
+          return new Promise<Response>(() => undefined);
+        }
         const body = url.endsWith("/api/media-gen/capabilities")
           ? {
               models: [
@@ -96,7 +99,40 @@ describe("Media Studio page, light and dark", () => {
         expect(host.querySelector('[data-media-model="grok-imagine-image"]')).toBeNull();
         expect(host.querySelectorAll("[data-media-ratio]").length).toBe(5);
         expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth + 2);
+        // Trigger an in-flight generation card so the gallery screenshot also verifies the pending shimmer card.
+        const promptInput = host.querySelector("[data-media-prompt-input]") as HTMLTextAreaElement;
+        await act(async () => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+          setter?.call(promptInput, "Architectural glass atrium at dusk");
+          promptInput.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        await act(async () => {
+          (host.querySelector("[data-media-generate]") as HTMLElement).click();
+        });
+        await expect.poll(() => host.querySelectorAll("[data-media-pending]").length).toBe(1);
         await page.screenshot({ element: host, path: `../../../.vitest/media-studio-web-${theme}.png` });
+
+        // Open lightbox to verify stage + inspector polish in both light & dark modes.
+        await act(async () => {
+          (host.querySelector('[data-media-tile="ml_00000000000000000000000000000000"]') as HTMLElement).click();
+        });
+        await expect.poll(() => document.querySelector("[data-media-lightbox]")).not.toBeNull();
+        // Wait for the open transition to reach full opacity before capturing the lightbox screenshot.
+        await expect.poll(() => {
+          const el = document.querySelector("[data-media-lightbox]");
+          return el ? Number(getComputedStyle(el).opacity) : 0;
+        }).toBeGreaterThanOrEqual(0.99);
+        await page.screenshot({ path: `../../../.vitest/media-studio-lightbox-${theme}.png` });
+        await act(async () => {
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        });
+        expect(document.querySelector("[data-media-lightbox]")).toBeNull();
+
+        // Cancel the in-flight job so the shared studio store is clean for the next theme pass.
+        await act(async () => {
+          (host.querySelector('[data-media-pending] [data-media-action="cancel"]') as HTMLElement | null)?.click();
+        });
+        await expect.poll(() => host.querySelectorAll("[data-media-pending]").length).toBe(0);
       } finally {
         await act(async () => root.unmount());
         host.remove();

@@ -26,6 +26,18 @@ vi.mock("react-native", () => ({
   Text: (props: { children?: ReactNode }) => <span>{props.children}</span>,
   View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));
+vi.mock("react-native-reanimated", () => ({
+  default: { View: (props: { children?: ReactNode }) => <div>{props.children}</div> },
+  Easing: { bezier: () => "ease", inOut: (fn: unknown) => fn, ease: "ease" },
+  ReduceMotion: { System: "system" },
+  useReducedMotion: () => true,
+  useSharedValue: (initial: number) => ({ value: initial }),
+  useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+  withRepeat: (v: unknown) => v,
+  withSequence: (...steps: ReadonlyArray<unknown>) => steps[steps.length - 1],
+  withTiming: (v: unknown) => v,
+  cancelAnimation: () => {},
+}));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => route.focused }));
 vi.mock("../../lib/appState", () => ({
   useAppActive: () => route.active && route.foreground,

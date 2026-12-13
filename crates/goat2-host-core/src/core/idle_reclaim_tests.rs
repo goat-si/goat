@@ -148,6 +148,13 @@ async fn an_unfocused_resumable_engine_is_reclaimed_and_the_next_turn_resumes_it
         Some(engine.id.as_str()),
         "the next turn resumes the same conversation"
     );
+    assert!(
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::IdleReclaimShutdown { thread_id } if thread_id == &id)),
+        "planned idle reclaim must call shutdown_for_idle_reclaim"
+    );
     t.host.shutdown().await;
 }
 

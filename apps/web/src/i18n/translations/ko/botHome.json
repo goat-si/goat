@@ -236,5 +236,10 @@
   "botHome.work.noProgress": "진행 없음 · {duration}",
   "botHome.work.queued": "대기 중",
   "botHome.work.waitingReset": "사용량 한도 초기화 대기",
-  "botHome.work.waitingResetUntil": "사용량 한도 초기화 대기 · {time}에 재개"
+  "botHome.work.waitingResetUntil": "사용량 한도 초기화 대기 · {time}에 재개",
+  "botHome.worker.stepsOne": "{count}단계",
+  "botHome.worker.stepsOther": "{count}단계",
+  "botHome.worker.stoppedAfter": "{elapsed} 후 중지함",
+  "botHome.worker.workedFor": "{elapsed} 동안 작업함",
+  "botHome.worker.workingFor": "{elapsed} 동안 작업 중"
 }

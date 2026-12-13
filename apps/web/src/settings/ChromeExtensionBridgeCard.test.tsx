@@ -1,0 +1,240 @@
+// @vitest-environment jsdom
+import { StrictMode, act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setWebLocaleForTest } from "../i18n/index.ts";
+import { ChromeExtensionBridgeCard } from "./ChromeExtensionBridgeCard.tsx";
+import type { ChromeBridgeStatusPayload } from "./chromeBridgeStore.ts";
+
+vi.mock("../host/hostHttpBase.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../host/hostHttpBase.ts")>()),
+  hostHttpBase: () => "http://127.0.0.1:4242",
+  hostAuthToken: () => "test-token",
+}));
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanup: (() => void) | null = null;
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  document.body.innerHTML = "";
+  setWebLocaleForTest(null);
+  vi.restoreAllMocks();
+});
+
+function samplePayload(overrides: Partial<ChromeBridgeStatusPayload> = {}): ChromeBridgeStatusPayload {
+  return {
+    channel: "stable",
+    hostName: "com.goat.browser_bridge",
+    os: "macos",
+    brokerState: "running",
+    wrapperExists: true,
+    wrapperPath: "~/.goat2/chrome-bridge/goat2-chrome-native-host",
+    defaultExtensionId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    allowedExtensionIds: ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+    connectedProfiles: [
+      {
+        profileKey: "work-profile",
+        profileLabel: "Work Profile",
+        browserFamily: "Google Chrome",
+        chromeVersion: "136.0.0",
+        extensionId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        extensionVersion: "0.2.0",
+        attachedTabCount: 2,
+      },
+    ],
+    browsers: [
+      {
+        browserId: "chrome",
+        displayName: "Google Chrome",
+        detected: true,
+        installed: true,
+        wrapperMatches: true,
+        ownedByOtherInstall: false,
+        needsRepair: false,
+        manifestPath: "~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.goat.browser_bridge.json",
+        extensionIds: ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+      },
+      {
+        browserId: "arc",
+        displayName: "Arc",
+        detected: true,
+        installed: false,
+        wrapperMatches: false,
+        ownedByOtherInstall: false,
+        needsRepair: false,
+        manifestPath: "~/Library/Application Support/Arc/User Data/NativeMessagingHosts/com.goat.browser_bridge.json",
+        extensionIds: [],
+      },
+    ],
+    doctorChecks: [
+      { id: "native_host_wrapper", status: "ok" },
+      { id: "native_messaging_manifests", status: "ok" },
+      { id: "host_bridge_daemon", status: "ok" },
+    ],
+    ...overrides,
+  };
+}
+
+function jsonResp(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("ChromeExtensionBridgeCard", () => {
+  it("renders connected Chrome profiles, detected browsers, and localized diagnostics", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResp(samplePayload()));
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        createElement(ChromeExtensionBridgeCard, {
+          remoteMachineId: null,
+          isAllEnvironments: false,
+          hostAvailable: true,
+          scopeGeneration: 1,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0]?.[0]).toContain("/api/browser/chrome-bridge/status");
+    expect(container.textContent).toContain("Connected (1)");
+    expect(container.textContent).toContain("Work Profile");
+    expect(container.textContent).toContain("2 tabs attached");
+    expect(container.querySelector('[data-chrome-bridge-browser-row="chrome"]')?.textContent).toContain("Installed");
+    expect(container.querySelector('[data-chrome-bridge-browser-row="arc"]')?.textContent).toContain("Not installed");
+
+    // Open diagnostics disclosure.
+    act(() => container.querySelector<HTMLButtonElement>("[data-settings-disclosure]")!.click());
+    expect(container.querySelector('[data-chrome-bridge-doctor-row="native_host_wrapper"]')?.textContent).toContain("Native host wrapper");
+  });
+
+  it("handles 409 owned_by_other_install with explicit takeover confirmation and forwards ?machine= on remote scopes", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        jsonResp(
+          samplePayload({
+            connectedProfiles: [],
+            wrapperExists: false,
+            browsers: [
+              {
+                browserId: "chrome",
+                displayName: "Google Chrome",
+                detected: true,
+                installed: true,
+                wrapperMatches: false,
+                ownedByOtherInstall: true,
+                needsRepair: false,
+                manifestPath: "~/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.goat.browser_bridge.json",
+                extensionIds: [],
+              },
+            ],
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        jsonResp(
+          {
+            error: {
+              code: "owned_by_other_install",
+              message: "Another GOAT installation owns Chrome.",
+              browsers: ["Google Chrome"],
+            },
+          },
+          409,
+        ),
+      )
+      .mockResolvedValueOnce(jsonResp(samplePayload({ connectedProfiles: [] })));
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        createElement(ChromeExtensionBridgeCard, {
+          remoteMachineId: "mac-studio",
+          isAllEnvironments: false,
+          hostAvailable: true,
+          scopeGeneration: 2,
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    expect(fetchSpy.mock.calls[0]?.[0]).toContain("/api/browser/chrome-bridge/status?machine=mac-studio");
+    expect(container.textContent).toContain("Owned by another install");
+
+    // Clicking Install triggers 409 conflict banner.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-chrome-bridge-install]")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(container.querySelector("[data-chrome-bridge-takeover-alert]")?.textContent).toContain("Google Chrome");
+
+    // Confirming Take over sends takeOver: true to the remote machine.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>("[data-chrome-bridge-takeover-confirm]")!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const thirdCall = fetchSpy.mock.calls[2];
+    expect(thirdCall?.[0]).toContain("/api/browser/chrome-bridge/install?machine=mac-studio");
+    expect(JSON.parse(String(thirdCall?.[1]?.body))).toMatchObject({ takeOver: true });
+    expect(container.querySelector("[data-chrome-bridge-takeover-alert]")).toBeNull();
+    expect(container.textContent).toContain("Installed");
+  });
+
+  it("settles cleanly without re-subscribing in an infinite loop under React StrictMode", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => jsonResp(samplePayload()));
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(ChromeExtensionBridgeCard, {
+            remoteMachineId: null,
+            isAllEnvironments: false,
+            hostAvailable: true,
+            scopeGeneration: 99,
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(container.textContent).toContain("Connected (1)");
+  });
+});

@@ -6,12 +6,13 @@ import { createContext, useContext, useState, type CSSProperties, type ReactNode
 import { useClient } from "../../host/HostProvider.tsx";
 import type { CommandBody, CommandResult } from "../../host/wire.ts";
 import { FAINT, FONT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { webT } from "../../i18n/index.ts";
 
-export const BORDER = "var(--goat2-border, #ECECEE)";
-export const SURFACE = "var(--goat2-canvas, #FFFFFF)";
-export const SUBTLE = "var(--goat2-surface-subtle, #F7F7F8)";
-export const DANGER = "var(--goat2-danger, #D83A3A)";
+export const BORDER = "var(--border-subtle, var(--goat2-border, #ECECEE))";
+export const SURFACE = "var(--surface-well, var(--goat2-canvas, #FFFFFF))";
+export const SUBTLE = "var(--surface-code-well, var(--goat2-surface-subtle, #F7F7F8))";
+export const DANGER = "var(--goat2-danger-text, var(--goat2-danger, #B42318))";
 
 export function BotCard({ title, description, busy = false, children, footer, data }: {
   title: string; description?: ReactNode; busy?: boolean; children?: ReactNode; footer?: ReactNode; data?: string;
@@ -30,7 +31,11 @@ export function BotCard({ title, description, busy = false, children, footer, da
 }
 
 export function InlineError({ children }: { children: ReactNode }) {
-  return <div role="alert" style={{ ...text(12, DANGER), marginRight: "auto" }}>{children}</div>;
+  return (
+    <div role="alert" style={{ ...text(12, DANGER), marginRight: "auto" }}>
+      {typeof children === "string" ? <HostErrorText message={children} /> : children}
+    </div>
+  );
 }
 
 export function Note({ children }: { children: ReactNode }) {

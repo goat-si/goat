@@ -1,4 +1,6 @@
 import { ProjectReadFileError } from "@goat2/contracts";
+import { webT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 
 const RAW_TAG_PATTERN = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
 const GENERIC_READ_ERROR_PREFIX = "Failed to read workspace file ";
@@ -50,9 +52,9 @@ export function formatWorkspaceFileReadError(error: unknown): string {
       !RAW_TAG_PATTERN.test(meta.message) &&
       !meta.message.startsWith(GENERIC_READ_ERROR_PREFIX)
     ) {
-      return meta.message;
+      return localizeHostError(meta.message);
     }
-    return "This file belongs to another computer that is not currently reachable.";
+    return webT("files.readError.remoteUnreachable");
   }
 
   if (
@@ -62,19 +64,19 @@ export function formatWorkspaceFileReadError(error: unknown): string {
     tag === "workspace_root_not_found" ||
     meta.code === "not_found"
   ) {
-    return "This file does not exist on this computer.";
+    return webT("files.readError.notFound");
   }
 
   if (meta.failure === "binary_file" || tag === "binary_file") {
-    return "This file is binary and cannot be shown as text.";
+    return webT("files.readError.binary");
   }
 
   if (tag === "payload_too_large" || tag === "too_large" || meta.code === "payload_too_large") {
-    return "This file is too large to display here.";
+    return webT("files.readError.tooLarge");
   }
 
   if (tag === "sensitive_path_blocked") {
-    return "Access to credential and secret files is restricted.";
+    return webT("files.readError.sensitive");
   }
 
   if (
@@ -84,7 +86,7 @@ export function formatWorkspaceFileReadError(error: unknown): string {
     tag === "resolved_path_outside_root" ||
     tag === "outside_workspace"
   ) {
-    return "Access to this path is restricted.";
+    return webT("files.readError.restricted");
   }
 
   if (
@@ -93,15 +95,15 @@ export function formatWorkspaceFileReadError(error: unknown): string {
     tag === "not_allowed" ||
     meta.code === "permission_denied"
   ) {
-    return "You do not have permission to read this file.";
+    return webT("files.readError.permissionDenied");
   }
 
   if (meta.failure === "unsupported_text_format" || tag === "unsupported_text_format") {
-    return "This file uses a text encoding that cannot be displayed.";
+    return webT("files.readError.encoding");
   }
 
   if (meta.failure === "changed_on_disk" || tag === "changed_on_disk") {
-    return "This file changed on disk. Refresh to reload it.";
+    return webT("files.readError.changedOnDisk");
   }
 
   if (
@@ -110,15 +112,15 @@ export function formatWorkspaceFileReadError(error: unknown): string {
     tag === "is_directory" ||
     tag === "not_a_file"
   ) {
-    return "This path is a folder or special file, not a regular file.";
+    return webT("files.readError.notRegularFile");
   }
 
   if (meta.operation === "realpath-workspace-root") {
-    return "The workspace folder could not be accessed.";
+    return webT("files.readError.workspaceAccess");
   }
 
   if (isReadFileError || meta.failure === "operation_failed" || tag === "operation_failed") {
-    return "This file could not be read on this computer.";
+    return webT("files.readError.generic");
   }
 
   if (
@@ -126,10 +128,10 @@ export function formatWorkspaceFileReadError(error: unknown): string {
     !RAW_TAG_PATTERN.test(meta.message) &&
     !meta.message.startsWith(GENERIC_READ_ERROR_PREFIX)
   ) {
-    return meta.message;
+    return localizeHostError(meta.message);
   }
 
-  return "This file could not be read on this computer.";
+  return webT("files.readError.generic");
 }
 
 function trimTrailingSlashes(path: string): string {

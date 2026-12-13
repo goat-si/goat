@@ -21,6 +21,7 @@ import {
   XIcon,
 } from "./helpIcons.tsx";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
+import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
 import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { closeHelpDialogs } from "./helpDialogsStore.ts";
@@ -61,6 +62,7 @@ export function ReportProblemDialog({
 }: ReportProblemDialogProps) {
   const tr = useWebT();
   const locale = useWebLocale();
+  const titleId = useId();
   const summaryId = useId();
 
   const [category, setCategory] = useState<ProblemReportCategory>("broken");
@@ -76,9 +78,16 @@ export function ReportProblemDialog({
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewFormat, setPreviewFormat] = useState<"markdown" | "json">("markdown");
   const [copied, setCopied] = useState(false);
-  const [summaryFocused, setSummaryFocused] = useState(false);
   const reqSeqRef = useRef(0);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const radioGroupRef = useRef<HTMLDivElement | null>(null);
+
+  useEscapeLayer({
+    tier: "modalDialog",
+    enabled: open,
+    claims: () => true,
+    onEscape: () => closeHelpDialogs(),
+  });
 
   if (!open) return null;
 
@@ -217,16 +226,8 @@ export function ReportProblemDialog({
   return (
     <div
       data-report-problem-dialog=""
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 55,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: "rgba(0, 0, 0, 0.36)",
-        padding: 16,
-      }}
+      className="goat2-modal-backdrop"
+      style={{ zIndex: 55 }}
       onClick={(e) => {
         if (e.target === e.currentTarget) closeHelpDialogs();
       }}
@@ -238,38 +239,22 @@ export function ReportProblemDialog({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={tr("help.report.dialogTitle")}
+        aria-labelledby={titleId}
+        className="goat2-modal-dialog"
         style={{
           width: 620,
           maxWidth: "calc(100vw - 32px)",
           maxHeight: "calc(100vh - 48px)",
-          display: "flex",
-          flexDirection: "column",
-          borderRadius: 16,
-          backgroundColor: "var(--surface-popover)",
-          border: "1px solid var(--border-bevel-inner)",
-          boxShadow: "0 20px 60px rgba(0, 0, 0, 0.24)",
-          overflow: "hidden",
-          color: "var(--fg-primary)",
         }}
       >
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            padding: "16px 20px",
-            borderBottom: "1px solid var(--border-subtle)",
-          }}
-        >
+        <div className="goat2-modal-header" style={{ alignItems: "center" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-            <BugIcon style={{ width: 18, height: 18, color: "var(--fg-muted)", flexShrink: 0 }} />
+            <BugIcon aria-hidden="true" style={{ width: 18, height: 18, color: "var(--fg-muted)", flexShrink: 0 }} />
             <div style={{ minWidth: 0 }}>
-              <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, lineHeight: "20px", color: "var(--fg-primary)" }}>
+              <h2 id={titleId} className="goat2-modal-title">
                 {tr("help.report.dialogTitle")}
               </h2>
-              <p style={{ margin: 0, fontSize: 12, lineHeight: "16px", color: "var(--fg-muted)" }}>
+              <p className="goat2-modal-description" style={{ marginTop: 1, fontSize: 12 }}>
                 {tr("help.report.dialogSubtitle")}
               </p>
             </div>
@@ -277,30 +262,17 @@ export function ReportProblemDialog({
           <button
             type="button"
             data-report-problem-close=""
+            className="goat2-modal-close"
             aria-label={tr("help.common.close")}
             onClick={closeHelpDialogs}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: 28,
-              height: 28,
-              borderRadius: 8,
-              border: "none",
-              background: "transparent",
-              color: "var(--fg-muted)",
-              cursor: "pointer",
-            }}
           >
-            <XIcon style={{ width: 16, height: 16 }} />
+            <XIcon aria-hidden="true" style={{ width: 16, height: 16 }} />
           </button>
         </div>
 
         <div
+          className="goat2-modal-body"
           style={{
-            flex: 1,
-            overflowY: "auto",
-            padding: "16px 20px",
             display: "flex",
             flexDirection: "column",
             gap: 14,
@@ -310,8 +282,8 @@ export function ReportProblemDialog({
             <span style={{ fontSize: 12, fontWeight: 500, color: "var(--fg-muted)" }}>
               {tr("help.report.categoryLabel")}
             </span>
-            <div role="radiogroup" aria-label={tr("help.report.categoryLabel")} style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {CATEGORIES.map((item) => {
+            <div ref={radioGroupRef} role="radiogroup" aria-label={tr("help.report.categoryLabel")} style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {CATEGORIES.map((item, idx) => {
                 const selected = category === item.id;
                 return (
                   <button
@@ -319,23 +291,34 @@ export function ReportProblemDialog({
                     type="button"
                     role="radio"
                     aria-checked={selected}
+                    tabIndex={selected ? 0 : -1}
                     data-report-category={item.id}
+                    className="goat2-modal-btn"
+                    data-variant={selected ? "primary" : undefined}
                     onClick={() => {
                       setCategory(item.id);
                       syncAfterChange({ category: item.id });
                     }}
+                    onKeyDown={(e) => {
+                      if (isImeComposingEvent(e)) return;
+                      let nextIdx = idx;
+                      if (e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = (idx + 1) % CATEGORIES.length;
+                      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = (idx - 1 + CATEGORIES.length) % CATEGORIES.length;
+                      else if (e.key === "Home") nextIdx = 0;
+                      else if (e.key === "End") nextIdx = CATEGORIES.length - 1;
+                      else return;
+                      e.preventDefault();
+                      const next = CATEGORIES[nextIdx];
+                      if (next) {
+                        setCategory(next.id);
+                        syncAfterChange({ category: next.id });
+                        radioGroupRef.current?.querySelector<HTMLButtonElement>(`[data-report-category="${next.id}"]`)?.focus();
+                      }
+                    }}
                     style={{
-                      height: 30,
-                      paddingInline: 11,
-                      borderRadius: 8,
-                      border: selected
-                        ? "1px solid var(--fg-primary)"
-                        : "1px solid var(--border-bevel-inner)",
-                      backgroundColor: selected ? "var(--fg-primary)" : "transparent",
-                      color: selected ? "var(--fg-on-primary)" : "var(--fg-secondary)",
+                      minHeight: 30,
+                      padding: "4px 11px",
                       fontSize: 12.5,
-                      fontWeight: selected ? 500 : 400,
-                      cursor: "pointer",
                     }}
                   >
                     {tr(item.labelKey)}
@@ -351,33 +334,24 @@ export function ReportProblemDialog({
             </label>
             <textarea
               id={summaryId}
+              autoFocus
               data-report-summary=""
+              className="goat2-modal-textarea"
               rows={4}
               maxLength={8192}
               value={summary}
               placeholder={tr("help.report.summaryPlaceholder")}
-              onFocus={() => setSummaryFocused(true)}
-              onBlur={() => setSummaryFocused(false)}
               onChange={(e) => {
                 const next = e.target.value;
                 setSummary(next);
                 syncAfterChange({ summary: next }, true);
               }}
               style={{
-                width: "100%",
-                boxSizing: "border-box",
                 resize: "vertical",
                 minHeight: 88,
                 padding: "10px 12px",
                 borderRadius: 10,
-                border: `1px solid ${summaryFocused ? "var(--fg-muted)" : "var(--border-bevel-inner)"}`,
-                boxShadow: summaryFocused ? "0 0 0 1px var(--fg-muted)" : "none",
-                outline: "none",
-                backgroundColor: "var(--surface-bevel-inner)",
-                color: "var(--fg-primary)",
-                fontSize: 13,
                 lineHeight: "19px",
-                fontFamily: "var(--font-sans)",
               }}
             />
           </div>
@@ -493,18 +467,10 @@ export function ReportProblemDialog({
             <button
               type="button"
               data-report-preview-toggle=""
+              className="goat2-modal-btn"
               disabled={busy}
               onClick={() => void handleTogglePreview()}
-              style={{
-                height: 30,
-                paddingInline: 10,
-                borderRadius: 8,
-                border: "1px solid var(--border-bevel-inner)",
-                backgroundColor: "transparent",
-                color: "var(--fg-secondary)",
-                fontSize: 12.5,
-                cursor: busy ? "default" : "pointer",
-              }}
+              style={{ minHeight: 30, padding: "4px 10px", fontSize: 12.5 }}
             >
               {busy
                 ? tr("help.report.building")
@@ -528,7 +494,7 @@ export function ReportProblemDialog({
           </div>
 
           {error ? (
-            <p role="alert" data-report-error="" style={{ margin: 0, fontSize: 12.5, color: "var(--signal-danger-text)" }}>
+            <p role="alert" data-report-error="" style={{ margin: 0, fontSize: 12.5, color: "var(--goat2-danger-text)" }}>
               {error}
             </p>
           ) : null}
@@ -601,61 +567,29 @@ export function ReportProblemDialog({
           ) : null}
         </div>
 
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            flexWrap: "wrap",
-            padding: "12px 20px",
-            borderTop: "1px solid var(--border-subtle)",
-          }}
-        >
+        <div className="goat2-modal-footer" style={{ justifyContent: "space-between" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <button
               type="button"
               data-report-download-md=""
+              className="goat2-modal-btn"
               disabled={busy}
               onClick={() => void handleDownloadMarkdown()}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                height: 32,
-                paddingInline: 11,
-                borderRadius: 8,
-                border: "1px solid var(--border-bevel-inner)",
-                backgroundColor: "transparent",
-                color: "var(--fg-primary)",
-                fontSize: 12.5,
-                cursor: busy ? "default" : "pointer",
-              }}
+              style={{ fontSize: 12.5, padding: "5px 11px" }}
             >
-              <FileTextIcon style={{ width: 14, height: 14 }} />
+              <FileTextIcon aria-hidden="true" style={{ width: 14, height: 14 }} />
               <span>{tr("help.report.downloadMd")}</span>
             </button>
 
             <button
               type="button"
               data-report-download-json=""
+              className="goat2-modal-btn"
               disabled={busy}
               onClick={() => void handleDownloadJson()}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                height: 32,
-                paddingInline: 11,
-                borderRadius: 8,
-                border: "1px solid var(--border-bevel-inner)",
-                backgroundColor: "transparent",
-                color: "var(--fg-primary)",
-                fontSize: 12.5,
-                cursor: busy ? "default" : "pointer",
-              }}
+              style={{ fontSize: 12.5, padding: "5px 11px" }}
             >
-              <DownloadIcon style={{ width: 14, height: 14 }} />
+              <DownloadIcon aria-hidden="true" style={{ width: 14, height: 14 }} />
               <span>{tr("help.report.downloadJson")}</span>
             </button>
           </div>
@@ -663,27 +597,15 @@ export function ReportProblemDialog({
           <button
             type="button"
             data-report-copy-md=""
+            className="goat2-modal-btn"
+            data-variant="primary"
             disabled={busy}
             onClick={() => void handleCopyMarkdown()}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              height: 32,
-              paddingInline: 14,
-              borderRadius: 8,
-              border: "1px solid var(--fg-primary)",
-              backgroundColor: "var(--fg-primary)",
-              color: "var(--fg-on-primary)",
-              fontSize: 13,
-              fontWeight: 500,
-              cursor: busy ? "default" : "pointer",
-            }}
           >
             {copied ? (
-              <CheckIcon style={{ width: 14, height: 14 }} />
+              <CheckIcon aria-hidden="true" style={{ width: 14, height: 14 }} />
             ) : (
-              <CopyIcon style={{ width: 14, height: 14 }} />
+              <CopyIcon aria-hidden="true" style={{ width: 14, height: 14 }} />
             )}
             <span>{copied ? tr("help.report.copied") : tr("help.report.copyMd")}</span>
           </button>

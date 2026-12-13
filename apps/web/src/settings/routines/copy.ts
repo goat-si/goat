@@ -115,6 +115,22 @@ export interface RoutinesCopy {
   readonly globalHostStatusAvailable: string;
   readonly globalHostStatusUnavailable: string;
   readonly globalHostStatusDisconnected: string;
+  readonly starters: {
+    readonly heading: string;
+    readonly useTemplate: string;
+    readonly prTriageTitle: string;
+    readonly prTriageDescription: string;
+    readonly prTriageSchedule: string;
+    readonly prTriagePrompt: string;
+    readonly morningDigestTitle: string;
+    readonly morningDigestDescription: string;
+    readonly morningDigestSchedule: string;
+    readonly morningDigestPrompt: string;
+    readonly releaseHygieneTitle: string;
+    readonly releaseHygieneDescription: string;
+    readonly releaseHygieneSchedule: string;
+    readonly releaseHygienePrompt: string;
+  };
 }
 
 export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {
@@ -245,5 +261,21 @@ export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {
     globalHostStatusAvailable: t("settings.routines.globalHostStatusAvailable", undefined, locale),
     globalHostStatusUnavailable: t("settings.routines.globalHostStatusUnavailable", undefined, locale),
     globalHostStatusDisconnected: t("settings.routines.globalHostStatusDisconnected", undefined, locale),
+    starters: {
+      heading: t("settings.routines.starters.heading", undefined, locale),
+      useTemplate: t("settings.routines.starters.useTemplate", undefined, locale),
+      prTriageTitle: t("settings.routines.starters.prTriage.title", undefined, locale),
+      prTriageDescription: t("settings.routines.starters.prTriage.description", undefined, locale),
+      prTriageSchedule: t("settings.routines.starters.prTriage.schedule", undefined, locale),
+      prTriagePrompt: t("settings.routines.starters.prTriage.prompt", undefined, locale),
+      morningDigestTitle: t("settings.routines.starters.morningDigest.title", undefined, locale),
+      morningDigestDescription: t("settings.routines.starters.morningDigest.description", undefined, locale),
+      morningDigestSchedule: t("settings.routines.starters.morningDigest.schedule", undefined, locale),
+      morningDigestPrompt: t("settings.routines.starters.morningDigest.prompt", undefined, locale),
+      releaseHygieneTitle: t("settings.routines.starters.releaseHygiene.title", undefined, locale),
+      releaseHygieneDescription: t("settings.routines.starters.releaseHygiene.description", undefined, locale),
+      releaseHygieneSchedule: t("settings.routines.starters.releaseHygiene.schedule", undefined, locale),
+      releaseHygienePrompt: t("settings.routines.starters.releaseHygiene.prompt", undefined, locale),
+    },
   };
 }

@@ -396,14 +396,14 @@ pub(super) mod windows {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
         fn QueryFullProcessImageNameW(
-            process: isize,
+            process: *mut c_void,
             flags: u32,
             exe_name: *mut u16,
             size: *mut u32,
         ) -> i32;
-        fn CloseHandle(handle: isize) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
     fn resolve_exe_basename(pid: u32) -> Option<String> {
@@ -412,7 +412,7 @@ pub(super) mod windows {
         }
         // SAFETY: public Win32 limited process image name query; handle always closed.
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if handle == 0 {
+        if handle.is_null() {
             return None;
         }
         let mut buf = [0u16; 512];

@@ -32,6 +32,7 @@
   "orchestration.section.newWithThread": "新しいセクション",
   "orchestration.section.openBoard": "ボードを開く",
   "orchestration.section.openBoardFor": "{title} のボードを開く",
+  "orchestration.section.openPrCount": "オープン中のPR {count}件",
   "orchestration.section.removeFrom": "{title} から外す",
   "orchestration.section.rename": "名前を変更",
   "orchestration.section.untitled": "無題のセクション",

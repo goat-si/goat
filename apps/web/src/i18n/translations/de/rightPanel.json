@@ -49,5 +49,6 @@
   "rightPanel.threadNoLinkedPr": "Für diesen Thread sind keine verknüpften Pull Requests verfügbar.",
   "rightPanel.unmuteTitle": "Stummschaltung von {title} aufheben",
   "rightPanel.watchDevice": "Einen iOS-Simulator oder Android-Emulator anzeigen.",
-  "rightPanel.whenProject": "Verfügbar, wenn ein Projekt geöffnet ist."
+  "rightPanel.whenProject": "Verfügbar, wenn ein Projekt geöffnet ist.",
+  "rightPanel.workspacePanel": "Arbeitsbereich-Panel"
 }

@@ -345,7 +345,7 @@ export function buildPaletteDisplayedGroups(ctx: PaletteDisplayedGroupsInput) {
           ],
         };
   const cloneDestinationBrowseGroups = browseGroups.map((group) =>
-    group.value === "directories" ? { ...group, label: "Select where to clone" } : group,
+    group.value === "directories" ? { ...group, label: webT("search.palette.selectCloneDestination") } : group,
   );
   const newProjectsRoot = newProjectFlow ? newProjectsRootFor(newProjectFlow.environmentId) : null;
   const newProjectPathPreview =
@@ -387,7 +387,7 @@ export function buildPaletteDisplayedGroups(ctx: PaletteDisplayedGroupsInput) {
       ? null
       : {
           value: "new-project-machines",
-          label: "Environments",
+          label: webT("search.palette.environments"),
           items: newProjectEnvironmentOptions.map((option) => ({
             ...buildEnvironmentItem(
               option,
@@ -398,7 +398,7 @@ export function buildPaletteDisplayedGroups(ctx: PaletteDisplayedGroupsInput) {
             ...(option.environmentId === newProjectFlow.environmentId
               ? {
                   titleTrailingContent: (
-                    <CheckIcon className="ms-auto size-4 shrink-0 text-muted-foreground/70" />
+                    <CheckIcon aria-hidden="true" className="ms-auto size-4 shrink-0 text-muted-foreground" />
                   ),
                 }
               : {}),
@@ -415,11 +415,11 @@ export function buildPaletteDisplayedGroups(ctx: PaletteDisplayedGroupsInput) {
               kind: "action",
               value: "new-project:existing",
               searchTerms: [],
-              title: "Add existing project",
-              description: "Open a folder or clone a repository",
-              icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
+              title: webT("search.palette.addExistingProject"),
+              description: webT("search.palette.addExistingProjectDesc"),
+              icon: <FolderPlusIcon aria-hidden="true" className={ITEM_ICON_CLASS} />,
               titleTrailingContent: (
-                <ChevronRightIcon className="-me-0.5 ms-auto size-4 shrink-0 text-muted-foreground/70" />
+                <ChevronRightIcon aria-hidden="true" className="-me-0.5 ms-auto size-4 shrink-0 text-muted-foreground" />
               ),
               keepOpen: true,
               run: async () => {
@@ -434,7 +434,7 @@ export function buildPaletteDisplayedGroups(ctx: PaletteDisplayedGroupsInput) {
       : [
           {
             value: "new-project-options",
-            label: "Options",
+            label: webT("search.palette.options"),
             items: [
               {
                 kind: "action",
@@ -442,13 +442,13 @@ export function buildPaletteDisplayedGroups(ctx: PaletteDisplayedGroupsInput) {
                 searchTerms: [],
                 title:
                   newProjectPublishTargets.length > 1
-                    ? "Create private repository"
-                    : `Create private repository on ${newProjectPublishTarget.definition.label}`,
+                    ? webT("search.palette.createPrivateRepo")
+                    : webT("search.palette.createPrivateRepoOn", { host: newProjectPublishTarget.definition.label }),
                 description:
                   newProjectName.length > 0
                     ? getNewProjectRepository(newProjectPublishTarget, newProjectPathPreview)
                     : (newProjectPublishTarget.owner ??
-                      `Your ${newProjectPublishTarget.definition.label} account`),
+                      webT("search.palette.yourHostAccount", { host: newProjectPublishTarget.definition.label })),
                 icon: sourceControlHostIcon(newProjectPublishTarget.definition, ITEM_ICON_CLASS),
                 titleTrailingContent: (
                   <span className="ms-auto flex items-center gap-2">

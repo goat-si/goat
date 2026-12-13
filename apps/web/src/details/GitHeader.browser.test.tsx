@@ -14,6 +14,11 @@ import { createTestForgePort, PR_OPEN } from "../forge/forgeUi.fixtures";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 
+// The publish dialog ids come from useId, so its fields are found by role and label. Each label wraps its control,
+// so the accessible name continues with the control's value ("Protocol SSH"): match the label as a prefix.
+const publishDialog = () => page.getByRole("dialog");
+const repositoryField = () => publishDialog().getByRole("textbox", { name: /^Repository/ });
+
 it("keeps git text out of the thread header", async () => {
   await page.viewport(1440, 900);
   const base = createTestForgePort({ enabled: true });
@@ -116,10 +121,10 @@ it("publishes a repository from the details card", async () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain("Publishing uses GitHub CLI"));
     await vi.waitFor(() => expect([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Next")?.disabled).toBe(false));
     await userEvent.click([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Next")!);
-    await userEvent.type(document.querySelector<HTMLInputElement>('#publish-repository-path')!, "example");
-    await userEvent.click(document.querySelector<HTMLInputElement>('input[name="publish-visibility"][value="public"]')!);
+    await userEvent.type(repositoryField(), "example");
+    await userEvent.click(publishDialog().getByRole("radio", { name: "Public" }));
     await userEvent.click([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Advanced")!);
-    await userEvent.selectOptions(document.querySelector<HTMLSelectElement>('#publish-protocol')!, "https");
+    await userEvent.selectOptions(publishDialog().getByRole("combobox", { name: /^Protocol/ }), "https");
     await userEvent.click([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Publish")!);
     await vi.waitFor(() => expect(transport.received.find((frame) => frame.type === "publish_repository")).toMatchObject({ provider: "github", repository: "owner/example", expectedAccount: "owner", visibility: "public", remoteName: "origin", protocol: "https", threadId: "t-billing" }));
     await vi.waitFor(() => expect(document.body.textContent).toContain("Resume publishing"));
@@ -155,7 +160,7 @@ it("offers a saved publish for resumption even after the remote was added", asyn
     await vi.waitFor(() => expect(document.querySelector('[role="menu"]')?.textContent).toContain("Resume publishing"));
     await userEvent.click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Resume publishing"))!);
     await vi.waitFor(() => expect(document.body.textContent).toContain("Resume publishing as owner"));
-    expect(document.querySelector<HTMLInputElement>('#publish-repository-path')?.value).toBe("owner/example");
+    await expect.element(repositoryField()).toHaveValue("owner/example");
     const resumeButton = [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Resume publishing")!;
     await vi.waitFor(() => expect(resumeButton.disabled).toBe(false));
     await userEvent.click(resumeButton);

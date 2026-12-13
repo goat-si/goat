@@ -30,6 +30,7 @@ impl AcpEngineFactory {
             fork_advertised: Arc::default(),
             turn_fork_advertised: Arc::default(),
             fork_points: Arc::default(),
+            idle_reclaimed: Arc::default(),
             strict_mcp_only_tools: None,
         }
     }

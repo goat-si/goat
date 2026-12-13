@@ -426,7 +426,7 @@ export function MemorySyncPanel({
               role="status"
               data-memory-compact-notice=""
               style={{
-                ...text(12, "var(--goat2-status-ready, #1F9D55)", 500),
+                ...text(12, INK, 500),
                 fontVariantNumeric: "tabular-nums",
               }}
             >

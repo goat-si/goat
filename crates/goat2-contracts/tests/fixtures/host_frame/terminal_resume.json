@@ -1,0 +1,10 @@
+{
+  "cursor": {
+    "epoch": 3,
+    "position": 4096
+  },
+  "resumed": true,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_resume"
+}

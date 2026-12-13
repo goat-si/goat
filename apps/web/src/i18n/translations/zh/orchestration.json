@@ -32,6 +32,7 @@
   "orchestration.section.newWithThread": "新分组",
   "orchestration.section.openBoard": "打开看板",
   "orchestration.section.openBoardFor": "打开 {title} 的看板",
+  "orchestration.section.openPrCount": "{count} 个未关闭的 PR",
   "orchestration.section.removeFrom": "从 {title} 移出",
   "orchestration.section.rename": "重命名",
   "orchestration.section.untitled": "未命名分组",

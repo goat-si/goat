@@ -12,7 +12,7 @@ import { useV1ProviderCommands } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { shallowEqual, useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { botChatCardsEqual } from "../bot-home/botChatCards.ts";
-import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
+import { INITIAL_COMPUTER_USE_STATE, couldBeBotNoReplyPlaceholderPrefix, isBotNoReplyPlaceholder, usageLimitRecovery } from "@goat2/client";
 import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../host/useDesktopAgentCursor.ts";
@@ -563,7 +563,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       if (e.kind === "user" && e.source === "system") items.push(<P.RoutineLine key={e.key} text={`${e.text} · ${clock(e.at)}`} />);
       else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
       // The thread and its folder let a file link open in the bot thread's panel, as the timeline's do.
-      else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} threadId={chatKey} cwd={effectiveThreadCwd(bot.card)} />} />);
+      else if (e.kind === "bot" && !(e.streaming ? couldBeBotNoReplyPlaceholderPrefix(e.text) : isBotNoReplyPlaceholder(e.text))) items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} threadId={chatKey} cwd={effectiveThreadCwd(bot.card)} />} />);
       // Worker threads (child entries) are tasks: the right panel lists them, the chat never shows task cards (D3/D4).
       else if (e.kind === "ask") {
         items.push(<P.AskedLine key={e.key} text={webTForLocale("botChat.askedPrefix", { summary: e.summary }, locale)} state={"· " + (e.answer ?? webTForLocale("botChat.waitingState", undefined, locale))} />);

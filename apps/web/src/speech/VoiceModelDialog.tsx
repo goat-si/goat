@@ -7,14 +7,18 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useWebT } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
 import {
   Dialog,
+  DialogClose,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogPanel,
   DialogPopup,
   DialogTitle,
 } from "../components/ui/dialog";
+import { Input } from "../components/ui/input";
 import {
   changeSpeechModel,
   fetchSpeechCatalog,
@@ -142,36 +146,48 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
           <DialogTitle>{t("voice.models.title")}</DialogTitle>
           <DialogDescription>{local ? t("voice.models.consentLocal") : t("voice.models.consentRemote")}</DialogDescription>
         </DialogHeader>
-        <DialogPanel className="flex flex-col gap-2">
-          {error ? <p role="alert" className="text-sm text-error-foreground">{error}</p> : null}
-          {busy ? <p role="status" className="text-sm text-muted-foreground">{t("voice.models.updating")}</p> : null}
+        <DialogPanel className="flex flex-col gap-3">
+          {error ? <p role="alert" className="text-xs text-[var(--goat2-danger-text)]">{error}</p> : null}
+          {busy ? <p role="status" className="text-xs text-muted-foreground">{t("voice.models.updating")}</p> : null}
           <div className="flex flex-wrap items-center gap-3 text-sm">
-            <label className="flex items-center gap-2">
-              {t("voice.models.search")}
-              <input className="rounded border px-2 py-1" value={search} onChange={(event) => setSearch(event.target.value)} />
+            <label className="flex flex-1 min-w-44 items-center gap-2 text-xs font-medium text-muted-foreground">
+              <span className="shrink-0">{t("voice.models.search")}</span>
+              <Input size="sm" value={search} onChange={(event) => setSearch(event.target.value)} />
             </label>
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={installedOnly} onChange={(event) => setInstalledOnly(event.target.checked)} />
-              {t("voice.models.downloadedOnly")}
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground">
+              <Checkbox checked={installedOnly} onCheckedChange={(checked) => setInstalledOnly(checked === true)} />
+              <span>{t("voice.models.downloadedOnly")}</span>
             </label>
           </div>
           {models.map((model) => {
             const mine = download?.modelId === model.id ? download : null;
             const percent = mine && mine.totalBytes > 0 ? Math.min(100, Math.floor((mine.downloadedBytes / mine.totalBytes) * 100)) : 0;
             return (
-              <div key={model.id} data-voice-model={model.id} className="flex items-center justify-between gap-3 border-t py-2">
+              <div key={model.id} data-voice-model={model.id} className="flex items-center justify-between gap-3 border-t border-[var(--goat2-overlay-divider)] py-2.5">
                 <div className="min-w-0">
-                  <p className="text-sm text-foreground">
+                  <p className="text-sm font-medium text-foreground">
                     {model.name}
                     {model.selected ? " " + t("voice.models.selected") : ""}
-                    {model.recommended ? <span className="ml-2 rounded-full bg-accent px-1.5 text-xs text-muted-foreground">{t("voice.models.recommended")}</span> : null}
+                    {model.recommended ? <span className="ml-2 rounded-full border border-[var(--goat2-overlay-divider)] bg-[var(--surface-code-well)] px-1.5 py-0.5 text-xs font-normal text-muted-foreground">{t("voice.models.recommended")}</span> : null}
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {model.description} · {t("voice.models.size", { size: formatModelSize(model.size) })}
                   </p>
                   {mine?.state === "downloading" ? (
-                    <div className="mt-1 flex items-center gap-2">
-                      <progress className="h-1.5 w-40" max={100} value={percent} aria-label={t("voice.models.progressLabel", { name: model.name })} />
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <div
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={percent}
+                        aria-label={t("voice.models.progressLabel", { name: model.name })}
+                        className="h-1.5 w-40 overflow-hidden rounded-full bg-[var(--surface-code-well)]"
+                      >
+                        <div
+                          className="h-full rounded-full bg-foreground transition-[width] duration-150 ease-out motion-reduce:transition-none"
+                          style={{ width: `${percent}%` }}
+                        />
+                      </div>
                       <span role="status" className="text-xs tabular-nums text-muted-foreground">
                         {t("voice.models.downloading", { percent, done: formatMegabytes(mine.downloadedBytes), total: formatMegabytes(mine.totalBytes) })}
                       </span>
@@ -179,7 +195,7 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
                   ) : mine?.state === "verifying" ? (
                     <p role="status" className="mt-1 text-xs text-muted-foreground">{t("voice.models.verifying")}</p>
                   ) : mine?.state === "failed" ? (
-                    <p role="alert" className="mt-1 text-xs text-error-foreground">{t("voice.models.failed", { error: mine.error ?? "" })}</p>
+                    <p role="alert" className="mt-1 text-xs text-[var(--goat2-danger-text)]">{t("voice.models.failed", { error: mine.error ?? "" })}</p>
                   ) : null}
                 </div>
                 <div className="flex shrink-0 gap-1">
@@ -206,6 +222,11 @@ export function VoiceModelDialog({ open, onOpenChange, local, onModelsChanged }:
             );
           })}
         </DialogPanel>
+        <DialogFooter>
+          <DialogClose render={<Button type="button" size="sm" variant="outline" />}>
+            {t("devImport.done")}
+          </DialogClose>
+        </DialogFooter>
       </DialogPopup>
     </Dialog>
   );

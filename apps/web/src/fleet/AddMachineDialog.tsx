@@ -409,6 +409,7 @@ export function AddMachineDialog({
   };
 
   const onTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (isImeComposingEvent(event)) return;
     let nextIndex = index;
     if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
     else if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
@@ -538,7 +539,12 @@ export function AddMachineDialog({
           </div>
 
           {showTabBar ? (
-            <div role="tablist" aria-label={webT("fleet.add.methodAria")} className="add-machine-tablist">
+            <div
+              role="tablist"
+              aria-label={webT("fleet.add.methodAria")}
+              className="add-machine-tablist"
+              style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}
+            >
               {tabs.map((id, index) => {
                 const selected = activeTab === id;
                 const label =

@@ -120,6 +120,8 @@ export interface ThreadActionMenuState {
   readonly canTurnIntoProject?: boolean;
   /** Absent or null hides forking, as for side chats. */
   readonly fork?: ThreadForkMenuState | null;
+  /** Optional shortcut labels displayed as muted right-aligned detail on enabled items without existing detail. */
+  readonly shortcutLabels?: Partial<Record<ThreadActionMenuId, string | null>> | undefined;
 }
 
 export interface ThreadForkMenuState {
@@ -396,7 +398,7 @@ export function buildThreadActionMenuItems(
   const items = state.globalAgent
     ? allItems.filter((item) => !GLOBAL_AGENT_HIDDEN_ACTIONS.has(item.id))
     : allItems;
-  return state.canOperate
+  const operated = state.canOperate
     ? items
     : items.map((item) =>
         threadActionRequiresOperate(item.id)
@@ -409,4 +411,22 @@ export function buildThreadActionMenuItems(
             }
           : item,
       );
+  const shortcuts = state.shortcutLabels;
+  if (!shortcuts) return operated;
+  const attachShortcuts = (
+    list: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
+  ): ContextMenuItem<ThreadActionMenuId>[] =>
+    list.map((item) => {
+      const hint = shortcuts[item.id];
+      const nextDetail =
+        !item.disabled && item.detail === undefined && typeof hint === "string" && hint.length > 0
+          ? hint
+          : item.detail;
+      return {
+        ...item,
+        ...(nextDetail !== undefined ? { detail: nextDetail } : {}),
+        ...(item.children ? { children: attachShortcuts(item.children) } : {}),
+      };
+    });
+  return attachShortcuts(operated);
 }

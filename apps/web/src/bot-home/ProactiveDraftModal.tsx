@@ -11,6 +11,9 @@ import type {
 import { sha256HexUtf8 } from "@goat2/client";
 import { useClient } from "../host/HostProvider.tsx";
 import { useWebT, webT } from "../i18n/index.ts";
+import { useLatestRef } from "../lib/useLatest.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { XIcon } from "../components/solar/index.tsx";
 import { runProactiveAction } from "./proactiveClient.ts";
 
 export interface ProactiveDraftModalProps {
@@ -66,17 +69,25 @@ export function ProactiveDraftModal({
     };
   }, [client, draft.id]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Bind Escape key to close the draft confirmation modal while idle.
+  const busyRef = useLatestRef(busy);
+  const onCloseRef = useLatestRef(onClose);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Bind Escape key to close the draft confirmation modal while idle and restore prior focus on unmount.
   useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && busy === null) {
+      if (isImeComposingEvent(event)) return;
+      if (event.key === "Escape" && busyRef.current === null) {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (previous?.isConnected) previous.focus();
+    };
+  }, [busyRef, onCloseRef]);
 
   const platformLabel =
     draft.platform === "slack"
@@ -165,19 +176,11 @@ export function ProactiveDraftModal({
   const modal = (
     <div
       data-proactive-draft-backdrop=""
+      className="goat2-modal-backdrop"
       onClick={() => {
         if (busy === null) onClose();
       }}
-      style={{
-        alignItems: "center",
-        backgroundColor: "var(--goat2-scrim)",
-        display: "flex",
-        inset: 0,
-        justifyContent: "center",
-        padding: 16,
-        position: "fixed",
-        zIndex: 80,
-      }}
+      style={{ zIndex: 80 }}
     >
       <div
         role="dialog"
@@ -185,163 +188,126 @@ export function ProactiveDraftModal({
         aria-labelledby={titleId}
         aria-describedby={noteId}
         data-proactive-draft-modal={draft.id}
+        className="goat2-modal-dialog"
         onClick={(e) => e.stopPropagation()}
-        style={{
-          backgroundColor: "var(--surface-popover)",
-          border: "1px solid var(--border-bevel-inner)",
-          borderRadius: 14,
-          boxShadow: "var(--composer-float)",
-          boxSizing: "border-box",
-          color: "var(--fg-primary)",
-          display: "flex",
-          flexDirection: "column",
-          fontFamily: "var(--font-sans)",
-          gap: 14,
-          maxWidth: 520,
-          padding: 20,
-          width: "100%",
-        }}
+        style={{ maxWidth: 520 }}
       >
-        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <h2
-            id={titleId}
-            style={{
-              color: "var(--fg-primary)",
-              fontSize: 15,
-              fontWeight: 600,
-              lineHeight: "20px",
-              margin: 0,
-            }}
-          >
-            {tr("botHome.proactive.draftModalTitle")}
-          </h2>
-          <div
-            data-proactive-draft-target=""
-            style={{
-              color: "var(--fg-muted)",
-              fontSize: 12,
-              lineHeight: "17px",
-            }}
-          >
-            {targetSummary}
+        <div className="goat2-modal-header">
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <h2 id={titleId} className="goat2-modal-title">
+              {tr("botHome.proactive.draftModalTitle")}
+            </h2>
+            <div data-proactive-draft-target="" className="goat2-modal-description">
+              {targetSummary}
+            </div>
           </div>
-        </div>
-
-        <div
-          style={{
-            backgroundColor: "var(--surface-code-well)",
-            border: "1px solid var(--border-subtle)",
-            borderRadius: 10,
-            display: "flex",
-            flexDirection: "column",
-            gap: 4,
-            padding: "10px 12px",
-          }}
-        >
-          <div
-            style={{
-              color: "var(--fg-muted)",
-              fontSize: 12,
-              fontWeight: 500,
-              lineHeight: "16px",
-            }}
-          >
-            {tr("botHome.proactive.draftSourceFrom", { author: draft.authorLabel })}
-          </div>
-          <div
-            data-proactive-draft-excerpt=""
-            style={{
-              color: "var(--fg-secondary)",
-              fontSize: 13,
-              lineHeight: "18px",
-              whiteSpace: "pre-wrap",
-            }}
-          >
-            {draft.sourceExcerpt}
-          </div>
-        </div>
-
-        <div
-          id={noteId}
-          data-proactive-draft-safety=""
-          style={{
-            color: "var(--fg-muted)",
-            fontSize: 12,
-            lineHeight: "17px",
-          }}
-        >
-          {tr("botHome.proactive.draftNeverAutoSent")}
-        </div>
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <label
-            htmlFor={textareaId}
-            style={{
-              color: "var(--fg-muted)",
-              fontSize: 12,
-              fontWeight: 500,
-              lineHeight: "16px",
-            }}
-          >
-            {tr("botHome.proactive.draftReplyLabel")}
-          </label>
-          <textarea
-            id={textareaId}
-            data-proactive-draft-textarea=""
-            value={text}
-            disabled={busy !== null}
-            onChange={(e) => setText(e.currentTarget.value)}
-            rows={4}
-            style={{
-              backgroundColor: "var(--surface-well)",
-              border: "1px solid var(--border-bevel-inner)",
-              borderRadius: 8,
-              boxSizing: "border-box",
-              color: "var(--fg-primary)",
-              fontFamily: "var(--font-sans)",
-              fontSize: 13,
-              lineHeight: "18px",
-              minHeight: 96,
-              padding: "8px 10px",
-              resize: "vertical",
-              width: "100%",
-            }}
-          />
-        </div>
-
-        {preparing ? (
-          <div role="status" style={{ color: "var(--fg-muted)", fontSize: 12, lineHeight: "16px" }}>
-            {tr("botHome.proactive.draftPreparing")}
-          </div>
-        ) : null}
-
-        {error ? (
-          <div
-            role="alert"
-            data-proactive-draft-error=""
-            style={{
-              color: "var(--signal-danger-text)",
-              fontSize: 12,
-              lineHeight: "17px",
-            }}
-          >
-            {error}
-          </div>
-        ) : null}
-
-        <div
-          style={{
-            alignItems: "center",
-            display: "flex",
-            flexWrap: "wrap",
-            gap: 8,
-            justifyContent: "flex-end",
-          }}
-        >
           <button
             type="button"
-            className="bh-button"
-            data-variant="outline"
+            className="goat2-modal-close"
+            disabled={busy !== null}
+            onClick={onClose}
+            aria-label={tr("settings.bot.cancel")}
+          >
+            <XIcon aria-hidden="true" style={{ width: 16, height: 16 }} />
+          </button>
+        </div>
+
+        <div className="goat2-modal-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div
+            style={{
+              backgroundColor: "var(--surface-code-well)",
+              border: "1px solid var(--border-subtle)",
+              borderRadius: 10,
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+              padding: "10px 12px",
+            }}
+          >
+            <div
+              style={{
+                color: "var(--fg-muted)",
+                fontSize: 12,
+                fontWeight: 500,
+                lineHeight: "16px",
+              }}
+            >
+              {tr("botHome.proactive.draftSourceFrom", { author: draft.authorLabel })}
+            </div>
+            <div
+              data-proactive-draft-excerpt=""
+              style={{
+                color: "var(--fg-secondary)",
+                fontSize: 13,
+                lineHeight: "18px",
+                whiteSpace: "pre-wrap",
+              }}
+            >
+              {draft.sourceExcerpt}
+            </div>
+          </div>
+
+          <div
+            id={noteId}
+            data-proactive-draft-safety=""
+            style={{
+              color: "var(--fg-muted)",
+              fontSize: 12,
+              lineHeight: "17px",
+            }}
+          >
+            {tr("botHome.proactive.draftNeverAutoSent")}
+          </div>
+
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <label
+              htmlFor={textareaId}
+              style={{
+                color: "var(--fg-muted)",
+                fontSize: 12,
+                fontWeight: 500,
+                lineHeight: "16px",
+              }}
+            >
+              {tr("botHome.proactive.draftReplyLabel")}
+            </label>
+            <textarea
+              id={textareaId}
+              data-proactive-draft-textarea=""
+              className="goat2-modal-textarea"
+              value={text}
+              disabled={busy !== null}
+              onChange={(e) => setText(e.currentTarget.value)}
+              rows={4}
+              style={{ minHeight: 96, resize: "vertical" }}
+            />
+          </div>
+
+          {preparing ? (
+            <div role="status" style={{ color: "var(--fg-muted)", fontSize: 12, lineHeight: "16px" }}>
+              {tr("botHome.proactive.draftPreparing")}
+            </div>
+          ) : null}
+
+          {error ? (
+            <div
+              role="alert"
+              data-proactive-draft-error=""
+              style={{
+                color: "var(--goat2-danger-text)",
+                fontSize: 12,
+                lineHeight: "17px",
+              }}
+            >
+              {error}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="goat2-modal-footer">
+          <button
+            type="button"
+            className="goat2-modal-btn"
             data-proactive-draft-discard=""
             disabled={busy !== null}
             onClick={() => void handleDiscard()}
@@ -353,8 +319,8 @@ export function ProactiveDraftModal({
           </button>
           <button
             type="button"
-            className="bh-button"
-            data-variant="quiet"
+            className="goat2-modal-btn"
+            data-variant="ghost"
             data-proactive-draft-cancel=""
             disabled={busy !== null}
             onClick={onClose}
@@ -363,27 +329,11 @@ export function ProactiveDraftModal({
           </button>
           <button
             type="button"
+            className="goat2-modal-btn"
+            data-variant="primary"
             data-proactive-draft-send=""
             disabled={!canSend}
             onClick={() => void handleSend()}
-            style={{
-              alignItems: "center",
-              appearance: "none",
-              backgroundColor: "var(--fg-primary)",
-              border: "1px solid var(--fg-primary)",
-              borderRadius: 8,
-              color: "var(--fg-on-primary)",
-              cursor: canSend ? "pointer" : "default",
-              display: "inline-flex",
-              fontFamily: "var(--font-sans)",
-              fontSize: 12,
-              fontWeight: 500,
-              justifyContent: "center",
-              lineHeight: "16px",
-              minHeight: 28,
-              opacity: canSend ? 1 : 0.5,
-              padding: "4px 12px",
-            }}
           >
             {busy === "send"
               ? tr("botHome.proactive.draftSending")

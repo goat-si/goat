@@ -64,6 +64,7 @@ import {
   applyChildStartedDraft,
   applyTextAppendUpdate,
   classifyChildCompletionWake,
+  couldBeBotNoReplyPlaceholderPrefix,
   finishToolOutputMap,
   isBotNoReplyPlaceholder,
   keepTail,
@@ -1352,6 +1353,7 @@ export function projectGoat2Thread(
   // A whole-reply placeholder ("NO_REPLY", "No response.") says nothing for the person: never a bot bubble, as on Web.
   const placeholderAnswer = (item: TurnItem) =>
     isBotThread && isKnownTurnItem(item) && item.type === "assistant_message" && isBotNoReplyPlaceholder(item.text);
+  const hidesLiveBotPlaceholder = (text: string) => isBotThread && couldBeBotNoReplyPlaceholderPrefix(text);
   // Every line is in: a carried seed the replay never passed joins now (threadProjectionUserNotified.ts).
   resultWatermarks.settle();
   const liveAfterResult = (runId: string | null) => isBotThread && resultWatermarks.hides(runId);
@@ -1371,18 +1373,25 @@ export function projectGoat2Thread(
     if (!fenced) {
       for (const [rawId, text] of Object.entries(state.streaming)) {
         const kind = state.streamKinds[rawId] ?? "assistant_text";
-        if (kind === "assistant_text" && text.trim().length > 0 && !liveAfterResult(activeRunId)) {
+        if (
+          kind === "assistant_text" &&
+          text.trim().length > 0 &&
+          !liveAfterResult(activeRunId) &&
+          !hidesLiveBotPlaceholder(text)
+        ) {
           activeStreamingTexts.push(text.trim());
         }
       }
       for (const item of Object.values(state.running)) {
-        if (
-          isKnownTurnItem(item) &&
-          item.type === "assistant_message" &&
-          item.text.trim().length > 0 &&
-          !liveAfterResult(item.runId ?? activeRunId)
-        ) {
-          activeStreamingTexts.push(item.text.trim());
+        if (isKnownTurnItem(item) && item.type === "assistant_message") {
+          const effectiveText = state.streaming[item.id] ?? item.text;
+          if (
+            effectiveText.trim().length > 0 &&
+            !liveAfterResult(item.runId ?? activeRunId) &&
+            !hidesLiveBotPlaceholder(effectiveText)
+          ) {
+            activeStreamingTexts.push(effectiveText.trim());
+          }
         }
       }
     }
@@ -1579,12 +1588,16 @@ export function projectGoat2Thread(
   const handledOutputs = new Set<string>();
   if (!fenced) {
     for (const [rawId, rItem] of Object.entries(state.running)) {
-      if (isKnownTurnItem(rItem) && rItem.type === "assistant_message" && liveAfterResult(rItem.runId ?? activeRunId)) {
+      const liveText = state.streaming[rawId];
+      if (
+        isKnownTurnItem(rItem) &&
+        rItem.type === "assistant_message" &&
+        (liveAfterResult(rItem.runId ?? activeRunId) || hidesLiveBotPlaceholder(liveText ?? rItem.text))
+      ) {
         handledStreaming.add(rawId);
         continue;
       }
       const targetId = allocId(rawId, rItem.runId ?? activeRunId);
-      const liveText = state.streaming[rawId];
       const matched = requestForItem(rItem, rItem.runId ?? activeRunId);
       let enriched: TurnItem = matched && isKnownTurnItem(rItem) && rItem.type === "user_input_request" ? { ...rItem, id: targetId, requestId: matched.opened.requestId } : targetId === rItem.id ? rItem : { ...rItem, id: targetId };
       if (liveText !== undefined && isKnownTurnItem(enriched)) {
@@ -1610,7 +1623,7 @@ export function projectGoat2Thread(
     for (const [rawId, text] of Object.entries(state.streaming)) {
       if (handledStreaming.has(rawId)) continue;
       const kind = state.streamKinds[rawId] ?? "assistant_text";
-      if (kind === "assistant_text" && liveAfterResult(activeRunId)) continue;
+      if (kind === "assistant_text" && (liveAfterResult(activeRunId) || hidesLiveBotPlaceholder(text))) continue;
       const itemId = allocId(rawId, activeRunId);
       maxOrdinal += 1;
       const base = makeBaseItem(itemId, threadId, activeRunId, maxOrdinal, "running", activeRun?.startedAt ?? effectiveUpdatedAt, null, effectiveUpdatedAt);

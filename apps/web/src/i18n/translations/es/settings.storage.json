@@ -36,6 +36,7 @@
   "settings.storage.manualCleanupUnavailable": "La limpieza manual aún no está disponible en este host.",
   "settings.storage.remotePreviewPending": "Los árboles de trabajo que esperan confirmación se confirman en {environment}.",
   "settings.storage.unavailable": "Los ajustes de almacenamiento no están disponibles en este host.",
+  "settings.storage.worktreeCleanupFailed": "No se pudieron guardar los ajustes de limpieza de worktrees.",
   "settings.storage.worktreeLocationUnavailable": "La ubicación de los árboles de trabajo aún no está disponible en este host.",
   "settings.storage.worktreeRules.description": "GOAT añade estas reglas a las instrucciones de cada agente que trabaja en un worktree gestionado por GOAT. Los hilos en el checkout compartido no las reciben.",
   "settings.storage.worktreeRules.previewLabel": "Vista previa de las reglas de agentes para worktrees",

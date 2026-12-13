@@ -403,6 +403,78 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
     expect(bridgeCalls).toContainEqual(["refresh", runtimeTabId]);
   });
 
+  it("advances auto-retry backoff across V1BrowserTab LoadFailed -> Loading -> LoadFailed transitions and resets on Success", () => {
+    vi.useFakeTimers();
+    try {
+      const failedNav = {
+        _tag: "LoadFailed" as const,
+        url: "http://localhost:4173/",
+        title: "",
+        code: -102,
+        description: "ERR_CONNECTION_REFUSED",
+      };
+      seedLoadedTab("tab-retry", { navStatus: failedNav });
+      const runtimeTabId = goat2RuntimeTabId(ref, "tab-retry");
+      const { container } = mountBrowserTab({ tabId: "tab-retry", visible: true });
+
+      const refreshCount = () =>
+        bridgeCalls.filter(([method, id]) => method === "refresh" && id === runtimeTabId).length;
+
+      expect(container.querySelector('[data-preview-auto-retry-status="server"]')).not.toBeNull();
+      expect(refreshCount()).toBe(0);
+
+      // Attempt 1 fires after 1000ms.
+      act(() => vi.advanceTimersByTime(1000));
+      expect(refreshCount()).toBe(1);
+
+      // Simulate reload -> Loading (unmounts PreviewUnreachable) -> LoadFailed again.
+      act(() => {
+        seedLoadedTab("tab-retry", {
+          navStatus: { _tag: "Loading", url: "http://localhost:4173/", title: "" },
+          loading: true,
+        });
+      });
+      expect(container.querySelector("[data-preview-unreachable]")).toBeNull();
+      act(() => {
+        seedLoadedTab("tab-retry", { navStatus: failedNav, loading: false });
+      });
+
+      // Attempt 2 fires after 1000ms.
+      act(() => vi.advanceTimersByTime(1000));
+      expect(refreshCount()).toBe(2);
+
+      // Simulate reload -> Loading -> LoadFailed again -> Attempt 3 must wait 2000ms.
+      act(() => {
+        seedLoadedTab("tab-retry", {
+          navStatus: { _tag: "Loading", url: "http://localhost:4173/", title: "" },
+          loading: true,
+        });
+      });
+      act(() => {
+        seedLoadedTab("tab-retry", { navStatus: failedNav, loading: false });
+      });
+      act(() => vi.advanceTimersByTime(1999));
+      expect(refreshCount()).toBe(2);
+      act(() => vi.advanceTimersByTime(1));
+      expect(refreshCount()).toBe(3);
+
+      // Reaching Success resets persisted backoff so a subsequent failure retries at 1000ms again.
+      act(() => {
+        seedLoadedTab("tab-retry", {
+          navStatus: { _tag: "Success", url: "http://localhost:4173/", title: "Ready" },
+          loading: false,
+        });
+      });
+      act(() => {
+        seedLoadedTab("tab-retry", { navStatus: failedNav, loading: false });
+      });
+      act(() => vi.advanceTimersByTime(1000));
+      expect(refreshCount()).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows ZoomIndicator when desktopOverlay zoomFactor changes", () => {
     seedLoadedTab("tab-1", { zoomFactor: 1 });
     const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });

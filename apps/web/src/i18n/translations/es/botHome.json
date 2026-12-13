@@ -236,5 +236,10 @@
   "botHome.work.noProgress": "Sin avances · {duration}",
   "botHome.work.queued": "En cola",
   "botHome.work.waitingReset": "Esperando el reinicio del límite de uso",
-  "botHome.work.waitingResetUntil": "Esperando el reinicio del límite de uso · se reanuda a las {time}"
+  "botHome.work.waitingResetUntil": "Esperando el reinicio del límite de uso · se reanuda a las {time}",
+  "botHome.worker.stepsOne": "{count} paso",
+  "botHome.worker.stepsOther": "{count} pasos",
+  "botHome.worker.stoppedAfter": "Detenido tras {elapsed}",
+  "botHome.worker.workedFor": "Trabajó durante {elapsed}",
+  "botHome.worker.workingFor": "Trabajando durante {elapsed}"
 }

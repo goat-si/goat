@@ -333,13 +333,7 @@ async fn dispatch_outbound_for_thread(
         return;
     }
 
-    let Some(conv) = deps
-        .managed_slack_convs
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(tid_str)
-        .cloned()
-    else {
+    let Some(conv) = deps.managed_slack_convs.get(tid_str) else {
         return;
     };
     let Ok((replies, last)) = sink.read_thread_replies(tid, conv.notified_seq).await else {
@@ -370,15 +364,8 @@ async fn dispatch_outbound_for_thread(
             break;
         }
     }
-    if all_ok
-        && let Some(e) = deps
-            .managed_slack_convs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get_mut(tid_str)
-        && e.notified_seq < last
-    {
-        e.notified_seq = last;
+    if all_ok {
+        deps.managed_slack_convs.advance(tid_str, last);
     }
     deps.managed_outbox_notify.notify_one();
 }

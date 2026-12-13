@@ -51,6 +51,7 @@ import {
 } from "../dock/requests.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { OptionRadio } from "./InboxDecisionCard";
+import { InboxInlineCardSkeleton, humanizeInboxReason } from "./InboxStates";
 import { decisionAge, type WebTranslate } from "./inboxModel";
 
 function approvalKindTitle(kind: string, t: WebTranslate): string {
@@ -212,7 +213,7 @@ export function ApprovalCardBody({
           </span>
           <span className="text-sm font-semibold text-foreground">{kindTitle}</span>
           {liveApproval.appName ? (
-            <span className="rounded-md border border-border/80 bg-background px-1.5 py-px text-2xs text-muted-foreground">
+            <span className="rounded-md border border-border/80 bg-background px-1.5 py-px text-xs text-muted-foreground">
               {liveApproval.appName}
             </span>
           ) : null}
@@ -227,7 +228,7 @@ export function ApprovalCardBody({
       </pre>
 
       {liveApproval.reason ? (
-        <p className="m-0 text-xs leading-relaxed text-muted-foreground">{liveApproval.reason}</p>
+        <p className="m-0 text-xs leading-relaxed text-muted-foreground">{humanizeInboxReason(liveApproval.reason)}</p>
       ) : null}
 
       {codeCellMeta ? (
@@ -325,15 +326,11 @@ export function HandoffCardBody({
     );
   }
   return (
-    <section data-inbox-question-card={requestId} className="goat2-inbox-card">
-      <p className="m-0 text-sm text-muted-foreground">{t("inbox.handoff.loading")}</p>
-      <div>
-        <Button size="sm" variant="outline" onClick={onOpenThread}>
-          {t("inbox.openThread")}
-          <ChevronRightIcon className="size-3.5" aria-hidden />
-        </Button>
-      </div>
-    </section>
+    <InboxInlineCardSkeleton
+      requestId={requestId}
+      message={t("inbox.handoff.loading")}
+      onOpenThread={onOpenThread}
+    />
   );
 }
 
@@ -491,15 +488,11 @@ export function QuestionCardBody({
       );
     }
     return (
-      <section data-inbox-question-card={reqId} className="goat2-inbox-card">
-        <p className="m-0 text-sm text-muted-foreground">{t("inbox.secret.loading")}</p>
-        <div>
-          <Button size="sm" variant="outline" onClick={onOpenThread}>
-            {t("inbox.openThread")}
-            <ChevronRightIcon className="size-3.5" aria-hidden />
-          </Button>
-        </div>
-      </section>
+      <InboxInlineCardSkeleton
+        requestId={reqId}
+        message={t("inbox.secret.loading")}
+        onOpenThread={onOpenThread}
+      />
     );
   }
 
@@ -588,7 +581,7 @@ export function QuestionCardBody({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground">
+          <span className="rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs font-medium text-muted-foreground">
             {activeQuestion.header || t("inbox.kind.question")}
           </span>
           {liveInput.questions.length > 1 ? (

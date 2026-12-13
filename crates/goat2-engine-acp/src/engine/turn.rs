@@ -340,9 +340,6 @@ impl ActiveTurn {
     /// and drop its `user_message` / `user_message_chunk` updates so they never feed
     /// injected-user-text handlers.
     pub(super) fn consumes_echoed_prompt(&mut self, kind: &str, update: &Value) -> bool {
-        let Some(outgoing) = self.outgoing_prompt.as_deref() else {
-            return false;
-        };
         if !matches!(kind, "user_message" | "user_message_chunk") {
             return false;
         }
@@ -353,25 +350,44 @@ impl ActiveTurn {
         if self.consumed_prompt_without_id {
             return false;
         }
-        let matches_prompt = match kind {
-            "user_message" => update
-                .get("content")
-                .and_then(Value::as_array)
-                .is_some_and(|content| content.as_slice() == outgoing),
+        let Some(outgoing) = self.outgoing_prompt.as_mut() else {
+            return false;
+        };
+        match kind {
+            "user_message" => {
+                if update
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|content| content.as_slice() == outgoing.as_slice())
+                {
+                    if let Some(id) = message_id {
+                        self.consumed_prompt_message_id = Some(id.to_owned());
+                    } else {
+                        self.consumed_prompt_without_id = true;
+                    }
+                    return true;
+                }
+                false
+            }
             "user_message_chunk" => {
-                outgoing.len() == 1 && update.get("content") == Some(&outgoing[0])
+                if outgoing
+                    .first()
+                    .is_some_and(|first| update.get("content") == Some(first))
+                {
+                    if let Some(id) = message_id {
+                        self.consumed_prompt_message_id = Some(id.to_owned());
+                    } else {
+                        outgoing.remove(0);
+                        if outgoing.is_empty() {
+                            self.consumed_prompt_without_id = true;
+                        }
+                    }
+                    return true;
+                }
+                false
             }
             _ => false,
-        };
-        if matches_prompt {
-            if let Some(id) = message_id {
-                self.consumed_prompt_message_id = Some(id.to_owned());
-            } else {
-                self.consumed_prompt_without_id = true;
-            }
-            return true;
         }
-        false
     }
 }
 
@@ -436,6 +452,16 @@ pub(super) fn merge_monotonic_token_usage(
 }
 
 impl State {
+    /// Process-bound work tracked inside [State] that stopping this session would interrupt.
+    pub(super) fn has_pending_work(&mut self, now: std::time::Instant, hold: Duration) -> bool {
+        self.turn.is_some()
+            || self.starting
+            || !self.pending.is_empty()
+            || self.wake.is_some()
+            || self.subagents.has_running()
+            || self.outliving_commands.any_live(now, hold)
+    }
+
     /// Emit `EngineEvent::TokenUsage` at most once for the active turn, clamping cumulative
     /// counters against `self.last_token_usage` so tail truncation can never make totals regress.
     pub(super) fn emit_turn_token_usage(

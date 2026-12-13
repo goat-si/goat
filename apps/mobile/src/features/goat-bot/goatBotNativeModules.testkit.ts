@@ -30,3 +30,27 @@ vi.mock("uniwind", () => ({
   withUniwind: <T,>(component: T) => component,
   useResolveClassNames: () => ({}),
 }));
+
+vi.mock("react-native-reanimated", () => {
+  const chain: { duration: () => typeof chain; reduceMotion: () => typeof chain } = {
+    duration: () => chain,
+    reduceMotion: () => chain,
+  };
+  return {
+    default: {
+      View: (props: { readonly children?: unknown }) => props.children ?? null,
+    },
+    Easing: { bezier: () => "ease", inOut: (fn: unknown) => fn, ease: "ease" },
+    FadeIn: chain,
+    FadeOut: chain,
+    ReduceMotion: { System: "system" },
+    useReducedMotion: () => true,
+    useSharedValue: (initial: number) => ({ value: initial }),
+    useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+    withRepeat: (v: unknown) => v,
+    withSequence: (...steps: ReadonlyArray<unknown>) => steps[steps.length - 1],
+    withTiming: (v: unknown) => v,
+    cancelAnimation: () => {},
+    runOnJS: <T extends (...args: never[]) => void>(fn: T) => fn,
+  };
+});

@@ -7,6 +7,7 @@ import { COMPOSER_SETTINGS_SEARCH_SPECS } from "./settingsSearchComposer.ts";
 import {
   compactSearchValue,
   normalizeSettingsQuery,
+  queryMatchesSynonym,
   tokenMatchesSearchFields,
 } from "./settingsSearchSynonyms.ts";
 
@@ -881,7 +882,10 @@ export function rankSettingsEntry(
   const searchable = [...titles, section, pageLabel, description, ...keywords, ...(english?.others ?? [])];
   const compactSearchable = searchable.map(compactSearchValue);
 
-  if (!tokens.every((token) => tokenMatchesSearchFields(token, searchable, compactSearchable))) {
+  if (
+    !tokens.every((token) => tokenMatchesSearchFields(token, searchable, compactSearchable)) &&
+    !queryMatchesSynonym(normalizedQuery, searchable, compactSearchable)
+  ) {
     return -1;
   }
 

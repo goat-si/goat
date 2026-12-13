@@ -376,6 +376,19 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
         }
     }
     // Only now does the slow client read: it gets bounded frames, a gap, and the end.
+    // The attach opens with its lifecycle frames, ahead of any output.
+    for expected in ["terminal_status", "terminal_resume"] {
+        let frame = tokio::time::timeout(Duration::from_secs(5), slow.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .0;
+        assert_eq!(frame["type"], expected, "{frame}");
+        if expected == "terminal_status" {
+            assert_eq!(frame["status"], "running", "{frame}");
+            assert_eq!(frame["live"], true, "{frame}");
+        }
+    }
     let mut delivered = 0usize;
     let mut gap = false;
     loop {
@@ -384,6 +397,7 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
             .unwrap()
             .unwrap()
             .0;
+        assert_eq!(frame["type"], "terminal_output");
         delivered += frame["data"].as_str().unwrap().len();
         gap |= frame["gap"] == true;
         if frame["cursor"]["position"].as_u64() == Some(total) {
@@ -408,6 +422,72 @@ fn resize_test_service(core: &FakeCore) -> Arc<TerminalService> {
         history_lines: 1_000,
         history_bytes: 1 << 20,
     }))
+}
+
+/// The `terminal_status` and `terminal_resume` frames one new view of `terminal_id` gets first.
+async fn lifecycle_frames(
+    service: &Arc<TerminalService>,
+    terminal_id: &str,
+    after: Option<TerminalCursor>,
+) -> (Value, Value) {
+    let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(64);
+    tokio::spawn(stream(
+        service.clone(),
+        Out {
+            frames,
+            live: Arc::new(AtomicBool::new(true)),
+            sub_id: "s".into(),
+            terminal_id: terminal_id.into(),
+            resizes: false,
+        },
+        after,
+        80,
+        24,
+    ));
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .0
+    };
+    let status = next().await;
+    let resume = next().await;
+    assert_eq!(status["type"], "terminal_status", "{status}");
+    assert_eq!(resume["type"], "terminal_resume", "{resume}");
+    (status, resume)
+}
+
+/// `resumed` (contract `terminal_resume`) is true only for a view that brought a cursor of this
+/// attach: a fresh view, or one holding another attach's cursor, starts over.
+#[tokio::test]
+async fn only_a_view_holding_this_attachs_cursor_is_told_it_resumed() {
+    let core = FakeCore::start(vec![]).await;
+    let service = resize_test_service(&core);
+    let info = service
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+
+    let (status, fresh) = lifecycle_frames(&service, &info.address, None).await;
+    assert_eq!(
+        (&status["status"], &status["live"]),
+        (&json!("running"), &json!(true))
+    );
+    assert_eq!(fresh["resumed"], false, "{fresh}");
+    let epoch = fresh["cursor"]["epoch"].as_u64().unwrap();
+
+    let held = TerminalCursor { epoch, position: 0 };
+    let (_, resumed) = lifecycle_frames(&service, &info.address, Some(held)).await;
+    assert_eq!(resumed["resumed"], true, "{resumed}");
+    assert_eq!(resumed["cursor"], json!({"epoch": epoch, "position": 0}));
+
+    let other = TerminalCursor {
+        epoch: epoch + 1,
+        position: 0,
+    };
+    let (_, other) = lifecycle_frames(&service, &info.address, Some(other)).await;
+    assert_eq!(other["resumed"], false, "{other}");
 }
 
 /// One viewer's subscription, past its first paint; `resizes` is its `resizeNotifications`

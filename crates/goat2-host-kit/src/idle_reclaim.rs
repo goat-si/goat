@@ -127,6 +127,94 @@ pub fn unfocused_ttl_from_env() -> Duration {
 pub const ACTOR_IDLE_RETENTION: Duration =
     Duration::from_secs(goat2_contracts::limits::ACTOR_IDLE_RETENTION_SECS);
 
+/// Antigravity (`agy acp`) cold-resumes with a full Go process start + `session/resume` and
+/// injects a generic restart notice on every new process. Under normal memory pressure, with no
+/// explicit machine env or caller override, keep idle Antigravity sessions warm modestly longer
+/// (still well under [goat2_contracts::limits::ENGINE_IDLE_STOP_SECS]) while re-checking every
+/// base unfocused interval so rising memory pressure still reclaims promptly.
+pub const ANTIGRAVITY_IDLE_RECLAIM_FOCUSED_SECS: u64 = 5 * 60;
+/// Unfocused Antigravity idle reclaim TTL under normal memory pressure.
+pub const ANTIGRAVITY_IDLE_RECLAIM_UNFOCUSED_SECS: u64 = 2 * 60;
+
+const DEFAULT_FOCUSED: Duration =
+    Duration::from_secs(goat2_contracts::limits::ENGINE_IDLE_RECLAIM_FOCUSED_SECS);
+const DEFAULT_UNFOCUSED: Duration =
+    Duration::from_secs(goat2_contracts::limits::ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS);
+
+/// True when either raw idle-reclaim env string parses as an explicit override (including values
+/// equal to the defaults).
+pub fn has_valid_ttl_override(raw_focused: Option<&str>, raw_unfocused: Option<&str>) -> bool {
+    [raw_focused, raw_unfocused]
+        .into_iter()
+        .flatten()
+        .any(|raw| raw.trim().parse::<u64>().is_ok())
+}
+
+/// Snapshot whether this machine's environment explicitly configured either idle-reclaim TTL.
+pub fn ttl_override_active_in_env() -> bool {
+    let focused = std::env::var("GOAT2_ENGINE_IDLE_RECLAIM_FOCUSED_SECS").ok();
+    let unfocused = std::env::var("GOAT2_ENGINE_IDLE_RECLAIM_UNFOCUSED_SECS").ok();
+    has_valid_ttl_override(focused.as_deref(), unfocused.as_deref())
+}
+
+/// True when host memory pressure is elevated/critical or overall host pressure is critical.
+/// Non-memory elevated signals (CPU/load/disk/thermal) do not force extra cold-resume churn.
+pub fn memory_pressure_active(snapshot: &crate::pressure::Snapshot) -> bool {
+    snapshot.level == crate::pressure::Level::Critical
+        || snapshot.reasons.iter().any(|reason| {
+            reason.signal == crate::pressure::Signal::Memory
+                && reason.level != crate::pressure::Level::Ok
+        })
+}
+
+/// Effective idle TTL for `driver`, plus whether the driver-specific extension applied.
+///
+/// Precedence: explicit env override > custom caller/test `base` > Antigravity extension (when
+/// memory pressure is clear) > standard defaults.
+pub fn effective_idle_ttl(
+    base: IdleTtl,
+    driver: Option<&goat2_contracts::EngineDriver>,
+    memory_pressure: bool,
+    env_overridden: bool,
+) -> (IdleTtl, bool) {
+    let uses_defaults =
+        !env_overridden && base.focused == DEFAULT_FOCUSED && base.unfocused == DEFAULT_UNFOCUSED;
+    if uses_defaults
+        && !memory_pressure
+        && driver == Some(&goat2_contracts::EngineDriver::Antigravity)
+    {
+        (
+            IdleTtl::new(
+                Duration::from_secs(ANTIGRAVITY_IDLE_RECLAIM_FOCUSED_SECS),
+                Duration::from_secs(ANTIGRAVITY_IDLE_RECLAIM_UNFOCUSED_SECS),
+            ),
+            true,
+        )
+    } else {
+        (base, false)
+    }
+}
+
+/// [idle_verdict] with driver- and memory-pressure-aware TTL tuning. When an extension applies,
+/// `CheckAgainIn` is capped to `base.unfocused` so a mid-idle memory pressure spike reclaims
+/// promptly at the next check instead of waiting out the extended window.
+pub fn idle_verdict_for_driver(
+    engine: IdleEngine,
+    idle_for: Duration,
+    base: IdleTtl,
+    driver: Option<&goat2_contracts::EngineDriver>,
+    memory_pressure: bool,
+    env_overridden: bool,
+) -> IdleVerdict {
+    let (effective, extended) = effective_idle_ttl(base, driver, memory_pressure, env_overridden);
+    match idle_verdict(engine, idle_for, effective) {
+        IdleVerdict::CheckAgainIn(left) if extended => {
+            IdleVerdict::CheckAgainIn(left.min(base.unfocused))
+        }
+        other => other,
+    }
+}
+
 fn ttl_from_env(key: &str, default_secs: u64) -> Duration {
     idle_ttl_override(
         std::env::var(key).ok().as_deref(),
@@ -245,5 +333,178 @@ mod tests {
         for unreadable in ["", "ten", "-5", "1.5", "60s"] {
             assert_eq!(idle_ttl_override(Some(unreadable), default), default);
         }
+    }
+
+    #[test]
+    fn antigravity_gets_extended_ttl_under_ok_memory_pressure_with_30s_recheck_cap() {
+        let agy = Some(&goat2_contracts::EngineDriver::Antigravity);
+        let codex = Some(&goat2_contracts::EngineDriver::Codex);
+
+        // Unfocused Antigravity under Ok memory pressure stays warm past 30s up to 120s,
+        // re-checking every 30s (base.unfocused) so pressure spikes reclaim promptly.
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, false),
+                Duration::from_secs(30),
+                TTL,
+                agy,
+                false,
+                false
+            ),
+            IdleVerdict::CheckAgainIn(Duration::from_secs(30))
+        );
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, false),
+                Duration::from_secs(100),
+                TTL,
+                agy,
+                false,
+                false
+            ),
+            IdleVerdict::CheckAgainIn(Duration::from_secs(20))
+        );
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, false),
+                Duration::from_secs(120),
+                TTL,
+                agy,
+                false,
+                false
+            ),
+            IdleVerdict::Reclaim
+        );
+
+        // Focused Antigravity stays warm up to 300s (5m) with 30s recheck cap.
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, true),
+                Duration::from_secs(120),
+                TTL,
+                agy,
+                false,
+                false
+            ),
+            IdleVerdict::CheckAgainIn(Duration::from_secs(30))
+        );
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, true),
+                Duration::from_secs(300),
+                TTL,
+                agy,
+                false,
+                false
+            ),
+            IdleVerdict::Reclaim
+        );
+
+        // Non-Antigravity drivers keep standard 30s / 120s TTL without recheck cap.
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, false),
+                Duration::from_secs(30),
+                TTL,
+                codex,
+                false,
+                false
+            ),
+            IdleVerdict::Reclaim
+        );
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, true),
+                Duration::from_secs(30),
+                TTL,
+                codex,
+                false,
+                false
+            ),
+            IdleVerdict::CheckAgainIn(Duration::from_secs(90))
+        );
+    }
+
+    #[test]
+    fn memory_pressure_env_override_and_custom_base_disable_antigravity_extension() {
+        let agy = Some(&goat2_contracts::EngineDriver::Antigravity);
+
+        // Memory pressure active -> immediately falls back to base 30s / 120s.
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, false),
+                Duration::from_secs(30),
+                TTL,
+                agy,
+                true,
+                false
+            ),
+            IdleVerdict::Reclaim
+        );
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, true),
+                Duration::from_secs(120),
+                TTL,
+                agy,
+                true,
+                false
+            ),
+            IdleVerdict::Reclaim
+        );
+
+        // Explicit env override (even equal to default 120/30) disables extension.
+        assert!(has_valid_ttl_override(Some("120"), None));
+        assert!(has_valid_ttl_override(None, Some("30")));
+        assert!(!has_valid_ttl_override(Some(" "), Some("bad")));
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, false),
+                Duration::from_secs(30),
+                TTL,
+                agy,
+                false,
+                true
+            ),
+            IdleVerdict::Reclaim
+        );
+
+        // Partial caller/test override on either axis disables extension on both axes.
+        let partial = IdleTtl::new(Duration::from_secs(60), Duration::from_secs(30));
+        assert_eq!(
+            idle_verdict_for_driver(
+                engine(true, false, false),
+                Duration::from_secs(30),
+                partial,
+                agy,
+                false,
+                false
+            ),
+            IdleVerdict::Reclaim
+        );
+
+        // Snapshot helper: only Memory Elevated/Critical or overall Critical trips memory_pressure_active.
+        let mut snap = crate::pressure::Snapshot::quiet(std::time::SystemTime::now());
+        assert!(!memory_pressure_active(&snap));
+        snap.level = crate::pressure::Level::Elevated;
+        snap.reasons.push(crate::pressure::Reason {
+            signal: crate::pressure::Signal::Disk,
+            level: crate::pressure::Level::Elevated,
+            message: "disk low".into(),
+        });
+        assert!(
+            !memory_pressure_active(&snap),
+            "non-memory elevated pressure must not cause cold-start churn"
+        );
+        snap.reasons.push(crate::pressure::Reason {
+            signal: crate::pressure::Signal::Memory,
+            level: crate::pressure::Level::Elevated,
+            message: "memory warn".into(),
+        });
+        assert!(memory_pressure_active(&snap));
+
+        let mut crit = crate::pressure::Snapshot::quiet(std::time::SystemTime::now());
+        crit.level = crate::pressure::Level::Critical;
+        assert!(memory_pressure_active(&crit));
     }
 }

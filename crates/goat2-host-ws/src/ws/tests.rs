@@ -10,6 +10,9 @@ mod phones_feed {
 mod push_budget {
     include!("push_tests.rs");
 }
+mod bot_no_reply {
+    include!("bot_no_reply_tests.rs");
+}
 use super::*;
 
 fn test_selection() -> goat2_contracts::ModelSelection {
@@ -56,6 +59,8 @@ struct Fake {
     running: std::sync::Mutex<Vec<Arc<TurnItem>>>,
     /// Streams [WsHost::live_streams] answers as ended (every other one is live).
     ended_streams: std::sync::Mutex<HashSet<u64>>,
+    /// Optional snapshot items override for [WsHost::watch_thread].
+    snapshot_items: std::sync::Mutex<Option<Vec<StreamingItem>>>,
     /// Run once right after [WsHost::watch_thread] subscribes (before the replay reads).
     on_watch: OnWatch,
     /// Run once inside [WsHost::wait_operational] (P4-B recovery cards regression tests).
@@ -247,16 +252,21 @@ impl WsHost for Fake {
                 .unwrap();
             self.lines.send(ThreadLive::Line(Arc::new(line))).unwrap();
         }
-        (
-            rx,
-            vec![StreamingItem {
-                item_id: ItemId::from("item"),
-                stream: 1,
-                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-                base: 0,
-                text: "hello".into(),
-            }],
-        )
+        let items = self
+            .snapshot_items
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| {
+                vec![StreamingItem {
+                    item_id: ItemId::from("item"),
+                    stream: 1,
+                    stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                    base: 0,
+                    text: "hello".into(),
+                }]
+            });
+        (rx, items)
     }
     fn running_items(&self, _: &ThreadId) -> Vec<Arc<TurnItem>> {
         self.running.lock().unwrap().clone()
@@ -550,6 +560,7 @@ async fn setup_with_pause(
         providers: tokio::sync::watch::channel(None).0,
         running: Default::default(),
         ended_streams: Default::default(),
+        snapshot_items: Default::default(),
         on_watch: Default::default(),
         on_wait_operational: Default::default(),
         recovery: tokio::sync::watch::channel(Some(Ok(()))).0,
@@ -4581,6 +4592,7 @@ async fn setup_served(
         providers: tokio::sync::watch::channel(None).0,
         running: Default::default(),
         ended_streams: Default::default(),
+        snapshot_items: Default::default(),
         on_watch: Default::default(),
         on_wait_operational: Default::default(),
         recovery: tokio::sync::watch::channel(Some(Ok(()))).0,

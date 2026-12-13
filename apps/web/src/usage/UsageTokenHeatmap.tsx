@@ -18,7 +18,7 @@ export interface UsageTokenHeatmapProps {
 const LONG = { cell: 11, gap: 3 } as const;
 const SHORT = { cell: 22, gap: 4 } as const;
 const SHORT_MAX_WEEKS = 10;
-const LABEL_WIDTH = 28;
+const LABEL_WIDTH = 36;
 const LEGEND_CELL = 11;
 
 const GRADE_CLASS: Readonly<Record<HeatmapGrade, string>> = {
@@ -120,8 +120,8 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
       </div>
 
       <div className="relative overflow-x-auto pb-1" ref={scrollToLatest}>
-        <div className="relative" style={{ width: LABEL_WIDTH + gridWidth, paddingTop: 16 }}>
-          <div aria-hidden className="absolute top-0 h-3 text-[10px] leading-none text-muted-foreground" style={{ left: LABEL_WIDTH }}>
+        <div className="relative" style={{ width: LABEL_WIDTH + gridWidth, paddingTop: 18 }}>
+          <div aria-hidden className="absolute top-0 h-4 text-xs leading-none text-muted-foreground" style={{ left: LABEL_WIDTH }}>
             {heatmap.months.map((marker) => (
               <span
                 key={`${marker.year}-${marker.month}`}
@@ -135,13 +135,13 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
           </div>
 
           <div className="flex">
-            <div aria-hidden className="relative shrink-0 text-[10px] leading-none text-muted-foreground" style={{ width: LABEL_WIDTH, height: gridHeight }}>
+            <div aria-hidden className="relative shrink-0 text-xs leading-none text-muted-foreground" style={{ width: LABEL_WIDTH, height: gridHeight }}>
               {[1, 3, 5].map((row) => (
                 <span
                   key={row}
                   data-usage-heatmap-weekday={row}
                   className="absolute left-0 whitespace-nowrap"
-                  style={{ top: row * step + (cell - 10) / 2 }}
+                  style={{ top: row * step + (cell - 12) / 2 }}
                 >
                   {weekdayLabel(row)}
                 </span>
@@ -218,7 +218,7 @@ export function UsageTokenHeatmap({ heatmap, metric }: UsageTokenHeatmapProps) {
         </div>
       ) : null}
 
-      <div className="flex items-center justify-end gap-1.5 text-[11px] text-muted-foreground" data-usage-heatmap-legend="">
+      <div className="flex items-center justify-end gap-1.5 text-xs text-muted-foreground" data-usage-heatmap-legend="">
         <span>{t("usage.heatmap.less")}</span>
         {GRADES.map((grade) => (
           <span key={grade} aria-hidden data-grade={grade} className={cn("rounded-[2px]", GRADE_CLASS[grade])} style={{ width: LEGEND_CELL, height: LEGEND_CELL }} />

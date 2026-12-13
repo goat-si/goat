@@ -49,5 +49,6 @@
   "rightPanel.threadNoLinkedPr": "Для этого треда нет связанных pull request.",
   "rightPanel.unmuteTitle": "Включить звук {title}",
   "rightPanel.watchDevice": "Просмотр симулятора iOS или эмулятора Android.",
-  "rightPanel.whenProject": "Доступно при открытом проекте."
+  "rightPanel.whenProject": "Доступно при открытом проекте.",
+  "rightPanel.workspacePanel": "Панель рабочего пространства"
 }

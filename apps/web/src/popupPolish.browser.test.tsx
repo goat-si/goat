@@ -287,5 +287,50 @@ describe("GOAT 2 elevated popup & overlay polish (Light Carbon & OLED Dark)", ()
     const railMore = document.querySelector<HTMLElement>("[data-rail-more-popover]")!;
     expect(getComputedStyle(railMore).backgroundColor).toBe("rgb(32, 32, 35)");
     expect(getComputedStyle(railMore).borderRadius).toBe("12px");
+
+    // FE-COLOR-RESTRAINT-01: RailMorePopover switch uses monochrome ink, never chromatic blue.
+    const railSwitch = railMore.querySelector<HTMLElement>('[data-rail-toggle="fleet"]')!;
+    expect(getComputedStyle(railSwitch).backgroundColor).toBe("rgb(241, 242, 244)");
+
+    // FE-TYPO-FLOOR-01: every section header and control inside RailMorePopover is >= 12px.
+    for (const el of railMore.querySelectorAll<HTMLElement>("section, button, span, div")) {
+      const size = Number.parseFloat(getComputedStyle(el).fontSize);
+      if (Number.isFinite(size) && size > 0) {
+        expect(size).toBeGreaterThanOrEqual(12);
+      }
+    }
+  });
+
+  it("applies GOAT 2 standalone modal grammar (.goat2-modal-backdrop/.goat2-modal-dialog) and opacity-only backdrop transitions", async () => {
+    await page.viewport(1280, 800);
+    document.documentElement.classList.remove("dark");
+    mount(
+      createElement(
+        "div",
+        { className: "goat2-modal-backdrop", "data-test-standalone-backdrop": "" },
+        createElement(
+          "div",
+          { role: "dialog", "aria-modal": "true", className: "goat2-modal-dialog", "data-test-standalone-dialog": "" },
+          createElement("div", { className: "goat2-modal-header" }, createElement("h2", { className: "goat2-modal-title" }, "Confirm action")),
+          createElement("div", { className: "goat2-modal-body" }, "Body copy"),
+          createElement("div", { className: "goat2-modal-footer" }, createElement("button", { type: "button", className: "goat2-modal-btn", "data-variant": "primary" }, "Confirm")),
+        ),
+      ),
+    );
+
+    await expect.poll(() => document.querySelector("[data-test-standalone-dialog]")).not.toBeNull();
+
+    const standaloneBackdrop = document.querySelector<HTMLElement>("[data-test-standalone-backdrop]")!;
+    const standaloneDialog = document.querySelector<HTMLElement>("[data-test-standalone-dialog]")!;
+    const title = standaloneDialog.querySelector<HTMLElement>(".goat2-modal-title")!;
+    expect(getComputedStyle(standaloneBackdrop).backgroundColor).toBe("rgba(0, 0, 0, 0.24)");
+    expect(getComputedStyle(standaloneDialog).backgroundColor).toBe("rgb(255, 255, 255)");
+    expect(getComputedStyle(standaloneDialog).borderRadius).toBe("14px");
+    expect(getComputedStyle(title).fontSize).toBe("16px");
+    expect(getComputedStyle(title).fontWeight).toBe("600");
+
+    document.documentElement.classList.add("dark");
+    expect(getComputedStyle(standaloneBackdrop).backgroundColor).toBe("rgba(0, 0, 0, 0.52)");
+    expect(getComputedStyle(standaloneDialog).backgroundColor).toBe("rgb(27, 27, 30)");
   });
 });

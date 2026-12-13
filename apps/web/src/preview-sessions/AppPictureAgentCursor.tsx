@@ -8,7 +8,9 @@ import { AgentCursor } from "@goat2/agent-cursor/dom";
 import { type TargetSize } from "@goat2/agent-cursor";
 import { useEffect, useRef, useState } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { useWebT } from "../i18n/index.ts";
 import { observeResize } from "../lib/observeResize";
+import { agentCursorActionKey, useAgentCursorModelLabel } from "../browser/agentCursorActionLabel.ts";
 import { useAgentCursorSettings } from "../browser/agentCursorSettings";
 import { subscribeHostAgentCursors, useDesktopAgentCursor } from "../browser/agentCursorStore";
 import {
@@ -28,6 +30,7 @@ export function AppPictureAgentCursor({
   readonly frame?: LiveDesktopFrame | null;
   readonly allowUnscopedFallback?: boolean;
 }) {
+  const t = useWebT();
   const client = useOptionalHostClient();
   const settings = useAgentCursorSettings(client);
   const { snapshot: liveSnapshot, activeAgentCount } = useDesktopAgentCursor(threadId, runId);
@@ -42,6 +45,7 @@ export function AppPictureAgentCursor({
         allowUnscopedFallback,
       })
     : liveSnapshot;
+  const modelLabel = useAgentCursorModelLabel(client, threadId, snapshot?.identity.runId ?? (runId || null));
   const box = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState<TargetSize>({ width: 0, height: 0 });
 
@@ -67,6 +71,8 @@ export function AppPictureAgentCursor({
 
   if (!settings.showAgentCursor) return null;
   const reducedMotion = settings.reduceMotion === "on" ? true : settings.reduceMotion === "off" ? false : undefined;
+  const actionKey = agentCursorActionKey(snapshot?.action);
+  const actionLabel = actionKey ? t(actionKey) : null;
   return (
     <div ref={box} aria-hidden="true" data-app-picture-agent-cursor="" className="pointer-events-none absolute inset-0 overflow-hidden">
       <AgentCursor
@@ -74,6 +80,8 @@ export function AppPictureAgentCursor({
         size={size}
         surface="browser"
         showLabel={settings.nameLabel === "always" || activeAgentCount >= 2}
+        actionLabel={actionLabel}
+        modelLabel={modelLabel}
         {...(reducedMotion === undefined ? {} : { reducedMotion })}
       />
     </div>

@@ -444,7 +444,7 @@ export function SecretsSettingsMain({ store }: SecretsSettingsMainProps = {}) {
                         }}
                       >
                         <span>{copy.scopes[scopeItem]}</span>
-                        <span style={text(11, active ? MUTED : FAINT)}>{counts[scopeItem]}</span>
+                        <span style={text(12, active ? MUTED : FAINT)}>{counts[scopeItem]}</span>
                       </button>
                     );
                   })}

@@ -15,10 +15,12 @@ import { FolderIcon } from "./components/solar";
 import { MiddleTruncate } from "./components/ui/middle-truncate";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem, WorkspaceBreadcrumbSeparator, WorkspaceBreadcrumbText } from "./components/WorkspaceBreadcrumb";
 import { V1Boundary } from "./V1Boundary";
+import { useWebT } from "./i18n/index.ts";
 import { HintTooltip } from "./HintTooltip.tsx";
 
 export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onOpenThread }: { project: string; title: string; parent?: { threadId: string; title: string } | null; launchedBy?: { readonly threadId: string; readonly title?: string | null; readonly threadTitle?: string | null } | null; onOpenThread?: (id: string) => void }) {
-  const effectiveParent = parent ?? (launchedBy?.threadId ? { threadId: launchedBy.threadId, title: launchedBy.title ?? launchedBy.threadTitle ?? "Parent thread" } : null);
+  const t = useWebT();
+  const effectiveParent = parent ?? (launchedBy?.threadId ? { threadId: launchedBy.threadId, title: launchedBy.title ?? launchedBy.threadTitle ?? t("thread.breadcrumb.parentFallback") } : null);
   const showParent = effectiveParent !== null && onOpenThread !== undefined;
   return (
     <V1Boundary data-thread-header="" style={{ display: "flex", flex: "1 1 0%", minWidth: 0 }}>
@@ -26,7 +28,7 @@ export function ThreadHeaderBreadcrumb({ project, title, parent, launchedBy, onO
           project and title shrink to nothing and only the "/" between them stays, a stray mark after the logo. It stays in
           the accessibility tree (the thread's heading, the parent thread button) and shows again while it holds focus. */}
       <div className="@container/thread-header flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
-        <WorkspaceBreadcrumb ariaLabel="Thread breadcrumb" className="flex-1 overflow-clip [overflow-clip-margin:2px] @max-[4rem]/thread-header:opacity-0 @max-[4rem]/thread-header:focus-within:opacity-100">
+        <WorkspaceBreadcrumb ariaLabel={t("thread.breadcrumb.aria")} className="flex-1 overflow-clip [overflow-clip-margin:2px] @max-[4rem]/thread-header:opacity-0 @max-[4rem]/thread-header:focus-within:opacity-100">
           {project ? (
             <>
               <WorkspaceBreadcrumbItem className={showParent ? "max-w-[min(12rem,25%)] shrink" : "max-w-1/2 shrink"}>

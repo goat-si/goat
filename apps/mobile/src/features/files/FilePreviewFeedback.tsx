@@ -1,6 +1,7 @@
 import { View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { AppText as Text } from "../../components/ui/AppText";
 import { cn } from "../../lib/cn";
 
@@ -15,6 +16,11 @@ export function FilePreviewLoading(props: {
         props.background === "card" ? "bg-card" : "bg-sheet",
       )}
     >
+      <PerceivedLatencySkeleton
+        variant="code-file"
+        label={props.message}
+        className="max-w-[360px]"
+      />
       <AppActivityIndicator />
       <Text className="text-center text-sm text-foreground-muted">{props.message}</Text>
     </View>

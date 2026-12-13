@@ -1,6 +1,8 @@
 {
   "thread.agentActivityLoading": "エージェントのアクティビティを読み込み中…",
   "thread.agentActivityUnavailable": "エージェントのアクティビティを表示できません",
+  "thread.breadcrumb.aria": "スレッドのパンくずリスト",
+  "thread.breadcrumb.parentFallback": "親スレッド",
   "thread.cancel": "キャンセル",
   "thread.cancelEditing": "編集をキャンセル",
   "thread.clearSessionFailed": "セッションをクリアできませんでした。",

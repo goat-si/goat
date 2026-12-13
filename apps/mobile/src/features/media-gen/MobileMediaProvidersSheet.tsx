@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { Pressable, ScrollView, Switch, TextInput, View } from "react-native";
+import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
 import type { MediaProviderStatus } from "@goat2/client";
 import { AppText } from "../../components/ui/AppText";
 import { Sheet } from "../../components/ui/Sheet";
 import { useSafeGT } from "../../i18n/safeGT";
+import { sanitizeMobileMediaError } from "./displayFormat";
 import type { MobileMediaStudioController } from "./useMobileMediaStudio";
 
 export function MobileMediaProvidersSheet({
@@ -28,7 +30,13 @@ export function MobileMediaProvidersSheet({
     try {
       await controller.toggleProvider(p.provider, !p.enabled);
     } catch (err) {
-      setErrorText(err instanceof Error ? err.message : gt("Could not update provider"));
+      setErrorText(
+        sanitizeMobileMediaError(
+          err instanceof Error ? err.message : null,
+          gt("Could not update provider"),
+          gt,
+        ),
+      );
     }
     setBusyProvider(null);
   }
@@ -42,7 +50,13 @@ export function MobileMediaProvidersSheet({
       await controller.saveProviderKey(provider, raw);
       setDraftKeys((prev) => ({ ...prev, [provider]: "" }));
     } catch (err) {
-      setErrorText(err instanceof Error ? err.message : gt("Could not save API key"));
+      setErrorText(
+        sanitizeMobileMediaError(
+          err instanceof Error ? err.message : null,
+          gt("Could not save API key"),
+          gt,
+        ),
+      );
     }
     setBusyProvider(null);
   }
@@ -53,7 +67,13 @@ export function MobileMediaProvidersSheet({
     try {
       await controller.deleteProviderKey(provider);
     } catch (err) {
-      setErrorText(err instanceof Error ? err.message : gt("Could not remove API key"));
+      setErrorText(
+        sanitizeMobileMediaError(
+          err instanceof Error ? err.message : null,
+          gt("Could not remove API key"),
+          gt,
+        ),
+      );
     }
     setBusyProvider(null);
   }
@@ -82,7 +102,9 @@ export function MobileMediaProvidersSheet({
             value={p.enabled}
             disabled={busy}
             accessibilityLabel={p.displayName}
-            onValueChange={() => { void onToggle(p); }}
+            onValueChange={() => {
+              void onToggle(p);
+            }}
           />
         </View>
         {isByok ? (
@@ -93,24 +115,31 @@ export function MobileMediaProvidersSheet({
               autoCorrect={false}
               value={keyVal}
               editable={!busy}
-              placeholder={p.hasStoredKey ? gt("Replace key") : (p.secretName ?? gt("API key"))}
+              accessibilityLabel={gt("{name} API key", { name: p.displayName })}
+              placeholder={p.hasStoredKey ? gt("Replace key") : gt("Enter API key")}
               onChangeText={(text) => setDraftKeys((prev) => ({ ...prev, [p.provider]: text }))}
-              className="flex-1 rounded-lg border border-border bg-card px-2.5 py-2 font-sans text-xs text-foreground"
+              className="flex-1 rounded-lg border border-border bg-card px-2.5 py-2 font-sans text-base text-foreground"
             />
             <Pressable
               accessibilityRole="button"
+              hitSlop={6}
               disabled={busy || keyVal.trim().length === 0}
-              onPress={() => { void onSaveKey(p.provider); }}
-              className="rounded-lg border border-border bg-card px-3 py-2 active:opacity-70 disabled:opacity-40"
+              onPress={() => {
+                void onSaveKey(p.provider);
+              }}
+              className="rounded-lg border border-border bg-card px-3 py-2.5 active:opacity-70 disabled:opacity-40"
             >
               <AppText className="font-sans text-xs text-foreground">{gt("Save")}</AppText>
             </Pressable>
             {p.hasStoredKey ? (
               <Pressable
                 accessibilityRole="button"
+                hitSlop={6}
                 disabled={busy}
-                onPress={() => { void onDeleteKey(p.provider); }}
-                className="rounded-lg border border-border bg-card px-3 py-2 active:opacity-70 disabled:opacity-40"
+                onPress={() => {
+                  void onDeleteKey(p.provider);
+                }}
+                className="rounded-lg border border-border bg-card px-3 py-2.5 active:opacity-70 disabled:opacity-40"
               >
                 <AppText className="font-sans text-xs text-foreground">{gt("Remove")}</AppText>
               </Pressable>
@@ -124,11 +153,27 @@ export function MobileMediaProvidersSheet({
   return (
     <Sheet title={gt("Providers")} onClose={onClose}>
       <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerClassName="gap-3 p-4">
-        <AppText className="font-sans text-xs text-foreground-muted">{gt("Only enabled and ready providers appear in the model picker.")}</AppText>
-        {errorText ? <AppText className="font-sans text-xs text-danger-foreground">{errorText}</AppText> : null}
+        <AppText className="font-sans text-xs text-foreground-muted">
+          {gt("Only enabled and ready providers appear in the model picker.")}
+        </AppText>
+        {errorText ? (
+          <Animated.View
+            entering={FadeIn.duration(140).reduceMotion(ReduceMotion.System)}
+            className="rounded-xl border border-border bg-card-alt px-3 py-2.5"
+          >
+            <AppText className="font-sans text-xs text-foreground">{errorText}</AppText>
+          </Animated.View>
+        ) : null}
+        {localProviders.length === 0 && byokProviders.length === 0 ? (
+          <AppText className="py-4 text-center font-sans text-sm text-foreground-muted">
+            {gt("No media providers are available on this host.")}
+          </AppText>
+        ) : null}
         {localProviders.length > 0 ? (
           <View className="gap-2">
-            <AppText className="px-1 font-sans text-xs text-foreground-muted">{gt("Subscription & local")}</AppText>
+            <AppText className="px-1 font-sans text-xs text-foreground-muted">
+              {gt("Subscription & local")}
+            </AppText>
             {localProviders.map(renderProvider)}
           </View>
         ) : null}

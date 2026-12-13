@@ -319,54 +319,61 @@ describe("Checkpoint Rollback guards (ordinal, tail window, non-git, unresolved,
           resolveVcsDiff = resolve;
         }),
     );
-
-    await act(async () => {
-      root.render(
-        createElement(HostProvider, {
-          value: { client, now: () => new Date(), desktop: false, build: null },
-          children: createElement(V1I18n, {
-            children: createElement(V1ThreadTimeline, {
-              threadId: card.id,
-              lines,
-              streaming: {},
-              cwd: "/repo",
-              history: { hasOlder: true, loading: false, onLoadOlder: vi.fn() },
-              onOpenThread: vi.fn(),
+    // Checkpoints load only for a thread whose card this client has; the 300 ms hidden window counts from there, so
+    // fake timers keep it independent of how long a loaded CI machine takes to render 12 turns.
+    await vi.waitFor(() => expect(client.getSnapshot().state.cards[card.id]).toBeDefined());
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        root.render(
+          createElement(HostProvider, {
+            value: { client, now: () => new Date(), desktop: false, build: null },
+            children: createElement(V1I18n, {
+              children: createElement(V1ThreadTimeline, {
+                threadId: card.id,
+                lines,
+                streaming: {},
+                cwd: "/repo",
+                history: { hasOlder: true, loading: false, onLoadOlder: vi.fn() },
+                onOpenThread: vi.fn(),
+              }),
             }),
-          }),
-        } as Parameters<typeof HostProvider>[0]),
-      );
-      await new Promise((r) => setTimeout(r, 30));
-    });
-
-    // Before vcsDiff resolves: ZERO "Edit from here" buttons (cannot falsely map Turn 41 -> Turn 1 or Turn 0).
-    expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
-
-    await act(async () => { await new Promise((r) => setTimeout(r, 350)); });
-    const loadingButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
-    expect(loadingButtons.length).toBeGreaterThan(0);
-    expect([...loadingButtons].every((button) => button.getAttribute("aria-disabled") === "true" && !button.disabled)).toBe(true);
-
-    // Resolve vcsDiff with real host turns 0 and 41..52.
-    await act(async () => {
-      resolveVcsDiff?.({
-        scope: "turn",
-        state: "ready",
-        files: [],
-        totals: { count: 0, additions: 0, deletions: 0 },
-        turns: [
-          { turn: 0, runId: null, status: "ready", capturedAt: "2026-12-01T00:00:00.000Z", files: { count: 0, additions: 0, deletions: 0 } },
-          ...Array.from({ length: 12 }, (_, idx) => ({
-            turn: 41 + idx,
-            runId: `r-${41 + idx}`,
-            status: "ready" as const,
-            capturedAt: `2026-12-01T00:${String(idx).padStart(2, "0")}:05.000Z`,
-            files: { count: 0, additions: 0, deletions: 0 },
-          })),
-        ],
+          } as Parameters<typeof HostProvider>[0]),
+        );
+        await vi.advanceTimersByTimeAsync(30);
       });
-      await new Promise((r) => setTimeout(r, 30));
-    });
+
+      // Before vcsDiff resolves: ZERO "Edit from here" buttons (cannot falsely map Turn 41 -> Turn 1 or Turn 0).
+      expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(350); });
+      const loadingButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
+      expect(loadingButtons.length).toBeGreaterThan(0);
+      expect([...loadingButtons].every((button) => button.getAttribute("aria-disabled") === "true" && !button.disabled)).toBe(true);
+
+      // Resolve vcsDiff with real host turns 0 and 41..52.
+      await act(async () => {
+        resolveVcsDiff?.({
+          scope: "turn",
+          state: "ready",
+          files: [],
+          totals: { count: 0, additions: 0, deletions: 0 },
+          turns: [
+            { turn: 0, runId: null, status: "ready", capturedAt: "2026-12-01T00:00:00.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+            ...Array.from({ length: 12 }, (_, idx) => ({
+              turn: 41 + idx,
+              runId: `r-${41 + idx}`,
+              status: "ready" as const,
+              capturedAt: `2026-12-01T00:${String(idx).padStart(2, "0")}:05.000Z`,
+              files: { count: 0, additions: 0, deletions: 0 },
+            })),
+          ],
+        });
+        await vi.advanceTimersByTimeAsync(30);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
 
     // First visible turn (u-41) predates visible predecessor (Turn 40 is off-window), so only u-42..u-52 (11 buttons) map,
     // and the first button (u-42) targets Turn 41 — NEVER Turn 1 or Turn 0.
