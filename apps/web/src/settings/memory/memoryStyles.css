@@ -21,11 +21,12 @@
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
   :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn) {
-  transition: background-color 150ms ease, transform 120ms ease;
+  transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
   :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn):hover:not(:disabled) {
+  transition-duration: 0ms;
   background-color: var(--goat2-surface-muted, #F3F3F3);
 }
 
@@ -36,17 +37,63 @@
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
   .memory-danger-btn {
-  transition: background-color 150ms ease, transform 120ms ease;
+  transition: background-color 90ms ease-out, opacity 90ms ease-out, transform 90ms ease-out;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
   .memory-danger-btn:hover:not(:disabled) {
+  transition-duration: 0ms;
   background-color: color-mix(in srgb, var(--goat2-danger, #D83A3A) 8%, transparent);
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
   .memory-danger-btn:active:not(:disabled) {
   transform: translateY(1px);
+}
+
+/* CSS-driven hover/focus-within highlight for Memory current/history fact rows */
+:is([data-memory-current-line], [data-memory-history-line]) {
+  background-color: var(--goat2-surface-subtle, #FAFAFA);
+  transition: background-color 90ms ease-out;
+}
+
+:is([data-memory-current-line], [data-memory-history-line]):is(:hover, :focus-within) {
+  transition-duration: 0ms;
+  background-color: var(--goat2-surface-muted, #F3F3F3);
+}
+
+:is([data-memory-current-line], [data-memory-history-line]) .memory-danger-btn {
+  opacity: 0.78;
+}
+
+:is([data-memory-current-line], [data-memory-history-line]):is(:hover, :focus-within) .memory-danger-btn {
+  opacity: 1;
+}
+
+/* Neutral entity-kind filter chips inside MemoryFileTree */
+.memory-entity-pill {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--goat2-border, #ECECEC);
+  background-color: var(--goat2-surface, #FFFFFF);
+  color: var(--goat2-muted, #595D66);
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.memory-entity-pill[aria-pressed="true"] {
+  border-color: var(--goat2-border-strong, #DADADA);
+  background-color: var(--goat2-surface-muted, #F3F3F3);
+  color: var(--goat2-ink, #111215);
+  font-weight: 600;
 }
 
 @keyframes memory-skeleton-pulse {
@@ -86,7 +133,7 @@
 .memory-wysiwyg-canvas {
   outline: none;
   min-height: 290px;
-  font-family: "SF Pro", system-ui, -apple-system, sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   font-size: 13.5px;
   line-height: 1.62;
   color: var(--goat2-ink, #111215);
@@ -226,7 +273,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-    :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn) {
+    :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn, .memory-danger-btn),
+  :is([data-memory-current-line], [data-memory-history-line]) {
     transition: none;
   }
 

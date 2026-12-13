@@ -136,7 +136,13 @@ const rows: ReadonlyArray<{ pane: Pane; titleKey: WebTranslationKey; description
   { pane: "full-disk-access", titleKey: "settings.permissions.row.fullDiskAccess.title" },
   { pane: "microphone", titleKey: "settings.permissions.row.microphone.title" },
 ];
-export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpenComputerUse?: () => void } = {}) {
+export function PermissionsSettingsMain({
+  onOpenComputerUse,
+  embedded = false,
+}: {
+  readonly onOpenComputerUse?: () => void;
+  readonly embedded?: boolean | undefined;
+} = {}) {
   const t = useWebT();
   const client = useClient();
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -348,8 +354,8 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       command: "gnome-control-center sound",
     },
   ];
-  return <div data-settings-page="permissions" data-permissions-platform={platform} style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
-    <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 28px 48px" }}>
+  return <div data-settings-page="permissions" data-permissions-platform={platform} style={{ background: "var(--surface-well, var(--goat2-canvas, white))", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, ...(embedded ? {} : { overflow: "auto" }) }}>
+    <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: embedded ? "20px 28px 48px" : "28px 28px 48px" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 16 }}>
         <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{t("settings.permissions.title")}</h1>
         {enabled ? (
@@ -376,7 +382,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
         <div style={{ minWidth: 0 }}><div style={text(13, INK, 500)}>{t("settings.permissions.computerUseLink.title")}</div><div style={text(12, MUTED)}>{t("settings.permissions.computerUseLink.description")}</div></div>
         <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>{t("settings.permissions.computerUseLink.open")}</button>
       </div>}
-      {error && <p role="alert" style={text(13, MUTED)}>{error}</p>}
+      {error && <p role="alert" style={text(13, "var(--goat2-danger-text, var(--goat2-danger, #B42318))")}>{error}</p>}
       {grants?.enabled === false && <p data-permissions-disabled="" style={text(13, MUTED)}>{t("settings.permissions.disabled")}</p>}
       {grants?.needsRestart === true && <p role="status" data-permissions-restart="" style={text(13, "var(--goat2-status-warn, #C27A0E)")}>{platform === "macos" ? t("settings.permissions.restartRequired", { app: grants.grantee?.name ?? "GOAT 2" }) : t("settings.computerUse.summary.restartGeneric")}</p>}
       {grants?.diagnosticReason?.trim() && <p role="status" data-permissions-diagnostic="" style={text(12, MUTED)}>{t("settings.permissions.helperDiagnostic", { reason: grants.diagnosticReason.trim() })}</p>}
@@ -400,7 +406,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
                 <div style={text(13, INK, 500)}>{row.title}</div>
                 <div style={text(12, MUTED)}>{row.description}</div>
                 {row.status ? <div style={text(12, MUTED)}>{row.status}</div> : null}
-                <code style={{ ...text(11, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}>{row.uri}</code>
+                <code style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}>{row.uri}</code>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
                 {!hasMacOnlyOpenSystemSettings ? (
@@ -435,7 +441,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
                 <div style={text(13, INK, 500)}>{row.title}</div>
                 <div style={text(12, MUTED)}>{row.description}</div>
                 {row.status ? <div style={text(12, MUTED)}>{row.status}</div> : null}
-                <code data-permissions-command={row.id} style={{ ...text(11, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}>{row.command}</code>
+                <code data-permissions-command={row.id} style={{ ...text(12, MUTED), fontFamily: "var(--font-mono, ui-monospace, monospace)", overflowWrap: "anywhere" }}>{row.command}</code>
               </div>
               {canCopyClipboard ? (
                 <button

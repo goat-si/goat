@@ -24,6 +24,7 @@
   "settings.devices.lanTimeout": "Cet ordinateur n'a pas commencé à accepter les connexions sur ce réseau à temps. Réessayez d'associer un appareil.",
   "settings.devices.lastSeenAgo": "Dernière activité {time}",
   "settings.devices.linkCopied": "Lien copié. Ouvrez-le sur votre téléphone avant l’expiration du code.",
+  "settings.devices.loading": "Chargement des paramètres des appareils…",
   "settings.devices.overviewSubtitle": "Connectez vos iPhone, iPad, appareils Android, simulateurs et mobiles appairés.",
   "settings.devices.pairDevice": "Appairer un appareil",
   "settings.devices.pairedAgo": "Appairé {time}",

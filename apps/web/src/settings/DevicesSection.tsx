@@ -21,7 +21,7 @@ import { OnboardingDiagnosticsBanner } from "./onboarding/OnboardingDiagnosticsB
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
-const FONT = '"SF Pro", system-ui, sans-serif';
+const FONT = 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Inter", system-ui, sans-serif)';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const FAINT = "var(--goat2-faint, #8F8F8F)";
@@ -104,20 +104,29 @@ function since(at: string, now: number, locale: WebLocale): string {
   return Math.abs(hours) < 48 ? ago.format(hours, "hour") : ago.format(Math.round(hours / 24), "day");
 }
 
+function formatPlatformLabel(raw: string): string {
+  const lower = raw.trim().toLowerCase();
+  if (lower === "ios") return "iOS";
+  if (lower === "ipados") return "iPadOS";
+  if (lower === "android") return "Android";
+  if (lower === "macos") return "macOS";
+  return raw;
+}
+
 function phoneLine(phone: PhoneRow, now: number, locale: WebLocale, webT: WebTranslate): string {
   const seen = phone.connected
     ? webT("settings.devices.connectedNow")
     : phone.lastSeenAt === undefined
       ? webT("settings.devices.pairedAgo", { time: since(phone.pairedAt, now, locale) })
       : webT("settings.devices.lastSeenAgo", { time: since(phone.lastSeenAt, now, locale) });
-  return `${phone.platform} · ${seen}`;
+  return `${formatPlatformLabel(phone.platform)} · ${seen}`;
 }
 
 function Phone() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
-      <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" fill="none" stroke={INK} strokeWidth="1.5" />
-      <path d="M10.5 18.5h3" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" />
+      <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" fill="none" stroke={INK} strokeWidth="1.75" />
+      <path d="M10.5 18.5h3" fill="none" stroke={INK} strokeWidth="1.75" strokeLinecap="round" />
     </svg>
   );
 }
@@ -129,7 +138,7 @@ function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; 
       <Phone />
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
         <div style={t(13, 18, INK, 500)}>{webT("settings.devices.wantsToConnect", { name: pairing.name })}</div>
-        <div style={t(12, 16, MUTED)}>{webT("settings.devices.acceptCodeDetail", { platform: pairing.platform })}</div>
+        <div style={t(12, 16, MUTED)}>{webT("settings.devices.acceptCodeDetail", { platform: formatPlatformLabel(pairing.platform) })}</div>
       </div>
       <div aria-label={webT("settings.devices.pairingCodeAria")} style={{ ...t(20, 24, INK, 600), fontVariantNumeric: "tabular-nums", letterSpacing: 2 }}>{`${pairing.code.slice(0, 3)} ${pairing.code.slice(3)}`}</div>
       <button type="button" disabled={busy} onClick={() => onAnswer(false)} style={{ ...BUTTON, ...t(13, 16, MUTED), opacity: busy ? 0.5 : 1 }}>{webT("settings.devices.decline")}</button>

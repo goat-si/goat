@@ -22,6 +22,7 @@ import {
   type SettingsMachineScopeContextValue,
 } from "../settingsScope.tsx";
 import { emitSettingsScopeToast } from "../settingsScopeToast.ts";
+import { SettingsSkeleton } from "../SettingsPageShell.tsx";
 
 export type ScopedMemorySettingsPatch = Pick<
   HostSettingsUpdatePatch,
@@ -229,7 +230,7 @@ export function MemoryRemoteScopeView() {
     <V1Boundary
       data-settings-page="memory"
       style={{
-        backgroundColor: "var(--background)",
+        backgroundColor: "var(--surface-well, var(--background))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -260,9 +261,12 @@ export function MemoryRemoteScopeView() {
         <SettingsScopeSentence compact />
 
         {status === "loading" ? (
-          <div role="status" data-memory-remote-loading="" style={text(13, MUTED)}>
-            {webT("settings.memory.scoped.loading", { target: targetLabel })}
-          </div>
+          <SettingsSkeleton
+            compact
+            rows={3}
+            dataAttr={{ "data-memory-remote-loading": "" }}
+            label={webT("settings.memory.scoped.loading", { target: targetLabel })}
+          />
         ) : status === "unavailable" ? (
           <div role="status" data-memory-remote-unavailable="" style={CARD_STYLE}>
             <span style={text(13, MUTED)}>

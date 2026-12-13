@@ -17,6 +17,7 @@ import {
   type MarkdownSourceMap,
 } from "./memoryMarkdownCodec.ts";
 import { evaluateFileSize, needsShrinkConfirmation } from "./memoryViewModel.ts";
+import { dreamStageLabel } from "./memoryPageHelpers.ts";
 import "./memoryStyles.css";
 
 export interface MemoryEditConflict {
@@ -263,7 +264,7 @@ export function MemoryEditor({
         >
           <SparklesIcon size={14} />
           <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 500)}>
-            {webT("settings.memory.file.dreamInProgress", { stage: activeDreamStage })}
+            {webT("settings.memory.file.dreamInProgress", { stage: dreamStageLabel(activeDreamStage, webT) })}
           </span>
         </div>
       ) : null}

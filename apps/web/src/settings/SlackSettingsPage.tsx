@@ -42,9 +42,8 @@ export type {
 
 const SCOPED_STYLES = `
 [data-settings-page="slack"] :is(button, input, select, a, pre, [role="switch"], [role="radio"]):focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, #2F6FED) !important; outline-offset: 2px !important;
+  outline: 2px solid var(--goat2-focus-ring, var(--signal-needs, #0169CC)) !important; outline-offset: 2px !important;
 }
-[data-settings-page="slack"] button:hover:not(:disabled) { filter: brightness(0.97); }
 [data-settings-page="slack"] [data-danger-button]:hover:not(:disabled) {
   background-color: color-mix(in srgb, var(--goat2-danger, #D83A3A) 8%, transparent);
 }`;
@@ -577,7 +576,7 @@ export function SlackSettingsPage({
                     {config?.hasSigningSecret ? (
                       <span data-credential-stored="signingSecret" style={pillStyle("neutral")}>{t("settings.slack.credential.stored")}</span>
                     ) : (
-                      <span style={text(11, FAINT)}>{t("settings.slack.credentials.signingSecret.hint")}</span>
+                      <span style={text(12, FAINT)}>{t("settings.slack.credentials.signingSecret.hint")}</span>
                     )}
                   </div>
                   {signingSecretOpen ? (
@@ -838,7 +837,7 @@ export function SlackSettingsPage({
   );
 
   return (
-    <div data-settings-page="slack" data-channel-settings-surface="" style={{ backgroundColor: "var(--goat2-canvas, #FFFFFF)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+    <div data-settings-page="slack" data-channel-settings-surface="" style={{ backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
       <style>{SCOPED_STYLES}</style>
       <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px 48px", ...colGap(0) }}>
         <header style={{ ...colGap(4), marginBottom: 18 }}>

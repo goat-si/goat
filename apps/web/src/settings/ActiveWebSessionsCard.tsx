@@ -14,6 +14,7 @@ import {
 } from "../onboarding/phoneSignKeyBindsStore.ts";
 import { INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { RefreshCwIcon, ShieldCheckIcon, TriangleAlertIcon } from "../solarEntry.ts";
+import { SettingsSkeleton } from "./SettingsPageShell.tsx";
 import {
   CARD_STYLE,
   CardHeader,
@@ -239,9 +240,12 @@ export function ActiveWebSessionsCard() {
       ) : null}
 
       {snap.phase === "loading" && snap.sessions.length === 0 ? (
-        <div data-web-sessions-loading="" style={text(12, MUTED)}>
-          {webT("settings.account.webSessionsLoading")}
-        </div>
+        <SettingsSkeleton
+          compact
+          rows={2}
+          label={webT("settings.account.webSessionsLoading")}
+          dataAttr={{ "data-web-sessions-loading": "" }}
+        />
       ) : snap.sessions.length === 0 ? (
         <div
           data-web-sessions-empty=""

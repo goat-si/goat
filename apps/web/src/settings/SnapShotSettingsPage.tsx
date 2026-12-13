@@ -242,7 +242,7 @@ function ToggleSwitch({
   );
 }
 
-export function SnapShotSettingsMain() {
+export function SnapShotSettingsMain({ embedded = false }: { readonly embedded?: boolean | undefined } = {}) {
   const imeForm = useImeSafeFormProps();
   const locale = useWebLocale();
   const t = useWebT();
@@ -310,10 +310,17 @@ export function SnapShotSettingsMain() {
       : { labelKey: "settings.snapshots.shortcutStatus.notRegistered", tone: "warn" };
 
   return (
-    <div data-settings-page="snap-shot" style={PAGE_SHELL}>
-      <div style={PAGE_COLUMN}>
+    <div
+      data-settings-page="snap-shot"
+      style={embedded ? { ...PAGE_SHELL, overflow: "visible", flex: "none" } : PAGE_SHELL}
+    >
+      <div style={embedded ? { ...PAGE_COLUMN, padding: "8px min(28px, 5vw) 48px" } : PAGE_COLUMN}>
         <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{t("settings.snapshots.title")}</h1>
+          {embedded ? (
+            <h2 style={{ ...text(18, INK, 600), margin: 0 }}>{t("settings.snapshots.title")}</h2>
+          ) : (
+            <h1 style={{ ...text(20, INK, 600), margin: 0 }}>{t("settings.snapshots.title")}</h1>
+          )}
           <p style={{ ...text(13, MUTED), margin: 0 }}>
             {t("settings.snapshots.description")}
           </p>
@@ -605,7 +612,16 @@ export function SnapShotSettingsMain() {
                 <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
                   <span style={{ ...text(12, INK, 500), ...MONO_TEXT }}>{ui.lastCapture.filename}</span>
                   <StatusPill label={formatByteSize(ui.lastCapture.byteLength, locale)} tone="info" />
-                  <StatusPill label={ui.lastCapture.mode} tone="muted" />
+                  <StatusPill
+                    label={
+                      ui.lastCapture.mode === "window"
+                        ? t("settings.snapshots.mode.window")
+                        : ui.lastCapture.mode === "interactive"
+                          ? t("settings.snapshots.mode.interactive")
+                          : ui.lastCapture.mode
+                    }
+                    tone="muted"
+                  />
                 </div>
                 {ui.lastCapture.context && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 3, borderTop: `1px solid ${LINE}`, paddingTop: 8 }}>

@@ -12,6 +12,7 @@
   "settings.appearance.agentThemes.saveError": "Could not update host setting: {reason}",
   "settings.appearance.agentThemes.saving": "Saving…",
   "settings.appearance.agentThemes.title": "Agent theme changes",
+  "settings.appearance.agentThemes.unknownError": "Unknown error",
   "settings.appearance.botFold.description": "Shows long bot answers shortened, with Show more to open them. Off shows every answer in full.",
   "settings.appearance.botFold.title": "Fold long bot answers",
   "settings.appearance.chatWidth.comfortable": "Comfortable",

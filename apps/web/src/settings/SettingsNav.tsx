@@ -1,6 +1,6 @@
 // 5-group · 15-page Settings sidebar + universal `← Back to [prev] (Esc)` (IA-RULE-03/04).
 // Uses unified 1.75px monochrome SVG glyphs, bilingual `/` & `⌘K` search, and calm consumer-desktop rhythm.
-import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { scrollToSettingsTarget, setV1Location } from "../surfaces.ts";
 import { XIcon } from "../solarEntry.ts";
@@ -197,6 +197,31 @@ function scheduleTargetScroll(targetId: string, samePage: boolean): void {
   pendingScrollFrame = window.requestAnimationFrame(tick);
 }
 
+function highlightSearchMatch(label: string, rawQuery: string): ReactNode {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return label;
+  const tokens = trimmed.split(/\s+/).filter((token) => token.length > 0);
+  if (tokens.length === 0) return label;
+  const lower = label.toLowerCase();
+  let matchStart = -1;
+  let matchLength = 0;
+  for (const token of tokens) {
+    const idx = lower.indexOf(token.toLowerCase());
+    if (idx !== -1 && (matchStart === -1 || idx < matchStart)) {
+      matchStart = idx;
+      matchLength = token.length;
+    }
+  }
+  if (matchStart === -1 || matchLength === 0) return label;
+  return (
+    <>
+      {label.slice(0, matchStart)}
+      <mark data-settings-search-mark="">{label.slice(matchStart, matchStart + matchLength)}</mark>
+      {label.slice(matchStart + matchLength)}
+    </>
+  );
+}
+
 function sectionIconForPath(targetPath: string): ComponentType<{ size?: number }> {
   return settingsSection(targetPath)?.icon ?? SettingsSlidersSvg;
 }
@@ -246,7 +271,9 @@ export function SettingsNav({
         target instanceof Element &&
         Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
       const hasOpenOverlay =
-        escapeOwnedAbove(target) || Boolean(document.querySelector('[data-sidebar-overlay="true"]'));
+        escapeOwnedAbove(target) ||
+        (target instanceof Element && target.closest('[data-settings-escape-owner="true"]') !== null) ||
+        Boolean(document.querySelector('[data-sidebar-overlay="true"]'));
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !hasOpenOverlay) {
         e.preventDefault();
         e.stopPropagation();
@@ -499,6 +526,7 @@ export function SettingsNav({
         {isSearching ? (
           <button
             type="button"
+            data-settings-search-clear=""
             aria-label={webT("settings.nav.clearSearchAria")}
             onClick={() => {
               clearSearch();
@@ -611,7 +639,7 @@ export function SettingsNav({
                     </span>
                     <span style={{ display: "flex", flex: 1, flexDirection: "column", gap: 2, minWidth: 0, textAlign: "left" }}>
                       <span style={{ fontFamily: "var(--font-sans, system-ui, sans-serif)", fontSize: 13, fontWeight: 500, lineHeight: "16px", color: INK, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {item.title}
+                        {highlightSearchMatch(item.title, query)}
                       </span>
                       <span style={{ ...text(12, active ? MUTED : FAINT), lineHeight: "15px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {subtitle}

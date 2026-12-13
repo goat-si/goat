@@ -340,7 +340,7 @@ export function SettingsRouteContent({
         <V1Boundary
           data-settings-page="skills-mcp"
           style={{
-            backgroundColor: "var(--background)",
+            backgroundColor: "var(--surface-well, var(--background))",
             display: "flex",
             flex: "1 1 0%",
             flexDirection: "column",
@@ -494,6 +494,23 @@ export function SettingsRouteContent({
       >
         {page}
       </ControlSettingsHub>
+    );
+  } else {
+    page = (
+      <div
+        key={activeSettingsPath}
+        data-settings-route-view={activeSettingsPath}
+        style={{
+          display: "flex",
+          flex: "1 1 0%",
+          flexDirection: "column",
+          minHeight: 0,
+          minWidth: 0,
+          height: "100%",
+        }}
+      >
+        {page}
+      </div>
     );
   }
 

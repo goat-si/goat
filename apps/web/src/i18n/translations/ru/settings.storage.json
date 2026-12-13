@@ -36,6 +36,7 @@
   "settings.storage.manualCleanupUnavailable": "Ручная очистка на этом хосте пока недоступна.",
   "settings.storage.remotePreviewPending": "Рабочие деревья, ожидающие подтверждения, подтверждаются на {environment}.",
   "settings.storage.unavailable": "Настройки хранилища на этом хосте недоступны.",
+  "settings.storage.worktreeCleanupFailed": "Не удалось сохранить настройки очистки worktree.",
   "settings.storage.worktreeLocationUnavailable": "Расположение рабочих деревьев на этом хосте пока недоступно.",
   "settings.storage.worktreeRules.description": "GOAT добавляет эти правила в инструкции каждого агента, который работает в рабочем дереве под управлением GOAT. Потоки в общем checkout их не получают.",
   "settings.storage.worktreeRules.previewLabel": "Предпросмотр правил агентов для рабочих деревьев",

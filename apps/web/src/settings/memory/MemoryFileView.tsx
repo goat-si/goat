@@ -29,6 +29,7 @@ import {
   prepareMemoryReadView,
   remarkMemoryMetadata,
 } from "./memoryReaderModel.ts";
+import { dreamStageLabel } from "./memoryPageHelpers.ts";
 import "./memoryStyles.css";
 
 export interface MemoryFileViewProps {
@@ -50,12 +51,13 @@ export interface MemoryFileViewProps {
   readonly onResetBotMemory?: (() => void) | undefined;
   readonly onForgetHistoryLine: (sentence: string) => void;
   readonly onSelectFile?: ((path: string) => void) | undefined;
+  readonly onRetry?: (() => void) | undefined;
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkMemoryMetadata];
 
 const FACT_BADGE_STYLE: CSSProperties = {
-  ...text(11, FAINT),
+  ...text(12, FAINT),
   display: "inline-flex",
   alignItems: "center",
   height: 18,
@@ -279,23 +281,17 @@ function SectionLineList({
   title,
   lines,
   sectionAttr,
-  lineAttrPrefix,
   buttonAttr,
-  activeRowKey,
   forgetLabel,
   forgetAriaLabel,
-  onActiveChange,
   onForgetLine,
 }: {
   readonly title: string;
   readonly lines: readonly MarkdownHistoryLine[];
   readonly sectionAttr: "current" | "history";
-  readonly lineAttrPrefix: string;
   readonly buttonAttr: "current" | "history";
-  readonly activeRowKey: string | null;
   readonly forgetLabel: string;
   readonly forgetAriaLabel: string;
-  readonly onActiveChange: (rowKey: string | null) => void;
   readonly onForgetLine: (sentence: string) => void;
 }) {
   return (
@@ -319,17 +315,12 @@ function SectionLineList({
         <span style={{ ...text(12, MUTED, 600), ...COUNT_PILL_STYLE }}>{lines.length}</span>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-        {lines.map((line) => {
-          const rowKey = `${lineAttrPrefix}:${line.id}`;
-          const highlighted = activeRowKey === rowKey;
-          return (
+        {lines.map((line) => (
             <div
               key={line.id}
               {...(sectionAttr === "history"
                 ? { "data-memory-history-line": line.id }
                 : { "data-memory-current-line": line.id })}
-              onMouseEnter={() => onActiveChange(rowKey)}
-              onMouseLeave={() => onActiveChange(activeRowKey === rowKey ? null : activeRowKey)}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -338,9 +329,6 @@ function SectionLineList({
                 padding: "7px 10px",
                 borderRadius: 8,
                 border: "1px solid var(--goat2-border, #ECECEC)",
-                backgroundColor: highlighted
-                  ? "var(--goat2-surface-muted, #F3F3F3)"
-                  : "var(--goat2-surface-subtle, #FAFAFA)",
               }}
             >
               <span style={{ ...text(12, INK), overflowWrap: "anywhere", minWidth: 0 }}>{line.text}</span>
@@ -351,8 +339,6 @@ function SectionLineList({
                 {...(buttonAttr === "history"
                   ? { "data-memory-forget-history-line": "" }
                   : { "data-memory-forget-current-line": "" })}
-                onFocus={() => onActiveChange(rowKey)}
-                onBlur={() => onActiveChange(activeRowKey === rowKey ? null : activeRowKey)}
                 onClick={() => onForgetLine(line.text)}
                 style={{
                   all: "unset",
@@ -364,7 +350,6 @@ function SectionLineList({
                   borderRadius: 6,
                   cursor: "pointer",
                   flexShrink: 0,
-                  opacity: highlighted ? 1 : 0.78,
                   boxShadow: "var(--goat2-border-strong, #DADADA) 0px 0px 0px 1px inset",
                 }}
               >
@@ -378,8 +363,7 @@ function SectionLineList({
                 </span>
               </button>
             </div>
-          );
-        })}
+        ))}
       </div>
     </section>
   );
@@ -403,9 +387,9 @@ export function MemoryFileView({
   onResetBotMemory,
   onForgetHistoryLine,
   onSelectFile,
+  onRetry,
 }: MemoryFileViewProps) {
   const webT = useWebT();
-  const [activeLineKey, setActiveLineKey] = useState<string | null>(null);
   const [confirmRemovePath, setConfirmRemovePath] = useState<string | null>(null);
 
   if (loading && !file) {
@@ -434,8 +418,19 @@ export function MemoryFileView({
         }}
       >
         {error ? (
-          <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
+          <div
+            role="alert"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              flexWrap: "wrap",
+              ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))"),
+            }}
+          >
             <HostErrorText message={error} />
+            {onRetry ? <Button onClick={onRetry}>{webT("settings.memory.retry")}</Button> : null}
           </div>
         ) : (
           <span style={text(13, MUTED)}>{webT("settings.memory.file.selectPrompt")}</span>
@@ -605,14 +600,14 @@ export function MemoryFileView({
               onClick={onResetBotMemory}
               style={{
                 ...ACTION_CHIP_STYLE,
-                color: "var(--signal-danger-text)",
+                color: "var(--goat2-danger-text, var(--goat2-danger, #B42318))",
                 boxShadow: "var(--border-subtle) 0px 0px 0px 1px inset",
               }}
             >
               <TrashIcon size={13} />
               <span
                 style={{
-                  ...text(12, "var(--signal-danger-text)", 500),
+                  ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))", 500),
                   lineHeight: "16px",
                   whiteSpace: "nowrap",
                 }}
@@ -641,7 +636,7 @@ export function MemoryFileView({
         >
           <SparklesIcon size={14} />
           <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 500)}>
-            {webT("settings.memory.file.dreamInProgress", { stage: activeDreamStage })}
+            {webT("settings.memory.file.dreamInProgress", { stage: dreamStageLabel(activeDreamStage, webT) })}
           </span>
         </div>
       ) : null}
@@ -699,8 +694,19 @@ export function MemoryFileView({
       ) : null}
 
       {error ? (
-        <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 10,
+            flexWrap: "wrap",
+            ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))"),
+          }}
+        >
           <HostErrorText message={error} />
+          {onRetry ? <Button onClick={onRetry}>{webT("settings.memory.retry")}</Button> : null}
         </div>
       ) : null}
 
@@ -759,12 +765,9 @@ export function MemoryFileView({
           title={webT("settings.memory.file.currentSection")}
           lines={markdownCurrentLines}
           sectionAttr="current"
-          lineAttrPrefix="cur"
           buttonAttr="current"
-          activeRowKey={activeLineKey}
           forgetLabel={webT("settings.memory.file.forgetLine")}
           forgetAriaLabel={webT("settings.memory.file.forgetLineAria")}
-          onActiveChange={setActiveLineKey}
           onForgetLine={onForgetHistoryLine}
         />
       ) : null}
@@ -774,12 +777,9 @@ export function MemoryFileView({
           title={webT("settings.memory.file.historySection")}
           lines={markdownHistoryLines}
           sectionAttr="history"
-          lineAttrPrefix="hist"
           buttonAttr="history"
-          activeRowKey={activeLineKey}
           forgetLabel={webT("settings.memory.file.forgetLine")}
           forgetAriaLabel={webT("settings.memory.file.forgetLineAria")}
-          onActiveChange={setActiveLineKey}
           onForgetLine={onForgetHistoryLine}
         />
       ) : null}

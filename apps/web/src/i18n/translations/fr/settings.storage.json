@@ -36,6 +36,7 @@
   "settings.storage.manualCleanupUnavailable": "Le nettoyage manuel n’est pas encore disponible sur cet hôte.",
   "settings.storage.remotePreviewPending": "Les arbres de travail en attente de confirmation se confirment sur {environment}.",
   "settings.storage.unavailable": "Les réglages de stockage ne sont pas disponibles sur cet hôte.",
+  "settings.storage.worktreeCleanupFailed": "Impossible d'enregistrer les paramètres de nettoyage des worktrees.",
   "settings.storage.worktreeLocationUnavailable": "L’emplacement des arbres de travail n’est pas encore disponible sur cet hôte.",
   "settings.storage.worktreeRules.description": "GOAT ajoute ces règles aux instructions de chaque agent qui travaille dans un worktree géré par GOAT. Les fils dans le checkout partagé ne les reçoivent pas.",
   "settings.storage.worktreeRules.previewLabel": "Aperçu des règles des agents pour les worktrees",

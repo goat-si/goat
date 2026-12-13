@@ -152,7 +152,7 @@ describe("MemoryFileView anti-slop blockquote, sections, and v2 actions", () => 
 
     const dreamBanner = container.querySelector<HTMLElement>("[data-memory-dream-banner]");
     expect(dreamBanner).not.toBeNull();
-    expect(dreamBanner?.textContent).toContain("Dreaming in progress (consolidate)");
+    expect(dreamBanner?.textContent).toContain("Dreaming in progress (Consolidate)");
     expect(dreamBanner?.style.border).toContain("1px solid");
 
     const promptBtn = container.querySelector<HTMLButtonElement>("[data-memory-effective-prompt-btn]");

@@ -422,4 +422,42 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
     expect(escReturn.defaultPrevented).toBe(true);
     toast.remove();
   });
+
+  it("highlights matching query text with <mark data-settings-search-mark> and yields Escape to [data-settings-escape-owner='true']", () => {
+    const onReturn = vi.fn();
+    const host = render(
+      createElement(SettingsNav, {
+        path: SETTINGS_GENERAL_PATH,
+        onOpen: () => {},
+        returnControl: { label: "Back", onReturn },
+      }),
+    );
+
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
+    act(() => {
+      setInputValue(input, "font");
+    });
+    const marks = Array.from(host.querySelectorAll<HTMLElement>("[data-settings-search-mark]"));
+    expect(marks.length).toBeGreaterThan(0);
+    expect(marks.some((m) => m.textContent?.toLowerCase() === "font")).toBe(true);
+
+    // Clear search so Escape reaches the return handler unless owned by an inline banner.
+    act(() => {
+      setInputValue(input, "");
+    });
+    const ownerWrap = document.createElement("div");
+    ownerWrap.setAttribute("data-settings-escape-owner", "true");
+    ownerWrap.innerHTML = '<button id="diag-btn">Details</button>';
+    document.body.appendChild(ownerWrap);
+    const diagBtn = ownerWrap.querySelector<HTMLButtonElement>("#diag-btn")!;
+    diagBtn.focus();
+
+    const ownedEsc = keyDown("Escape");
+    act(() => {
+      diagBtn.dispatchEvent(ownedEsc);
+    });
+    expect(onReturn).not.toHaveBeenCalled();
+    expect(ownedEsc.defaultPrevented).toBe(false);
+    ownerWrap.remove();
+  });
 });

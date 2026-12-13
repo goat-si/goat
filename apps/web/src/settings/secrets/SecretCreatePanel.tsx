@@ -201,7 +201,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
                 {nameError}
               </div>
             ) : (
-              <div id={`${nameId}-hint`} style={text(11, MUTED)}>
+              <div id={`${nameId}-hint`} style={text(12, MUTED)}>
                 {copy.nameHint}
               </div>
             )}
@@ -323,7 +323,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
             </button>
           </div>
           {protectedSecret.revealed ? (
-            <div data-protected-auto-hide="" style={{ ...text(11, MUTED), fontVariantNumeric: "tabular-nums" }}>
+            <div data-protected-auto-hide="" style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>
               {webT("secret.status.autoHide", { seconds: protectedSecret.remainingAutoHideSeconds })}
             </div>
           ) : null}
@@ -332,7 +332,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel }: SecretCreatePane
               {valueError}
             </div>
           ) : (
-            <div id={`${valueId}-hint`} style={text(11, FAINT)}>
+            <div id={`${valueId}-hint`} style={text(12, FAINT)}>
               {copy.valueWriteOnlyHint}
             </div>
           )}

@@ -40,7 +40,7 @@ export function HubBadge({ compact = false }: { readonly compact?: boolean }) {
         flexShrink: 0,
         paddingBlock: compact ? 1 : 2,
         paddingInline: compact ? 6 : 8,
-        ...mText(10, 14, "var(--goat2-primary-ink, #FFFFFF)", 600),
+        ...mText(12, 16, "var(--goat2-primary-ink, #FFFFFF)", 600),
       }}
     >
       {webT("settings.machines.hub.badge")}
@@ -544,7 +544,7 @@ export function HubRoleSection({
           <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
             <span style={mText(13, 18, INK, 600)}>{webT("settings.machines.hub.sectionTitle")}</span>
             {evaluation.isCurrentHub ? <HubBadge compact /> : (
-              <span style={mText(11, 16, FAINT, 500)}>{roleLabel}</span>
+              <span style={mText(12, 16, FAINT, 500)}>{roleLabel}</span>
             )}
           </div>
           <p style={{ margin: 0, ...mText(12, 17, MUTED) }}>

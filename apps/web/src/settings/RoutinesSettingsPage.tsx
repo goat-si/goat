@@ -320,7 +320,7 @@ function RoutinesSettingsView({
 
         {defaultsOpen ? (
           <div data-routines-defaults-sheet="" style={{ border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 12, overflow: "hidden" }}>
-            <RoutinesGlobalSettingsMain />
+            <RoutinesGlobalSettingsMain embedded />
           </div>
         ) : null}
 
@@ -406,19 +406,19 @@ function RoutinesSettingsView({
             {routines.length > 0 && !showingSingleDetail ? (
               <section aria-label={copy.summaryTotalLabel} style={SUMMARY_GRID}>
                 <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryActiveLabel}</span>
+                  <span style={text(12, FAINT, 500)}>{copy.summaryActiveLabel}</span>
                   <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
                     {summary.active}
                   </span>
                 </div>
                 <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryPausedLabel}</span>
+                  <span style={text(12, FAINT, 500)}>{copy.summaryPausedLabel}</span>
                   <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
                     {summary.paused}
                   </span>
                 </div>
                 <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryFailedLabel}</span>
+                  <span style={text(12, FAINT, 500)}>{copy.summaryFailedLabel}</span>
                   <span
                     style={{
                       ...text(
@@ -433,7 +433,7 @@ function RoutinesSettingsView({
                   </span>
                 </div>
                 <div style={METRIC_CARD}>
-                  <span style={text(11, FAINT, 500)}>{copy.summaryTotalLabel}</span>
+                  <span style={text(12, FAINT, 500)}>{copy.summaryTotalLabel}</span>
                   <span style={{ ...text(18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
                     {summary.total}
                   </span>
@@ -475,7 +475,7 @@ function RoutinesSettingsView({
                         }}
                       >
                         <span>{copy.statusFilters[filterItem]}</span>
-                        <span style={text(11, active ? MUTED : FAINT)}>
+                        <span style={text(12, active ? MUTED : FAINT)}>
                           {filterCounts[filterItem]}
                         </span>
                       </button>

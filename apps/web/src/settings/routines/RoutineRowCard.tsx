@@ -40,7 +40,7 @@ const INLINE_LINK_BUTTON: CSSProperties = {
   border: "none",
   padding: 0,
   cursor: "pointer",
-  ...text(12, "var(--goat2-status-info, #2F6FED)", 500),
+  ...text(12, "var(--signal-needs, #0169CC)", 500),
 };
 
 export function lastRunTone(status: RoutineLastRunStatus): PillTone {
@@ -220,7 +220,7 @@ export function RoutineRowCard({
                 borderRadius: 999,
                 padding: "2px 8px",
                 fontVariantNumeric: "tabular-nums",
-                ...text(11, INK, 500),
+                ...text(12, INK, 500),
               }}
             >
               {scheduleSummary}
@@ -301,14 +301,14 @@ export function RoutineRowCard({
         }}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-          <span style={text(11, FAINT, 500)}>{copy.nextRunLabel}</span>
+          <span style={text(12, FAINT, 500)}>{copy.nextRunLabel}</span>
           <span style={{ ...TABULAR_VALUE, color: routine.enabled ? INK : MUTED }}>
             {nextRunText}
           </span>
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-          <span style={text(11, FAINT, 500)}>{copy.lastRunLabel}</span>
+          <span style={text(12, FAINT, 500)}>{copy.lastRunLabel}</span>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <StatusPill
               label={copy.lastRunStatuses[routine.lastRunStatus]}
@@ -334,14 +334,14 @@ export function RoutineRowCard({
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-          <span style={text(11, FAINT, 500)}>{copy.notificationsLabel}</span>
+          <span style={text(12, FAINT, 500)}>{copy.notificationsLabel}</span>
           <span style={text(12, MUTED)}>
             {copy.notificationPolicies[routine.notificationPolicy]}
           </span>
         </div>
 
         <div data-routine-owner={routine.id} style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-          <span style={text(11, FAINT, 500)}>{copy.botFieldLabel}</span>
+          <span style={text(12, FAINT, 500)}>{copy.botFieldLabel}</span>
           {onChangeBot ? (
             <select
               className="goat2-select"

@@ -288,9 +288,11 @@ export function PasskeysStatusRow({ status, bridge }: PasskeysStatusRowProps = {
       >
         <span style={{ ...text(12, MUTED), display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
           {activeStatus.requiresUserPresence ? (
-            <span>{webT("passkeys.presenceRequired")}</span>
+            <>
+              <span>{webT("passkeys.presenceRequired")}</span>
+              <span aria-hidden="true" style={{ color: FAINT }}>·</span>
+            </>
           ) : null}
-          <span aria-hidden="true" style={{ color: FAINT }}>·</span>
           <span>
             {`${webT("passkeys.capability.assertion")}: ${
               activeStatus.supportsAssertion

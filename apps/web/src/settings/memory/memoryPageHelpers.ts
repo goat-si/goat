@@ -14,7 +14,23 @@ import {
 import type { Transport } from "../../host/transport.ts";
 import type { BotProfile } from "../../host/wire.ts";
 import type { MemoryConfigureBotItem } from "./MemoryConfigureTab.tsx";
+import type { WebTranslationKey } from "../../i18n/index.ts";
 import { buildFallbackEffectivePromptPreview } from "./memoryViewModel.ts";
+
+const DREAM_STAGE_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  collect: "settings.memory.config.dreamStage.collect",
+  consolidate: "settings.memory.config.dreamStage.consolidate",
+  gate: "settings.memory.config.dreamStage.gate",
+  commit: "settings.memory.config.dreamStage.commit",
+};
+
+export function dreamStageLabel(
+  stage: string,
+  t: (key: WebTranslationKey) => string,
+): string {
+  const key = DREAM_STAGE_KEYS[stage.trim().toLowerCase()];
+  return key ? t(key) : stage;
+}
 
 /**
  * Transient optimistic overrides keyed to the exact `status.updatedAt` snapshot

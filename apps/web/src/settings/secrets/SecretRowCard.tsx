@@ -285,17 +285,17 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke }: Secre
         }}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <span style={text(11, FAINT, 500)}>{copy.domainMetaLabel}</span>
+          <span style={text(12, FAINT, 500)}>{copy.domainMetaLabel}</span>
           <span style={{ ...text(12, entry.domain ? INK : MUTED), ...MONO_TEXT }}>
             {entry.domain ?? "*"}
           </span>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <span style={text(11, FAINT, 500)}>{copy.createdLabel}</span>
+          <span style={text(12, FAINT, 500)}>{copy.createdLabel}</span>
           <span style={TABULAR_META}>{formatSecretTimestamp(entry.createdAt, locale)}</span>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <span style={text(11, FAINT, 500)}>{copy.rotatedLabel}</span>
+          <span style={text(12, FAINT, 500)}>{copy.rotatedLabel}</span>
           <span style={TABULAR_META}>
             {entry.rotatedAt
               ? formatSecretTimestamp(entry.rotatedAt, locale)

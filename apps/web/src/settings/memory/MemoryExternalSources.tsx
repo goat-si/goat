@@ -8,6 +8,7 @@ import {
 } from "../../host/memory.ts";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { Button } from "../../providers/ui.tsx";
+import { SettingsSkeleton } from "../SettingsPageShell.tsx";
 import { formatRelativeMemoryTime } from "./memoryViewModel.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
@@ -53,6 +54,7 @@ export function MemoryExternalSources({ client, transport, nowMs }: MemoryExtern
   const [path, setPath] = useState("");
   const [label, setLabel] = useState("");
   const [removing, setRemoving] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   // oxlint-disable-next-line goat/react-effect-budget -- load the source registry for the selected host and discard stale replies
   useEffect(() => {
@@ -60,8 +62,12 @@ export function MemoryExternalSources({ client, transport, nowMs }: MemoryExtern
     void memoryExternalSources(client, transport)
       .then((outcome) => {
         if (!active) return;
-        if (outcome.ok) setResult(outcome.value);
-        else setError(outcome.reason ?? "unknown");
+        if (outcome.ok) {
+          setResult(outcome.value);
+          setError(null);
+        } else {
+          setError(outcome.reason ?? "unknown");
+        }
       })
       .catch(() => {
         if (active) setError("unknown");
@@ -69,7 +75,7 @@ export function MemoryExternalSources({ client, transport, nowMs }: MemoryExtern
     return () => {
       active = false;
     };
-  }, [client, transport]);
+  }, [client, transport, retryNonce]);
 
   const run = async (operation: Promise<Outcome>): Promise<boolean> => {
     setBusy(true);
@@ -121,11 +127,22 @@ export function MemoryExternalSources({ client, transport, nowMs }: MemoryExtern
         <p className="memory-external-hint">{t("settings.memory.v3.empty")}</p>
       </div>
       {error ? (
-        <p role="alert" className="memory-external-error">
-          {t(ERROR_KEYS[error] ?? "settings.memory.v3.errorGeneric")}
-        </p>
+        <div role="alert" className="memory-external-error" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+          <span>{t(ERROR_KEYS[error] ?? "settings.memory.v3.errorGeneric")}</span>
+          <Button
+            disabled={busy}
+            onClick={() => {
+              setError(null);
+              setRetryNonce((n) => n + 1);
+            }}
+          >
+            {t("settings.memory.retry")}
+          </Button>
+        </div>
       ) : null}
-      {result === null ? null : !result.supported ? (
+      {result === null ? (
+        error ? null : <SettingsSkeleton compact rows={2} label={t("settings.memory.v3.external")} />
+      ) : !result.supported ? (
         <p className="memory-external-hint">{t("settings.memory.v3.unsupported")}</p>
       ) : (
         <>

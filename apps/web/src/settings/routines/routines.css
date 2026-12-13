@@ -40,10 +40,11 @@
   height: 32px;
   min-width: 0;
   padding: 0 8px;
-  transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
+  transition: background-color 90ms ease-out, box-shadow 90ms ease-out, color 90ms ease-out;
 }
 
 .rt-sb-search:hover {
+  transition-duration: 0ms;
   background: var(--goat2-surface-muted, #F3F3F4);
   color: var(--goat2-ink, #111215);
 }
@@ -73,7 +74,7 @@
   box-sizing: border-box;
   color: var(--goat2-ink, #111215);
   flex: 1 1 0%;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   font-size: 13px;
   font-weight: 500;
   height: 100%;
@@ -114,11 +115,12 @@
   height: 20px;
   justify-content: center;
   padding: 0;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
   width: 20px;
 }
 
 .rt-sb-search-clear:hover {
+  transition-duration: 0ms;
   background: var(--goat2-selected-strong, #EFEFF0);
   color: var(--goat2-ink, #111215);
 }
@@ -137,11 +139,12 @@
   height: 30px;
   justify-content: center;
   padding: 0;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
   width: 30px;
 }
 
 .rt-sb-icon-btn:hover:not(:disabled) {
+  transition-duration: 0ms;
   background: var(--goat2-surface-muted, #F3F3F4);
   color: var(--goat2-ink, #111215);
 }
@@ -167,7 +170,7 @@
 
 .rt-sb-section-label {
   color: var(--goat2-faint, #8F8F8F);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   font-size: 12px;
   font-weight: 500;
   line-height: 15px;
@@ -180,15 +183,16 @@
   border-radius: 4px;
   color: var(--goat2-muted, #595D66);
   cursor: pointer;
-  font-family: "SF Pro", system-ui, sans-serif;
-  font-size: 11px;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  font-size: 12px;
   font-weight: 500;
-  line-height: 14px;
+  line-height: 16px;
   padding: 2px 5px;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
 }
 
 .rt-sb-section-action:hover {
+  transition-duration: 0ms;
   background: var(--goat2-surface-muted, #F3F3F4);
   color: var(--goat2-ink, #111215);
 }
@@ -212,7 +216,7 @@
   cursor: pointer;
   display: flex;
   flex-shrink: 0;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   font-size: 13px;
   font-weight: 400;
   gap: 8px;
@@ -221,11 +225,12 @@
   line-height: 16px;
   padding: 0 8px;
   text-align: left;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out;
   width: 100%;
 }
 
 .rt-sb-filter-btn:hover {
+  transition-duration: 0ms;
   background: var(--goat2-surface-muted, #F3F3F4);
   color: var(--goat2-ink, #111215);
 }
@@ -250,10 +255,10 @@
 .rt-sb-count {
   color: var(--goat2-faint, #8F8F8F);
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
-  line-height: 14px;
+  line-height: 16px;
 }
 
 .rt-sb-filter-btn[aria-selected="true"] .rt-sb-count {
@@ -302,11 +307,12 @@
   gap: 3px;
   padding: 7px 8px;
   text-align: left;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out;
   width: 100%;
 }
 
 .rt-sb-item-btn:hover {
+  transition-duration: 0ms;
   background: var(--goat2-surface-muted, #F3F3F4);
   color: var(--goat2-ink, #111215);
 }
@@ -336,7 +342,7 @@
 }
 
 .rt-sb-dot--active {
-  background: var(--goat2-status-ready, #188038);
+  background: var(--fg-primary, var(--goat2-ink, #111215));
 }
 
 .rt-sb-dot--running {
@@ -354,7 +360,7 @@
 .rt-sb-item-title {
   color: var(--goat2-ink, #111215);
   flex: 1 1 0%;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   font-size: 13px;
   font-weight: 500;
   line-height: 16px;
@@ -367,13 +373,13 @@
 .rt-sb-state-tag {
   border-radius: 4px;
   flex-shrink: 0;
-  font-family: "SF Pro", system-ui, sans-serif;
-  font-size: 10px;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   letter-spacing: 0.02em;
-  line-height: 14px;
-  padding: 1px 5px;
+  line-height: 16px;
+  padding: 1px 6px;
 }
 
 .rt-sb-state-tag--on {
@@ -390,11 +396,11 @@
   align-items: center;
   color: var(--goat2-muted, #595D66);
   display: flex;
-  font-family: "SF Pro", system-ui, sans-serif;
-  font-size: 11px;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   gap: 5px;
-  line-height: 14px;
+  line-height: 16px;
   min-width: 0;
   padding-left: 14px;
   width: 100%;
@@ -416,7 +422,7 @@
 
 .rt-sb-state-text {
   color: var(--goat2-muted, #595D66);
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   font-size: 12px;
   line-height: 16px;
   margin: 0;
@@ -430,15 +436,16 @@
   border-radius: 6px;
   color: var(--goat2-ink, #111215);
   cursor: pointer;
-  font-family: "SF Pro", system-ui, sans-serif;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   font-size: 12px;
   font-weight: 500;
   line-height: 16px;
   padding: 4px 9px;
-  transition: background-color 120ms ease;
+  transition: background-color 90ms ease-out;
 }
 
 .rt-sb-state-btn:hover {
+  transition-duration: 0ms;
   background: var(--goat2-surface-muted, #F3F3F4);
 }
 
