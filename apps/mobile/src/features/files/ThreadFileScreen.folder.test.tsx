@@ -5,7 +5,9 @@ import {
   type ProjectReadFileResult,
   ThreadId,
 } from "@goat2/contracts";
+import { HeaderHeightContext } from "@react-navigation/elements";
 import { act, type ReactNode } from "react";
+import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -19,6 +21,8 @@ const navMocks = vi.hoisted(() => ({
 const stateMocks = vi.hoisted(() => ({
   cwd: "/Users/jun/Developer/goat2",
   canReadFiles: true,
+  os: "ios",
+  safeTop: 0,
   metadataResult: {
     data: null as { kind: "file" | "directory" } | null,
     error: "Method projects.fileMetadata is not available.",
@@ -46,13 +50,18 @@ vi.mock("@react-navigation/native", () => ({
   },
   useNavigation: () => navMocks,
 }));
+vi.mock("@react-navigation/elements", async () => ({
+  HeaderHeightContext: (await import("react")).createContext<number | undefined>(undefined),
+}));
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios", Version: "18.0" },
-  View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
+  Platform: { get OS() { return stateMocks.os; }, Version: "18.0" },
+  View: (props: { children?: ReactNode; style?: { paddingTop?: number } }) => (
+    <div style={{ paddingTop: props.style?.paddingTop }}>{props.children}</div>
+  ),
   Text: (props: { children?: ReactNode }) => <span>{props.children}</span>,
 }));
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  useSafeAreaInsets: () => ({ top: stateMocks.safeTop, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock("react-native-svg", () => ({
   default: () => null,
@@ -147,7 +156,9 @@ vi.mock("./FileMarkdownPreview", () => ({
   FileMarkdownPreview: (props: { markdown: string }) => <article data-testid="md-preview">{props.markdown}</article>,
 }));
 vi.mock("./FileSourceSurface", () => ({
-  FileSourceSurface: (props: { contents: string }) => <pre data-testid="source-preview">{props.contents}</pre>,
+  FileSourceSurface: (props: { contents: string; headerInsetTop?: number }) => (
+    <pre data-testid="source-preview" data-header-inset={props.headerInsetTop}>{props.contents}</pre>
+  ),
 }));
 vi.mock("./DelimitedFilePreview", () => ({ DelimitedFilePreview: () => null }));
 vi.mock("./AudioFilePreview", () => ({ AudioFilePreview: () => null }));
@@ -237,6 +248,8 @@ describe("ThreadFileScreen outside-repo files, folders, and clear error mapping 
     navMocks.navigate.mockReset();
     stateMocks.cwd = "/Users/jun/Developer/goat2";
     stateMocks.canReadFiles = true;
+    stateMocks.os = "ios";
+    stateMocks.safeTop = 0;
     stateMocks.treeCalls = [];
     stateMocks.treeEntries = [];
     stateMocks.metadataResult = {
@@ -333,6 +346,35 @@ describe("ThreadFileScreen outside-repo files, folders, and clear error mapping 
     act(() => tabs[1]!.click());
     expect(container.querySelector("pre")?.textContent).toBe("partial");
     expect(container.textContent).toContain("Partial file");
+  });
+
+  it.each([false, true])("clears the iOS file header once in Preview and Source (partial=%s)", (truncated) => {
+    stateMocks.safeTop = 59;
+    stateMocks.readFileResult.data = { relativePath: "README.md", contents: "# Notes", byteLength: 7, truncated };
+    const show = (height: number | undefined) => act(() => root.render(
+      <HeaderHeightContext value={height}>
+        <ThreadFileScreen route={{ params: { environmentId: "env-1", threadId: "t-local", path: ["README.md"] } }} />
+      </HeaderHeightContext>,
+    ));
+    // The iOS AppBar contributes no in-flow height. Count the actual layout
+    // reservation above the segmented control, not its decorative margins.
+    const switchTop = () => container.querySelector('[role="tablist"]')?.parentElement?.style.paddingTop || "0px";
+    show(118);
+    expect(switchTop()).toBe("118px");
+    expect(container.querySelector("article")?.parentElement?.style.paddingTop).toBe("0px");
+    act(() => container.querySelectorAll<HTMLButtonElement>('[role="tab"]')[1]!.click());
+    expect(switchTop()).toBe("118px");
+    expect(container.querySelector("pre")?.parentElement?.style.paddingTop).toBe("0px");
+    expect(container.querySelector("pre")?.dataset.headerInset).toBe("0");
+    show(82);
+    expect(switchTop()).toBe("82px");
+    show(0);
+    expect(switchTop()).toBe("0px");
+    show(undefined);
+    expect(switchTop()).toBe(`${stateMocks.safeTop + IOS_NAV_BAR_HEIGHT}px`);
+    stateMocks.os = "android";
+    show(118);
+    expect(switchTop()).toBe("0px");
   });
 
   it("opens a folder browser when an outside-repo folder returns path_not_file and opens child files in the viewer", () => {
