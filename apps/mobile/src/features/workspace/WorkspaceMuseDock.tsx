@@ -3,7 +3,6 @@ import {
   GOAT_BOT_HEAD_VIEWBOX,
   goatBotHeadArt,
 } from "@goat2/client-runtime/goatBot";
-import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
 import { startTransition, use, useLayoutEffect, useMemo, useOptimistic, useState } from "react";
@@ -21,6 +20,7 @@ import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useSafeGT } from "../../i18n/safeGT";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { decisionInbox } from "../../state/threads";
+import { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
 import { useMobilePreviewDemoState } from "../showcase/mobilePreviewDemo";
 import { NAVIGATION_TAB_ORDER, type NavigationTab } from "./navigation-tab-order";
 import { WORKSPACE_TAB_LABELS } from "./navigation-tabs";
@@ -80,7 +80,7 @@ export function WorkspaceMuseDock(props: {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
-  const inboxSummary = useAtomValue(decisionInbox.summaryAtom);
+  const inboxSummary = useAtomValueWhileVisible(decisionInbox.summaryAtom, true);
   const demo = useMobilePreviewDemoState();
   const reduceMotion = useReducedMotion();
   // iOS keeps a dock in every retained native tab slot; only the visible slot's dock drives the shared pill (Android

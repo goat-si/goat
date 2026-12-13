@@ -109,9 +109,6 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   };
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const workspace = useWorkspaceState();
-  const fleetUi = useFleetUiState();
-  const { presentationById } = useEnvironments();
   // Library stays mounted under an open thread, whose streaming rewrites thread shells many times a
   // second. While covered it holds the last values; it reads current ones as it starts to reappear.
   // An iPad primary column stays on screen while the detail route has the focus, so there the
@@ -120,6 +117,9 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const primaryColumn = use(NativePrimaryColumnContext);
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const onScreen = primaryColumn !== null ? tabActive && primaryColumn.presented : routeVisible;
+  const workspace = useWorkspaceState(onScreen);
+  const fleetUi = useFleetUiState();
+  const { presentationById } = useEnvironments();
   const projects = useAtomValueWhileVisible(projectAtoms.projectsAtom, onScreen);
   const threads = useAtomValueWhileVisible(environmentThreadShells.threadShellsAtom, onScreen);
   const hotShell = useAtomValueWhileVisible(hotShellSnapshotAtom, onScreen);

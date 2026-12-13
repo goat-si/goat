@@ -10,7 +10,8 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 
-import { useAppActive, useReduceMotionEnabled } from "../../lib/appState";
+import { useReduceMotionEnabled } from "../../lib/appState";
+import { useResumeSafeAnimationActive } from "../../state/use-resume-safe-animation";
 
 const SWEEP_DURATION_MS = 1100;
 const SWEEP_FADE_MS = 160;
@@ -27,7 +28,7 @@ export function GoatBotConnectionSweep(props: {
   readonly label: string;
   readonly inView?: boolean;
 }) {
-  const appActive = useAppActive();
+  const appActive = useResumeSafeAnimationActive();
   const reducedMotion = useReduceMotionEnabled();
   const [measured, setMeasured] = useState(false);
   const trackWidth = useSharedValue(0);

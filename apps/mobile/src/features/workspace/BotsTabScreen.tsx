@@ -4,9 +4,9 @@ import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
 import { isThreadWorking } from "@goat2/client-runtime/state/thread-inbox";
 import type { BotProfile, EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { RegistryContext } from "@effect/atom-react";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
-import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { use, useContext, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AppState, Platform, ScrollView, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -15,8 +15,13 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { useNowMinuteMs } from "../../lib/clock";
+import {
+  NativePrimaryColumnContext,
+  NativeWorkspaceTabActivityContext,
+} from "../../native/v5-workspace-context";
 import { useThreadShell } from "../../state/entities";
 import { decisionInbox } from "../../state/threads";
+import { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
 import { useWorkspaceState } from "../../state/workspace";
 import { selectFleetMachine, togglePinFleetMachine, useFleetUiState } from "../fleet/fleetModel";
 import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
@@ -170,9 +175,10 @@ function useBotStatus(input: {
   readonly ownedAsks: number;
   readonly machineLabelFor: (thread: EnvironmentThreadShell) => string;
   readonly nowMs: number;
+  readonly visible: boolean;
 }): { readonly needsYou: boolean; readonly working: boolean; readonly subtitle: string } {
   const gt = useSafeGT();
-  const shell = useThreadShell(input.sessionRef);
+  const shell = useThreadShell(input.sessionRef, input.visible);
   const session =
     shell !== null && shell.archivedAt === null && shell.deletedAt === null ? shell : null;
   const sessionWaiting = session !== null && isThreadWaitingForUser(session);
@@ -206,6 +212,7 @@ interface BotEntryProps {
   readonly ownedAsks: number;
   readonly machineLabelFor: (thread: EnvironmentThreadShell) => string;
   readonly nowMs: number;
+  readonly visible: boolean;
   readonly onPress: () => void;
 }
 
@@ -352,19 +359,22 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
-  const workspace = useWorkspaceState();
+  const isFocused = useIsFocused();
+  const primaryColumn = use(NativePrimaryColumnContext);
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
+  const onScreen = primaryColumn !== null ? tabActive && primaryColumn.presented : isFocused && tabActive;
+  const workspace = useWorkspaceState(onScreen);
   const fleetUi = useFleetUiState();
   const roster = useMobileBotRoster();
   const mainName = goatBotName(roster.groups.main);
   const manage = useMobileBotManage(roster.environmentId, mainName);
   const home = useMobileGoatBotHomeMode();
   const mainFace = useMobileGoatBotFace(null);
-  const inboxState = useAtomValue(decisionInbox.itemsAtom);
+  const inboxState = useAtomValueWhileVisible(decisionInbox.itemsAtom, onScreen);
   const fleetMachines = useFleetMachines();
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
-  const isFocused = useIsFocused();
-  const nowMs = useNowMinuteMs(isFocused);
+  const nowMs = useNowMinuteMs(onScreen);
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [showAllBots, setShowAllBots] = useState(false);
   // The New bot sheet belongs to the computer it was opened on; it closes when the roster leaves it.
@@ -630,6 +640,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
                 ownedAsks={ownedAsksAt(idx)}
                 machineLabelFor={machineLabelFor}
                 nowMs={nowMs}
+                visible={onScreen}
                 mainFaceState={mainFace.state}
                 showStatus={onlyBot}
                 onPress={() => openBotEntry(entry)}
@@ -662,6 +673,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
                 ownedAsks={ownedAsksAt(idx)}
                 machineLabelFor={machineLabelFor}
                 nowMs={nowMs}
+                visible={onScreen}
                 onPress={() => openBotEntry(entry)}
                 canPin={canPinMore}
                 onPin={entry.kind === "member" ? () => pinMember(id) : undefined}

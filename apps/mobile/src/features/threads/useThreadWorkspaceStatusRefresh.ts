@@ -1,11 +1,25 @@
 import type { ScopedThreadRef } from "@goat2/contracts";
+import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useEffect, useEffectEvent, useRef } from "react";
-import { AppState } from "react-native";
+import * as ReactNative from "react-native";
 
 import { useFocusedForegroundInterval } from "../../lib/useForegroundInterval";
 import { useQuietThreadShell } from "../../state/entities";
+import {
+  attachForegroundResumeAppState,
+  foregroundResumeCoordinator,
+  type CoordinatorAppStateLike,
+} from "../../state/foreground-resume-coordinator";
 
 const ATTENTION_REFRESH_MS = 30_000;
+
+function readOptionalExport<T, K extends keyof T>(mod: T, key: K): T[K] | undefined {
+  try {
+    return mod[key];
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Keeps a thread's workspace status current, by the rules of web's useThreadWorkspaceStatus: on
@@ -40,20 +54,20 @@ export function useThreadWorkspaceStatusRefresh(
     onRefresh();
   }, [itemCount]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- rereads on returning to the app while attention is needed
-  useEffect(() => {
-    if (!needsAttention) return;
-    let appState = AppState.currentState;
-    const subscription = AppState.addEventListener("change", (next) => {
-      const returned = appState !== "active" && next === "active";
-      appState = next;
-      if (returned) onRefresh();
-    });
-    return () => subscription.remove();
-  }, [needsAttention]);
+  useFocusEffect(
+    useCallback(() => {
+      if (!needsAttention) return undefined;
+      attachForegroundResumeAppState(
+        readOptionalExport(ReactNative, "AppState") as CoordinatorAppStateLike | undefined,
+        readOptionalExport(ReactNative, "Platform")?.OS,
+      );
+      return foregroundResumeCoordinator.subscribeResume("urgent", refresh);
+    }, [needsAttention, refresh]),
+  );
 
   const refreshWhileActive = useCallback(() => {
-    if (AppState.currentState === "active") refresh();
+    const appState = readOptionalExport(ReactNative, "AppState");
+    if (appState?.currentState === "active") refresh();
   }, [refresh]);
   useFocusedForegroundInterval(refreshWhileActive, ATTENTION_REFRESH_MS, needsAttention);
 }

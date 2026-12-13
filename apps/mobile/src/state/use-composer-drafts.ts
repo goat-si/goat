@@ -41,6 +41,7 @@ import {
 import * as Schema from "effect/Schema";
 import { useEffect } from "react";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import { foregroundResumeCoordinator } from "./foreground-resume-coordinator";
 import * as Option from "effect/Option";
 import { parseScopedThreadKey, scopedThreadKey } from "@goat2/client-runtime/environment";
 import type {
@@ -1018,6 +1019,24 @@ export function installComposerDraftBackgroundFlush(
       );
     });
   };
+  if (foregroundResumeCoordinator.isManagedAppState(appState)) {
+    let flushedInLeaveCycle = false;
+    const stopLeave = foregroundResumeCoordinator.subscribeLeave(
+      (reason) => {
+        if (reason === "background" && flushedInLeaveCycle && !persistRetryNeeded) return;
+        flushedInLeaveCycle = true;
+        flush();
+      },
+      { includeBackgroundAfterLeave: true },
+    );
+    const stopReset = foregroundResumeCoordinator.subscribeResume("urgent", () => {
+      flushedInLeaveCycle = false;
+    });
+    return () => {
+      stopLeave();
+      stopReset();
+    };
+  }
   const subscriptions = [
     appState.addEventListener("change", (state) => {
       if (state === "background" || state === "inactive") flush();
@@ -1567,6 +1586,9 @@ export function updateComposerDraftSettings(
   });
 }
 
+const EMPTY_MODEL_RECONCILIATION_MATCHES: ReadonlyArray<readonly [string, ComposerDraft]> =
+  Object.freeze([]);
+
 export function subscribeComposerDraftModelReconciliation(input: {
   readonly registry: AtomRegistry.AtomRegistry;
   readonly threadRefsAtom: Atom.Atom<ReadonlyArray<ScopedThreadRef>>;
@@ -1585,10 +1607,19 @@ export function subscribeComposerDraftModelReconciliation(input: {
     (refs) => new Set(refs.map(scopedThreadKey)),
   );
   const matchesAtom = Atom.make((get) => {
+    const drafts = get(draftsAtom);
+    let candidateDrafts: Array<readonly [string, ComposerDraft]> | null = null;
+    for (const [key, draft] of Object.entries(drafts)) {
+      if (!draft.modelSelection || isNewTaskDraftKey(key) || isQueuedEditDraftKey(key)) continue;
+      if (candidateDrafts === null) candidateDrafts = [];
+      candidateDrafts.push([key, draft]);
+    }
+    // Skip subscribing to threadRefsAtom / rebuilding its Set when no draft has a pending model pick.
+    if (candidateDrafts === null) return EMPTY_MODEL_RECONCILIATION_MATCHES;
     const threadKeys = get(threadKeysAtom);
     const matches: Array<readonly [string, ComposerDraft]> = [];
-    for (const [key, draft] of Object.entries(get(draftsAtom))) {
-      if (!draft.modelSelection || isNewTaskDraftKey(key) || isQueuedEditDraftKey(key)) continue;
+    for (const [key, draft] of candidateDrafts) {
+      if (!draft.modelSelection) continue;
       const ref = parseScopedThreadKey(key);
       if (!ref || !threadKeys.has(key)) continue;
       const thread = get(input.threadShellAtom(ref));
@@ -1609,7 +1640,7 @@ export function subscribeComposerDraftModelReconciliation(input: {
         matches.push([key, draft]);
       }
     }
-    return matches;
+    return matches.length === 0 ? EMPTY_MODEL_RECONCILIATION_MATCHES : matches;
   });
   const unsubscribeMatches = input.registry.subscribe(
     matchesAtom,

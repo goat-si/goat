@@ -15,9 +15,9 @@ import {
 import { pickableProjectGroups } from "@goat2/client-runtime/state/project-grouping";
 import { threadSearchMatchKey } from "@goat2/client-runtime/state/thread-search";
 import { type EnvironmentId, type SidebarProjectGroupingMode } from "@goat2/contracts";
-import { useAtomValue } from "@effect/atom-react";
 import {
   use,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -42,7 +42,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { cn } from "../../lib/cn";
 import { useAppActive } from "../../lib/appState";
-import { isoNow, useLiveClock } from "../../lib/useLiveClock";
+import { useLiveClock } from "../../lib/useLiveClock";
+import { useAtomValueWhileVisible } from "../../state/use-visible-atom-value";
 import { useSafeGT } from "../../i18n/safeGT";
 import {
   ANDROID_READING_MAX_WIDTH,
@@ -178,6 +179,11 @@ interface HomeScreenProps {
 }
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
+// Rounded to the minute so returning from background within the same minute keeps `Object.is`
+// equality in `useLiveClock` and skips rebuilding the entire ThreadListV2 layout on Frame 0.
+function isoNowMinute(): string {
+  return new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
+}
 // Rows away from the viewport skip their swipe actions (see
 // swipe-row-activation), so render further ahead: a fast fling then reaches
 // rows that are already built instead of rows still being rebuilt.
@@ -426,9 +432,10 @@ export function HomeScreen(props: HomeScreenProps) {
     primaryColumn !== null ? tabActive && primaryColumn.presented : props.visible !== false;
   // Ticks only while the list is on screen and the app is active; an iPad pane stays visible without focus.
   const clockLive = paneVisible && appActive;
-  const [now, refreshNow] = useLiveClock(clockLive, isoNow);
+  const [now, refreshNow] = useLiveClock(clockLive, isoNowMinute);
+  const deferredNow = useDeferredValue(now);
   const environmentHues = useEnvironmentHues();
-  const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
+  const listEnvironments = useAtomValueWhileVisible(threadListEnvironmentsAtom, paneVisible);
   const {
     providersByEnvironmentId,
     machineByEnvironmentId,
@@ -464,7 +471,7 @@ export function HomeScreen(props: HomeScreenProps) {
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     settledLimit: settledVisibleCount,
-    now,
+    now: deferredNow,
     pendingOrder,
     shelfPreferencesLoaded,
     workingShelfEnabled,

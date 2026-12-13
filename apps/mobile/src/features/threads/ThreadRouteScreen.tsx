@@ -370,6 +370,23 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   );
 }
 
+// Isolated sibling child so useIsFocused() + useAppActive() inside useOpenThreadStatusAnnouncements
+// never re-render ThreadRouteContent / ThreadDetailBody across AppState transitions.
+function ThreadStatusAnnouncementsEffect(props: {
+  readonly thread: Parameters<typeof useOpenThreadStatusAnnouncements>[0];
+  readonly inspectorPresentation: Parameters<typeof useOpenThreadStatusAnnouncements>[1];
+  readonly requests: Parameters<typeof useOpenThreadStatusAnnouncements>[2];
+  readonly composer: Parameters<typeof useOpenThreadStatusAnnouncements>[3];
+}) {
+  useOpenThreadStatusAnnouncements(
+    props.thread,
+    props.inspectorPresentation,
+    props.requests,
+    props.composer,
+  );
+  return null;
+}
+
 function ThreadRouteContent(
   props: ThreadRouteScreenProps & {
     readonly selectedThreadDetailMeta: ReturnType<typeof useSelectedThreadDetailMeta>;
@@ -429,7 +446,6 @@ function ThreadRouteContent(
   const gitState = useSelectedThreadGitState({ enabled: auxiliaryQueriesEnabled && panelsAvailable });
   const gitActions = useSelectedThreadGitActions({ enabled: auxiliaryQueriesEnabled && panelsAvailable });
   const requests = useSelectedThreadRequests();
-  useOpenThreadStatusAnnouncements(selectedThread, props.inspectorPresentation, requests, composer);
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, "thread interrupt");
   const resumeThreadQueue = useAtomCommand(threadEnvironment.resumeThreadQueue, {
     label: "resume queue",
@@ -1333,6 +1349,12 @@ function ThreadRouteContent(
         onChangeUserInputCustomAnswer={requests.onChangeUserInputCustomAnswer}
         onSubmitUserInput={requests.onSubmitUserInput}
         onDismissUserInput={requests.onDismissUserInput}
+      />
+      <ThreadStatusAnnouncementsEffect
+        thread={selectedThread}
+        inspectorPresentation={props.inspectorPresentation}
+        requests={requests}
+        composer={composer}
       />
     </>
   );

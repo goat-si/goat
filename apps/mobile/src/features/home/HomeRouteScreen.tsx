@@ -65,22 +65,21 @@ export function HomeRouteScreen() {
   const botModel = useMobileGoatBotModelMenu();
   const compactBot = workspace === null && !layout.usesSplitView && botHome.mode === "bot";
   const selectDetail = useSelectWorkspaceDetail();
-  const projects = useProjects();
   // Streaming turns rewrite thread shells many times a second. While a Thread
   // covers Home, rebuilding this list is invisible work.
   const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const { visible: routeVisible, runWhenCovered } = useHomeRouteVisibility();
   const visible = routeVisible && tabActive;
+  const listVisible =
+    tabActive &&
+    (layout.usesSplitView
+      ? nativePrimaryColumn !== null && panes.primarySidebarVisible
+      : visible && !compactBot);
+  const projects = useProjects(listVisible);
   const threads = useLaunchingThreads(
-    useAtomValueWhileVisible(
-      steadyNavigationThreadShellsAtom,
-      tabActive &&
-        (layout.usesSplitView
-          ? nativePrimaryColumn !== null && panes.primarySidebarVisible
-          : visible && !compactBot),
-    ),
+    useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, listVisible),
   );
-  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
+  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState(visible);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const savedHub = useStoredHubEnvironment();
   const navigation = useNavigation();

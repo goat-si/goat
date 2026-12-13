@@ -54,6 +54,7 @@ import {
   type HotShellWriteResult,
 } from "../persistence/hot-shell-store";
 import { appAtomRegistry } from "./atom-registry";
+import { foregroundResumeCoordinator } from "./foreground-resume-coordinator";
 import {
   focusedMachineIdAtom,
   MAX_LIVE_MACHINES,
@@ -80,6 +81,7 @@ export {
 
 export const HOT_SHELL_PERSIST_THROTTLE_MS = 5_000;
 export const HOT_SHELL_STREAMING_PERSIST_THROTTLE_MS = 15_000;
+export const HOT_SHELL_RESUME_SETTLE_DELAY_MS = 1_000;
 
 export const shellEnvironment = createShellEnvironmentAtoms(
   ConnectionRuntime.connectionAtomRuntime,
@@ -551,11 +553,14 @@ export function buildHotShellSnapshotFromRegistry(
           cards.push(card);
         }
       }
-      const persistedCursor = readPersistedShellWireCursorSync(environmentId);
+      const previousCursor = previous?.cursors[environmentId];
       const fallbackCursor =
-        persistedCursor !== null
-          ? String(persistedCursor.cardSeq)
-          : previous?.cursors[environmentId];
+        previousCursor !== undefined && previousCursor.length > 0
+          ? previousCursor
+          : (() => {
+              const persistedCursor = readPersistedShellWireCursorSync(environmentId);
+              return persistedCursor !== null ? String(persistedCursor.cardSeq) : undefined;
+            })();
       if (fallbackCursor !== undefined && fallbackCursor.length > 0) {
         cursors[environmentId] = fallbackCursor;
         const parsedSeq = Number(fallbackCursor);
@@ -643,6 +648,10 @@ export function persistHotShellSnapshot(
   }
 }
 
+import { sameHotShellSnapshotContent } from "./hot-shell-snapshot-equality";
+
+export { sameHotShellSnapshotContent };
+
 /**
  * Compacts and writes the current L1 hot-shell snapshot asynchronously via SQLite `runAsync`
  * so live typing and WebSocket updates never block the JS thread on synchronous disk I/O.
@@ -655,7 +664,7 @@ export function persistHotShellSnapshotAsync(
     const snapshot = buildHotShellSnapshotFromRegistry(registry, options);
     const pending = writeHotShellSnapshotAsync(snapshot);
     const cached = readHotShellSnapshotSync();
-    if (cached !== null) {
+    if (cached !== null && !sameHotShellSnapshotContent(registry.get(hotShellSnapshotAtom), cached)) {
       registry.set(hotShellSnapshotAtom, cached);
     }
     return pending.catch(() => null);
@@ -794,7 +803,13 @@ export function installHotShellPersistence(
     const throttleMs = Math.max(0, Math.floor(options?.throttleMs ?? (registry.get(hotShellHasRunningThreadAtom)
       ? HOT_SHELL_STREAMING_PERSIST_THROTTLE_MS : HOT_SHELL_PERSIST_THROTTLE_MS)));
     const elapsed = now() - lastWriteAtMs;
-    const delayMs = lastWriteAtMs === 0 || elapsed >= throttleMs ? 0 : Math.max(0, throttleMs - elapsed);
+    const baseDelayMs = lastWriteAtMs === 0 || elapsed >= throttleMs ? 0 : Math.max(0, throttleMs - elapsed);
+    // During the immediate post-background wake window, keep `pendingTimer` armed past settle
+    // (so background flush never drops a write) without running snapshot compaction on Frame 0.
+    const delayMs =
+      options?.throttleMs === undefined && foregroundResumeCoordinator.isForegroundResumeSettling()
+        ? Math.max(baseDelayMs, HOT_SHELL_RESUME_SETTLE_DELAY_MS)
+        : baseDelayMs;
     // Always yield off the current keystroke / WS message stack and persist asynchronously.
     if (pendingTimer === null) {
       pendingTimer = setTimeout(flushAsync, delayMs);
@@ -806,7 +821,7 @@ export function installHotShellPersistence(
     const catalog = registry.get(environmentCatalog.catalogValueAtom);
     if (!catalog.isReady) return;
     const enabled = [...enabledEnvironmentIds(catalog)];
-    const storedHub = readStoredHubEnvironmentIdSync();
+    const storedHub = registry.get(storedHubIdAtom) ?? readStoredHubEnvironmentIdSync();
     const resolvedHub =
       storedHub !== null && enabled.includes(storedHub) ? storedHub : (enabled[0] ?? null);
     const target = resolvedHub !== null ? catalog.entries.get(resolvedHub)?.target : undefined;

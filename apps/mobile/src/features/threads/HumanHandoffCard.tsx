@@ -33,8 +33,9 @@ import {
   type Handoff,
   type HandoffHuman,
 } from "@goat2/contracts";
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AppState, Linking, View } from "react-native";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Linking, View } from "react-native";
+import { useAppActive } from "../../lib/appState";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProtectedSecretValue } from "../../components/ui/ProtectedSecretValue";
 import { useEnvironmentScope } from "../../state/session";
@@ -474,15 +475,10 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
   );
 }
 
-function subscribeAppState(listener: () => void) {
-  const subscription = AppState.addEventListener("change", listener);
-  return () => subscription.remove();
-}
-
 function SshHandoffProgress(props: { environmentId: EnvironmentId; handoff: Handoff }) {
   const focused = useIsFocused();
-  const appState = useSyncExternalStore(subscribeAppState, () => AppState.currentState);
-  return focused && appState === "active" ? <VisibleSshHandoffProgress {...props} /> : null;
+  const appActive = useAppActive();
+  return focused && appActive ? <VisibleSshHandoffProgress {...props} /> : null;
 }
 
 function VisibleSshHandoffProgress({

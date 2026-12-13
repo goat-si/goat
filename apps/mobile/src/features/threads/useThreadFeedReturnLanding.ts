@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import { useFocusEffect } from "@react-navigation/native";
 
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
+import {
+  attachForegroundResumeAppState,
+  foregroundResumeCoordinator,
+} from "../../state/foreground-resume-coordinator";
 
 /**
  * Once the thread reports it has caught up, how long a return still waits for rows the resync
@@ -59,6 +63,7 @@ export function createThreadFeedReturnTracker(options: ThreadFeedReturnTrackerOp
   };
   const cancel = () => {
     pending = null;
+    leftAt = null;
     clearSettle();
   };
   /** The return window ends a moment after the thread has caught up, with nothing new. */
@@ -125,22 +130,42 @@ export function useThreadFeedReturnLanding(options: UseThreadFeedReturnLandingOp
   useLayoutEffect(() => {
     latest.current = options;
   });
+  const pendingLandingRef = useRef(false);
   // oxlint-disable-next-line goat/react-effect-budget -- Opening the thread arms the return window; unmount drops its timer.
   useEffect(() => {
     const tracker = createThreadFeedReturnTracker({
       tail: () => latest.current.tail,
       catchingUp: () => latest.current.catchingUp,
       jumping: () => latest.current.jumping,
-      landAtLatest: () => latest.current.landAtLatest(),
+      landAtLatest: () => {
+        if (foregroundResumeCoordinator.isBackgroundRenderPaused()) {
+          pendingLandingRef.current = true;
+          return;
+        }
+        pendingLandingRef.current = false;
+        latest.current.landAtLatest();
+      },
     });
     trackerRef.current = tracker;
     tracker.open();
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") tracker.return("app");
-      else tracker.leave("app");
+    attachForegroundResumeAppState(AppState, Platform.OS);
+    const stopLeave = foregroundResumeCoordinator.subscribeLeave(() => {
+      pendingLandingRef.current = false;
+      tracker.leave("app");
+    });
+    const stopUrgent = foregroundResumeCoordinator.subscribeResume("urgent", () => {
+      tracker.return("app");
+    });
+    const stopAfterPaint = foregroundResumeCoordinator.subscribeResume("afterPaint", () => {
+      if (!pendingLandingRef.current) return;
+      pendingLandingRef.current = false;
+      latest.current.landAtLatest();
     });
     return () => {
-      subscription.remove();
+      pendingLandingRef.current = false;
+      stopLeave();
+      stopUrgent();
+      stopAfterPaint();
       tracker.dispose();
       trackerRef.current = null;
     };
@@ -160,6 +185,9 @@ export function useThreadFeedReturnLanding(options: UseThreadFeedReturnLandingOp
     trackerRef.current?.catchingUpChanged();
   }, [options.catchingUp]);
   /** The person scrolled, sent, loaded history or jumped: their own move wins over the return. */
-  const cancel = useCallback(() => trackerRef.current?.cancel(), []);
+  const cancel = useCallback(() => {
+    pendingLandingRef.current = false;
+    trackerRef.current?.cancel();
+  }, []);
   return { cancel };
 }

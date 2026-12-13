@@ -120,6 +120,35 @@ function WorkspaceRootKeyboardAwareBody(props: { readonly linkedTab?: WorkspaceT
   );
 }
 
+function ShowcaseScenePoller(props: {
+  readonly onApply: (parsed: ReturnType<typeof parseDemoDeepLink>) => void;
+}) {
+  // The scene file poll runs every 300 ms, so it stops while the app is not active. The last
+  // applied scene survives the pause, so returning does not apply the same scene again.
+  const appActive = useAppActive();
+  const lastSceneSpec = useRef("");
+  const onApply = useEffectEvent(props.onApply);
+  // oxlint-disable-next-line goat/react-effect-budget -- dev/showcase builds only: polls the scene file the capture runner writes
+  useEffect(() => {
+    if (!appActive) return;
+    const nativeControls = requireOptionalNativeModule<{
+      getShowcaseScene?: () => string | null;
+    }>("GoatNativeControls");
+    const pollScene = () => {
+      const raw = nativeControls?.getShowcaseScene?.()?.trim() ?? "";
+      if (!raw || raw === lastSceneSpec.current) return;
+      const parsed = parseDemoSceneSpec(raw);
+      if (!parsed) return;
+      lastSceneSpec.current = raw;
+      onApply(parsed);
+    };
+    pollScene();
+    const timer = setInterval(pollScene, 300);
+    return () => clearInterval(timer);
+  }, [appActive]);
+  return null;
+}
+
 function WorkspaceRootBody(props: {
   readonly linkedTab?: WorkspaceTab;
   readonly usesMuseDock: boolean;
@@ -196,28 +225,7 @@ function WorkspaceRootBody(props: {
     const sub = Linking.addEventListener("url", (event) => applyUrl(event.url));
     return () => sub.remove();
   }, []);
-  // The scene file poll runs every 300 ms, so it stops while the app is not active. The last
-  // applied scene survives the pause, so returning does not apply the same scene again.
-  const appActive = useAppActive();
-  const lastSceneSpec = useRef("");
-  // oxlint-disable-next-line goat/react-effect-budget -- dev/showcase builds only: polls the scene file the capture runner writes
-  useEffect(() => {
-    if (!isMobilePreviewDemoAllowed() || !appActive) return;
-    const nativeControls = requireOptionalNativeModule<{
-      getShowcaseScene?: () => string | null;
-    }>("GoatNativeControls");
-    const pollScene = () => {
-      const raw = nativeControls?.getShowcaseScene?.()?.trim() ?? "";
-      if (!raw || raw === lastSceneSpec.current) return;
-      const parsed = parseDemoSceneSpec(raw);
-      if (!parsed) return;
-      lastSceneSpec.current = raw;
-      applyDemoRequest(parsed);
-    };
-    pollScene();
-    const timer = setInterval(pollScene, 300);
-    return () => clearInterval(timer);
-  }, [appActive]);
+  const showcasePollingAllowed = isMobilePreviewDemoAllowed();
 
   const openAccountMenu = useCallback(() => setAccountMenuOpen(true), []);
   const closeAccountMenu = useCallback(() => setAccountMenuOpen(false), []);
@@ -403,6 +411,7 @@ function WorkspaceRootBody(props: {
           />
         ) : null}
         {terminalLauncherOpen ? <NewTerminalSheet onClose={() => setTerminalLauncherOpen(false)} /> : null}
+        {showcasePollingAllowed ? <ShowcaseScenePoller onApply={applyDemoRequest} /> : null}
         <AccountMenuPopover
           open={accountMenuOpen}
           suppressed={settingsOpen}

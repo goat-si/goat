@@ -13,8 +13,7 @@ import { threadSearchMatchKey } from "@goat2/client-runtime/state/thread-search"
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { THREAD_SIDEBAR_ROW_LAYOUT } from "./threadListAnimations";
 import type { MenuAction, NativeActionEvent } from "@react-native-menu/menu";
-import { useAtomValue } from "@effect/atom-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { LayoutChangeEvent, TextInputInstance } from "react-native";
 import { Platform, StyleSheet, TextInput, View } from "react-native";
 import { GestureDetector, useNativeGesture } from "react-native-gesture-handler";
@@ -29,7 +28,7 @@ import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useAppActive } from "../../lib/appState";
-import { isoNow, useLiveClock } from "../../lib/useLiveClock";
+import { useLiveClock } from "../../lib/useLiveClock";
 import { useProjects } from "../../state/entities";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
@@ -152,6 +151,8 @@ function NativeSidebarContainer(props: ThreadNavigationSidebarProps) {
   );
 }
 
+const isoNowMinute = () => new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
+
 function ThreadNavigationSidebarPane(
   props: ThreadNavigationSidebarProps & { readonly nativeChrome: boolean },
 ) {
@@ -161,13 +162,13 @@ function ThreadNavigationSidebarPane(
   const workspace = useWorkspaceTabs();
   const insets = useSafeAreaInsets();
   const { fabClearance } = useAndroidControlSizing();
-  const projects = useProjects();
+  const projects = useProjects(props.visible);
   // Streaming turns rewrite thread shells many times a second; a hidden sidebar holds its last list
   // and catches up when shown.
   const threads = useLaunchingThreads(
     useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, props.visible),
   );
-  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
+  const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState(props.visible);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const searchInputRef = useRef<TextInputInstance>(null);
   const searchBarRef = useRef<SearchBarCommands>(null);
@@ -296,9 +297,10 @@ function ThreadNavigationSidebarPane(
   const [snoozeWakeTick, bumpSnoozeWakeTick] = useState(0);
   const appActive = useAppActive();
   // The minute clock ticks only while the sidebar is shown and the app is active.
-  const [now, refreshNow] = useLiveClock(props.visible && appActive, isoNow);
+  const [now, refreshNow] = useLiveClock(props.visible && appActive, isoNowMinute);
+  const deferredNow = useDeferredValue(now);
   const environmentHues = useEnvironmentHues();
-  const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
+  const listEnvironments = useAtomValueWhileVisible(threadListEnvironmentsAtom, props.visible);
   const {
     providersByEnvironmentId,
     machineByEnvironmentId,
@@ -334,7 +336,7 @@ function ThreadNavigationSidebarPane(
     activeReorderEnvironmentIds,
     queuedThreadKeys,
     settledLimit: settledVisibleCount,
-    now,
+    now: deferredNow,
     pendingOrder,
     shelfPreferencesLoaded,
     workingShelfEnabled,

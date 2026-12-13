@@ -2,7 +2,11 @@ import { useIsFocused } from "@react-navigation/native";
 import { formatAttachmentSize } from "@goat2/client-runtime/state/attachments";
 import { useAudioPlayerStatus } from "expo-audio";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { AppState, Pressable, View } from "react-native";
+import { AppState, Platform, Pressable, View } from "react-native";
+import {
+  attachForegroundResumeAppState,
+  foregroundResumeCoordinator,
+} from "../../state/foreground-resume-coordinator";
 import type { FilePreviewSource } from "../../components/FilePreviewModal";
 import { filePreviewKey } from "../../lib/filePreviewGallery";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
@@ -93,11 +97,10 @@ function InlineAudio(props: PreviewProps & { readonly resolveUri: () => Promise<
   }, [fullscreenVideoOpen, status.didJustFinish, status.error, player, requestPlayback]);
   useEffect(() => {
     active.current = true;
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state !== "active") {
-        requestPlayback(false);
-        pauseAudioPlayer(player);
-      }
+    attachForegroundResumeAppState(AppState, Platform.OS);
+    const stopLeave = foregroundResumeCoordinator.subscribeLeave(() => {
+      requestPlayback(false);
+      pauseAudioPlayer(player);
     });
     return () => {
       active.current = false;
@@ -107,7 +110,7 @@ function InlineAudio(props: PreviewProps & { readonly resolveUri: () => Promise<
         void releaseAudioSession(audioToken.current).catch(() => {});
         audioToken.current = null;
       }
-      subscription.remove();
+      stopLeave();
     };
   }, [player, requestPlayback]);
   const toggle = () => {
