@@ -266,9 +266,10 @@ async fn a_dry_run_writes_no_byte_anywhere_and_plans_every_kind_of_change() {
 
     assert_eq!(names(&plan.created), vec!["keep.txt"]);
     assert_eq!(names(&plan.modified), vec!["a.txt", "bin.dat"]);
-    let mut deleted = vec!["new.txt", "notes.md"];
     #[cfg(unix)]
-    deleted.insert(0, "link");
+    let deleted = vec!["link", "new.txt", "notes.md"];
+    #[cfg(not(unix))]
+    let deleted = vec!["new.txt", "notes.md"];
     assert_eq!(names(&plan.deleted), deleted, "ignored build output stays");
     assert!(
         plan.modified

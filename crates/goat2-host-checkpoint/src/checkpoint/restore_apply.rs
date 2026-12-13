@@ -20,9 +20,11 @@ use sha2::Digest;
 use super::capture;
 use super::git::{Git, Overflow};
 use super::restore;
+#[cfg(unix)]
+use super::restore_plan::MODE_EXEC;
 use super::restore_plan::{
-    CheckpointPlanError, LIST_MAX_BYTES, MODE_EXEC, MODE_LINK, exact_exists, hex, link_bytes,
-    parse_batch, read_only, unsupported, working_mode,
+    CheckpointPlanError, LIST_MAX_BYTES, MODE_LINK, exact_exists, hex, link_bytes, parse_batch,
+    read_only, unsupported, working_mode,
 };
 
 /// Most file content one restore or redo writes.
@@ -597,6 +599,8 @@ fn write_atomic(root: &Path, path: &str, mode: u32, bytes: &[u8]) -> std::io::Re
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(if mode == MODE_EXEC { 0o777 } else { 0o666 });
         }
+        #[cfg(not(unix))]
+        let _ = mode;
         let mut file = options.open(&temp)?;
         std::io::Write::write_all(&mut file, bytes)?;
         file.sync_all()

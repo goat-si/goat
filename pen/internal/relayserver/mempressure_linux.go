@@ -9,4 +9,3 @@ func platformMemoryTight() bool {
 		readCgroupFile("/sys/fs/cgroup/memory.stat"),
 	)
 }
-
