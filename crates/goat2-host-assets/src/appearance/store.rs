@@ -591,28 +591,11 @@ fn ensure_client_marker(client_path: &Path) -> std::io::Result<()> {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension(format!("{}.json.tmp", crate::util::new_id("ap")));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    })();
-    if let Err(err) = write_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    #[cfg(unix)]
-    if let Some(dir) = path.parent()
-        && let Err(error) = std::fs::File::open(dir).and_then(|d| d.sync_all())
-    {
+    let dir_sync = goat2_host_kit::durable_fs::write_file_atomic_then_sync_dir(path, bytes, None)?;
+    if let Err(error) = dir_sync {
         tracing::warn!(%error, "appearance file saved, but directory sync failed");
     }
     Ok(())

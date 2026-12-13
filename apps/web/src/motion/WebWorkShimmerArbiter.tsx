@@ -1,4 +1,4 @@
-import { createWorkShimmerArbiter, type WorkShimmerArbiter } from "@goat2/client/motion";
+import { createWorkShimmerArbiter, type WorkShimmerArbiter } from "@goat2/motion";
 import { createContext, use, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 
 const WebWorkShimmerArbiterContext = createContext<WorkShimmerArbiter | null>(null);

@@ -349,6 +349,9 @@ pub fn filter_episodic_bullet_for_agent(raw: &str, is_user: bool) -> Option<Stri
     if scan_for_secrets_and_pii(trimmed).is_err() {
         return None;
     }
+    if MemoryTrustGate::check_episodic_bullet(trimmed).is_err() {
+        return None;
+    }
     let lower = trimmed.to_ascii_lowercase();
     // Reject status narration & ephemeral chatter (especially from assistant turns).
     const CHATTER_PREFIXES: &[&str] = &[
@@ -436,11 +439,10 @@ pub(super) fn build_agentic_episodic_digests(
 pub struct DreamMemorySandbox {
     service: Arc<MemoryService>,
     tombstones: Vec<ForgetTombstone>,
-    staged: Mutex<BTreeMap<String, StagedAgentEdit>>,
+    overlay: DreamStagingOverlay,
     telemetry: Mutex<AgenticRunTelemetry>,
     tool_calls: AtomicU32,
     max_tool_calls: u32,
-    max_files_modified: usize,
     cleanup_migration_mode: bool,
 }
 
@@ -462,11 +464,10 @@ impl DreamMemorySandbox {
         Self {
             service,
             tombstones,
-            staged: Mutex::new(BTreeMap::new()),
+            overlay: DreamStagingOverlay::new(bounds.max_files_modified),
             telemetry: Mutex::new(AgenticRunTelemetry::default()),
             tool_calls: AtomicU32::new(0),
             max_tool_calls: bounds.max_tool_calls,
-            max_files_modified: bounds.max_files_modified,
             cleanup_migration_mode,
         }
     }
@@ -554,13 +555,7 @@ impl DreamMemorySandbox {
             .await
             .map_err(|e| format!("list_files failed: {e}"))?;
 
-        let staged_snapshot: BTreeMap<String, usize> = {
-            let guard = self.staged.lock().unwrap_or_else(|p| p.into_inner());
-            guard
-                .iter()
-                .map(|(k, v)| (k.clone(), v.new_content.len()))
-                .collect()
-        };
+        let staged_snapshot = self.overlay.staged_byte_sizes();
 
         let mut rows = Vec::new();
         let mut seen = BTreeSet::new();
@@ -622,10 +617,7 @@ impl DreamMemorySandbox {
                 return Err(err);
             }
         }
-        let staged_content = {
-            let guard = self.staged.lock().unwrap_or_else(|p| p.into_inner());
-            guard.get(trimmed).map(|s| s.new_content.clone())
-        };
+        let staged_content = self.overlay.read_staged(trimmed);
         let (exists, raw) = match staged_content {
             Some(c) => (true, c),
             None => match self.service.read_file(trimmed.to_owned(), false).await {
@@ -770,38 +762,35 @@ impl DreamMemorySandbox {
         }
 
         // Preserve original disk base snapshot across multiple edits to the same file in one run.
-        let existing_base = {
-            let guard = self.staged.lock().unwrap_or_else(|p| p.into_inner());
-            if !guard.contains_key(&trimmed) && guard.len() >= self.max_files_modified {
-                return Err(format!(
-                    "file modification cap reached (max {} files per dreaming run)",
-                    self.max_files_modified
-                ));
-            }
-            guard.get(&trimmed).map(|s| {
-                (
-                    s.base_content.clone(),
-                    s.base_revision.clone(),
-                    s.base_sha256.clone(),
-                )
-            })
-        };
-
-        let (base_content, base_revision, base_sha256) = match existing_base {
-            Some(existing) => existing,
-            None => match self.service.read_file(trimmed.clone(), false).await {
-                Ok(doc) => {
-                    let sha = sha256_str_hex(&doc.content);
-                    (doc.content, Some(doc.revision), sha)
+        let (base_content, base_revision, base_sha256) = match self.overlay.lookup_base(&trimmed)? {
+            OverlayBaseLookup::Existing {
+                base_content,
+                base_revision,
+                base_sha256,
+            } => (base_content, base_revision, base_sha256),
+            OverlayBaseLookup::NeedsDiskBase => {
+                match self.service.read_file(trimmed.clone(), false).await {
+                    Ok(doc) => {
+                        let sha = sha256_str_hex(&doc.content);
+                        (doc.content, Some(doc.revision), sha)
+                    }
+                    Err(MemoryError::NotFound { .. }) => (String::new(), None, sha256_str_hex("")),
+                    Err(e) => return Err(format!("failed to read base file {trimmed}: {e}")),
                 }
-                Err(MemoryError::NotFound { .. }) => (String::new(), None, sha256_str_hex("")),
-                Err(e) => return Err(format!("failed to read base file {trimmed}: {e}")),
-            },
+            }
         };
 
-        // Never allow forging `provenance:core` markers that were not already in base_content.
-        if normalized.contains("provenance:core") && !base_content.contains("provenance:core") {
-            return Err("cannot add provenance:core markers during dreaming".to_owned());
+        // Layer 3: MemoryTrustGate (provenance forgery, pin escalation, instruction-boundary
+        // breakouts, role-prefix smuggling, prompt injection, and invisible Unicode smuggling).
+        if let Err(trust_err) = MemoryTrustGate::validate_edit(
+            &trimmed,
+            &base_content,
+            &normalized,
+            TrustGateMode::UntrustedLlm,
+        ) {
+            return Err(format!(
+                "memory trust gate rejected edit to {trimmed}: {trust_err:?}"
+            ));
         }
 
         // Check tombstones against newly added lines.
@@ -823,13 +812,11 @@ impl DreamMemorySandbox {
             }
         }
 
-        // Run the real claim-level diff gate so the agent gets immediate self-correction feedback!
-        // Allow non-L1 cross-file relocations across staged pages in all agentic runs (excluding L1
-        // targets inside `collect_cross_file_preserved_claims`); keep `allow_broken_fragments`
-        // strictly gated on `cleanup_migration_mode`.
+        // Run the real claim-level diff gate + Layer 2 AntiWipeoutGuard so the agent gets
+        // immediate self-correction feedback before staging.
         let cross_file_claims = if !is_l1 || self.cleanup_migration_mode {
-            let guard = self.staged.lock().unwrap_or_else(|p| p.into_inner());
-            Some(collect_cross_file_preserved_claims(&guard, &trimmed))
+            let staged_map = self.overlay.snapshot_map();
+            Some(collect_cross_file_preserved_claims(&staged_map, &trimmed))
         } else {
             None
         };
@@ -838,6 +825,19 @@ impl DreamMemorySandbox {
             allow_broken_fragments: self.cleanup_migration_mode,
             cross_file_preserved_claims: cross_file_claims.as_ref(),
         };
+        if let Err(wipeout_err) = AntiWipeoutGuard::default().check_single_file(
+            &trimmed,
+            &base_content,
+            &normalized,
+            &self.tombstones,
+            &empty_archive,
+            cleanup_opts,
+        ) {
+            return Err(format!(
+                "anti-wipeout guard rejected edit to {trimmed}: {wipeout_err:?}. \
+                 Preserve existing substantive content or move superseded facts to ## History."
+            ));
+        }
         if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
             &trimmed,
             &base_content,
@@ -853,17 +853,6 @@ impl DreamMemorySandbox {
             ));
         }
 
-        if normalized == base_content {
-            let mut guard = self.staged.lock().unwrap_or_else(|p| p.into_inner());
-            guard.remove(&trimmed);
-            return Ok(json!({
-                "ok": true,
-                "path": trimmed,
-                "unchanged": true,
-                "stagedCount": guard.len(),
-            }));
-        }
-
         let summary_clean = summary
             .unwrap_or_default()
             .trim()
@@ -871,22 +860,23 @@ impl DreamMemorySandbox {
             .take(200)
             .collect::<String>();
         let chars = normalized.chars().count();
-        let staged_count = {
-            let mut guard = self.staged.lock().unwrap_or_else(|p| p.into_inner());
-            guard.insert(
-                trimmed.clone(),
-                StagedAgentEdit {
-                    path: trimmed.clone(),
-                    is_l1,
-                    base_content,
-                    base_revision,
-                    base_sha256,
-                    new_content: normalized,
-                    summary: summary_clean,
-                },
-            );
-            guard.len()
-        };
+        let (unchanged, staged_count) = self.overlay.stage_edit(StagedAgentEdit {
+            path: trimmed.clone(),
+            is_l1,
+            base_content,
+            base_revision,
+            base_sha256,
+            new_content: normalized,
+            summary: summary_clean,
+        })?;
+        if unchanged {
+            return Ok(json!({
+                "ok": true,
+                "path": trimmed,
+                "unchanged": true,
+                "stagedCount": staged_count,
+            }));
+        }
 
         Ok(json!({
             "ok": true,
@@ -898,12 +888,7 @@ impl DreamMemorySandbox {
 
     /// Extracts all staged edits after the agent session completes.
     pub fn snapshot_staged_edits(&self) -> Vec<StagedAgentEdit> {
-        self.staged
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .cloned()
-            .collect()
+        self.overlay.snapshot_edits()
     }
 }
 

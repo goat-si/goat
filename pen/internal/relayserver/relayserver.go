@@ -37,6 +37,8 @@ const (
 	ActiveMax       = 512
 	challengeLen    = 32
 	answerLen       = 96
+	// closePolicyViolation is the WebSocket close for a rejected Noise ephemeral (1008).
+	closePolicyViolation uint16 = 1008
 	// queueSlack is what a socket's outbound queue may hold past the contract windows (pongs).
 	queueSlack = 64 << 10
 	// maxQueuedPongs caps pongs waiting behind a slow write; more pings get no pong until it drains.
@@ -673,6 +675,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.handlers.Done()
 	if victim != nil {
 		s.evict(victim)
+	}
+	if memoryTight() {
+		ws, err := websocket.Accept(w, r, acceptOpts)
+		if err == nil {
+			_ = ws.Close(websocket.StatusTryAgainLater, "busy")
+		}
+		s.unreserve(k)
+		return
 	}
 	// net/http clears its read and write deadlines when Accept hijacks the connection; an upgraded
 	// socket keeps its own idle and write timeouts.
@@ -1347,6 +1357,8 @@ type sock struct {
 	inMetered bool
 	// pendingSent counts the messages the client sent before the node answered.
 	pendingSent int
+	// sawClientBinary is set on the first binary message, which is the Noise IK frame when it is long enough.
+	sawClientBinary bool
 	// held is the uplink whose queue holds this client's CLOSE reservation (nil once it is sent);
 	// closeWire, on an uplink, is the wire bytes of the CLOSE frames reserved there.
 	held      *sock
@@ -1929,6 +1941,13 @@ func heavyFairShare(others int) int {
 }
 
 func (rm *room) onClientData(c *sock, payload []byte) {
+	if c.role == roleClient && !c.sawClientBinary {
+		c.sawClientBinary = true
+		if len(payload) >= 33 && noiseSessionKind(payload[0]) && !ident.ValidX25519Public(payload[1:33]) {
+			rm.endSession(c, closePolicyViolation)
+			return
+		}
+	}
 	up := rm.uplink
 	if up == nil {
 		rm.closeAs(c, wire.CodeOffline, "uplink")

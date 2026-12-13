@@ -1118,3 +1118,166 @@ fn a_data_dir_below_a_symlink_opens_and_a_symlinked_store_dir_does_not() {
         Code::IoError
     );
 }
+
+#[test]
+fn pre_migration_sqlite_safety_backup_captures_v3_snapshot_and_sweeps_stale_temps() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let created = store
+        .create(create_req("keep-me", "pre-migration text"))
+        .unwrap();
+    let db_path = store.inner.db_path.clone();
+    let root = store.inner.root.clone();
+    // Downgrade on-disk schema to v3 (drop the v4 `starred` column and set user_version = 3)
+    // to exercise the real v3 -> v4 migration path with WAL checkpoint + safety backup.
+    drop(store);
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE artifacts_v3 (
+                 artifact_id TEXT PRIMARY KEY NOT NULL,
+                 title TEXT NOT NULL,
+                 kind TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 project_id TEXT,
+                 thread_id TEXT,
+                 latest_version INTEGER NOT NULL,
+                 latest_version_id TEXT NOT NULL,
+                 capabilities_json TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL,
+                 origin TEXT NOT NULL DEFAULT 'local'
+             ) STRICT;
+             INSERT INTO artifacts_v3 SELECT artifact_id, title, kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin FROM artifacts;
+             DROP TABLE artifacts;
+             ALTER TABLE artifacts_v3 RENAME TO artifacts;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+
+    // Plant a crash-torn sibling temp file in the artifact store root.
+    let stale_tmp = root.join(".artifacts.sqlite.99999991.deadbeef.tmp");
+    std::fs::write(&stale_tmp, b"torn-sqlite-tmp").unwrap();
+
+    // Open triggers WAL checkpoint -> pre-v4 backup -> v3->v4 migration + stale temp sweep.
+    let migrated = open(dir.path());
+    assert!(!stale_tmp.exists(), "stale temp must be swept on open");
+    assert_eq!(
+        migrated
+            .read(&created.artifact.artifact_id, None)
+            .unwrap()
+            .text,
+        "pre-migration text"
+    );
+
+    let backup_path = root.join(format!(
+        "artifacts.sqlite.pre-v{ARTIFACT_SCHEMA_VERSION}.bak"
+    ));
+    assert!(backup_path.is_file(), "pre-migration backup must exist");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&backup_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    // Verify the backup is a valid, self-contained v3 SQLite snapshot with the original row.
+    let bak_conn = rusqlite::Connection::open_with_flags(
+        &backup_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let bak_version: i64 = bak_conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(bak_version, 3);
+    let bak_title: String = bak_conn
+        .query_row(
+            "SELECT title FROM artifacts WHERE artifact_id = ?1",
+            [created.artifact.artifact_id.as_str()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bak_title, "keep-me");
+    drop(bak_conn);
+    drop(migrated);
+
+    // Retry with an already-existing regular `.pre-v4.bak` preserves the original snapshot
+    // (never clobbering it with a later state).
+    let original_bak_bytes = std::fs::read(&backup_path).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE artifacts_v3_retry (
+                 artifact_id TEXT PRIMARY KEY NOT NULL,
+                 title TEXT NOT NULL,
+                 kind TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 project_id TEXT,
+                 thread_id TEXT,
+                 latest_version INTEGER NOT NULL,
+                 latest_version_id TEXT NOT NULL,
+                 capabilities_json TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL,
+                 origin TEXT NOT NULL DEFAULT 'local'
+             ) STRICT;
+             INSERT INTO artifacts_v3_retry SELECT artifact_id, 'mutated-title', kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin FROM artifacts;
+             DROP TABLE artifacts;
+             ALTER TABLE artifacts_v3_retry RENAME TO artifacts;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+    let retried = open(dir.path());
+    assert_eq!(
+        std::fs::read(&backup_path).unwrap(),
+        original_bak_bytes,
+        "existing regular pre-migration backup must not be clobbered on retry"
+    );
+    drop(retried);
+
+    // A symlink at the pre-migration backup path must be refused fail-closed.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&backup_path).unwrap();
+        let decoy = dir.path().join("decoy.txt");
+        std::fs::write(&decoy, b"decoy").unwrap();
+        std::os::unix::fs::symlink(&decoy, &backup_path).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("PRAGMA user_version = 3;").unwrap();
+        }
+        assert_eq!(
+            ArtifactStore::open(config(dir.path())).unwrap_err().code,
+            Code::IoError
+        );
+        assert_eq!(std::fs::read(&decoy).unwrap(), b"decoy");
+        std::fs::remove_file(&backup_path).unwrap();
+    }
+
+    // SchemaTooNew must refuse completely untouched without sweeping temps.
+    let newer_tmp = root.join(".artifacts.sqlite.99999992.keepme.tmp");
+    std::fs::write(&newer_tmp, b"untouched").unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+    }
+    assert_eq!(
+        ArtifactStore::open(config(dir.path())).unwrap_err().code,
+        Code::SchemaTooNew
+    );
+    assert!(
+        newer_tmp.exists(),
+        "SchemaTooNew refusal must leave store folder untouched"
+    );
+}

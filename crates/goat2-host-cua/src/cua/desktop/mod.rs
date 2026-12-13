@@ -48,6 +48,7 @@ pub mod window_closure;
 pub mod window_intent;
 pub mod window_replace;
 pub mod windows;
+pub mod windows_confine;
 
 #[cfg(test)]
 mod v1_window_tests;

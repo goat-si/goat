@@ -36,6 +36,7 @@ const screenSession = vi.hoisted(() => ({
   chatTasks: [] as ReadonlyArray<{ readonly key: string }>,
   send: vi.fn((_text: string, _attachments?: unknown) => true),
   answer: vi.fn((_text: string, _taskId?: string, _questionId?: string) => true),
+  discardInput: vi.fn((_key: string) => {}),
   // What the home sheet calls to fill the message box (New routine, a note's change).
   draft: null as null | ((text: string) => boolean),
   // The home sheet's Edit bot, and its report that the sheet has gone.
@@ -830,6 +831,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       onSend: screenSession.send,
       onAnswer: screenSession.answer,
       onRetryInput: () => {},
+      onDiscardInput: screenSession.discardInput,
       onRetryAvailability: screenSession.retryAvailability,
       replyingSince: null,
       activity: screenSession.activity,

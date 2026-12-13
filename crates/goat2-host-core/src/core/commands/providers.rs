@@ -248,8 +248,7 @@ pub(super) fn acp_registry(host: &Host) -> Result<&crate::engine::acp::RegistryS
 /// The catalog's `registry_unavailable` (its index refresh, before any install) is passing; the
 /// wire shape mismatch, which can follow an install, is replayed.
 pub(super) fn registry_refusal(refusal: crate::engine::acp::RegistryRefusal) -> Refused {
-    use crate::engine::acp::RegistryRefusal as R;
-    use goat2_engine_acp::registry::contracts::AcpRegistryOperationErrorReason as Why;
+    use crate::engine::acp::{AcpRegistryOperationErrorReason as Why, RegistryRefusal as R};
     match refusal {
         R::Invalid(m) => command_error(Reason::InvalidRequest, m).into(),
         R::Failed(e) => match e.reason {
@@ -308,7 +307,7 @@ pub(super) async fn accept_url_auth(
 
 /// v1 `server.listAcpRegistrySessions` (probeManagement.ts:183-260): one page of the sessions the
 /// agent of `acpRegistry` instance `instance_id` keeps for project `project_id`'s folder, through the
-/// instance's own [goat2_engine_acp::registry::session_pages::SessionPageStore]. An agent without
+/// instance's own `SessionPageStore`. An agent without
 /// `sessionCapabilities.list` is never asked: a passing `not_available`.
 pub(super) async fn list_acp_sessions(
     host: &Host,
@@ -316,8 +315,7 @@ pub(super) async fn list_acp_sessions(
     project_id: &goat2_contracts::ProjectId,
     cursor: Option<&str>,
 ) -> Result<goat2_contracts::AcpRegistryListSessionsResult, Refused> {
-    use goat2_engine_acp::registry::session_list::ListSessionsError;
-    use goat2_engine_acp::registry::session_pages::SessionPageError;
+    use crate::engine::acp::{ListSessionsError, SessionPageError};
     if cursor.is_some_and(|c| c.encode_utf16().count() > 2_048) {
         return Err(command_error(
             Reason::InvalidRequest,

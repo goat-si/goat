@@ -1,7 +1,8 @@
 // HostClient layer 1: the published snapshot, card publishing and card watchers, change notification, the local cache write
 // and the raw frame send. The card draft, the card watcher clock and the cache payload live in @goat2/client snapshotCache.ts.
 import { publishCardRevision } from "../cardSync.ts";
-import { clearEndedThreadTransient, type HostState } from "../hostStore.ts";
+import type { ChunkedCowWrite, TextAppendHostFrame } from "../chunkedCow.ts";
+import { clearEndedThreadTransient, type HostState, type ThreadView } from "../hostStore.ts";
 import type { ClientFrame, ThreadCard } from "@goat2/contracts-rs";
 import type { HostTimer } from "./platform.ts";
 import { addCardWatcher, buildSnapshotCachePayload, markCardWatchers, shouldWakeAllCardWatchers, stageCardWrite, type CardWatchClock, type CardWatchPorts } from "../snapshotCache.ts";
@@ -27,8 +28,75 @@ export abstract class HostClientSnapshot extends HostClientState {
   };
 
   protected clearThreadTransientNow(id: string, ended: ThreadCard) {
+    this.flushStreamDrafts();
     const next = clearEndedThreadTransient(this.snapshot.state, id, ended);
     if (next !== this.snapshot.state) this.setState(next);
+  }
+  /**
+   * Silently materializes buffered streaming / tool-output text_append deltas into one immutable CoW snapshot.
+   * Never calls notify() and never cancels toolOutputTimer (P1-1: getSnapshot() must stay side-effect free for wakes).
+   */
+  protected flushStreamDrafts(): boolean {
+    if (!this.streamDraft.hasPending()) return false;
+    const flushed = this.streamDraft.flush(this.snapshot.state);
+    if (flushed.state === this.snapshot.state) return false;
+    if (flushed.changedThreads.size > 0) {
+      const writes: ChunkedCowWrite<ThreadView>[] = [];
+      for (const id of flushed.changedThreads) {
+        writes.push({ key: id, value: flushed.state.threads[id] });
+      }
+      this.threadChunks = this.threadChunks.applyBatch(writes);
+    }
+    this.snapshot = { ...this.snapshot, state: flushed.state };
+    return true;
+  }
+  /** Discards buffered streaming deltas for one thread (or all threads + cancels toolOutputTimer when omitted). */
+  protected discardStreamDrafts(threadId?: string): void {
+    if (threadId !== undefined) {
+      this.streamDraft.discardThread(threadId);
+      return;
+    }
+    this.streamDraft.clear();
+    if (this.toolOutputTimer !== null) {
+      this.platform.timers.clearTimeout(this.toolOutputTimer);
+      this.toolOutputTimer = null;
+    }
+  }
+  /** Buffers a high-frequency text_append delta in the Chunked CoW draft and schedules the matching cadence. */
+  protected stageTextAppend(frame: TextAppendHostFrame): void {
+    const step = this.streamDraft.stage(this.snapshot.state, frame);
+    if (step === "noop") return;
+    if (step === "resync") {
+      this.send({ type: "resync_item", subId: frame.subId, itemId: frame.itemId });
+      return;
+    }
+    if (step === "tool_output") {
+      if (this.notifyScheduled || this.toolOutputTimer !== null) return;
+      this.toolOutputTimer = this.platform.timers.setTimeout(() => {
+        this.toolOutputTimer = null;
+        this.notify();
+      }, TOOL_OUTPUT_BATCH_MS);
+      return;
+    }
+    if (!this.platform.hasAnimationFrames()) {
+      this.flushStreamDrafts();
+      this.notify();
+      return;
+    }
+    if (this.notifyScheduled) return;
+    this.notifyScheduled = true;
+    this.platform.requestAnimationFrame(() => this.notifyNow());
+  }
+  private syncThreadChunks(before: Readonly<Record<string, ThreadView>>, after: Readonly<Record<string, ThreadView>>): void {
+    if (before === after) return;
+    const writes: ChunkedCowWrite<ThreadView>[] = [];
+    for (const id in after) {
+      if (after[id] !== before[id]) writes.push({ key: id, value: after[id] });
+    }
+    for (const id in before) {
+      if (!(id in after)) writes.push({ key: id, value: undefined });
+    }
+    if (writes.length > 0) this.threadChunks = this.threadChunks.applyBatch(writes);
   }
   protected writeCard(id: string, card: ThreadCard | null) {
     const write = stageCardWrite(this.cardDraft, this.snapshot.state.cards, this.cardsShared, id, card);
@@ -55,11 +123,13 @@ export abstract class HostClientSnapshot extends HostClientState {
     const d = this.cardDraft;
     if (!d) return;
     this.cardDraft = null;
+    if (d.clearEnded.size > 0) this.flushStreamDrafts();
     const s = this.snapshot.state;
     publishCardRevision(s.cards, d.cards, d.orderChanged ? null : d.ids);
     this.cardChangeIds = d.ids;
     // The new map has not left the client yet (set it before setState: a listener may read it at once).
     this.cardsShared = false;
+    this.cardsPublishVersion += 1;
     try {
       let next: HostState = { ...s, cards: d.cards };
       for (const [id, ended] of d.clearEnded) {
@@ -73,10 +143,48 @@ export abstract class HostClientSnapshot extends HostClientState {
 
   getSnapshot = () => {
     if (this.cardDraft) this.publishCards();
+    this.flushStreamDrafts();
     this.cardsShared = true;
     return this.snapshot;
   };
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
+  /** Subscribes only to changes affecting one thread's ThreadView (plus connection/cache/refusal changes). */
+  subscribeThread = (threadId: string, cb: () => void) => {
+    let set = this.threadListeners.get(threadId);
+    if (!set) {
+      set = new Set();
+      this.threadListeners.set(threadId, set);
+    }
+    set.add(cb);
+    return () => {
+      const current = this.threadListeners.get(threadId);
+      if (!current) return;
+      current.delete(cb);
+      if (current.size === 0) this.threadListeners.delete(threadId);
+    };
+  };
+  /** Subscribes only to changes affecting one thread's live toolOutput (plus connection/cache/refusal changes). */
+  subscribeToolOutput = (threadId: string, cb: () => void) => {
+    let set = this.toolOutputListeners.get(threadId);
+    if (!set) {
+      set = new Set();
+      this.toolOutputListeners.set(threadId, set);
+    }
+    set.add(cb);
+    return () => {
+      const current = this.toolOutputListeners.get(threadId);
+      if (!current) return;
+      current.delete(cb);
+      if (current.size === 0) this.toolOutputListeners.delete(threadId);
+    };
+  };
+  /** Subscribes only to changes affecting cards, bots, botWork, proactiveStatus, or card feed/connection state. */
+  subscribeCards = (cb: () => void) => {
+    this.cardsListeners.add(cb);
+    return () => {
+      this.cardsListeners.delete(cb);
+    };
+  };
   subscribeConnection = (cb: () => void) => { this.connectionListeners.add(cb); return () => { this.connectionListeners.delete(cb); }; };
   /** Watches the cards, woken from the host frames themselves (a microtask), never from an animation frame: Chromium
    * runs no animation frames for a hidden or covered window, and the readers that must act while the app is in the
@@ -108,11 +216,66 @@ export abstract class HostClientSnapshot extends HostClientState {
     this.notify();
   }
   private notify() {
+    this.notifyScheduled = false;
+    this.flushStreamDrafts();
     const perf = this.platform.perfHook();
     const t0 = perf ? this.platform.monotonicNow() : 0;
     // Listeners now see every tool-output delta received so far: a pending batch has nothing left to deliver.
     if (this.toolOutputTimer !== null) { this.platform.timers.clearTimeout(this.toolOutputTimer); this.toolOutputTimer = null; }
+    const before = this.lastNotifiedSnapshot ?? this.snapshot;
+    const after = this.snapshot;
+    const prevCardsPublishVersion = this.lastNotifiedCardsPublishVersion;
+    const prevThreadChunks = this.lastNotifiedThreadChunks;
+    this.lastNotifiedSnapshot = after;
+    this.lastNotifiedCardsPublishVersion = this.cardsPublishVersion;
+    this.syncThreadChunks(before.state.threads, after.state.threads);
+    const changedThreadChunks = this.threadChunks.changedChunksSince(prevThreadChunks);
+    this.lastNotifiedThreadChunks = this.threadChunks;
     for (const cb of this.listeners) cb();
+
+    const globalChanged =
+      before.connection !== after.connection ||
+      before.fromCache !== after.fromCache ||
+      before.accessRefused !== after.accessRefused;
+
+    if (this.threadListeners.size > 0 && (globalChanged || changedThreadChunks.length > 0)) {
+      for (const [threadId, cbs] of [...this.threadListeners]) {
+        if (globalChanged || before.state.threads[threadId] !== after.state.threads[threadId]) {
+          for (const cb of [...cbs]) {
+            if (cbs.has(cb)) cb();
+          }
+        }
+      }
+    }
+
+    if (this.toolOutputListeners.size > 0 && (globalChanged || before.state.toolOutput !== after.state.toolOutput)) {
+      for (const [threadId, cbs] of [...this.toolOutputListeners]) {
+        if (globalChanged || before.state.toolOutput[threadId] !== after.state.toolOutput[threadId]) {
+          for (const cb of [...cbs]) {
+            if (cbs.has(cb)) cb();
+          }
+        }
+      }
+    }
+
+    if (
+      this.cardsListeners.size > 0 &&
+      (globalChanged ||
+        prevCardsPublishVersion !== this.cardsPublishVersion ||
+        before.state.cards !== after.state.cards ||
+        before.state.bots !== after.state.bots ||
+        before.state.cardsCaughtUp !== after.state.cardsCaughtUp ||
+        before.state.cardsSubId !== after.state.cardsSubId ||
+        before.state.cardsResets !== after.state.cardsResets ||
+        before.state.machinesReplaying !== after.state.machinesReplaying ||
+        before.state.botWork !== after.state.botWork ||
+        before.state.proactiveStatus !== after.state.proactiveStatus)
+    ) {
+      for (const cb of [...this.cardsListeners]) {
+        if (this.cardsListeners.has(cb)) cb();
+      }
+    }
+
     // mesh-30: how long the listeners (React's store reads and the renders they trigger) took.
     if (perf) perf("notify", { ms: this.platform.monotonicNow() - t0, listeners: this.listeners.size });
   }
@@ -134,6 +297,7 @@ export abstract class HostClientSnapshot extends HostClientState {
    * and bot cards first, then running ones, then the newest (@goat2/client cardCache.ts). */
   protected saveCache() {
     if (!this.cache || this.snapshot.accessRefused) return;
+    this.flushStreamDrafts();
     const limits = { cards: CACHE_CARDS_MAX, threads: CACHE_THREADS_MAX, lines: CACHE_LINES };
     const { payload, sharesCards } = buildSnapshotCachePayload(this.snapshot.state, limits);
     // The published map itself goes to the cache: a later card must copy it first.

@@ -9,7 +9,7 @@ import {
   createMotionController,
   useWebWorkShimmerTurn,
 } from "./index.ts";
-import { MOTION_TOKENS, type MotionTimerScheduler } from "@goat2/client/motion";
+import { MOTION_TOKENS, type MotionTimerScheduler } from "@goat2/motion";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

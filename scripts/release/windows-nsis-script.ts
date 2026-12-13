@@ -467,6 +467,21 @@ export function buildWindowsNsisScript(params: {
     "",
     'Section "Uninstall"',
     "  SetRegView 64",
+    // _?=$INSTDIR runs Uninstall.exe in place (no %TEMP% copy): $EXEDIR is $INSTDIR and Windows locks the
+    // image, so Delete of it and RMDir of $INSTDIR fail. Tolerate only that pair ($3 = locked). A normal
+    // uninstall is the %TEMP% copy and both stay fail-closed (exit 9). $EXEDIR has no trailing backslash
+    // except a drive root; strip one trailing backslash on $INSTDIR unless that would leave "C:".
+    '  StrCpy $4 "$INSTDIR" "" -1',
+    '  StrCmp $4 "\\" 0 goat2_un_instdir_ready',
+    '  StrCpy $4 "$INSTDIR" -1',
+    '  StrCpy $5 "$4" "" -1',
+    '  StrCmp $5 ":" goat2_un_instdir_ready',
+    '  StrCpy $INSTDIR "$4"',
+    "goat2_un_instdir_ready:",
+    '  StrCpy $3 ""',
+    '  StrCmp "$EXEDIR" "$INSTDIR" 0 goat2_un_exe_copied',
+    '  StrCpy $3 "locked"',
+    "goat2_un_exe_copied:",
     // Only the registered install owns the uninstall entry, shortcut and scheme: the swap installers built before #4262
     // was fixed run this uninstaller on a folder beside the install (_?=), which must leave all three to the install that stays.
     '  StrCpy $2 "owner"',
@@ -512,13 +527,20 @@ export function buildWindowsNsisScript(params: {
     '  IfFileExists "$INSTDIR\\Uninstall.exe" 0 goat2_un_uninstaller_done',
     "  ClearErrors",
     '  Delete "$INSTDIR\\Uninstall.exe"',
+    '  StrCmp $3 "locked" 0 goat2_un_uninstaller_check',
+    '  IfFileExists "$INSTDIR\\Uninstall.exe" goat2_un_uninstaller_done',
+    "goat2_un_uninstaller_check:",
     "  IfErrors goat2_un_delete_failed",
     "goat2_un_uninstaller_done:",
     '  IfFileExists "$INSTDIR" 0 goat2_un_root_done',
     "  ClearErrors",
     '  RMDir "$INSTDIR"',
+    '  StrCmp $3 "locked" 0 goat2_un_root_check',
+    '  IfFileExists "$INSTDIR\\Uninstall.exe" goat2_un_root_done',
+    "goat2_un_root_check:",
     "  IfErrors goat2_un_delete_failed",
     "goat2_un_root_done:",
+    "  ClearErrors",
     '  StrCmp $2 "owner" goat2_un_owner goat2_un_done',
     "goat2_un_owner:",
     `  Delete "$SMPROGRAMS\\${appName}.lnk"`,

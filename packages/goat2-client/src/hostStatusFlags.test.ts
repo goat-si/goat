@@ -21,7 +21,7 @@ const statusWith = (value: unknown): Record<string, unknown> => ({
   type: "host_status",
   ...Object.fromEntries(REMOTE_HOST_CAPABILITY_FLAGS.map((flag) => [flag, value])),
   workspaceFilesThreadScope: value, vcsLiveStatus: value, botModelPolicy: value, softDeleteReceipts: value, botChatTabs: value,
-  storageCleanupBackground: value, checkpointRevertMarkers: value, decisionFreeText: value, threadPrTracking: value,
+  storageCleanupBackground: value, checkpointRevertMarkers: value, checkpointRestorePlan: value, decisionFreeText: value, threadPrTracking: value,
   threadFind: value, slackChannel: value, fleetUsage: value,
 });
 
@@ -39,7 +39,7 @@ describe("readHostStatusFlags", () => {
       remoteAssetsSupported: null, remoteSkillsSupported: null, remoteSideChatForkSupported: null,
       remoteMoreThreadCommandsSupported: null, remoteThreadWorkspaceSupported: null, remoteMergeAndReceiptsSupported: null,
       remoteRemoveWorktreeSupported: null, remoteWorktreeScriptsSupported: null, storageCleanupBackgroundSupported: false,
-      checkpointRevertMarkersSupported: null, remotePreviewSupported: null, decisionFreeTextSupported: null,
+      checkpointRevertMarkersSupported: null, checkpointRestorePlanSupported: null, remotePreviewSupported: null, decisionFreeTextSupported: null,
       threadPrTrackingSupported: null, threadFindSupported: null, slackChannelSupported: null, fleetUsageSupported: null, pullRequestMethods: new Set(),
     });
   });
@@ -52,7 +52,7 @@ describe("readHostStatusFlags", () => {
     expect(flags.remotePanels).toBe(true);
     expect(flags.remoteSettings).toBe(true);
     for (const key of ["workspaceFilesThreadScope", "vcsLiveStatusSupported", "botModelPolicySupported", "softDeleteReceipts", "botChatTabs",
-      "storageCleanupBackgroundSupported", "checkpointRevertMarkersSupported", "decisionFreeTextSupported", "threadPrTrackingSupported",
+      "storageCleanupBackgroundSupported", "checkpointRevertMarkersSupported", "checkpointRestorePlanSupported", "decisionFreeTextSupported", "threadPrTrackingSupported",
       "threadFindSupported", "slackChannelSupported", "fleetUsageSupported"] as const) expect(flags[key], key).toBe(true);
   });
 
@@ -64,6 +64,7 @@ describe("readHostStatusFlags", () => {
     expect(flags.vcsLiveStatusSupported).toBe(false);
     expect(flags.botModelPolicySupported).toBe(false);
     expect(flags.checkpointRevertMarkersSupported).toBe(false);
+    expect(flags.checkpointRestorePlanSupported).toBe(false);
     expect(flags.decisionFreeTextSupported).toBe(false);
     expect(flags.threadPrTrackingSupported).toBe(false);
     expect(flags.threadFindSupported).toBe(false);

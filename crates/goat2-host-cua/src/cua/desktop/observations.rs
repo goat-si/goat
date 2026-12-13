@@ -27,6 +27,7 @@ use crate::cua::js::{utf16_len, utf16_prefix};
 
 mod index;
 mod screen_observations;
+mod snapshot_delta;
 #[allow(unused_imports, reason = "the parent re-exports what index defines")]
 pub use index::*;
 #[allow(
@@ -261,6 +262,7 @@ static ROW_MARKER: LazyLock<Regex> =
 pub struct ScreenObservations {
     pub index: ObservationIndex,
     previous: HashMap<String, Previous>,
+    snapshots: snapshot_delta::SnapshotStore,
     /// Mints observation and element ids (v1 NodeCrypto.randomUUID).
     next_id: Box<dyn FnMut() -> String + Send>,
 }

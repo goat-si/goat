@@ -190,10 +190,6 @@ export function useEnvironmentProviders(): ReadonlyMap<EnvironmentId, ReadonlyAr
   return new Map(providers ? [[GOAT2_ENVIRONMENT_ID, providers]] : []);
 }
 
-export function readPrimaryEnvironmentId(): EnvironmentId | null {
-  return GOAT2_ENVIRONMENT_ID;
-}
-
 export function useEnvironment(environmentId: EnvironmentId | null): EnvironmentPresentation | null {
   const local = useLocal();
   return environmentId === GOAT2_ENVIRONMENT_ID ? local : null;

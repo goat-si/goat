@@ -1,4 +1,13 @@
 {
+  "worktree.continueOnMachine.cancel": "Отмена",
+  "worktree.continueOnMachine.description": "Перенесите неотправленные коммиты и локальные правки в виде SHA-256 проверенного git-пакета через Pen 2.",
+  "worktree.continueOnMachine.done": "Рабочее дерево восстановлено на {machine}.",
+  "worktree.continueOnMachine.failed": "Не удалось перенести пакет рабочего дерева.",
+  "worktree.continueOnMachine.machineLabel": "Целевая машина",
+  "worktree.continueOnMachine.noMachines": "Нет доступных машин в сети.",
+  "worktree.continueOnMachine.startCta": "Перенести и продолжить",
+  "worktree.continueOnMachine.title": "Продолжить на другой машине",
+  "worktree.continueOnMachine.transferring": "Перенос пакета...",
   "worktree.setupApproval.approve": "Одобрить и запустить",
   "worktree.setupApproval.approveUpdated": "Одобрить обновлённый скрипт",
   "worktree.setupApproval.approving": "Одобрение…",

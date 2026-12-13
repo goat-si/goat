@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use crate::error::SandboxError;
 use crate::policy::{NetworkPolicy, SandboxPolicy, is_unix_absolute};
+use crate::safety_gate::ImmutableSafetyGate;
 use crate::unix_paths::{canonicalize_unix_path, normalize_lexical_unix, validate_unix_write_path};
 
 // Linux Landlock FS access rights (UAPI ABI v1-v3).
@@ -116,6 +117,7 @@ pub const fn effective_landlock_access(requested: u64, handled_fs: u64, is_dir: 
 
 // Classic BPF opcodes & Seccomp return actions.
 pub const BPF_LD_W_ABS: u16 = 0x20;
+pub const BPF_ALU_AND_K: u16 = 0x54;
 pub const BPF_JMP_JEQ_K: u16 = 0x15;
 pub const BPF_JMP_JGE_K: u16 = 0x35;
 pub const BPF_JMP_JSET_K: u16 = 0x45;
@@ -124,6 +126,11 @@ pub const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
 pub const SECCOMP_RET_ERRNO_EPERM: u32 = 0x0005_0000 | 1;
 pub const SECCOMP_RET_ERRNO_ENOSYS: u32 = 0x0005_0000 | 38;
 pub const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+
+/// Linux `AF_UNIX` socket domain and `SOCK_STREAM` type mask for UDS `ProxyOnly` seccomp checks.
+pub const LINUX_AF_UNIX: u32 = 1;
+pub const LINUX_SOCK_STREAM: u32 = 1;
+pub const LINUX_SOCK_TYPE_MASK: u32 = 0x0000_000f;
 
 /// Linux x32 ABI syscall number bit (`__X32_SYSCALL_BIT`).
 pub const X32_SYSCALL_BIT: u32 = 0x4000_0000;
@@ -237,6 +244,8 @@ pub struct LinuxSandboxPlan {
     pub seccomp: SeccompFilterPlan,
 }
 
+/// Bubblewrap (`bwrap`) mount-namespace credential masking & `/proc/self/fd` fd-passing.
+pub mod bwrap;
 /// Syscall numbers per supported Linux architecture.
 pub mod syscalls;
 
@@ -331,13 +340,67 @@ pub fn build_linux_plan_for_pid(
         }
     }
 
+    // Enforce immutable safety gate AFTER path validation so invalid write_paths keep their
+    // exact error variant.
+    ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
+
     // Fail closed on network modes that Linux Landlock/seccomp cannot enforce without
-    // a dedicated network namespace or enforcing egress proxy.
+    // a dedicated network namespace or Unix domain socket proxy.
+    let mut restrict_socket_to_unix_stream = false;
     let (handled_access_net, net_port_rules) = match &policy.network {
         NetworkPolicy::Deny => (
             LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP,
             Vec::new(),
         ),
+        NetworkPolicy::ProxyOnly {
+            proxy_port: None,
+            proxy_socket: Some(sock),
+        } => {
+            let raw = sock.to_str().ok_or_else(|| SandboxError::InvalidPath {
+                field: "network.proxy_socket",
+                path: sock.to_string_lossy().into_owned(),
+                reason: "proxy_socket must be valid UTF-8",
+            })?;
+            if !is_unix_absolute(raw) {
+                return Err(SandboxError::InvalidPath {
+                    field: "network.proxy_socket",
+                    path: raw.to_string(),
+                    reason: "Linux proxy_socket must be a Unix absolute path starting with '/'",
+                });
+            }
+            let norm_sock = PathBuf::from(normalize_lexical_unix(raw));
+            if seen.insert(norm_sock.clone()) {
+                path_rules.push(LandlockPathRule {
+                    path: norm_sock,
+                    allowed_access: LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE,
+                    writable: false,
+                });
+            }
+            restrict_socket_to_unix_stream = true;
+            (
+                LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP,
+                Vec::new(),
+            )
+        }
+        NetworkPolicy::ProxyOnly {
+            proxy_port: Some(_),
+            ..
+        } => {
+            return Err(SandboxError::EnforcementFailed {
+                stage: "linux_network",
+                detail: "Linux Landlock/seccomp cannot restrict TCP proxy_port destinations to \
+                         loopback only; use `deny` or `proxy_only` with a Unix domain `proxy_socket`"
+                    .to_string(),
+            });
+        }
+        NetworkPolicy::ProxyOnly {
+            proxy_port: None,
+            proxy_socket: None,
+        } => {
+            return Err(SandboxError::InvalidNetworkPolicy(
+                "proxy_only requires a proxy_socket on Linux".to_string(),
+            ));
+        }
         NetworkPolicy::LoopbackOnly => {
             return Err(SandboxError::EnforcementFailed {
                 stage: "linux_network",
@@ -371,6 +434,12 @@ pub fn build_linux_plan_for_pid(
     }
     if matches!(policy.network, NetworkPolicy::Deny) {
         denied.extend(syscalls::network_syscalls(arch).iter().copied());
+    } else if restrict_socket_to_unix_stream {
+        denied.extend(
+            syscalls::proxy_uds_denied_network_syscalls(arch)
+                .iter()
+                .copied(),
+        );
     }
     if !policy.allow_fork {
         denied.extend(syscalls::fork_syscalls(arch).iter().copied());
@@ -380,7 +449,13 @@ pub fn build_linux_plan_for_pid(
     }
 
     let denied_syscalls: Vec<u32> = denied.into_iter().collect();
-    let instructions = compile_seccomp_bpf(arch, &denied_syscalls, policy.allow_fork, self_pid);
+    let instructions = compile_seccomp_bpf(
+        arch,
+        &denied_syscalls,
+        policy.allow_fork,
+        self_pid,
+        restrict_socket_to_unix_stream,
+    );
 
     let seccomp = SeccompFilterPlan {
         arch,
@@ -400,10 +475,12 @@ fn compile_seccomp_bpf(
     denied_syscalls: &[u32],
     block_clone_namespaces: bool,
     self_pid: Option<u32>,
+    restrict_socket_to_unix_stream: bool,
 ) -> Vec<BpfInstruction> {
     // seccomp_data layout: nr at offset 0, arch at offset 4,
-    // args[0] low u32 at offset 16, args[0] high u32 at offset 20.
-    let mut program = Vec::with_capacity(24 + denied_syscalls.len() * 2);
+    // args[0] low u32 at offset 16, args[0] high u32 at offset 20,
+    // args[1] low u32 at offset 24, args[1] high u32 at offset 28.
+    let mut program = Vec::with_capacity(40 + denied_syscalls.len() * 2);
     // 1. Validate architecture first; kill process immediately on mismatch.
     program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 4));
     program.push(BpfInstruction::jump_eq(arch.audit_arch(), 1, 0));
@@ -427,7 +504,27 @@ fn compile_seccomp_bpf(
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
     }
-    // 4. When allow_fork is enabled, prevent namespace creation via clone/clone3.
+    // 4. When UDS ProxyOnly is active, restrict `socket()` exclusively to
+    //    `(AF_UNIX, SOCK_STREAM [| SOCK_CLOEXEC | SOCK_NONBLOCK])`, denying AF_INET/AF_INET6/DGRAM/RAW.
+    if restrict_socket_to_unix_stream {
+        program.push(BpfInstruction::jump_eq(
+            syscalls::socket_syscall(arch),
+            0,
+            11,
+        ));
+        program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 20));
+        program.push(BpfInstruction::jump_eq(0, 0, 7));
+        program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 16));
+        program.push(BpfInstruction::jump_eq(LINUX_AF_UNIX, 0, 5));
+        program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 28));
+        program.push(BpfInstruction::jump_eq(0, 0, 3));
+        program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 24));
+        program.push(BpfInstruction::stmt(BPF_ALU_AND_K, LINUX_SOCK_TYPE_MASK));
+        program.push(BpfInstruction::jump_eq(LINUX_SOCK_STREAM, 1, 0));
+        program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
+        program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
+    }
+    // 5. When allow_fork is enabled, prevent namespace creation via clone/clone3.
     if block_clone_namespaces {
         // Return ENOSYS for clone3 so libc falls back cleanly to clone(flags, ...).
         program.push(BpfInstruction::jump_eq(syscalls::clone3_syscall(), 0, 1));
@@ -439,12 +536,12 @@ fn compile_seccomp_bpf(
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
         program.push(BpfInstruction::stmt(BPF_LD_W_ABS, 0));
     }
-    // 5. Deny every blocked syscall with EPERM.
+    // 6. Deny every blocked syscall with EPERM.
     for &nr in denied_syscalls {
         program.push(BpfInstruction::jump_eq(nr, 0, 1));
         program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ERRNO_EPERM));
     }
-    // 6. Permit remaining syscalls (filesystem & network further bounded by Landlock).
+    // 7. Permit remaining syscalls (filesystem & network further bounded by Landlock).
     program.push(BpfInstruction::stmt(BPF_RET_K, SECCOMP_RET_ALLOW));
     program
 }
@@ -513,6 +610,15 @@ pub fn apply_linux(policy: &SandboxPolicy) -> Result<(), SandboxError> {
         )
     };
     validate_landlock_abi(abi)?;
+    if matches!(policy.network, NetworkPolicy::ProxyOnly { .. }) && abi < 6 {
+        return Err(SandboxError::EnforcementFailed {
+            stage: "linux_landlock_abi",
+            detail: format!(
+                "Landlock ABI v{abi} lacks abstract Unix socket scoping (ABI v6 required for \
+                 bare ProxyOnly UDS without Bubblewrap --unshare-net); failing closed"
+            ),
+        });
+    }
 
     let abi_fs_mask: u64 = LANDLOCK_FS_HANDLED_ALL;
     let abi_net_mask: u64 = if abi >= 4 {

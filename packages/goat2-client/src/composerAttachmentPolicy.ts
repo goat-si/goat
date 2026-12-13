@@ -163,10 +163,133 @@ export function isOnlyMacOsEphemeralTempPaths(text: string, fileNames?: Readonly
   });
 }
 
-/** Returns true for Windows UNC (`\\host\share`) or POSIX SMB (`//host/share`) network paths. */
+/** Returns true for Windows UNC (`\\host\share`), POSIX SMB (`//host/share`), or mixed-slash (`\/host`, `/\host`) network paths. */
 export function isUncOrNetworkPath(filePath: string): boolean {
   const trimmed = filePath.trim();
-  return trimmed.startsWith("\\\\") || trimmed.startsWith("//");
+  return /^[/\\]{2}/.test(trimmed);
+}
+
+const SENSITIVE_DIR_SEGMENTS = new Set([
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".kube",
+  ".docker",
+  ".azure",
+  ".password-store",
+  "keychains",
+  "keyrings",
+  ".git",
+]);
+
+const SENSITIVE_FILE_NAMES = new Set([
+  ".netrc",
+  ".git-credentials",
+  ".npmrc",
+  ".pypirc",
+  "shadow",
+  "gshadow",
+  "master.passwd",
+]);
+
+const SENSITIVE_EXTENSIONS = new Set([
+  ".pem",
+  ".key",
+  ".p12",
+  ".pfx",
+  ".jks",
+  ".keystore",
+  ".kdbx",
+  ".ppk",
+  ".keychain",
+  ".keychain-db",
+]);
+
+const ALLOWED_ENV_TEMPLATES = new Set([".env.example", ".env.sample", ".env.template"]);
+
+function normalizePolicySegment(rawSegment: string): string {
+  // Strip NTFS alternate data stream (`:stream`) and trailing dots/spaces (`policy.rs` parity).
+  const colon = rawSegment.indexOf(":");
+  const withoutStream = colon >= 0 ? rawSegment.slice(0, colon) : rawSegment;
+  return withoutStream.replace(/[. ]+$/u, "").toLowerCase();
+}
+
+/**
+ * Returns true if `filePath` names a credential store, secret key, OS auth/browser vault,
+ * GOAT internal data folder (outside managed `worktrees/`), or virtual fd/proc path.
+ * Mirrors `crates/goat2-host-assets/src/files/policy.rs` and `assets/agent_files.rs`.
+ */
+export function isSensitiveLocalFilePath(filePath: string): boolean {
+  const trimmed = filePath.trim();
+  if (trimmed.length === 0 || CONTROL_CHAR_RE.test(trimmed)) return true;
+  if (isUncOrNetworkPath(trimmed)) return true;
+  const replaced = trimmed.replaceAll("\\", "/");
+  const isWindows = WINDOWS_DRIVE_ABS_RE.test(replaced);
+  const remainder = isWindows ? replaced.slice(3) : replaced.replace(/^\/+/, "");
+  const rawSegments = remainder.split("/").filter((s) => s.length > 0);
+  if (rawSegments.length === 0) return true;
+
+  const segments = rawSegments.map(normalizePolicySegment);
+  const joined = `/${segments.join("/")}`;
+
+  // Virtual kernel / fd paths and OS shadow files.
+  if (
+    joined === "/dev/fd" ||
+    joined.startsWith("/dev/fd/") ||
+    joined === "/proc" ||
+    joined.startsWith("/proc/") ||
+    joined === "/etc/shadow" ||
+    joined === "/etc/gshadow" ||
+    joined === "/etc/master.passwd"
+  ) {
+    return true;
+  }
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i] ?? "";
+    const next = segments[i + 1] ?? "";
+    if (SENSITIVE_DIR_SEGMENTS.has(seg)) return true;
+    if (seg === ".config" && (next === "gh" || next === "gcloud" || next === "git")) return true;
+    if (seg === ".codex" && next === "auth.json") return true;
+    if (seg === ".claude" && next === ".credentials.json") return true;
+    if (seg === ".gemini" && next === "oauth_creds.json") return true;
+    if (seg === "library" && next === "cookies") return true;
+    if (
+      seg === "microsoft" &&
+      (next === "credentials" || next === "protect") &&
+      segments.includes("appdata")
+    ) {
+      return true;
+    }
+    if (
+      (seg === ".goat" || seg === ".goat2" || seg === ".goat2-dev") &&
+      next !== "worktrees"
+    ) {
+      return true;
+    }
+  }
+
+  const fileName = segments[segments.length - 1] ?? "";
+  if (SENSITIVE_FILE_NAMES.has(fileName)) return true;
+  if (
+    (fileName === ".env" || fileName.startsWith(".env.")) &&
+    !ALLOWED_ENV_TEMPLATES.has(fileName)
+  ) {
+    return true;
+  }
+  if (
+    fileName.startsWith("id_rsa") ||
+    fileName.startsWith("id_dsa") ||
+    fileName.startsWith("id_ecdsa") ||
+    fileName.startsWith("id_ed25519")
+  ) {
+    return true;
+  }
+  const dot = fileName.lastIndexOf(".");
+  if (dot > 0 && SENSITIVE_EXTENSIONS.has(fileName.slice(dot))) {
+    return true;
+  }
+  return false;
 }
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
@@ -195,13 +318,31 @@ function normalizeSafeAbsolutePath(rawPath: string): string | null {
 
 export type LocalDropPathDecision =
   | { readonly kind: "workspace_reference"; readonly relativePath: string; readonly reason: "workspace_file" | "local_folder" }
-  | { readonly kind: "copy_upload"; readonly reason: "ephemeral_drag_temp" | "network_path" | "media_attachment" | "outside_workspace" | "missing_path" }
+  | {
+      readonly kind: "direct_path_passthrough";
+      readonly filePath: string;
+      readonly relativePath: string;
+      readonly insideWorkspace: boolean;
+      readonly reason: "exceeds_upload_limit";
+    }
+  | {
+      readonly kind: "copy_upload";
+      readonly reason:
+        | "ephemeral_drag_temp"
+        | "network_path"
+        | "media_attachment"
+        | "outside_workspace"
+        | "missing_path"
+        | "sensitive_path"
+        | "symlink_path";
+    }
   | { readonly kind: "remote_draft_upload"; readonly reason: "remote_thread" }
   | { readonly kind: "blocked_ephemeral_folder"; readonly reason: "ephemeral_drag_temp" }
   | { readonly kind: "blocked_remote_folder"; readonly reason: "remote_folder_unsupported" };
 
 /**
- * Classifies a dropped file or folder path into zero-copy workspace reference vs copy-upload vs remote draft upload.
+ * Classifies a dropped or picked file/folder path into zero-copy workspace reference, large-file
+ * local direct-path passthrough, copy-upload, or remote draft upload.
  */
 export function classifyLocalDropPath(input: {
   readonly filePath: string | null;
@@ -209,6 +350,10 @@ export function classifyLocalDropPath(input: {
   readonly isRemoteThread: boolean;
   readonly isDirectory?: boolean | undefined;
   readonly isMedia?: boolean | undefined;
+  readonly fileSizeBytes?: number | undefined;
+  readonly maxUploadBytes?: number | undefined;
+  readonly isSymlink?: boolean | undefined;
+  readonly allowDirectPathPassthrough?: boolean | undefined;
 }): LocalDropPathDecision {
   if (input.isDirectory) {
     if (input.isRemoteThread) {
@@ -242,27 +387,59 @@ export function classifyLocalDropPath(input: {
   if (isUncOrNetworkPath(input.filePath)) {
     return { kind: "copy_upload", reason: "network_path" };
   }
+  if (input.isSymlink === true) {
+    return { kind: "copy_upload", reason: "symlink_path" };
+  }
+  const normalizedFile = normalizeSafeAbsolutePath(input.filePath);
+  if (normalizedFile === null) {
+    return { kind: "copy_upload", reason: "outside_workspace" };
+  }
+  if (isSensitiveLocalFilePath(input.filePath)) {
+    return { kind: "copy_upload", reason: "sensitive_path" };
+  }
+
+  const normalizedWorkspace =
+    input.workspaceCwd && input.workspaceCwd.trim().length > 0
+      ? normalizeSafeAbsolutePath(input.workspaceCwd)
+      : null;
+  const workspacePrefix =
+    normalizedWorkspace === null
+      ? null
+      : normalizedWorkspace.endsWith("/")
+        ? normalizedWorkspace
+        : `${normalizedWorkspace}/`;
+  const relativeInWorkspace =
+    workspacePrefix !== null && normalizedFile.startsWith(workspacePrefix)
+      ? normalizedFile.slice(workspacePrefix.length)
+      : "";
+  const insideWorkspace = relativeInWorkspace.length > 0;
+
+  const exceedsUploadLimit =
+    input.allowDirectPathPassthrough !== false &&
+    typeof input.fileSizeBytes === "number" &&
+    Number.isFinite(input.fileSizeBytes) &&
+    typeof input.maxUploadBytes === "number" &&
+    Number.isFinite(input.maxUploadBytes) &&
+    input.maxUploadBytes > 0 &&
+    input.fileSizeBytes > input.maxUploadBytes;
+
+  if (exceedsUploadLimit) {
+    return {
+      kind: "direct_path_passthrough",
+      filePath: input.filePath.trim(),
+      relativePath: insideWorkspace ? relativeInWorkspace : input.filePath.trim(),
+      insideWorkspace,
+      reason: "exceeds_upload_limit",
+    };
+  }
+
   if (input.isMedia) {
     return { kind: "copy_upload", reason: "media_attachment" };
   }
-  if (!input.workspaceCwd || input.workspaceCwd.trim().length === 0) {
+  if (!insideWorkspace) {
     return { kind: "copy_upload", reason: "outside_workspace" };
   }
-
-  const normalizedFile = normalizeSafeAbsolutePath(input.filePath);
-  const normalizedWorkspace = normalizeSafeAbsolutePath(input.workspaceCwd);
-  if (normalizedFile === null || normalizedWorkspace === null) {
-    return { kind: "copy_upload", reason: "outside_workspace" };
-  }
-  const prefix = normalizedWorkspace.endsWith("/") ? normalizedWorkspace : `${normalizedWorkspace}/`;
-  if (!normalizedFile.startsWith(prefix)) {
-    return { kind: "copy_upload", reason: "outside_workspace" };
-  }
-  const relativePath = normalizedFile.slice(prefix.length);
-  if (relativePath.length === 0) {
-    return { kind: "copy_upload", reason: "outside_workspace" };
-  }
-  return { kind: "workspace_reference", relativePath, reason: "workspace_file" };
+  return { kind: "workspace_reference", relativePath: relativeInWorkspace, reason: "workspace_file" };
 }
 
 export type ComposerContextBudgetTier = "normal" | "warning" | "danger";

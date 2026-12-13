@@ -447,6 +447,12 @@ async fn host_remove_worktree_with_path_inner(
                 "could not close terminals in pruned worktree"
             );
         }
+        super::cleanup_core::retire_preview_path_async(
+            &host.inner.opts.data_dir,
+            host.inner.forge.storage_cleanup(),
+            &facts.entry.path,
+        )
+        .await;
     } else {
         brain_holds()?;
         let data_dir = &host.inner.opts.data_dir;
@@ -614,25 +620,14 @@ async fn host_remove_worktree_with_path_inner(
                 deleting_in_background,
                 ..
             } => {
-                let records = data_dir.clone();
-                let removed_path = facts.entry.path.clone();
-                // Off the runtime and waited for no longer than the folder's deletion: the folder
-                // is already gone, so a slow record write must not hold up the answer.
-                let retiring = tokio::task::spawn_blocking(move || {
-                    super::managed_record::retire(&records, &removed_path)
-                });
-                match tokio::time::timeout(super::removal::DELETE_WAIT, retiring).await {
-                    Ok(Ok(Ok(()))) => {}
-                    Ok(Ok(Err(error))) => {
-                        tracing::warn!(%error, "could not retire managed worktree ownership")
-                    }
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, "could not retire managed worktree ownership")
-                    }
-                    Err(_elapsed) => tracing::warn!(
-                        "managed worktree ownership is still being retired in the background"
-                    ),
-                }
+                let storage = host.inner.forge.storage_cleanup();
+                super::cleanup_core::retire_removed_worktree(
+                    data_dir,
+                    storage,
+                    &facts.entry.path,
+                    super::removal::DELETE_WAIT,
+                )
+                .await;
                 notes.push(note(format!("A snapshot was saved as {snapshot_ref}.")));
                 if let Some(path) = deleting_in_background {
                     notes.push(note(format!(
@@ -647,6 +642,13 @@ async fn host_remove_worktree_with_path_inner(
                 reason,
                 ..
             } => {
+                let storage = host.inner.forge.storage_cleanup();
+                super::cleanup_core::retire_preview_path_async(
+                    data_dir,
+                    storage,
+                    &facts.entry.path,
+                )
+                .await;
                 if request.cleanup {
                     return Err(RemoveRefusal::Unknown(format!(
                         "The folder was moved to trash at {} instead of deleted: {reason}. Snapshot {snapshot_ref}.",
@@ -667,6 +669,13 @@ async fn host_remove_worktree_with_path_inner(
                 recoverable_path,
                 reason,
             } => {
+                let storage = host.inner.forge.storage_cleanup();
+                super::cleanup_core::retire_preview_path_async(
+                    data_dir,
+                    storage,
+                    &facts.entry.path,
+                )
+                .await;
                 return Err(RemoveRefusal::Unknown(format!(
                     "The removal of {shown} did not finish: {reason}. Snapshot {snapshot_ref}{}.",
                     recoverable_path

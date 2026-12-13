@@ -71,6 +71,7 @@ goat2-host-mesh = { path = "crates/goat2-host-mesh" }
 goat2-host-mcp-catalog = { path = "crates/goat2-host-mcp-catalog" }
 goat2-host-ports = { path = "crates/goat2-host-ports" }
 goat2-host-bot = { path = "crates/goat2-host-bot" }
+goat2-host-control-runtime = { path = "crates/goat2-host-control-runtime" }
 goat2-host-scheduler = { path = "crates/goat2-host-scheduler" }
 goat2-host-slack = { path = "crates/goat2-host-slack" }
 goat2-host-core = { path = "crates/goat2-host-core" }

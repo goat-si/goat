@@ -87,15 +87,33 @@ interface AttachedTabRuntime {
   mainFrameId: string | null;
 }
 
-const FORBIDDEN_CDP_DOMAINS = ["WebAuthn.", "CacheStorage.", "Database."];
+// Debugger.* can pause the page and rewrite its scripts; the host never uses it.
+const FORBIDDEN_CDP_DOMAINS = ["WebAuthn.", "CacheStorage.", "Database.", "Debugger."];
+
+/** A drag carrying files or a URI list drops local files or links on the page (the desktop's lease schema refuses both). */
+function dragCarriesFilesOrLinks(params?: Record<string, unknown>): boolean {
+  const data = params?.["data"];
+  if (!data || typeof data !== "object") return false;
+  const record = data as { readonly files?: unknown; readonly items?: unknown };
+  if (record.files !== undefined) return true;
+  return (
+    Array.isArray(record.items) &&
+    record.items.some((item: unknown) => {
+      const mime = item && typeof item === "object" ? (item as { readonly mimeType?: unknown }).mimeType : undefined;
+      return typeof mime === "string" && mime.toLowerCase() === "text/uri-list";
+    })
+  );
+}
 
 function isForbiddenCdpMethod(method: string, params?: Record<string, unknown>): boolean {
-  if (method === "Page.setBypassCSP") return true;
+  // A script added for every new document outlives the call that added it and runs before the page's own code.
+  if (method === "Page.setBypassCSP" || method === "Page.addScriptToEvaluateOnNewDocument") return true;
   if (method === "Page.createIsolatedWorld") {
     if (params?.["grantUniveralAccess"] === true || params?.["grantUniversalAccess"] === true) {
       return true;
     }
   }
+  if (method === "Input.dispatchDragEvent" && dragCarriesFilesOrLinks(params)) return true;
   if (method === "Network.enable" && params?.["enableDurableMessages"] === true) {
     return true;
   }

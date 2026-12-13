@@ -11,10 +11,9 @@ use goat2_contracts::{
     THREAD_GROUP_CREATED_BY_PERSON, THREAD_GROUP_LOCAL_MACHINE, THREAD_GROUP_SPAWN_MAX_TASKS,
     ThreadForceStopAudit, ThreadForceStopInput, ThreadForceStopResult, ThreadForceStopStatus,
     ThreadGroup, ThreadGroupCreateInput, ThreadGroupDeleteInput, ThreadGroupDeleteResult,
-    ThreadGroupListInput, ThreadGroupListResult, ThreadGroupMemberInput, ThreadGroupReadInput,
-    ThreadGroupRole, ThreadGroupRoleKnown, ThreadGroupSpawnFailure, ThreadGroupSpawnInput,
-    ThreadGroupSpawnResult, ThreadGroupSpawned, ThreadGroupUpdateInput, ThreadId,
-    is_valid_thread_group_machine_id,
+    ThreadGroupListInput, ThreadGroupMemberInput, ThreadGroupReadInput, ThreadGroupRole,
+    ThreadGroupRoleKnown, ThreadGroupSpawnFailure, ThreadGroupSpawnInput, ThreadGroupSpawnResult,
+    ThreadGroupSpawned, ThreadGroupUpdateInput, ThreadId, is_valid_thread_group_machine_id,
 };
 use goat2_engine_api::EngineSession;
 use goat2_host_store::thread_groups::{ThreadGroupError, ThreadGroupStore, ThreadGroupUpdated};
@@ -201,9 +200,7 @@ fn list(host: &Host, args: Value) -> SurfaceResult {
         Err(e) => return *e,
     };
     match store(host) {
-        Ok(store) => ok(&ThreadGroupListResult {
-            groups: store.list(&input),
-        }),
+        Ok(store) => ok(&store.list_page(&input)),
         Err(e) => store_err(e),
     }
 }
@@ -731,6 +728,26 @@ async fn force_stop(surface: &McpSurface, caller: &Caller, args: Value) -> Surfa
         Err(e) => return *e,
     };
     let host: &Host = surface;
+    if let Some(peer_host) = input
+        .host
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && *h != "local" && *h != owner_machine(host))
+    {
+        return goat2_host_core::mcp::remote_dispatch::stop_remote(
+            host,
+            caller,
+            peer_host,
+            goat2_host_core::mcp::remote_dispatch::PeerRpcBody::ForceStopThread {
+                caller_thread_id: caller.thread_id.clone(),
+                thread_id: input.thread_id,
+                run_id: input.run_id,
+                reason: input.reason,
+                caller_runtime_mode: None,
+            },
+        )
+        .await;
+    }
     if let Err(e) = host.own_child_or_launch(caller, &input.thread_id) {
         return *e;
     }
