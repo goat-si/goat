@@ -151,6 +151,41 @@ impl CuaAppEngine {
             .load(std::sync::atomic::Ordering::Acquire);
         let recycling_suspect = inner.timeout_suspect
             || (inner.session_recycle_pending && !self.has_other_thread_in_flight(current_thread));
+        if wanted != inner.admitted
+            && !capture_dirty
+            && !recycling_suspect
+            && let Some(driver) = inner.driver.as_ref()
+            && !driver.is_connection_lost()
+            && driver.supports_manifest_hot_reload()
+        {
+            let apps: Vec<AdmittedApp> = wanted.iter().cloned().map(admitted_app_from_id).collect();
+            let mcp_flags = self.mcp_flags();
+            let manifest = if mcp_flags.read_only {
+                crate::cua::manifest::read_only_capability_manifest(&apps)
+            } else {
+                capability_manifest(&apps, None)
+            };
+            match driver.reload_capability_manifest(&manifest) {
+                Ok(reloaded) => {
+                    tracing::info!(
+                        target: "goat2_host::cua::engine",
+                        generation = inner.generation,
+                        reloaded,
+                        admitted_apps = wanted.len(),
+                        "hot-reloaded capability manifest in place without driver restart"
+                    );
+                    inner.admitted = wanted.clone();
+                    inner.last_apps_list = None;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        target: "goat2_host::cua::engine",
+                        generation = inner.generation,
+                        "capability manifest hot-reload failed ({err}); falling back to reconfigure restart"
+                    );
+                }
+            }
+        }
         if inner
             .driver
             .as_ref()

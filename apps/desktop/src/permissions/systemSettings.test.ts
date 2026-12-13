@@ -3,6 +3,8 @@ import { it } from "node:test";
 import type { MacPermissionTarget } from "./MacPermissionHelper.ts";
 import {
   closePermissionGuideIpc,
+  macosControlPaneInfo,
+  macosControlPaneKind,
   openPermissionGuide,
   openSystemSettings,
   systemSettingsUrl,
@@ -14,11 +16,40 @@ it("maps only named system panes", () => {
   for (const pane of ["__proto__", "toString", "unknown", SYSTEM_SETTINGS_URLS.accessibility, null]) assert.equal(systemSettingsUrl(pane), null);
 });
 
-// Part 90 G-08: macOS 27.3 moved the app-control grant to System & App Protection Override.
-it("opens Privacy & Security for the control grant on macOS 27.3 and later", async () => {
+// macOS 27.0–27.2 renamed Accessibility to Device Control and Data Access; macOS 27.3+ moved
+// app-control grants to System & App Protection Override (manual + add).
+it("maps macOS <27, 27.0-27.2, and 27.3+ control pane guidance and URLs", async () => {
   const root = "x-apple.systempreferences:com.apple.preference.security";
-  for (const v of [undefined, null, "", "26.4", "27.0", "27.2.1", "garbage"]) assert.equal(systemSettingsUrl("accessibility", v), SYSTEM_SETTINGS_URLS.accessibility, String(v));
-  for (const v of ["27.3", "27.3.1", "28.0"]) assert.equal(systemSettingsUrl("accessibility", v), root, v);
+  for (const v of [undefined, null, "", "26.4", "garbage"]) {
+    assert.equal(macosControlPaneKind(v), "accessibility", String(v));
+    assert.deepEqual(macosControlPaneInfo(v), {
+      kind: "accessibility",
+      settingsPaneName: "Accessibility",
+      url: SYSTEM_SETTINGS_URLS.accessibility,
+      requiresManualAdd: false,
+    });
+    assert.equal(systemSettingsUrl("accessibility", v), SYSTEM_SETTINGS_URLS.accessibility, String(v));
+  }
+  for (const v of ["27.0", "27.1", "27.2.1"]) {
+    assert.equal(macosControlPaneKind(v), "device-control-and-data-access", v);
+    assert.deepEqual(macosControlPaneInfo(v), {
+      kind: "device-control-and-data-access",
+      settingsPaneName: "Device Control and Data Access",
+      url: SYSTEM_SETTINGS_URLS.accessibility,
+      requiresManualAdd: false,
+    });
+    assert.equal(systemSettingsUrl("accessibility", v), SYSTEM_SETTINGS_URLS.accessibility, v);
+  }
+  for (const v of ["27.3", "27.3.1", "28.0"]) {
+    assert.equal(macosControlPaneKind(v), "system-and-app-protection", v);
+    assert.deepEqual(macosControlPaneInfo(v), {
+      kind: "system-and-app-protection",
+      settingsPaneName: "System & App Protection Override",
+      url: root,
+      requiresManualAdd: true,
+    });
+    assert.equal(systemSettingsUrl("accessibility", v), root, v);
+  }
   assert.equal(systemSettingsUrl("screen-recording", "27.3"), SYSTEM_SETTINGS_URLS["screen-recording"]);
   const opened: string[] = [];
   const deps = { trustedInvoke: () => true, platform: "darwin", macosVersion: "27.3", openExternal: async (url: string) => { opened.push(url); } };

@@ -2,6 +2,39 @@
 
 use super::*;
 
+/// Opt-in environment variable enabling isolated background sessions in `cua-driver`.
+/// Forwarded as `"1"` only when explicitly opted in via host or extra environment.
+pub const DRIVER_ENABLE_ISOLATED_SESSIONS_ENV: &str = "CUA_DRIVER_RS_ENABLE_ISOLATED_SESSIONS";
+
+fn is_truthy_env_flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Computes the lowercase hex SHA-256 digest of a capability manifest's UTF-8 bytes.
+pub fn capability_manifest_sha256(manifest_text: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(manifest_text.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Atomically replaces `CUA_DRIVER_CAPABILITY_MANIFEST_FILE` inside `state_dir` (0600 sibling
+/// temp file + `sync_all` + atomic rename) and returns `(manifest_path, sha256_hex)`.
+pub fn write_capability_manifest_atomic(
+    state_dir: &Path,
+    manifest_text: &str,
+) -> std::io::Result<(PathBuf, String)> {
+    let path = write_private(state_dir, MANIFEST_FILE, manifest_text)?;
+    Ok((path, capability_manifest_sha256(manifest_text)))
+}
+
 /// MCP session mode flags (`--compact` and `--read-only`).
 /// Never forwarded as CLI flags to external pinned `cua-driver`; enforced in GOAT's native helper
 /// (`McpNativeSession`) and across all `CuaDriver` transports (`McpStdio`, `EmbeddedDaemon`,
@@ -160,6 +193,14 @@ impl DriverLaunch {
         self.state_dir.join(MANIFEST_FILE)
     }
 
+    /// Atomically writes `manifest_text` to [Self::manifest_path] and returns `(path, sha256_hex)`.
+    pub fn write_capability_manifest(
+        &self,
+        manifest_text: &str,
+    ) -> std::io::Result<(PathBuf, String)> {
+        write_capability_manifest_atomic(&self.state_dir, manifest_text)
+    }
+
     /// Recommended transport for this launch: macOS `.app` helpers run over `McpStdio` with their
     /// fd-3 overlay channel; direct launches (Windows, Linux, unpackaged macOS) use `EmbeddedDaemon`.
     pub fn default_transport(&self) -> DriverTransport {
@@ -179,16 +220,24 @@ impl DriverLaunch {
     }
 
     /// The exact environment the driver gets, from `host_env`, plus allowlisted display-mask
-    /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`).
+    /// environment entries (`CUA_DRIVER_ALLOWED_PIDS`, `CUA_DRIVER_EXCLUDED_BUNDLES`,
+    /// `CUA_DRIVER_SECRET_FILL_HOST_KEY`) and opt-in `CUA_DRIVER_RS_ENABLE_ISOLATED_SESSIONS=1`.
     pub fn environment_with_extra(
         &self,
         host_env: impl IntoIterator<Item = (String, String)>,
         extra_env: &[(String, String)],
     ) -> Vec<(String, String)> {
-        let mut env: Vec<(String, String)> = host_env
-            .into_iter()
-            .filter(|(name, _)| PASSED_ENV.iter().any(|p| p.eq_ignore_ascii_case(name)))
-            .collect();
+        let mut isolated_sessions_opt_in = false;
+        let mut env: Vec<(String, String)> = Vec::new();
+        for (name, value) in host_env {
+            if name.eq_ignore_ascii_case(DRIVER_ENABLE_ISOLATED_SESSIONS_ENV) {
+                isolated_sessions_opt_in = is_truthy_env_flag(&value);
+                continue;
+            }
+            if PASSED_ENV.iter().any(|p| p.eq_ignore_ascii_case(&name)) {
+                env.push((name, value));
+            }
+        }
         let path = |p: PathBuf| p.to_string_lossy().into_owned();
         for (name, value) in [
             ("CUA_DRIVER_RS_HOME", path(self.state_dir.join("home"))),
@@ -206,6 +255,10 @@ impl DriverLaunch {
             env.push((name.into(), value));
         }
         for (name, value) in extra_env {
+            if name.eq_ignore_ascii_case(DRIVER_ENABLE_ISOLATED_SESSIONS_ENV) {
+                isolated_sessions_opt_in = is_truthy_env_flag(value);
+                continue;
+            }
             if matches!(
                 name.as_str(),
                 crate::cua::private_mode::DRIVER_ALLOWED_PIDS_ENV
@@ -214,6 +267,9 @@ impl DriverLaunch {
             ) {
                 env.push((name.clone(), value.clone()));
             }
+        }
+        if isolated_sessions_opt_in {
+            env.push((DRIVER_ENABLE_ISOLATED_SESSIONS_ENV.into(), "1".into()));
         }
         env
     }

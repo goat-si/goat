@@ -6,6 +6,7 @@ pub(super) struct ReadPlan<'s> {
     pub(super) limit: usize,
     pub(super) filtered: bool,
     pub(super) search: Option<&'s str>,
+    pub(super) role_filter: Option<&'s str>,
     pub(super) has_query: bool,
     pub(super) allow_window_replace: bool,
 }
@@ -14,6 +15,15 @@ impl ReadPlan<'_> {
     /// The driver-side filter of a follow-up read: the query, when the first read needed one.
     fn filter(&self) -> Option<&str> {
         if self.filtered { self.search } else { None }
+    }
+
+    /// The driver-side role filter of a follow-up read when role pushdown is active.
+    fn filter_role(&self) -> Option<&str> {
+        if self.filtered {
+            self.role_filter
+        } else {
+            None
+        }
     }
 }
 
@@ -36,7 +46,7 @@ pub(super) fn depth_arg(
 }
 
 /// The read extras a call asks for (`diff_from_snapshot_id`, `compact_tree`,
-/// `settle_before_read_ms`), each validated.
+/// `settle_before_read_ms`, `query_role`, `include_ocr`), each validated.
 pub(super) fn read_extras(args: &Map<String, Value>) -> Result<DesktopReadExtras, ObserveError> {
     let diff_from_snapshot_id = match args.get("diff_from_snapshot_id") {
         None | Some(Value::Null) => None,
@@ -67,10 +77,53 @@ pub(super) fn read_extras(args: &Map<String, Value>) -> Result<DesktopReadExtras
             }
         },
     };
+    let parse_role = |val: Option<&Value>| -> Result<Option<String>, ObserveError> {
+        match val {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if !crate::cua::js::js_trim(s).is_empty() => Ok(Some(
+                crate::cua::js::utf16_prefix(crate::cua::js::js_trim(s), 400).to_owned(),
+            )),
+            Some(_) => Err(err(
+                "invalid_argument",
+                "query_role must be a non-empty string.",
+            )),
+        }
+    };
+    let snake_role = parse_role(args.get("query_role"))?;
+    let camel_role = parse_role(args.get("queryRole"))?;
+    let query_role = match (snake_role, camel_role) {
+        (Some(a), Some(b)) if a != b => {
+            return Err(err(
+                "invalid_argument",
+                "query_role and queryRole must match when both are provided.",
+            ));
+        }
+        (a, b) => a.or(b),
+    };
+    let parse_ocr = |val: Option<&Value>| -> Result<Option<bool>, ObserveError> {
+        match val {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(v)) => Ok(Some(*v)),
+            Some(_) => Err(err("invalid_argument", "include_ocr must be a boolean.")),
+        }
+    };
+    let snake_ocr = parse_ocr(args.get("include_ocr"))?;
+    let camel_ocr = parse_ocr(args.get("includeOcr"))?;
+    let include_ocr = match (snake_ocr, camel_ocr) {
+        (Some(a), Some(b)) if a != b => {
+            return Err(err(
+                "invalid_argument",
+                "include_ocr and includeOcr must match when both are provided.",
+            ));
+        }
+        (a, b) => a.or(b),
+    };
     Ok(DesktopReadExtras {
         diff_from_snapshot_id,
         compact_tree,
         settle_before_read_ms,
+        query_role,
+        include_ocr,
     })
 }
 
@@ -123,7 +176,14 @@ pub(super) async fn resolve_sheet(
                 reader.retired = true;
                 retire(bound, observations);
                 let reply = reader
-                    .read(bound, plan.limit, plan.filter(), parent, true)
+                    .read(
+                        bound,
+                        plan.limit,
+                        plan.filter(),
+                        plan.filter_role(),
+                        parent,
+                        true,
+                    )
                     .await?;
                 let state = verify(bound, observations, reader, &reply, parent, plan.has_query)?;
                 let origin = bound.sheet_origin_window_id.filter(|o| *o != parent);
@@ -194,7 +254,14 @@ pub(super) async fn replace_ghost_window(
             reader.retired = true;
             retire(bound, observations);
             sheet.reply = reader
-                .read(bound, plan.limit, plan.filter(), to_window_id, false)
+                .read(
+                    bound,
+                    plan.limit,
+                    plan.filter(),
+                    plan.filter_role(),
+                    to_window_id,
+                    false,
+                )
                 .await?;
             let verified = verify(
                 bound,

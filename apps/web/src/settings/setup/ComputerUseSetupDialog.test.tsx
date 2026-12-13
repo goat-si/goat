@@ -165,6 +165,34 @@ describe("ComputerUseSetupDialog", () => {
     act(() => atspi?.querySelector("button")?.click());
     expect(props.onCheckAgain).toHaveBeenCalled();
   });
+
+  it("shows macOS 27.0-27.2 Device Control and Data Access pane guidance when reported by host", () => {
+    const mac270 = {
+      ...perms("missing", "granted"),
+      panes: {
+        accessibility: { url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility", name: "Device Control and Data Access" },
+        screenRecording: { url: "y", name: "Screen Recording" },
+      },
+    } as unknown as ComputerUsePermissions;
+    const { el } = render({ permissions: mac270 });
+    const acc = row(el, "accessibility");
+    expect(acc?.textContent).toContain("Device Control and Data Access");
+    expect(acc?.textContent).toContain("GOAT 2 Computer Use (Nightly)");
+  });
+
+  it("shows macOS 27.3+ System & App Protection Override pane and manual + guidance when reported by host", () => {
+    const mac273 = {
+      ...perms("missing", "granted"),
+      panes: {
+        accessibility: { url: "x-apple.systempreferences:com.apple.preference.security", name: "System & App Protection Override" },
+        screenRecording: { url: "y", name: "Screen Recording" },
+      },
+    } as unknown as ComputerUsePermissions;
+    const { el } = render({ permissions: mac273 });
+    const acc = row(el, "accessibility");
+    expect(acc?.textContent).toContain("System & App Protection Override");
+    expect(acc?.textContent).toContain("+");
+  });
 });
 
 

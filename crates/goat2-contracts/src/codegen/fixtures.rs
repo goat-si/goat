@@ -136,6 +136,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "device_settings",
         "host_settings_file",
         "agent_cursor_snapshot",
+        "host_cursor_frame",
         "diff_scope",
         "engine_diagnosis",
         "provider_usage_snapshot",

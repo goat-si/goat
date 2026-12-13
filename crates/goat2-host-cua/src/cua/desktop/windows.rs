@@ -45,6 +45,9 @@ pub struct WindowEntry {
     pub sheet: bool,
     /// A dialog, or an untitled window small enough to be a panel such as Go to Folder.
     pub panel_candidate: bool,
+    /// Human-readable display/monitor label reported by the driver (for example
+    /// `"Built-in Display"`, `"Display 1"`, or `"DP-1"`), when available.
+    pub display_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +87,9 @@ pub fn to_summary(entry: &WindowEntry) -> Value {
     }
     if let Some(s) = entry.sheet_of {
         out.insert("sheetOf".into(), json!(s));
+    }
+    if let Some(label) = entry.display_label.as_deref() {
+        out.insert("displayLabel".into(), json!(label));
     }
     Value::Object(out)
 }
@@ -175,6 +181,13 @@ pub fn parse_window_list(
             .map(|t| utf16_prefix(t, 80).to_owned())
             .unwrap_or_default();
         let kind = sheet_kind(rec, &title, width, height, sheet_of);
+        let display_label = rec
+            .get("display_label")
+            .or_else(|| rec.get("displayLabel"))
+            .and_then(Value::as_str)
+            .map(js_trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| utf16_prefix(s, 80).to_owned());
         entries.push(WindowEntry {
             window_id: wid,
             pid: wpid,
@@ -194,6 +207,7 @@ pub fn parse_window_list(
             goto_sheet: kind.goto_sheet,
             sheet: kind.sheet,
             panel_candidate: kind.panel_candidate,
+            display_label,
         });
     }
     Some(entries)
@@ -236,19 +250,23 @@ pub fn hidden_window_status(list: Option<&Value>, pid: u64, window_id: u64) -> H
     }
 }
 
+/// `kCGFloatingWindowLevel`: the layer macOS assigns to an app's floating panels, inspectors, and
+/// utility palettes.
+pub const FLOATING_PANEL_LAYER: u64 = 3;
 /// `kCGModalPanelWindowLevel`: the layer the pinned macOS driver lists an app's alerts, open and
 /// save panels and other app-modal dialogs at. Such a panel holds its app's key focus.
 pub const MODAL_PANEL_LAYER: u64 = 8;
-/// The driver's smallest edge for a layer-8 window to count as a modal panel; the system keeps
-/// invisible few-point helper windows on that layer too.
+/// The driver's smallest edge for a floating (layer-3) or modal (layer-8) panel to count as an
+/// app panel; the system keeps invisible few-point helper windows on these layers too.
 const MIN_MODAL_PANEL_EDGE: f64 = 40.0;
 
 /// Whether a window server layer and size describe one of an app's own windows: a normal window
-/// (layer 0) or a modal panel. Menus, menu bar items and other accessory layers are not.
+/// (layer 0), a floating panel (layer 3), or a modal panel (layer 8). Menus, menu bar items and
+/// other accessory layers are not.
 pub fn app_window_layer(layer: Option<u64>, width: Option<f64>, height: Option<f64>) -> bool {
     match layer.unwrap_or(0) {
         0 => true,
-        MODAL_PANEL_LAYER => {
+        FLOATING_PANEL_LAYER | MODAL_PANEL_LAYER => {
             width.unwrap_or(0.0) >= MIN_MODAL_PANEL_EDGE
                 && height.unwrap_or(0.0) >= MIN_MODAL_PANEL_EDGE
         }

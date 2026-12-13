@@ -1,0 +1,18 @@
+{
+  "epoch": 1,
+  "generation": 2,
+  "key": "thr_01:win-42",
+  "x": 640.0,
+  "y": 420.5,
+  "visible": true,
+  "pressed": true,
+  "label": "Desktop Bot",
+  "cue": "click",
+  "targetBounds": {
+    "x": 600.0,
+    "y": 400.0,
+    "width": 80.0,
+    "height": 40.0
+  },
+  "tone": "accent"
+}

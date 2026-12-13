@@ -4,6 +4,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use async_trait::async_trait;
+pub use goat2_contracts::{HostCursorCue, HostCursorTargetBounds, HostCursorTone};
 use serde::{Deserialize, Serialize};
 
 use super::super::driver::CuaDriver;
@@ -12,7 +13,8 @@ use super::super::driver::CuaDriver;
 const MAX_HOST_CURSOR_KEYS: usize = 64;
 
 /// One monotonic host-driven cursor frame streamed over `host_cursor_frame` on daemon-backed
-/// transports (Windows, Linux, and unpackaged macOS embedded daemons).
+/// transports (Windows, Linux, and unpackaged macOS embedded daemons), plus optional cross-OS
+/// display metadata (`label`, `cue`, `target_bounds`, `tone`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostCursorFrame {
     /// Bumped whenever the host reconnects or restarts the driver stream.
@@ -29,12 +31,83 @@ pub struct HostCursorFrame {
     pub visible: bool,
     /// Whether the primary button/action state is pressed.
     pub pressed: bool,
+    /// Optional short label rendered beside the cursor (for example the agent or bot name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Optional semantic action cue (`idle`, `look`, `click`, `type`, `scroll`, `drag`, `wait`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue: Option<HostCursorCue>,
+    /// Optional logical screen bounds of the active target control or window.
+    #[serde(
+        default,
+        alias = "targetBounds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_bounds: Option<HostCursorTargetBounds>,
+    /// Optional visual emphasis tone (`accent`, `needs_you`, `muted`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<HostCursorTone>,
 }
 
 impl HostCursorFrame {
-    /// True when the key is non-empty and both coordinates are finite numbers.
+    /// True when the key is non-empty, both coordinates are finite numbers, and any optional
+    /// target bounds are valid.
     pub fn is_valid(&self) -> bool {
-        !self.key.trim().is_empty() && self.x.is_finite() && self.y.is_finite()
+        !self.key.trim().is_empty()
+            && self.x.is_finite()
+            && self.y.is_finite()
+            && self
+                .target_bounds
+                .as_ref()
+                .is_none_or(HostCursorTargetBounds::is_valid)
+    }
+
+    /// Attaches optional cross-OS display metadata (`label`, `cue`, `target_bounds`, `tone`),
+    /// dropping blank labels and invalid bounds so frames remain valid.
+    pub fn with_metadata(
+        mut self,
+        label: Option<String>,
+        cue: Option<HostCursorCue>,
+        target_bounds: Option<HostCursorTargetBounds>,
+        tone: Option<HostCursorTone>,
+    ) -> Self {
+        self.label = label.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        self.cue = cue;
+        self.target_bounds = target_bounds.filter(HostCursorTargetBounds::is_valid);
+        self.tone = tone;
+        self
+    }
+
+    /// Projects the 7 core monotonic fields accepted by `cua-driver`'s strict
+    /// `host_cursor_frame` daemon schema (which uses `#[serde(deny_unknown_fields)]`).
+    pub fn to_daemon_wire_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "epoch": self.epoch,
+            "generation": self.generation,
+            "key": self.key,
+            "x": self.x,
+            "y": self.y,
+            "visible": self.visible,
+            "pressed": self.pressed,
+        })
+    }
+
+    /// Converts this host cursor frame into the shared [goat2_contracts::HostCursorFrame] wire
+    /// contract carrying all optional cross-OS metadata fields.
+    pub fn to_contract(&self) -> goat2_contracts::HostCursorFrame {
+        goat2_contracts::HostCursorFrame {
+            epoch: self.epoch,
+            generation: self.generation,
+            key: self.key.clone(),
+            x: self.x,
+            y: self.y,
+            visible: self.visible,
+            pressed: self.pressed,
+            label: self.label.clone(),
+            cue: self.cue.clone(),
+            target_bounds: self.target_bounds,
+            tone: self.tone.clone(),
+        }
     }
 }
 
@@ -130,6 +203,10 @@ impl HostCursorEmitter {
             y,
             visible,
             pressed,
+            label: None,
+            cue: None,
+            target_bounds: None,
+            tone: None,
         })
     }
 

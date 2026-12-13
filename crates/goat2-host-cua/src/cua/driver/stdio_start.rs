@@ -9,7 +9,8 @@ impl CuaDriver {
         phase: Option<&StartupPhaseTracker>,
         mcp_flags: McpSessionFlags,
     ) -> Result<Self, CuaError> {
-        write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
+        let (_, manifest_sha) = launch
+            .write_capability_manifest(manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         #[cfg(not(target_os = "linux"))]
         let env = launch.environment_with_extra(std::env::vars(), extra_env);
@@ -383,7 +384,12 @@ impl CuaDriver {
         let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
         let driver = Self {
             backend: DriverBackend::McpStdio(client),
-            manifest: manifest_text.to_owned(),
+            manifest: std::sync::Mutex::new(AppliedDriverManifest {
+                text: manifest_text.to_owned(),
+                sha256: manifest_sha,
+            }),
+            manifest_state_dir: Some(launch.state_dir.clone()),
+            advertised_tool_params: tokio::sync::OnceCell::new(),
             pid,
             version,
             helper,

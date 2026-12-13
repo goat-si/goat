@@ -934,3 +934,53 @@ async fn an_input_that_does_not_serialize_is_not_sent_and_reads_as_not_settled()
     assert!(!is_driver_connection_lost(&reply.envelope));
     assert_eq!(reply.envelope["error"]["code"], "invalid_arguments");
 }
+
+#[test]
+fn host_cursor_frame_extended_metadata_projects_cleanly_for_daemon_and_contract() {
+    let mut emitter = HostCursorEmitter::new();
+    let frame = emitter
+        .next_frame("t1:win:7", 140.0, 220.0, true, true)
+        .unwrap()
+        .with_metadata(
+            Some("  GOAT  ".into()),
+            Some(HostCursorCue::Click),
+            Some(HostCursorTargetBounds {
+                x: 100.0,
+                y: 200.0,
+                width: 80.0,
+                height: 36.0,
+            }),
+            Some(HostCursorTone::Accent),
+        );
+    assert!(frame.is_valid());
+    assert_eq!(frame.label.as_deref(), Some("GOAT"));
+    assert_eq!(frame.cue, Some(HostCursorCue::Click));
+    assert_eq!(frame.tone, Some(HostCursorTone::Accent));
+
+    // Daemon wire projection stays strictly on the 7 core fields accepted by cua-driver.
+    let wire = frame.to_daemon_wire_value();
+    let wire_obj = wire.as_object().unwrap();
+    assert_eq!(wire_obj.len(), 7);
+    assert!(wire_obj.get("label").is_none());
+    assert!(wire_obj.get("cue").is_none());
+    assert!(wire_obj.get("target_bounds").is_none());
+    assert!(wire_obj.get("tone").is_none());
+
+    // Contract projection preserves all optional metadata fields.
+    let contract = frame.to_contract();
+    assert!(contract.is_valid());
+    assert_eq!(contract.label.as_deref(), Some("GOAT"));
+    assert_eq!(contract.cue, Some(HostCursorCue::Click));
+    assert_eq!(contract.target_bounds, frame.target_bounds);
+    assert_eq!(contract.tone, Some(HostCursorTone::Accent));
+
+    // Invalid target bounds fail validation.
+    let mut bad = frame;
+    bad.target_bounds = Some(HostCursorTargetBounds {
+        x: 0.0,
+        y: 0.0,
+        width: -1.0,
+        height: 10.0,
+    });
+    assert!(!bad.is_valid());
+}

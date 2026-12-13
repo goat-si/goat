@@ -794,37 +794,6 @@ impl CuaAppEngine {
         active_foreground_lease: bool,
         driver_version: &str,
     ) -> Result<(InputDispatch, Option<&'static str>, Option<String>), AppError> {
-        if tool == "type_text"
-            && forwarded
-                .get("text")
-                .and_then(Value::as_str)
-                .is_some_and(|t| {
-                    crate::cua::desktop::chunked_typing::needs_chunked_typing(
-                        t,
-                        crate::cua::desktop::chunked_typing::MAX_UTF16_CHUNK_UNITS,
-                    )
-                })
-        {
-            return self
-                .dispatch_chunked_type_text_locked(
-                    inner,
-                    ctx,
-                    key,
-                    bound_pid,
-                    bound_window_id,
-                    forwarded,
-                    app,
-                    window_point,
-                    stale_fingerprint,
-                    normalized_args,
-                    args_map,
-                    forwarding_opts,
-                    foreground_granted,
-                    active_foreground_lease,
-                    driver_version,
-                )
-                .await;
-        }
         let first = self
             .send_input(
                 inner,

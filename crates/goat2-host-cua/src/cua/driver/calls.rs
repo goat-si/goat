@@ -42,9 +42,7 @@ impl CuaDriver {
         if !flags.allows_tool(tool, &args) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
-        if manifest::is_host_only_tool(tool)
-            || !manifest::manifest_allows_tool(&self.manifest, tool)
-        {
+        if manifest::is_host_only_tool(tool) || !self.manifest_allows_tool(tool) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
         if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
@@ -244,8 +242,7 @@ impl CuaDriver {
             };
         }
         if !host_only_type_secret
-            && (manifest::is_host_only_tool(tool)
-                || !manifest::manifest_allows_tool(&self.manifest, tool))
+            && (manifest::is_host_only_tool(tool) || !self.manifest_allows_tool(tool))
         {
             return refused(
                 "outside_manifest",

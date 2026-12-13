@@ -90,7 +90,9 @@ const TIER1_HARD_BLOCK_CODES: &[&str] = &[
     "private_mode",
     "secure_input_active",
     "secure_field",
+    "password_field_protected",
     "security_prompt",
+    "security_prompt_active",
     "security_prompt_protected",
     "browser_surface_required",
     "webapp_shim_unsupported",
@@ -241,10 +243,18 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         | "keyboard_containment_unverifiable"
         | "off_space_containment_unverifiable"
         | "window_minimized"
-        | "window_occluded" => PassThroughGuidance {
+        | "window_occluded"
+        | "window_stack_occluded" => PassThroughGuidance {
             reason: "Background delivery was refused for this control or window state; nothing was sent.",
             next_step: "Re-observe and switch route: use an AX element number, setValue, menu(), Window menu focus, or another unobstructed control.",
             next_call: Some("await app.observe()"),
+            playbook: Some("multi-window-appkit"),
+            recovery_action: RecoveryAction::UseDifferentTool,
+        },
+        "stage_manager_thumbnail" => PassThroughGuidance {
+            reason: "This window is parked in the macOS Stage Manager thumbnail strip and cannot receive capture or background pointer input; nothing was sent.",
+            next_step: "Bring the window onto the active stage with app.bringToFront() (or pick an active window from screen.discover()) before capturing or clicking.",
+            next_call: Some("await screen.discover()"),
             playbook: Some("multi-window-appkit"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
@@ -484,6 +494,7 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
         Some(
             "save_panel_restricted"
             | "security_prompt"
+            | "security_prompt_active"
             | "security_prompt_protected"
             | "os_security_prompt"
             | "os_permission_prompt_requires_trusted_host"
@@ -519,6 +530,7 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "requires_user_approval"
             | "secure_input_active"
             | "secure_field"
+            | "password_field_protected"
             | "private_mode"
             | "private"
             | "screen_locked",
@@ -603,6 +615,7 @@ pub fn classify_driver_refusal_code(code: &str) -> Option<StructuredDriverRefusa
     match code.to_ascii_lowercase().as_str() {
         "save_panel_restricted" => Some(StructuredDriverRefusal::SavePanelRestricted),
         "security_prompt"
+        | "security_prompt_active"
         | "security_prompt_protected"
         | "os_security_prompt"
         | "os_permission_prompt_requires_trusted_host"
@@ -778,253 +791,5 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn aliases_and_guidance() {
-        for code in [
-            "security_prompt",
-            "security_prompt_protected",
-            "os_security_prompt",
-            "os_permission_prompt_requires_trusted_host",
-        ] {
-            assert_eq!(
-                classify_driver_refusal_code(code),
-                Some(StructuredDriverRefusal::SecurityPrompt)
-            );
-        }
-        for code in ["pointer_busy", "POINTER_BUSY", "desktop_pointer_busy"] {
-            assert_eq!(
-                classify_driver_refusal_code(code),
-                Some(StructuredDriverRefusal::PointerBusy)
-            );
-        }
-        assert_eq!(classify_driver_refusal_code("other"), None);
-        for (code, human) in [
-            ("save_panel_restricted", true),
-            ("security_prompt", true),
-            ("pointer_busy", false),
-        ] {
-            let r = classify_driver_refusal_code(code).unwrap();
-            let g = guidance_for(r, None, Some(250));
-            assert_eq!(g.code, code);
-            assert_eq!(g.requires_human, human);
-            assert!(g.next_step.contains("nothing was sent"));
-            let e = to_screen_run_error(r, None, None);
-            assert!(!e.effect_started);
-            assert_eq!(e.refused, Some(g.refused));
-            assert_eq!(e.detail.as_deref(), Some(code));
-            assert!(static_app_error_text(code).is_some());
-        }
-        assert!(
-            guidance_for(StructuredDriverRefusal::PointerBusy, None, Some(250))
-                .next_step
-                .contains("250 ms")
-        );
-        assert_eq!(
-            static_app_error_text("private"),
-            static_app_error_text("private_mode")
-        );
-    }
-
-    #[test]
-    fn recovery_action_hard_clamp_never_retries_uncertain_or_partial_outcomes() {
-        for effect in [
-            Some("partial"),
-            Some("unverifiable"),
-            Some("suspected_noop"),
-            Some("no_drop"),
-            Some("not_applied"),
-            Some("unknown"),
-        ] {
-            for raw in [
-                None,
-                Some(RecoveryAction::Retry),
-                Some(RecoveryAction::AskUser),
-                Some(RecoveryAction::UseDifferentTool),
-                Some(RecoveryAction::Stop),
-            ] {
-                assert_eq!(
-                    clamp_recovery_action(effect, false, raw, Some("desktop_busy")),
-                    RecoveryAction::UseDifferentTool,
-                    "effect={effect:?} raw={raw:?} must unconditionally clamp to use_different_tool"
-                );
-            }
-        }
-        assert_eq!(
-            clamp_recovery_action(
-                Some("refused"),
-                true,
-                Some(RecoveryAction::Retry),
-                Some("pointer_busy"),
-            ),
-            RecoveryAction::UseDifferentTool,
-            "effect_started=true must never return retry"
-        );
-        assert_eq!(
-            clamp_recovery_action(Some("refused"), false, None, Some("desktop_busy")),
-            RecoveryAction::Retry
-        );
-        assert_eq!(
-            clamp_recovery_action(Some("refused"), false, None, Some("confirmation_required")),
-            RecoveryAction::AskUser
-        );
-        assert_eq!(
-            clamp_recovery_action(Some("refused"), false, None, Some("aborted_by_user")),
-            RecoveryAction::Stop
-        );
-        assert_eq!(
-            clamp_recovery_action(Some("refused"), false, None, Some("screenshot_required")),
-            RecoveryAction::UseDifferentTool
-        );
-    }
-
-    #[test]
-    fn two_tier_classification_matrix_and_os_neutral_save_panel() {
-        for tier2 in [
-            "future_unknown_code_xyz",
-            "input_busy",
-            "window_not_key",
-            "menu_path_unavailable",
-            "action_unavailable",
-            "element_disabled",
-            "not_editable",
-            "ax_timeout",
-            "save_panel_restricted",
-            "pointer_busy",
-            "background_unavailable",
-            "atspi_unavailable",
-            "no_compositor",
-        ] {
-            assert_eq!(
-                classify_refusal_tier(Some(tier2), "driver_refused"),
-                RefusalTier::PassThrough,
-                "{tier2} must be Tier 2 PassThrough"
-            );
-            let guidance = pass_through_guidance(tier2);
-            assert!(
-                matches!(
-                    guidance.recovery_action,
-                    RecoveryAction::Retry | RecoveryAction::UseDifferentTool
-                ),
-                "Tier 2 {tier2} must never return Stop/AskUser"
-            );
-        }
-        for tier1 in [
-            "accessibility_denied",
-            "screen_recording_denied",
-            "automation_denied",
-            "permission_denied",
-            "stopped_by_person",
-            "screen_locked",
-            "secure_field",
-            "security_prompt",
-            "app_excluded",
-            "confirmation_required",
-            "uac_prompt",
-            "uipi_blocked",
-            "session_0",
-            "wayland_portal_denied",
-            "plan_mode_read_only",
-            "chat_send_requires_flag",
-            "clipboard_paste_blocked",
-            "hard_denied_app",
-            "HARD_DENIED_APP",
-        ] {
-            assert_eq!(
-                classify_refusal_tier(Some(tier1), tier1),
-                RefusalTier::HardBlock,
-                "{tier1} must be Tier 1 HardBlock"
-            );
-        }
-        let save_guidance = guidance_for(StructuredDriverRefusal::SavePanelRestricted, None, None);
-        assert!(
-            !save_guidance.message.contains("macOS"),
-            "save_panel_restricted message must be OS-neutral: {}",
-            save_guidance.message
-        );
-        let (_, save_static_next) = static_app_error_text("save_panel_restricted").unwrap();
-        assert!(!save_static_next.contains("macOS"));
-        assert!(save_static_next.contains("Open/Save"));
-
-        assert_eq!(
-            project_safe_next_call(
-                serde_json::json!({"next_call": {"tool": "get_window_state", "arguments": {"pid": 1}}})
-                    .as_object()
-            ),
-            Some("await app.observe()")
-        );
-        assert_eq!(
-            project_safe_next_call(
-                serde_json::json!({"next_call": {"tool": "type_text", "arguments": {"text": "secret"}}})
-                    .as_object()
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn session_ended_routes_to_retry_not_stop_while_session_revoked_stays_stop() {
-        for dead_code in [
-            "session_ended",
-            "session_not_started",
-            "session_unavailable",
-        ] {
-            assert_eq!(
-                classify_refusal_tier(Some(dead_code), "unavailable"),
-                RefusalTier::PassThrough,
-                "{dead_code} must be Tier 2 PassThrough"
-            );
-            assert_eq!(
-                recovery_action_for_refusal_code(Some(dead_code)),
-                RecoveryAction::Retry,
-                "DF-704: recoverable {dead_code} must route to Retry, not Stop"
-            );
-            assert_eq!(
-                pass_through_guidance(dead_code).recovery_action,
-                RecoveryAction::Retry,
-                "DF-704: pass_through_guidance({dead_code}) must suggest Retry"
-            );
-        }
-        assert_eq!(
-            classify_refusal_tier(Some("session_revoked"), "unavailable"),
-            RefusalTier::HardBlock,
-            "session_revoked must remain Tier 1 HardBlock"
-        );
-        assert_eq!(
-            recovery_action_for_refusal_code(Some("session_revoked")),
-            RecoveryAction::Stop,
-            "session_revoked must remain Stop"
-        );
-    }
-
-    #[test]
-    fn ambiguous_window_target_routes_to_discover_with_multi_window_playbook() {
-        assert_eq!(
-            classify_refusal_tier(Some("ambiguous_window_target"), "refused"),
-            RefusalTier::PassThrough
-        );
-        let guidance = pass_through_guidance("ambiguous_window_target");
-        assert_eq!(guidance.next_call, Some("await screen.discover()"));
-        assert_eq!(guidance.playbook, Some("multi-window-appkit"));
-        assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);
-        assert!(guidance.next_step.contains("windowId"));
-    }
-
-    #[test]
-    fn element_not_actionable_rows_switch_route_and_never_retry() {
-        assert_eq!(
-            classify_refusal_tier(Some("element_not_actionable"), "driver_refused"),
-            RefusalTier::PassThrough
-        );
-        let guidance = pass_through_guidance("element_not_actionable");
-        assert_eq!(guidance.recovery_action, RecoveryAction::UseDifferentTool);
-        assert_ne!(guidance, pass_through_guidance("future_unknown_code_xyz"));
-        assert!(guidance.next_step.contains("Do not retry"));
-        assert!(guidance.next_step.contains("Select All"));
-        assert_eq!(
-            recovery_action_for_refusal_code(Some("element_not_actionable")),
-            RecoveryAction::UseDifferentTool
-        );
-    }
-}
+#[path = "refusal_routing_tests.rs"]
+mod tests;

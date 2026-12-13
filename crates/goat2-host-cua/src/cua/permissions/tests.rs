@@ -246,7 +246,15 @@ fn both_grants_under_the_app_make_it_ready_and_accessibility_alone_needs_no_rest
             .is_none()
     );
     let step = next_step_for_os(&[Permission::Accessibility], "GOAT 2 (Dev)", "macos");
-    assert!(step.contains("> Accessibility and turn on GOAT 2 (Dev)"));
+    let pane = Permission::Accessibility.settings_pane();
+    assert!(
+        step.contains(&format!("> {pane}")),
+        "expected step to name current macOS pane `{pane}`, got: {step}"
+    );
+    assert!(
+        step.contains("GOAT 2 (Dev)"),
+        "expected step to name app, got: {step}"
+    );
     assert!(!step.contains("Quit and reopen"));
 }
 
@@ -2128,4 +2136,43 @@ fn macos_control_pane_follows_the_27_rename_and_27_3_split() {
             .settings_url()
             .ends_with("?Privacy_Accessibility")
     );
+}
+
+#[test]
+fn permission_status_guidance_tracks_macos_27_0_and_27_3_panes() {
+    assert_eq!(
+        Permission::Accessibility.settings_pane_for_macos_version(Some((26, 4))),
+        "Accessibility"
+    );
+    assert_eq!(
+        Permission::Accessibility.settings_pane_for_macos_version(Some((27, 0))),
+        "Device Control and Data Access"
+    );
+    assert_eq!(
+        Permission::Accessibility.settings_pane_for_macos_version(Some((27, 2))),
+        "Device Control and Data Access"
+    );
+    assert_eq!(
+        Permission::Accessibility.settings_pane_for_macos_version(Some((27, 3))),
+        "System & App Protection Override"
+    );
+
+    let steps_270 = grant_steps_for_macos_version(
+        &[Permission::Accessibility],
+        "GOAT Computer Use",
+        Some((27, 1)),
+    );
+    assert_eq!(steps_270.len(), 1);
+    assert!(steps_270[0].contains("Device Control and Data Access"));
+    assert!(steps_270[0].contains("turn on GOAT Computer Use"));
+
+    let steps_273 = grant_steps_for_macos_version(
+        &[Permission::Accessibility, Permission::ScreenRecording],
+        "GOAT Computer Use",
+        Some((27, 3)),
+    );
+    assert_eq!(steps_273.len(), 3);
+    assert!(steps_273[0].contains("System & App Protection Override"));
+    assert!(steps_273[0].contains("+ button"));
+    assert!(steps_273[1].contains("Screen & System Audio Recording"));
 }

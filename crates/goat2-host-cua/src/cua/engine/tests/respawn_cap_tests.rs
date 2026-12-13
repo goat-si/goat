@@ -84,22 +84,56 @@ async fn respawn_cap_manifest_expansions_of_a_healthy_driver_are_never_charged()
         .await
         .expect("first driver start");
     // A person approves more apps within one minute than the cap allows respawns.
+    // Drivers >= 0.73.1-goat.15 hot-reload the capability manifest file atomically via SHA-256
+    // without restarting; older drivers fall back cleanly to Reconfigure restarts without
+    // charging the respawn cap.
+    let expects_hot_reload = inner
+        .driver
+        .as_ref()
+        .expect("a running driver")
+        .supports_manifest_hot_reload();
     for i in 1..=max_respawns + 3 {
         let app = format!("com.example.app{i}");
         let generation = inner.generation;
         let old_pid = respawn_cap_live_pid(&inner);
+        let old_sha = inner
+            .driver
+            .as_ref()
+            .expect("a running driver")
+            .manifest_sha256();
         if let Err(error) = respawn_cap_admit(&engine, &mut inner, Some(&app)).await {
             panic!(
                 "approval {i} of a healthy driver was refused: {} ({error:?})",
                 error.code()
             );
         }
-        assert_eq!(
-            inner.generation,
-            generation + 1,
-            "a wider manifest restarts the driver"
-        );
-        assert_ne!(respawn_cap_live_pid(&inner), old_pid, "a fresh driver runs");
+        if expects_hot_reload {
+            assert_eq!(
+                inner.generation, generation,
+                "manifest hot-reload keeps the same driver generation"
+            );
+            assert_eq!(
+                respawn_cap_live_pid(&inner),
+                old_pid,
+                "manifest hot-reload keeps the same live driver process"
+            );
+        } else {
+            assert_eq!(
+                inner.generation,
+                generation + 1,
+                "driver < 0.73.1-goat.15 falls back to Reconfigure restart"
+            );
+            respawn_cap_live_pid(&inner);
+        }
+        let new_sha = inner
+            .driver
+            .as_ref()
+            .expect("a running driver")
+            .manifest_sha256();
+        assert_ne!(new_sha, old_sha, "manifest SHA-256 must advance on approval");
+        let on_disk = std::fs::read_to_string(dir.path().join("cua").join("capability-manifest.yaml"))
+            .expect("read hot-reloaded manifest");
+        assert!(on_disk.contains(&app), "manifest file on disk must admit {app}");
         assert!(inner.admitted.contains(&app), "{app} is admitted");
     }
     assert_eq!(inner.admitted.len(), max_respawns + 4);

@@ -34,6 +34,10 @@ pub async fn run_observe(
         ));
     }
     let search = query.as_ref().and_then(driver_query).map(str::to_owned);
+    let role_filter = query
+        .as_ref()
+        .and_then(driver_query_role)
+        .map(str::to_owned);
     let base_observation_id = string(args.get("baseObservationId")).map(str::to_owned);
     let text_named_baseline = bound
         .rows
@@ -76,18 +80,28 @@ pub async fn run_observe(
             .await?
             .unwrap_or(bound.window_id)
     };
-    let mut reply = reader.read(bound, limit, None, read_window, true).await?;
+    let mut reply = reader
+        .read(bound, limit, None, None, read_window, true)
+        .await?;
     // Retire before any retry, which may fail after this read already retired the old tokens.
     if oversized(&reply) {
         reader.retired = true;
         retire(bound, deps.observations);
     }
     // A query reads the bounded window whole, where names from nearby text are known, and asks
-    // the driver to filter only when that is too large.
-    let filtered = query.is_some() && search.is_some() && oversized(&reply);
+    // the driver to filter (including `query_role` pushdown) only when that is too large.
+    let filtered =
+        query.is_some() && (search.is_some() || role_filter.is_some()) && oversized(&reply);
     if filtered {
         reply = reader
-            .read(bound, limit, search.as_deref(), read_window, true)
+            .read(
+                bound,
+                limit,
+                search.as_deref(),
+                role_filter.as_deref(),
+                read_window,
+                true,
+            )
             .await?;
     }
     // A whole tree too large to carry walks fewer elements, within the call's deadline.
@@ -97,7 +111,9 @@ pub async fn run_observe(
                 break;
             }
             limit = *smaller;
-            reply = reader.read(bound, limit, None, read_window, true).await?;
+            reply = reader
+                .read(bound, limit, None, None, read_window, true)
+                .await?;
         }
     }
     let retired_before_sheet = reader.retired;
@@ -107,6 +123,7 @@ pub async fn run_observe(
         limit,
         filtered,
         search: search.as_deref(),
+        role_filter: role_filter.as_deref(),
         has_query,
         allow_window_replace: args.get("noWindowReplace").and_then(Value::as_bool) != Some(true),
     };
@@ -158,7 +175,7 @@ pub async fn run_observe(
         reader.retired = true;
         retire(bound, deps.observations);
         reply = reader
-            .read(bound, limit, None, expected_window_id, false)
+            .read(bound, limit, None, None, expected_window_id, false)
             .await?;
         let verified = verify(
             bound,

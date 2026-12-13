@@ -1,16 +1,11 @@
-//! G-06 Live Window-Stack Safety (`check_desktop_target_safe`) — strictly public OS APIs ONLY.
+//! Host window-stack safety policy and peer-metadata redaction (`check_desktop_target_safe`).
 //!
-//! Validates desktop pointer/keyboard actions against live window z-order, occlusion, excluded
-//! apps, host-owned windows, secure input, and private browsing surfaces BEFORE dispatch, and
-//! re-verifies step-by-step across composite primitives (drags, chunked typing, retries).
-//!
-//! Privacy & REJ-06 invariants:
-//! - Strictly public OS APIs only: macOS `CGWindowListCopyWindowInfo`, `CGPreflightScreenCaptureAccess`,
-//!   and `libproc` (`PidOwnership`); Windows `EnumWindows` and `DwmGetWindowAttribute(DWMWA_CLOAKED)`;
-//!   Linux delegates stacking to the platform driver (`PlatformDriverOwned`) while enforcing host
-//!   target guards. Zero private SkyLight / CGS / SLPS / `_AXUIElementGetWindow` symbols.
-//! - Redacts peer and excluded window metadata cleanly: refusal errors, `Debug` summaries, and
-//!   structured outputs NEVER leak peer/excluded window titles, bundle IDs, or owner names.
+//! Live OS window-stack probing (macOS CoreGraphics, Windows Win32/DWM, Linux compositor) is owned
+//! by `cua-driver`, which fails closed with redacted refusal metadata (`window_occluded`,
+//! `window_stack_occluded`, `window_stack_unverified`, `security_prompt_active`,
+//! `password_field_protected`). The host keeps baseline target guards (`check_target_baseline_safe`)
+//! and pure policy/redaction evaluation (`check_desktop_target_safe`) for injectable test probes
+//! and cross-boundary verification without leaking peer window titles, bundle IDs, or foreign PIDs.
 
 use super::frames::Rect;
 use crate::cua::manifest::is_excluded_application;
@@ -806,34 +801,25 @@ pub fn resolve_screen_points_for_input(
     (DeliveryMode::BackgroundElement, Vec::new())
 }
 
-/// Production live OS window-stack probe:
-/// - macOS: public `CGWindowListCopyWindowInfo` + `CGPreflightScreenCaptureAccess` + `libproc`.
-/// - Windows: public Win32 `EnumWindows` + `IsWindowVisible` + `DwmGetWindowAttribute(DWMWA_CLOAKED)`.
-/// - Linux: `PlatformDriverOwned` (Wayland has no public global foreign z-order API).
+/// Minimum `cua-driver` version that owns live OS window-stack occlusion and security-prompt
+/// verification (`PlatformDriverOwned`). Older drivers fail closed on mutating input.
+pub const DRIVER_WINDOW_STACK_SAFETY_MIN_VERSION: &str = "0.73.1-goat.14";
+
+/// True when `version` is `>= DRIVER_WINDOW_STACK_SAFETY_MIN_VERSION` and therefore owns
+/// live OS window-stack occlusion/security-prompt safety checks.
+pub fn driver_supports_window_stack_safety(version: &str) -> bool {
+    crate::cua::desktop::input_plan::driver_version_at_least(
+        version,
+        DRIVER_WINDOW_STACK_SAFETY_MIN_VERSION,
+    )
+}
+
+/// Production live window-stack probe: delegates live OS window-stack probing to `cua-driver`
+/// across macOS, Windows, and Linux (`PlatformDriverOwned`) while host-side baseline checks
+/// (`check_target_baseline_safe`) continue enforcing secure-input and excluded-app guards.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemLiveWindowStackProbe;
 
-#[cfg(target_os = "macos")]
-impl LiveWindowStackProbe for SystemLiveWindowStackProbe {
-    fn snapshot(&self) -> WindowStackProbeResult {
-        match probes::macos::snapshot_live_windows() {
-            Some(list) => WindowStackProbeResult::Live(list),
-            None => WindowStackProbeResult::ProbeFailed,
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl LiveWindowStackProbe for SystemLiveWindowStackProbe {
-    fn snapshot(&self) -> WindowStackProbeResult {
-        match probes::windows::snapshot_live_windows() {
-            Some(list) => WindowStackProbeResult::Live(list),
-            None => WindowStackProbeResult::ProbeFailed,
-        }
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl LiveWindowStackProbe for SystemLiveWindowStackProbe {
     fn snapshot(&self) -> WindowStackProbeResult {
         WindowStackProbeResult::PlatformDriverOwned
@@ -852,10 +838,6 @@ impl LiveWindowStackProbe for TestPassthroughWindowStackProbe {
         WindowStackProbeResult::TestPassthrough
     }
 }
-
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-#[path = "window_stack_probes.rs"]
-mod probes;
 
 #[cfg(test)]
 #[path = "window_stack_tests.rs"]

@@ -15,7 +15,8 @@ impl CuaDriver {
                 "embedded daemon transport is only supported for direct driver launches".into(),
             ));
         }
-        write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
+        let (_, manifest_sha) = launch
+            .write_capability_manifest(manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         let endpoint = prepare_daemon_endpoint(&launch.state_dir)
             .map_err(|e| CuaError::Start(format!("preparing embedded daemon endpoint: {e}")))?;
@@ -271,7 +272,12 @@ impl CuaDriver {
                 eof_tx,
                 eof_rx,
             }),
-            manifest: manifest_text.to_owned(),
+            manifest: std::sync::Mutex::new(AppliedDriverManifest {
+                text: manifest_text.to_owned(),
+                sha256: manifest_sha,
+            }),
+            manifest_state_dir: Some(launch.state_dir.clone()),
+            advertised_tool_params: tokio::sync::OnceCell::new(),
             pid,
             version: metadata.driver_version.clone(),
             helper: None,

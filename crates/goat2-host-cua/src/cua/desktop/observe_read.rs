@@ -326,13 +326,18 @@ pub fn desktop_query(value: Option<&Value>) -> Option<DesktopQuery> {
     (query != DesktopQuery::default()).then_some(query)
 }
 
-/// The substring the driver filters by; a role alone filters a bounded read here.
+/// The substring the driver filters by.
 pub fn driver_query(query: &DesktopQuery) -> Option<&str> {
     query
         .text
         .as_deref()
         .or(query.name.as_deref())
         .or(query.id.as_deref())
+}
+
+/// The element role pushed down to the driver's `query_role` parameter when present.
+pub fn driver_query_role(query: &DesktopQuery) -> Option<&str> {
+    query.role.as_deref()
 }
 
 pub fn bare_role(role: &str) -> String {

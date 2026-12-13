@@ -312,6 +312,35 @@ def iter_requests():
                         conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                         with open(READY_PATH, "w") as ready:
                             ready.write(str(os.getpid()))
+                    elif method == "list":
+                        props = {{
+                            "pid": {{"type": "integer"}},
+                            "window_id": {{"type": "integer"}},
+                            "include_accessibility_tree": {{"type": "boolean"}},
+                            "include_screenshot": {{"type": "boolean"}},
+                            "max_elements": {{"type": "integer"}},
+                            "tree_format": {{"type": "string"}},
+                            "query": {{"type": "string"}},
+                            "query_role": {{"type": "string"}},
+                            "since": {{"type": "string"}},
+                            "session": {{"type": "string"}},
+                        }}
+                        if sys.platform != "linux":
+                            props["include_ocr"] = {{"type": "boolean"}}
+                        resp = {{
+                            "ok": True,
+                            "result": {{
+                                "tools": [{{
+                                    "name": "get_window_state",
+                                    "description": "Read window state",
+                                    "inputSchema": {{
+                                        "type": "object",
+                                        "properties": props,
+                                    }},
+                                }}],
+                            }},
+                        }}
+                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
                     elif method == "call":
                         ACTIVE_CONN[0] = conn
                         try:
@@ -385,6 +414,35 @@ def iter_requests():
                 ready.write(str(os.getpid()))
         elif method == "notifications/initialized":
             continue
+        elif method == "tools/list":
+            props = {{
+                "pid": {{"type": "integer"}},
+                "window_id": {{"type": "integer"}},
+                "include_accessibility_tree": {{"type": "boolean"}},
+                "include_screenshot": {{"type": "boolean"}},
+                "max_elements": {{"type": "integer"}},
+                "tree_format": {{"type": "string"}},
+                "query": {{"type": "string"}},
+                "query_role": {{"type": "string"}},
+                "since": {{"type": "string"}},
+                "session": {{"type": "string"}},
+            }}
+            if sys.platform != "linux":
+                props["include_ocr"] = {{"type": "boolean"}}
+            send({{
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {{
+                    "tools": [{{
+                        "name": "get_window_state",
+                        "description": "Read window state",
+                        "inputSchema": {{
+                            "type": "object",
+                            "properties": props,
+                        }},
+                    }}],
+                }},
+            }})
         elif method == "tools/call":
             params = msg.get("params", {{}})
             yield (req_id, params.get("name", ""), params.get("arguments", {{}}))

@@ -183,3 +183,61 @@ fn input_timing_respects_both_budgets() {
         Some(json!({}))
     );
 }
+
+#[test]
+fn app_window_layer_admits_floating_panels_and_display_label_propagates() {
+    use super::windows::{
+        FLOATING_PANEL_LAYER, MODAL_PANEL_LAYER, app_window_layer, parse_window_list, to_summary,
+    };
+    assert!(app_window_layer(Some(0), Some(10.0), Some(10.0)));
+    assert!(app_window_layer(
+        Some(FLOATING_PANEL_LAYER),
+        Some(40.0),
+        Some(40.0)
+    ));
+    assert!(!app_window_layer(
+        Some(FLOATING_PANEL_LAYER),
+        Some(39.0),
+        Some(40.0)
+    ));
+    assert!(!app_window_layer(
+        Some(FLOATING_PANEL_LAYER),
+        Some(40.0),
+        Some(12.0)
+    ));
+    assert!(app_window_layer(
+        Some(MODAL_PANEL_LAYER),
+        Some(120.0),
+        Some(80.0)
+    ));
+    assert!(!app_window_layer(Some(24), Some(1440.0), Some(24.0)));
+
+    let list = json!({
+        "windows": [
+            {
+                "window_id": 10,
+                "pid": 42,
+                "title": "Inspector",
+                "layer": 3,
+                "bounds": {"x": 100.0, "y": 50.0, "width": 260.0, "height": 420.0},
+                "is_on_screen": true,
+                "display_label": "Built-in Display"
+            },
+            {
+                "window_id": 11,
+                "pid": 42,
+                "title": "Plain",
+                "layer": 0,
+                "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+                "is_on_screen": true
+            }
+        ]
+    });
+    let parsed = parse_window_list(Some(&list), 42, None).expect("window list");
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].layer, Some(FLOATING_PANEL_LAYER));
+    assert_eq!(parsed[0].display_label.as_deref(), Some("Built-in Display"));
+    assert_eq!(to_summary(&parsed[0])["displayLabel"], "Built-in Display");
+    assert_eq!(parsed[1].display_label, None);
+    assert!(to_summary(&parsed[1]).get("displayLabel").is_none());
+}

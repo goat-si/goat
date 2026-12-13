@@ -1,5 +1,4 @@
-//! Integration tests for PRD Part 90 Wave 90-B (`G-06` live window-stack safety,
-//! `H-08` surrogate-safe `<= 32` UTF-16 chunked typing, and PID-refcounted AX leases).
+//! Integration tests for host window-stack safety redaction and single-RPC driver typing.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -88,13 +87,6 @@ impl SequenceProbe {
     fn fixed(windows: Vec<LiveWindowRecord>) -> Arc<Self> {
         Arc::new(Self {
             snapshots: vec![WindowStackProbeResult::Live(windows)],
-            cursor: AtomicUsize::new(0),
-        })
-    }
-
-    fn sequence(snapshots: Vec<WindowStackProbeResult>) -> Arc<Self> {
-        Arc::new(Self {
-            snapshots,
             cursor: AtomicUsize::new(0),
         })
     }
@@ -412,10 +404,9 @@ async fn window_stack_occlusion_refuses_click_not_sent_and_redacts_peer_metadata
 }
 
 #[tokio::test]
-async fn chunked_type_text_splits_surrogate_pairs_under_32_utf16_and_strips_replace_after_chunk_zero()
- {
+async fn long_type_text_dispatches_as_single_rpc_to_driver() {
     let dir = tempfile::Builder::new()
-        .prefix("cua-w90b-type-")
+        .prefix("cua-single-rpc-type-")
         .tempdir_in("/tmp")
         .unwrap();
     let (engine, log) = setup_engine(dir.path());
@@ -429,8 +420,8 @@ async fn chunked_type_text_splits_surrogate_pairs_under_32_utf16_and_strips_repl
         .expect("bind");
     engine.set_window_stack_probe(SequenceProbe::fixed(vec![target_window()]));
 
-    // 31 ASCII + 2-UTF-16 emoji + CJK supplementary char + suffix -> > 32 UTF-16 units.
-    let text = format!("{}🚀𠀀hello-world-chunk-2", "a".repeat(31));
+    // 31 ASCII + 2-UTF-16 emoji + supplementary CJK + suffix -> > 32 UTF-16 units; driver owns chunking.
+    let text = format!("{}🚀𠀀hello-world-single-rpc", "a".repeat(31));
     assert!(text.encode_utf16().count() > 32);
 
     let reply = engine
@@ -443,84 +434,8 @@ async fn chunked_type_text_splits_surrogate_pairs_under_32_utf16_and_strips_repl
             json!({"text": text, "replace": true}),
         )
         .await
-        .expect("chunked type_text should succeed");
+        .expect("single-RPC type_text should succeed");
     assert_eq!(reply.effect, Effect::Started);
-
-    let typed_calls: Vec<Value> = read_logged_calls(&log)
-        .into_iter()
-        .filter(|c| c["tool"] == "type_text")
-        .collect();
-    assert!(
-        typed_calls.len() >= 2,
-        "expected >= 2 chunks, got {typed_calls:?}"
-    );
-    assert_eq!(
-        typed_calls[0]["args"]["replace"],
-        json!(true),
-        "chunk 0 must preserve replace: true"
-    );
-    for (idx, call) in typed_calls.iter().enumerate() {
-        let chunk = call["args"]["text"].as_str().unwrap();
-        let u16_len = chunk.encode_utf16().count();
-        assert!(
-            u16_len > 0 && u16_len <= 32,
-            "chunk {idx} exceeded 32 UTF-16 units: {u16_len}"
-        );
-        if idx > 0 {
-            assert!(
-                call["args"].get("replace").is_none(),
-                "chunk {idx} must NOT carry replace: true"
-            );
-        }
-    }
-    let reassembled: String = typed_calls
-        .iter()
-        .map(|c| c["args"]["text"].as_str().unwrap())
-        .collect();
-    assert_eq!(reassembled, text);
-}
-
-#[tokio::test]
-async fn chunked_type_text_halts_with_effect_unknown_when_occluded_mid_stream() {
-    let dir = tempfile::Builder::new()
-        .prefix("cua-w90b-mid-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let (engine, log) = setup_engine(dir.path());
-    engine
-        .call(
-            wave90b_ctx(None),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-        )
-        .await
-        .expect("bind");
-
-    // Chunk 0 sees clean stack; chunk 1 sees an excluded window jump to front.
-    engine.set_window_stack_probe(SequenceProbe::sequence(vec![
-        WindowStackProbeResult::Live(vec![target_window()]),
-        WindowStackProbeResult::Live(vec![excluded_occluder(), target_window()]),
-    ]));
-
-    let text = "x".repeat(80);
-    let err = engine
-        .call(
-            wave90b_ctx(Some(AppBinding {
-                pid: 42,
-                window_id: 7,
-            })),
-            AppMethod::TypeText,
-            json!({"text": text}),
-        )
-        .await
-        .expect_err("mid-stream occlusion must halt chunked typing");
-
-    assert_eq!(err.code(), "type_text_incomplete");
-    assert_eq!(
-        err.effect(),
-        Effect::Unknown,
-        "after chunk 0 landed, refusal must report Effect::Unknown"
-    );
 
     let typed_calls: Vec<Value> = read_logged_calls(&log)
         .into_iter()
@@ -529,62 +444,108 @@ async fn chunked_type_text_halts_with_effect_unknown_when_occluded_mid_stream() 
     assert_eq!(
         typed_calls.len(),
         1,
-        "chunk 1+ must NOT be sent after mid-stream occlusion"
+        "host must delegate long text typing to driver in a single RPC: {typed_calls:?}"
     );
+    assert_eq!(typed_calls[0]["args"]["text"], json!(text));
+    assert_eq!(typed_calls[0]["args"]["replace"], json!(true));
 }
 
 #[tokio::test]
-async fn ax_pid_leases_reuse_warm_entries_and_force_release_on_emergency_stop() {
-    let dir = tempfile::Builder::new()
-        .prefix("cua-w90b-ax-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let (engine, _log) = setup_engine(dir.path());
-    engine
-        .call(
-            wave90b_ctx(None),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-        )
-        .await
-        .expect("bind");
-    engine.set_window_stack_probe(SequenceProbe::fixed(vec![target_window()]));
-    prove_pixel_basis_off_mac(&engine).await;
+async fn driver_owned_window_stack_fails_closed_for_outdated_driver_version_and_allows_goat14_plus()
+{
+    use crate::cua::desktop::window_stack::{
+        SystemLiveWindowStackProbe, driver_supports_window_stack_safety,
+    };
+    use rmcp::ServiceExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
-    let bound = Some(AppBinding {
-        pid: 42,
-        window_id: 7,
-    });
-    engine
-        .call(
-            wave90b_ctx(bound),
-            AppMethod::Click,
-            json!({"x": 40, "y": 40}),
-        )
-        .await
-        .expect("click 1");
-    engine
-        .call(
-            wave90b_ctx(bound),
-            AppMethod::Click,
-            json!({"x": 45, "y": 45}),
-        )
-        .await
-        .expect("click 2");
+    assert!(!driver_supports_window_stack_safety(""));
+    assert!(!driver_supports_window_stack_safety("invalid"));
+    assert!(!driver_supports_window_stack_safety("0.73.1-goat.13"));
+    assert!(driver_supports_window_stack_safety("0.73.1-goat.14"));
+    assert!(driver_supports_window_stack_safety("0.73.1-goat.15"));
 
-    let stats = engine.ax_pid_pool_stats();
-    assert_eq!(stats.total_acquires, 2);
-    assert!(
-        stats.reuse_hits >= 1,
-        "rapid consecutive CUA steps must reuse warm PID lease: {stats:?}"
-    );
-    assert_eq!(stats.active_pids + stats.pending_release_pids, 1);
+    async fn check_with_driver_version(version: &str) -> Result<(), AppError> {
+        let ver = version.to_owned();
+        let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+        let server_task = tokio::spawn(async move {
+            let (read_half, mut write_half) = tokio::io::split(server_io);
+            let mut lines = tokio::io::BufReader::new(read_half).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if msg
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.starts_with("notifications/"))
+                {
+                    continue;
+                }
+                let req_id = msg.get("id").cloned().unwrap_or(Value::Null);
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "cua-driver", "version": ver}
+                    }
+                });
+                let mut bytes = serde_json::to_vec(&reply).unwrap();
+                bytes.push(b'\n');
+                if write_half.write_all(&bytes).await.is_err() {
+                    break;
+                }
+                let _ = write_half.flush().await;
+            }
+        });
+        let client = ().serve(client_io).await.expect("mcp handshake");
+        let driver = CuaDriver::from_test_mcp_service(
+            client,
+            version.to_owned(),
+            "version: 3\nallow:\n  tools: [click]\n".into(),
+        );
+        let engine = CuaAppEngine::new(None, None, Arc::new(AlwaysAllowDesk));
+        engine.set_window_stack_probe(Arc::new(SystemLiveWindowStackProbe));
+        let key = (ThreadId::new("t-ws-ver"), "win-7".to_owned());
+        let mut bound = BoundWindow::new(
+            json!({"id": "win-7", "kind": "app", "generation": 1}),
+            u64::from(std::process::id()),
+            7,
+            "com.apple.TextEdit".into(),
+        );
+        bound.bundle_id = Some("com.apple.TextEdit".into());
+        let mut inner = engine.inner.lock().await;
+        inner.driver = Some(driver);
+        inner.bound.insert(key.clone(), bound);
+        let outcome = engine.check_live_window_stack_locked(
+            &inner,
+            &key,
+            "click",
+            &json!({"x": 10, "y": 10}),
+            Some((10.0, 10.0)),
+        );
+        server_task.abort();
+        outcome
+    }
 
-    let _ = engine.emergency_stop_all("test_stop").await;
-    let after = engine.ax_pid_pool_stats();
+    let err = check_with_driver_version("0.73.1-goat.13")
+        .await
+        .expect_err(
+            "driver < 0.73.1-goat.14 must fail closed when window-stack safety is driver-owned",
+        );
+    assert_eq!(err.code(), "driver_outdated");
+    assert_eq!(err.effect(), Effect::NotSent);
     assert_eq!(
-        after.active_pids + after.pending_release_pids,
-        0,
-        "emergency_stop_all must force-release all delayed AX PID entries"
+        err.detail().map(|d| d.as_str()),
+        Some("window_stack_unverifiable")
     );
+
+    check_with_driver_version("0.73.1-goat.14")
+        .await
+        .expect("driver 0.73.1-goat.14 passes delegated window-stack safety gate");
+    check_with_driver_version("0.73.1-goat.15")
+        .await
+        .expect("driver 0.73.1-goat.15 passes delegated window-stack safety gate");
 }

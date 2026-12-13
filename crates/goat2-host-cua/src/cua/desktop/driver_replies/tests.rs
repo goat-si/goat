@@ -1107,3 +1107,65 @@ fn save_panel_restricted_keeps_the_drivers_sub_reason_as_its_detail() {
         );
     }
 }
+
+#[test]
+fn driver_boundary_refusals_map_cleanly_to_host_codes_and_tiers() {
+    use crate::cua::refusal_routing::{RecoveryAction, RefusalTier, classify_refusal_tier};
+
+    let cases = [
+        (
+            "window_stack_occluded",
+            "unsupported",
+            Some("backgroundUnavailable"),
+            RefusalTier::PassThrough,
+        ),
+        (
+            "stage_manager_thumbnail",
+            "unsupported",
+            Some("backgroundUnavailable"),
+            RefusalTier::PassThrough,
+        ),
+        (
+            "security_prompt_active",
+            "security_prompt",
+            Some("appNotAllowed"),
+            RefusalTier::HardBlock,
+        ),
+        (
+            "password_field_protected",
+            "private",
+            Some("privateMode"),
+            RefusalTier::HardBlock,
+        ),
+    ];
+    for (driver_code, expected_host_code, expected_refused, expected_tier) in cases {
+        let reply = json!({
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "effect": "refused",
+                    "code": driver_code,
+                    "message": "Driver refused before dispatch."
+                }
+            }
+        });
+        let err = driver_error(&reply, Some("click"), None).expect(driver_code);
+        assert_eq!(err.code, expected_host_code, "{driver_code}");
+        assert_eq!(err.refused, expected_refused, "{driver_code}");
+        assert!(!err.effect_started, "{driver_code}");
+        assert_eq!(
+            classify_refusal_tier(Some(driver_code), err.code),
+            expected_tier,
+            "{driver_code}"
+        );
+        if expected_tier == RefusalTier::HardBlock {
+            assert_eq!(
+                err.recovery_action.unwrap_or_else(|| {
+                    crate::cua::refusal_routing::recovery_action_for_refusal_code(Some(driver_code))
+                }),
+                RecoveryAction::AskUser,
+                "{driver_code}"
+            );
+        }
+    }
+}

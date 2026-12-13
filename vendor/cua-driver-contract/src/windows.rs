@@ -283,6 +283,12 @@ pub struct WindowInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[uniffi(default = None)]
     pub kind: Option<String>,
+    /// Human-readable label of the display or monitor hosting this window
+    /// (for example `"Built-in Display"`, `"Display 1"`, or `"DP-1"`). Omitted
+    /// when display metadata is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[uniffi(default = None)]
+    pub display_label: Option<String>,
 }
 
 /// [`WindowInfo::kind`] of the window-sharing indicator macOS attaches to a
@@ -555,6 +561,11 @@ pub struct WindowElement {
     /// `IsPassword`: `false` only on `Edit` controls, absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_password: Option<bool>,
+    /// Value-free security redaction provenance rule (e.g.
+    /// `"ax_secure_text_field"`, `"uia_is_password"`, `"atspi_password_text"`)
+    /// when this node's value was redacted as a sensitive/password field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secure_rule: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_web_content: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -626,6 +637,15 @@ fn drilldown_status_schema(generator: &mut SchemaGenerator) -> Schema {
 pub struct DrilldownScope {
     pub root_token: String,
     pub parent_snapshot_id: String,
+}
+
+/// Deduplicated, value-free summary of sensitive fields redacted during a
+/// window snapshot so hosts can report exact refusal provenance without
+/// leaking secret values.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq, uniffi::Record)]
+pub struct SensitiveFieldSummary {
+    pub redacted_count: u64,
+    pub rules: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, uniffi::Record)]
@@ -718,6 +738,10 @@ pub struct WindowStateOutput {
     pub screenshot_frame_valid: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<WindowBounds>,
+    /// Deduplicated, value-free summary of sensitive fields redacted during
+    /// this snapshot. Omitted when no sensitive fields were redacted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensitive_field_summary: Option<SensitiveFieldSummary>,
     /// Image content belongs to the MCP envelope, never structuredContent.
     #[serde(skip)]
     #[schemars(skip)]
@@ -892,6 +916,53 @@ mod tests {
     }
 
     #[test]
+    fn secure_rule_and_sensitive_field_summary_roundtrip_and_omit_when_absent() {
+        let plain = json!({
+            "pid": 7,
+            "window_id": 9,
+            "elements": [{"element_index": 1, "role": "AXTextField", "depth": 0}]
+        });
+        let plain_out: WindowStateOutput = serde_json::from_value(plain.clone()).unwrap();
+        assert_eq!(serde_json::to_value(plain_out).unwrap(), plain);
+
+        let redacted = json!({
+            "pid": 7,
+            "window_id": 9,
+            "elements": [{
+                "element_index": 1,
+                "role": "AXTextField",
+                "depth": 0,
+                "is_password": true,
+                "secure_rule": "ax_secure_text_field",
+                "value": "[REDACTED]"
+            }],
+            "sensitive_field_summary": {
+                "redacted_count": 1,
+                "rules": ["ax_secure_text_field"]
+            }
+        });
+        let out: WindowStateOutput = serde_json::from_value(redacted.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&out).unwrap(), redacted);
+        assert_eq!(
+            out.elements.as_ref().unwrap()[0].secure_rule.as_deref(),
+            Some("ax_secure_text_field")
+        );
+        assert_eq!(
+            out.sensitive_field_summary,
+            Some(SensitiveFieldSummary {
+                redacted_count: 1,
+                rules: vec!["ax_secure_text_field".to_owned()],
+            })
+        );
+
+        let schema = WindowStateOutput::output_schema();
+        assert!(schema["properties"]["sensitive_field_summary"].is_object());
+        assert!(schema["properties"]["elements"]
+            .to_string()
+            .contains("secure_rule"));
+    }
+
+    #[test]
     fn drilldown_contract_roundtrips_and_omits_absent_fields() {
         let old = json!({"pid":7,"window_id":9});
         let input: GetWindowStateInput = serde_json::from_value(old.clone()).unwrap();
@@ -1036,6 +1107,41 @@ mod tests {
         }
         let missing = json!({"windows":[{"window_id":1,"pid":null,"app_name":"Example","title":"Document","bounds":{"x":0,"y":0,"width":100,"height":80},"is_on_screen":true}]});
         assert!(serde_json::from_value::<ListWindowsOutput>(missing).is_err());
+    }
+
+    #[test]
+    fn window_info_display_label_round_trips_and_omits_when_none() {
+        let with_label = json!({
+            "window_id": 42,
+            "pid": 7,
+            "app_name": "Notes",
+            "title": "Draft",
+            "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+            "is_on_screen": true,
+            "z_index": 3,
+            "display_label": "Built-in Display"
+        });
+        let parsed: WindowInfo = serde_json::from_value(with_label).unwrap();
+        assert_eq!(parsed.display_label.as_deref(), Some("Built-in Display"));
+        let serialized = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(serialized["display_label"], "Built-in Display");
+
+        let without_label = json!({
+            "window_id": 43,
+            "pid": 7,
+            "app_name": "Notes",
+            "title": "Legacy",
+            "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+            "is_on_screen": true,
+            "z_index": 2
+        });
+        let legacy: WindowInfo = serde_json::from_value(without_label).unwrap();
+        assert_eq!(legacy.display_label, None);
+        let serialized_legacy = serde_json::to_value(&legacy).unwrap();
+        assert!(
+            serialized_legacy.get("display_label").is_none(),
+            "display_label: None must be omitted on the wire"
+        );
     }
 
     #[test]

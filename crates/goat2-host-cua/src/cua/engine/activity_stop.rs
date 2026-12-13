@@ -55,7 +55,6 @@ pub(super) struct ActivityHandle {
     pub(super) activity_tx: tokio::sync::watch::Sender<CuaActivityState>,
     pub(super) expiry_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     pub(super) live_frames_signal: Arc<crate::cua::live_frames::LiveStateSignal>,
-    pub(super) ax_pid_leases: Arc<crate::cua::desktop::ax_refcount::AxPidLeasePool>,
 }
 
 impl ActivityHandle {
@@ -260,7 +259,6 @@ impl ActivityHandle {
             .clear();
         self.active_until
             .store(0, std::sync::atomic::Ordering::Release);
-        self.ax_pid_leases.force_release_all();
         self.publish();
         self.live_frames_signal.bump();
     }
@@ -386,7 +384,6 @@ impl EngineStopHandle {
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
         }
-        self.activity.ax_pid_leases.force_release_all();
         self.live_frames_signal.bump();
     }
 

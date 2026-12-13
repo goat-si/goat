@@ -592,10 +592,45 @@ enum DriverBackend {
     EmbeddedDaemon(EmbeddedDaemonClient),
 }
 
+struct AppliedDriverManifest {
+    text: String,
+    sha256: String,
+}
+
+/// Result of inspecting a running driver's advertised inputSchema for a specific tool parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolParamSupport {
+    /// The driver's advertised schema includes the tool and explicitly declares the parameter.
+    Supported,
+    /// The driver's advertised schema includes the tool and does NOT declare the parameter.
+    Unsupported,
+    /// The schema lookup failed, timed out, or omitted the tool (not cached so later calls retry).
+    Unverifiable,
+}
+
+/// Minimum `cua-driver` version that watches `CUA_DRIVER_CAPABILITY_MANIFEST_FILE` by SHA-256
+/// and applies atomic host rewrites without a cold process restart.
+pub const MANIFEST_HOT_RELOAD_MIN_DRIVER_VERSION: &str = "0.73.1-goat.15";
+
+/// Only Linux (`platform-linux`) has zero OCR implementation in the pinned `cua-driver` release
+/// (`pin::DRIVER_VERSION`). On macOS and Windows, `get_window_state` supports automatic
+/// spatial-void OCR when `include_ocr` is omitted, so text-only mode must see `include_ocr` in
+/// the driver's schema and send `"include_ocr": false` explicitly.
+pub(crate) fn driver_version_confirms_no_implicit_ocr_for_os(version: &str, os: &str) -> bool {
+    os == "linux" && version.trim() == pin::DRIVER_VERSION
+}
+
+pub(crate) fn driver_version_confirms_no_implicit_ocr(version: &str) -> bool {
+    driver_version_confirms_no_implicit_ocr_for_os(version, std::env::consts::OS)
+}
+
 /// A running driver. Dropping it kills the child; [CuaDriver::shutdown] closes it cleanly.
 pub struct CuaDriver {
     backend: DriverBackend,
-    manifest: String,
+    manifest: std::sync::Mutex<AppliedDriverManifest>,
+    manifest_state_dir: Option<PathBuf>,
+    advertised_tool_params:
+        tokio::sync::OnceCell<std::collections::HashMap<String, std::collections::HashSet<String>>>,
     pid: Option<u32>,
     version: String,
     helper: Option<HelperHello>,
@@ -634,6 +669,158 @@ impl CuaDriver {
             .store(flags.to_bits(), std::sync::atomic::Ordering::Release);
     }
 
+    /// True when this running driver observes atomic on-disk updates to
+    /// `CUA_DRIVER_CAPABILITY_MANIFEST_FILE` without needing a cold process restart.
+    ///
+    /// Direct drivers require `cua-driver >= 0.73.1-goat.15` (where SHA-256 manifest reload
+    /// landed); helper-launched drivers also require the helper to advertise `"manifestHotReload"`.
+    pub fn supports_manifest_hot_reload(&self) -> bool {
+        if self.manifest_state_dir.is_none() {
+            return false;
+        }
+        if !crate::cua::desktop::input_plan::driver_version_at_least(
+            &self.version,
+            MANIFEST_HOT_RELOAD_MIN_DRIVER_VERSION,
+        ) {
+            return false;
+        }
+        match &self.helper {
+            None => true,
+            Some(helper) => helper.features.iter().any(|f| f == "manifestHotReload"),
+        }
+    }
+
+    /// True when the currently applied capability manifest allows `tool`.
+    pub(crate) fn manifest_allows_tool(&self, tool: &str) -> bool {
+        let guard = self.manifest.lock().unwrap_or_else(|e| e.into_inner());
+        manifest::manifest_allows_tool(&guard.text, tool)
+    }
+
+    /// Latest SHA-256 digest of the capability manifest published for this driver.
+    pub fn manifest_sha256(&self) -> String {
+        self.manifest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sha256
+            .clone()
+    }
+
+    /// Atomically updates `CUA_DRIVER_CAPABILITY_MANIFEST_FILE`, the in-memory manifest text,
+    /// and the applied SHA-256 digest under a single lock when `manifest_text`'s SHA-256 differs
+    /// from the currently applied digest. Returns `Ok(true)` when a new file was written,
+    /// `Ok(false)` when the digest was already applied.
+    pub fn reload_capability_manifest(&self, manifest_text: &str) -> std::io::Result<bool> {
+        let Some(state_dir) = self.manifest_state_dir.as_ref() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "driver has no manifest state directory",
+            ));
+        };
+        let next_sha = capability_manifest_sha256(manifest_text);
+        let mut guard = self.manifest.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.sha256 == next_sha {
+            return Ok(false);
+        }
+        let (_, written_sha) = write_capability_manifest_atomic(state_dir, manifest_text)?;
+        guard.text = manifest_text.to_owned();
+        guard.sha256 = written_sha;
+        Ok(true)
+    }
+
+    /// Queries the running driver's advertised tool inputSchema properties, caching ONLY
+    /// successful lookups. Failed or timed-out lookups return [ToolParamSupport::Unverifiable]
+    /// without poisoning the cache so subsequent calls can recover.
+    pub async fn tool_param_support(&self, tool: &str, param: &str) -> ToolParamSupport {
+        let Ok(map) = self
+            .advertised_tool_params
+            .get_or_try_init(|| self.fetch_advertised_tool_params())
+            .await
+        else {
+            return ToolParamSupport::Unverifiable;
+        };
+        match map.get(tool) {
+            Some(params) if params.contains(param) => ToolParamSupport::Supported,
+            Some(_) => ToolParamSupport::Unsupported,
+            None => ToolParamSupport::Unverifiable,
+        }
+    }
+
+    async fn fetch_advertised_tool_params(
+        &self,
+    ) -> Result<std::collections::HashMap<String, std::collections::HashSet<String>>, ()> {
+        let mut out: std::collections::HashMap<String, std::collections::HashSet<String>> =
+            std::collections::HashMap::new();
+        let probe_timeout = if cfg!(test) {
+            Duration::from_millis(300)
+        } else {
+            Duration::from_secs(2)
+        };
+        match &self.backend {
+            DriverBackend::McpStdio(client) => {
+                let tools = tokio::time::timeout(probe_timeout, client.list_all_tools())
+                    .await
+                    .map_err(|_| ())?
+                    .map_err(|_| ())?;
+                for tool in tools {
+                    let Some(obj) = tool
+                        .input_schema
+                        .get("properties")
+                        .and_then(Value::as_object)
+                        .filter(|obj| !obj.is_empty())
+                    else {
+                        continue;
+                    };
+                    out.insert(tool.name.into_owned(), obj.keys().cloned().collect());
+                }
+                if out.is_empty() {
+                    return Err(());
+                }
+                Ok(out)
+            }
+            DriverBackend::EmbeddedDaemon(daemon) => {
+                let req = DaemonRequest {
+                    method: "list".into(),
+                    name: None,
+                    args: None,
+                    session_id: None,
+                    observation_origin: Some(DaemonObservationOrigin::Direct),
+                };
+                let deadline = tokio::time::Instant::now() + probe_timeout;
+                let resp = daemon_exchange_raw(&daemon.endpoint, &req, deadline)
+                    .await
+                    .map_err(|_| ())?;
+                if !resp.ok {
+                    return Err(());
+                }
+                let tools = resp
+                    .result
+                    .as_ref()
+                    .and_then(|v| v.get("tools"))
+                    .and_then(Value::as_array)
+                    .ok_or(())?;
+                for entry in tools {
+                    let Some(name) = entry.get("name").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    let Some(obj) = entry
+                        .get("inputSchema")
+                        .or_else(|| entry.get("input_schema"))
+                        .and_then(|s| s.get("properties"))
+                        .and_then(Value::as_object)
+                        .filter(|obj| !obj.is_empty())
+                    else {
+                        continue;
+                    };
+                    out.insert(name.to_owned(), obj.keys().cloned().collect());
+                }
+                if out.is_empty() {
+                    return Err(());
+                }
+                Ok(out)
+            }
+        }
+    }
+
     /// Cross-platform in-memory MCP driver for unit tests (runs on Windows, macOS, and Linux
     /// without spawning external shells or child processes).
     #[cfg(test)]
@@ -642,10 +829,16 @@ impl CuaDriver {
         version: String,
         manifest: String,
     ) -> Self {
+        let manifest_sha = capability_manifest_sha256(&manifest);
         let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
         Self {
             backend: DriverBackend::McpStdio(client),
-            manifest,
+            manifest: std::sync::Mutex::new(AppliedDriverManifest {
+                text: manifest,
+                sha256: manifest_sha,
+            }),
+            manifest_state_dir: None,
+            advertised_tool_params: tokio::sync::OnceCell::new(),
             pid: None,
             version,
             helper: None,
@@ -669,6 +862,12 @@ impl CuaDriver {
             mcp_flags: std::sync::atomic::AtomicU8::new(0),
             in_memory_test_driver: true,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_state_dir(mut self, state_dir: PathBuf) -> Self {
+        self.manifest_state_dir = Some(state_dir);
+        self
     }
 }
 

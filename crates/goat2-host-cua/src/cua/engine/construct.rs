@@ -230,7 +230,6 @@ impl CuaAppEngine {
                         as Arc<dyn crate::cua::desktop::window_stack::LiveWindowStackProbe>
                 }
             }),
-            ax_pid_leases: Arc::new(crate::cua::desktop::ax_refcount::AxPidLeasePool::default()),
         };
         engine.ensure_idle_reclaim_task();
         engine
@@ -550,6 +549,19 @@ impl CuaAppEngine {
         if let Some(mut frame) = maybe_frame {
             if let Some(explicit_pressed) = pressed_override {
                 frame.pressed = frame.visible && explicit_pressed;
+            }
+            if frame.target_bounds.is_none()
+                && let Some(rect) = basis
+            {
+                let bounds = crate::cua::cursor_sync::HostCursorTargetBounds {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.w,
+                    height: rect.h,
+                };
+                if bounds.is_valid() {
+                    frame.target_bounds = Some(bounds);
+                }
             }
             let outcome = driver.send_host_cursor_frame(&frame).await;
             emitter.record_outcome(&frame, outcome);

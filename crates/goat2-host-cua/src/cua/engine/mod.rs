@@ -795,11 +795,10 @@ pub struct CuaAppEngine {
     /// Injectable macOS Stage Manager / `<1280pt` display layout probe.
     display_probe:
         std::sync::RwLock<Arc<dyn crate::cua::desktop::display_guard::DisplayLayoutProbe>>,
-    /// Injectable G-06 live window-stack safety probe (strictly public OS APIs in production).
+    /// Injectable live window-stack safety probe (delegates live OS probing to the driver in
+    /// production while allowing deterministic policy fixtures in tests).
     window_stack_probe:
         std::sync::RwLock<Arc<dyn crate::cua::desktop::window_stack::LiveWindowStackProbe>>,
-    /// H-08 PID-refcounted AX lease pool with delayed grace-window release.
-    ax_pid_leases: Arc<crate::cua::desktop::ax_refcount::AxPidLeasePool>,
 }
 
 fn now_ms() -> i64 {

@@ -26,8 +26,8 @@ use super::observe_depth::{
 };
 use super::observe_read::{
     DesktopPages, DesktopReadReason, ObservedDraftInput, READ_BOUNDS, bare_role,
-    bounded_read_detail, build_observed_draft, desktop_query_arg, driver_query, frames_omission,
-    listed_of, observe_scope, place_in_window, query_omission, render_failure,
+    bounded_read_detail, build_observed_draft, desktop_query_arg, driver_query, driver_query_role,
+    frames_omission, listed_of, observe_scope, place_in_window, query_omission, render_failure,
     render_page_observation, screen_placement,
 };
 use super::sheets::normalize_sheet_state;
@@ -325,6 +325,7 @@ impl Reader<'_> {
         bound: &mut BoundWindow,
         limit: usize,
         filter: Option<&str>,
+        filter_role: Option<&str>,
         window_id: u64,
         allow_diff: bool,
     ) -> Result<EnvelopeReply, ObserveError> {
@@ -333,7 +334,9 @@ impl Reader<'_> {
             && !self.retired
             && window_id == bound.window_id
             && limit == READ_BOUNDS[0]
-            && filter.is_none())
+            && filter.is_none()
+            && filter_role.is_none()
+            && self.extras.query_role.is_none())
         .then(|| self.since.clone())
         .flatten();
         let mut args = build_desktop_read_args(
@@ -347,6 +350,11 @@ impl Reader<'_> {
             since.as_deref(),
         );
         let mut effective_extras = self.extras.clone();
+        if let Some(role) = filter_role.map(str::trim).filter(|r| !r.is_empty())
+            && effective_extras.query_role.is_none()
+        {
+            effective_extras.query_role = Some(role.to_owned());
+        }
         if !allow_diff
             || self.retired
             || window_id != bound.window_id

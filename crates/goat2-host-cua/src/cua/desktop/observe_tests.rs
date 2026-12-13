@@ -1267,3 +1267,66 @@ async fn d11_freshly_bound_recently_mutated_sole_window_polls_fade_to_window_gon
     .expect("untouched sole non-AX canvas must not sleep-poll");
     assert_eq!(canvas_bound.window_id, 7);
 }
+
+#[tokio::test]
+async fn observe_forwards_query_role_pushdown_and_include_ocr_flags() {
+    let oversized = json!({"code": "primitive_reply_too_large"});
+    let role_matched = state(
+        7,
+        json!({
+            "tree_markdown": "- [1] AXButton \"Save\"",
+            "elements": [
+                {"element_index": 1, "element_token": "tok-1", "role": "AXButton", "label": "Save", "depth": 0}
+            ],
+            "elements_complete": true
+        }),
+    );
+    let fake = Fake::new(vec![oversized, role_matched.clone()]);
+    let (mut obs, mut bound) = (ScreenObservations::default(), cua_n1_bound(false));
+    observe(
+        &fake,
+        &mut obs,
+        &mut bound,
+        &mut 1,
+        false,
+        json!({"query": {"role": "button"}, "include_ocr": true}),
+    )
+    .await
+    .expect("oversized role-only query pushes query_role to driver");
+    let calls = fake.sent();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0]["include_ocr"], json!(true));
+    assert!(calls[0].get("query_role").is_none());
+    assert_eq!(calls[1]["query_role"], json!("button"));
+    assert_eq!(calls[1]["include_ocr"], json!(true));
+
+    // Explicit top-level query_role and include_ocr: false reach the first read directly.
+    let fake_direct = Fake::new(vec![role_matched]);
+    observe(
+        &fake_direct,
+        &mut obs,
+        &mut bound,
+        &mut 1,
+        false,
+        json!({"query_role": "AXButton", "include_ocr": false}),
+    )
+    .await
+    .expect("explicit query_role and include_ocr");
+    let direct_calls = fake_direct.sent();
+    assert_eq!(direct_calls.len(), 1);
+    assert_eq!(direct_calls[0]["query_role"], json!("AXButton"));
+    assert_eq!(direct_calls[0]["include_ocr"], json!(false));
+
+    // Invalid include_ocr type or disagreeing aliases fail closed with invalid_argument.
+    let fake_bad = Fake::new(vec![]);
+    for bad in [
+        json!({"include_ocr": "yes"}),
+        json!({"include_ocr": null, "includeOcr": "yes"}),
+        json!({"include_ocr": false, "includeOcr": true}),
+    ] {
+        let err = observe(&fake_bad, &mut obs, &mut bound, &mut 1, false, bad.clone())
+            .await
+            .expect_err("invalid or disagreeing include_ocr must fail");
+        assert_eq!(err.error.code, "invalid_argument", "{bad}");
+    }
+}

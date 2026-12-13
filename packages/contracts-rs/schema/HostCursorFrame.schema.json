@@ -1,0 +1,146 @@
+{
+  "$defs": {
+    "HostCursorCue": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "look",
+            "click",
+            "type",
+            "scroll",
+            "drag",
+            "wait"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostCursorTargetBounds": {
+      "description": "Logical screen rectangle highlighting the active target control or window for a\ncross-OS [HostCursorFrame].",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "HostCursorTone": {
+      "anyOf": [
+        {
+          "enum": [
+            "accent",
+            "needs_you",
+            "muted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Cross-OS monotonic host-driven cursor frame wire contract with optional display metadata\n(`label`, `cue`, `target_bounds`, `tone`).",
+  "properties": {
+    "cue": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HostCursorCue"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "epoch": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "generation": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "key": {
+      "type": "string"
+    },
+    "label": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pressed": {
+      "type": "boolean"
+    },
+    "targetBounds": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HostCursorTargetBounds"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tone": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HostCursorTone"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "visible": {
+      "type": "boolean"
+    },
+    "x": {
+      "format": "double",
+      "type": "number"
+    },
+    "y": {
+      "format": "double",
+      "type": "number"
+    }
+  },
+  "required": [
+    "epoch",
+    "generation",
+    "key",
+    "x",
+    "y",
+    "visible",
+    "pressed"
+  ],
+  "title": "HostCursorFrame",
+  "type": "object"
+}

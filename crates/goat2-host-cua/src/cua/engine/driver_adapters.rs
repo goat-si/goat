@@ -75,7 +75,17 @@ impl ObserveDriver for ObserveVia<'_> {
         args: Value,
         deadline_ms: i64,
     ) -> Result<EnvelopeReply, Box<ScreenRunError>> {
-        let forwarded = with_cursor_session_for(args, &self.session);
+        let mut forwarded = with_cursor_session_for(args, &self.session);
+        if forwarded.get("include_ocr").is_some()
+            && self
+                .driver
+                .tool_param_support("get_window_state", "include_ocr")
+                .await
+                != crate::cua::driver::ToolParamSupport::Supported
+            && let Some(obj) = forwarded.as_object_mut()
+        {
+            obj.remove("include_ocr");
+        }
         let deadline = instant_of(deadline_ms);
         let mut reply = self
             .driver

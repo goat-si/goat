@@ -308,6 +308,7 @@ pub fn is_safe_to_auto_retry(outcome: &ActionOutcomeSafety) -> bool {
 pub const PRE_DISPATCH_CODES: &[&str] = &[
     "save_panel_restricted",
     "security_prompt",
+    "security_prompt_active",
     "security_prompt_protected",
     "os_security_prompt",
     "os_permission_prompt_requires_trusted_host",
@@ -333,6 +334,9 @@ pub const PRE_DISPATCH_CODES: &[&str] = &[
     "titlebar_would_raise_window",
     "secure_input_active",
     "secure_field",
+    "password_field_protected",
+    "window_stack_occluded",
+    "stage_manager_thumbnail",
     "sheet_or_modal_on_target_window",
     "foreign_overlay_above_granted",
     "hit_test_foreign_pid",
@@ -443,6 +447,7 @@ pub const PRE_DISPATCH_CODES: &[&str] = &[
 const REFUSAL_CODES: &[(&str, &str)] = &[
     ("save_panel_restricted", "targetRefused"),
     ("security_prompt", "appNotAllowed"),
+    ("security_prompt_active", "appNotAllowed"),
     ("security_prompt_protected", "appNotAllowed"),
     ("os_security_prompt", "appNotAllowed"),
     (
@@ -469,6 +474,9 @@ const REFUSAL_CODES: &[(&str, &str)] = &[
     ("permission_denied", "permissionsNotGranted"),
     ("secure_input_active", "privateMode"),
     ("secure_field", "privateMode"),
+    ("password_field_protected", "privateMode"),
+    ("window_stack_occluded", "backgroundUnavailable"),
+    ("stage_manager_thumbnail", "backgroundUnavailable"),
     ("background_unavailable", "backgroundUnavailable"),
     ("select_menu_would_raise_window", "backgroundUnavailable"),
     ("titlebar_would_raise_window", "backgroundUnavailable"),

@@ -230,7 +230,8 @@ impl CuaDriver {
                 "shared helper session requires a configured helper app".into(),
             ));
         };
-        let manifest_path = write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
+        let (manifest_path, manifest_sha) = launch
+            .write_capability_manifest(manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         let active_helper = ActiveHelperGuard::acquire(Some(helper_app));
         let lease = manager
@@ -293,7 +294,12 @@ impl CuaDriver {
         let (abort_tx, abort_rx) = tokio::sync::watch::channel(false);
         let driver = Self {
             backend: DriverBackend::McpStdio(client),
-            manifest: manifest_text.to_owned(),
+            manifest: std::sync::Mutex::new(AppliedDriverManifest {
+                text: manifest_text.to_owned(),
+                sha256: manifest_sha,
+            }),
+            manifest_state_dir: Some(launch.state_dir.clone()),
+            advertised_tool_params: tokio::sync::OnceCell::new(),
             pid: mcp_info.driver_pid,
             version,
             helper: Some(helper_hello),

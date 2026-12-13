@@ -197,6 +197,8 @@ pub async fn execute_snapshot(
             diff_from_snapshot_id: since.map(str::to_owned),
             compact_tree: compact,
             settle_before_read_ms: None,
+            query_role: None,
+            include_ocr: None,
         },
     );
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);

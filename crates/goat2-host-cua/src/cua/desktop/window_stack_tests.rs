@@ -565,17 +565,12 @@ fn same_app_popover_and_offscreen_background_element_are_allowed() {
     ));
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn macos_probe_resolves_system_app_bundle_id_via_public_corefoundation() {
-    let textedit =
-        std::path::Path::new("/System/Applications/TextEdit.app/Contents/MacOS/TextEdit");
-    if textedit.exists() {
-        assert_eq!(
-            probes::macos::resolve_bundle_id_from_exe_path(textedit).as_deref(),
-            Some("com.apple.TextEdit")
-        );
-    }
+fn system_probe_delegates_live_stack_probing_to_driver() {
+    assert_eq!(
+        SystemLiveWindowStackProbe.snapshot(),
+        WindowStackProbeResult::PlatformDriverOwned
+    );
 }
 
 #[test]

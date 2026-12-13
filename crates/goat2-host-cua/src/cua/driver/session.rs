@@ -249,9 +249,7 @@ impl CuaDriver {
         if !frame.is_valid() {
             return FrameOutcome::NotDelivered;
         }
-        let Ok(args) = serde_json::to_value(frame) else {
-            return FrameOutcome::NotDelivered;
-        };
+        let args = frame.to_daemon_wire_value();
         let req = DaemonRequest {
             method: "host_cursor_frame".into(),
             name: None,

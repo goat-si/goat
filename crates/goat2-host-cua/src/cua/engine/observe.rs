@@ -72,8 +72,15 @@ impl CuaAppEngine {
         args: &Value,
         capture: bool,
     ) -> Result<AppReply, AppError> {
-        // Text-only mode: refused before any window lookup, driver launch or overlay change.
-        if capture && !self.screen_capture_enabled() {
+        // Text-only mode: refuse pixel captures and explicit OCR (via either snake_case or
+        // camelCase alias, even if the other alias is null/false) before any window lookup,
+        // driver launch, or overlay change.
+        let screen_capture_enabled = self.screen_capture_enabled();
+        let requested_ocr = args.as_object().is_some_and(|m| {
+            matches!(m.get("include_ocr"), Some(Value::Bool(true)))
+                || matches!(m.get("includeOcr"), Some(Value::Bool(true)))
+        });
+        if !screen_capture_enabled && (capture || requested_ocr) {
             return Err(Self::screen_capture_disabled_error());
         }
         let (app, target_pid, target_window_id) = {
@@ -220,7 +227,50 @@ impl CuaAppEngine {
             model_fit: false,
         };
         let empty = Map::new();
-        let args = args.as_object().unwrap_or(&empty);
+        let mut normalized_args: Option<Map<String, Value>> = None;
+        let args = if !capture && !screen_capture_enabled {
+            let mut m = args.as_object().cloned().unwrap_or_default();
+            // Reject invalid non-bool/non-null types via `read_extras`, while normalizing
+            // omitted / `null` / `false` aliases so OCR is never enabled in text-only mode and
+            // `"include_ocr": false` is only emitted when the running driver advertises it.
+            let bad_ocr_type = [m.get("include_ocr"), m.get("includeOcr")]
+                .into_iter()
+                .flatten()
+                .any(|v| !v.is_null() && !v.is_boolean());
+            if !bad_ocr_type {
+                m.remove("include_ocr");
+                m.remove("includeOcr");
+                match driver
+                    .tool_param_support("get_window_state", "include_ocr")
+                    .await
+                {
+                    crate::cua::driver::ToolParamSupport::Supported => {
+                        m.insert("include_ocr".into(), json!(false));
+                    }
+                    // Omitting `include_ocr` is safe only on Linux with the audited pinned
+                    // `cua-driver` release (zero OCR in `platform-linux`) whose verified schema
+                    // declares `include_screenshot` (always `false` on tree reads). macOS/Windows
+                    // require `include_ocr` in the schema so `"include_ocr": false` is sent.
+                    crate::cua::driver::ToolParamSupport::Unsupported
+                        if crate::cua::driver::driver_version_confirms_no_implicit_ocr(
+                            driver.version(),
+                        ) && driver
+                            .tool_param_support("get_window_state", "include_screenshot")
+                            .await
+                            == crate::cua::driver::ToolParamSupport::Supported => {}
+                    crate::cua::driver::ToolParamSupport::Unsupported
+                    | crate::cua::driver::ToolParamSupport::Unverifiable => {
+                        let token = SafeRefusalCode::parse_or_unknown("driver_schema_unverifiable");
+                        return Err(Self::screen_capture_disabled_error()
+                            .with_raw_code(token.clone())
+                            .with_detail(token));
+                    }
+                }
+            }
+            normalized_args.insert(m)
+        } else {
+            args.as_object().unwrap_or(&empty)
+        };
         let mut deps = ObserveDeps {
             observations: observations.entry(ctx.thread.clone()).or_default(),
             known_windows: known_windows.as_deref(),

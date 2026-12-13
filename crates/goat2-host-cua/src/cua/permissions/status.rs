@@ -352,12 +352,22 @@ pub enum Permission {
 }
 
 impl Permission {
-    /// The System Settings > Privacy & Security list the person opens.
-    pub fn settings_pane(self) -> &'static str {
+    /// The System Settings > Privacy & Security list the person opens on a specific macOS version:
+    /// - `< 27.0`: `"Accessibility"`
+    /// - `27.0–27.2`: `"Device Control and Data Access"`
+    /// - `27.3+`: `"System & App Protection Override"`
+    pub fn settings_pane_for_macos_version(self, version: Option<(u32, u32)>) -> &'static str {
         match self {
-            Permission::Accessibility => "Accessibility",
+            Permission::Accessibility => {
+                super::macos_diagnostics::MacosTccPaneKind::for_version(version).display_name()
+            }
             Permission::ScreenRecording => "Screen & System Audio Recording",
         }
+    }
+
+    /// The System Settings > Privacy & Security list the person opens.
+    pub fn settings_pane(self) -> &'static str {
+        self.settings_pane_for_macos_version(super::macos_diagnostics::current_macos_version())
     }
 
     pub fn id(self) -> &'static str {
@@ -922,22 +932,44 @@ pub fn grant_steps_for_os(missing: &[Permission], app_name: &str, os: &str) -> V
             }
             steps
         }
-        _ => {
-            let mut steps: Vec<String> = missing
-                .iter()
-                .map(|p| {
-                    format!(
-                        "Open System Settings > Privacy & Security > {} and turn on {app_name}.",
-                        p.settings_pane()
-                    )
-                })
-                .collect();
-            if missing.contains(&Permission::ScreenRecording) {
-                steps.push(format!(
-                    "Quit and reopen {app_name} so macOS applies Screen Recording."
-                ));
-            }
-            steps
-        }
+        _ => grant_steps_for_macos_version(
+            missing,
+            app_name,
+            super::macos_diagnostics::current_macos_version(),
+        ),
     }
+}
+
+/// Deterministic macOS grant steps for an explicit product version (`< 27.0` Accessibility,
+/// `27.0–27.2` Device Control and Data Access, `27.3+` System & App Protection Override with `+`).
+pub fn grant_steps_for_macos_version(
+    missing: &[Permission],
+    app_name: &str,
+    version: Option<(u32, u32)>,
+) -> Vec<String> {
+    let pane_kind = super::macos_diagnostics::MacosTccPaneKind::for_version(version);
+    let mut steps: Vec<String> = missing
+        .iter()
+        .map(|p| match p {
+            Permission::Accessibility
+                if pane_kind
+                    == super::macos_diagnostics::MacosTccPaneKind::SystemAndAppProtection =>
+            {
+                format!(
+                    "Open System Settings > Privacy & Security > {} and add {app_name} with the + button.",
+                    pane_kind.display_name()
+                )
+            }
+            _ => format!(
+                "Open System Settings > Privacy & Security > {} and turn on {app_name}.",
+                p.settings_pane_for_macos_version(version)
+            ),
+        })
+        .collect();
+    if missing.contains(&Permission::ScreenRecording) {
+        steps.push(format!(
+            "Quit and reopen {app_name} so macOS applies Screen Recording."
+        ));
+    }
+    steps
 }

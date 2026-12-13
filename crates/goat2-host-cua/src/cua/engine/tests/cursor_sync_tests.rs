@@ -228,21 +228,28 @@ async fn forwarded_calls_and_cursor_controls_share_host_cursor_session() {
     *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
     let engine = CuaAppEngine::new(Some(launch), None, desk);
 
+    let expects_hot_reload = crate::cua::desktop::input_plan::driver_version_at_least(
+        super::super::pin::DRIVER_VERSION,
+        crate::cua::driver::MANIFEST_HOT_RELOAD_MIN_DRIVER_VERSION,
+    );
     let _ = wait_fake_driver_startup(
         &log,
         engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
     )
     .await
     .expect("list_apps");
-    let _ = wait_fake_driver_startup(
-        &log,
-        engine.call(
-            startup_ctx(),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-        ),
-    )
-    .await
+    // Admitting TextEdit hot-reloads in place on >= 0.73.1-goat.15, or reconfigures cleanly on
+    // earlier versions.
+    let bind_call = engine.call(
+        startup_ctx(),
+        AppMethod::BindApp,
+        json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+    );
+    let _ = if expects_hot_reload {
+        bind_call.await
+    } else {
+        wait_fake_driver_startup(&log, bind_call).await
+    }
     .expect("bind_app");
     let _ = engine
         .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
@@ -292,11 +299,16 @@ async fn forwarded_calls_and_cursor_controls_share_host_cursor_session() {
     }
 
     // Every cursor control, observe, click, and launch call must use the active driver
-    // generation's scoped host session (`goat-host-<gen>`) and never split across
-    // `"mcp-implicit"`. `bind_app` starts generation 1 for `list_apps`, then admits TextEdit
-    // and starts generation 2 (`goat-host-2`) for observe/screenshot/click/launch.
+    // generation's scoped host session (`goat-host-<gen>`) and never split across `"mcp-implicit"`.
+    // Direct drivers >= 0.73.1-goat.15 hot-reload in place on generation 1; older versions
+    // reconfigure into generation 2 on `bind_app`.
     let gen1_session = super::super::cursor_sync::host_cursor_session_for_generation(1);
     let gen2_session = super::super::cursor_sync::host_cursor_session_for_generation(2);
+    let active_action_session = if expects_hot_reload {
+        gen1_session.as_str()
+    } else {
+        gen2_session.as_str()
+    };
     let allowed_sessions = [gen1_session.as_str(), gen2_session.as_str()];
     let session_tools = [
         "start_session",
@@ -323,8 +335,8 @@ async fn forwarded_calls_and_cursor_controls_share_host_cursor_session() {
             let session = entry["session"].as_str().unwrap_or("");
             if matches!(tool, "get_window_state" | "click" | "launch_app") {
                 assert_eq!(
-                    session, gen2_session,
-                    "{tool} must share generation 2 host session, never mcp-implicit: {entry}"
+                    session, active_action_session,
+                    "{tool} must share active generation host session, never mcp-implicit: {entry}"
                 );
             } else {
                 assert!(
@@ -642,15 +654,20 @@ async fn driver_drop_during_badge_refresh_returns_driver_unavailable_without_pan
     )
     .await
     .expect("bind A");
-    let _ = wait_fake_driver_startup(
-        &log,
-        engine.call(
-            startup_ctx_from(bind_for("thread-b")),
-            AppMethod::BindApp,
-            json!({"bundle_id": "com.apple.Notes", "window_id": 8}),
-        ),
-    )
-    .await
+    let expects_hot_reload = crate::cua::desktop::input_plan::driver_version_at_least(
+        super::super::pin::DRIVER_VERSION,
+        crate::cua::driver::MANIFEST_HOT_RELOAD_MIN_DRIVER_VERSION,
+    );
+    let bind_b = engine.call(
+        startup_ctx_from(bind_for("thread-b")),
+        AppMethod::BindApp,
+        json!({"bundle_id": "com.apple.Notes", "window_id": 8}),
+    );
+    let _ = if expects_hot_reload {
+        bind_b.await
+    } else {
+        wait_fake_driver_startup(&log, bind_b).await
+    }
     .expect("bind B");
 
     // Thread A acquires a lease on TextEdit (active_bots == 1).

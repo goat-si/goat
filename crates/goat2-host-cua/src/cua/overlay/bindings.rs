@@ -250,7 +250,49 @@ impl NativeOverlayBridge {
             && config.agent_cursor_enabled
             && active.overlay_enabled;
         let pressed = visible && matches!(active.phase, AgentCursorPhase::Acting);
-        emitter.next_frame(&key, x, y, visible, pressed)
+        let label = if config.show_session_label() {
+            active
+                .label
+                .as_deref()
+                .or(Some(active.binding.cursor_label.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let cue = match active.tool.as_deref() {
+            Some("click" | "right_click" | "double_click") => {
+                Some(crate::cua::cursor_sync::HostCursorCue::Click)
+            }
+            Some("type_text" | "press_key" | "hotkey" | "set_value") => {
+                Some(crate::cua::cursor_sync::HostCursorCue::Type)
+            }
+            Some("scroll") => Some(crate::cua::cursor_sync::HostCursorCue::Scroll),
+            Some("drag") => Some(crate::cua::cursor_sync::HostCursorCue::Drag),
+            Some("wait" | "wait_for_window_settle") => {
+                Some(crate::cua::cursor_sync::HostCursorCue::Wait)
+            }
+            _ => match active.phase {
+                AgentCursorPhase::Moving => Some(crate::cua::cursor_sync::HostCursorCue::Look),
+                AgentCursorPhase::Acting => Some(crate::cua::cursor_sync::HostCursorCue::Click),
+                AgentCursorPhase::Thinking | AgentCursorPhase::Yielded => {
+                    Some(crate::cua::cursor_sync::HostCursorCue::Wait)
+                }
+                AgentCursorPhase::Resting => Some(crate::cua::cursor_sync::HostCursorCue::Idle),
+                _ => None,
+            },
+        };
+        let tone = if active.needs_you || matches!(active.phase, AgentCursorPhase::Yielded) {
+            Some(crate::cua::cursor_sync::HostCursorTone::NeedsYou)
+        } else if visible {
+            Some(crate::cua::cursor_sync::HostCursorTone::Accent)
+        } else {
+            Some(crate::cua::cursor_sync::HostCursorTone::Muted)
+        };
+        emitter
+            .next_frame(&key, x, y, visible, pressed)
+            .map(|frame| frame.with_metadata(label, cue, None, tone))
     }
 
     pub(super) fn push_cursor_forget(&mut self, key: String) {

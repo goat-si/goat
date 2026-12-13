@@ -2423,6 +2423,10 @@ async fn embedded_daemon_verifies_metadata_routes_calls_turn_ended_cursor_frames
                 y: 210.0,
                 visible: true,
                 pressed: false,
+                label: None,
+                cue: None,
+                target_bounds: None,
+                tone: None,
             })
             .await,
         FrameOutcome::NotDelivered
@@ -2626,6 +2630,10 @@ for raw in sys.stdin:
                 y: 20.0,
                 visible: true,
                 pressed: false,
+                label: None,
+                cue: None,
+                target_bounds: None,
+                tone: None,
             })
             .await,
         FrameOutcome::NotDelivered
@@ -2790,6 +2798,10 @@ async fn windows_named_pipe_mock_daemon_handles_metadata_call_turn_ended_and_cur
                     y: 60.0,
                     visible: true,
                     pressed: false,
+                    label: None,
+                    cue: None,
+                    target_bounds: None,
+                    tone: None,
                 })
                 .unwrap(),
             ),
@@ -3763,4 +3775,145 @@ fn bundled_helper_fits_only_its_apps_channel_and_team() {
         Some(&release_app),
         &release_helper
     ));
+}
+
+#[test]
+fn driver_launch_forwards_isolated_sessions_only_when_opted_in_and_tracks_manifest_sha256() {
+    let dir = tempfile::tempdir().unwrap();
+    let launch = DriverLaunch {
+        executable: dir.path().join("cua-driver"),
+        state_dir: dir.path().join("state"),
+        helper: None,
+    };
+    let map = |env: Vec<(String, String)>| -> std::collections::HashMap<String, String> {
+        env.into_iter().collect()
+    };
+
+    // Unset or falsy -> never forwarded.
+    assert!(!map(launch.environment(Vec::new())).contains_key(DRIVER_ENABLE_ISOLATED_SESSIONS_ENV));
+    assert!(
+        !map(launch.environment(vec![(
+            DRIVER_ENABLE_ISOLATED_SESSIONS_ENV.into(),
+            "0".into()
+        )]))
+        .contains_key(DRIVER_ENABLE_ISOLATED_SESSIONS_ENV)
+    );
+
+    // Truthy in host env or extra env -> normalized to "1".
+    assert_eq!(
+        map(launch.environment(vec![(
+            DRIVER_ENABLE_ISOLATED_SESSIONS_ENV.into(),
+            "true".into()
+        )]))
+        .get(DRIVER_ENABLE_ISOLATED_SESSIONS_ENV)
+        .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        map(launch.environment_with_extra(
+            Vec::new(),
+            &[(DRIVER_ENABLE_ISOLATED_SESSIONS_ENV.into(), "1".into())]
+        ))
+        .get(DRIVER_ENABLE_ISOLATED_SESSIONS_ENV)
+        .map(String::as_str),
+        Some("1")
+    );
+
+    // Atomic manifest write returns deterministic SHA-256 and updates on content change.
+    let (path1, sha1) = launch
+        .write_capability_manifest("version: 3\nallow:\n  tools: [list_apps]\n")
+        .unwrap();
+    assert_eq!(path1, launch.manifest_path());
+    assert_eq!(sha1.len(), 64);
+    let (_, sha2) = launch
+        .write_capability_manifest("version: 3\nallow:\n  tools: [list_apps, list_windows]\n")
+        .unwrap();
+    assert_ne!(sha1, sha2);
+}
+
+#[tokio::test]
+async fn manifest_hot_reload_is_version_gated_and_updates_manifest_text_and_sha_atomically() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    async fn make_driver(
+        version: &str,
+        state_dir: Option<PathBuf>,
+    ) -> (CuaDriver, tokio::task::JoinHandle<()>) {
+        let ver = version.to_owned();
+        let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+        let task = tokio::spawn(async move {
+            let (read_half, mut write_half) = tokio::io::split(server_io);
+            let mut lines = tokio::io::BufReader::new(read_half).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if msg
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.starts_with("notifications/"))
+                {
+                    continue;
+                }
+                let req_id = msg.get("id").cloned().unwrap_or(Value::Null);
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "cua-driver", "version": ver}
+                    }
+                });
+                let mut bytes = serde_json::to_vec(&reply).unwrap();
+                bytes.push(b'\n');
+                if write_half.write_all(&bytes).await.is_err() {
+                    break;
+                }
+                let _ = write_half.flush().await;
+            }
+        });
+        let client = ().serve(client_io).await.expect("in-memory mcp");
+        let initial_manifest = manifest::read_only_capability_manifest(&[]);
+        let mut driver =
+            CuaDriver::from_test_mcp_service(client, version.to_owned(), initial_manifest);
+        if let Some(dir) = state_dir {
+            driver = driver.with_test_state_dir(dir);
+        }
+        (driver, task)
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // Older versions (< 0.73.1-goat.15) or malformed versions never claim hot-reload support.
+    for old_ver in ["", "0.73.1-goat.13", "0.73.1-goat.14"] {
+        let (driver, task) = make_driver(old_ver, Some(dir.path().to_path_buf())).await;
+        assert!(
+            !driver.supports_manifest_hot_reload(),
+            "{old_ver} must not claim manifest hot-reload"
+        );
+        task.abort();
+    }
+
+    // 0.73.1-goat.15 direct driver supports hot-reload and atomically updates both manifest text
+    // (used by manifest_allows_tool) and SHA-256 under one lock.
+    let (driver, task) = make_driver("0.73.1-goat.15", Some(dir.path().to_path_buf())).await;
+    assert!(driver.supports_manifest_hot_reload());
+    assert!(driver.manifest_allows_tool("list_apps"));
+    assert!(!driver.manifest_allows_tool("click"));
+    let initial_sha = driver.manifest_sha256();
+
+    let updated = manifest::capability_manifest(
+        &[manifest::AdmittedApp::BundleId("com.apple.TextEdit".into())],
+        None,
+    );
+    assert!(driver.reload_capability_manifest(&updated).unwrap());
+    assert_ne!(driver.manifest_sha256(), initial_sha);
+    assert!(
+        driver.manifest_allows_tool("click"),
+        "hot-reload must update in-memory manifest text atomically so manifest_allows_tool sees new tools"
+    );
+    // Identical manifest is a no-op.
+    assert!(!driver.reload_capability_manifest(&updated).unwrap());
+    task.abort();
 }

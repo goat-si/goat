@@ -41,7 +41,6 @@ impl CuaAppEngine {
         let Some(bundle_id) = helper_bundle else {
             return;
         };
-        let _ax_lease = self.acquire_ax_pid_lease(pid);
         let Ok(reply) = crate::cua::helper::HelperServiceManager::global()
             .call_active_service_rpc(
                 &bundle_id,
@@ -82,7 +81,6 @@ impl CuaAppEngine {
         let Some(bundle_id) = helper_bundle else {
             return Ok(0);
         };
-        let _ax_lease = self.acquire_ax_pid_lease(pid);
         let reply = crate::cua::helper::HelperServiceManager::global()
             .call_active_service_rpc(
                 &bundle_id,
@@ -172,7 +170,6 @@ impl CuaAppEngine {
                 "Ensure GOAT Computer Use helper is running and Accessibility is granted.",
             )
         })?;
-        let _ax_lease = self.acquire_ax_pid_lease(u64::from(pid));
         let reply = crate::cua::helper::HelperServiceManager::global()
             .call_active_service_rpc(
                 &helper_bundle,

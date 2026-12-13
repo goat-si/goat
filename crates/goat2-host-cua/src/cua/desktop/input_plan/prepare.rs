@@ -3,7 +3,7 @@ use super::*;
 /// v1 compareSemverVersions over parseSemver (@goat/shared/semver): None when either is not
 /// MAJOR.MINOR.PATCH with an optional -prerelease; a release outranks its prereleases, which
 /// compare by dot-separated identifiers (numeric ones as numbers, below text ones).
-pub(super) fn semver_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+pub(crate) fn semver_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering;
     fn parse(v: &str) -> Option<([u64; 3], Option<Vec<String>>)> {
         let v = v.split('+').next()?;
@@ -43,6 +43,12 @@ pub(super) fn semver_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
             a.len().cmp(&b.len())
         }
     }))
+}
+
+/// True when `version` parses as a valid semver `>= min`. Returns `false` fail-closed on empty
+/// or malformed versions.
+pub(crate) fn driver_version_at_least(version: &str, min: &str) -> bool {
+    semver_cmp(version.trim(), min).is_some_and(|order| order != std::cmp::Ordering::Less)
 }
 
 /// v1 prepareDesktopInput (DesktopInputPlan.ts:290-372): check, admit and record one input and

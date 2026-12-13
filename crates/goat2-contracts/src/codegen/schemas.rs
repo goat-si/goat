@@ -264,6 +264,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProviderAccount>(&mut files, "ProviderAccount");
 
     schema_file::<RightPanelKind>(&mut files, "RightPanelKind");
+    schema_file::<HostCursorFrame>(&mut files, "HostCursorFrame");
     schema_file::<ScreenRunRequest>(&mut files, "ScreenRunRequest");
     schema_file::<ScreenRunResult>(&mut files, "ScreenRunResult");
     schema_file::<SecretRequest>(&mut files, "SecretRequest");

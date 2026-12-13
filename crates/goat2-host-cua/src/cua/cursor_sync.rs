@@ -32,8 +32,9 @@ use crate::screen::app_port::{AppError, Effect};
 mod host_frames;
 
 pub use host_frames::{
-    FrameOutcome, HostCursorEmitter, HostCursorFrame, HostCursorTransport, emit_host_cursor_frame,
-    forget_all_host_cursors, forget_host_cursor,
+    FrameOutcome, HostCursorCue, HostCursorEmitter, HostCursorFrame, HostCursorTargetBounds,
+    HostCursorTone, HostCursorTransport, emit_host_cursor_frame, forget_all_host_cursors,
+    forget_host_cursor,
 };
 
 /// Host-owned driver cursor session prefix/default label passed on `start_session` and all cursor

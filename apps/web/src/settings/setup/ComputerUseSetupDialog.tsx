@@ -69,18 +69,39 @@ export function ComputerUseSetupDialog(props: ComputerUseSetupDialogProps) {
     if (row.status === "waiting") return t("settings.computerUse.setup.waiting");
     return "";
   };
-  const rows: SetupChecklistRowView[] = list.rows.map((row) => ({
-    id: row.id,
-    status: row.status,
-    title: row.title,
-    detail: row.detail,
-    note: row.note,
-    statusLabel: statusLabel(row),
-    actionLabel: row.action ? t(ACTION_LABEL[row.action]) : null,
-    actionBusy:
-      (row.action === "allow_accessibility" && props.busyPane === "accessibility") ||
-      (row.action === "allow_screen_recording" && props.busyPane === "screen-recording"),
-  }));
+  const name = props.permissions?.grantee?.name?.trim() || "GOAT 2 Computer Use";
+  const macosControlPane =
+    props.platform === "macos" ? props.permissions?.panes?.accessibility?.name?.trim() ?? "" : "";
+  const isMacos273ProtectionPane = macosControlPane === "System & App Protection Override";
+  const isMacos270ControlPane = macosControlPane === "Device Control and Data Access";
+  const accessibilityTitle = isMacos273ProtectionPane
+    ? t("settings.computerUse.setup.accessibility.titleMacos273")
+    : isMacos270ControlPane
+      ? t("settings.computerUse.setup.accessibility.titleMacos270")
+      : t("settings.computerUse.setup.accessibility.title");
+  const accessibilityMacosNote = isMacos273ProtectionPane
+    ? t("settings.computerUse.setup.accessibility.macos273Note", { name })
+    : isMacos270ControlPane
+      ? t("settings.computerUse.setup.accessibility.macos270Note", { name })
+      : undefined;
+  const rows: SetupChecklistRowView[] = list.rows.map((row) => {
+    const isAccessibilityRow = props.platform === "macos" && row.id === "accessibility";
+    return {
+      id: row.id,
+      status: row.status,
+      title: isAccessibilityRow ? accessibilityTitle : row.title,
+      detail: row.detail,
+      note:
+        isAccessibilityRow && row.status !== "ready" && accessibilityMacosNote
+          ? accessibilityMacosNote
+          : row.note,
+      statusLabel: statusLabel(row),
+      actionLabel: row.action ? t(ACTION_LABEL[row.action]) : null,
+      actionBusy:
+        (row.action === "allow_accessibility" && props.busyPane === "accessibility") ||
+        (row.action === "allow_screen_recording" && props.busyPane === "screen-recording"),
+    };
+  });
   const onAction = (rowId: string) => {
     const action = list.rows.find((row) => row.id === rowId)?.action;
     if (action === "allow_accessibility") props.onAllow("accessibility");
@@ -88,7 +109,6 @@ export function ComputerUseSetupDialog(props: ComputerUseSetupDialogProps) {
     else if (action === "open_input_monitoring") props.onOpenInputMonitoring();
     else if (action === "check_again") props.onCheckAgain();
   };
-  const name = props.permissions?.grantee?.name?.trim() || "GOAT 2 Computer Use";
 
   return (
     <SetupChecklistDialog
@@ -145,8 +165,8 @@ export function ComputerUseSetupDialog(props: ComputerUseSetupDialogProps) {
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 <span style={text(12, MUTED)}>{t("settings.computerUse.setup.recovery.guideHint", { name })}</span>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <Button onClick={() => props.onOpenGuide?.("accessibility")} label={`${t("settings.computerUse.setup.recovery.openGuide")}: ${t("settings.computerUse.setup.accessibility.title")}`}>
-                    {t("settings.computerUse.setup.accessibility.title")}
+                  <Button onClick={() => props.onOpenGuide?.("accessibility")} label={`${t("settings.computerUse.setup.recovery.openGuide")}: ${accessibilityTitle}`}>
+                    {accessibilityTitle}
                   </Button>
                   <Button onClick={() => props.onOpenGuide?.("screen-recording")} label={`${t("settings.computerUse.setup.recovery.openGuide")}: ${t("settings.computerUse.setup.screenRecording.title")}`}>
                     {t("settings.computerUse.setup.screenRecording.title")}

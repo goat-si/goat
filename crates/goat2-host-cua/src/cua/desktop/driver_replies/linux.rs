@@ -197,10 +197,12 @@ pub(super) const BACKGROUND_CONTAINMENT_CODES: &[&str] = &[
     "mouse_containment_unverifiable",
     "keyboard_containment_unverifiable",
     "off_space_containment_unverifiable",
-    // Windows: another window covers the point a synthesized pointer event would hit
-    // (foreground) or the background route found the target covered.
+    // Windows/macOS/Linux: another window covers the point a synthesized pointer event would hit
+    // (foreground) or the background route found the target covered or in the Stage Manager strip.
     "window_occluded",
+    "window_stack_occluded",
     "background_occluded",
+    "stage_manager_thumbnail",
     // Linux: another app's window covers the point (MPX pointer), or a background chord would
     // reach the window instead of the window manager.
     "target_occluded",
@@ -223,7 +225,11 @@ pub(super) const IDENTITY_REFUSAL_CODES: &[&str] = &[
     "identity_unproven",
     "ambiguous_target",
 ];
-pub(super) const SECURE_INPUT_REFUSAL_CODES: &[&str] = &["secure_input_active", "secure_field"];
+pub(super) const SECURE_INPUT_REFUSAL_CODES: &[&str] = &[
+    "secure_input_active",
+    "secure_field",
+    "password_field_protected",
+];
 pub(super) const USER_TYPING_REFUSAL_CODES: &[&str] = &[
     "user_interacting",
     "user_actively_typing",

@@ -346,3 +346,160 @@ pub(crate) fn screen_cell_images<'de, D: serde::Deserializer<'de>>(
     }
     Ok(images)
 }
+
+crate::open_enum! {
+    /// Semantic action cue rendered beside a cross-OS host cursor frame.
+    pub enum HostCursorCue {
+    Idle => "idle",
+    Look => "look",
+    Click => "click",
+    Type => "type",
+    Scroll => "scroll",
+    Drag => "drag",
+    Wait => "wait",
+    }
+}
+
+crate::open_enum! {
+    /// Visual emphasis tone for a cross-OS host cursor frame.
+    pub enum HostCursorTone {
+    Accent => "accent",
+    NeedsYou => "needs_you",
+    Muted => "muted",
+    }
+}
+
+/// Logical screen rectangle highlighting the active target control or window for a
+/// cross-OS [HostCursorFrame].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCursorTargetBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl HostCursorTargetBounds {
+    /// True when every coordinate is finite and both width and height are strictly positive.
+    pub fn is_valid(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width > 0.0
+            && self.height > 0.0
+    }
+}
+
+/// Cross-OS monotonic host-driven cursor frame wire contract with optional display metadata
+/// (`label`, `cue`, `target_bounds`, `tone`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCursorFrame {
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub epoch: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub generation: u64,
+    pub key: String,
+    pub x: f64,
+    pub y: f64,
+    pub visible: bool,
+    pub pressed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cue: Option<HostCursorCue>,
+    #[serde(
+        default,
+        alias = "target_bounds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    pub target_bounds: Option<HostCursorTargetBounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tone: Option<HostCursorTone>,
+}
+
+impl HostCursorFrame {
+    /// True when the key is non-empty, coordinates are finite, and any optional target bounds
+    /// are finite with positive dimensions.
+    pub fn is_valid(&self) -> bool {
+        !self.key.trim().is_empty()
+            && self.x.is_finite()
+            && self.y.is_finite()
+            && self
+                .target_bounds
+                .as_ref()
+                .is_none_or(HostCursorTargetBounds::is_valid)
+    }
+}
+
+#[cfg(test)]
+mod host_cursor_frame_tests {
+    use super::*;
+
+    #[test]
+    fn host_cursor_frame_omits_optional_metadata_and_roundtrips_when_present() {
+        let minimal = HostCursorFrame {
+            epoch: 1,
+            generation: 2,
+            key: "t1:win:7".into(),
+            x: 120.0,
+            y: 240.0,
+            visible: true,
+            pressed: false,
+            label: None,
+            cue: None,
+            target_bounds: None,
+            tone: None,
+        };
+        assert!(minimal.is_valid());
+        let json = serde_json::to_value(&minimal).unwrap();
+        assert!(json.get("label").is_none());
+        assert!(json.get("cue").is_none());
+        assert!(json.get("targetBounds").is_none());
+        assert!(json.get("tone").is_none());
+        let decoded: HostCursorFrame = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, minimal);
+
+        let rich = HostCursorFrame {
+            label: Some("GOAT".into()),
+            cue: Some(HostCursorCue::Click),
+            target_bounds: Some(HostCursorTargetBounds {
+                x: 100.0,
+                y: 200.0,
+                width: 80.0,
+                height: 32.0,
+            }),
+            tone: Some(HostCursorTone::Accent),
+            ..minimal
+        };
+        assert!(rich.is_valid());
+        let rich_json = serde_json::to_value(&rich).unwrap();
+        assert_eq!(rich_json["label"], "GOAT");
+        assert_eq!(rich_json["cue"], "click");
+        assert_eq!(rich_json["targetBounds"]["width"], 80.0);
+        assert_eq!(rich_json["tone"], "accent");
+        let rich_decoded: HostCursorFrame = serde_json::from_value(rich_json).unwrap();
+        assert_eq!(rich_decoded, rich);
+
+        let bad_bounds = HostCursorFrame {
+            target_bounds: Some(HostCursorTargetBounds {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 10.0,
+            }),
+            ..rich
+        };
+        assert!(!bad_bounds.is_valid());
+    }
+}

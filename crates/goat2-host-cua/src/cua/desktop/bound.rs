@@ -322,15 +322,17 @@ pub fn with_timing(value: Value, timing: &Value, budget: usize) -> Value {
     }
 }
 
-/// Opt-in read parameters supported by `0.73.1-goat.2` drivers.
+/// Opt-in read parameters supported by `get_window_state`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DesktopReadExtras {
     pub diff_from_snapshot_id: Option<String>,
     pub compact_tree: bool,
     pub settle_before_read_ms: Option<u64>,
+    pub query_role: Option<String>,
+    pub include_ocr: Option<bool>,
 }
 
-/// Applies validated opt-in `0.73.1-goat.2` read parameters onto a `get_window_state` payload.
+/// Applies validated opt-in read parameters onto a `get_window_state` payload.
 pub fn apply_desktop_read_extras(args: &mut Value, extras: &DesktopReadExtras) {
     let Some(map) = args.as_object_mut() else {
         return;
@@ -348,6 +350,17 @@ pub fn apply_desktop_read_extras(args: &mut Value, extras: &DesktopReadExtras) {
     }
     if let Some(ms) = extras.settle_before_read_ms {
         map.insert("settle_before_read_ms".into(), json!(ms));
+    }
+    if let Some(role) = extras
+        .query_role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        map.insert("query_role".into(), json!(role));
+    }
+    if let Some(include_ocr) = extras.include_ocr {
+        map.insert("include_ocr".into(), json!(include_ocr));
     }
 }
 

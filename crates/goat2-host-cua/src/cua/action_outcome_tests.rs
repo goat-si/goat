@@ -288,4 +288,37 @@ fn an_explicit_effect_outranks_a_refused_status() {
         read(json!({"code": "sendinput_swallowed"})),
         ActionResult::Refused { .. }
     ));
+
+    // Driver-owned window-stack, Stage Manager, and password-field refusals map cleanly and
+    // stay pre-dispatch even when `"effect": "refused"` is omitted.
+    for (code, expected_reason, expected_retry) in [
+        ("security_prompt_active", "appNotAllowed", RetryClass::Never),
+        ("password_field_protected", "privateMode", RetryClass::Never),
+        (
+            "window_stack_occluded",
+            "backgroundUnavailable",
+            RetryClass::FixInput,
+        ),
+        (
+            "stage_manager_thumbnail",
+            "backgroundUnavailable",
+            RetryClass::FixInput,
+        ),
+    ] {
+        assert!(
+            PRE_DISPATCH_CODES.contains(&code),
+            "{code} must be in PRE_DISPATCH_CODES"
+        );
+        let result = read(json!({"code": code}));
+        assert!(
+            matches!(result, ActionResult::Refused { reason: r, .. } if r == expected_reason),
+            "{code} without effect: {result:?}"
+        );
+        let safety = classify_computer_use_action_outcome(&result, Some(EffectKind::Write));
+        assert!(
+            !safety.possible_commit,
+            "{code} must not set possible_commit"
+        );
+        assert_eq!(safety.retry_class, expected_retry, "{code}");
+    }
 }

@@ -254,6 +254,7 @@ mod tests {
             goto_sheet: false,
             sheet: false,
             panel_candidate: false,
+            display_label: None,
         }
     }
 

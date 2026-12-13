@@ -214,6 +214,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProviderAccount>(&cfg)?;
 
         export::<RightPanelKind>(&cfg)?;
+        export::<HostCursorFrame>(&cfg)?;
         export::<ScreenRunRequest>(&cfg)?;
         export::<ScreenRunResult>(&cfg)?;
         export::<SecretRequest>(&cfg)?;

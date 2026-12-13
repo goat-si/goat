@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.73.1-goat.13"
+version = "0.73.1-goat.15"
 dependencies = [
  "schemars 1.2.3",
  "serde",
