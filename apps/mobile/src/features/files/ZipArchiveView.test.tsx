@@ -145,8 +145,25 @@ vi.mock("./SourceFileSurface", () => ({
   SourceFileSurface: (props: { readonly contents: string }) => <pre>{props.contents}</pre>,
 }));
 vi.mock("./AudioFilePreview", () => ({ AudioFilePreview: () => null }));
-vi.mock("./FileMarkdownPreview", () => ({ FileMarkdownPreview: () => null }));
-vi.mock("./WorkspaceFileWebPreview", () => ({ WorkspaceFileWebPreview: () => null }));
+vi.mock("../../components/ui/SegmentedControl", () => ({
+  SegmentedControl: (props: import("../../components/ui/SegmentedControl.types").SegmentedControlProps<string>) => (
+    <div role="tablist">
+      {props.options.map(({ value, label }) => (
+        <button key={value} role="tab" aria-selected={props.selected === value} onClick={() => props.onSelect(value)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+vi.mock("./FileMarkdownPreview", () => ({
+  FileMarkdownPreview: ({ markdown }: { markdown: string }) => <article>{markdown}</article>,
+  useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
+}));
+vi.mock("../../native/SelectableMarkdownText", () => ({
+  SelectableMarkdownText: ({ markdown }: { markdown: string }) => <article>{markdown}</article>,
+}));
+vi.mock("./WorkspaceFileWebPreview", () => ({ WorkspaceFileWebPreview: () => <article>Web</article> }));
 vi.mock("../threads/HtmlRenderWebView", () => ({ HtmlRenderWebView: () => null }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
@@ -321,4 +338,50 @@ it("keeps the archive and selected entry when the parent re-renders with a new r
     expect(screen.container.querySelector("pre")?.textContent).toBe("First archive contents"),
   );
   expect(navigation.remove).not.toBeNull();
+});
+
+it.each([
+  ["note.md", "text/markdown", "# Report"],
+  ["note.html", "text/html", "<h1>Report</h1>"],
+])("offers a direct preview and source switch for %s attachments", async (name, mimeType, body) => {
+  const screen = setup();
+  server.refresh.mockResolvedValueOnce("https://example.invalid/file");
+  const { fetch } = await import("expo/fetch");
+  vi.mocked(fetch, { partial: true }).mockImplementation(async () => ({ ok: true, body: new Response(body).body }));
+  await act(async () => screen.root.render(
+    <AttachmentFileScreen route={{ params: { environmentId: "env", attachmentId: "fixture", name, mimeType, sizeBytes: String(body.length) } }} />,
+  ));
+  const [preview, raw] = screen.container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  expect(preview?.getAttribute("aria-selected")).toBe("true");
+  expect(screen.container.querySelector("article")).not.toBeNull();
+  await act(async () => raw!.click());
+  expect(screen.container.querySelector("pre")?.textContent).toBe(body);
+  await act(async () => preview!.click());
+  expect(screen.container.querySelector("article")).not.toBeNull();
+  expect(screen.container.querySelector("pre")).toBeNull();
+});
+
+it.each([
+  ["read.mdx", "# Read me"],
+  ["page.html", '<h1>Read &amp; keep</h1><script>hidden()</script><img src="sibling.jpg"><p>Body</p>'],
+])("previews %s in memory without an environment and restores exact archive source", async (name, source) => {
+  const screen = setup();
+  files.set("file:///first.zip", Uint8Array.from(atob(
+    "UEsDBBQAAAAAAAAAIQCdVqCNCQAAAAkAAAAIAAAAcmVhZC5tZHgjIFJlYWQgbWVQSwMEFAAAAAAAAAAhAAmR7PZTAAAAUwAAAAkAAABwYWdlLmh0bWw8aDE+UmVhZCAmYW1wOyBrZWVwPC9oMT48c2NyaXB0PmhpZGRlbigpPC9zY3JpcHQ+PGltZyBzcmM9InNpYmxpbmcuanBnIj48cD5Cb2R5PC9wPlBLAQIUAxQAAAAAAAAAIQCdVqCNCQAAAAkAAAAIAAAAAAAAAAAAAACAAQAAAAByZWFkLm1keFBLAQIUAxQAAAAAAAAAIQAJkez2UwAAAFMAAAAJAAAAAAAAAAAAAACAAS8AAABwYWdlLmh0bWxQSwUGAAAAAAIAAgBtAAAAqQAAAAAA",
+  ), (ch) => ch.charCodeAt(0)));
+  await screen.render();
+  const entry = () => screen.container.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`);
+  await screen.settle(() => expect(entry()).not.toBeNull());
+  await act(async () => entry()!.click());
+  await screen.settle(() => expect(screen.container.querySelector("pre")).toBeNull());
+  const [preview, raw] = screen.container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  expect(preview?.getAttribute("aria-selected")).toBe("true");
+  const expected = name === "read.mdx" ? "# Read me" : "Read & keep";
+  expect(screen.container.textContent).toContain(expected);
+  expect(screen.container.textContent).not.toMatch(/hidden\(\)|sibling.jpg/);
+  act(() => raw!.click());
+  expect(screen.container.querySelector("pre")?.textContent).toBe(source);
+  act(() => preview!.click());
+  expect(screen.container.querySelector("pre")).toBeNull();
+  expect(screen.container.textContent).toContain(expected);
 });

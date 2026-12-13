@@ -248,12 +248,62 @@ vi.mock("./thread-feed/useThreadFeedRowLookups", async (load) => {
     },
   };
 });
-vi.mock("./thread-feed/renderFeedEntry", () => ({
-  renderFeedEntry: ({ item }: { item: { id: string } }) => {
-    counts.rows.set(item.id, (counts.rows.get(item.id) ?? 0) + 1);
-    return <span>{item.id}</span>;
+const readerTest = vi.hoisted(() => ({
+  mode: "",
+  preview: vi.fn(),
+  stale: null as (() => void) | null,
+}));
+vi.mock("./threadFeedNativeGate", () => ({ nativeThreadFeedEnabled: () => readerTest.mode === "native" }));
+vi.mock("./AssistantForkButton", () => ({
+  AssistantForkButton: () => null,
+  useAssistantFork: () => ({ available: false, fork: null }),
+}));
+vi.mock("./LiveAssistantMarkdownContent", () => ({ LiveAssistantMarkdownContent: () => null }));
+vi.mock("../files/FileMarkdownPreview", () => ({
+  FileMarkdownPreview: ({ markdown }: { markdown: string }) => {
+    readerTest.preview(markdown);
+    return <article>{markdown}</article>;
   },
 }));
+vi.mock("../../../modules/goat-thread-feed", async () => {
+  const { useImperativeHandle, useRef, useState } = await import("react");
+  const { emptyFeedState, applyRowBatch } = await import("../../../modules/goat-thread-feed/src/reducer");
+  return {
+    feedTypographyFromMarkdownSizes: () => ({}),
+    threadFeedThemeFromVariables: () => ({ ok: true, theme: {} }),
+    GoatThreadFeedView: ({ ref, onRowAction }: {
+      ref: import("react").Ref<unknown>;
+      onRowAction: (event: { nativeEvent: { rowId: string; actionId: string } }) => void;
+    }) => {
+      const state = useRef(emptyFeedState());
+      const [rows, setRows] = useState(state.current.rows);
+      useImperativeHandle(ref, () => ({
+        applyRowBatch: async (batch: Parameters<typeof applyRowBatch>[1]) => {
+          const outcome = applyRowBatch(state.current, batch);
+          state.current = outcome.state;
+          setRows(outcome.state.rows);
+          return outcome.result;
+        },
+      }));
+      readerTest.stale = () => onRowAction({ nativeEvent: { rowId: "message-assistant", actionId: "read" } });
+      return <>{rows.map((row) => row.kind === "assistant" && row.actions?.map((action) => (
+        <button key={row.id + action.id} aria-label={action.label}
+          onClick={() => onRowAction({ nativeEvent: { rowId: row.id, actionId: action.id } })} />
+      )))}</>;
+    },
+  };
+});
+vi.mock("./thread-feed/renderFeedEntry", async (load) => {
+  const actual = await load<typeof import("./thread-feed/renderFeedEntry")>();
+  return {
+    renderFeedEntry: (...args: Parameters<typeof actual.renderFeedEntry>) => {
+      if (readerTest.mode) return actual.renderFeedEntry(...args);
+      const { item } = args[0];
+      counts.rows.set(item.id, (counts.rows.get(item.id) ?? 0) + 1);
+      return <span>{item.id}</span>;
+    },
+  };
+});
 
 import { ThreadFeed, type ThreadFeedProps } from "./ThreadFeed";
 
@@ -381,6 +431,78 @@ it.each(["text", "tool"] as const)("isolates 30 history rows during %s updates",
     }
   } finally {
     await act(() => root.unmount());
+    harness.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["rn", "native"])("opens the %s reader only on a long completed response tap", async (mode) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const harness = createNativeMemoryHarness();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const text = "# Report\n\n" + "A detailed result. ".repeat(50) + "\n\n~~~ts\nconst value = 42;\n~~~";
+  const reply = assistantMessage();
+  const props: ThreadFeedProps = {
+    environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread"),
+    threadTitle: "Thread", detailRef: null, feed: [], queuedMessages: [], dispatchingMessageId: null,
+    onEditPendingMessage: null, contentPresentation: { kind: "ready" }, agentLabel: "Agent",
+    latestRun: null, activeWorkStartedAt: null, listRef: createRef(),
+    freeze: { value: false } as ThreadFeedProps["freeze"], anchorMessageId: null,
+    contentInsetEndAdjustment: { value: 0 } as ThreadFeedProps["contentInsetEndAdjustment"], keyboardOffset: 0,
+  };
+  const show = (body: string, streaming = false, status: "running" | "failed" | "completed" = "completed") =>
+    act(async () => {
+      root.render(<ThreadFeed {...props}
+        feed={buildThreadFeed([projected({ ...reply, text: body, streaming }, 0)])}
+        latestRun={{ runId: reply.runId, status, startedAt: "2026-06-20T00:00:01.000Z",
+          completedAt: status === "running" ? null : "2026-06-20T00:00:04.000Z" }}
+      />);
+    });
+  const read = () => container.querySelector<HTMLButtonElement>('[aria-label="Read"]');
+  const reader = () => container.querySelector('[role="dialog"] article');
+  try {
+    readerTest.mode = mode;
+    readerTest.preview.mockClear();
+    await show(text, true);
+    expect(read()).toBeNull();
+    await show(text, false, "running");
+    expect(read()).toBeNull();
+    if (mode === "native") {
+      act(() => readerTest.stale!());
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+    }
+    await show(text, false, "failed");
+    expect(read()).toBeNull();
+    await show("x".repeat(799));
+    expect(read()).toBeNull();
+    await show(text);
+    expect(readerTest.preview).not.toHaveBeenCalled();
+    expect(read()).not.toBeNull();
+    await act(async () => {
+      read()!.click();
+      await vi.dynamicImportSettled();
+    });
+    expect(reader()?.textContent).toBe(text);
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+    expect(reader()).toBeNull();
+    expect(read()).not.toBeNull();
+
+    // A short terminal segment can finish a long response. Use Copy's visible segments.
+    const part = "x".repeat(795);
+    const split = buildThreadFeed([
+      projected({ ...reply, id: TurnItemId.make("first"), messageId: MessageId.make("first"), text: part }, 0),
+      projected({ ...reply, text: "End" }, 1),
+    ]);
+    await act(async () => root.render(<ThreadFeed {...props} feed={split} />));
+    expect(container.querySelectorAll('[aria-label="Read"]')).toHaveLength(1);
+    await act(async () => read()!.click());
+    expect(reader()?.textContent).toBe(part + "\n\nEnd");
+    await act(async () => root.render(<ThreadFeed {...props} threadId={ThreadId.make("other")} feed={split} />));
+    expect(reader()).toBeNull();
+  } finally {
+    await act(() => root.unmount());
+    readerTest.mode = "";
     harness.dispose();
     vi.unstubAllGlobals();
   }

@@ -147,6 +147,7 @@ vi.mock("react-native", async () => {
     FlatList,
     ScrollView: View,
     KeyboardAvoidingView: View,
+    Keyboard: { addListener: () => ({ remove: () => {} }) },
     useWindowDimensions: () => ({ width: 393, height: 852 }),
     AccessibilityInfo: {
       announceForAccessibility: (message: string) => bridge.announcements.push(message),

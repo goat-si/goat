@@ -161,10 +161,20 @@ vi.mock("./workspaceFileAssetUrl", () => ({
 vi.mock("./preload-workspace-file", () => ({ preloadWorkspaceFileContents: vi.fn() }));
 vi.mock("./thread-file-navigator-pane", () => ({ ThreadFileNavigatorPane: () => null }));
 vi.mock("../../native/native-layout-metrics", () => ({ useNativeColumnLayoutMetrics: () => null }));
-vi.mock("./ThreadFilesHeaders", () => ({
-  FileHeader: (props: { title: string }) => <header data-testid="file-header">{props.title}</header>,
-  FilesBrowserHeader: (props: { projectName: string }) => (
-    <header data-testid="folder-header">{props.projectName}</header>
+vi.mock("../../components/ui/AppBar", () => ({
+  AppBar: (props: { title: string; subtitle: string }) => props.title === "Files"
+    ? <header data-testid="folder-header">{props.subtitle}</header>
+    : <header data-testid="file-header">{props.title}</header>,
+}));
+vi.mock("../../components/ui/SegmentedControl", () => ({
+  SegmentedControl: (props: import("../../components/ui/SegmentedControl.types").SegmentedControlProps<string>) => (
+    <div role="tablist">
+      {props.options.map(({ value, label }) => (
+        <button key={value} role="tab" aria-selected={props.selected === value} onClick={() => props.onSelect(value)}>
+          {label}
+        </button>
+      ))}
+    </div>
   ),
 }));
 vi.mock("./FilesUnavailable", () => ({
@@ -279,7 +289,50 @@ describe("ThreadFileScreen outside-repo files, folders, and clear error mapping 
         />,
       );
     });
+    expect(container.querySelector('[data-testid="md-preview"]')?.textContent).toBe("# Aside Skill");
+    const [preview, source] = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    expect([preview?.textContent, source?.textContent]).toEqual(["Preview", "Source"]);
+    expect(preview?.getAttribute("aria-selected")).toBe("true");
+    act(() => source!.click());
+    expect(source?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector('[data-testid="md-preview"]')).toBeNull();
     expect(container.querySelector('[data-testid="source-preview"]')?.textContent).toBe("# Aside Skill");
+    act(() => preview!.click());
+    expect(container.querySelector('[data-testid="md-preview"]')?.textContent).toBe("# Aside Skill");
+    expect(container.querySelector('[data-testid="source-preview"]')).toBeNull();
+  });
+
+  it("previews MDX, honors line links and leaves ordinary code in source", () => {
+    const open = (name: string, line?: string) => {
+      stateMocks.readFileResult.data = { relativePath: name, contents: "# Heading\nBody", byteLength: 14, truncated: false };
+      act(() => root.render(
+        <ThreadFileScreen route={{ params: { environmentId: "env-1", threadId: "t-local", path: [name], ...(line ? { line } : {}) } }} />,
+      ));
+    };
+    open("README.MDX");
+    expect(container.querySelector("article")?.textContent).toBe("# Heading\nBody");
+    open("README.MDX", "2");
+    expect(container.querySelector("pre")?.textContent).toBe("# Heading\nBody");
+    const preview = container.querySelector<HTMLButtonElement>('[role="tab"]');
+    expect(preview?.textContent).toBe("Preview");
+    act(() => preview!.click());
+    expect(container.querySelector("article")).not.toBeNull();
+    open("app.ts");
+    expect(container.querySelector("pre")).not.toBeNull();
+    expect(container.querySelector('[role="tablist"]')).toBeNull();
+  });
+
+  it("offers both modes for a partial Markdown file and keeps the warning", () => {
+    stateMocks.readFileResult.data = { relativePath: "notes.md", contents: "partial", byteLength: 7, truncated: true };
+    act(() => root.render(
+      <ThreadFileScreen route={{ params: { environmentId: "env-1", threadId: "t-local", path: ["notes.md"] } }} />,
+    ));
+    const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    expect(Array.from(tabs, (tab) => tab.textContent)).toEqual(["Preview", "Source"]);
+    expect(container.textContent).toContain("Partial file");
+    act(() => tabs[1]!.click());
+    expect(container.querySelector("pre")?.textContent).toBe("partial");
+    expect(container.textContent).toContain("Partial file");
   });
 
   it("opens a folder browser when an outside-repo folder returns path_not_file and opens child files in the viewer", () => {
