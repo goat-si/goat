@@ -288,8 +288,9 @@ impl ServerHandler for CircuitGuardedService {
                 tool.input_schema = std::sync::Arc::new(schema);
             }
         }
-        // goat_screen_run is listed after the core pair, only for engines that may run cells.
-        if screen_capable {
+        // goat_screen_run is listed after the core pair, only for engines that may run cells and
+        // only while a screen surface is on (0 B of schema when every one is off).
+        if screen_capable && switches.screen_tools {
             tools.extend(
                 registry()
                     .iter()

@@ -50,6 +50,8 @@ pub mod tool_images;
 pub mod usage_limit;
 /// The Files tab's writes in a thread's workspace and Add project's New folder (moved from goat2-host-core).
 pub mod workspace_files;
+/// The refusal of a worktree launch from a folder that cannot hold a worktree (#4106, #5893).
+pub mod worktree_folder;
 
 /// Returns `true` when `id` names an option that controls Plan interaction mode.
 pub fn is_plan_mode_option_id(id: &str) -> bool {

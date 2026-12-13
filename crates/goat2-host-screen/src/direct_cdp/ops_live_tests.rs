@@ -59,6 +59,16 @@ fn host_and_devtools_shortcuts_are_forbidden_like_the_helper() {
 }
 
 #[test]
+fn ime_placeholder_keys_are_recognized() {
+    use super::ops_live::is_ime_placeholder_key as ime;
+    assert!(ime("Process", None));
+    assert!(ime("Dead", None));
+    assert!(ime("a", Some(229)));
+    assert!(!ime("Enter", Some(13)));
+    assert!(!ime("\u{3131}", None));
+}
+
+#[test]
 fn editing_shortcuts_map_to_commands_like_the_helper() {
     use super::ops_live::editing_command as command;
     assert_eq!(command("c", 2), Some("copy"));

@@ -201,7 +201,10 @@ describe("Files panel document viewer: zero exfiltration", () => {
       "<!doctype html><html><body><h1>Quarterly report</h1><p>Revenue grew.</p><script>document.title = 'ran';</script></body></html>",
     );
     const host = await mount(src, "benign");
-    await expect.poll(() => blockedCount(host), { timeout: 5000 }).toBe(0);
+    // The count starts at 0 before the shell frame exists; the scripts-off notice comes from the shell's report after it
+    // rendered the document, so only then is there a viewer frame to probe (and the probe's one late load to count).
+    await expect.poll(() => host.querySelector("[data-doc-viewer-scripts-off]") !== null, { timeout: 10_000 }).toBe(true);
+    expect(blockedCount(host)).toBe(0);
     const probe = await commands.probeDocViewer(trapUrl());
     expect(probe).not.toBeNull();
     expect(probe?.origin).toBe("null");
@@ -236,7 +239,7 @@ describe("Files panel document viewer: zero exfiltration", () => {
     }) as typeof window.open;
     try {
       const host = await mount(src, "smil");
-      await expect.poll(async () => (await commands.probeDocViewer(trapUrl()))?.text ?? "", { timeout: 5000 }).toContain("Animated link.");
+      await expect.poll(async () => (await commands.probeDocViewer(trapUrl()))?.text ?? "", { timeout: 10_000 }).toContain("Animated link.");
       await commands.resetExfilTrap();
       // The animated link is a fragment link to the viewer: it scrolls, it never navigates the frame.
       expect(await commands.clickInDocViewer("#go")).toBe(true);

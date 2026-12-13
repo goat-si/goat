@@ -298,6 +298,8 @@ mod tests {
             lan_connections: Some(false),
             direct_mode: Some(goat2_contracts::DirectMode::Off),
             memory_dream_authorized_providers: vec!["codex".to_owned()],
+            // Left out of the JSON while true (its default).
+            enable_computer_screen_capture: false,
             allowed_model_providers: vec!["codex".to_owned()],
             ..goat2_contracts::HostSettings::default()
         };

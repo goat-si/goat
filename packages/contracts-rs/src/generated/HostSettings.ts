@@ -162,6 +162,13 @@ automaticServerUpdates?: boolean,
  */
 computerUseEnabled?: boolean,
 /**
+ * Whether computer use may capture screen pixels (Part 90 G-01; default true). False keeps
+ * computer use to accessibility-tree observation and actions: screenshots and image capture
+ * are refused with `screen_capture_disabled` and no pixels reach the model. Left out of the
+ * JSON while true, so the default costs no settings bytes.
+ */
+enableComputerScreenCapture?: boolean,
+/**
  * Whether strict computer-use input guards (paste block, chat send confirmation, table-cell
  * edit guard) are enforced on this host (default true; persisted in settings.json) (`DF-411`).
  */

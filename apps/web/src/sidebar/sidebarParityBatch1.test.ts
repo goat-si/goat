@@ -230,9 +230,9 @@ describe("Stream 5 sidebar parity: grouping, sorting, thread menu & delegated ch
         runtime: running ? { status: "running", activeRunId: "r-1" } : null,
       }) as never;
     const childItemsRunning = delegatedChildMenuItems(makeChildShell(true));
-    expect(childItemsRunning.map((i) => i.id)).toEqual(["open", "stop", "archive"]);
+    expect(childItemsRunning.map((i) => i.id)).toEqual(["open", "stop", "archive", "delete"]);
     const childItemsIdle = delegatedChildMenuItems(makeChildShell(false));
-    expect(childItemsIdle.map((i) => i.id)).toEqual(["open", "archive"]);
+    expect(childItemsIdle.map((i) => i.id)).toEqual(["open", "archive", "delete"]);
 
     const stopCommand = vi.fn(async () => ({ ok: false as const, error: { code: "err", message: "boom" } }));
     await stopDelegatedChildThread({

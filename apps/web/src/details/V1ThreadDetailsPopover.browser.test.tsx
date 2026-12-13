@@ -2,9 +2,14 @@ import { createRoot } from "react-dom/client";
 import type { ReactNode } from "react";
 import { afterEach, expect, it } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
+import type { FleetMachineUsage, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { Project as WireProject } from "@goat2/contracts-rs";
+import type { FleetUsageFeed } from "@goat2/client";
 import { project__example, thread_card__example } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { HostClient } from "../host/client.ts";
+import { memoryStorage } from "../host/outbox.ts";
+import { OfflineTransport } from "../host/transport.ts";
 import { listedProjects, setGoat2HostProjects } from "../newThreadDraft";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -495,4 +500,173 @@ it("right-aligns flush inside [data-chat-header] and auto-closes when the right 
   expect(headerRect.right - popupRect.right).toBeLessThanOrEqual(18);
   useRightPanelStore.getState().openAgents(rightPanelThreadRef(fixture.id));
   await expect.poll(popup).toBeNull();
+});
+
+function antigravityEntry(
+  instanceId: string,
+  displayName: string,
+  weeklyUsedPercent: number,
+  options?: { readonly omitUsage?: boolean; readonly accountLabel?: string },
+): ServerProviderEntry {
+  const base = demoProviderEntries("2026-12-13T12:00:00.000Z").find((item) => item.instanceId === "codex")!;
+  const { usage: _ignoredUsage, ...baseWithoutUsage } = base;
+  return {
+    ...baseWithoutUsage,
+    instanceId,
+    driver: "antigravity",
+    displayName,
+    ...(options?.omitUsage
+      ? {}
+      : {
+          usage: {
+            providerInstanceId: instanceId,
+            checkedAt: "2026-12-13T12:00:00.000Z",
+            ...(options?.accountLabel ? { accountLabel: options.accountLabel } : {}),
+            windows: [
+              { id: "gemini-weekly", kind: "weekly" as const, label: "Gemini Models · Weekly", usedPercent: weeklyUsedPercent },
+              { id: "3p-weekly", kind: "weekly" as const, label: "Claude and GPT models · Weekly", usedPercent: weeklyUsedPercent + 4 },
+            ],
+          },
+        }),
+  };
+}
+
+async function mountWithCardAndFleet(input: {
+  readonly card: ThreadCard;
+  readonly providers: HostProviderPort;
+  readonly fleetFeed?: FleetUsageFeed;
+}) {
+  await page.viewport(600, 700);
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;height:100dvh;width:100%;position:relative";
+  document.body.append(container);
+  const root = createRoot(container);
+  const { card } = input;
+  const ref = rightPanelThreadRef(card.id);
+  useRightPanelStore.getState().setThreadPanelOpen(ref, "inline", false);
+  useRightPanelStore.getState().setThreadPanelOpen(ref, "popover", false);
+  cleanups.push(() => { root.unmount(); useRightPanelStore.getState().removeThread(ref); container.remove(); });
+  const fakeClient = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  if (input.fleetFeed) {
+    const feed = input.fleetFeed;
+    fakeClient.watchFleetUsage = (cb: (f: FleetUsageFeed) => void) => {
+      cb(feed);
+      return () => {};
+    };
+  }
+  cleanups.push(() => fakeClient.close());
+  const details = <V1StartedThreadDetailsProvider>
+    <div data-chat-header="" style={{ alignItems: "center", display: "flex", flexShrink: 0, height: 40, justifyContent: "flex-end", paddingRight: 13 }}>
+      <V1ThreadDetailsPopover threadId={card.id} card={card} cards={{ [card.id]: card }} />
+    </div>
+    <V1StartedThreadCanvas threadId={card.id} card={card} cards={{ [card.id]: card }}>
+      <div style={{ flex: 1 }} />
+    </V1StartedThreadCanvas>
+  </V1StartedThreadDetailsProvider>;
+  root.render(
+    <HostProvider value={{ client: fakeClient, now: () => new Date("2026-12-13T12:00:00.000Z"), desktop: false, build: null }}>
+      <ProvidersProvider port={input.providers}>{details}</ProvidersProvider>
+    </HostProvider>,
+  );
+  const button = () => container.querySelector<HTMLButtonElement>('[aria-label="Toggle thread details panel"]');
+  await expect.poll(button).not.toBeNull();
+  return button()!;
+}
+
+it("shows a local secondary account's own usage limits with its account label, and never falls back to the primary account", async () => {
+  const primary = antigravityEntry("antigravity", "Primary Google", 24, { accountLabel: "pr***@example.com" });
+  const secondary = antigravityEntry("antigravity-work", "Work Google", 6, { accountLabel: "wo***@example.com" });
+  const secondaryCard = {
+    ...fixture,
+    id: "thr-local-secondary",
+    engine: {
+      ...fixture.engine,
+      providerInstanceId: "antigravity-work",
+      modelSelection: { instanceId: "antigravity-work", model: "gemini-4-neon" },
+    },
+  } as ThreadCard;
+
+  const button = await mountWithCardAndFleet({
+    card: secondaryCard,
+    providers: providerPort([primary, secondary]).port,
+  });
+  await userEvent.click(button);
+  const quotaCapsule = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [data-telemetry-quota]');
+  await expect.poll(quotaCapsule).not.toBeNull();
+  // Secondary has 90% tightest remaining (3p-weekly 10% used); primary has 72%/76% — primary must never appear.
+  expect(quotaCapsule()?.textContent).toContain("90%");
+  expect(quotaCapsule()?.textContent).not.toContain("76%");
+  expect(quotaCapsule()?.textContent).not.toContain("72%");
+  await userEvent.hover(quotaCapsule()!);
+  await expect.poll(() => document.querySelector("[data-telemetry-quota-account]")?.textContent ?? "").toContain("Work Google");
+
+  // Clean up and verify an unfetched secondary account shows NO quota (never primary's 76%).
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  const secondaryUnfetched = antigravityEntry("antigravity-work", "Work Google", 0, { omitUsage: true });
+  const button2 = await mountWithCardAndFleet({
+    card: secondaryCard,
+    providers: providerPort([primary, secondaryUnfetched]).port,
+  });
+  await userEvent.click(button2);
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
+  expect(document.querySelector('[data-thread-details-panel="popover"] [data-telemetry-quota]')).toBeNull();
+});
+
+it("shows a remote peer thread's own machine account usage limits from fleetUsage and never leaks the local primary account", async () => {
+  const localPrimary = antigravityEntry("antigravity", "Local Primary", 24);
+  const remoteMachine = { nodeId: "node-studio", name: "Mac Studio" };
+  const remoteCard = {
+    ...fixture,
+    id: "thr-remote-ag",
+    machine: remoteMachine,
+    engine: {
+      ...fixture.engine,
+      providerInstanceId: "antigravity",
+      modelSelection: { instanceId: "antigravity", model: "gemini-4-neon" },
+    },
+  } as ThreadCard;
+  const remoteFleetRow: FleetMachineUsage = {
+    machine: remoteMachine,
+    state: "online",
+    lastSeenAt: "2026-12-13T12:00:00.000Z",
+    providers: [
+      {
+        instanceId: "antigravity",
+        driver: "antigravity",
+        displayName: "Studio Account",
+        usage: {
+          providerInstanceId: "antigravity",
+          checkedAt: "2026-12-13T12:00:00.000Z",
+          windows: [
+            { id: "gemini-weekly", kind: "weekly", label: "Gemini Models · Weekly", usedPercent: 10 },
+          ],
+        },
+      },
+    ],
+  };
+
+  const button = await mountWithCardAndFleet({
+    card: remoteCard,
+    providers: providerPort([localPrimary]).port,
+    fleetFeed: { supported: true, live: true, machines: [remoteFleetRow], refusal: null },
+  });
+  await userEvent.click(button);
+  const quotaCapsule = () => document.querySelector<HTMLElement>('[data-thread-details-panel="popover"] [data-telemetry-quota]');
+  await expect.poll(quotaCapsule).not.toBeNull();
+  expect(quotaCapsule()?.textContent).toContain("90%");
+  expect(quotaCapsule()?.textContent).not.toContain("76%");
+  expect(quotaCapsule()?.textContent).not.toContain("72%");
+  await userEvent.hover(quotaCapsule()!);
+  await expect.poll(() => document.querySelector("[data-telemetry-quota-account]")?.textContent ?? "").toContain("Mac Studio · Studio Account");
+
+  // Unsupported fleet feed must fail closed and NEVER fall back to local primary's 76%.
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  const button2 = await mountWithCardAndFleet({
+    card: remoteCard,
+    providers: providerPort([localPrimary]).port,
+    fleetFeed: { supported: false, live: false, machines: [], refusal: null },
+  });
+  await userEvent.click(button2);
+  await expect.poll(() => document.querySelector('[data-thread-details-panel="popover"]')).not.toBeNull();
+  expect(document.querySelector('[data-thread-details-panel="popover"] [data-telemetry-quota]')).toBeNull();
 });

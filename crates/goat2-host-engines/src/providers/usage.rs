@@ -353,3 +353,90 @@ pub(super) fn wire_usage_in(
     wire.route = Some(usage_account::route(probe));
     Some(wire)
 }
+
+#[cfg(test)]
+mod multi_account_usage_tests {
+    use super::*;
+    use goat2_contracts::{
+        ProviderInstanceId, ProviderProbeResult, ProviderUsageSnapshot, ProviderUsageWindow,
+        ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState, UsageWindowKind,
+    };
+
+    fn probe_with_email(email: &str) -> ProviderProbeResult {
+        let mut auth = ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated);
+        auth.email = Some(email.to_owned());
+        ProviderProbeResult {
+            installed: true,
+            status: ServerProviderState::Ready,
+            auth,
+            models: Vec::new(),
+            slash_commands: None,
+            skills: None,
+            version: None,
+            installed_version: None,
+            cli: None,
+            binary_path: None,
+            checked_at: "2026-12-13T12:00:00Z".into(),
+            message: None,
+            catalog_freshness: None,
+            catalog_fetched_at: None,
+        }
+    }
+
+    fn snap(instance_id: &str, used_percent: f64) -> ProviderUsageSnapshot {
+        ProviderUsageSnapshot {
+            provider_instance_id: ProviderInstanceId::new(instance_id),
+            account_id: None,
+            checked_at: "2026-12-13T12:00:00Z".into(),
+            windows: vec![ProviderUsageWindow {
+                id: "gemini-weekly".into(),
+                label: "Gemini Models · Weekly".into(),
+                kind: UsageWindowKind::Weekly,
+                model_ids: None,
+                used_percent,
+                resets_at: None,
+                window_duration_mins: Some(7 * 24 * 60),
+                exhausted: None,
+                observed_at: None,
+            }],
+            status: None,
+            status_detail: None,
+        }
+    }
+
+    #[test]
+    fn wire_usage_and_forget_usage_stay_isolated_per_provider_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let providers = Providers::open(dir.path(), std::collections::BTreeMap::new());
+        let mut state = providers.state.lock().unwrap();
+        let producer = UsageProducer::new("__probe__".into(), 0);
+        state.usage.insert(
+            ("antigravity".into(), None),
+            (1, producer.clone(), snap("antigravity", 24.0)),
+        );
+        state.usage.insert(
+            ("antigravity-work".into(), None),
+            (2, producer, snap("antigravity-work", 6.0)),
+        );
+
+        let primary_probe = probe_with_email("primary@example.com");
+        let work_probe = probe_with_email("work@example.com");
+
+        let primary_wire =
+            wire_usage_in(&state, "antigravity", "antigravity", &primary_probe).unwrap();
+        let work_wire =
+            wire_usage_in(&state, "antigravity-work", "antigravity", &work_probe).unwrap();
+        assert_eq!(primary_wire.provider_instance_id.as_str(), "antigravity");
+        assert_eq!(primary_wire.windows[0].used_percent, 24.0);
+        assert_eq!(work_wire.provider_instance_id.as_str(), "antigravity-work");
+        assert_eq!(work_wire.windows[0].used_percent, 6.0);
+        assert_ne!(primary_wire.account_key, work_wire.account_key);
+
+        // Forgetting the secondary instance must never drop or fall back to the primary instance.
+        forget_usage(&mut state, "antigravity-work");
+        assert!(wire_usage_in(&state, "antigravity-work", "antigravity", &work_probe).is_none());
+        let primary_after =
+            wire_usage_in(&state, "antigravity", "antigravity", &primary_probe).unwrap();
+        assert_eq!(primary_after.windows[0].used_percent, 24.0);
+    }
+}

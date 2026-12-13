@@ -15,6 +15,8 @@ workspace = true
 layer = 2
 
 [dependencies]
+goat2-contracts.workspace = true
+goat2-engine-codex.workspace = true
 goat2-host-kit.workspace = true
 goat2-engine-api.workspace = true
 libc.workspace = true

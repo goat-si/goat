@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import "../app.css";
 import "../index.css";
@@ -77,15 +77,37 @@ it("shows the bar while the container scrolls from the keyboard and hides it aft
 });
 
 it("keeps the bar while scroll events keep coming", async () => {
+  // Fake only setTimeout/clearTimeout so Chromium still dispatches real scroll events while the hide timer is
+  // advanced deterministically without wall-clock races under parallel CI load.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  cleanup.push(() => vi.useRealTimers());
   install();
   const el = scroller();
-  const started = performance.now();
-  while (performance.now() - started < SCROLLBAR_HIDE_DELAY_MS * 1.5) {
+  const scrollAndWait = async () => {
+    const scrolled = new Promise<void>((resolve) => {
+      el.addEventListener("scroll", () => resolve(), { once: true });
+    });
     el.scrollTop += 10;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
-  }
-  await expect.poll(() => el.hasAttribute(SCROLLING_ATTRIBUTE), { timeout: 3000 }).toBe(false);
+    await scrolled;
+  };
+
+  // Three real scroll events spaced by half the hide delay keep the bar past 1.5x SCROLLBAR_HIDE_DELAY_MS
+  // (and right up to 1ms before the final hide deadline), proving each scroll resets the hide timer.
+  await scrollAndWait();
+  expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
+  vi.advanceTimersByTime(SCROLLBAR_HIDE_DELAY_MS / 2);
+  expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
+
+  await scrollAndWait();
+  vi.advanceTimersByTime(SCROLLBAR_HIDE_DELAY_MS / 2);
+  expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
+
+  await scrollAndWait();
+  vi.advanceTimersByTime(SCROLLBAR_HIDE_DELAY_MS - 1);
+  expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(true);
+
+  vi.advanceTimersByTime(1);
+  expect(el.hasAttribute(SCROLLING_ATTRIBUTE)).toBe(false);
 });
 
 it("leaves GOAT 1 subtrees, shadow-DOM views and hidden scrollbars as they were", () => {

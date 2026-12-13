@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Request payload for `POST /api/speech/live/sessions/{session_id}/barge-in`.",
+  "properties": {
+    "expectedTurnId": {
+      "description": "Optional client-observed turn id. When supplied, stale barge-ins for already\nsuperseded turns are idempotently ignored.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "LiveVoiceBargeInRequest",
+  "type": "object"
+}

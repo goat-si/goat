@@ -149,7 +149,7 @@ export function threadForkMenuState(
   };
 }
 
-export type DelegatedChildMenuId = "open" | "stop" | "archive";
+export type DelegatedChildMenuId = "open" | "stop" | "archive" | "delete";
 
 /** Context menu items for an open delegated subagent row (v1 Sidebar.tsx:2374-2402). */
 export function delegatedChildMenuItems(
@@ -162,7 +162,11 @@ export function delegatedChildMenuItems(
       ? [{ id: "stop" as const, label: webT("sidebar.childMenu.stop"), disabled: options.isStopping === true }]
       : []),
     ...(isSidebarDelegatedChildThread(shell)
-      ? [{ id: "archive" as const, label: webT("sidebar.childMenu.archive"), disabled: !threadRuntimeCanArchive(shell.runtime) }]
+      ? [
+          { id: "archive" as const, label: webT("sidebar.childMenu.archive"), disabled: !threadRuntimeCanArchive(shell.runtime) },
+          // A worker the bot or an agent started can be deleted too, a failed one included (#5893).
+          { id: "delete" as const, label: webT("sidebar.childMenu.delete"), destructive: true, disabled: !threadRuntimeCanArchive(shell.runtime) },
+        ]
       : []),
   ];
 }

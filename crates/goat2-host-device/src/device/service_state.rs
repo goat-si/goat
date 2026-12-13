@@ -347,6 +347,15 @@ impl DeviceService {
         self.agent_access_allowed_for(None).await
     }
 
+    /// Whether agents may reach devices in at least one place: device support on, and agent access
+    /// on globally or for some project. Gates goat_screen_run listing (0 B when everything is off).
+    pub async fn any_agent_access_allowed(&self) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        guard.config.enable_device_support
+            && (guard.config.enable_agent_device_access
+                || guard.config.project_agent_access.values().any(|&v| v))
+    }
+
     /// Live per-project check matching v1 `resolveProjectSettings(settings, projectId)`.
     pub async fn agent_access_allowed_for(&self, project_id: Option<&str>) -> bool {
         let guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());

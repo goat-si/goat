@@ -172,6 +172,7 @@ fn proposal_availability_tracks_host_switch() {
                         media: Default::default(),
                         proposals: enabled,
                         artifacts: true,
+                        screen_tools: true,
                     },
                 ))
                 .unwrap();
@@ -197,6 +198,7 @@ fn proposal_availability_tracks_host_switch() {
             media: Default::default(),
             proposals: false,
             artifacts: true,
+            screen_tools: true,
         },
     ))
     .unwrap();
@@ -519,6 +521,7 @@ fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
         media: MediaToolGate::empty(),
         proposals: false,
         artifacts: false,
+        screen_tools: true,
     };
     let surface = serde_json::to_value(describe_with_proposals(
         &json!({}),
@@ -584,6 +587,7 @@ fn media_tool_gate_hides_unconfigured_tools_and_filters_providers_and_models() {
         },
         proposals: false,
         artifacts: false,
+        screen_tools: true,
     };
     let full = serde_json::to_value(describe_with_proposals(
         &json!({"path": "media.generate_image", "detail": "full"}),

@@ -26,7 +26,6 @@ import {
   TriangleAlertIcon,
 } from "~/components/solar";
 import { Fragment, useState } from "react";
-import { cn } from "~/lib/utils";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -251,15 +250,7 @@ export function backgroundWorkBannerItem(input: {
     id: `background-work:${input.threadId}`,
     variant: "default",
     priority: "activity",
-    icon: (
-      <span
-        className={cn(
-          "size-1.5 rounded-full bg-foreground",
-          presentation.waiting && "motion-safe:animate-status-pulse",
-        )}
-        aria-hidden="true"
-      />
-    ),
+    icon: <span className="size-1.5 rounded-full bg-foreground" aria-hidden="true" />,
     title: presentation.title.startsWith("Waiting · ")
       ? webT("ux.runtime.waitingTitle", { title: presentation.title.slice("Waiting · ".length) })
       : presentation.title,

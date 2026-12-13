@@ -388,7 +388,8 @@ impl CheckpointService {
                 }
             }
             let live = entry.run_id.is_some()
-                && (self.pending_run(thread) == entry.run_id || is_active_running);
+                && (self.pending_run(thread) == entry.run_id
+                    || entry.run_id.as_ref() == active_run);
             if live {
                 list.state = DiffListState::WaitingForCheckpoint;
                 list.message = Some("This turn's changes appear here when it finishes.".into());

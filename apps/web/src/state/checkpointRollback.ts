@@ -742,12 +742,19 @@ export function checkpointLoadErrorReasonKey(reason: CheckpointLoadErrorReason):
   }
 }
 
+/** Transient checkpoint load failures while a turn is actively running stay quiet until the turn ends. */
+function isSuppressedRunningCheckpointError(error: string): boolean {
+  const reason = classifyCheckpointLoadError(error, { running: true });
+  return reason === "run_in_progress" || reason === "busy";
+}
+
 /** Localized banner copy and reason tag for a failed checkpoint read (#5532). */
 export function checkpointLoadErrorBanner(
   error: string | null,
   running: boolean,
   tr: (key: WebTranslationKey) => string,
-): { readonly reason: CheckpointLoadErrorReason; readonly label: string } {
+): { readonly reason: CheckpointLoadErrorReason; readonly label: string } | null {
+  if (!error || (running && isSuppressedRunningCheckpointError(error))) return null;
   const reason = classifyCheckpointLoadError(error, { running });
   const key = checkpointLoadErrorReasonKey(reason);
   const base = tr("rollback.checkpoints.failed");
@@ -904,6 +911,10 @@ export function useThreadCheckpoints(input: {
       .then(
         (list) => {
           if (cancelled) return;
+          if (list.state === "unavailable" && !diffListAnswered(list)) {
+            const message = list.message?.trim() || webT("toast.checkpointHistoryFailed");
+            if (running && isSuppressedRunningCheckpointError(message)) return;
+          }
           applyDiffListCheckpoints(client, threadId, list, completedRunCount);
           refresh = true;
           busyRetries = 0;
@@ -939,6 +950,7 @@ export function useThreadCheckpoints(input: {
             classifyCheckpointLoadError(rawCode) !== "unknown"
               ? `${baseMessage} (${rawCode})`
               : baseMessage;
+          if (running && isSuppressedRunningCheckpointError(message)) return;
           useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
             turns: EMPTY_TURNS,
             isGitRepo: false,

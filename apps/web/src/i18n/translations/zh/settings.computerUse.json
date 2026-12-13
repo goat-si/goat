@@ -178,6 +178,8 @@
   "settings.computerUse.revealFailed": "无法在 Finder 中显示辅助程序。",
   "settings.computerUse.safetyNote": "智能体仅操作您批准的应用，随时按 Esc 即可立即停止。",
   "settings.computerUse.saveFailed": "无法保存电脑操作设置。",
+  "settings.computerUse.screenCapture.description": "默认开启。电脑操作可以截取其控制的窗口。关闭后仅使用辅助功能树：截图请求会被拒绝，代理不会收到任何像素。",
+  "settings.computerUse.screenCapture.title": "屏幕截图",
   "settings.computerUse.setup.accessibility.detail": "读取按钮和输入框，并在你批准的应用中点击或输入。",
   "settings.computerUse.setup.accessibility.title": "辅助功能",
   "settings.computerUse.setup.allSet": "全部就绪",

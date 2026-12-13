@@ -389,6 +389,13 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub computer_use_enabled: bool,
+    /// Whether computer use may capture screen pixels (Part 90 G-01; default true). False keeps
+    /// computer use to accessibility-tree observation and actions: screenshots and image capture
+    /// are refused with `screen_capture_disabled` and no pixels reach the model. Left out of the
+    /// JSON while true, so the default costs no settings bytes.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub enable_computer_screen_capture: bool,
     /// Whether strict computer-use input guards (paste block, chat send confirmation, table-cell
     /// edit guard) are enforced on this host (default true; persisted in settings.json) (`DF-411`).
     #[serde(default = "default_true")]
@@ -557,6 +564,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
 fn default_automatic_git_fetch_interval() -> u32 {
     DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS
 }
@@ -671,6 +682,7 @@ impl Default for HostSettings {
             automatic_runtime_updates: true,
             automatic_server_updates: true,
             computer_use_enabled: true,
+            enable_computer_screen_capture: true,
             cua_strict_input_guards: true,
             final_confirm: false,
             prompt_suggestions: true,
@@ -778,6 +790,8 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         #[serde(default = "default_true")]
         computer_use_enabled: bool,
         #[serde(default = "default_true")]
+        enable_computer_screen_capture: bool,
+        #[serde(default = "default_true")]
         cua_strict_input_guards: bool,
         #[serde(default)]
         final_confirm: bool,
@@ -873,6 +887,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         automatic_runtime_updates: f.automatic_runtime_updates,
         automatic_server_updates: f.automatic_server_updates,
         computer_use_enabled: f.computer_use_enabled,
+        enable_computer_screen_capture: f.enable_computer_screen_capture,
         cua_strict_input_guards: f.cua_strict_input_guards,
         final_confirm: f.final_confirm,
         prompt_suggestions: f.prompt_suggestions,

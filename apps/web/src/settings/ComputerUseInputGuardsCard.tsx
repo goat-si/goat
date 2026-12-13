@@ -1,6 +1,7 @@
 import { HostErrorText } from "../i18n/HostErrorText";
-// Settings > Computer use > Strict input guards card: one Toggle persisting cuaStrictInputGuards
-// (host default ON, crates/goat2-contracts/src/settings.rs). Kept apart from the page's enable card.
+// Settings > Computer use > one boolean host setting card: strict input guards (cuaStrictInputGuards)
+// or screen capture (enableComputerScreenCapture, Part 90 G-01). Both are host default ON
+// (crates/goat2-contracts/src/settings.rs). Kept apart from the page's enable card.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { HostSettingsWithCursor } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
@@ -10,14 +11,32 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { ComputerUseStatusPill } from "./ComputerUsePlatformReadinessCard.tsx";
 import type { HostSettingsUpdatePatch, ScopedHostSettingsSaveOutcome } from "./scopedHostSettings.ts";
 
+/** The person-only computer-use switches this card can hold. */
+export type ComputerUseSwitchSetting = "cuaStrictInputGuards" | "enableComputerScreenCapture";
+
+const SWITCH_COPY = {
+  cuaStrictInputGuards: {
+    title: "settings.computerUse.inputGuards.title",
+    description: "settings.computerUse.inputGuards.description",
+    marker: { "data-cua-input-guards-card": "" },
+  },
+  enableComputerScreenCapture: {
+    title: "settings.computerUse.screenCapture.title",
+    description: "settings.computerUse.screenCapture.description",
+    marker: { "data-cua-screen-capture-card": "" },
+  },
+} as const;
+
 export interface ComputerUseInputGuardsCardProps {
+  /** Which switch this card holds (default: strict input guards). */
+  readonly setting?: ComputerUseSwitchSetting;
   readonly hostSettings: HostSettingsWithCursor | null;
   readonly settingsStatus: "loading" | "live" | "unavailable";
   readonly unavailableReason?: string | null;
   readonly scopeGeneration?: number;
   readonly savePatch?: (patch: HostSettingsUpdatePatch) => Promise<ScopedHostSettingsSaveOutcome>;
   /** Merges a saved patch into the latest live settings (never a click-time snapshot). */
-  readonly onPatchSaved?: (patch: { readonly cuaStrictInputGuards: boolean }) => void;
+  readonly onPatchSaved?: (patch: Partial<Record<ComputerUseSwitchSetting, boolean>>) => void;
   readonly cardStyle: CSSProperties;
 }
 
@@ -26,7 +45,15 @@ export function resolveStrictInputGuards(settings: HostSettingsWithCursor | null
   return settings?.cuaStrictInputGuards ?? true;
 }
 
+/** The host's value; a host that does not report the key runs with screen capture on. */
+function resolveSwitch(settings: HostSettingsWithCursor | null, setting: ComputerUseSwitchSetting): boolean {
+  return setting === "cuaStrictInputGuards"
+    ? resolveStrictInputGuards(settings)
+    : (settings?.enableComputerScreenCapture ?? true);
+}
+
 export function ComputerUseInputGuardsCard({
+  setting = "cuaStrictInputGuards",
   hostSettings,
   settingsStatus,
   unavailableReason,
@@ -52,8 +79,9 @@ export function ComputerUseInputGuardsCard({
   }, [scopeGeneration]);
 
   const canEdit = settingsStatus === "live";
-  const effective = pending ?? resolveStrictInputGuards(hostSettings);
-  const title = t("settings.computerUse.inputGuards.title");
+  const copy = SWITCH_COPY[setting];
+  const effective = pending ?? resolveSwitch(hostSettings, setting);
+  const title = t(copy.title);
 
   const commit = (next: boolean) => {
     if (!canEdit || saving) return;
@@ -64,7 +92,7 @@ export function ComputerUseInputGuardsCard({
     setSaveError(null);
     setPending(next);
     setSaving(true);
-    const patch = { cuaStrictInputGuards: next };
+    const patch = { [setting]: next };
     const send: Promise<string | null> = savePatch
       ? savePatch(patch).then((outcome) => (outcome.ok ? null : outcome.error))
       : client
@@ -87,7 +115,7 @@ export function ComputerUseInputGuardsCard({
   };
 
   return (
-    <section aria-label={title} data-cua-input-guards-card="" style={cardStyle}>
+    <section aria-label={title} {...copy.marker} style={cardStyle}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16 }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
@@ -100,7 +128,7 @@ export function ComputerUseInputGuardsCard({
               <ComputerUseStatusPill label={t("settings.computerUse.status.hostOffline")} tone="muted" />
             ) : null}
           </div>
-          <p style={{ ...text(12, MUTED), margin: 0 }}>{t("settings.computerUse.inputGuards.description")}</p>
+          <p style={{ ...text(12, MUTED), margin: 0 }}>{t(copy.description)}</p>
         </div>
         <Toggle label={title} on={effective} disabled={!canEdit || saving} onChange={commit} />
       </div>

@@ -178,6 +178,8 @@
   "settings.computerUse.revealFailed": "Finder でヘルパーを表示できませんでした。",
   "settings.computerUse.safetyNote": "エージェントは承認したアプリのみ操作します。いつでもEscキーで停止できます。",
   "settings.computerUse.saveFailed": "コンピューター操作の設定を保存できませんでした。",
+  "settings.computerUse.screenCapture.description": "デフォルトはオンです。コンピューター操作は操作中のウィンドウのスクリーンショットを撮影できます。オフにするとアクセシビリティツリーのみを使い、スクリーンショットは拒否され、エージェントにピクセルは渡りません。",
+  "settings.computerUse.screenCapture.title": "画面キャプチャ",
   "settings.computerUse.setup.accessibility.detail": "ボタンや入力欄を読み取り、許可したアプリでクリックや入力をします。",
   "settings.computerUse.setup.accessibility.title": "アクセシビリティ",
   "settings.computerUse.setup.allSet": "すべて準備完了",

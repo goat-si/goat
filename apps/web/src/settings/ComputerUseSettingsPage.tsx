@@ -635,6 +635,20 @@ export function ComputerUseSettingsMain({
           />
         </div>
 
+        {/* Screen capture (enableComputerScreenCapture, host default on; off = accessibility tree only) */}
+        <div id="computer-use-screen-capture" tabIndex={-1}>
+          <ComputerUseInputGuardsCard
+            setting="enableComputerScreenCapture"
+            hostSettings={hostSettings}
+            settingsStatus={settingsStatus}
+            unavailableReason={unavailableReason}
+            scopeGeneration={scopeGeneration}
+            savePatch={savePatch}
+            onPatchSaved={(patch) => setLiveSettings((prev) => (prev ? { ...prev, ...patch } : prev))}
+            cardStyle={CARD_STYLE}
+          />
+        </div>
+
         {/* Remote live access (devices, desktop, browser: off, view or control); only needs update_settings. */}
         <RemoteLiveAccessCard
           key={scopeGeneration}
