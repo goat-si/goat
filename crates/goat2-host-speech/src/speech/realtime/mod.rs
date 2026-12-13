@@ -286,15 +286,15 @@ impl LiveVoiceSession {
         let Some(tx) = tx else {
             return false;
         };
-        let prev =
-            self.context_updates
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                    (count < MAX_APPEND_CONTEXT_UPDATES_PER_SESSION).then_some(count + 1)
-                });
-        if prev.is_err() {
+        if self.context_updates.load(Ordering::Acquire) >= MAX_APPEND_CONTEXT_UPDATES_PER_SESSION {
             return false;
         }
-        tx.try_send(BridgeCommand::AppendContext(framed)).is_ok()
+        if tx.try_send(BridgeCommand::AppendContext(framed)).is_ok() {
+            self.context_updates.fetch_add(1, Ordering::AcqRel);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn trigger_barge_in(&self, req: &LiveVoiceBargeInRequest) -> LiveVoiceBargeInResponse {
@@ -353,10 +353,13 @@ impl LiveVoiceSession {
             drop(tx);
         }
         if let Some(handle) = bridge_task {
-            let _ = tokio::time::timeout(Duration::from_millis(250), async {
-                let _ = handle.await;
-            })
-            .await;
+            let abort_handle = handle.abort_handle();
+            if tokio::time::timeout(Duration::from_millis(250), handle)
+                .await
+                .is_err()
+            {
+                abort_handle.abort();
+            }
         }
         // Release the host audio lock before announcing Closed, so the next dictation or Live
         // start never races a session that is already gone.

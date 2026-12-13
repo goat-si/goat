@@ -439,7 +439,11 @@ async fn drive_live_ws(
                                 }
                             }
                             LiveWsClientFrame::CommitUtterance => {
-                                commit_composable_turn(service, session, &speech_cfg, stt).await;
+                                tokio::select! {
+                                    biased;
+                                    _ = wait_for_cancel(&mut cancel_rx) => break,
+                                    _ = commit_composable_turn(service, session, &speech_cfg, stt) => {}
+                                }
                             }
                             LiveWsClientFrame::AppendContext { text } => {
                                 // Soft non-blocking context update: never stalls the select loop
@@ -500,9 +504,12 @@ async fn drive_live_ws(
                             stt.bytes = stt.bytes.saturating_add(pcm.len() as u64);
                             let accel = service.fallback().snapshot().active_backend;
                             let stt_session = composable_stt_session(session, turn_id);
-                            if let Ok(Some(partial)) = backend
-                                .transcribe_chunk(&stt_session, &speech_cfg, &pcm, &accel)
-                                .await
+                            let transcribe = tokio::select! {
+                                biased;
+                                _ = wait_for_cancel(&mut cancel_rx) => break,
+                                res = backend.transcribe_chunk(&stt_session, &speech_cfg, &pcm, &accel) => res,
+                            };
+                            if let Ok(Some(partial)) = transcribe
                                 && session.gate.should_accept_output(turn_id)
                             {
                                 session.emit_event(LiveVoiceServerEvent::TranscriptDelta {
@@ -514,7 +521,11 @@ async fn drive_live_ws(
                             }
                         }
                         if composable && end_of_speech {
-                            commit_composable_turn(service, session, &speech_cfg, stt).await;
+                            tokio::select! {
+                                biased;
+                                _ = wait_for_cancel(&mut cancel_rx) => break,
+                                _ = commit_composable_turn(service, session, &speech_cfg, stt) => {}
+                            }
                         }
                     }
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,

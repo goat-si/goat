@@ -1,6 +1,7 @@
 // Fluid, audio-reactive 2D Canvas Live Voice Orb — Cycle 2 Tactile Craft Upgrade.
 // Original GOAT 2 atmospheric cerulean/pearl fluid sphere (layered silk wave currents, Fresnel glass
 // rim, specular highlight, and RMS-driven acoustic ring). Zero idle rAF burn when hidden or reduced-motion.
+import { useRef, useState } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { sampleLiveVoiceAudioLevels } from "./liveVoiceAudioMeter.ts";
 import type { LiveVoiceOrbVisualState } from "./liveVoiceStateMachine.ts";
@@ -264,16 +265,26 @@ export function LiveVoiceOrbCanvas({
   active = true,
 }: LiveVoiceOrbCanvasProps) {
   const stateRef = useLatestRef({ visualState, muted, size, active });
+  const controllerRef = useRef<{ sync: () => void } | null>(null);
 
-  const attachCanvas = (canvas: HTMLCanvasElement | null) => {
+  // Stable React 19 ref callback (created once via lazy useState initializer) so parent
+  // 1Hz timer or caption renders never tear down or restart the canvas rAF loop.
+  const [attachCanvas] = useState(() => (canvas: HTMLCanvasElement | null) => {
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
-    canvas.width = Math.round(size * dpr);
-    canvas.height = Math.round(size * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    let appliedSize = 0;
+    let appliedDpr = 0;
+    const syncCanvasDimensions = (targetSize: number) => {
+      const dpr = Math.min(2, typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1);
+      if (targetSize === appliedSize && dpr === appliedDpr) return;
+      appliedSize = targetSize;
+      appliedDpr = dpr;
+      canvas.width = Math.round(targetSize * dpr);
+      canvas.height = Math.round(targetSize * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
 
     const mediaQuery =
       typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -289,6 +300,7 @@ export function LiveVoiceOrbCanvas({
 
     const renderOnce = (nowMs: number) => {
       const cur = stateRef.current;
+      syncCanvasDimensions(cur.size);
       const levels = sampleLiveVoiceAudioLevels(cur.muted);
       const t = (nowMs - startMs) / 1000;
       const targetEnergy =
@@ -331,28 +343,44 @@ export function LiveVoiceOrbCanvas({
       }
     };
 
+    controllerRef.current = { sync: syncLoop };
     syncLoop();
     const onVisibility = () => syncLoop();
     document.addEventListener("visibilitychange", onVisibility);
     mediaQuery?.addEventListener?.("change", onVisibility);
 
     return () => {
+      controllerRef.current = null;
       stopLoop();
       document.removeEventListener("visibilitychange", onVisibility);
       mediaQuery?.removeEventListener?.("change", onVisibility);
     };
+  });
+
+  // Post-commit state sync (no cleanup returned): redraws reduced-motion frames and resumes
+  // animation on active=false -> true (e.g. Retry) without resetting startMs or smoothedEnergy.
+  const syncVisualProps = (node: HTMLSpanElement | null) => {
+    if (!node) return;
+    void visualState;
+    void muted;
+    void active;
+    void size;
+    controllerRef.current?.sync();
   };
 
   return (
-    <canvas
-      ref={attachCanvas}
-      width={size}
-      height={size}
-      style={{ width: size, height: size }}
-      className="goat2-live-orb-canvas"
-      data-live-orb-canvas=""
-      data-orb-state={visualState}
-      aria-hidden="true"
-    />
+    <>
+      <span ref={syncVisualProps} hidden aria-hidden="true" />
+      <canvas
+        ref={attachCanvas}
+        width={size}
+        height={size}
+        style={{ width: size, height: size }}
+        className="goat2-live-orb-canvas"
+        data-live-orb-canvas=""
+        data-orb-state={visualState}
+        aria-hidden="true"
+      />
+    </>
   );
 }

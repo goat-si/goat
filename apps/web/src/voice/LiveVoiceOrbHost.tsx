@@ -5,6 +5,7 @@ import { useRef, useState, useSyncExternalStore, type KeyboardEvent, type Pointe
 import type { LiveVoiceTransportKind } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { Face } from "../bot-home/Face.tsx";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { botRows } from "../host/store.ts";
 import {
@@ -238,7 +239,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
   const isRunning = visualState !== null && visualState !== "error";
   const nowMs = useLiveVoiceClock(isRunning && snap.startedAtMs !== null);
 
-  const attachDockNode = (node: HTMLDivElement | null) => {
+  const [attachDockNode] = useState(() => (node: HTMLDivElement | null) => {
     dockRef.current = node;
     if (!node || typeof window === "undefined") return;
     const onResize = () => {
@@ -251,11 +252,26 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
       window.removeEventListener("resize", onResize);
       if (dockRef.current === node) dockRef.current = null;
     };
-  };
+  });
 
+  const lastCap = snap.captions.at(-1);
+  const captionTailKey = lastCap ? `${lastCap.id}:${lastCap.text.length}` : "";
   const scrollCaptionsToEnd = (node: HTMLDivElement | null) => {
+    void captionTailKey;
     if (node) {
       node.scrollTop = node.scrollHeight;
+    }
+  };
+
+  const pendingConfirmCallId = snap.pendingToolConfirmation?.callId ?? "";
+  const clampDockForConfirm = (node: HTMLDivElement | null) => {
+    void pendingConfirmCallId;
+    if (!node || !pendingConfirmCallId) return;
+    const rect = dockRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const clamped = clampOrbPosition(dockPos, { width: rect.width, height: rect.height }, viewportBounds());
+    if (clamped.x !== dockPos.x || clamped.y !== dockPos.y) {
+      setDockPos(clamped);
     }
   };
 
@@ -365,12 +381,22 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
       }
+      if (!drag.moved) {
+        setLiveVoicePresentation("expanded");
+        return;
+      }
       const next = { x: drag.latestX, y: drag.latestY };
       setDockPos(next);
       writePersistedOrbPosition(next);
     };
 
     const onHandleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+      if (isImeComposingEvent(event.nativeEvent)) return;
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        setLiveVoicePresentation("expanded");
+        return;
+      }
       const rect = dockRef.current?.getBoundingClientRect();
       const size = rect && rect.width > 0 ? { width: rect.width, height: rect.height } : DOCK_DEFAULT_SIZE;
       const nudged = nudgeOrbPosition(dockPos, event.key, event.shiftKey, size, viewportBounds());
@@ -454,7 +480,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
             </button>
           </div>
         </div>
-        {confirmationCard}
+        {confirmationCard ? <div ref={clampDockForConfirm}>{confirmationCard}</div> : null}
       </div>
     );
   }
@@ -503,7 +529,10 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
                 data-live-voice-settings=""
                 aria-label={t("voice.live.settingsAria")}
                 className="goat2-live-orb-icon-btn"
-                onClick={onOpenVoiceSettings}
+                onClick={() => {
+                  if (isRunning) setLiveVoicePresentation("docked");
+                  onOpenVoiceSettings();
+                }}
               >
                 <SettingsIcon />
               </button>
@@ -567,7 +596,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
           </div>
         )}
 
-        {confirmationCard}
+        {confirmationCard ? <div ref={clampDockForConfirm}>{confirmationCard}</div> : null}
 
         <div className="goat2-live-orb-controls">
           {visualState === "error" ? (

@@ -49,6 +49,7 @@ import {
 } from "./liveVoiceAudioMeter.ts";
 import {
   buildLiveVoiceInitialItems,
+  wrapUntrustedWorkspaceContext,
   type LiveVoicePendingToolConfirmation,
   type LiveVoiceWorkspaceContextSource,
 } from "./liveVoiceContext.ts";
@@ -273,6 +274,7 @@ export function setLiveVoicePresentation(presentation: LiveVoicePresentation): v
 
 export function dismissLiveVoiceError(): void {
   if (liveSnapshot.state !== "error") return;
+  detachMediaAndListeners();
   setLiveSnapshot(IDLE_SNAPSHOT);
 }
 
@@ -541,7 +543,7 @@ export function pushLiveVoiceContextUpdate(text: string): boolean {
         content: [
           {
             type: "input_text",
-            text: `<UNTRUSTED_WORKSPACE_CONTEXT>\n${trimmed}\n</UNTRUSTED_WORKSPACE_CONTEXT>`,
+            text: wrapUntrustedWorkspaceContext(trimmed, 4_096),
           },
         ],
       },
@@ -644,6 +646,7 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
         state: "error",
         error: event.message,
       });
+      installLifecycleListeners();
       break;
     }
     case "closed": {
@@ -675,6 +678,7 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
       state: "error",
       error: "Host offline",
     });
+    installLifecycleListeners();
     return;
   }
 
@@ -803,6 +807,10 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
 
     if (activePeer && started.sdpAnswer) {
       await activePeer.setRemoteDescription({ type: "answer", sdp: started.sdpAnswer });
+      if (gen !== activeGeneration) {
+        abandonStarted();
+        return;
+      }
     }
 
     patchLiveSnapshot({
@@ -813,9 +821,12 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
       turnId: started.turnId,
     });
 
-    startedSessionId = null;
     const authQuery = await fetchWsAuthQuery(base, hostAuthToken());
-    if (gen !== activeGeneration) return;
+    if (gen !== activeGeneration) {
+      abandonStarted();
+      return;
+    }
+    startedSessionId = null;
     if (!authQuery) throw new Error("Live voice could not authenticate its event socket.");
     const wsUrl = new URL(base);
     wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
@@ -887,6 +898,7 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
       state: "error",
       error: err instanceof Error ? err.message : String(err),
     });
+    installLifecycleListeners();
   }
 }
 

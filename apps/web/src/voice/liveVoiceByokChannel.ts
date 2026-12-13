@@ -9,6 +9,7 @@ import {
   buildByokSessionInstructions,
   evaluateLiveVoiceToolCall,
   liveVoiceByokTools,
+  wrapUntrustedWorkspaceContext,
   type LiveVoicePendingToolConfirmation,
   type LiveVoiceWorkspaceContextSource,
 } from "./liveVoiceContext.ts";
@@ -62,6 +63,7 @@ export function sendByokToolOutput(
   channel: RTCDataChannel | null,
   callId: string,
   output: string,
+  triggerResponse = true,
 ): void {
   sendByokDataChannelJson(channel, {
     type: "conversation.item.create",
@@ -71,7 +73,9 @@ export function sendByokToolOutput(
       output,
     },
   });
-  sendByokDataChannelJson(channel, { type: "response.create" });
+  if (triggerResponse) {
+    sendByokDataChannelJson(channel, { type: "response.create" });
+  }
 }
 
 export function wireByokDataChannel(
@@ -109,7 +113,7 @@ export function wireByokDataChannel(
           content: [
             {
               type: item.role === "assistant" ? "output_text" : "input_text",
-              text: `<UNTRUSTED_WORKSPACE_CONTEXT>\n${item.text}\n</UNTRUSTED_WORKSPACE_CONTEXT>`,
+              text: wrapUntrustedWorkspaceContext(item.text, 4_096),
             },
           ],
         },
@@ -198,7 +202,8 @@ export function wireByokDataChannel(
         if (outcome.kind === "confirm") {
           callbacks.patchState({ pendingToolConfirmation: outcome.pending });
         } else {
-          sendByokToolOutput(dataChannel, callId, outcome.output);
+          const shouldReply = name !== "stay_silent" && !outcome.endCall;
+          sendByokToolOutput(dataChannel, callId, outcome.output, shouldReply);
           if (outcome.endCall) {
             callbacks.onEndCallRequested();
           }

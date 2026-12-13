@@ -392,7 +392,7 @@
   border-radius: 9999px;
   border: 1px solid transparent;
   background-color: var(--goat2-danger);
-  color: var(--goat2-bot-face-eyes, #FFFFFF);
+  color: var(--fg-on-primary);
   cursor: pointer;
   padding: 0;
   transition: opacity 90ms ease-out, transform 60ms ease-out;
@@ -537,7 +537,7 @@
   border-radius: 9999px;
   border: 0;
   background-color: var(--goat2-danger);
-  color: var(--goat2-bot-face-eyes, #FFFFFF);
+  color: var(--fg-on-primary);
   cursor: pointer;
   padding: 0;
   transition: opacity 90ms ease-out;

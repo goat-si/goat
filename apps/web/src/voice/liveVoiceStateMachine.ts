@@ -26,18 +26,18 @@ export interface LiveVoiceOrbStateInput {
 }
 
 export const USER_SPEAKING_RMS_THRESHOLD = 0.08;
-export const ASSISTANT_SPEAKING_RMS_THRESHOLD = 0.06;
+export const ASSISTANT_SPEAKING_RMS_THRESHOLD = 0.08;
 export const HELD_WORK_MIN_QUIET_MS = 400;
 
 /**
- * Deterministic visual-state precedence shared across Web and Mobile Orb renderers:
+ * Canonical visual-state precedence shared across Web and Mobile Orb renderers:
  * 1. idle/closed -> null (hidden)
  * 2. error -> "error"
  * 3. connecting -> "connecting"
- * 4. assistant speaking (server state or live remote audio RMS) -> "assistant_speaking"
- * 5. muted -> "muted" (explicit badge stays visible even while assistant finishes speaking)
- * 6. thinking -> "thinking"
- * 7. user speaking (VAD or live mic RMS) -> "user_speaking"
+ * 4. muted -> "muted" (explicit mute state stays visible while muted)
+ * 5. user speaking (VAD or live mic RMS >= 0.08) -> "user_speaking"
+ * 6. assistant speaking (server state or live remote audio RMS >= 0.08) -> "assistant_speaking"
+ * 7. thinking -> "thinking"
  * 8. interrupted/listening -> "listening"
  */
 export function deriveLiveVoiceOrbState(
@@ -52,20 +52,20 @@ export function deriveLiveVoiceOrbState(
   if (input.sessionState === "connecting") {
     return "connecting";
   }
+  if (input.muted) {
+    return "muted";
+  }
+  if (input.vadActive || input.inputLevel >= USER_SPEAKING_RMS_THRESHOLD) {
+    return "user_speaking";
+  }
   if (
     input.sessionState === "speaking" ||
     input.outputLevel >= ASSISTANT_SPEAKING_RMS_THRESHOLD
   ) {
     return "assistant_speaking";
   }
-  if (input.muted) {
-    return "muted";
-  }
   if (input.sessionState === "thinking") {
     return "thinking";
-  }
-  if (input.vadActive || input.inputLevel >= USER_SPEAKING_RMS_THRESHOLD) {
-    return "user_speaking";
   }
   return "listening";
 }

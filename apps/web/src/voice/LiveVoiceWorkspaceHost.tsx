@@ -1,13 +1,14 @@
 // Workspace-level Live Voice coordinator & lazy Orb host mount.
 // Lives in Workspace.tsx (outside per-thread/per-bot composers) so Live Voice calls persist
 // across thread/bot/tab navigation, auto-stop when the workspace is blocked, and stay fed with
-// bounded active-thread context updates — with zero React `useEffect` hooks.
-import { lazy, Suspense, useRef } from "react";
+// bounded active-thread context updates — with zero React `useEffect` hooks and stable mount refs.
+import { lazy, Suspense, useRef, useState } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { buildLiveVoiceContextDelta } from "./liveVoiceContext.ts";
 import {
   enqueueLiveVoiceWorkNotice,
+  getLiveVoiceSnapshot,
   isLiveVoiceSessionActive,
   pushLiveVoiceContextUpdate,
   registerLiveVoiceWorkspaceBridge,
@@ -37,32 +38,65 @@ export function LiveVoiceWorkspaceHost({
 }: LiveVoiceWorkspaceHostProps) {
   const client = useClient();
   const snap = useLiveVoiceSnapshot();
-  const navRef = useLatestRef({ activeThreadId, activeBotId, activeBotName });
+  const propsRef = useLatestRef({
+    client,
+    activeThreadId,
+    activeBotId,
+    activeBotName,
+    workspaceBlocked,
+  });
   const lastPushedKeyRef = useRef<string>("");
+  const lastObservedThreadRef = useRef<string | null>(null);
   const runningCardsRef = useRef<Set<string>>(new Set());
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const active = isLiveVoiceSessionActive(snap);
-  const activeMode = snap.mode;
-  const activeSessionId = snap.sessionId;
-  const snapThreadId = snap.activeThreadId;
-  const snapBotId = snap.activeBotId;
-  const snapBotName = snap.botName;
-  const snapContextLabel = snap.contextLabel;
+  const schedulePush = (reason: "thread_switched" | "turn_updated") => {
+    if (debounceTimerRef.current !== null) clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      const live = getLiveVoiceSnapshot();
+      if (!isLiveVoiceSessionActive(live) || !live.mode) return;
+      const cur = propsRef.current;
+      const threadId = cur.activeThreadId ?? live.activeThreadId;
+      const seq = threadId ? (cur.client.getSnapshot().state.cards[threadId]?.appliedSeq ?? 0) : 0;
+      const key = `${live.sessionId ?? ""}:${threadId ?? "none"}:${seq}`;
+      if (key === lastPushedKeyRef.current) return;
+      lastPushedKeyRef.current = key;
+      const delta = buildLiveVoiceContextDelta(
+        {
+          client: cur.client,
+          mode: live.mode,
+          activeThreadId: threadId,
+          activeBotId: cur.activeBotId ?? live.activeBotId,
+          activeBotName: cur.activeBotName ?? live.botName,
+        },
+        reason,
+      );
+      pushLiveVoiceContextUpdate(delta);
+    }, CONTEXT_SYNC_DEBOUNCE_MS);
+  };
+  const schedulePushRef = useLatestRef(schedulePush);
 
-  const attachCoordinator = (node: HTMLSpanElement | null) => {
+  // Stable React 19 mount-once ref callback: owns HostClient bridge registration, card
+  // subscription, and true-unmount cleanup without cancelling debounce timers on re-renders.
+  const [attachCoordinator] = useState(() => (node: HTMLSpanElement | null) => {
     if (!node) return;
     const unregisterBridge = registerLiveVoiceWorkspaceBridge({
-      getContextSource: (input) => ({
-        client,
-        mode: input.mode,
-        activeThreadId: input.threadId ?? navRef.current.activeThreadId,
-        activeBotId: input.botId ?? navRef.current.activeBotId,
-        activeBotName: input.botName ?? navRef.current.activeBotName,
-      }),
+      getContextSource: (input) => {
+        const cur = propsRef.current;
+        return {
+          client: cur.client,
+          mode: input.mode,
+          activeThreadId: input.threadId ?? cur.activeThreadId,
+          activeBotId: input.botId ?? cur.activeBotId,
+          activeBotName: input.botName ?? cur.activeBotName,
+        };
+      },
       dispatchConfirmedMessage: async (threadId, text) => {
-        const card = client.getSnapshot().state.cards[threadId];
+        const curClient = propsRef.current.client;
+        const card = curClient.getSnapshot().state.cards[threadId];
         if (!card) return { ok: false, error: "Thread not found." };
-        const result = await client.command({
+        const result = await curClient.command({
           type: "send_input",
           threadId: card.id,
           text,
@@ -75,63 +109,12 @@ export function LiveVoiceWorkspaceHost({
       },
     });
 
-    if (workspaceBlocked && isLiveVoiceSessionActive()) {
-      void stopLiveVoiceSession();
-    }
-
-    if (!active || !activeMode) {
-      lastPushedKeyRef.current = "";
-      return () => {
-        unregisterBridge();
-      };
-    }
-
-    const activeTitle = activeThreadId
-      ? (client.getSnapshot().state.cards[activeThreadId]?.title ?? null)
-      : null;
-    const label = activeTitle ?? activeBotName ?? null;
-    if (label && label !== snapContextLabel) {
-      updateLiveVoiceContextMeta({
-        contextLabel: label,
-        activeThreadId: activeThreadId ?? snapThreadId,
-      });
-    }
-
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const schedulePush = (reason: "thread_switched" | "turn_updated") => {
-      if (timer !== null) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = null;
-        if (!isLiveVoiceSessionActive()) return;
-        const cur = navRef.current;
-        const threadId = cur.activeThreadId ?? snapThreadId;
-        const seq = threadId ? (client.getSnapshot().state.cards[threadId]?.appliedSeq ?? 0) : 0;
-        const key = `${activeSessionId ?? ""}:${threadId ?? "none"}:${seq}`;
-        if (key === lastPushedKeyRef.current) return;
-        lastPushedKeyRef.current = key;
-        const delta = buildLiveVoiceContextDelta(
-          {
-            client,
-            mode: activeMode,
-            activeThreadId: threadId,
-            activeBotId: cur.activeBotId ?? snapBotId,
-            activeBotName: cur.activeBotName ?? snapBotName,
-          },
-          reason,
-        );
-        pushLiveVoiceContextUpdate(delta);
-      }, CONTEXT_SYNC_DEBOUNCE_MS);
-    };
-
-    if (activeThreadId && activeThreadId !== snapThreadId) {
-      schedulePush("thread_switched");
-    }
-
-    const unsubscribe = client.subscribe(() => {
-      if (!isLiveVoiceSessionActive()) return;
-      const cur = navRef.current;
-      const threadId = cur.activeThreadId ?? snapThreadId;
-      const cards = client.getSnapshot().state.cards;
+    const unsubscribeClient = propsRef.current.client.subscribe(() => {
+      const live = getLiveVoiceSnapshot();
+      if (!isLiveVoiceSessionActive(live)) return;
+      const cur = propsRef.current;
+      const threadId = cur.activeThreadId ?? live.activeThreadId;
+      const cards = cur.client.getSnapshot().state.cards;
       const prevRunning = runningCardsRef.current;
       const nextRunning = new Set<string>();
       for (const card of Object.values(cards)) {
@@ -147,24 +130,66 @@ export function LiveVoiceWorkspaceHost({
       runningCardsRef.current = nextRunning;
       if (!threadId) return;
       const seq = cards[threadId]?.appliedSeq ?? 0;
-      const key = `${activeSessionId ?? ""}:${threadId}:${seq}`;
+      const key = `${live.sessionId ?? ""}:${threadId}:${seq}`;
       if (key !== lastPushedKeyRef.current) {
-        schedulePush("turn_updated");
+        schedulePushRef.current("turn_updated");
       }
     });
 
     return () => {
-      if (timer !== null) clearTimeout(timer);
-      unsubscribe();
+      if (debounceTimerRef.current !== null) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      unsubscribeClient();
       unregisterBridge();
     };
+  });
+
+  // Post-commit prop sync (no cleanup returned, so it never tears down the bridge or cancels
+  // a live debounce timer when `updateLiveVoiceContextMeta` triggers a re-render).
+  const syncNavigation = (node: HTMLSpanElement | null) => {
+    if (!node) return;
+    if (workspaceBlocked && isLiveVoiceSessionActive()) {
+      void stopLiveVoiceSession();
+      return;
+    }
+    const live = getLiveVoiceSnapshot();
+    if (!isLiveVoiceSessionActive(live) || !live.mode) {
+      lastPushedKeyRef.current = "";
+      lastObservedThreadRef.current = activeThreadId;
+      if (debounceTimerRef.current !== null) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      return;
+    }
+    const activeTitle = activeThreadId
+      ? (client.getSnapshot().state.cards[activeThreadId]?.title ?? null)
+      : null;
+    const label = activeTitle ?? activeBotName ?? null;
+    const threadChanged =
+      activeThreadId !== null &&
+      activeThreadId !== lastObservedThreadRef.current &&
+      activeThreadId !== live.activeThreadId;
+    lastObservedThreadRef.current = activeThreadId;
+    if (threadChanged) {
+      schedulePush("thread_switched");
+    }
+    if (label && label !== live.contextLabel) {
+      updateLiveVoiceContextMeta({
+        contextLabel: label,
+        activeThreadId: activeThreadId ?? live.activeThreadId,
+      });
+    }
   };
 
-  const shouldMountOrb = active || snap.state === "error";
+  const shouldMountOrb = isLiveVoiceSessionActive(snap) || snap.state === "error";
 
   return (
     <>
       <span ref={attachCoordinator} hidden aria-hidden="true" />
+      <span ref={syncNavigation} hidden aria-hidden="true" />
       {shouldMountOrb ? (
         <Suspense fallback={null}>
           <LazyLiveVoiceOrbHost onOpenVoiceSettings={onOpenVoiceSettings} />

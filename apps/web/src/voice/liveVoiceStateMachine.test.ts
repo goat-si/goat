@@ -56,7 +56,25 @@ describe("deriveLiveVoiceOrbState", () => {
         inputLevel: 0,
         outputLevel: 0.3,
       }),
+    ).toBe("muted");
+    expect(
+      deriveLiveVoiceOrbState({
+        sessionState: "speaking",
+        muted: false,
+        vadActive: false,
+        inputLevel: 0,
+        outputLevel: 0.3,
+      }),
     ).toBe("assistant_speaking");
+    expect(
+      deriveLiveVoiceOrbState({
+        sessionState: "thinking",
+        muted: false,
+        vadActive: true,
+        inputLevel: 0.3,
+        outputLevel: 0,
+      }),
+    ).toBe("user_speaking");
     expect(
       deriveLiveVoiceOrbState({
         sessionState: "listening",

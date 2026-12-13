@@ -76,11 +76,22 @@ Captured and inspected 8 Light & Dark Chromium screenshots across all 4 mandator
 3. **Expanded Live Voice Orb Stage** (`03-orb-expanded-{light,dark}.png`): Fixed Cycle 1 transparent scrim and mid-transition opacity by adding `--goat2-backdrop-scrim` + click-outside-to-dock, upgrading `LiveVoiceOrbCanvas.tsx` to an atmospheric horizon-gradient fluid sphere with Fresnel depth and specular catchlight, fixing Dark-mode End Call `×` contrast (`#FFFFFF` on `--goat2-danger`), and settling animations before capture. Verified spoken transcripts never touch the composer textarea (`input.value === ""`).
 4. **Docked Draggable Orb + Concurrent Chat** (`04-orb-docked-concurrent-chat-{light,dark}.png`): Refined docked pill to `9999px` floating capsule (`20px` radius when showing confirmation card), verified pointer drag updates `translate3d(...)`, verified Dictate is disabled while Live is active, and verified typing in the composer morphs the primary button to `[↑ Send]` while the Orb remains active.
 
+## Cycle 3 Dual C-Gate Resolutions
+
+Both independent C-Gate reviewers audited `a01a7595460` (`0 P0`, `9 P1` combined across security/lifecycle and UX/design/parity). All P1 findings and key P2 findings were resolved and re-verified:
+- **Async teardown race (`liveVoiceSession.ts`)**: Re-checked `gen !== activeGeneration` immediately after `await activePeer.setRemoteDescription(...)` and `await fetchWsAuthQuery(...)` with `abandonStarted()` cleanup; verified by a new deterministic stop-during-SDP regression test.
+- **Strict untrusted framing (`liveVoiceContext.ts`, `liveVoiceByokChannel.ts`, `liveVoiceSession.ts`)**: Removed `activeBotName` from privileged BYOK instructions; sanitized `branch`, `machine`, `id`, and `needsYou`; introduced `wrapUntrustedWorkspaceContext` (redact + neutralize closing tags + truncate *before* wrapping) across `initialItems`, BYOK `append_context`, and all tool outputs.
+- **Stable React 19 ref callbacks (`LiveVoiceOrbCanvas.tsx`, `LiveVoiceOrbHost.tsx`, `LiveVoiceWorkspaceHost.tsx`)**: Created mount-once ref callbacks via `useState(() => ...)` paired with no-cleanup post-commit prop sync callbacks so `thread_switched` 450ms debounce timers are never cancelled on re-renders, `prefers-reduced-motion: reduce` / Retry redraws/resumes cleanly without resetting `startMs` or `smoothedEnergy`, and live captions auto-scroll whenever tail text grows.
+- **WCAG 2.2 AA End Call contrast & zero raw hex (`liveVoiceOrb.css`)**: Paired `var(--goat2-danger)` with `var(--fg-on-primary)` (`4.82:1` Light, `6.90:1` Dark, `10.0:1` Dark High Contrast).
+- **Mobile state machine alignment (`liveVoiceStateMachine.ts`, `liveVoiceStateMachine.test.ts`)**: Aligned `deriveLiveVoiceOrbState` and `ASSISTANT_SPEAKING_RMS_THRESHOLD = 0.08` 1:1 with the canonical precedence documented above (`error > connecting > muted > user_speaking > assistant_speaking > thinking > listening`).
+- **Host robustness (`realtime/mod.rs`, `realtime/ws.rs`)**: Charged `context_updates` quota only after `try_send` succeeds, aborted timed-out `bridge_task` via `abort_handle.abort()`, and raced `wait_for_cancel` around STT awaits.
+- **UX & keyboard polish (`LiveVoiceOrbHost.tsx`, `liveVoiceByokChannel.ts`, `ComposerVoiceControl.tsx`)**: Docked Expanded stage when opening Voice settings, enabled IME-guarded `Enter`/`Space`/click-to-expand on the Docked drag handle, re-clamped dock height when confirmation card opens, skipped `response.create` after `stay_silent`/`end_call`, kept Escape active in `error` state (cleaning up on dismiss), and guarded Dictation with `effectiveDisabled`.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or base SHA (date) |
 |---|---|---|---|
-| `goat/6bf66cb5` | LiveVoice-Orb-UX lane | Web/Desktop Live Voice Orb, morphing composer, host WS `append_context` + paired-phone Live routes, tests | Base `9c0b9e1923a` (2026-12-14) |
+| `goat/6bf66cb5` | LiveVoice-Orb-UX lane | Web/Desktop Live Voice Orb, morphing composer, host WS `append_context` + paired-phone Live routes, tests | Base `9c0b9e1923a` -> C-Gate R1 `a01a7595460` (2026-12-14) |
 
 ## Verification Proofs
 
@@ -92,11 +103,11 @@ Captured and inspected 8 Light & Dark Chromium screenshots across all 4 mandator
   - `cargo clippy -p goat2-host-speech -p goat2-host-ws --all-targets -- -D warnings` -> PASS (0 warnings, 0 errors).
 - **Web / Monorepo**:
   - `pnpm -r typecheck` -> PASS (0 errors).
-  - `pnpm lint:oxlint` -> PASS (0 warnings, 0 errors across 12,408 files).
-  - `pnpm check:ratchets` -> PASS (0 regressions; `os-side-effect-apis: 0/0`, `react-effect-hooks-justified: <= 395`, `ts-orphan-exports-and-stubs: <= 219`, `file-lines-over-1000: 0/0`).
-  - `pnpm check:i18n` -> PASS (0 problems across 9 locales).
+  - `pnpm lint:oxlint` -> PASS (0 warnings, 0 errors across 12,409 files).
+  - `pnpm check:ratchets` -> PASS (0 regressions; `os-side-effect-apis: 0/0`, `ime-enter-guard-missing: 0/0`, `react-effect-hooks-justified: 395/395`, `ts-orphan-exports-and-stubs: 218/219`, `file-lines-over-1000: 0/0`).
+  - `pnpm check:i18n` -> PASS (0 problems across 9 locales, 11,073 keys).
   - `pnpm --filter @goat2/web build` -> PASS (`LiveVoiceOrbHost` lazy chunk: 26 KB JS + 11 KB CSS).
-  - `pnpm --filter @goat2/web exec vitest run src/voice/liveVoiceStateMachine.test.ts src/voice/liveVoiceSession.test.ts src/voice/ComposerLiveVoiceControl.test.tsx src/composer/ComposerVoiceControl.test.tsx src/composer/V1ThreadComposer.test.tsx src/bot-home/BotChat.test.tsx` -> PASS (68/68).
+  - `pnpm --filter @goat2/web exec vitest run src/voice/liveVoiceStateMachine.test.ts src/voice/liveVoiceSession.test.ts src/voice/ComposerLiveVoiceControl.test.tsx src/composer/ComposerVoiceControl.test.tsx src/composer/V1ThreadComposer.test.tsx src/bot-home/BotChat.test.tsx` -> PASS (70/70).
   - `pnpm --filter @goat2/web exec vitest run --project browser src/voice/LiveVoice.browser.test.tsx src/composer/ComposerPrimaryActionPolish.browser.test.tsx` -> PASS (7/7).
 - **NOT RUN**:
   - `apps/mobile` native iOS/Android builds and simulator E2E (out of scope; owned by parallel `Mobile-LiveVoice-Orb` lane).
@@ -104,4 +115,4 @@ Captured and inspected 8 Light & Dark Chromium screenshots across all 4 mandator
 
 ## Open Gaps
 
-- Run Cycle 3 Independent Dual C-Gate review on committed diff, address any P0/P1 findings, open Ready PR against `goat2` (`0 ci:*` labels), upload all 8 final Light & Dark screenshots via `scripts/pr-evidence-upload.sh`, and watch Fast CI to green.
+- Complete Cycle 3 Dual C-Gate Round 2 confirmation (`continueFrom` on both reviewers), push branch, open Ready PR against `goat2` (`0 ci:*` labels), upload all 8 final Light & Dark screenshots via `scripts/pr-evidence-upload.sh`, and watch Fast CI to green.

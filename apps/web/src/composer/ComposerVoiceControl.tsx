@@ -232,7 +232,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   /** Sends a recording kept after stop; a failure keeps it so the person can try again or discard it. */
   const transcribeHeld = async () => {
     const recording = held.current;
-    if (!recording || phase !== "recorded" || disabled) return;
+    if (!recording || phase !== "recorded" || effectiveDisabled) return;
     held.current = null;
     const current = generation.current;
     setError(null);
@@ -255,7 +255,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   };
 
   const start = async () => {
-    if (phase !== "idle" || disabled) return;
+    if (phase !== "idle" || effectiveDisabled) return;
     const current = ++generation.current;
     const prefs = readVoicePreferences();
     session.current = { locale: voiceLocale(prefs), autoTranscribe: prefs.transcribeAfterStop };
