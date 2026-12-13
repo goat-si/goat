@@ -109,19 +109,7 @@ impl ManagedSlackConvs {
         if map.contains_key(tid) {
             return false;
         }
-        self.write(|c| {
-            c.execute(
-                "INSERT OR IGNORE INTO slack_managed_conversations
-                    (thread_id, connection_id, reply_address_json, notified_seq)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    tid,
-                    conv.connection_id,
-                    serde_json::to_string(&conv.reply_address).unwrap_or_default(),
-                    to_i64(conv.notified_seq)
-                ],
-            )
-        });
+        self.write(|c| upsert(c, tid, &conv));
         map.insert(tid.to_owned(), conv);
         true
     }
@@ -138,20 +126,16 @@ impl ManagedSlackConvs {
     }
 
     /// Moves the thread's read cursor forward after its replies are in the outbox; a lower value
-    /// never moves it back.
+    /// never moves it back. Writes the whole row, so a conversation whose first write failed is
+    /// stored by its first reply.
     pub(super) fn advance(&self, tid: &str, seq: u64) {
         let mut map = self.lock();
         let Some(conv) = map.get_mut(tid).filter(|c| c.notified_seq < seq) else {
             return;
         };
-        self.write(|c| {
-            c.execute(
-                "UPDATE slack_managed_conversations SET notified_seq = ?2
-                 WHERE thread_id = ?1 AND notified_seq < ?2",
-                params![tid, to_i64(seq)],
-            )
-        });
         conv.notified_seq = seq;
+        let conv = conv.clone();
+        self.write(|c| upsert(c, tid, &conv));
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, ManagedSlackConv>> {
@@ -166,6 +150,22 @@ impl ManagedSlackConvs {
             tracing::warn!(%err, "managed Slack conversation not written");
         }
     }
+}
+
+fn upsert(c: &Connection, tid: &str, conv: &ManagedSlackConv) -> rusqlite::Result<usize> {
+    c.execute(
+        "INSERT INTO slack_managed_conversations
+            (thread_id, connection_id, reply_address_json, notified_seq)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(thread_id) DO UPDATE SET
+            notified_seq = MAX(notified_seq, excluded.notified_seq)",
+        params![
+            tid,
+            conv.connection_id,
+            serde_json::to_string(&conv.reply_address).unwrap_or_default(),
+            to_i64(conv.notified_seq)
+        ],
+    )
 }
 
 type Loaded = (
