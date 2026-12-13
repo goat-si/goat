@@ -398,7 +398,46 @@ fn index_rows_with_the_wrong_column_types_are_rebuilt() {
                 "{damage}"
             );
         }
+        assert!(
+            dir.path().join("cards.sqlite.pre-rebuild.bak").is_file(),
+            "{damage}: expected pre-rebuild safety backup of cards.sqlite"
+        );
     }
+}
+
+#[test]
+fn schema_mismatch_captures_pre_rebuild_safety_backup_before_recreating_index() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (store, _) = open(dir.path());
+        populate(&store, 3);
+    }
+    let db_path = dir.path().join("cards.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+    }
+
+    let (store, report) =
+        goat2_thread_store::Store::open(dir.path(), goat2_thread_store::StoreOptions::default())
+            .unwrap();
+    assert!(matches!(
+        report.index,
+        IndexOutcome::Rebuilt { complete: true, .. }
+    ));
+    assert_eq!(store.find(&CardFilter::default()).len(), 3);
+
+    let backup_path = dir.path().join("cards.sqlite.pre-rebuild.bak");
+    assert!(backup_path.is_file(), "pre-rebuild backup must be created");
+    let bak_conn = rusqlite::Connection::open_with_flags(
+        &backup_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let version: i64 = bak_conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 99);
 }
 
 fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {

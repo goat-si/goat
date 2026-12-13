@@ -141,13 +141,22 @@ impl ThreadGroupStore {
     pub fn open(data_dir: &Path) -> Result<Self, ThreadGroupError> {
         let dir = data_dir.join(THREAD_GROUPS_DIR);
         let path = dir.join(GROUPS_FILE);
+        if let Err(error) = goat2_host_kit::durable_fs::sweep_stale_temps_if_pid_dead(
+            &dir,
+            &format!(".{GROUPS_FILE}."),
+            ".tmp",
+        ) {
+            tracing::warn!(%error, "could not sweep stale thread groups temp files");
+        }
         let file = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<FileState>(&bytes) {
                 Ok(file) => file,
                 Err(error) => {
                     let aside = dir.join(format!("{GROUPS_FILE}.unreadable"));
                     tracing::warn!(%error, "thread groups file unreadable; moved aside");
-                    std::fs::rename(&path, &aside).map_err(|e| ThreadGroupError::io(&e))?;
+                    goat2_host_kit::durable_fs::rename_durable(&path, &aside)
+                        .and_then(|()| goat2_host_kit::durable_fs::sync_parent_dir(&dir))
+                        .map_err(|e| ThreadGroupError::io(&e))?;
                     FileState::default()
                 }
             },
@@ -508,7 +517,8 @@ impl ThreadGroupStore {
         std::fs::create_dir_all(&self.dir).map_err(|e| ThreadGroupError::io(&e))?;
         let path = self.dir.join(AUDIT_FILE);
         if std::fs::metadata(&path).is_ok_and(|m| m.len() >= FORCE_STOP_AUDIT_MAX_BYTES) {
-            std::fs::rename(&path, self.dir.join(AUDIT_ROTATED))
+            goat2_host_kit::durable_fs::rename_durable(&path, &self.dir.join(AUDIT_ROTATED))
+                .and_then(|()| goat2_host_kit::durable_fs::sync_parent_dir(&self.dir))
                 .map_err(|e| ThreadGroupError::io(&e))?;
         }
         let mut line = serde_json::to_vec(entry)
@@ -668,21 +678,7 @@ fn move_to(
 
 fn write_atomic(dir: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(
-        ".{GROUPS_FILE}.{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let result = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    goat2_host_kit::durable_fs::write_file_atomic(path, bytes)
 }
 
 #[cfg(test)]
