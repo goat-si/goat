@@ -14,32 +14,28 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use goat2_contracts::{
-    BotId, CommandValue, ProactiveAction, ProactiveActionResult, ProactiveAuditOutcome,
-    ProactiveBotSettings, ProactiveBriefing, ProactiveBriefingItem, ProactiveBriefingKind,
-    ProactiveBriefingStatus, ProactiveDraft, ProactiveLevel, ProactiveProvenance,
-    ProactiveSourceKind, ProactiveStatusSnapshot, ProactiveTriggerKind, ProactiveUrgencyTier,
-    ThreadId,
+    BotId, ProactiveAuditOutcome, ProactiveBotSettings, ProactiveBriefing, ProactiveBriefingItem,
+    ProactiveBriefingKind, ProactiveBriefingStatus, ProactiveDraft, ProactiveLevel,
+    ProactiveProvenance, ProactiveSourceKind, ProactiveStatusSnapshot, ProactiveTriggerKind,
+    ProactiveUrgencyTier, ThreadId,
 };
 use goat2_host_core::core::Host;
 
-use crate::api::{CardUpdate, CommandReply, Reason, command_error};
+use crate::api::CardUpdate;
 
-use super::checkpoint::{ClaimDecision, claim_before_emit, unclaim_cause, verify_fence_now};
-use super::drafts::{
-    is_discord_token_configured, prepare_draft_send, reconcile_slack_draft, send_confirmed_draft,
-    update_discord_passive_token,
-};
+use super::checkpoint::{ClaimDecision, claim_before_emit, verify_fence_now};
+use super::drafts::{is_discord_token_configured, reconcile_slack_draft};
 use super::harvester::{harvest_all_sources, snapshot_recent_open_threads};
 use super::memory_sync::sync_project_memory_cas;
 use super::scheduler::{
     is_quiet_hours_now, local_day_key, missed_today_beyond_grace_firing_id,
     next_morning_briefing_slot, resolve_timezone,
 };
-use super::store::{DedupStatus, ProactiveStore, source_kind_str};
+use super::store::{DedupStatus, ProactiveStore};
 use crate::bot::HostBots;
 
-const MAIN_BOT_ID: &str = "goat";
-const MAX_ITEMS_PER_BRIEFING: usize = 12;
+pub(super) const MAIN_BOT_ID: &str = "goat";
+pub(super) const MAX_ITEMS_PER_BRIEFING: usize = 12;
 const EVENT_COALESCE_WINDOW: Duration = Duration::from_secs(15);
 const ARMED_SLEEP_GUARD: Duration = Duration::from_secs(30);
 
@@ -53,7 +49,7 @@ pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn main_bot_thread_id(host: &Host) -> Option<ThreadId> {
+pub(super) fn main_bot_thread_id(host: &Host) -> Option<ThreadId> {
     host.bot(&BotId::from(MAIN_BOT_ID))
         .map(|b| b.session_thread_id)
 }
@@ -518,273 +514,8 @@ fn build_concise_summary(items: &[ProactiveBriefingItem]) -> String {
     parts.join(" · ")
 }
 
-/// Handles all authenticated owner `ClientFrame::ProactiveAction` requests.
-pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply {
-    let store = ProactiveStore::open(&host.options().data_dir)
-        .map_err(|e| command_error(Reason::Internal, e))?;
-    let now = now_ms();
-
-    match action {
-        ProactiveAction::GetStatus => {
-            let status = build_status_snapshot(host, &store, now)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    status: Some(status),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::ListBriefings { limit } => {
-            let lim = limit.unwrap_or(20);
-            let briefings = store
-                .list_briefings(lim)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            let drafts = store
-                .list_drafts(lim)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            let status = build_status_snapshot(host, &store, now)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    status: Some(status),
-                    briefings: Some(briefings),
-                    drafts: Some(drafts),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::RunNow {
-            force_include_recent,
-        } => {
-            let firing_id = format!("manual:{MAIN_BOT_ID}:{}", uuid::Uuid::new_v4().simple());
-            let (outcome, briefing, message) = run_proactive_cycle(
-                host,
-                &store,
-                ProactiveBriefingKind::MorningBriefing,
-                ProactiveTriggerKind::Manual,
-                firing_id,
-                false,
-                force_include_recent.unwrap_or(false),
-            )
-            .await
-            .map_err(|e| command_error(Reason::Internal, e))?;
-            let status = build_status_snapshot(host, &store, now_ms())
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            let briefings = briefing.map(|b| vec![b]);
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    status: Some(status),
-                    briefings,
-                    run_outcome: Some(outcome),
-                    message: Some(message),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::DismissBriefing { briefing_id } => {
-            store
-                .update_briefing_status(&briefing_id, ProactiveBriefingStatus::Dismissed)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            publish_status_change(host, &store);
-            let status = build_status_snapshot(host, &store, now)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    status: Some(status),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::MarkBriefingRead { briefing_id } => {
-            store
-                .update_briefing_status(&briefing_id, ProactiveBriefingStatus::Read)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            publish_status_change(host, &store);
-            let status = build_status_snapshot(host, &store, now)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    status: Some(status),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::SnoozeItem {
-            cause_key,
-            until_ms,
-        } => {
-            if until_ms <= now {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "untilMs must be in the future",
-                ));
-            }
-            let snoozed = store
-                .snooze_cause(&cause_key, until_ms)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            if snoozed {
-                let _ = unclaim_cause(&host.options().data_dir, MAIN_BOT_ID, &cause_key, now);
-            }
-            publish_status_change(host, &store);
-            let status = build_status_snapshot(host, &store, now)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    status: Some(status),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::MuteSource {
-            kind,
-            source_id,
-            muted,
-        } => {
-            let trimmed = source_id.trim().to_owned();
-            if trimmed.is_empty() {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "sourceId must not be empty",
-                ));
-            }
-            host.settings_store()
-                .update(|s| {
-                    let target = match kind {
-                        ProactiveSourceKind::Threads => &mut s.proactive_bot.muted_projects,
-                        ProactiveSourceKind::Github => &mut s.proactive_bot.muted_repos,
-                        ProactiveSourceKind::Slack | ProactiveSourceKind::Discord => {
-                            &mut s.proactive_bot.muted_channels
-                        }
-                    };
-                    if muted {
-                        if !target.iter().any(|x| x == &trimmed) {
-                            target.push(trimmed.clone());
-                        }
-                    } else {
-                        target.retain(|x| x != &trimmed);
-                    }
-                    s.proactive_bot = s.proactive_bot.clone().normalized();
-                })
-                .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
-            publish_status_change(host, &store);
-            let status = build_status_snapshot(host, &store, now)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    status: Some(status),
-                    message: Some(format!(
-                        "{} {} ({})",
-                        if muted { "Muted" } else { "Unmuted" },
-                        trimmed,
-                        source_kind_str(kind)
-                    )),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::PrepareDraftSend { draft_id } => {
-            let settings = host.settings_store().get().proactive_bot;
-            let challenge = prepare_draft_send(&store, &settings, &draft_id, now)
-                .map_err(|e| command_error(Reason::NotAllowed, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    draft_challenge: Some(challenge),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::SendDraft {
-            draft_id,
-            approval_nonce,
-            expected_channel_id,
-            expected_thread_ts,
-            text,
-            approved_text_sha256,
-        } => {
-            let bot_thread = main_bot_thread_id(host);
-            let draft = send_confirmed_draft(
-                host,
-                &store,
-                bot_thread.as_ref(),
-                &draft_id,
-                &approval_nonce,
-                &expected_channel_id,
-                expected_thread_ts.as_deref(),
-                &text,
-                &approved_text_sha256,
-                now,
-            )
-            .await
-            .map_err(|e| command_error(Reason::NotAllowed, e))?;
-            publish_status_change(host, &store);
-            let status = build_status_snapshot(host, &store, now_ms())
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    status: Some(status),
-                    draft: Some(draft),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::DiscardDraft { draft_id } => {
-            store
-                .discard_draft(&draft_id)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            publish_status_change(host, &store);
-            let status = build_status_snapshot(host, &store, now)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    status: Some(status),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::UpdateDiscordToken { token } => {
-            let configured = update_discord_passive_token(host, token)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            publish_status_change(host, &store);
-            let status = build_status_snapshot(host, &store, now)
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    status: Some(status),
-                    message: Some(if configured {
-                        "Discord passive bot token saved.".into()
-                    } else {
-                        "Discord passive bot token cleared.".into()
-                    }),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-        ProactiveAction::ListAudit { limit } => {
-            let audit = store
-                .list_audit(limit.unwrap_or(50))
-                .map_err(|e| command_error(Reason::Internal, e))?;
-            Ok(CommandValue {
-                proactive: Some(Box::new(ProactiveActionResult {
-                    audit: Some(audit),
-                    ..Default::default()
-                })),
-                ..Default::default()
-            })
-        }
-    }
-}
+mod actions;
+pub use actions::handle_action;
 
 /// Background proactive coordinator loop:
 /// - Reconciles in-flight drafts on startup.
@@ -792,6 +523,10 @@ pub async fn handle_action(host: &Host, action: ProactiveAction) -> CommandReply
 /// - When armed, sleeps up to `min(delta, 30s)` (0 DB/network/token work until due) and coalesces
 ///   `cards_tx` thread events over a 15-second window for contextual nudges.
 pub async fn run_background_loop(host: Host) {
+    run_background_loop_with_clock(host, now_ms).await;
+}
+
+pub(super) async fn run_background_loop_with_clock(host: Host, now_ms: impl Fn() -> i64 + Copy) {
     let Ok(store) = ProactiveStore::open(&host.options().data_dir) else {
         return;
     };
@@ -807,6 +542,8 @@ pub async fn run_background_loop(host: Host) {
     let mut settings_rx = host.settings_store().watch();
     let mut cards_rx = host.subscribe_card_updates();
     let mut pending_nudge_at: Option<tokio::time::Instant> = None;
+    let mut unanswered = super::unanswered::Deadlines::default();
+    let mut rebuild_deadlines = true;
     let mut missed_logged: HashSet<String> = HashSet::new();
     // Bounded exponential retry backoff for non-terminal scheduled failures (`PoolNotPrimary`,
     // transient storage/replication errors) so a due slot never spins in a tight loop.
@@ -816,13 +553,16 @@ pub async fn run_background_loop(host: Host) {
         if shutdown.load(Ordering::Acquire) {
             break;
         }
-        let settings = settings_rx.borrow_and_update().proactive_bot.clone();
+        // Only changed() marks a version seen. A card winning select at the same
+        // time as an unmute must not consume the settings wake and lose the rebuild.
+        let settings = settings_rx.borrow().proactive_bot.clone();
         let now = now_ms();
 
         // 0-Hz park when disabled or indefinitely paused.
         if !settings.enabled || settings.proactivity_level == ProactiveLevel::Off || settings.paused
         {
             pending_nudge_at = None;
+            rebuild_deadlines = true;
             slot_backoff = None;
             tokio::select! {
                 _ = wake.notified() => {}
@@ -833,6 +573,19 @@ pub async fn run_background_loop(host: Host) {
             }
             continue;
         }
+
+        // Rebuild once on activation, resume, settings changes and missed card events.
+        // While armed, only changed threads and due pages require a fold read.
+        let next_request = if super::unanswered::enabled(&settings, now) {
+            if rebuild_deadlines {
+                unanswered.reset(&host, now);
+                rebuild_deadlines = false;
+            }
+            unanswered.tick(&host, &store, now_ms).await
+        } else {
+            rebuild_deadlines = true;
+            None
+        };
 
         // Check if today's slot was missed beyond half-period grace and log once quietly.
         if let Some(missed_fid) =
@@ -929,7 +682,10 @@ pub async fn run_background_loop(host: Host) {
         });
         let next_schedule_ms = backoff_ms
             .or_else(|| slot.as_ref().map(|s| (s.due_at_ms - now).max(100) as u64))
-            .or(pause_remaining_ms);
+            .or(pause_remaining_ms)
+            .into_iter()
+            .chain(next_request.map(|at| at.saturating_sub(now_ms()).max(100) as u64))
+            .min();
         let sleep_dur = match (
             next_schedule_ms,
             pending_nudge_at.map(|t| t.saturating_duration_since(tokio::time::Instant::now())),
@@ -945,12 +701,23 @@ pub async fn run_background_loop(host: Host) {
         };
 
         tokio::select! {
-            _ = wake.notified() => {}
+            _ = wake.notified() => { rebuild_deadlines = true; }
             res = settings_rx.changed() => {
                 if res.is_err() { break; }
+                rebuild_deadlines = true;
                 publish_status_change(&host, &store);
             }
             card_evt = cards_rx.recv() => {
+                if !rebuild_deadlines {
+                    match &card_evt {
+                        Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card)) => {
+                            unanswered.changed(card, now_ms());
+                        }
+                        Ok(CardUpdate::Removed {thread_id, ..}) => unanswered.remove(thread_id),
+                        Ok(CardUpdate::Reset(_)) | Err(_) => rebuild_deadlines = true,
+                        _ => {}
+                    }
+                }
                 if let Ok(CardUpdate::Changed(card)) = card_evt
                     && settings.contextual_nudges_enabled
                     && settings.proactivity_level != ProactiveLevel::BriefingsOnly

@@ -1,0 +1,206 @@
+use super::*;
+
+fn sample_item(cause_key: &str) -> ProactiveBriefingItem {
+    ProactiveBriefingItem {
+        cause_key: cause_key.into(),
+        source_kind: ProactiveSourceKind::Github,
+        urgency: ProactiveUrgencyTier::Nudge,
+        title: "CI failed on PR #42".into(),
+        summary: "Check linux-fast failed".into(),
+        source_label: "goat-si/goat #42".into(),
+        mute_source_id: "goat-si/goat".into(),
+        updated_at_ms: 1_000,
+        thread_id: None,
+        external_url: Some("https://github.com/goat-si/goat/pull/42".into()),
+        repo: Some("goat-si/goat".into()),
+        project_id: None,
+        draft_id: None,
+        why_surfaced: "CI failure on open PR".into(),
+    }
+}
+
+#[test]
+fn dedup_snooze_and_deferred_state_machine() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ProactiveStore::open(dir.path()).expect("open");
+
+    let item = sample_item("pr_ci:goat-si/goat#42:sha1");
+    assert!(
+        store
+            .record_candidate(&item, "goat-si/goat#42", "sha1", DedupStatus::Active, 1000)
+            .expect("record")
+    );
+    // Same cause_key is ignored on duplicate arrival.
+    assert!(
+        !store
+            .record_candidate(&item, "goat-si/goat#42", "sha1", DedupStatus::Active, 2000)
+            .expect("dup")
+    );
+
+    // Snooze until 5000.
+    assert!(store.snooze_cause(&item.cause_key, 5000).expect("snooze"));
+    assert!(
+        store
+            .list_pending_candidates(true, 10)
+            .expect("list")
+            .is_empty()
+    );
+
+    // Not yet expired at 4999.
+    assert_eq!(store.wake_expired_snoozes(4999).expect("wake"), 0);
+    assert!(
+        store
+            .list_pending_candidates(true, 10)
+            .expect("list")
+            .is_empty()
+    );
+
+    // Expired at 5000: wakes once back to active.
+    assert_eq!(store.wake_expired_snoozes(5000).expect("wake"), 1);
+    let pending = store.list_pending_candidates(true, 10).expect("list");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].status, DedupStatus::Active);
+}
+
+#[test]
+fn draft_one_shot_approval_nonce_and_payload_binding() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = ProactiveStore::open(dir.path()).expect("open");
+    let briefing = ProactiveBriefing {
+        id: "brf_1".into(),
+        bot_id: "goat".into(),
+        kind: ProactiveBriefingKind::MorningBriefing,
+        trigger_kind: ProactiveTriggerKind::Manual,
+        firing_id: "manual:1".into(),
+        created_at_ms: 1000,
+        title: "Morning Briefing".into(),
+        summary: "1 item".into(),
+        items: vec![sample_item("slack:C1:1700.1")],
+        provenance: ProactiveProvenance {
+            trigger_kind: ProactiveTriggerKind::Manual,
+            firing_id: "manual:1".into(),
+            evaluated_at_ms: 1000,
+            timezone: "UTC".into(),
+            sources_scanned: vec!["slack".into()],
+            incomplete_sources: Vec::new(),
+            token_cost_est: 0,
+            late_catch_up: false,
+        },
+        status: ProactiveBriefingStatus::Unread,
+        token_cost_est: 0,
+    };
+    let draft = ProactiveDraft {
+        id: "drf_1".into(),
+        briefing_id: "brf_1".into(),
+        platform: ProactiveDraftPlatform::Discord,
+        connection_id: "discord-passive".into(),
+        channel_id: "123456789".into(),
+        channel_name: "#ops".into(),
+        thread_ts: None,
+        reply_to_message_id: Some("999".into()),
+        author_label: "alice".into(),
+        source_excerpt: "Can you check deploy?".into(),
+        draft_text: "Looking into it now.".into(),
+        status: ProactiveDraftStatus::Pending,
+        external_message_id: None,
+        error_message: None,
+        created_at_ms: 1000,
+        spent_at_ms: None,
+    };
+    assert!(
+        store
+            .insert_briefing_atomic(&briefing, &[draft], 1000)
+            .expect("insert")
+    );
+    // Duplicate firing_id is rejected idempotently.
+    assert!(
+        !store
+            .insert_briefing_atomic(&briefing, &[], 1000)
+            .expect("dup firing")
+    );
+
+    let challenge = store.prepare_draft_send("drf_1", 2000).expect("prepare");
+    let text = "Edited reply: checking now.";
+    let digest = sha256_hex(text.as_bytes());
+
+    // Wrong payload digest fails closed.
+    assert!(
+        store
+            .claim_draft_for_send(
+                "drf_1",
+                &challenge.approval_nonce,
+                "123456789",
+                None,
+                text,
+                "0000",
+                "proactive-draft:drf_1",
+                2500
+            )
+            .is_err()
+    );
+    // Wrong channel fails closed.
+    assert!(
+        store
+            .claim_draft_for_send(
+                "drf_1",
+                &challenge.approval_nonce,
+                "999999999",
+                None,
+                text,
+                &digest,
+                "proactive-draft:drf_1",
+                2500
+            )
+            .is_err()
+    );
+    // Expired nonce fails closed.
+    assert!(
+        store
+            .claim_draft_for_send(
+                "drf_1",
+                &challenge.approval_nonce,
+                "123456789",
+                None,
+                text,
+                &digest,
+                "proactive-draft:drf_1",
+                challenge.expires_at_ms + 1
+            )
+            .is_err()
+    );
+    // Exact match succeeds once.
+    let claimed = store
+        .claim_draft_for_send(
+            "drf_1",
+            &challenge.approval_nonce,
+            "123456789",
+            None,
+            text,
+            &digest,
+            "proactive-draft:drf_1",
+            2500,
+        )
+        .expect("claim");
+    assert_eq!(claimed.draft.status, ProactiveDraftStatus::Sending);
+
+    // Second attempt fails with draft_already_spent.
+    let second = store.claim_draft_for_send(
+        "drf_1",
+        &challenge.approval_nonce,
+        "123456789",
+        None,
+        text,
+        &digest,
+        "proactive-draft:drf_1",
+        2600,
+    );
+    assert!(second.unwrap_err().contains("draft_already_spent"));
+
+    // Startup crash recovery marks in-flight Discord draft as ambiguous (never retries).
+    store.recover_inflight_drafts_on_startup().expect("recover");
+    let after = store
+        .get_draft_record("drf_1")
+        .expect("get")
+        .expect("exists");
+    assert_eq!(after.draft.status, ProactiveDraftStatus::Ambiguous);
+}
