@@ -182,6 +182,55 @@ async fn partial_commit_without_conflicts_resets_prestaged_entries() {
     assert_eq!(git_ok(&work, &["diff", "--cached", "--name-only"]), "");
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn partial_commit_with_a_locked_file_preserves_the_staged_version() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let (_dir, work) = init_repo(&[]);
+    std::fs::write(work.join("b.txt"), "staged version\n").unwrap();
+    git_ok(&work, &["add", "b.txt"]);
+    std::fs::write(work.join("b.txt"), "different working copy\n").unwrap();
+    let selected = work.join("c.txt");
+    std::fs::write(&selected, "selected edit\n").unwrap();
+    let head = git_ok(&work, &["rev-parse", "HEAD"]);
+    let index_tree = git_ok(&work, &["write-tree"]);
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&selected)
+        .unwrap();
+    assert!(std::fs::read(&selected).is_err());
+
+    let failure = run_stacked_action(
+        &Git::default(),
+        &NoPrDriver,
+        commit_input(&work, &["c.txt"]),
+    )
+    .await
+    .expect_err("staging the locked path must fail");
+    assert!(matches!(failure.error, GitActionError::GitFailed(_)));
+    assert_eq!(git_ok(&work, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git_ok(&work, &["write-tree"]), index_tree);
+    assert_eq!(git_ok(&work, &["show", ":b.txt"]), "staged version");
+
+    drop(lock);
+    run_stacked_action(
+        &Git::default(),
+        &NoPrDriver,
+        commit_input(&work, &["c.txt"]),
+    )
+    .await
+    .map_err(|failure| failure.error)
+    .expect("the same selection can be committed after releasing the file");
+    assert_eq!(git_ok(&work, &["show", "HEAD:c.txt"]), "selected edit");
+    assert_eq!(git_ok(&work, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(
+        std::fs::read_to_string(work.join("b.txt")).unwrap(),
+        "different working copy\n"
+    );
+}
+
 /// v1 commitOperationHeads.ts:5: a cherry-pick sequence whose CHERRY_PICK_HEAD was already
 /// committed still has `sequencer/`, and a partial commit would break it.
 #[tokio::test]

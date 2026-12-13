@@ -52,72 +52,12 @@ pub(super) async fn run_commit_step(
                         return Err(steps.fail(err));
                     }
                 };
-            let has_head = git
-                .run(
-                    "git_actions.has_head",
-                    repo_root,
-                    &["rev-parse", "--verify", "--quiet", "HEAD"],
-                    GitOptions {
-                        allow_non_zero_exit: true,
-                        env: non_interactive_env(),
-                        timeout: Some(QUICK_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(map_git_error)
-                .map(|o| o.success());
-            let has_head = match has_head {
-                Ok(v) => v,
-                Err(err) => {
-                    return Err(steps.fail(err));
-                }
-            };
-            let reset_args: &[&str] = if has_head {
-                &["reset", "--quiet"]
+            let staged = if keep_unselected_conflicts {
+                stage_paths(git, repo_root, paths, &[], non_interactive_env()).await
             } else {
-                &["read-tree", "--empty"]
+                replace_index_with_selection(git, repo_root, paths).await
             };
-            if !keep_unselected_conflicts
-                && let Err(err) = git
-                    .run(
-                        "git_actions.reset_index_for_selected",
-                        repo_root,
-                        reset_args,
-                        GitOptions {
-                            env: non_interactive_env(),
-                            timeout: Some(QUICK_TIMEOUT),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map_err(map_git_error)
-            {
-                return Err(steps.fail(err));
-            }
-            // Literal repo-top pathspecs over NUL-delimited stdin: zero pathspec magic evaluation.
-            let nul_paths = paths.join("\0");
-            if let Err(err) = git
-                .run(
-                    "git_actions.stage_paths",
-                    repo_root,
-                    &[
-                        "--literal-pathspecs",
-                        "add",
-                        "-A",
-                        "--pathspec-from-file=-",
-                        "--pathspec-file-nul",
-                    ],
-                    GitOptions {
-                        env: non_interactive_env(),
-                        stdin: Some(nul_paths),
-                        timeout: Some(QUICK_TIMEOUT),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(map_git_error)
-            {
+            if let Err(err) = staged {
                 return Err(steps.fail(err));
             }
         } else if let Err(err) = git
@@ -218,5 +158,119 @@ pub(super) async fn run_commit_step(
             };
         }
     }
+    Ok(())
+}
+
+async fn replace_index_with_selection(
+    git: &Git,
+    repo_root: &Path,
+    paths: &[String],
+) -> Result<(), GitActionError> {
+    let has_head = git
+        .run(
+            "git_actions.has_head",
+            repo_root,
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: non_interactive_env(),
+                timeout: Some(QUICK_TIMEOUT),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(map_git_error)?
+        .success();
+
+    // Seed a private index as in v1's prepareCommitContext. A failed git add (for example,
+    // an exclusive Windows file handle) must leave unrelated staged entries in the real index.
+    let tmp = tempfile::tempdir().map_err(|_| {
+        GitActionError::GitFailed("Could not prepare the selected Git files.".into())
+    })?;
+    let mut env = non_interactive_env();
+    env.push((
+        "GIT_INDEX_FILE".to_owned(),
+        tmp.path().join("index").to_string_lossy().into_owned(),
+    ));
+    let options = || GitOptions {
+        env: env.clone(),
+        timeout: Some(QUICK_TIMEOUT),
+        ..Default::default()
+    };
+    git.run(
+        "git_actions.prepare_selected_index",
+        repo_root,
+        &[
+            "-c",
+            "core.splitIndex=false",
+            "read-tree",
+            if has_head { "HEAD" } else { "--empty" },
+        ],
+        options(),
+    )
+    .await
+    .map_err(map_git_error)?;
+    stage_paths(
+        git,
+        repo_root,
+        paths,
+        &["-c", "core.splitIndex=false"],
+        env.clone(),
+    )
+    .await?;
+    let tree = git
+        .run(
+            "git_actions.write_selected_tree",
+            repo_root,
+            &["-c", "core.splitIndex=false", "write-tree"],
+            options(),
+        )
+        .await
+        .map_err(map_git_error)?
+        .stdout;
+    git.run(
+        "git_actions.install_selected_index",
+        repo_root,
+        &["read-tree", "--reset", tree.trim()],
+        GitOptions {
+            env: non_interactive_env(),
+            timeout: Some(QUICK_TIMEOUT),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(map_git_error)?;
+    Ok(())
+}
+
+async fn stage_paths(
+    git: &Git,
+    repo_root: &Path,
+    paths: &[String],
+    config: &[&str],
+    env: Vec<(String, String)>,
+) -> Result<(), GitActionError> {
+    // Literal repo-top pathspecs over NUL-delimited stdin.
+    let mut args = config.to_vec();
+    args.extend([
+        "--literal-pathspecs",
+        "add",
+        "-A",
+        "--pathspec-from-file=-",
+        "--pathspec-file-nul",
+    ]);
+    git.run(
+        "git_actions.stage_paths",
+        repo_root,
+        &args,
+        GitOptions {
+            env,
+            stdin: Some(paths.join("\0")),
+            timeout: Some(QUICK_TIMEOUT),
+            ..Default::default()
+        },
+    )
+    .await
+    .map_err(map_git_error)?;
     Ok(())
 }
