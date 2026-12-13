@@ -92,6 +92,7 @@ function fakeHelper(behavior: "ready" | "silent" | "stale-marker" | "spawn-fails
             if (text === "go " + String(pid)) await writeFile(readyPath, behavior === "busy" ? "busy " + String(pid) : String(pid)).catch(() => undefined);
             return;
           }
+          // discipline-allow: test-fixed-sleep bounded poll for GOAT's go file (2 s deadline), not a fixed wait before a read
           await new Promise((resolveDelay) => setTimeout(resolveDelay, 10));
         }
       })();
