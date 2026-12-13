@@ -829,3 +829,18 @@ it("reopens the @ bot tray after picking a bot and then clearing externally or b
   await act(async () => editor.props?.onChangeText("@"));
   expect(trayRows(chat.container)).toContain("Tag bot @셔플");
 });
+
+it("keeps one primary slot and the typed draft while a live call owns the microphone", async () => {
+  const chat = await draw();
+  expect(chat.button("Send message")).toBeNull();
+  const live = chat.button("Start live voice");
+  expect(live?.disabled).toBe(false);
+  await act(async () => live?.click());
+  expect(chat.button("Open live voice")).not.toBeNull();
+  await typeIntoBox("Still typing");
+  expect(chat.button("Open live voice")).toBeNull();
+  expect(chat.box()?.value).toBe("Still typing");
+  expect(chat.box()?.readOnly).toBe(false);
+  await act(async () => chat.button("Send message")?.click());
+  expect(chat.sent).toHaveBeenCalledOnce();
+});
