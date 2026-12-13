@@ -33,6 +33,10 @@ export function botInputNotice(input: {
     const answer = delivery.exec(text.replace(/\r\n/g, "\n"));
     return { kind: "answer", summary: answer ? answerSummary(answer[1] ?? "") : "" };
   }
+  // Linked-agent notes predate attribution. A pasted tools note in a person's own input
+  // is ordinary text, while provider echoes can contain the engine-only wrapper.
+  if (!internal && input.createdBy === "user" && input.creationSource !== "provider" &&
+    !text.startsWith("[GOAT: the agent in GOAT thread ")) return null;
   if (input.createdBy === "agent" || input.senderThreadId != null || input.creationSource === "mcp" ||
     senderNote.test(text) || (internal && /<goat_skill\b/.test(text)) ||
     (input.creationSource === "provider" && /^<goat_skill\s/.test(text))) {

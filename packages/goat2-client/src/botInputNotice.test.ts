@@ -33,3 +33,8 @@ it("recognizes legacy provider wrappers without attributing the report to a huma
     expect(botInputNotice({ text, createdBy: "user", creationSource: "provider" })).toEqual({ kind: "update" });
   }
 });
+
+it.each(["web", "mobile"])("preserves a person's paste of the tools note on %s", (creationSource) => {
+  const text = "[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]\n\nPlease explain this.";
+  expect(botInputNotice({ text, createdBy: "user", creationSource })).toBeNull();
+});

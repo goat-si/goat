@@ -40,13 +40,14 @@ interface MessageFields {
   readonly role?: string;
   readonly text?: string;
   readonly createdBy?: string;
+  readonly creationSource?: string;
   readonly senderThreadId?: string;
 }
 
 // Internal inputs may be queued or starting before reaching the timeline.
 export function isBotChatDraft(input: import("@goat2/contracts-rs").QueuedInput) {
   const source = input.source.kind;
-  const createdBy = source === "system" ? "system" : source === "child" ? "agent" : input.createdBy;
+  const createdBy = source === "system" ? "system" : source === "child" ? "agent" : input.createdBy ?? "user";
   return botInputNotice({ ...input, createdBy }) === null;
 }
 

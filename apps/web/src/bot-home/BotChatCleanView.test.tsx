@@ -339,3 +339,17 @@ it.each(["Inbox", "Bot chat"])("closes a runless bot ask answered through %s wit
   expect(transport.sent.filter((frame) => frame.type === "resolve_request")).toHaveLength(surface === "Inbox" ? 0 : 1);
   expect(transport.sent.some((f) => f.type === "send_input")).toBe(false);
 });
+
+it("leaves a person's pasted tools preamble in their own Bot message", async () => {
+  teardown.push(installTimelineDomShims());
+  const card = makeBotCard(THREAD);
+  const { transport, client } = connectedClient(card);
+  const mounted = mountWithHost(client, <BotChat bot={botRow(card)} onOpenTask={vi.fn()} />);
+  teardown.push(mounted.unmount);
+  await flush();
+  const text = "[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]\n\nExplain this preamble.";
+  act(() => emitLines(transport, THREAD, [accepted(1, "paste", text), started(2, "run", ["paste"])]));
+  await flush();
+  expect(mounted.host.querySelector('[data-message-role="user"]')?.textContent).toContain("Explain this preamble.");
+  expect(mounted.host.textContent).not.toContain("Update from another thread");
+});

@@ -607,7 +607,7 @@ export function buildGoatBotTimeline(input: {
     if (item.type === "user_message") {
       const notice = botInputNotice(item);
       if (notice) {
-        if (notice.kind !== "hidden") {
+        if (input.taskId == null && notice.kind !== "hidden") {
           committed.push({
             kind: "event",
             id: item.id,

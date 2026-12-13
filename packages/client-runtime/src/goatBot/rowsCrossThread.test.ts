@@ -164,3 +164,14 @@ it("shows system deliveries as compact events and leaves the same human text alo
     "Answered · Single line · Mobile too", "Update from another thread", "Update from another thread",
   ]);
 });
+
+it("never copies a main chat answer or agent notice into a task sharing that history", () => {
+  const at = "2026-10-12T12:00:00Z";
+  const visibleTurnItems = rowsOf([
+    { ...user("answer", at, "Decision answered: Detail\nDecision id: decision:t:r\nAnswer: Main only\nAnswered by: the person"), createdBy: "system" },
+    { ...user("agent", at, "update"), createdBy: "agent" },
+  ]);
+  const input = { visibleTurnItems, pendingInputs: [], readers: readers() };
+  expect(buildGoatBotTimeline(input).filter((row) => row.kind === "event")).toHaveLength(2);
+  expect(buildGoatBotTimeline({ ...input, taskId: "unrelated" })).toEqual([]);
+});
