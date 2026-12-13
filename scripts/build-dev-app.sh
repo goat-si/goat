@@ -1146,44 +1146,40 @@ codesign --verify --deep --strict "$APP"
 # Stage 2 (P14-7): run the Stage 1 signed, fused app once with GOAT2_WARM_COMPILE_CACHE=prepare
 # (normal Electron main process; RunAsNode stays off, never ELECTRON_RUN_AS_NODE) to build
 # Contents/Resources/node-compile-cache/ before Stage 3 seals it into _CodeSignature/CodeResources.
+# The run needs no window server: it also works from SSH (Background session), as on the remote build Mac.
 PREPARED_COMPILE_CACHE=0
 if [[ -f apps/desktop/scripts/prepare-compile-cache.ts ]] && grep -q -- 'isMainModule' apps/desktop/scripts/prepare-compile-cache.ts; then
-  MAC_SESSION="$(launchctl managername 2>/dev/null || echo unknown)"
-  if [[ "$CHANNEL" == "dev" && "$MAC_SESSION" != "Aqua" ]]; then
-    echo "==> Stage 2: compile cache prepare skipped for Dev in non-Aqua session ($MAC_SESSION); first launch will warm"
+  echo "==> Stage 2: preparing main-process compile cache (GOAT2_WARM_COMPILE_CACHE=prepare)"
+  if [[ -f "$ELECTRON_PKG/dist/version" ]]; then
+    ELECTRON_VERSION="$(tr -d '[:space:]' < "$ELECTRON_PKG/dist/version")"
   else
-    echo "==> Stage 2: preparing main-process compile cache (GOAT2_WARM_COMPILE_CACHE=prepare)"
-    if [[ -f "$ELECTRON_PKG/dist/version" ]]; then
-      ELECTRON_VERSION="$(tr -d '[:space:]' < "$ELECTRON_PKG/dist/version")"
-    else
-      ELECTRON_VERSION="$(node -p 'require(process.argv[1]).version' "$ELECTRON_PKG/package.json")"
-    fi
-    PREPARE_RC=0
-    PREPARE_OUT="$(node apps/desktop/scripts/prepare-compile-cache.ts \
-      --platform darwin --arch arm64 \
-      --app "$APP" --exe "$APP_NAME" \
-      --version "$APP_VERSION" --commit "$COMMIT" \
-      --electron-version "$ELECTRON_VERSION")" || PREPARE_RC=$?
-    # Unregister the staged build bundle even on failure so LaunchServices never routes deep links to build/goat2-<channel>.
-    LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-    if [[ -x "$LSREGISTER" ]]; then
-      "$LSREGISTER" -u "$APP" >/dev/null 2>&1 || true
-    fi
-    [[ -n "$PREPARE_OUT" ]] && printf '%s\n' "$PREPARE_OUT"
-    if [[ $PREPARE_RC -ne 0 ]]; then
-      exit "$PREPARE_RC"
-    fi
-    if [[ "$PREPARE_OUT" == *"prepared compile cache: "*" entries"* ]]; then
-      PREPARED_COMPILE_CACHE=1
-    elif [[ "$PREPARE_OUT" == *"prepared compile cache skipped:"* ]]; then
-      if [[ "$CHANNEL" != "dev" ]]; then
-        echo "Stage 2 compile cache prepare was skipped for $APP_NAME ($CHANNEL): release builds require a native arm64 prepared cache" >&2
-        exit 1
-      fi
-    else
-      echo "Stage 2 compile cache prepare produced unexpected output: $PREPARE_OUT" >&2
+    ELECTRON_VERSION="$(node -p 'require(process.argv[1]).version' "$ELECTRON_PKG/package.json")"
+  fi
+  PREPARE_RC=0
+  PREPARE_OUT="$(node apps/desktop/scripts/prepare-compile-cache.ts \
+    --platform darwin --arch arm64 \
+    --app "$APP" --exe "$APP_NAME" \
+    --version "$APP_VERSION" --commit "$COMMIT" \
+    --electron-version "$ELECTRON_VERSION")" || PREPARE_RC=$?
+  # Unregister the staged build bundle even on failure so LaunchServices never routes deep links to build/goat2-<channel>.
+  LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  if [[ -x "$LSREGISTER" ]]; then
+    "$LSREGISTER" -u "$APP" >/dev/null 2>&1 || true
+  fi
+  [[ -n "$PREPARE_OUT" ]] && printf '%s\n' "$PREPARE_OUT"
+  if [[ $PREPARE_RC -ne 0 ]]; then
+    exit "$PREPARE_RC"
+  fi
+  if [[ "$PREPARE_OUT" == *"prepared compile cache: "*" entries"* ]]; then
+    PREPARED_COMPILE_CACHE=1
+  elif [[ "$PREPARE_OUT" == *"prepared compile cache skipped:"* ]]; then
+    if [[ "$CHANNEL" != "dev" ]]; then
+      echo "Stage 2 compile cache prepare was skipped for $APP_NAME ($CHANNEL): release builds require a native arm64 prepared cache" >&2
       exit 1
     fi
+  else
+    echo "Stage 2 compile cache prepare produced unexpected output: $PREPARE_OUT" >&2
+    exit 1
   fi
 else
   echo "==> Stage 2: $COMMIT predates the macOS prepare-compile-cache CLI: skipping"

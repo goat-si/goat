@@ -64,7 +64,8 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
     `GOAT2_*`, 60 s app cap / 120 s packager timeout), verifying 1:1 8-hex CRC32 entries against `app.asar/dist/*.js`
     and 0 stray files. `nodePreparedFs.copyFile` sets `0644` so shipped cache files are world-readable inside
     `/Applications/*.app`. Unregisters the staged bundle from LaunchServices (`lsregister -u`) even on failure. Dev
-    builds in non-Aqua sessions (e.g. remote SSH) print a named skip; Nightly/Stable require Aqua and fail closed.
+    The run needs no window server, so it runs in every session (the remote build Mac builds over SSH, a Background
+    session); a skipped run (no native arm64) fails Nightly/Stable, while Dev goes on and warms at first launch.
     `enablePreparingCompileCache` now allows `darwin` while still refusing unpackaged apps, already-prepared apps, and
     notarized/stapled bundles (`Contents/CodeResources`).
   - Stage 3: Final re-sign sealing `Contents/Resources/node-compile-cache/` into `_CodeSignature/CodeResources`
@@ -91,6 +92,7 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | goat/8b1ec375 | P14-7 lane (Opus 5.5) | code, tests, PROVENANCE, devlog | see the PR (2026-12-13) |
+| goat/c84077fa | P14-7 macOS lane (Opus 5.5) | macOS 3-stage hook, release checks, tests, devlog | see the PR (2026-12-13) |
 
 ## Verification Proofs
 
@@ -129,6 +131,11 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
   - Read-only launch (`chmod -R a-w`, `GOAT2_WARM_COMPILE_CACHE=1`, `NODE_DEBUG_NATIVE=COMPILE_CACHE`): `prepared: 14 linked, 0 copied, 0 present`,
     14/14 accepted, 0 rejected, `.ready` written into per-user `~/Library/Caches/<bundleId>/node-compile-cache/<version>`,
     0 bytes written to `.app`, and `codesign --verify --deep --strict` still passed after launch.
+  - Stage 2 from an SSH (Background) session on the same Mac (`launchctl managername` = `Background`): 14 entries in
+    2 s, Stage 3 re-sign and `codesign --verify --deep --strict` passed, so the hook runs where the remote build Mac
+    builds. Observed in both sessions: macOS keeps preferences per account (`cfprefsd`), so StoreKit writes
+    `SKPurchaseIntentUpdatesLastChecked` into the build account's `~/Library/Preferences/<bundleId>.plist`;
+    neither `CFFIXED_USER_HOME` nor `__CFPREFERENCES_AVOID_DAEMON=1` redirects it (gap 6).
 - Gates on the final head are listed in the PR description.
 
 NOT RUN: Developer ID hardened-runtime Stage 1/3 signing and notarization on a release runner (requires release keychain/notary profile).
@@ -137,6 +144,10 @@ tested only).
 NOT RUN: the release workflows themselves (tag or dispatch only).
 NOT RUN: `index_refresh_tests` on Linux and macOS (no Rust toolchain changes in the macOS compile-cache slice).
 NOT RUN: `scripts/release/*.test.ts` in Fast CI (those suites require `node_modules` for `@electron/fuses`; they ran locally with 0 failures, while `apps/desktop/src/runtime/compileCache.test.ts` and `apps/desktop/scripts/prepare-compile-cache.test.ts` both run in Fast CI).
+Base failure, not changed here: `scripts/test-dev-app-signing-preflight.sh` fails the same 6 cases (51 pass) on base
+`ab4dc06082` and on this branch. Four expect the old `GOAT2_ELECTRON_RUN_AS_NODE` policy (`e3500f3a4007` changed
+`build-dev-app.sh` to "unset or 0" without the harness); two are Nightly key-source and `gh` PATH cases. Updating
+those expectations needs the coordinator.
 
 ## Open Gaps
 
@@ -149,6 +160,8 @@ NOT RUN: `scripts/release/*.test.ts` in Fast CI (those suites require `node_modu
    no AppImage today; do the same if one ships.
 5. P3 (C-Gate review 2): a synchronous refresh killed at its 5-minute bound, or by a dropped creation, can leave
    `index.lock` in the new worktree; remove it only when it was created after the refresh started.
+6. P3: a macOS prepare run leaves one StoreKit timestamp key in the build account's preferences for the app's bundle
+   id (the app writes the same key on any launch). Environment isolation cannot redirect `cfprefsd`.
 
 ## C-Gate
 
