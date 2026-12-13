@@ -1210,6 +1210,61 @@ fn pre_migration_sqlite_safety_backup_captures_v3_snapshot_and_sweeps_stale_temp
     drop(bak_conn);
     drop(migrated);
 
+    // Retry with an already-existing regular `.pre-v4.bak` preserves the original snapshot
+    // (never clobbering it with a later state).
+    let original_bak_bytes = std::fs::read(&backup_path).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE artifacts_v3_retry (
+                 artifact_id TEXT PRIMARY KEY NOT NULL,
+                 title TEXT NOT NULL,
+                 kind TEXT NOT NULL,
+                 status TEXT NOT NULL,
+                 project_id TEXT,
+                 thread_id TEXT,
+                 latest_version INTEGER NOT NULL,
+                 latest_version_id TEXT NOT NULL,
+                 capabilities_json TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL,
+                 updated_at_ms INTEGER NOT NULL,
+                 origin TEXT NOT NULL DEFAULT 'local'
+             ) STRICT;
+             INSERT INTO artifacts_v3_retry SELECT artifact_id, 'mutated-title', kind, status, project_id, thread_id, latest_version, latest_version_id, capabilities_json, created_at_ms, updated_at_ms, origin FROM artifacts;
+             DROP TABLE artifacts;
+             ALTER TABLE artifacts_v3_retry RENAME TO artifacts;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+    }
+    let retried = open(dir.path());
+    assert_eq!(
+        std::fs::read(&backup_path).unwrap(),
+        original_bak_bytes,
+        "existing regular pre-migration backup must not be clobbered on retry"
+    );
+    drop(retried);
+
+    // A symlink at the pre-migration backup path must be refused fail-closed.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&backup_path).unwrap();
+        let decoy = dir.path().join("decoy.txt");
+        std::fs::write(&decoy, b"decoy").unwrap();
+        std::os::unix::fs::symlink(&decoy, &backup_path).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch("PRAGMA user_version = 3;").unwrap();
+        }
+        assert_eq!(
+            ArtifactStore::open(config(dir.path())).unwrap_err().code,
+            Code::IoError
+        );
+        assert_eq!(std::fs::read(&decoy).unwrap(), b"decoy");
+        std::fs::remove_file(&backup_path).unwrap();
+    }
+
     // SchemaTooNew must refuse completely untouched without sweeping temps.
     let newer_tmp = root.join(".artifacts.sqlite.99999992.keepme.tmp");
     std::fs::write(&newer_tmp, b"untouched").unwrap();

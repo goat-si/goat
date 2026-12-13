@@ -150,7 +150,9 @@ function parseEmbeddedPid(entryName: string, prefix: string): number | null {
   const middle = entryName.slice(prefix.length, -".tmp".length);
   const dotIndex = middle.indexOf(".");
   if (dotIndex <= 0) return null;
-  const parsed = Number(middle.slice(0, dotIndex));
+  const pidToken = middle.slice(0, dotIndex);
+  if (!/^\d+$/u.test(pidToken)) return null;
+  const parsed = Number(pidToken);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 

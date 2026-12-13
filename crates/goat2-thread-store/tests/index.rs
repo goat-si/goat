@@ -440,6 +440,44 @@ fn schema_mismatch_captures_pre_rebuild_safety_backup_before_recreating_index() 
     assert_eq!(version, 99);
 }
 
+#[test]
+fn open_reindexing_on_mismatched_index_does_not_clobber_pre_rebuild_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let (store, _) = open(dir.path());
+        populate(&store, 2);
+    }
+    let db_path = dir.path().join("cards.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA user_version = 77;").unwrap();
+    }
+
+    let (store, report) = goat2_thread_store::Store::open_reindexing(
+        dir.path(),
+        goat2_thread_store::StoreOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(store.find(&CardFilter::default()).len(), 2);
+    assert!(matches!(
+        report.index,
+        IndexOutcome::Rebuilt { complete: true, .. }
+    ));
+
+    // Backup must still hold the original v77 database, NOT an empty recreated v1 DB.
+    let backup_path = dir.path().join("cards.sqlite.pre-rebuild.bak");
+    assert!(backup_path.is_file());
+    let bak_conn = rusqlite::Connection::open_with_flags(
+        &backup_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let version: i64 = bak_conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 77);
+}
+
 fn copy_tree(src: &std::path::Path, dst: &std::path::Path) {
     for entry in std::fs::read_dir(src).unwrap() {
         let entry = entry.unwrap();

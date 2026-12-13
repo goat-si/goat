@@ -337,11 +337,13 @@ fn sweep_stale_temps_inner(
         if name.len() <= prefix.len().saturating_add(suffix.len()) {
             continue;
         }
-        if check_pid_liveness
-            && let Some(pid) = parse_embedded_pid(name, prefix, suffix)
-            && is_process_alive(pid)
-        {
-            continue;
+        if check_pid_liveness {
+            let Some(pid) = parse_embedded_pid(name, prefix, suffix) else {
+                continue;
+            };
+            if is_process_alive(pid) {
+                continue;
+            }
         }
         let path = entry.path();
         let meta = match fs::symlink_metadata(&path) {
@@ -401,7 +403,8 @@ fn is_process_alive(pid: u32) -> bool {
             let mut exit_code: u32 = 0;
             let ok = GetExitCodeProcess(handle, &mut exit_code);
             let _ = CloseHandle(handle);
-            ok != 0 && exit_code == STILL_ACTIVE as u32
+            // Fail safe: if querying an open handle fails, treat the process as alive.
+            ok == 0 || exit_code == STILL_ACTIVE as u32
         }
     }
     #[cfg(not(any(unix, windows)))]
@@ -478,12 +481,8 @@ fn clone_file_backup_inner(src: &Path, dst: &Path, force_copy: bool) -> io::Resu
 
     let staged = (|| -> io::Result<BackupMethod> {
         #[cfg(target_os = "macos")]
-        if !force_copy {
-            // Flush dirty source pages before cloning so the APFS clone inode sees committed data.
-            sync_file_durable(&src_file)?;
-            if let Some(method) = try_macos_fclonefileat(&src_file, dst_dir, &tmp)? {
-                return Ok(method);
-            }
+        if !force_copy && let Some(method) = try_macos_fclonefileat(&src_file, dst_dir, &tmp)? {
+            return Ok(method);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = force_copy;
@@ -520,7 +519,13 @@ fn try_macos_fclonefileat(
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
+
+    // Best-effort flush of dirty source pages before cloning; if the source mount rejects sync,
+    // fall back to staged byte-copy cleanly.
+    if sync_file_durable(src_file).is_err() {
+        return Ok(None);
+    }
 
     let tmp_name = tmp
         .file_name()
@@ -530,11 +535,13 @@ fn try_macos_fclonefileat(
     let tmp_c = CString::new(tmp_name.as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL byte in temp name"))?;
 
-    // SAFETY: valid NUL-terminated path with O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW.
+    // Open destination directory without O_NOFOLLOW so symlinked roots like macOS `/tmp` work;
+    // symlink refusal is enforced on `src`, `tmp`, and `dst`.
+    // SAFETY: valid NUL-terminated path with O_RDONLY | O_DIRECTORY | O_CLOEXEC.
     let dir_fd_raw = unsafe {
         libc::open(
             dir_c.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
         )
     };
     if dir_fd_raw < 0 {
@@ -566,13 +573,21 @@ fn try_macos_fclonefileat(
         return Err(err);
     }
 
-    // Re-open the cloned file without following symlinks to enforce owner-only 0o600 permissions
-    // and issue a hardware flush barrier before atomic publication.
-    let cloned = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(tmp)?;
+    // Re-open the cloned file relative to `dir_fd` with O_RDONLY | O_NOFOLLOW so read-only sources
+    // (`0o400`/`0o444`) succeed and no path re-traversal occurs before fchmod(0o600) + F_FULLFSYNC.
+    // SAFETY: `dir_fd` is a valid directory descriptor and `tmp_c` is NUL-terminated.
+    let cloned_fd_raw = unsafe {
+        libc::openat(
+            dir_fd.as_raw_fd(),
+            tmp_c.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if cloned_fd_raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `cloned_fd_raw >= 0` is a newly opened descriptor owned by `cloned`.
+    let cloned = unsafe { File::from_raw_fd(cloned_fd_raw) };
     cloned.set_permissions(fs::Permissions::from_mode(0o600))?;
     sync_file_durable(&cloned)?;
     drop(cloned);

@@ -57,4 +57,8 @@
 - `python3 scripts/check-layers.py --manifests` -> `check-layers: ok, 63 crates, 0 without a layer, 0 layer violations`.
 - `python3 scripts/check-frontend-layers.py` -> 0 new violations, 0 packages without a layer.
 - `pnpm run check:ratchets` -> exit 0 (`host-core-internal-deps: 34/34`, `host-core-src-lines: 110327/110330`, `windows-readonly-sync: 0/0`, `rust-production-unwrap-expect: 1943/1943`, `crates-without-layer: 0/0`, `crate-layer-violations: 0/0`).
+- **Dual C-Gate Review Round 1 (`d613641a94`)**:
+  - Reviewer A: **PASS** (0 P0, 0 P1, 2 P2, 4 P3).
+  - Reviewer B: **FAIL** (0 P0, 3 P1, 3 P2, 3 P3): (1) macOS `try_macos_fclonefileat` `O_NOFOLLOW` on `dst_dir` breaking symlinked dirs like `/tmp`, (2) macOS `try_macos_fclonefileat` `.write(true)` failing on read-only `0o444` sources, (3) `Store::open_reindexing` calling `index.recreate` unconditionally after `Index::open` already rebuilt and clobbering `cards.sqlite.pre-rebuild.bak`, plus P2 fail-closed unparseable-PID sweep, Windows `GetExitCodeProcess` fail-safe liveness, and `card_file.rs` temp filter.
+  - All 3 P1s + all P2s + strict decimal PID parsing + retry/symlink regression tests fixed and re-verified green before C-Gate Round 2.
 - NOT RUN: Native macOS APFS `fclonefileat` / `F_FULLFSYNC` and native Windows `FlushFileBuffers` / `MoveFileExW` execution (this workspace runs on Linux; Linux paths verified live, macOS/Windows branches verified by audit and compile-checked on their respective CI targets); `check:i18n` (no UI strings changed); full `cargo test --workspace`.
