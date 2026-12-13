@@ -131,7 +131,10 @@ import {
 import { useGoatBotNewBelow } from "./useGoatBotNewBelow";
 import { useGoatBotEarlierHistory } from "./useGoatBotEarlierHistory";
 import { useGoatBotHistoryControls } from "./useGoatBotHistoryControls";
-import { ThreadFeedLoadEarlierControl } from "../threads/ThreadFeedLoadEarlierControl";
+import {
+  conversationStartLoaded,
+  ThreadFeedLoadEarlierControl,
+} from "../threads/ThreadFeedLoadEarlierControl";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
 import { goatBotChatRows, goatBotRenderKey } from "./goatBotChatRows";
 import { useDuoBottomBarInset } from "../../native/native-layout-metrics";
@@ -520,8 +523,19 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     controls: historyControls,
     threadKey: sweepStatusKey,
     itemCount: unread.items.length,
+    topInset: feedTopOverlayOffset,
   });
   const earlierHistoryScroll = earlierHistory.onScroll;
+  // While earlier history remains, the top edge keeps loading it; a pull refreshes only once the
+  // conversation's start is loaded.
+  const effectivePullRefresh = conversationStartLoaded(historyControls) ? pullRefresh : null;
+  // Native thread feed lacks scrolling header/top-edge pagination: release to RN once earlier history exists.
+  const hasEarlierHistory =
+    historyControls !== undefined &&
+    (historyControls.hasMoreHistory || historyControls.loading || historyControls.error !== null);
+  if (feedBotNative && hasEarlierHistory && nativeFeedReleasedFor !== sweepStatusKey) {
+    setNativeFeedReleasedFor(sweepStatusKey);
+  }
   // Find in chat: the header button, Cmd+F while the chat is on screen, and the bar over the feed.
   const findKey =
     session.historyEnvironmentId && session.threadId
@@ -791,7 +805,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // native feed, which shows it instead whenever the chat cannot use the native one (module not linked, rows only
   // the RN list draws).
   const nativeBotFeed = (rnFeed: ReactElement) =>
-    !feedBotNative || !goatBotNativeFeedViewAvailable() || alertOpened || props.attentionRequest !== undefined ? (
+    !feedBotNative ||
+    !goatBotNativeFeedViewAvailable() ||
+    alertOpened ||
+    props.attentionRequest !== undefined ||
+    nativeFeedReleasedFor === sweepStatusKey ||
+    hasEarlierHistory ? (
       rnFeed
     ) : (
       <Suspense fallback={null}>
@@ -1037,11 +1056,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           {nativeBotFeed(
             <LegendList
               renderScrollComponent={NativeScrollView}
-              {...(pullRefresh
+              alwaysBounceVertical
+              {...(effectivePullRefresh
                 ? {
-                    refreshing: pullRefresh.refreshing,
-                    onRefresh: pullRefresh.onRefresh,
-                    alwaysBounceVertical: true,
+                    refreshing: effectivePullRefresh.refreshing,
+                    onRefresh: effectivePullRefresh.onRefresh,
                   }
                 : {})}
               // Bot rows hold stateful disclosures, approvals, and media; keep remount-on-reuse explicit to silence LegendList's default warning.
