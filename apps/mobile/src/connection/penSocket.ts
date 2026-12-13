@@ -15,9 +15,7 @@ import { penFailureOf, penPaths } from "./penPaths";
 import { CLOSE_UNSUPPORTED_DATA, decodeSchemaBinary, looksLikeSchemaBinary } from "./schemaBinaryCodec";
 import type { SocketClientCoreSession } from "./client-core";
 import {
-  CLIENT_WS_ZSTD_CAP,
-  CLIENT_WS_ZSTD_DICT_CAP,
-  NEGOTIATE_TYPE,
+  clientWsZstdNative,
   localOffer,
   readGrant,
   schemaBinaryNative,
@@ -411,33 +409,27 @@ export class PenSocket implements Socket.WebSocketLike {
     });
   }
 
-  /** Offers SchemaBinary and/or `client_ws.zstd/1` when the bridge supports them; otherwise sends no offer. */
+  /**
+   * Offers SchemaBinary and/or `client_ws.zstd/1` only when the native bridge exposes the
+   * corresponding decoder/offer hook; a bridge without binary zstd support stays on plain JSON.
+   */
   private startNegotiation(Pen: typeof PenModule, socketId: string): void {
-    const native = schemaBinaryNative(Pen);
-    const offer = localOffer(Pen, { clientWsZstd: this.options.clientWsZstd === true });
+    const zstdBridge = this.options.clientWsZstd === true ? clientWsZstdNative(Pen) : undefined;
+    const sbBridge = schemaBinaryNative(Pen);
+    const offer = localOffer(Pen, { clientWsZstd: zstdBridge !== undefined });
     if (offer.length === 0) return;
     const reqId = `transport-${this.requestId}`;
     this.negotiation = { offer, reqId };
-    if (native !== undefined && this.options.clientWsZstd !== true) {
-      void native.offerSchemaBinary(socketId, reqId).catch(() => {
+    if (zstdBridge !== undefined) {
+      void zstdBridge.offerClientWsZstd(socketId, reqId, offer).catch(() => {
+        // The offer never left: the socket stays on uncompressed JSON.
+        this.negotiation = undefined;
+      });
+      return;
+    }
+    if (sbBridge !== undefined) {
+      void sbBridge.offerSchemaBinary(socketId, reqId).catch(() => {
         // The offer never left: the socket stays on text.
-        this.negotiation = undefined;
-      });
-      return;
-    }
-    if (native === undefined && this.options.clientWsZstd === true) {
-      const zstdOffer = JSON.stringify({
-        type: NEGOTIATE_TYPE,
-        reqId,
-        offer: [CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP],
-      });
-      void Pen.sendText(socketId, zstdOffer).catch(() => {
-        this.negotiation = undefined;
-      });
-      return;
-    }
-    if (native !== undefined) {
-      void native.offerSchemaBinary(socketId, reqId).catch(() => {
         this.negotiation = undefined;
       });
     }

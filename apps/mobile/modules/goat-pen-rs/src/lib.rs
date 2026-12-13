@@ -134,6 +134,9 @@ impl BridgeCodec {
             });
         }
         if !self.binary_allowed() {
+            if self.zstd_mode.is_enabled() {
+                return Err(refused(1002, "unknown binary frame magic"));
+            }
             return Err(refused(1003, "binary frames need transport negotiation"));
         }
         let allow_zstd = self.granted.is_some_and(|g| g.zstd);
@@ -364,7 +367,16 @@ mod tests {
         assert_eq!(packed_raw[2], Z1_TAG_ZSTD_RAW);
         assert_eq!(raw_codec.decode(packed_raw).unwrap().text, large);
 
-        // 3. Dictionary hash mismatch fails closed to uncompressed JSON (Off).
+        // Unrecognized binary magic while zstd is active closes with 1002 (host parity).
+        assert!(matches!(
+            dict_codec.decode(b"XXXX1234".to_vec()),
+            Err(BridgeError::Refused {
+                close_code: 1002,
+                ..
+            })
+        ));
+
+        // Dictionary hash mismatch fails closed to uncompressed JSON (Off), even for oversize buffers.
         let mut mismatch = BridgeCodec::new(client_ws_zstd_offer_tokens()).unwrap();
         assert!(
             !mismatch
@@ -376,6 +388,10 @@ mod tests {
         );
         assert_eq!(mismatch.zstd_mode(), ClientWsZstdMode::Off);
         assert_eq!(mismatch.encode_zstd(&large).unwrap(), None);
+        assert_eq!(
+            mismatch.encode_zstd(&"x".repeat(9 * 1024 * 1024)).unwrap(),
+            None
+        );
     }
 
     #[test]

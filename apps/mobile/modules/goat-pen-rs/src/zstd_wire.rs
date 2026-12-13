@@ -163,9 +163,8 @@ pub fn looks_like_z1(bytes: &[u8]) -> bool {
     bytes.len() >= 2 && bytes[0..2] == Z1_MAGIC
 }
 
-/// Sorted allowlist of non-secret bulk frame `"type"` tags permitted to compress.
-/// Matches `crates/goat2-host-ws/src/ws/client_compression.rs` plus bulk client reads/writes that
-/// never carry secrets.
+/// Sorted allowlist of non-secret bulk host frame `"type"` tags permitted to compress.
+/// Matches `crates/goat2-host-ws/src/ws/client_compression.rs`.
 const COMPRESSIBLE_FRAME_TYPES: &[&str] = &[
     "agent_cursor",
     "artifact_updated",
@@ -332,13 +331,13 @@ pub fn encode_z1_outbound(
     text: &str,
     mode: ClientWsZstdMode,
 ) -> Result<Option<Vec<u8>>, BridgeError> {
+    if mode == ClientWsZstdMode::Off {
+        return Ok(None);
+    }
     if text.len() > limits::HOST_FRAME_MAX_BYTES {
         return Err(refused(1009, "client_ws.zstd frame exceeds the 8 MiB cap"));
     }
-    if mode == ClientWsZstdMode::Off
-        || text.len() < mode.min_compress_bytes()
-        || !is_compressible_frame(text)
-    {
+    if text.len() < mode.min_compress_bytes() || !is_compressible_frame(text) {
         return Ok(None);
     }
     let raw = text.as_bytes();

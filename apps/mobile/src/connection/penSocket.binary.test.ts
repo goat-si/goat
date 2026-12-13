@@ -181,4 +181,22 @@ describe("schema-binary codec and negotiation", () => {
     expect(decodeClientWsZstdFrame(z1, "off")).toEqual({ ok: false, reason: "not_negotiated" });
     expect(decodeClientWsZstdFrame(z1, "dict")).toEqual({ ok: true, text: '{"type":"ping"}' });
   });
+
+  it("never offers client_ws.zstd/1 on a bridge without offerClientWsZstd and stays on plain JSON", async () => {
+    native.openSocket.mockReset().mockImplementation(async () => "socket");
+    for (const fn of [native.sendText, native.closeSocket, native.offerSchemaBinary, native.sendSchemaBinary]) fn.mockClear();
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation(() => ({ remove() {} }));
+    const socket = new PenSocket({
+      nodeId: "node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      clientWsZstd: true,
+    });
+    await vi.waitFor(() => expect(socket.readyState).toBe(1));
+    // Bridge has SchemaBinary only (no offerClientWsZstd): zstd stays off and never triggers 1003.
+    expect(socket.clientWsZstdMode()).toBe("off");
+    expect(native.sendText).not.toHaveBeenCalled();
+  });
 });

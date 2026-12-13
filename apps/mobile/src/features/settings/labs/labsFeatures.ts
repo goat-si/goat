@@ -51,8 +51,8 @@ export type LabsIncludedFeature = (typeof LABS_INCLUDED)[number];
 
 /**
  * active: on now and at the next launch. next-on: off now, on from the next launch. next-off: on now, off from the next
- * launch. off: off now and next. unavailable: this build cannot run it (for the Rust client core: no build can, until its
- * reader lands). checking: the build is still being asked.
+ * launch. off: off now and next. unavailable: this build cannot run it (the native module is not linked in this build).
+ * checking: the build is still being asked.
  */
 export type LabsRowStatus = "active" | "next-on" | "next-off" | "off" | "unavailable" | "checking";
 

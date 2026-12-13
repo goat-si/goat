@@ -52,6 +52,23 @@ export function schemaBinaryNative(native: unknown): SchemaBinaryNative | undefi
   return native as SchemaBinaryNative;
 }
 
+/**
+ * Native calls required before a socket may offer `client_ws.zstd/1`: the native reader must
+ * decode inbound `Z1` binary frames (rather than refusing binary messages with 1003).
+ */
+export interface ClientWsZstdNative {
+  offerClientWsZstd(socketId: string, reqId: string, offer: readonly string[]): Promise<void>;
+}
+
+/** The native module's `client_ws.zstd/1` offer hook, when the bridge can decode inbound `Z1` frames. */
+export function clientWsZstdNative(native: unknown): ClientWsZstdNative | undefined {
+  if (typeof native !== "object" || native === null) return undefined;
+  if (!("offerClientWsZstd" in native)) return undefined;
+  const candidate = native as Partial<Record<keyof ClientWsZstdNative, unknown>>;
+  if (typeof candidate.offerClientWsZstd !== "function") return undefined;
+  return native as ClientWsZstdNative;
+}
+
 export interface LocalOfferOptions {
   /** Include `client_ws.zstd/1` + pinned `dict:09b78446ef28d6cc` when the transport path can decode Z1 frames. */
   readonly clientWsZstd?: boolean;
@@ -63,7 +80,7 @@ export function localOffer(native: unknown, options?: LocalOfferOptions): readon
   if (schemaBinaryNative(native) !== undefined) {
     tokens.push(CODEC_SCHEMA_BINARY_V1, FLOW_CREDIT_WINDOW_V1);
   }
-  if (options?.clientWsZstd === true) {
+  if (options?.clientWsZstd === true || clientWsZstdNative(native) !== undefined) {
     tokens.push(CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP);
   }
   return tokens;

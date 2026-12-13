@@ -163,19 +163,6 @@ export function createSocketClientCoreSession(
   const accountGeneration = options?.accountGeneration ?? 0;
 
   let errorSub: { remove(): void } | undefined;
-  try {
-    errorSub = native.addListener?.("onCoreError", (event) => {
-      if (event?.socketId !== socketId) return;
-      active = false;
-      routedSubIds.clear();
-      errorSub?.remove();
-      errorSub = undefined;
-      options?.onError?.(event.message ?? "GoatPenRs core error");
-    });
-  } catch {
-    // Listener registration is advisory; routing still works without it.
-  }
-
   const detach = () => {
     if (!active && errorSub === undefined && routedSubIds.size === 0) return;
     active = false;
@@ -188,6 +175,16 @@ export function createSocketClientCoreSession(
       // Never block socket teardown on a native detach failure.
     }
   };
+
+  try {
+    errorSub = native.addListener?.("onCoreError", (event) => {
+      if (event?.socketId !== socketId) return;
+      detach();
+      options?.onError?.(event.message ?? "GoatPenRs core error");
+    });
+  } catch {
+    // Listener registration is advisory; routing still works without it.
+  }
 
   return {
     socketId,

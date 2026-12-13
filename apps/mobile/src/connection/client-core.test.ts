@@ -182,6 +182,7 @@ describe("mobile client-core routing (P16-3)", () => {
 
     mock.emitError({ socketId: "sock-err", message: "engine poisoned" });
     expect(session?.isActive()).toBe(false);
+    expect(mock.native.detachSocket).toHaveBeenCalledWith("sock-err");
     expect(errors).toEqual(["engine poisoned"]);
 
     // A throw during routeSubscription detaches cleanly instead of throwing out of send().
