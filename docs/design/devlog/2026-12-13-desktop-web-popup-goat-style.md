@@ -92,28 +92,30 @@ Eliminate stock T3 Code styling, raw unstyled fixed-div modals, `< 12px` typogra
   - **P1-2 (fixed):** Reverted Restore confirm button in `CheckpointRollbackDialog.tsx` from `<AlertDialogAction>` back to `<Button>` so opening the rollback dialog never auto-focuses the destructive Restore action.
   - **P2-3 (fixed):** Replaced inline `all: "unset"` on buttons/toggles in `RailMorePopover.tsx` with explicit non-conflicting resets (`appearance: "none"`, `border: 0`, `font: "inherit"`, etc.) and stylesheet `background-color: transparent` in `popupPolish.css` so `:hover` and `:focus-visible` rules apply cleanly.
   - **P2-4 (fixed):** Raised `[data-add-machine-backdrop]` specificity to `[data-add-machine-backdrop].add-machine-backdrop` in `popupPolish.css` so it wins over lazy-loaded `addMachine.css`.
-- **Final confirmation pass:** Launching both Opus 5.5 (`continueFrom`) and Gemini 4 Neon (`continueFrom`) on exact post-fix HEAD to confirm PASS with 0 P0/P1 findings.
+- **Final confirmation pass (exact code HEAD `6b1dfa20c1`):**
+  - **Opus 5.5 (`codex / anthropic/claude-opus-5-5`, `thr_b2589a6acf8822021f79a0d985fca653`):** **PASS** (0 P0/P1 findings; confirmed `ModelPricesDialog` fixed IDs, `--goat2-danger-text`/`--goat2-accent-blue` tokens, `CheckpointRollbackDialog` non-autofocused Restore `<Button>`, `RailMorePopover` explicit resets, and `[data-add-machine-backdrop].add-machine-backdrop`; ran 134 unit test files / 1,017 tests passed, 0 failed).
+  - **Gemini 4 Neon (`antigravity / gemini-4-neon`, `thr_86b2754aec1dd4dd229704fa85dc23b0`):** **PASS** (0 P0/P1 findings; verified strict owned-scope compliance and all P1/P2 fixes).
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/96ca922e` | Polish-L4 | Desktop & Web popups, dialogs, modals, popovers, sheets | `12d3a8cefa` (base, 2026-12-13) |
+| `goat/96ca922e` | Polish-L4 | Desktop & Web popups, dialogs, modals, popovers, sheets | `6b1dfa20c1` (verified code HEAD, 2026-12-13; base `12d3a8cefa`) |
 
-## Verification Proofs
+## Verification Proofs (fresh on `6b1dfa20c1`)
 
 - `scripts/disk-preflight.sh` -> `disk-preflight: ok, 309 GB free on lidge-AI-AI; dev-machine-check: ok` (2026-12-13).
 - `pnpm -r typecheck` -> exit 0 across all 22 workspace packages.
-- `pnpm lint:oxlint` -> exit 0 (`0 warnings, 0 errors` on 12,305 files).
-- `pnpm check:i18n` -> exit 0 (`9 languages, 10865 keys, 0 missing keys, 0 problems, 0 untranslatable gt, 0 hardcoded UI text`).
-- `pnpm check:ratchets` -> exit 0 (`file-lines-over-1000: 0/0`, `frontend-layer-violations: 0/0`, `react-effect-hooks: 139/139`, `react-effect-hooks-justified: 395/395`, `unscoped-css-has: 0/0`, `ime-enter-guard-missing: 0/0`, `frontend-layer-allowlist: 1932/1934` improved).
-- `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bundle.mjs` -> exit 0 (`entry JS: 4,830,244 B raw, 1,421,674 B gzip`, `lazy English keys: 0`, `entry bundle check passed`).
-- Focused Web unit tests (36 files across all touched dialogs/modals/popovers): `24/24` files (`192/192` tests) + `12/12` files (`71/71` tests) = `263/263` tests PASS.
-- Focused Chromium browser tests (6 files: `popupPolish`, `popupLayer`, `ExpandedImageDialog`, `PublishRepositoryDialog`, `CheckpointRollbackDialog`, `V1ThreadDetailsPopover`): `6/6` files (`43/43` tests) PASS.
-- Real Light & Dark Chromium captures (`1440×900 @2x` against `/?fake=1NEM-1`): visually inspected Command Palette, Account Menu, Help & Capabilities Modal, Keyboard Shortcuts Dialog, and Sidebar Organize Popover in both Light and Dark modes (0 contrast/alignment/border defects).
-- `NOT RUN:` `node scripts/check-discipline.ts origin/goat2 HEAD`, Dual C-Gate review, PR Fast CI (next steps).
+- `pnpm lint:oxlint` -> exit 0 (`0 warnings and 0 errors` on 12,305 files).
+- `pnpm check:i18n` -> exit 0 (`9 languages (en, de, es, fr, ja, ko, pt-BR, ru, zh), 10865 keys, 0 missing keys, 0 problems, 0 untranslatable gt, 0 hardcoded UI text`).
+- `pnpm check:ratchets` -> exit 0 (0 regressions; 5 ratchets improved below ceiling including `frontend-layer-allowlist`).
+- `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bundle.mjs` -> exit 0 (`entry JS: 4,830,429 B raw, 1,421,709 B gzip`, `lazy English keys: 0`, `entry bundle check passed`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> exit 0 (`discipline: 0 finding(s)`).
+- Focused Web unit tests (`pnpm --filter @goat2/web test` across 17 suites covering `usage`, `usageLedger`, `checkpointRollback`, `SplitThreadDialog`, `AddMachineDialog`, `FleetDecommissionDialog`, `HelpAndReportDialogs`, `ContinueOnMachineDialog`, `WelcomeShell`, `codeJoin`, `addSecondMac`, `ProjectContentSearchDialog`, `DeviceAuthModal`, `UpdateEverythingDialog`, `SidebarOrganizePopover`, `RailMorePopover`): `17/17` files, `182/182` tests PASS (plus reviewer pass over 134 unit test files: `1,017/1,017` PASS).
+- Focused Chromium browser tests (`pnpm --filter @goat2/web test:browser` across `popupPolish`, `popupLayer`, `ExpandedImageDialog`, `PublishRepositoryDialog`, `CheckpointRollbackDialog`, `V1ThreadDetailsPopover`): `6/6` files, `43/43` tests PASS.
+- Real Light & Dark Chromium captures (`1440×900 @2x` against `/?fake=1NEM-1`): visually inspected Command Palette, Account Menu, Help & Capabilities Modal, Keyboard Shortcuts Dialog, and Sidebar Organize Popover in both Light and Dark modes (0 contrast/alignment/border defects); uploaded to PR evidence branch.
+- `NOT RUN:` PR Fast CI (watched on open PR in Phase D).
 
 ## Open Gaps
 
-1. **Discipline check & Dual C-Gate:** Commit locally, run `node scripts/check-discipline.ts origin/goat2 HEAD`, and launch Dual C-Gate (`codex / anthropic/claude-opus-5-5` + `antigravity / gemini-4-neon`).
-2. **Phase D PR & handoff:** Push branch, open Ready PR with 0 `ci:*` labels, upload Light & Dark screenshots via `scripts/pr-evidence-upload.sh`, clean scratch dir, watch Fast CI until 100% green on exact HEAD, and send `origin.report`.
+- None for Polish-L4 scope. Phase D hands off a Ready PR against `goat2` with 0 `ci:*` labels (`authority.merge = false`) and green Fast CI on exact HEAD.
