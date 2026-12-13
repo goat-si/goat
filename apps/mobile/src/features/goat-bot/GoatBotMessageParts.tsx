@@ -236,7 +236,7 @@ function localizedGoatBotRejectionText(
   if (reason === "Attachment expired. Please re-attach the file.") {
     return gt("Attachment expired. Please re-attach the file.");
   }
-  if (reason.toLowerCase() === "message is larger than 64 kb") {
+  if (reason.toLowerCase().includes("larger than 64 kb")) {
     return gt("Message is larger than 64 KB. Shorten it and send again.");
   }
   return goatBotRejectionText(reason, botName);
@@ -259,7 +259,10 @@ export function GoatBotPersonCaption(props: {
   const gt = useSafeGT();
   const caption = useScaledTextRole("caption");
   if (delivery.state === "failed") {
-    const canEdit = props.onEdit !== undefined && props.row.text.length > 0;
+    const canEdit =
+      props.onEdit !== undefined &&
+      props.row.text.length > 0 &&
+      (props.row.attachments?.length ?? 0) === 0;
     return (
       <View className="flex-row flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
         <Text
