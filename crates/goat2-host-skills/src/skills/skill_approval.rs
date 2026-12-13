@@ -107,25 +107,35 @@ pub fn classify_skill_path_on_disk(
     if lexical.is_protected() {
         return lexical;
     }
-    match fs_ops::aliases(path) {
-        Ok(aliases) => {
-            for alias in aliases {
-                let class = classify_skill_path(&alias.to_string_lossy(), operation);
-                if class.is_protected() {
-                    return class;
-                }
-            }
-        }
+    let aliases = match fs_ops::aliases(path) {
+        Ok(aliases) => aliases,
         Err(_) => return SkillPathClass::Unclassifiable,
+    };
+    for alias in &aliases {
+        let class = classify_skill_path(&alias.to_string_lossy(), operation);
+        if class.is_protected() {
+            return class;
+        }
     }
     if moves_or_removes(operation) {
-        match fs_ops::folder_holds_skills(path) {
-            Ok(false) => {}
-            Ok(true) => return SkillPathClass::SkillFolder,
-            Err(_) => return SkillPathClass::Unclassifiable,
+        for candidate in std::iter::once(path).chain(aliases.iter().map(PathBuf::as_path)) {
+            let Some(under_skills) = path_has_skills_ancestor(candidate) else {
+                return SkillPathClass::Unclassifiable;
+            };
+            match fs_ops::folder_holds_skills(candidate, under_skills) {
+                Ok(false) => {}
+                Ok(true) => return SkillPathClass::SkillFolder,
+                Err(_) => return SkillPathClass::Unclassifiable,
+            }
         }
     }
     SkillPathClass::Unprotected
+}
+
+fn path_has_skills_ancestor(path: &Path) -> Option<bool> {
+    let text = path.to_string_lossy();
+    let components = classifier_components(&text)?;
+    Some(components.iter().any(|c| fold_case(c) == "skills"))
 }
 
 /// Whether an auto-allow rule (`policy_allows`) may approve this change without a card. Always

@@ -300,7 +300,19 @@ pub async fn read_file_diff_tier_summary(
         .run(
             "git_actions.branch_changes.staged_hunks",
             &root,
-            &["--literal-pathspecs", "diff", "--cached", "-U0", "--", path],
+            &[
+                "-c",
+                "diff.relative=false",
+                "--literal-pathspecs",
+                "diff",
+                "--cached",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-U3",
+                "--",
+                path,
+            ],
             GitOptions {
                 allow_non_zero_exit: true,
                 env: non_interactive_env(),
@@ -316,7 +328,19 @@ pub async fn read_file_diff_tier_summary(
         .run(
             "git_actions.branch_changes.unstaged_hunks",
             &root,
-            &["--literal-pathspecs", "diff-files", "-p", "-U0", "--", path],
+            &[
+                "-c",
+                "diff.relative=false",
+                "--literal-pathspecs",
+                "diff-files",
+                "-p",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-U3",
+                "--",
+                path,
+            ],
             GitOptions {
                 allow_non_zero_exit: true,
                 env: non_interactive_env(),
@@ -483,5 +507,13 @@ mod tests {
             .expect("locked tier summary");
         assert!(locked_summary.index_locked);
         std::fs::remove_file(&lock_file).unwrap();
+
+        // color.diff=always must not hide hunk headers from the passive count.
+        run(&work, &["config", "color.diff", "always"]);
+        let colored_summary = read_file_diff_tier_summary(&Git::default(), &work, "tiered.txt")
+            .await
+            .expect("colored tier summary");
+        assert_eq!(colored_summary.staged_hunks, 1);
+        assert_eq!(colored_summary.unstaged_hunks, 1);
     }
 }

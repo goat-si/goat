@@ -10,6 +10,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "First-Reply-Wins CAS approval reply keyed by `(proposal_id, decision_token, base_content_sha256)`.\nCarries zero file contents or paths (server-side payload binding prevents bait-and-switch).",
   "properties": {
     "actor": {

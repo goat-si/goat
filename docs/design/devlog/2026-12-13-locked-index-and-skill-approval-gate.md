@@ -56,14 +56,19 @@ files with a first-reply-wins compare-and-swap.
   or the folder confinement makes `approval_aborts_without_writing_when_the_file_drifted` and
   `symlinked_folders_are_refused_at_propose_and_at_apply` fail.
 - GREEN:
-  - `cargo test -p goat2-contracts --no-fail-fast`: all test binaries passed (`0 failed`, including `roundtrip` 45/45, `generated` 6/6, `golden_fixtures` 2/2).
-  - `cargo test -p goat2-host-skills`: `70 passed; 0 failed`.
-  - `cargo test -p goat2-host-forge`: `895 passed; 0 failed; 2 ignored` (and fresh post-edit `cargo test -p goat2-host-forge git_actions`: `167 passed; 0 failed; 2 ignored`).
+  - `cargo test -p goat2-contracts`: full suite + post-fix `generated` (6/6), `skill_approval` (2/2), `roundtrip` (45/45), `golden_fixtures` (2/2) all passed (`0 failed`).
+  - `cargo test -p goat2-host-skills`: `71 passed; 0 failed`.
+  - `cargo test -p goat2-host-forge`: `895 passed; 0 failed; 2 ignored` (pre-review) and fresh post-fix `cargo test -p goat2-host-forge git_actions -- --test-threads=4`: `168 passed; 0 failed; 2 ignored`.
   - `cargo clippy -p goat2-contracts -p goat2-host-skills -p goat2-host-forge --all-targets -- -D warnings`: `0` warnings/errors.
   - `cargo fmt --check -p goat2-contracts -p goat2-host-skills -p goat2-host-forge`: clean.
   - `pnpm --filter @goat2/contracts-rs typecheck`, `pnpm --filter @goat2/contracts-rs test`, `oxlint` on generated TS contracts (`0 warnings, 0 errors`), and `node scripts/check-ratchets.ts`: all passed.
   - `.dSYM` count in `target/debug/deps`: `0`.
   - `crates/goat2-host-core/src/` net lines: `0`; `apps/mobile/`: untouched.
+- Dual C-Gate Round 1 (`4f77aab13d`) surfaced 1 P0 + 9 P1 findings (all fixed with regression tests):
+  - `skill_approval/fs_ops.rs` & `skill_approval.rs`: ancestor-walking symlink/reparse-point alias resolution (covering nested & dangling symlinked ancestors, relative paths, and link loops), `under_skills` resource-dir scanning on nested folders under `skills/`, and directory-alias scanning on Delete/Rename.
+  - `goat2-contracts/src/skill_approval.rs` & schemas: `deny_unknown_fields` on `SkillModificationProposal` and `SkillApprovalReply` (`"additionalProperties": false` regenerated in JSON Schemas).
+  - `git_actions/apply_patch.rs`: direction-aware hunk line-start recomputation for `build_section_patch`/`build_hunk_patch`, verbatim CRLF preservation in hunk bodies, partial-slice refusal on renamed/copied files, and mode-header stripping on partial slices of mode-changed files.
+  - `git_actions/partial_commit.rs`, `stacked/commit.rs`, `branch_changes.rs`: unborn-repo no-op publish handling (`had_real_index`), Windows `ERROR_SHARING_VIOLATION` (32) / `ERROR_LOCK_VIOLATION` (33) & `ResourceBusy` publish retries + `LockedFile` mapping, tightened lock error classifiers & Windows unlink/write patterns, publish before `rev-parse HEAD` with path-scoped `--only` recovery advice, and `--no-color --no-ext-diff --no-textconv -U3` in `read_file_diff_tier_summary`.
 - Not wired yet: no engine approval path calls `auto_allow_permitted` or the gate, and no UI renders the
   card. The section and file helpers have no host command; the Changes panel's hunk actions use the
   existing `git_apply_patch`, which now runs in the atomic session.

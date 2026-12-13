@@ -200,32 +200,49 @@ pub(super) async fn run_commit_step(
         return Err(steps.fail(err));
     }
 
-    // HEAD has now advanced; record mutation and commit SHA before publishing the index.
+    // HEAD has now advanced; publish the updated index immediately before reading HEAD so a
+    // `rev-parse HEAD` error can never drop the session with an unpublished index.
     steps.mutated = true;
-    let sha = match git
+    let publish_res = session.publish().await;
+
+    let rev_parse_res = git
         .stdout(
             "git_actions.rev_parse_head",
             repo_root,
             &["rev-parse", "HEAD"],
         )
         .await
-        .map_err(map_git_error)
-    {
-        Ok(sha) => sha,
-        Err(err) => {
-            return Err(steps.fail(err));
+        .map_err(map_git_error);
+
+    let short_sha = match &rev_parse_res {
+        Ok(sha) => {
+            steps.commit_step = GitCommitStep {
+                status: GitCommitStepStatus::Created,
+                commit_sha: Some(sha.clone()),
+                subject: Some(subject),
+            };
+            Some(sha.chars().take(12).collect::<String>())
         }
+        Err(_) => None,
     };
-    steps.commit_step = GitCommitStep {
-        status: GitCommitStepStatus::Created,
-        commit_sha: Some(sha.clone()),
-        subject: Some(subject),
-    };
-    if let Err(err) = session.publish().await {
-        let short_sha: String = sha.chars().take(12).collect();
+
+    if let Err(err) = publish_res {
+        let prefix = match short_sha {
+            Some(short) => format!("Commit {short} was created"),
+            None => "Commit was created".to_owned(),
+        };
+        let recovery = if keep_unselected_conflicts {
+            "Check `git status` and resync only the committed paths with `git reset --mixed HEAD -- <committed paths>` (do not run a blanket `git reset --mixed HEAD`, which would clear unselected conflicts or staged changes)."
+        } else {
+            "Run `git reset --mixed HEAD` to resync the index without losing working-tree changes."
+        };
         return Err(steps.fail(GitActionError::GitFailed(format!(
-            "Commit {short_sha} was created, but publishing the updated Git index failed ({err}). Run `git reset --mixed HEAD` to resync the index without losing working-tree changes."
+            "{prefix}, but publishing the updated Git index failed ({err}). {recovery}"
         ))));
+    }
+
+    if let Err(err) = rev_parse_res {
+        return Err(steps.fail(err));
     }
     Ok(())
 }

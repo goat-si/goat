@@ -95,6 +95,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "Structured Skill Modification Diff Proposal Card payload (`[P0 H4-#7]`).",
   "properties": {
     "alwaysAllowForbidden": {

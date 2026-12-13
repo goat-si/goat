@@ -44,6 +44,8 @@ pub struct ParsedFileDiff {
     pub header_lines: Vec<String>,
     pub is_new_file: bool,
     pub is_deleted_file: bool,
+    pub is_rename_or_copy: bool,
+    pub is_mode_change: bool,
     pub hunks: Vec<ParsedDiffHunk>,
 }
 
@@ -385,6 +387,10 @@ pub fn parse_file_diff(patch: &str) -> Result<ParsedFileDiff, ApplyPatchError> {
     let mut hunks = Vec::new();
     let mut is_new_file = false;
     let mut is_deleted_file = false;
+    let mut is_rename_or_copy = false;
+    let mut is_mode_change = false;
+    let mut old_header_path: Option<String> = None;
+    let mut new_header_path: Option<String> = None;
     let mut current: Option<ParsedDiffHunk> = None;
     let mut seen_diff_header = false;
 
@@ -415,15 +421,17 @@ pub fn parse_file_diff(patch: &str) -> Result<ParsedFileDiff, ApplyPatchError> {
             continue;
         }
         if let Some(hunk) = current.as_mut() {
-            if line.is_empty() {
+            if raw_line.is_empty() {
                 continue;
             }
-            if line.starts_with(' ')
-                || line.starts_with('+')
-                || line.starts_with('-')
-                || line == "\\ No newline at end of file"
-            {
+            if line == "\\ No newline at end of file" {
                 hunk.body_lines.push(line.to_owned());
+            } else if raw_line.starts_with(' ')
+                || raw_line.starts_with('+')
+                || raw_line.starts_with('-')
+            {
+                // Preserve raw_line verbatim (including trailing '\r' on CRLF files).
+                hunk.body_lines.push(raw_line.to_owned());
             } else {
                 return Err(invalid(format!("Unexpected line inside hunk: {line}")));
             }
@@ -434,8 +442,28 @@ pub fn parse_file_diff(patch: &str) -> Result<ParsedFileDiff, ApplyPatchError> {
             if line == "+++ /dev/null" || line.starts_with("deleted file mode ") {
                 is_deleted_file = true;
             }
+            if line.starts_with("rename from ")
+                || line.starts_with("rename to ")
+                || line.starts_with("copy from ")
+                || line.starts_with("copy to ")
+            {
+                is_rename_or_copy = true;
+            }
+            if line.starts_with("old mode ") || line.starts_with("new mode ") {
+                is_mode_change = true;
+            }
+            if let Some(rest) = line.strip_prefix("--- ") {
+                old_header_path = side_path(rest, "a/")?;
+            } else if let Some(rest) = line.strip_prefix("+++ ") {
+                new_header_path = side_path(rest, "b/")?;
+            }
             header_lines.push(line.to_owned());
         }
+    }
+    if let (Some(old_p), Some(new_p)) = (&old_header_path, &new_header_path)
+        && old_p != new_p
+    {
+        is_rename_or_copy = true;
     }
     if let Some(last) = current.take() {
         hunks.push(last);
@@ -448,15 +476,23 @@ pub fn parse_file_diff(patch: &str) -> Result<ParsedFileDiff, ApplyPatchError> {
         header_lines,
         is_new_file,
         is_deleted_file,
+        is_rename_or_copy,
+        is_mode_change,
         hunks,
     })
 }
 
-/// Builds a standalone unified diff for a selected Section (one or more hunk indices) of `diff`.
-/// Refuses partial slicing on `/dev/null` file create/delete patches (`[P1 #9]`).
+/// Builds a standalone unified diff for a selected Section (one or more hunk indices) of `diff`
+/// for `action`, recomputing hunk start line numbers from the cumulative deltas of only the
+/// selected hunks so forward (`Stage`/`Reapply`) and reverse (`Unstage`/`Revert`) applications
+/// never drift onto repeated blocks or fail on `-U0` patches.
+///
+/// Refuses partial slicing on `/dev/null` file create/delete or rename/copy patches, and omits
+/// mode-change headers on partial slices so a text-only hunk action never flips executable bits.
 pub fn build_section_patch(
     diff: &ParsedFileDiff,
     hunk_indices: &[usize],
+    action: GitApplyPatchAction,
 ) -> Result<String, ApplyPatchError> {
     if hunk_indices.is_empty() {
         return Err(invalid("Select at least one hunk for a section patch."));
@@ -473,22 +509,61 @@ pub fn build_section_patch(
             return Err(invalid(format!("Duplicate hunk index {idx} in section.")));
         }
     }
-    if (diff.is_new_file || diff.is_deleted_file) && selected.len() != diff.hunks.len() {
+    let is_partial = selected.len() != diff.hunks.len();
+    if is_partial && (diff.is_new_file || diff.is_deleted_file || diff.is_rename_or_copy) {
         return Err(invalid(
-            "Partial hunk selection is not supported for newly created or deleted files.",
+            "Partial hunk selection is not supported for newly created, deleted, renamed, or copied files.",
         ));
     }
 
     let mut out = String::new();
     for line in &diff.header_lines {
+        if is_partial
+            && diff.is_mode_change
+            && (line.starts_with("old mode ") || line.starts_with("new mode "))
+        {
+            continue;
+        }
         out.push_str(line);
         out.push('\n');
     }
+
+    let reverse = matches!(
+        action,
+        GitApplyPatchAction::Unstage | GitApplyPatchAction::Revert
+    );
+    let mut selected_delta: i64 = 0;
+
     for idx in selected {
         let hunk = &diff.hunks[idx];
+        let (adj_old_start, adj_new_start) = if !reverse {
+            let new_start = if hunk.old_count > 0 && hunk.new_count > 0 {
+                (i64::from(hunk.old_start) + selected_delta).max(1) as u32
+            } else if hunk.old_count == 0 && hunk.new_count > 0 {
+                (i64::from(hunk.old_start) + 1 + selected_delta).max(1) as u32
+            } else if hunk.old_count > 0 && hunk.new_count == 0 {
+                (i64::from(hunk.old_start) - 1 + selected_delta).max(0) as u32
+            } else {
+                hunk.new_start
+            };
+            (hunk.old_start, new_start)
+        } else {
+            let old_start = if hunk.old_count > 0 && hunk.new_count > 0 {
+                (i64::from(hunk.new_start) - selected_delta).max(1) as u32
+            } else if hunk.old_count == 0 && hunk.new_count > 0 {
+                (i64::from(hunk.new_start) - 1 - selected_delta).max(0) as u32
+            } else if hunk.old_count > 0 && hunk.new_count == 0 {
+                (i64::from(hunk.new_start) + 1 - selected_delta).max(1) as u32
+            } else {
+                hunk.old_start
+            };
+            (old_start, hunk.new_start)
+        };
+        selected_delta += i64::from(hunk.new_count) - i64::from(hunk.old_count);
+
         out.push_str(&format!(
             "@@ -{},{} +{},{} @@",
-            hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
+            adj_old_start, hunk.old_count, adj_new_start, hunk.new_count
         ));
         if let Some(header) = &hunk.header {
             out.push(' ');
@@ -507,8 +582,9 @@ pub fn build_section_patch(
 pub fn build_hunk_patch(
     diff: &ParsedFileDiff,
     hunk_index: usize,
+    action: GitApplyPatchAction,
 ) -> Result<String, ApplyPatchError> {
-    build_section_patch(diff, &[hunk_index])
+    build_section_patch(diff, &[hunk_index], action)
 }
 
 /// Tier 3 (Hunk): stage, unstage, revert, or reapply one hunk of a single-file unified diff.
@@ -520,7 +596,7 @@ pub async fn apply_hunk_action(
     action: GitApplyPatchAction,
 ) -> Result<GitApplyPatchResult, ApplyPatchError> {
     let parsed = parse_file_diff(file_patch)?;
-    let hunk_patch = build_hunk_patch(&parsed, hunk_index)?;
+    let hunk_patch = build_hunk_patch(&parsed, hunk_index, action)?;
     apply_patch(git, cwd, &hunk_patch, action).await
 }
 
@@ -534,7 +610,7 @@ pub async fn apply_section_action(
     action: GitApplyPatchAction,
 ) -> Result<GitApplyPatchResult, ApplyPatchError> {
     let parsed = parse_file_diff(file_patch)?;
-    let section_patch = build_section_patch(&parsed, hunk_indices)?;
+    let section_patch = build_section_patch(&parsed, hunk_indices, action)?;
     apply_patch(git, cwd, &section_patch, action).await
 }
 

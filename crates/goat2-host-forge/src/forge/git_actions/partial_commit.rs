@@ -132,11 +132,25 @@ fn extract_quoted_path_after(text: &str, marker: &str, quote: char) -> Option<St
     (!candidate.is_empty()).then(|| candidate.to_owned())
 }
 
-fn extract_locked_path(detail: &str, candidate_paths: &[String]) -> Option<String> {
+fn extract_locked_path(
+    detail: &str,
+    candidate_paths: &[String],
+    allow_candidate_fallback: bool,
+) -> Option<String> {
     for (marker, quote) in [
         ("open(\"", '"'),
         ("unable to index file '", '\''),
         ("unable to index file \"", '"'),
+        ("unable to unlink old '", '\''),
+        ("unable to unlink old \"", '"'),
+        ("unable to unlink '", '\''),
+        ("unable to unlink \"", '"'),
+        ("unlink of file '", '\''),
+        ("unlink of file \"", '"'),
+        ("unable to write file '", '\''),
+        ("unable to write file \"", '"'),
+        ("unable to create file '", '\''),
+        ("unable to create file \"", '"'),
         ("cannot open '", '\''),
         ("cannot open \"", '"'),
         ("failed to stat '", '\''),
@@ -146,6 +160,9 @@ fn extract_locked_path(detail: &str, candidate_paths: &[String]) -> Option<Strin
         if let Some(path) = extract_quoted_path_after(detail, marker, quote) {
             return Some(path);
         }
+    }
+    if !allow_candidate_fallback {
+        return None;
     }
     for path in candidate_paths {
         if !path.is_empty() && detail.contains(path.as_str()) {
@@ -158,8 +175,25 @@ fn extract_locked_path(detail: &str, candidate_paths: &[String]) -> Option<Strin
     None
 }
 
+pub(super) fn is_lock_io_error_for_platform(
+    kind: std::io::ErrorKind,
+    raw_os_error: Option<i32>,
+    is_windows: bool,
+) -> bool {
+    if matches!(kind, std::io::ErrorKind::ResourceBusy) {
+        return true;
+    }
+    if is_windows
+        && (matches!(kind, std::io::ErrorKind::PermissionDenied)
+            || matches!(raw_os_error, Some(32 | 33)))
+    {
+        return true;
+    }
+    false
+}
+
 /// Classifies a Git stderr/detail string into a structured [`LockedFileError`] when it reflects
-/// a Windows sharing violation (`ERROR_SHARING_VIOLATION`, code 32/33), POSIX busy error
+/// a Windows sharing violation (`ERROR_SHARING_VIOLATION`, OS error 32/33), POSIX busy error
 /// (`EBUSY`/`ETXTBSY`), or transient Git lockfile contention. Generic POSIX `EACCES`/`Permission
 /// denied` without an explicit lock/sharing indicator returns `None`.
 pub fn classify_locked_file_error(
@@ -167,22 +201,57 @@ pub fn classify_locked_file_error(
     candidate_paths: &[String],
     preserved_index_tree: Option<String>,
 ) -> Option<LockedFileError> {
+    classify_locked_file_error_for_platform(
+        detail,
+        candidate_paths,
+        preserved_index_tree,
+        cfg!(windows),
+    )
+}
+
+pub(super) fn classify_locked_file_error_for_platform(
+    detail: &str,
+    candidate_paths: &[String],
+    preserved_index_tree: Option<String>,
+    is_windows: bool,
+) -> Option<LockedFileError> {
     let lower = detail.to_ascii_lowercase();
-    let kind = if lower.contains("index.lock") || lower.contains("index is locked") {
+    let is_index_lock = lower.contains("index is locked")
+        || (lower.contains("index.lock")
+            && (lower.contains("unable to create")
+                || lower.contains("file exists")
+                || lower.contains("already exists")
+                || lower.contains("another git process")
+                || lower.contains("cannot lock")
+                || lower.contains("unable to lock")
+                || lower.contains("permission denied")
+                || lower.contains("sharing violation")
+                || lower.contains("resource busy")));
+    let is_windows_permission_lock = is_windows
+        && lower.contains("permission denied")
+        && (lower.contains("unable to index file")
+            || lower.contains("open(\"")
+            || lower.contains("cannot open")
+            || lower.contains("unable to unlink")
+            || lower.contains("unlink of file")
+            || lower.contains("unable to write")
+            || lower.contains("unable to create file")
+            || lower.contains("unable to create '")
+            || lower.contains("failed to stat"));
+    let kind = if is_index_lock {
         LockedFileErrorKind::IndexLock
     } else if lower.contains("error_sharing_violation")
+        || lower.contains("error_lock_violation")
         || lower.contains("sharing violation")
-        || lower.contains("being used by another process")
-        || lower.contains("error 32")
-        || lower.contains("code 32")
-        || lower.contains("error 33")
-        || lower.contains("code 33")
         || lower.contains("lock violation")
-        || (cfg!(windows)
-            && lower.contains("permission denied")
-            && (lower.contains("unable to index file")
-                || lower.contains("open(\"")
-                || lower.contains("cannot open")))
+        || lower.contains("being used by another process")
+        || lower.contains("the process cannot access the file")
+        || lower.contains("another process has locked a portion of the file")
+        || lower.contains("os error 32")
+        || lower.contains("os error 33")
+        || lower.contains("winerror 32")
+        || lower.contains("winerror 33")
+        || is_windows_permission_lock
     {
         LockedFileErrorKind::SharingViolation
     } else if lower.contains("ebusy")
@@ -194,7 +263,8 @@ pub fn classify_locked_file_error(
     {
         LockedFileErrorKind::ResourceBusy
     } else if lower.contains("another git process seems to be running")
-        || (lower.contains(".lock") && lower.contains("file exists"))
+        || (lower.contains(".lock")
+            && (lower.contains("file exists") || lower.contains("unable to create")))
         || lower.contains("cannot lock ref")
     {
         LockedFileErrorKind::TransientLock
@@ -202,7 +272,11 @@ pub fn classify_locked_file_error(
         return None;
     };
 
-    let locked_path = extract_locked_path(detail, candidate_paths);
+    let allow_candidate_fallback = !matches!(
+        kind,
+        LockedFileErrorKind::IndexLock | LockedFileErrorKind::TransientLock
+    );
+    let locked_path = extract_locked_path(detail, candidate_paths, allow_candidate_fallback);
     let retry_guidance = match (&kind, locked_path.as_deref()) {
         (LockedFileErrorKind::IndexLock | LockedFileErrorKind::TransientLock, _) => {
             "Wait for the active Git operation to finish and retry. Previously staged changes were preserved.".to_owned()
@@ -233,6 +307,7 @@ pub(crate) struct AtomicIndexSession {
     lock: tempfile::TempPath,
     _tmp: tempfile::TempDir,
     private_index: PathBuf,
+    had_real_index: bool,
     pre_staged_tree: Option<String>,
 }
 
@@ -339,6 +414,7 @@ impl AtomicIndexSession {
             lock,
             _tmp: tmp,
             private_index,
+            had_real_index,
             pre_staged_tree,
         })
     }
@@ -384,9 +460,31 @@ impl AtomicIndexSession {
     pub(crate) async fn publish(self) -> Result<(), GitActionError> {
         let publish_error =
             || GitActionError::GitFailed("Could not publish the updated Git index.".into());
-        text_context::copy_index(&self.private_index, &self.lock).map_err(|_| publish_error())?;
+        if !self.private_index.exists() && !self.had_real_index {
+            // Unborn repository where no index existed before and the command made no index edits
+            // (for example, `git rm --cached --ignore-unmatch` on an unstaged file).
+            drop(self.lock);
+            restat_index::forget(&self.real_index);
+            return Ok(());
+        }
+        if let Err(err) = text_context::copy_index(&self.private_index, &self.lock) {
+            if is_lock_io_error_for_platform(err.kind(), err.raw_os_error(), cfg!(windows)) {
+                return Err(GitActionError::LockedFile(LockedFileError {
+                    locked_path: Some(self.real_index.to_string_lossy().into_owned()),
+                    kind: if cfg!(windows) {
+                        LockedFileErrorKind::SharingViolation
+                    } else {
+                        LockedFileErrorKind::ResourceBusy
+                    },
+                    preserved_index_tree: self.pre_staged_tree,
+                    retry_guidance: "Wait for the active Git operation or application holding the Git index to finish and retry. Previously staged changes were preserved.".to_owned(),
+                    detail: err.to_string(),
+                }));
+            }
+            return Err(publish_error());
+        }
 
-        // Retry briefly on transient Windows AV/indexer sharing violations during atomic replace.
+        // Retry briefly on transient Windows AV/indexer sharing/lock violations during atomic replace.
         let mut lock = self.lock;
         let max_attempts = if cfg!(windows) { 5 } else { 1 };
         let mut attempt = 0usize;
@@ -398,15 +496,28 @@ impl AtomicIndexSession {
                 }
                 Err(persist_err) => {
                     attempt += 1;
-                    let retryable_win = cfg!(windows)
-                        && matches!(
-                            persist_err.error.kind(),
-                            std::io::ErrorKind::PermissionDenied
-                        );
-                    if retryable_win && attempt < max_attempts {
+                    let is_lock = is_lock_io_error_for_platform(
+                        persist_err.error.kind(),
+                        persist_err.error.raw_os_error(),
+                        cfg!(windows),
+                    );
+                    if cfg!(windows) && is_lock && attempt < max_attempts {
                         lock = persist_err.path;
                         tokio::time::sleep(Duration::from_millis(25 * attempt as u64)).await;
                         continue;
+                    }
+                    if is_lock {
+                        return Err(GitActionError::LockedFile(LockedFileError {
+                            locked_path: Some(self.real_index.to_string_lossy().into_owned()),
+                            kind: if cfg!(windows) {
+                                LockedFileErrorKind::SharingViolation
+                            } else {
+                                LockedFileErrorKind::ResourceBusy
+                            },
+                            preserved_index_tree: self.pre_staged_tree,
+                            retry_guidance: "Wait for the active Git operation or application holding the Git index to finish and retry. Previously staged changes were preserved.".to_owned(),
+                            detail: persist_err.error.to_string(),
+                        }));
                     }
                     return Err(publish_error());
                 }

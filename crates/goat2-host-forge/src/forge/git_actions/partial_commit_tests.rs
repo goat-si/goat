@@ -621,10 +621,13 @@ async fn commit_all_locked_file_preserves_staged_hunks_with_retry_guidance() {
 
 #[test]
 fn classify_locked_file_error_distinguishes_locks_from_generic_unix_eacces() {
+    use super::partial_commit::{
+        classify_locked_file_error_for_platform, is_lock_io_error_for_platform,
+    };
     use super::{LockedFileErrorKind, classify_locked_file_error};
 
     let win = classify_locked_file_error(
-        "error: open(\"dir/file.txt\"): ERROR_SHARING_VIOLATION (code 32)",
+        "error: open(\"dir/file.txt\"): ERROR_SHARING_VIOLATION (os error 32)",
         &[],
         Some("deadbeef".to_owned()),
     )
@@ -644,19 +647,61 @@ fn classify_locked_file_error_distinguishes_locks_from_generic_unix_eacces() {
 
     let idx = classify_locked_file_error(
         "fatal: Unable to create '.git/index.lock': File exists.",
-        &[],
+        &["unrelated.txt".to_owned()],
         None,
     )
     .expect("index.lock classified");
     assert_eq!(idx.kind, LockedFileErrorKind::IndexLock);
+    assert_eq!(idx.locked_path.as_deref(), Some(".git/index.lock"));
 
     let transient = classify_locked_file_error(
         "fatal: Another git process seems to be running in this repository",
-        &[],
+        &["unrelated.txt".to_owned()],
         None,
     )
     .expect("transient lock classified");
     assert_eq!(transient.kind, LockedFileErrorKind::TransientLock);
+    assert_eq!(
+        transient.locked_path, None,
+        "transient/index lock must not falsely blame candidate_paths[0]"
+    );
+
+    // False-positive guards: hook exit codes and patch conflicts on *index.lock files must not match.
+    assert!(
+        classify_locked_file_error("pre-commit hook exited with code 32", &[], None).is_none(),
+        "bare hook exit code 32 must not classify as SharingViolation"
+    );
+    assert!(
+        classify_locked_file_error("error: patch failed: fixture_index.lock:1", &[], None)
+            .is_none(),
+        "patch conflict on a file containing index.lock must not classify as IndexLock"
+    );
+
+    // Windows checkout/apply unlink & write permission lock errors + raw OS error 32/33 publish retry.
+    let win_unlink = classify_locked_file_error_for_platform(
+        "error: unable to unlink old 'foo.txt': Permission denied",
+        &[],
+        None,
+        true,
+    )
+    .expect("Windows unlink Permission denied classified");
+    assert_eq!(win_unlink.kind, LockedFileErrorKind::SharingViolation);
+    assert_eq!(win_unlink.locked_path.as_deref(), Some("foo.txt"));
+    assert!(is_lock_io_error_for_platform(
+        std::io::ErrorKind::Other,
+        Some(32),
+        true
+    ));
+    assert!(is_lock_io_error_for_platform(
+        std::io::ErrorKind::Other,
+        Some(33),
+        true
+    ));
+    assert!(is_lock_io_error_for_platform(
+        std::io::ErrorKind::ResourceBusy,
+        None,
+        false
+    ));
 
     #[cfg(unix)]
     assert!(

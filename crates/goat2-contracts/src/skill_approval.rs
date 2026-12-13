@@ -146,7 +146,7 @@ struct RawSkillModificationProposal {
 
 /// Structured Skill Modification Diff Proposal Card payload (`[P0 H4-#7]`).
 #[derive(Clone, PartialEq, Eq, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SkillModificationProposal {
     pub proposal_id: String,
     pub decision_token: String,
@@ -311,7 +311,7 @@ struct RawSkillApprovalReply {
 /// First-Reply-Wins CAS approval reply keyed by `(proposal_id, decision_token, base_content_sha256)`.
 /// Carries zero file contents or paths (server-side payload binding prevents bait-and-switch).
 #[derive(Clone, PartialEq, Eq, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SkillApprovalReply {
     pub proposal_id: String,
     pub decision_token: String,
@@ -529,5 +529,20 @@ mod tests {
         let mut injected = valid;
         injected["newContent"] = serde_json::json!("pwned");
         assert!(serde_json::from_value::<SkillApprovalReply>(injected).is_err());
+
+        // Generated JSON Schemas must also reject additionalProperties to match wire serde.
+        let proposal_schema =
+            serde_json::to_value(schemars::schema_for!(SkillModificationProposal))
+                .expect("serialize proposal schema");
+        assert_eq!(
+            proposal_schema.get("additionalProperties"),
+            Some(&serde_json::json!(false))
+        );
+        let reply_schema = serde_json::to_value(schemars::schema_for!(SkillApprovalReply))
+            .expect("serialize reply schema");
+        assert_eq!(
+            reply_schema.get("additionalProperties"),
+            Some(&serde_json::json!(false))
+        );
     }
 }

@@ -2,12 +2,13 @@
 //! scope root with `lstat`; links (symlinks, junctions and other reparse points) are refused; files
 //! open without following a final link; create and rename never replace an existing file.
 
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{MAX_SKILL_APPROVAL_FILE_BYTES, fold_case, sha256_hex};
+use super::{MAX_SKILL_APPROVAL_FILE_BYTES, RESOURCE_DIRS, fold_case, sha256_hex};
 
 /// Entries the delete and rename classification scans before it gives up (fail closed).
 const MAX_SCAN_ENTRIES: usize = 4096;
@@ -374,57 +375,106 @@ fn replace(mut temp: tempfile::TempPath, target: &Path) -> Result<(), FsError> {
     }
 }
 
-/// Every path `path` may really name: its canonical path when it exists, or each hop of a dangling
-/// link chain and the canonical folder joined with the name when it does not. Errors (including a
-/// chain longer than [MAX_LINK_HOPS]) mean the caller cannot tell and must fail closed.
+/// Every path `path` may really name: canonicalized paths and every hop of a link/reparse-point
+/// chain (including symlinked/dangling ancestors and relative paths resolved against `cwd`).
+/// Errors (including a chain longer than [MAX_LINK_HOPS] or an unreadable reparse point) mean the
+/// caller cannot tell and must fail closed.
 pub(super) fn aliases(path: &Path) -> io::Result<Vec<PathBuf>> {
-    if let Ok(real) = fs::canonicalize(path) {
-        return Ok(vec![real]);
+    if path.is_absolute() {
+        aliases_from_base(path, None)
+    } else {
+        let cwd = std::env::current_dir()?;
+        aliases_from_base(path, Some(&cwd))
     }
+}
+
+pub(super) fn aliases_from_base(path: &Path, cwd: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    let mut current = path.to_path_buf();
-    for _ in 0..MAX_LINK_HOPS {
-        match fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                let target = fs::read_link(&current)?;
-                current = match current.parent() {
-                    Some(parent) => parent.join(target),
-                    None => target,
-                };
-                out.push(current.clone());
-            }
-            Ok(_) => return Ok(out),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                if let Some(real) = canonical_parent_join(&current)? {
-                    out.push(real);
-                }
-                return Ok(out);
-            }
-            Err(err) => return Err(err),
+    let mut current = match cwd {
+        Some(base) if !path.is_absolute() => {
+            let joined = base.join(path);
+            out.push(joined.clone());
+            joined
         }
+        _ => path.to_path_buf(),
+    };
+
+    for _ in 0..MAX_LINK_HOPS {
+        let Some((probe, meta, suffix)) = nearest_existing_ancestor(&current)? else {
+            return Ok(out);
+        };
+        if is_link_like(&meta) {
+            if let (Some(parent), Some(name)) = (probe.parent(), probe.file_name())
+                && !parent.as_os_str().is_empty()
+            {
+                let canon_parent = fs::canonicalize(parent)?;
+                let mut at_link = canon_parent.join(name);
+                for part in &suffix {
+                    at_link.push(part);
+                }
+                out.push(at_link);
+            }
+            let target = fs::read_link(&probe)?;
+            let mut next = if target.is_absolute() {
+                target
+            } else if let Some(parent) = probe.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                fs::canonicalize(parent)?.join(target)
+            } else {
+                target
+            };
+            for part in &suffix {
+                next.push(part);
+            }
+            out.push(next.clone());
+            current = next;
+            continue;
+        }
+        let mut real = fs::canonicalize(&probe)?;
+        for part in &suffix {
+            real.push(part);
+        }
+        out.push(real);
+        return Ok(out);
     }
     Err(io::Error::other("link chain too long"))
 }
 
-fn canonical_parent_join(path: &Path) -> io::Result<Option<PathBuf>> {
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Ok(None);
-    };
-    let parent = if parent.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        parent
-    };
-    match fs::canonicalize(parent) {
-        Ok(real) => Ok(Some(real.join(name))),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
+fn nearest_existing_ancestor(
+    path: &Path,
+) -> io::Result<Option<(PathBuf, Metadata, Vec<OsString>)>> {
+    let mut probe = path.to_path_buf();
+    let mut suffix = Vec::new();
+    loop {
+        match fs::symlink_metadata(&probe) {
+            Ok(meta) => {
+                suffix.reverse();
+                return Ok(Some((probe, meta, suffix)));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let Some(name) = probe.file_name().map(OsStr::to_os_string) else {
+                    return Ok(None);
+                };
+                let Some(parent) = probe.parent() else {
+                    return Ok(None);
+                };
+                if parent == probe {
+                    return Ok(None);
+                }
+                suffix.push(name);
+                probe = parent.to_path_buf();
+            }
+            Err(err) => return Err(err),
+        }
     }
 }
 
-/// Whether the folder at `path` (a link is not followed) holds a `skills` folder or a `SKILL.md`.
-/// A folder too large or too deep to scan is an error, so the caller fails closed.
-pub(super) fn folder_holds_skills(path: &Path) -> io::Result<bool> {
+/// Whether the folder at `path` (a link is not followed) holds a `skills` folder, a `SKILL.md`,
+/// or (when already inside a `skills` ancestor) a protected resource folder (`scripts`,
+/// `references`, `assets`). A folder too large or too deep to scan is an error, so the caller
+/// fails closed.
+pub(super) fn folder_holds_skills(path: &Path, initially_under_skills: bool) -> io::Result<bool> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -433,9 +483,9 @@ pub(super) fn folder_holds_skills(path: &Path) -> io::Result<bool> {
     if is_link_like(&meta) || !meta.is_dir() {
         return Ok(false);
     }
-    let mut stack = vec![(path.to_path_buf(), 0usize)];
+    let mut stack = vec![(path.to_path_buf(), 0usize, initially_under_skills)];
     let mut seen = 0usize;
-    while let Some((folder, depth)) = stack.pop() {
+    while let Some((folder, depth, in_skills)) = stack.pop() {
         for entry in fs::read_dir(&folder)? {
             let entry = entry?;
             seen += 1;
@@ -443,15 +493,19 @@ pub(super) fn folder_holds_skills(path: &Path) -> io::Result<bool> {
                 return Err(io::Error::other("folder too large to scan"));
             }
             let name = fold_case(&entry.file_name().to_string_lossy());
-            if name == "skill.md" || name == "skills" {
+            if name == "skill.md"
+                || name == "skills"
+                || (in_skills && RESOURCE_DIRS.contains(&name.as_str()))
+            {
                 return Ok(true);
             }
-            let entry_meta = entry.metadata()?;
+            let entry_path = entry.path();
+            let entry_meta = fs::symlink_metadata(&entry_path)?;
             if entry_meta.is_dir() && !is_link_like(&entry_meta) {
                 if depth + 1 >= MAX_SCAN_DEPTH {
                     return Err(io::Error::other("folder too deep to scan"));
                 }
-                stack.push((entry.path(), depth + 1));
+                stack.push((entry_path, depth + 1, in_skills));
             }
         }
     }

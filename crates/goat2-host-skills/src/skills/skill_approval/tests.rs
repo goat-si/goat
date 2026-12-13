@@ -744,3 +744,89 @@ fn diff_hunks_split_distant_changes_and_flag_binary() {
     assert_eq!(hunks.len(), 1);
     assert_eq!((hunks[0].old_count, hunks[0].new_count), (600, 600));
 }
+
+#[cfg(unix)]
+#[test]
+fn symlinked_and_dangling_ancestors_and_nested_resource_dirs_cannot_bypass_auto_allow() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // 1. Live symlink ancestor with nested non-existent subpath: out -> skills/demo/scripts.
+    fs::create_dir_all(root.join("skills/demo/scripts")).unwrap();
+    symlink(root.join("skills/demo/scripts"), root.join("out")).unwrap();
+    assert!(!auto_allow_permitted(
+        &root.join("out/sub/evil.sh"),
+        Op::Create,
+        true
+    ));
+
+    // 2. Dangling symlink ancestor: dangling -> skills/future/scripts (target does not exist yet).
+    symlink(root.join("skills/future/scripts"), root.join("dangling")).unwrap();
+    assert!(!auto_allow_permitted(
+        &root.join("dangling/evil.sh"),
+        Op::Create,
+        true
+    ));
+    assert!(!auto_allow_permitted(
+        &root.join("dangling/nested/evil.sh"),
+        Op::Create,
+        true
+    ));
+
+    // 3. Relative path resolved against a cwd inside skills/demo/scripts.
+    let rel_aliases = fs_ops::aliases_from_base(
+        Path::new("sub/evil.sh"),
+        Some(&root.join("skills/demo/scripts")),
+    )
+    .expect("resolve relative aliases");
+    assert!(
+        rel_aliases.iter().any(|alias| {
+            classify_skill_path(&alias.to_string_lossy(), Op::Create).is_protected()
+        })
+    );
+
+    // 4. Nested folder under skills/ holding scripts/run.sh (no SKILL.md inside extra).
+    write(root, "skills/demo/extra/scripts/run.sh", b"echo hi\n");
+    assert_eq!(
+        classify_skill_path_on_disk(&root.join("skills/demo/extra"), Op::Delete),
+        SkillPathClass::SkillFolder
+    );
+    assert!(!auto_allow_permitted(
+        &root.join("skills/demo/extra"),
+        Op::Delete,
+        true
+    ));
+    assert!(!auto_allow_permitted(
+        &root.join("skills/demo/extra"),
+        Op::Rename,
+        true
+    ));
+
+    // 5. Symlink pointing to a folder containing skills (Delete / Rename).
+    write(root, "pkg/skills/alpha/SKILL.md", b"# alpha\n");
+    symlink(root.join("pkg"), root.join("pkg_link")).unwrap();
+    assert_eq!(
+        classify_skill_path_on_disk(&root.join("pkg_link"), Op::Delete),
+        SkillPathClass::SkillFolder
+    );
+    assert!(!auto_allow_permitted(
+        &root.join("pkg_link"),
+        Op::Rename,
+        true
+    ));
+
+    // 6. Symlink loop fails closed as Unclassifiable.
+    symlink(root.join("loop_b"), root.join("loop_a")).unwrap();
+    symlink(root.join("loop_a"), root.join("loop_b")).unwrap();
+    assert_eq!(
+        classify_skill_path_on_disk(&root.join("loop_a/file.txt"), Op::Create),
+        SkillPathClass::Unclassifiable
+    );
+    assert!(!auto_allow_permitted(
+        &root.join("loop_a/file.txt"),
+        Op::Create,
+        true
+    ));
+}
