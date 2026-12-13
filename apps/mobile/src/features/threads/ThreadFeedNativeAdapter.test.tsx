@@ -65,6 +65,7 @@ vi.mock("../review/reviewModel", () => ({}));
 vi.mock("../review/reviewState", () => ({}));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({ useAppearancePreferences: () => ({ appearance: {} }) }));
 vi.mock("./AssistantForkButton", () => ({}));
+vi.mock("./AssistantReader", () => ({ AssistantReader: () => null }));
 vi.mock("./pending-thread-feed", () => ({ appendGuestPendingMessages: () => [] }));
 vi.mock("./pending-turn-feed", () => ({ createPendingTurnAppender: () => () => [] }));
 vi.mock("./thread-feed/useThreadFeedMarkdown", () => ({ useThreadFeedMarkdown: () => ({}) }));

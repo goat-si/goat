@@ -826,7 +826,13 @@ export function MobileBotWork(props: {
   return (
     <>
       {direct && listed && worker ? (
-        <Modal visible={props.visible} animationType="none" onRequestClose={leaveTask}>
+        <Modal
+          visible={props.visible}
+          statusBarTranslucent
+          navigationBarTranslucent
+          animationType="none"
+          onRequestClose={leaveTask}
+        >
           <View className="flex-1 bg-screen px-4" style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}>
             <MobileGeneralWorkTimeline
               key={listed.row.task.taskId}
