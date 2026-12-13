@@ -24,6 +24,7 @@ import {
   useDiffPanelStore,
 } from "../diffPanelStore";
 import { useClientSettings } from "../hooks/useSettings";
+import { applyCheckpointPlan } from "../state/checkpointPlanRestore.ts";
 import {
   executeCheckpointRollback,
   readDiffListRestoreSafety,
@@ -455,12 +456,22 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
     });
   };
 
-  const confirmRollback = () => {
+  const confirmRollback = (planHash?: string): Promise<{ readonly stale?: boolean } | void> | void => {
     if (!activeRollbackDialog) return;
+    const req = activeRollbackDialog;
+    // Part 2-02 §3.1: when the dialog previewed a plan with checkpoint_restore, apply exactly that plan.
+    if (planHash !== undefined) {
+      return applyCheckpointPlan({
+        client,
+        threadId: req.threadId,
+        turn: req.turn,
+        planHash,
+      }).then((outcome) => (outcome.ok ? setRollbackDialog(null) : { stale: outcome.stale }));
+    }
     void executeCheckpointRollback({
       client,
-      threadId: activeRollbackDialog.threadId,
-      turn: activeRollbackDialog.turn,
+      threadId: req.threadId,
+      turn: req.turn,
       restoreFiles: true,
       isWorking: activeRunId !== null,
     }).then((outcome) => {

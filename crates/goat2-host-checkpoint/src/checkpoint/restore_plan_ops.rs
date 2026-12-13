@@ -402,9 +402,25 @@ impl CheckpointService {
             &clean.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>(),
         )
         .await?;
-        let scanned_present = scan.entries.iter().map(|e| e.current.is_some());
-        let read_present = states.iter().map(|(_, s, _)| s.is_some());
-        if clean.iter().map(|(_, o)| o).ne(rehashed.iter()) || scanned_present.ne(read_present) {
+        let scanned_matches_read =
+            scan.entries
+                .iter()
+                .zip(states.iter())
+                .all(|(entry, (_, state, _))| match (&entry.current, state) {
+                    (None, None) => true,
+                    (Some(c), Some((mode, raw_oid))) => {
+                        let mode_ok =
+                            if !scan.file_mode && c.mode != MODE_LINK && *mode != MODE_LINK {
+                                true
+                            } else {
+                                c.mode == *mode
+                            };
+                        let link_ok = c.mode != MODE_LINK || c.oid == *raw_oid;
+                        mode_ok && link_ok
+                    }
+                    _ => false,
+                });
+        if clean.iter().map(|(_, o)| o).ne(rehashed.iter()) || !scanned_matches_read {
             return Err(changed_during());
         }
         let record = Record {

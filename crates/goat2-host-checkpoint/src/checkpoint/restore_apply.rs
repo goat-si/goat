@@ -161,7 +161,7 @@ pub(crate) fn is_safe_rel_path(path: &str) -> bool {
         return false;
     }
     for part in path.split('/') {
-        if part.is_empty() || part == "." || part == ".." {
+        if part.is_empty() || part == "." || part == ".." || part.eq_ignore_ascii_case(".git") {
             return false;
         }
     }
@@ -567,6 +567,11 @@ fn sync_dir(dir: &Path) {
 }
 
 fn write_atomic(root: &Path, path: &str, mode: u32, bytes: &[u8]) -> std::io::Result<()> {
+    if !is_safe_rel_path(path) {
+        return Err(std::io::Error::other(format!(
+            "unsafe restore path: {path}"
+        )));
+    }
     ensure_parents(root, path)?;
     let full = root.join(path);
     let parent = full.parent().unwrap_or(root).to_path_buf();

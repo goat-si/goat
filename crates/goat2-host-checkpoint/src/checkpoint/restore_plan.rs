@@ -113,9 +113,9 @@ where
 
 fn checked_path(raw: &[u8]) -> Result<String, CheckpointPlanError> {
     match std::str::from_utf8(raw) {
-        Ok(path) if !path.is_empty() && !path.contains('\n') => Ok(path.to_owned()),
+        Ok(path) if super::restore_apply::is_safe_rel_path(path) => Ok(path.to_owned()),
         _ => Err(unsupported(
-            "A file name in this folder is not valid UTF-8 or holds a line break, so it cannot be restored this way.",
+            "A file name in this folder is not valid UTF-8 or uses unsupported path characters, so it cannot be restored this way.",
         )),
     }
 }
@@ -457,10 +457,15 @@ async fn current_files(
     .await
     .map_err(std::io::Error::other)?;
 
+    // Include target-only paths (deleted since the checkpoint) so a smudge filter driver on a
+    // restored file is refused before `cat-file --batch --filters` can ever run it.
     let candidates: Vec<String> = tracked
         .keys()
         .chain(untracked.iter())
         .chain(found.iter())
+        .chain(target.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .cloned()
         .collect();
     refuse_filter_drivers(cwd, &candidates).await?;
@@ -622,6 +627,17 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+async fn resolve_rev_read_only(
+    cwd: &Path,
+    rev: &str,
+) -> Result<Option<String>, CheckpointPlanError> {
+    let out = read_only(cwd, ["rev-parse", "--verify", "-q", rev])
+        .allow_nonzero()
+        .run()
+        .await?;
+    Ok((out.code == 0 && !out.line().is_empty()).then(|| out.line()))
+}
+
 /// The thread's baseline for "edited outside GOAT": the commit last restored, else its latest turn
 /// checkpoint, else HEAD (as `restore_safety`, read from refs only).
 async fn baseline_commit(
@@ -629,7 +645,7 @@ async fn baseline_commit(
     refs_prefix: &str,
     restored: &str,
 ) -> Result<Option<String>, CheckpointPlanError> {
-    if let Some(commit) = super::capture::resolve_commit(cwd, restored).await? {
+    if let Some(commit) = resolve_rev_read_only(cwd, restored).await? {
         return Ok(Some(commit));
     }
     let turns = read_only(
@@ -654,11 +670,11 @@ async fn baseline_commit(
         })
         .max_by_key(|(n, _)| *n);
     if let Some((_, name)) = latest
-        && let Some(commit) = super::capture::resolve_commit(cwd, &name).await?
+        && let Some(commit) = resolve_rev_read_only(cwd, &name).await?
     {
         return Ok(Some(commit));
     }
-    Ok(super::capture::resolve_head(cwd).await?)
+    resolve_rev_read_only(cwd, "HEAD").await
 }
 
 /// Raw blob bytes (`cat-file --batch`, no filters) for `oids`, at most `max` bytes in all.

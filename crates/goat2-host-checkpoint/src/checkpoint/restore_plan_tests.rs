@@ -595,6 +595,34 @@ async fn a_filter_driver_refuses_the_dry_run_before_it_can_run() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn a_deleted_filter_driver_file_refuses_the_dry_run_before_apply_can_smudge() {
+    let w = Wt::new(|wt| write(wt, "secret.bin", b"payload\n"));
+    w.turn("r1", |wt| {
+        git(wt, &["rm", "-q", "-f", "--ignore-unmatch", "secret.bin"]);
+        let _ = std::fs::remove_file(wt.join("secret.bin"));
+    })
+    .await;
+    let marker = w.dir.path().join("smudge-ran");
+    write(&w.wt, ".gitattributes", b"*.bin filter=marker\n");
+    git(
+        &w.wt,
+        &[
+            "config",
+            "filter.marker.smudge",
+            &format!("sh -c 'touch {}; cat'", marker.display()),
+        ],
+    );
+    let r = refused(
+        w.svc
+            .checkpoint_restore_plan(&w.thread, w.cwd(), "turn:0")
+            .await,
+    );
+    assert_eq!(r.reason, CheckpointRestoreRefusalReason::Unsupported);
+    assert!(!marker.exists(), "the smudge driver never ran");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_core_fsmonitor_hook_never_runs_during_dry_run() {
     let w = Wt::new(|wt| write(wt, "tracked.txt", b"one\n"));
     w.turn("r1", |wt| write(wt, "tracked.txt", b"two\n")).await;
@@ -894,6 +922,8 @@ fn safe_rel_path_rejects_escapes_and_unix_delete_refuses_symlink_parents() {
         "a\\b",
         "a\nb",
         "a\0b",
+        ".git/config",
+        "sub/.GIT/hooks/pre-commit",
     ] {
         assert!(
             !restore_apply::is_safe_rel_path(bad),

@@ -1,6 +1,6 @@
 # 2026-12-13 Checkpoint restore dry run, redo and the restore safety gate (Part 2-02 §3.1-3.2)
 
-Status: C-gate round 1 findings folded; C-gate round 2 pending. Base: `origin/goat2` @ `6b22610466`. Branch `goat/55165be8`.
+Status: C-gate round 1 & 2 findings folded and verified; ready for PR (`merge=false`, 0 `ci:*` labels). Base: `origin/goat2` @ `6b22610466`. Branch `goat/55165be8`.
 
 ## Goal
 
@@ -224,3 +224,16 @@ Fresh verification on round-2 head (all exit 0):
 - `pnpm -r typecheck`, `pnpm check:ratchets` (0 regressions), `pnpm lint:oxlint` (0 errors, 0 warnings in touched files), `pnpm check:i18n` (9 languages, 0 missing), `python3 scripts/check-layers.py --manifests` (61 crates, 0 violations).
 - Vitest: `@goat2/client` (249 files, 2381 passed), `apps/web` unit `src/timeline src/state src/changes src/host` (202 files, 1280 passed), browser `CheckpointRollbackDialog.browser.test.tsx` (3 passed).
 - `crates/goat2-host-core/src/`: +10 / -10, net 0.
+
+## C-gate round 2 (2026-12-13) on `fc9bdd679c6`: dual review (`antigravity/gemini-4-neon`, backend/safety + vertical/contracts/web)
+
+Both reviewers confirmed every Round 1 item closed and flagged two remaining P1s (plus fix-forward P2/P3 hardening), all folded and tested on the final head:
+
+| Finding | Disposition |
+|---|---|
+| P1 (both): `apps/web/src/changes/V1ChangesSurface.tsx` `confirmRollback` dropped `planHash` and called legacy `executeCheckpointRollback` (`revert_checkpoint`) instead of `applyCheckpointPlan`. | Folded: `confirmRollback(planHash?: string)` mirrors `V1ThreadTimeline.tsx`, calling `applyCheckpointPlan` when `planHash !== undefined` and returning `{ stale: outcome.stale }` on failure. Regression test added in `apps/web/src/changes/V1ChangesSurface.live.test.tsx`. |
+| P1 / P2 (both): `refuse_filter_drivers` omitted `target.keys()` (files deleted since the checkpoint), so apply's `cat-file --batch --filters` could run an external smudge filter driver. | Folded: `candidates` in `restore_plan.rs` now deduplicates `tracked ∪ untracked ∪ found ∪ target.keys()`. Regression test: `a_deleted_filter_driver_file_refuses_the_dry_run_before_apply_can_smudge`. |
+| P2: `checked_path` vs `is_safe_rel_path` mismatch on `\\`/`\r` and `.git` component / `write_atomic` guard. | Folded: `checked_path` delegates to `is_safe_rel_path`, `is_safe_rel_path` also rejects `.git` components case-insensitively, and `write_atomic` asserts `is_safe_rel_path`. |
+| P2: post-scan re-verification in `checkpoint_restore_apply` skipped symlink OIDs and file modes. | Folded: `restore_plan_ops.rs` now compares both file modes (respecting `core.fileMode`) and `MODE_LINK` OIDs between `scan` and `read_states`. |
+| P2 / P3: empty directories in `dir_fully_deleted` and `baseline_commit` using `capture::resolve_commit`/`resolve_head`. | Folded: `dir_fully_deleted` returns `false` for empty directories; `baseline_commit` uses `read_only` (`-c core.fsmonitor=false`). |
+| P2 / P3 residual (fix-forward): concurrent legacy `restore_ref` clobbering `self.restoring`, tracked case-only disk rename without index update looping `StalePlan`, `checkpoint_redo` mapping dir-over-deleted-file to `StalePlan` instead of `RedoConflict`, and `write_atomic` `openat`/`renameat`. | Recorded as fix-forward (all fail closed with zero data loss). |

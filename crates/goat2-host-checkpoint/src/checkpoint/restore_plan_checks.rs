@@ -64,8 +64,10 @@ fn actual_rel_path(root: &Path, path: &str) -> Option<(String, bool)> {
     Some((actual.join("/"), all_exact))
 }
 
-/// Returns true only when every non-directory descendant of `dir_rel` under `root` is scheduled
-/// for deletion in `deleted` (within `FOLDER_WALK_MAX`).
+/// Returns true only when `dir_rel` and every nested subdirectory under it contain at least one
+/// entry and every non-directory descendant is scheduled for deletion in `deleted` (within
+/// `FOLDER_WALK_MAX`). Empty directories are refused because `remove_path` only prunes parents of
+/// deleted files.
 fn dir_fully_deleted(root: &Path, dir_rel: &str, deleted: &HashSet<&str>) -> bool {
     let mut stack = vec![dir_rel.to_owned()];
     let mut walked = 0usize;
@@ -73,7 +75,9 @@ fn dir_fully_deleted(root: &Path, dir_rel: &str, deleted: &HashSet<&str>) -> boo
         let Ok(children) = std::fs::read_dir(root.join(&dir)) else {
             return false;
         };
+        let mut saw_child = false;
         for child in children.flatten() {
+            saw_child = true;
             walked += 1;
             let name = child.file_name();
             let Some(name) = name.to_str() else {
@@ -87,6 +91,9 @@ fn dir_fully_deleted(root: &Path, dir_rel: &str, deleted: &HashSet<&str>) -> boo
             if is_dir {
                 stack.push(rel);
             }
+        }
+        if !saw_child {
+            return false;
         }
     }
     true
