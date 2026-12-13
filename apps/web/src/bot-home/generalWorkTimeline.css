@@ -39,7 +39,7 @@
   font-size: .875rem;
   font-weight: 500;
 }
-.gw-track button:not(.bh-button) {
+.gw-track :where(button:not(.bh-button)) {
   cursor: pointer;
   color: inherit;
   background: transparent;
