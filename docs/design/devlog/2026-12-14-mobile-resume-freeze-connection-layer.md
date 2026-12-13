@@ -79,4 +79,10 @@ Line numbers below are at the baseline.
   `resumeRace.test.ts` "a network change during a wake race...": replacementCount 1, not 2). Its P2 on the unanswered
   request test is fixed (it now asserts the race started). R10's test (`platform.test.ts`) fails on the previous code
   with the wakeup sent before the eviction settled.
+- Round 2 (C-gate) on 1c4f308606: Opus 5.5 APPROVE, Gemini 4 Neon APPROVE, no P0/P1. Opus P2 (fix forward): an
+  interrupt landing inside the uninterruptible handoff loses the "replaced" exit at a race restart, as in the existing
+  offline stop; a tiny window with no leak.
+- Full gates on 1c4f308606: `apps/mobile` 1084 files / 10060 passed, 1 skipped; `packages/client-runtime` 409 files /
+  4781 passed; `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets` exit 0; check-discipline 0 findings.
+- NOT RUN: Release Hermes simulator evidence (AGENTS.md section 8): the build Mac has no Xcode.
 
