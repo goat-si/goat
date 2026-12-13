@@ -19,13 +19,40 @@ async fn unknown_peer_mode_cannot_replay_an_accepted_key_or_fence_the_target() {
     let s = Setup::new(true, "mode-replay").await;
     let mcp = s.peer_a.host.mcp();
     let first = send(&s, "first", InputMode::Steer);
-    unwrap_ok(mcp.thread_send(&s.coord_caller, first.clone()).await);
+    unwrap_ok(mcp.thread_send(&s.coord_caller, first).await);
     for key in ["fresh", "first"] {
         let bad = send(&s, key, InputMode::Unknown("queue".into()));
         let error = surface_error(mcp.thread_send(&s.coord_caller, bad).await);
         assert_eq!(error.reason, "invalid_params");
         assert_eq!(error.code, ErrorCode::InvalidRequest);
         assert!(!error.retryable);
+        // Bypass the sender check to simulate a newer peer sending its own open enum.
+        let reply = s
+            .peer_b
+            .host
+            .handle_peer_rpc(
+                &Peer {
+                    node_id: "peer-a".into(),
+                    name: "peer-a".into(),
+                },
+                PeerRpcRequest {
+                    brain_fence: None,
+                    req_id: format!("raw-{key}"),
+                    body: PeerRpcBody::SendThread {
+                        caller_thread_id: s.coord_id.clone(),
+                        caller_runtime_mode: Some(RuntimeMode::FullAccess),
+                        thread_id: s.lane_id.clone(),
+                        text: "invalid peer message".into(),
+                        mode: Some(InputMode::Unknown("future-mode".into())),
+                        client_request_id: Some(key.into()),
+                        reply_to: None,
+                        grant: None,
+                        attachments: Vec::new(),
+                    },
+                },
+            )
+            .await;
+        assert_eq!(reply.error.unwrap().reason, "invalid_params");
     }
     unwrap_ok(
         mcp.thread_send(&s.coord_caller, send(&s, "fresh", InputMode::Followup))
@@ -208,13 +235,14 @@ struct ReceiptPeer(Option<serde_json::Value>);
 
 #[async_trait]
 impl PeerDialer for ReceiptPeer {
-    async fn open_rpc_stream(&self, _: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+    async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         use futures_util::{SinkExt, StreamExt};
         use goat2_contracts::{HostFrame, MeshHello};
         use goat2_host::ws::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_SEND_MODE};
         use tokio_tungstenite::tungstenite::Message;
         let (client, server) = tokio::io::duplex(1 << 16);
         let value = self.0.clone();
+        let node = host.to_owned();
         tokio::spawn(async move {
             let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
             let hello = HostFrame::MeshHello {
@@ -227,17 +255,18 @@ impl PeerDialer for ReceiptPeer {
                     ],
                     host_version: "test".into(),
                 },
-                machine: serde_json::from_value(
-                    serde_json::json!({"nodeId":"peer-b","name":"peer-b"}),
-                )
-                .unwrap(),
+                machine: serde_json::from_value(serde_json::json!({"nodeId":node,"name":node}))
+                    .unwrap(),
             };
             ws.send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
                 .await
                 .unwrap();
             let frame = ws.next().await.unwrap().unwrap();
             let request: PeerRpcRequest = serde_json::from_str(frame.to_text().unwrap()).unwrap();
-            assert!(matches!(request.body, PeerRpcBody::SendThread { .. }));
+            assert!(matches!(
+                request.body,
+                PeerRpcBody::SendThread { .. } | PeerRpcBody::DeliverOriginReport { .. }
+            ));
             if let Some(value) = value {
                 let reply = serde_json::json!({"reqId":request.req_id,"ok":true,"value":value});
                 ws.send(Message::Text(reply.to_string().into()))
@@ -248,9 +277,9 @@ impl PeerDialer for ReceiptPeer {
         });
         Ok(OpenedPeerStream {
             stream: peer_io(Vec::new(), client),
-            peer_node_id: "peer-b".into(),
-            peer_name: "peer-b".into(),
-            expect_device: Some("peer-b".into()),
+            peer_node_id: host.into(),
+            peer_name: host.into(),
+            expect_device: Some(host.into()),
         })
     }
 }
@@ -277,5 +306,29 @@ async fn an_incomplete_or_lost_send_receipt_is_not_a_success_or_a_safe_retry() {
         assert_eq!(failure.code, ErrorCode::UnknownOutcome);
         assert!(!failure.retryable);
     }
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unconfirmed_report_does_not_complete_the_receipt() {
+    let s = Setup::new(true, "wrong-origin").await;
+    let args = OriginReportArgs {
+        status: OriginReportStatus::Progress,
+        summary: "confirm receipt".into(),
+        client_request_id: Some("only-once".into()),
+        attachments: None,
+    };
+    let bad = serde_json::json!({"originThreadId":"different","delivered":true});
+    s.peer_b
+        .host
+        .set_peer_dialer(Arc::new(ReceiptPeer(Some(bad))));
+    let mcp = s.peer_b.host.mcp();
+    let error = surface_error(mcp.origin_report(&s.lane_caller, args.clone()).await);
+    assert_eq!(error.code, ErrorCode::UnknownOutcome);
+    connect(&s.peer_a, &s.peer_b);
+    let result = unwrap_ok(mcp.origin_report(&s.lane_caller, args).await);
+    assert_eq!(result["sequence"], 1);
+    assert_eq!(result["delivered"], true);
+    assert!(result.get("deduplicated").is_none());
     s.shutdown().await;
 }

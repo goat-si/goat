@@ -138,6 +138,7 @@ pub struct OriginReportReceipt {
 
 pub fn report_replay(
     receipt: &OriginReportReceipt,
+    delivery: ReportDeliveryMode,
     status: OriginReportStatus,
     summary: &str,
     paths: &Option<Vec<String>>,
@@ -155,7 +156,7 @@ pub fn report_replay(
     }
     Some(SurfaceResult::ok(json!({
         "recorded": true,
-        "delivered": true,
+        "delivered": delivery == ReportDeliveryMode::Wake,
         "deduplicated": true,
         "delivery": receipt.delivery,
         "correlationId": receipt.correlation_id,

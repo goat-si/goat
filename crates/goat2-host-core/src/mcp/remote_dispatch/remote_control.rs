@@ -12,6 +12,9 @@ pub async fn thread_send_remote(
     args: ThreadSendArgs,
     admitted: Option<Result<Vec<crate::assets::agent_files::AdmittedFile>, SurfaceResult>>,
 ) -> SurfaceResult {
+    if matches!(args.mode, Some(InputMode::Unknown(_))) {
+        return crate::core::peer_exec::thread_send_refusal(crate::core::actor::unknown_send_mode());
+    }
     if let Err(err) = precheck_thread_send(&args) {
         return err;
     }
@@ -164,41 +167,63 @@ pub async fn thread_send_remote(
         grant: files.grant,
         attachments: files.attachments,
     };
-    match send_peer_rpc(client, body).await {
-        Ok((resp, _, peer_name)) => {
-            if resp.ok {
-                let mut value = resp.value.unwrap_or_else(|| json!({}));
-                if let Some(obj) = value.as_object_mut() {
-                    obj.insert("host".to_owned(), json!(peer_name));
-                    if let Some(ref meta) = verified_reply_to {
-                        obj.insert("replyTo".to_owned(), json!(meta.peer_id));
-                    }
-                }
-                if let Some(meta) = verified_reply_to {
-                    let remote_thread = value["threadId"]
-                        .as_str()
-                        .map(ThreadId::new)
-                        .unwrap_or_else(|| args.thread_id.clone());
-                    let remote_input = value["inputId"].as_str().map(goat2_contracts::InputId::new);
-                    let baseline_seq = value["baselineSeq"].as_u64();
-                    if let (Some(input_id), Some(after_seq)) = (remote_input, baseline_seq) {
-                        host.watch_remote_for_external_mailbox(
-                            caller.clone(),
-                            peer_name,
-                            meta.peer_id,
-                            remote_thread,
-                            input_id,
-                            after_seq,
-                        );
-                    }
-                }
-                SurfaceResult::ok(value)
-            } else {
-                resp.into_surface()
-            }
+    let uncertain = || {
+        SurfaceResult::err(
+            ErrorCode::UnknownOutcome,
+            "outcome_unknown",
+            format!(
+                "No valid send receipt from {peer_host}. The message may have arrived. Check thread.read on that host before sending again."
+            ),
+            false,
+        )
+    };
+    let (resp, _, peer_name) = match send_peer_rpc(client, body).await {
+        Ok(reply) => reply,
+        Err(SurfaceResult::Error { error })
+            if matches!(error.reason.as_str(), "host_unavailable" | "remote_error") =>
+        {
+            return uncertain();
         }
-        Err(err) => err,
+        Err(error) => return error,
+    };
+    if !resp.ok {
+        return resp.into_surface();
     }
+    let Some(Value::Object(mut receipt)) = resp.value else {
+        return uncertain();
+    };
+    // Earlier peers only returned inputId, including on a keyed retry.
+    let Some(id) = receipt
+        .get("inputId")
+        .and_then(Value::as_str)
+        .filter(|id| valid_id_token(id))
+    else {
+        return uncertain();
+    };
+    if receipt
+        .get("threadId")
+        .is_some_and(|t| t != args.thread_id.as_str())
+        || receipt.get("messageId").is_some_and(|m| m != id)
+    {
+        return uncertain();
+    }
+    let input_id = goat2_contracts::InputId::new(id);
+    receipt.insert("messageId".into(), json!(input_id));
+    receipt.insert("host".into(), json!(peer_name));
+    if let Some(meta) = verified_reply_to {
+        receipt.insert("replyTo".into(), json!(meta.peer_id));
+        if let Some(after_seq) = receipt.get("baselineSeq").and_then(Value::as_u64) {
+            host.watch_remote_for_external_mailbox(
+                caller.clone(),
+                peer_name,
+                meta.peer_id,
+                args.thread_id,
+                input_id,
+                after_seq,
+            );
+        }
+    }
+    SurfaceResult::ok(Value::Object(receipt))
 }
 
 /// GOAT 1's answer margin for a remote wait: a peer that times out answers `still_running`; only

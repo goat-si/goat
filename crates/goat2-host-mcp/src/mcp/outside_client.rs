@@ -12,9 +12,9 @@ const REPLY_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 /// The MCP edge's outer guard on `thread.wait`. The host bounds every wait itself; a reply-mode
 /// wait promises `still_running` with its cursor at its timeout, so its guard leaves room past
 /// the wait: the caller's run slot resume (local), or the Pen handshake (up to 30 s) and GOAT 1's
-/// 60 s answer margin (remote, HostThreadsMcpService.ts:760 @916b5ccc1b2). A plain wait keeps 60 s.
+/// 60 s answer margin (remote, HostThreadsMcpService.ts:760 @916b5ccc1b2). Only plain local waits keep 60 s.
 pub(super) fn thread_wait_guard(a: &api::ThreadWaitArgs) -> std::time::Duration {
-    if !a.reply_mode() {
+    if a.host.is_none() && !a.reply_mode() {
         return std::time::Duration::from_secs(60);
     }
     let wait = a.timeout_ms.map_or(REPLY_WAIT_MAX, |ms| {
