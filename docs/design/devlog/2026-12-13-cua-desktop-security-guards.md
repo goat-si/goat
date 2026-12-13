@@ -21,3 +21,12 @@ NOT RUN: full cargo test -p goat2-host-cua, cargo test -p goat2-contracts, hoste
 
 ## Review fold-back
 The first dual review failed with no P0 and several P1s. The follow-up stops trusting caller-supplied home and roots, matches secret directories case-insensitively, treats Windows reparse points as links, refuses document extensions the OS would hand to a blocked handler, and runs that check from launch_plan. Snapshot baselines use the same secure-field test as private mode and do not hash those values. Windows lease directories are narrowed with private_fs before the owner-only check. PNG captures whose alpha is entirely zero but whose color is not are rewritten opaque, which is the path a delivered screenshot actually takes.
+
+The second dual review of 13b9176b66 failed with no P0 and one P1. Launch planning sent every absolute executable through the document symlink jail, so a symlink outside the home directory, or one whose target contains `..`, was refused before the app could start. The approved path is no longer replaced. An executable file or app bundle keeps the caller's path. A document symlink still has to stay inside the home directory. Blocked document types, secret files, private-key headers, parent segments, and control characters are still refused.
+
+## Proof (symlink correction)
+RED, before refuse_launch_path existed: cargo test -p goat2-host-cua --lib desktop::launch::tests::a_symlink_executable_outside_home_keeps_its_launch_path -- --exact failed to compile (exit 101, E0425).
+
+GREEN: cargo fmt -p goat2-host-cua -- --check exited 0. cargo test -p goat2-host-cua --lib desktop:: exited 0 (193 passed). cargo clippy -p goat2-host-cua --all-targets -- -D warnings exited 0.
+
+NOT RUN: full cargo test -p goat2-host-cua, cargo test -p goat2-contracts, hosted CI, a Windows DACL probe on a Windows machine, a real Linux launch through the driver.

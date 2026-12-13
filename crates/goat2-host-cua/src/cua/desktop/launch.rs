@@ -105,18 +105,16 @@ fn vet_launch_args(args: Value, handler: Option<&str>) -> Result<Value, Box<Scre
     let Some(map) = args.as_object() else {
         return Ok(args);
     };
-    let mut map = map.clone();
     for key in ["name", "launch_path", "path"] {
-        let Some(path) = map.get(key).and_then(Value::as_str).map(str::to_owned) else {
+        let Some(path) = map.get(key).and_then(Value::as_str) else {
             continue;
         };
-        if !Path::new(&path).is_absolute() {
+        if !Path::new(path).is_absolute() {
             continue;
         }
-        let vetted = super::guards::open_file::vetted_open_path(&path, handler)?;
-        map.insert(key.into(), json!(vetted.display().to_string()));
+        super::guards::open_file::refuse_launch_path(path, handler)?;
     }
-    Ok(Value::Object(map))
+    Ok(args)
 }
 
 /// v1 DesktopLaunch.ts:108 windowsOf.
@@ -889,6 +887,110 @@ mod tests {
         let error = launch_plan("darwin", &q).unwrap_err();
         assert_eq!(error.code, "permission_denied");
         assert_eq!(error.detail.as_deref(), Some("open_file_blocked_handler"));
+    }
+
+    #[test]
+    fn a_parent_segment_is_refused_before_launch() {
+        let error = launch_plan(
+            "linux",
+            &LaunchQuery {
+                launch_path: Some("/tmp/../etc/passwd".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert_eq!(error.detail.as_deref(), Some("open_file_dotdot"));
+    }
+
+    #[test]
+    fn a_control_character_is_refused_before_launch() {
+        let error = launch_plan(
+            "linux",
+            &LaunchQuery {
+                launch_path: Some("/tmp/bad\npath".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert_eq!(error.detail.as_deref(), Some("open_file_control_char"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_executable_outside_home_keeps_its_launch_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("app-bin");
+        std::fs::write(&target, b"bin").unwrap();
+        std::fs::set_permissions(&target, executable_mode()).unwrap();
+        let link = dir.path().join("app");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let path = link.to_str().unwrap();
+        let plan = linux_launch(path).unwrap();
+        assert_eq!(plan.args["launch_path"], json!(path));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_symlink_executable_keeps_its_launch_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let opt = dir.path().join("opt");
+        std::fs::create_dir(&opt).unwrap();
+        let target = opt.join("app");
+        std::fs::write(&target, b"bin").unwrap();
+        std::fs::set_permissions(&target, executable_mode()).unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let link = bin.join("app");
+        std::os::unix::fs::symlink("../opt/app", &link).unwrap();
+        let path = link.to_str().unwrap();
+        let plan = linux_launch(path).unwrap();
+        assert_eq!(plan.args["launch_path"], json!(path));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_document_symlink_outside_home_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("notes.txt");
+        std::fs::write(&target, b"hello").unwrap();
+        let link = dir.path().join("notes");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let error = linux_launch(link.to_str().unwrap()).unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+        assert_eq!(error.detail.as_deref(), Some("open_file_symlink_escape"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_executable_symlink_to_a_private_key_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("app-bin");
+        std::fs::write(&target, b"-----BEGIN OPENSSH PRIVATE KEY-----\n").unwrap();
+        std::fs::set_permissions(&target, executable_mode()).unwrap();
+        let link = dir.path().join("app");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let error = linux_launch(link.to_str().unwrap()).unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+        assert_eq!(error.detail.as_deref(), Some("open_file_private_key"));
+    }
+
+    #[cfg(unix)]
+    fn executable_mode() -> std::fs::Permissions {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::Permissions::from_mode(0o755)
+    }
+
+    #[cfg(unix)]
+    fn linux_launch(path: &str) -> Result<LaunchPlan, Box<ScreenRunError>> {
+        launch_plan(
+            "linux",
+            &LaunchQuery {
+                launch_path: Some(path.into()),
+                ..Default::default()
+            },
+        )
     }
 }
 

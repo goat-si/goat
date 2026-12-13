@@ -224,6 +224,119 @@ pub(crate) fn vetted_open_path(
     .map_err(|deny| Box::new(deny.error()))
 }
 
+/// Refuse an unsafe launch path without rewriting it.
+///
+/// An application executable is often a symlink whose target lives outside the home directory,
+/// including a relative target that contains `..`. Those launches keep the caller's path. A
+/// document symlink still has to stay inside the home directory, and a blocked document type,
+/// secret file, or unsafe spelling is refused either way.
+pub(crate) fn refuse_launch_path(
+    path: &str,
+    handler: Option<&str>,
+) -> Result<(), Box<ScreenRunError>> {
+    fn denied(reason: OpenFileDeny) -> Box<ScreenRunError> {
+        Box::new(reason.error())
+    }
+    lexical_open_path(path).map_err(denied)?;
+    if handler_blocked(handler) {
+        return Err(denied(OpenFileDeny::BlockedHandler));
+    }
+    let file = Path::new(path);
+    if blocked_document(file) {
+        return Err(denied(OpenFileDeny::BlockedHandler));
+    }
+    if secret_extension(file) {
+        return Err(denied(OpenFileDeny::SecretExtension));
+    }
+    if secret_location(file, &user_home()) {
+        return Err(denied(OpenFileDeny::SecretLocation));
+    }
+    if executable_launch_target(file).map_err(denied)? {
+        if opened_file_is_private_key(file).map_err(denied)? {
+            return Err(denied(OpenFileDeny::PrivateKey));
+        }
+        return Ok(());
+    }
+    vetted_open_path(path, handler)?;
+    Ok(())
+}
+
+fn lexical_open_path(path: &str) -> Result<(), OpenFileDeny> {
+    if path.is_empty() {
+        return Err(OpenFileDeny::MissingPath);
+    }
+    if path.len() > OPEN_FILE_MAX_BYTES {
+        return Err(OpenFileDeny::TooLong);
+    }
+    if path.chars().any(is_forbidden_path_char) {
+        return Err(OpenFileDeny::ControlChar);
+    }
+    let file = Path::new(path);
+    if !file.is_absolute() {
+        return Err(OpenFileDeny::NotAbsolute);
+    }
+    if file
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
+        return Err(OpenFileDeny::DotDot);
+    }
+    Ok(())
+}
+
+/// True when the path is an app bundle or an executable file. Symlinks are followed only to
+/// classify the target; the caller keeps the original path.
+fn executable_launch_target(path: &Path) -> Result<bool, OpenFileDeny> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(OpenFileDeny::Unreadable),
+    };
+    if meta.is_dir() {
+        return Ok(true);
+    }
+    if !meta.is_file() {
+        return Ok(false);
+    }
+    Ok(file_is_executable(path, &meta))
+}
+
+fn file_is_executable(path: &Path, meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        let _ = path;
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        matches!(
+            file_extension(path).as_deref(),
+            Some("exe" | "com" | "bat" | "cmd")
+        )
+    }
+}
+
+fn opened_file_is_private_key(path: &Path) -> Result<bool, OpenFileDeny> {
+    use std::io::Read;
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::IsADirectory => return Ok(false),
+        Err(_) => return Err(OpenFileDeny::Unreadable),
+    };
+    let mut buf = [0_u8; SNIFF_BYTES];
+    let n = file.read(&mut buf).map_err(|_| OpenFileDeny::Unreadable)?;
+    Ok(sample_is_private_key(&buf[..n]))
+}
+
+fn sample_is_private_key(sample: &[u8]) -> bool {
+    let lower = sample.to_ascii_lowercase();
+    contains_slice(&lower, b"openssh private key")
+        || (contains_slice(&lower, b"-----begin ") && contains_slice(&lower, b"private key-----"))
+}
+
 fn user_home() -> PathBuf {
     for key in ["HOME", "USERPROFILE"] {
         if let Some(value) = std::env::var_os(key)
@@ -400,14 +513,7 @@ fn looks_like_private_key(path: &Path) -> Result<bool, OpenFileDeny> {
     let mut buf = [0_u8; SNIFF_BYTES];
     let n = file.read(&mut buf).map_err(|_| OpenFileDeny::Unreadable)?;
     let sample = &buf[..n];
-    let lower = sample.to_ascii_lowercase();
-    let openssh = b"openssh private key";
-    if contains_slice(&lower, openssh) {
-        return Ok(true);
-    }
-    let begin = b"-----begin ";
-    let marker = b"private key-----";
-    Ok(contains_slice(&lower, begin) && contains_slice(&lower, marker))
+    Ok(sample_is_private_key(sample))
 }
 
 fn contains_slice(hay: &[u8], needle: &[u8]) -> bool {
