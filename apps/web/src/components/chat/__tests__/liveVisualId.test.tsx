@@ -6,7 +6,7 @@
 // virtualized scroll-away gets the same id back.
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { EnvironmentId, type ScopedThreadRef } from "@goat2/contracts";
 import ChatMarkdown from "../../ChatMarkdown.tsx";
 import { ChatMarkdownVisualScopeContext } from "../chatMarkdownVisualScope.ts";
@@ -16,6 +16,8 @@ import {
 } from "../../../timeline/widgetViewportLru.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeAll(() => ChatMarkdown.preloadVisuals(), 30_000);
 
 const THREAD = { environmentId: EnvironmentId.make("goat2-local"), threadId: "thr-visual-ids" } as unknown as ScopedThreadRef;
 const mounted: Array<{ root: Root; host: HTMLElement }> = [];

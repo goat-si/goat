@@ -278,8 +278,14 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   const [searchQuery, setSearchQuery] = useState("");
   const modelListRef = useRef<LegendListRef | null>(null);
   const pickerContentRef = useRef<HTMLDivElement>(null);
-  // oxlint-disable-next-line goat/react-effect-budget -- publishes this picker's mount to global keydown handlers
-  useLayoutEffect(() => registerModelPickerContent(), []);
+  // oxlint-disable-next-line goat/react-effect-budget -- publishes this picker's mount to global keydown handlers and focuses search after lazy load
+  useLayoutEffect(() => {
+    const unregister = registerModelPickerContent();
+    if (!window.matchMedia("(pointer: coarse)").matches && document.activeElement !== searchInputRef.current) {
+      searchInputRef.current?.focus({ preventScroll: true });
+    }
+    return unregister;
+  }, [searchInputRef]);
   const highlightedModelKeyRef = useRef<string | null>(null);
   const { favorites } = useEnvironmentModelPreferences(props.environmentId);
   const activeEntry = props.instanceEntries.find(

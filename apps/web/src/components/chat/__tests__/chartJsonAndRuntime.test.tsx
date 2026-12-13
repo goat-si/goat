@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EnvironmentId } from "@goat2/contracts";
 import { goatVizBootstrapHtml, GOAT_VIZ_CSP } from "@goat2/shared/htmlRender";
 import { GOAT_VIZ_CHART_RUNTIME_JS } from "@goat2/client/viz-chart-runtime";
@@ -17,6 +17,8 @@ const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME
 const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeAll(() => ChatMarkdown.preloadVisuals(), 30_000);
 
 const ENV_ID = EnvironmentId.make("goat2-local");
 let cleanup: (() => void) | null = null;
