@@ -39,7 +39,19 @@ Audit and polish Electron main-process OS-specific UI branching across **macOS (
 - Main-window construction in `apps/desktop/src/main.ts` (`getWindowTitleBarOptions`) and `apps/desktop/src/window/DesktopWindowAppearance.ts` (`WinWCO-L`) were intentionally not modified; `resolvePopoutWindowChromeOptions` currently applies to thread popouts while `syncWindowSurfaceAppearance` and `applyNonMacMenuBarPolicy` apply to both the main window and thread popouts via `appWindowLifecycle.ts`.
 - Windows `SystemUsesLightTheme` live taskbar theme icon swapping requires `apps/desktop/src/mainReady.ts` (`TrayPort.setImage` + registry/theme listener), intentionally left untouched under disjoint scope.
 
-## Verification Proofs
-*(Updated after all checks and Dual C-Gate complete.)*
+## Dual C-Gate Review (2x Antigravity Gemini 4 Neon)
+- **Reviewed commit:** `bf9e0cf634f6ec434456cae6df31c3fa52c67d54`
+- **Reviewer 1 (Code/Security/Scope/Ratchets):** `VERDICT: PASS` (0 P0, 0 P1; 2 non-blocking P2s noted for fix-forward: clamp fallback length in `trayLabel`, check percent-encoded control chars in `parseMailtoAddress`).
+- **Reviewer 2 (Cross-OS Electron 45 Behavior):** `VERDICT: PASS` (0 P0, 0 P1; 6 non-blocking P2s noted for fix-forward: `0.22` WCAG midpoint luminance threshold in `isDarkHexColor`, `queueMicrotask` on sync `hostAvailable` throw, `&` escaping in spellcheck suggestions, sync throw guard on `clipboard.writeText`, dynamic metadata budget for short tray titles, explicit `GOAT2_LINUX_NATIVE_FRAME=0|false` opt-in override).
+
+## Verification Proofs (Fresh Runs on `bf9e0cf634f6ec434456cae6df31c3fa52c67d54`)
+- **RED -> GREEN proof:** Targeted cross-OS tests (`DesktopApplicationMenu.test.ts`, `guestContextMenu.test.ts`, `linuxChromePolicy.test.ts`, `appWindowLifecycle.test.ts`, `DesktopTray.test.ts`, `trayMenu.test.ts`, `trayResidency.test.ts`, `fatalStartupDialog.test.ts`) failed before implementation and passed `58/58` (`0` failed, `0` skipped) after implementation.
+- `pnpm --filter @goat2/desktop test`: **exit 0** (`1962` tests, `1956` passed, `0` failed, `6` pre-existing skipped in `RotatingLogFile`; includes `bootBundle.test.ts`, `startupImportGraph.test.ts`, `desktopI18n.test.ts`, `macIconAssets.test.ts`).
+- `pnpm -r typecheck`: **exit 0** across all 18 workspace packages.
+- `pnpm lint:oxlint`: **exit 0** (`0` warnings, `0` errors across 12,335 files).
+- `pnpm check:i18n`: **exit 0** (`9` languages, `10,942` keys, `0` missing, `0` problems, `0` hardcoded).
+- `pnpm check:ratchets`: **exit 0** (11,597 source files scanned; `non-null-assertions: 0/0`, `casts-to-any: 0/0`, `loop-string-concat: 0/0`, `os-side-effect-apis: 0/0`, `ts-orphan-exports-and-stubs: 218/219`).
+- `node scripts/verify-electron-fuses.ts`: **exit 0** (`4/4` minimal macOS entitlements PASS, `0%` `disable-library-validation`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: **exit 0** (`discipline: 0 finding(s)`).
 - `NOT RUN:` GUI screenshot capture (`ui-screenshot-waived` — pure Electron main-process menu/context-menu/tray/dialog code).
 - `NOT RUN:` Full Rust workspace suite (`crates/**` untouched) and `lane=full` CI (`0 ci:*` labels per lane rules).
