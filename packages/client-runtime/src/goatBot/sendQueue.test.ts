@@ -435,3 +435,128 @@ it("keeps unknown-outcome delivery_failed retryable when no deliverableProblem i
   await vi.waitFor(() => expect(queue.pendingInputs()[0]?.state).toBe("accepted"));
   expect(attempts).toBe(2);
 });
+
+describe("durable outbox (Part 7-02, H-36)", () => {
+  it("holds a message the bot cannot take and sends it by itself on resume, same key, in order", async () => {
+    let online = false;
+    const { queue, calls } = setup(() => online);
+    const first = queue.submit("A1", bot);
+    queue.submit("A2", bot);
+    expect(calls).toEqual([]);
+    expect(queue.pendingInputs().map((entry) => [entry.state, entry.waitingForConnection])).toEqual([
+      ["failed", true],
+      ["failed", true],
+    ]);
+    online = true;
+    queue.resume();
+    expect(calls.map((call) => [call.clientKey, call.text])).toEqual([[first, "A1"]]);
+    calls[0]!.reply.resolve({ requestKey: "input-1" });
+    await vi.waitFor(() => expect(calls.map((call) => call.text)).toEqual(["A1", "A2"]));
+    expect(queue.pendingInputs()[1]?.waitingForConnection).toBeUndefined();
+  });
+
+  it("never resends by itself a message whose attempt failed with an unknown outcome", async () => {
+    const { queue, calls } = setup();
+    queue.submit("A1", bot);
+    calls[0]!.reply.reject(new Error("connection lost"));
+    await vi.waitFor(() => expect(queue.pendingInputs()[0]?.state).toBe("failed"));
+    expect(queue.pendingInputs()[0]?.waitingForConnection).toBeUndefined();
+    queue.resume();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("saves a new message before its first attempt and stores in-flight sends as failed", async () => {
+    const saves: Array<ReadonlyArray<{ clientKey: string; status: string }>> = [];
+    const saved = deferred<void>();
+    const sent: string[] = [];
+    let key = 0;
+    const queue = createGoatBotSendQueue({
+      send: ({ text }) => {
+        sent.push(text);
+        return new Promise(() => undefined);
+      },
+      canDispatch: () => true,
+      onChange: () => undefined,
+      makeKey: () => `key-${++key}`,
+      persist: (records) => {
+        saves.push(records.map(({ clientKey, status }) => ({ clientKey, status })));
+        return saves.length === 1 ? saved.promise : Promise.resolve();
+      },
+    });
+    queue.submit("A1", bot);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sent).toEqual([]);
+    expect(saves[0]).toEqual([{ clientKey: "key-1", status: "waiting" }]);
+    saved.resolve();
+    await vi.waitFor(() => expect(sent).toEqual(["A1"]));
+    await vi.waitFor(() =>
+      expect(saves.at(-1)).toEqual([{ clientKey: "key-1", status: "failed" }]),
+    );
+  });
+
+  it("still sends when a save fails", async () => {
+    const sent: string[] = [];
+    const queue = createGoatBotSendQueue({
+      send: ({ text }) => {
+        sent.push(text);
+        return Promise.resolve({ requestKey: "input-1" });
+      },
+      canDispatch: () => true,
+      onChange: () => undefined,
+      makeKey: () => "key-1",
+      persist: () => Promise.reject(new Error("disk full")),
+    });
+    queue.submit("A1", bot);
+    await vi.waitFor(() => expect(sent).toEqual(["A1"]));
+  });
+
+  it("restores kept messages by status and skips keys already held, accepted or shown", async () => {
+    const { queue, calls } = setup();
+    const live = queue.submit("live", bot);
+    calls[0]!.reply.resolve({ requestKey: "input-live" });
+    await vi.waitFor(() => expect(queue.pendingInputs()[0]?.state).toBe("accepted"));
+    queue.acknowledge(new Set(["shown"]));
+    const base = { attachments: [], createdAt: "2026-12-13T00:00:00Z", bot };
+    queue.restore([
+      { ...base, clientKey: "w", text: "waiting", status: "waiting" },
+      { ...base, clientKey: "f", text: "unknown", status: "failed" },
+      { ...base, clientKey: "r", text: "refused", status: "rejected", rejectionReason: "too big" },
+      { ...base, clientKey: live, text: "live again", status: "waiting" },
+      { ...base, clientKey: "shown", text: "shown", status: "waiting" },
+    ]);
+    expect(
+      queue
+        .pendingInputs()
+        .map((entry) => [entry.clientKey, entry.state, entry.waitingForConnection ?? false, entry.rejectionReason ?? null]),
+    ).toEqual([
+      ["w", "failed", true, null],
+      ["f", "failed", false, null],
+      ["r", "failed", false, "too big"],
+      [live, "accepted", false, null],
+    ]);
+    queue.resume();
+    expect(calls.map((call) => call.text)).toEqual(["live", "waiting"]);
+  });
+
+  it("writes nothing after dispose", async () => {
+    const persist = vi.fn(() => Promise.resolve());
+    const queue = createGoatBotSendQueue({
+      send: () => new Promise(() => undefined),
+      canDispatch: () => false,
+      onChange: () => undefined,
+      makeKey: () => "key-1",
+      persist,
+    });
+    queue.submit("A1", bot);
+    await vi.waitFor(() => expect(persist).toHaveBeenCalled());
+    const calls = persist.mock.calls.length;
+    queue.dispose();
+    queue.restore([
+      { clientKey: "x", text: "x", attachments: [], createdAt: "2026-12-13T00:00:00Z", bot, status: "waiting" },
+    ]);
+    await Promise.resolve();
+    expect(persist.mock.calls.length).toBe(calls);
+    expect(queue.pendingInputs()).toEqual([]);
+  });
+});
