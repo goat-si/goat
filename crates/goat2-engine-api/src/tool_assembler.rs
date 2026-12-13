@@ -27,6 +27,8 @@ pub const DEFAULT_MAX_TOTAL_BUFFERED_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_MAX_IN_FLIGHT_CALLS: usize = 256;
 /// Default number of most recently settled call ids remembered to refuse replays.
 pub const DEFAULT_MAX_REMEMBERED_CALLS: usize = 4096;
+/// Longest accepted `call_id` or `tool_name`, in bytes.
+pub const MAX_IDENTIFIER_BYTES: usize = 1024;
 
 /// Exact 2-way interruption triage classification for an unfinished tool call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,10 +44,9 @@ pub enum ToolInterruptState {
 }
 
 impl ToolInterruptState {
-    /// Returns `true` only when the call is proven not to have executed. Use
-    /// [ToolInterruptTriage::can_auto_retry] to decide on a retry: it also refuses after a user
-    /// cancel.
-    pub const fn can_auto_retry(self) -> bool {
+    /// Returns `true` only when the call is proven not to have executed. To decide on a retry,
+    /// use [ToolInterruptTriage::can_auto_retry]: it also refuses after a user cancel.
+    pub const fn is_proven_not_executed(self) -> bool {
         matches!(self, Self::NotExecuted)
     }
 
@@ -183,6 +184,10 @@ pub enum ToolSchemaError {
 }
 
 /// Schema requirements validated strictly at `input_end` before admission.
+///
+/// This is an admission check: an object root, the root `required` fields and the `type` of
+/// top-level properties. It is not a full JSON Schema validator; the tool host still validates the
+/// complete schema before it runs the tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolInputSchema {
     pub require_object: bool,
@@ -365,7 +370,8 @@ pub struct AssemblerConfig {
     pub max_in_flight_calls: usize,
     /// Replay window: the most recently settled (rejected, completed or interrupted) call ids
     /// refused if they arrive again. It survives [StreamingToolCallAssembler::reset]; the oldest id
-    /// is forgotten first, so a long turn never stops accepting calls.
+    /// is forgotten first, so a long turn never stops accepting calls. Values below 1 are treated
+    /// as 1.
     pub max_remembered_calls: usize,
     pub allow_empty_as_empty_object: bool,
 }
@@ -418,7 +424,7 @@ impl ToolInterruptTriage {
     /// Whether the host may retry this call on its own: proven not executed, and not stopped by
     /// the user.
     pub fn can_auto_retry(&self) -> bool {
-        self.state.can_auto_retry() && self.reason != InterruptReason::UserCancel
+        self.state.is_proven_not_executed() && self.reason != InterruptReason::UserCancel
     }
 }
 
@@ -446,7 +452,7 @@ impl From<serde_json::error::Category> for JsonErrorCategory {
 /// Errors produced by [StreamingToolCallAssembler]. Never embeds raw tool input bytes.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ToolAssemblyError {
-    #[error("invalid {field}: must be non-empty without NUL bytes")]
+    #[error("invalid {field}: must be non-empty, at most 1024 bytes, without NUL bytes")]
     InvalidIdentifier { field: &'static str },
     #[error("assembler is interrupted ({reason:?}) and rejects further calls until reset")]
     Interrupted { reason: InterruptReason },
@@ -955,13 +961,10 @@ impl StreamingToolCallAssembler {
 
     /// Records a settled id in the bounded replay window, forgetting the oldest beyond the cap.
     fn remember_terminal(&mut self, call_id: &str, state: TerminalState) {
-        if self.config.max_remembered_calls == 0 {
-            return;
-        }
         if self.tombstones.insert(call_id.to_owned(), state).is_none() {
             self.tombstone_order.push_back(call_id.to_owned());
         }
-        while self.tombstone_order.len() > self.config.max_remembered_calls {
+        while self.tombstone_order.len() > self.config.max_remembered_calls.max(1) {
             if let Some(oldest) = self.tombstone_order.pop_front() {
                 self.tombstones.remove(&oldest);
             }
@@ -970,7 +973,7 @@ impl StreamingToolCallAssembler {
 }
 
 fn validate_identifier(field: &'static str, value: &str) -> Result<(), ToolAssemblyError> {
-    if value.trim().is_empty() || value.contains('\0') {
+    if value.trim().is_empty() || value.len() > MAX_IDENTIFIER_BYTES || value.contains('\0') {
         return Err(ToolAssemblyError::InvalidIdentifier { field });
     }
     Ok(())

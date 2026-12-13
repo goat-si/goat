@@ -356,6 +356,15 @@ fn enforces_buffer_cap_in_flight_cap_schema_fail_closed_and_redacts_debug() {
         assembler.begin_call("c1", "", ToolInputSchema::any_object()),
         Err(ToolAssemblyError::InvalidIdentifier { .. })
     ));
+    // Ids are capped so one oversized id cannot bypass the buffer limits.
+    assert!(matches!(
+        assembler.begin_call("c".repeat(4096), "bash", ToolInputSchema::any_object()),
+        Err(ToolAssemblyError::InvalidIdentifier { field: "call_id" })
+    ));
+    assert!(matches!(
+        assembler.begin_call("c1", "t".repeat(4096), ToolInputSchema::any_object()),
+        Err(ToolAssemblyError::InvalidIdentifier { field: "tool_name" })
+    ));
 
     // Schema fail-closed on boolean false and malformed required.
     assert!(matches!(

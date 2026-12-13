@@ -83,7 +83,7 @@ fn reconciles_half_open_commands_recovering_completed_and_settling_orphans_fail_
         report.not_executed[0].state,
         ToolInterruptState::NotExecuted
     );
-    assert!(report.not_executed[0].state.can_auto_retry());
+    assert!(report.not_executed[0].state.is_proven_not_executed());
 
     let unknown_ids: Vec<&str> = report
         .unknown_execution_state
@@ -96,7 +96,7 @@ fn reconciles_half_open_commands_recovering_completed_and_settling_orphans_fail_
             .unknown_execution_state
             .iter()
             .all(|s| s.state == ToolInterruptState::UnknownExecutionState
-                && !s.state.can_auto_retry())
+                && !s.state.is_proven_not_executed())
     );
 
     // Waiters received matching settlements.
@@ -417,4 +417,61 @@ fn long_lived_registry_keeps_accepting_commands_after_many_settlements() {
     registry
         .register(record("cmd-new", 1, 101, "thr-1"))
         .expect("fresh command after many settlements");
+}
+
+#[test]
+fn journal_failure_reasons_are_redacted_in_reports_settlements_and_debug() {
+    const SECRET: &str = "sk-journal-secret-1234567890abcdef";
+    let mut registry = PendingCommandRegistry::default();
+    let mut rx_failed = registry
+        .register(record("failed", 1, 100, "thr-1"))
+        .expect("register failed");
+    registry
+        .mark_dispatched("failed", 1, 105)
+        .expect("dispatch failed");
+    let _rx_unavailable = registry
+        .register(record("unavailable", 1, 110, "thr-1"))
+        .expect("register unavailable");
+
+    let mut journal = InMemoryExecutionJournal::default();
+    journal.insert(
+        "failed",
+        JournalOutcome::FailedAfterExecution {
+            reason: format!("curl exited 22: Authorization: Bearer {SECRET}"),
+        },
+    );
+    journal.insert(
+        "unavailable",
+        JournalOutcome::Unavailable {
+            reason: format!("journal read failed for Bearer {SECRET}"),
+        },
+    );
+    let journal_dbg = format!("{:?}", journal.lookup("unavailable"));
+    assert!(!journal_dbg.contains(SECRET), "{journal_dbg}");
+
+    let report = registry.reconcile_on_reconnect(Some(1), &journal, 200);
+    assert_eq!(report.failed_after_execution.len(), 1);
+    assert!(!report.failed_after_execution[0].reason.contains(SECRET));
+    let report_dbg = format!("{report:?}");
+    assert!(!report_dbg.contains(SECRET), "{report_dbg}");
+    let report_json = serde_json::to_string(&report.failed_after_execution).expect("json");
+    assert!(!report_json.contains(SECRET), "{report_json}");
+
+    let settlement = rx_failed.try_recv().expect("settlement");
+    let settlement_dbg = format!("{settlement:?}");
+    assert!(!settlement_dbg.contains(SECRET), "{settlement_dbg}");
+    assert!(matches!(
+        settlement,
+        CommandSettlement::FailedAfterExecution { ref reason, .. } if !reason.contains(SECRET)
+    ));
+}
+
+#[test]
+fn oversized_command_ids_are_refused() {
+    let mut registry = PendingCommandRegistry::default();
+    let long_id = "c".repeat(4096);
+    assert!(matches!(
+        registry.register(record(&long_id, 1, 100, "thr-1")),
+        Err(PendingCommandError::InvalidCommandId)
+    ));
 }

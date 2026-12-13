@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use goat2_contracts::{RunId, ThreadId};
+use goat2_secret_redaction::redact_diagnostic;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
@@ -26,6 +27,8 @@ use crate::tool_assembler::{InterruptReason, ToolInterruptState};
 pub const DEFAULT_MAX_PENDING_COMMANDS: usize = 4096;
 /// Default number of most recently settled command ids remembered to reject replays.
 pub const DEFAULT_MAX_SETTLED_TOMBSTONES: usize = 16_384;
+/// Longest accepted `command_id` or `tool_name`, in bytes.
+pub const MAX_COMMAND_ID_BYTES: usize = 1024;
 
 /// Durable execution journal outcome for a single command id.
 #[derive(Clone, PartialEq)]
@@ -50,14 +53,14 @@ impl fmt::Debug for JournalOutcome {
             Self::Completed(_) => f.write_str("Completed(<redacted>)"),
             Self::FailedAfterExecution { reason } => f
                 .debug_struct("FailedAfterExecution")
-                .field("reason", reason)
+                .field("reason", &redact_diagnostic(reason))
                 .finish(),
             Self::ProvenNotDispatched => f.write_str("ProvenNotDispatched"),
             Self::DispatchedPending => f.write_str("DispatchedPending"),
             Self::NotFound => f.write_str("NotFound"),
             Self::Unavailable { reason } => f
                 .debug_struct("Unavailable")
-                .field("reason", reason)
+                .field("reason", &redact_diagnostic(reason))
                 .finish(),
         }
     }
@@ -132,7 +135,7 @@ impl CommandSettlement {
     pub const fn can_auto_retry(&self) -> bool {
         match self {
             Self::Interrupted { state, reason, .. } => {
-                state.can_auto_retry() && !matches!(reason, InterruptReason::UserCancel)
+                state.is_proven_not_executed() && !matches!(reason, InterruptReason::UserCancel)
             }
             _ => false,
         }
@@ -227,6 +230,7 @@ pub struct PendingCommandRegistryConfig {
     pub max_pending: usize,
     /// Replay window: the most recently settled command ids rejected on re-registration.
     /// The oldest id is forgotten first, so a long-lived registry never stops accepting work.
+    /// Values below 1 are treated as 1.
     pub max_settled_tombstones: usize,
 }
 
@@ -242,8 +246,10 @@ impl Default for PendingCommandRegistryConfig {
 /// Errors returned by [PendingCommandRegistry].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PendingCommandError {
-    #[error("invalid command_id: must be non-empty without NUL bytes")]
+    #[error("invalid command_id: must be non-empty, at most 1024 bytes, without NUL bytes")]
     InvalidCommandId,
+    #[error("invalid tool_name: must be non-empty, at most 1024 bytes, without NUL bytes")]
+    InvalidToolName,
     #[error("invalid timestamp: {0}")]
     InvalidTimestamp(&'static str),
     #[error("inconsistent dispatch metadata on command `{command_id}`")]
@@ -634,13 +640,11 @@ impl PendingCommandRegistry {
 
     /// Records a settled id in the bounded replay window, forgetting the oldest beyond the cap.
     fn remember_settled(&mut self, command_id: String) {
-        if self.config.max_settled_tombstones == 0
-            || !self.settled_tombstones.insert(command_id.clone())
-        {
+        if !self.settled_tombstones.insert(command_id.clone()) {
             return;
         }
         self.settled_order.push_back(command_id);
-        while self.settled_order.len() > self.config.max_settled_tombstones {
+        while self.settled_order.len() > self.config.max_settled_tombstones.max(1) {
             if let Some(oldest) = self.settled_order.pop_front() {
                 self.settled_tombstones.remove(&oldest);
             }
@@ -691,6 +695,8 @@ impl PendingCommandRegistry {
                 JournalOutcome::FailedAfterExecution {
                     reason: failure_reason,
                 } => {
+                    // Journal reasons can carry tool error text; redact before it is reported.
+                    let failure_reason = redact_diagnostic(&failure_reason);
                     if let Some(waiter) = slot.waiter.take() {
                         let _ = waiter.send(CommandSettlement::FailedAfterExecution {
                             command_id: command_id.clone(),
@@ -752,8 +758,13 @@ impl PendingCommandRegistry {
 }
 
 fn validate_record(record: &PendingCommandRecord) -> Result<(), PendingCommandError> {
-    if record.command_id.trim().is_empty() || record.command_id.contains('\0') {
+    if !valid_identifier(&record.command_id) {
         return Err(PendingCommandError::InvalidCommandId);
+    }
+    if let Some(tool_name) = &record.tool_name
+        && !valid_identifier(tool_name)
+    {
+        return Err(PendingCommandError::InvalidToolName);
     }
     if record.registered_at_ms < 0 {
         return Err(PendingCommandError::InvalidTimestamp(
@@ -773,4 +784,8 @@ fn validate_record(record: &PendingCommandRecord) -> Result<(), PendingCommandEr
         });
     }
     Ok(())
+}
+
+fn valid_identifier(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= MAX_COMMAND_ID_BYTES && !value.contains('\0')
 }
