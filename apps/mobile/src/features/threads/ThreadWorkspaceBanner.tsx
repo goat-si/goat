@@ -11,6 +11,7 @@ import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { useSafeGT } from "../../i18n/safeGT";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -22,6 +23,7 @@ export function ThreadWorkspaceBanner({
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
 }) {
+  const gt = useSafeGT();
   const query = serverEnvironment.threadWorkspaceStatus({ environmentId, input: { threadId } });
   const result = useAtomValue(query);
   const restore = useAtomCommand(serverEnvironment.restoreThreadWorkspace, {
@@ -38,7 +40,7 @@ export function ThreadWorkspaceBanner({
         {outcome.lost === null ? null : (
           <Text className="text-xs text-foreground-muted">{outcome.lost}</Text>
         )}
-        <Button label="Dismiss" tone="text" onPress={() => setOutcome(null)} />
+        <Button label={gt("Dismiss")} tone="text" onPress={() => setOutcome(null)} />
       </View>
     );
   const setupOnly = status?.state === "present" && status.setupIncomplete === true;
@@ -72,24 +74,32 @@ export function ThreadWorkspaceBanner({
   const [title, body] =
     setupOnly || recovery === null
       ? [
-          "This worktree was recreated, but its setup did not finish.",
-          "GOAT runs setup again before the next turn. You can also run it now.",
+          gt("This worktree was recreated, but its setup did not finish."),
+          gt("GOAT runs setup again before the next turn. You can also run it now."),
         ]
       : status.state === "cleaned"
-        ? ["This worktree was cleaned up to save space.", recovery.body]
-        : ["This worktree's folder is missing.", recovery.body];
+        ? [gt("This worktree was cleaned up to save space."), recovery.body]
+        : [gt("This worktree's folder is missing."), recovery.body];
   return (
     <View className="mx-4 mb-3 gap-2 rounded-[20px] border border-border bg-card-alt p-4">
       <Text className="font-goat-medium text-sm text-foreground">{title}</Text>
       <Text className="text-xs text-foreground-muted">{body}</Text>
       {error ? (
         <Text selectable className="text-danger-foreground">
-          {error} Start in a new worktree to keep working; the branch and any snapshot stay.
+          {gt("{error} Start in a new worktree to keep working; the branch and any snapshot stay.", {
+            error,
+          })}
         </Text>
       ) : null}
       {recovery === null || recovery.inPlace ? (
         <Button
-          label={setupOnly ? "Run setup now" : status.state === "cleaned" ? "Restore" : "Recreate"}
+          label={
+            setupOnly
+              ? gt("Run setup now")
+              : status.state === "cleaned"
+                ? gt("Restore")
+                : gt("Recreate")
+          }
           loading={busy === "restore"}
           disabled={busy !== null}
           onPress={() => void run("restore")}
@@ -97,7 +107,7 @@ export function ThreadWorkspaceBanner({
       ) : null}
       {setupOnly ? null : (
         <Button
-          label="Start in a new worktree"
+          label={gt("Start in a new worktree")}
           tone="secondary"
           loading={busy === "fresh"}
           disabled={busy !== null}

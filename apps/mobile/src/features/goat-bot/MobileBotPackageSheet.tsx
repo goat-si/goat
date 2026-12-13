@@ -3,6 +3,7 @@ import { botPackageFileName } from "@goat2/contracts";
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { shareGeneratedAttachment } from "../../lib/attachmentDownload";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
 
@@ -17,6 +18,7 @@ export function MobileBotPackageSheet({
   readonly close: () => void;
   readonly canShare: () => boolean;
 }) {
+  const gt = useSafeGT();
   const [sharing, setSharing] = useState(false);
   const [error, setError] = useState<string>();
   const save = (contents: string) => {
@@ -32,9 +34,9 @@ export function MobileBotPackageSheet({
         }),
       )
       .then((shared) => {
-        if (!shared) setError("File sharing is unavailable on this device.");
+        if (!shared) setError(gt("File sharing is unavailable on this device."));
       })
-      .catch(() => setError("Could not share the package. Try again."))
+      .catch(() => setError(gt("Could not share the package. Try again.")))
       .finally(() => setSharing(false));
   };
 
@@ -49,11 +51,11 @@ export function MobileBotPackageSheet({
       <MobileSheetSafeArea>
         <View className="flex-1 gap-3 bg-screen px-5 pb-5 pt-6">
         <Text accessibilityRole="header" className="font-goat-semibold text-xl text-foreground">
-          Share {bot.name}
+          {gt("Share {name}", { name: bot.name })}
         </Text>
         <ScrollView className="flex-1" contentContainerClassName="gap-3">
           {result === null ? (
-            <Text className="text-foreground-muted">Preparing package…</Text>
+            <Text className="text-foreground-muted">{gt("Preparing package…")}</Text>
           ) : typeof result === "string" ? (
             <Text accessibilityRole="alert" className="text-danger-foreground">
               {result}
@@ -61,7 +63,9 @@ export function MobileBotPackageSheet({
           ) : result.status === "blocked" ? (
             <>
               <Text accessibilityRole="alert" className="text-danger-foreground">
-                Export blocked. Edit these fields to remove possible secrets, then try again.
+                {gt(
+                  "Export blocked. Edit these fields to remove possible secrets, then try again.",
+                )}
               </Text>
               {result.fields.map((field) => (
                 <Text key={field} className="text-foreground">
@@ -72,7 +76,7 @@ export function MobileBotPackageSheet({
           ) : (
             <>
               <Text className="text-foreground-muted">
-                Review the setup before sharing the package.
+                {gt("Review the setup before sharing the package.")}
               </Text>
               <Text selectable className="font-mono text-foreground">
                 {result.contents}
@@ -92,7 +96,7 @@ export function MobileBotPackageSheet({
             disabled={sharing}
             className="min-h-[44px] justify-center px-3"
           >
-            <Text className="text-foreground">Close</Text>
+            <Text className="text-foreground">{gt("Close")}</Text>
           </Pressable>
           {typeof result === "object" && result?.status === "ready" && (
             <Pressable
@@ -101,7 +105,7 @@ export function MobileBotPackageSheet({
               disabled={sharing}
               className="min-h-[44px] justify-center px-3"
             >
-              <Text className="font-goat-semibold text-primary-text">Share package</Text>
+              <Text className="font-goat-semibold text-primary-text">{gt("Share package")}</Text>
             </Pressable>
           )}
         </View>

@@ -6,7 +6,9 @@ import {
 } from "@react-navigation/native";
 import { useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useProjects } from "../../state/entities";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -39,6 +41,7 @@ export function NewTaskDraftRouteScreen({ route }: StaticScreenProps<NewTaskDraf
     ? params.pendingTaskId[0]
     : params.pendingTaskId;
   const draftId = Array.isArray(params.draftId) ? params.draftId[0] : params.draftId;
+  const gt = useSafeGT();
   const projects = useProjects();
 
   const initialProjectRef = useMemo(
@@ -134,10 +137,11 @@ export function NewTaskDraftRouteScreen({ route }: StaticScreenProps<NewTaskDraf
     <>
       {preparingBranch ? (
         <ThreadScreenFallback>
-          <NativeStackScreenOptions options={{ title: "New thread" }} />
-          <AppBar title="New thread" onBack={goBack} sidebar={false} />
-          <View className="flex-1 items-center justify-center bg-screen">
-            <Text className="text-foreground">Switching branch...</Text>
+          <NativeStackScreenOptions options={{ title: gt("New thread") }} />
+          <AppBar title={gt("New thread")} onBack={goBack} sidebar={false} />
+          <View className="flex-1 items-center justify-center gap-3 bg-screen">
+            <AppActivityIndicator size="small" />
+            <Text className="text-sm text-foreground-muted">{gt("Switching branch…")}</Text>
           </View>
         </ThreadScreenFallback>
       ) : (

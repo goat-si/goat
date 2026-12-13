@@ -33,6 +33,7 @@ import { mobilePreferencesAtom } from "../state/preferences";
 import { useOpenLinkedThread } from "../features/threads/useOpenLinkedThread";
 import { ComposerContextSheet } from "./ComposerContextSheet";
 import { AppText as Text } from "./ui/AppText";
+import { useSafeGT } from "../i18n/safeGT";
 import {
   composerDocumentAttachment,
   composerMentionPath,
@@ -59,6 +60,7 @@ export function ComposerEditor({
   onInertChipPress,
   ...props
 }: ComposerEditorProps) {
+  const gt = useSafeGT();
   const draft = useComposerDraft(draftKey ?? null);
   const verifiedHosts = useThreadContextHosts(environmentId ?? null);
   const appChipIconUris = useAppChipIcons(environmentId, props.value);
@@ -250,7 +252,7 @@ export function ComposerEditor({
         }}
       />
       {importing ? (
-        <Text className="py-2 text-xs text-foreground-muted">Copying context…</Text>
+        <Text className="py-2 text-xs text-foreground-muted">{gt("Copying context…")}</Text>
       ) : null}
       {selected && (selectedReference || selectedSkill) ? (
         <ComposerContextSheet

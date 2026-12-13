@@ -8,6 +8,7 @@ import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import * as DateTime from "effect/DateTime";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import { CopyTextButton } from "./CopyTextButton";
+import { localizeHandoffKind } from "../../components/ui/statusLabels";
 import { runWithFinally } from "../../lib/asyncFinally";
 import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
@@ -126,7 +127,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
   const navigation = useNavigation();
   const isKeyAuth = handoff.kind === "terminal" && handoff.target.path === "ssh.host_prepare";
   const canCancel = handoff.target.path !== "ssh.host_add" && !isKeyAuth && !isAppRequest;
-  const resolvedLabel = isSsh || isProvider ? handoffStateLabel(gt, handoff.state) : handoff.state;
+  const resolvedLabel = handoffStateLabel(gt, handoff.state);
   const isRuntimeUpdate =
     handoff.kind === "approval" && handoff.target.path === "ssh.runtime_update";
   const canManageProviders = useEnvironmentScope(
@@ -279,7 +280,7 @@ function HumanHandoffCardContent(props: HumanHandoffCardProps) {
         </Text>
       ) : (
         <Text className="font-sans text-xs text-foreground-muted">
-          {handoff.kind.replaceAll("_", " ")} · {handoff.state}
+          {localizeHandoffKind(handoff.kind, gt)} · {handoffStateLabel(gt, handoff.state)}
         </Text>
       )}
       {!pending ? (

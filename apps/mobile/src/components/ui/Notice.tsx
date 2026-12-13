@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
 
 import { cn } from "../../lib/cn";
+import { useSafeGT } from "../../i18n/safeGT";
 import { AppText } from "./AppText";
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { GlassSurface } from "./GlassSurface";
@@ -14,7 +15,10 @@ export function Notice(props: {
   readonly floating?: boolean;
   readonly onDismiss?: () => void;
   readonly dismissLabel?: string;
+  readonly actionLabel?: string;
+  readonly onAction?: () => void;
 }) {
+  const gt = useSafeGT();
   const danger = props.tone === "danger";
   useEffect(() => {
     // Live regions reach TalkBack; VoiceOver needs an explicit announcement.
@@ -51,7 +55,7 @@ export function Notice(props: {
       {props.onDismiss ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={props.dismissLabel ?? "Dismiss message"}
+          accessibilityLabel={props.dismissLabel ?? gt("Dismiss message")}
           onPress={props.onDismiss}
           hitSlop={10}
           className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
@@ -65,10 +69,30 @@ export function Notice(props: {
       ) : null}
     </View>
   );
+  const body =
+    props.actionLabel && props.onAction ? (
+      <View className="gap-2.5">
+        {content}
+        <View className="flex-row">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={props.actionLabel}
+            onPress={props.onAction}
+            className="min-h-9 items-center justify-center rounded-xl border border-border bg-grouped-card px-3 py-1.5 active:opacity-70"
+          >
+            <AppText textRole="caption" className="font-goat-medium text-foreground">
+              {props.actionLabel}
+            </AppText>
+          </Pressable>
+        </View>
+      </View>
+    ) : (
+      content
+    );
   if (props.floating && (Platform.OS === "ios" || !danger))
     return (
       <GlassSurface className="p-4" style={{ borderRadius: 20 }}>
-        {content}
+        {body}
       </GlassSurface>
     );
   return (
@@ -79,7 +103,7 @@ export function Notice(props: {
         props.floating && "p-4",
       )}
     >
-      {content}
+      {body}
     </View>
   );
 }

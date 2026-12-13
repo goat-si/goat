@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "./ui/AppText";
+import { useSafeGT } from "../i18n/safeGT";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import {
   isFileBackedComposerAttachment,
@@ -64,6 +65,7 @@ type ComposerAttachmentThumbnailProps = {
 };
 
 export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailProps) {
+  const gt = useSafeGT();
   const upload = useComposerAttachmentUploadState(props.environmentId, props.attachment.id);
   const videoMime =
     props.attachment.type === "file" ? videoMimeType(props.attachment) : null;
@@ -89,8 +91,11 @@ export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailPr
           accessibilityRole={upload.status === "failed" ? "button" : "text"}
           accessibilityLabel={
             upload.status === "failed"
-              ? `Retry uploading ${props.attachment.name}`
-              : `Uploading ${props.attachment.name}, ${Math.floor(upload.progress * 100)}%`
+              ? gt("Retry uploading {name}", { name: props.attachment.name })
+              : gt("Uploading {name}, {percent}%", {
+                  name: props.attachment.name,
+                  percent: Math.floor(upload.progress * 100),
+                })
           }
           accessibilityHint={upload.status === "failed" ? upload.reason : undefined}
           disabled={upload.status !== "failed"}
@@ -108,7 +113,7 @@ export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailPr
           />
           {!props.compact ? (
             <Text className="text-2xs text-white">
-              {upload.status === "failed" ? "Retry" : `${Math.floor(upload.progress * 100)}%`}
+              {upload.status === "failed" ? gt("Retry") : `${Math.floor(upload.progress * 100)}%`}
             </Text>
           ) : null}
         </Pressable>
@@ -118,7 +123,7 @@ export function ComposerAttachmentThumbnail(props: ComposerAttachmentThumbnailPr
           className="absolute bottom-0.5 left-0.5 rounded-full bg-black/70 px-1.5 py-0.5"
         >
           <Text className="text-2xs text-white" numberOfLines={1}>
-            Path only
+            {gt("Path only")}
           </Text>
         </View>
       ) : null}

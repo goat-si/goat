@@ -26,11 +26,13 @@ import { writeComposerContextClipboard } from "../../../lib/composerContextClipb
 import { videoMimeType } from "@goat2/client/video-mime";
 import { SymbolView } from "../../../components/ui/AppSymbol";
 import { TurnDiffStat } from "../TurnDiffStat";
-import { Image, Pressable, View } from "react-native";
+import { Image, Pressable, View, type ColorValue } from "react-native";
 import { composerImageGallery } from "../../../lib/composerImageGallery";
 import Animated, { FadeIn, FadeInUp } from "react-native-reanimated";
 import { hasWideMarkdownBlock } from "../../../lib/wideMarkdownBlocks";
 import { AppText as Text } from "../../../components/ui/AppText";
+import { localizeThreadStatus } from "../../../components/ui/statusLabels";
+import { useSafeGT } from "../../../i18n/safeGT";
 import { CopyTextButton } from "../CopyTextButton";
 import { UserMessageCopyButton } from "../UserMessageCopyButton";
 import { PendingMessageWaitReason } from "../PendingMessageWaitReason";
@@ -234,11 +236,7 @@ export function renderMessageEntry(
             remoteSender={message.context?.remoteSender}
           />
         ) : null}
-        {presentation.attribution === "t3code" ? (
-          <Text className="mb-1 pr-1 font-goat-medium text-2xs text-foreground-muted">
-            Sent by GOAT
-          </Text>
-        ) : null}
+        {presentation.attribution === "t3code" ? <SentByGoatLabel /> : null}
         {presentation.guestName !== undefined ? (
           <GuestMessageName name={presentation.guestName} />
         ) : null}
@@ -497,26 +495,21 @@ export function renderMessageEntry(
               </Text>
             ) : null}
             <Text className="font-goat-medium text-xs tabular-nums text-foreground-secondary">
-              {entry.pendingMessage && !entry.acknowledged ? "Pending" : timestampLabel}
+              {entry.pendingMessage && !entry.acknowledged ? <PendingLabel /> : timestampLabel}
             </Text>
             {props.onEditPendingMessage !== null &&
             entry.pendingMessage &&
             !entry.acknowledged &&
             !entry.pendingMessage.creation &&
             entry.pendingMessage.messageId !== props.dispatchingMessageId ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Edit pending message"
-                hitSlop={8}
-                className="size-7 items-center justify-center"
+              <EditPendingMessageButton
+                iconColor={iconSubtleColor}
                 onPress={() => {
                   if (entry.pendingMessage && props.onEditPendingMessage) {
                     props.onEditPendingMessage(entry.pendingMessage);
                   }
                 }}
-              >
-                <SymbolView name="pencil" size={14} tintColor={iconSubtleColor} />
-              </Pressable>
+              />
             ) : null}
             {presentation.text.trim().length > 0 ? (
               <UserMessageCopyButton
@@ -594,8 +587,7 @@ export function renderMessageEntry(
       {showAssistantMeta ? (
         <View className="mt-1 flex-row items-center gap-1">
           {statusBadge ? <AssistantStatusBadge status={statusBadge} /> : null}
-          <CopyTextButton
-            accessibilityLabel="Copy message"
+          <CopyAssistantMessageButton
             text={props.turnCopyTextByTerminalId?.get(message.id) ?? renderedText}
             tintColor={iconSubtleColor}
             buttonSize={props.replyActionSize.button}
@@ -629,9 +621,62 @@ export function renderMessageEntry(
 }
 
 function AssistantStatusBadge(props: { readonly status: string }) {
+  const gt = useSafeGT();
   return (
     <View className="rounded-full border border-border px-1.5 py-0.5">
-      <Text className="font-goat-medium text-2xs text-foreground-secondary">{props.status}</Text>
+      <Text className="font-goat-medium text-2xs text-foreground-secondary">
+        {localizeThreadStatus(props.status, gt)}
+      </Text>
     </View>
+  );
+}
+
+function SentByGoatLabel() {
+  const gt = useSafeGT();
+  return (
+    <Text className="mb-1 pr-1 font-goat-medium text-2xs text-foreground-muted">
+      {gt("Sent by GOAT")}
+    </Text>
+  );
+}
+
+function PendingLabel() {
+  const gt = useSafeGT();
+  return <>{gt("Pending")}</>;
+}
+
+function EditPendingMessageButton(props: {
+  readonly iconColor: string | ColorValue;
+  readonly onPress: () => void;
+}) {
+  const gt = useSafeGT();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={gt("Edit pending message")}
+      hitSlop={8}
+      className="size-7 items-center justify-center"
+      onPress={props.onPress}
+    >
+      <SymbolView name="pencil" size={14} tintColor={props.iconColor} />
+    </Pressable>
+  );
+}
+
+function CopyAssistantMessageButton(props: {
+  readonly text: string;
+  readonly tintColor: string | ColorValue;
+  readonly buttonSize: number;
+  readonly iconSize: number;
+}) {
+  const gt = useSafeGT();
+  return (
+    <CopyTextButton
+      accessibilityLabel={gt("Copy message")}
+      text={props.text}
+      tintColor={props.tintColor}
+      buttonSize={props.buttonSize}
+      iconSize={props.iconSize}
+    />
   );
 }

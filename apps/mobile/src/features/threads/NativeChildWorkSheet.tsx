@@ -7,17 +7,16 @@ import type {
 import { ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { EmptyState } from "../../components/ui/EmptyState";
+import { Notice } from "../../components/ui/Notice";
 import { Sheet } from "../../components/ui/Sheet";
+import { localizeSubagentStepLabel } from "../../components/ui/statusLabels";
 import { useSafeGT } from "../../i18n/safeGT";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
-
-const stepLabel = (type: string) => {
-  const words = type.toLowerCase().replaceAll("_", " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
-};
 
 /** Read-only view of what a provider-native subagent's children did. Mount only while open. */
 export function NativeChildWorkSheet(props: {
@@ -49,15 +48,24 @@ export function NativeChildWorkSheet(props: {
           {gt("Read only. These subagents cannot take messages.")}
         </Text>
         {query.error !== null ? (
-          <Text selectable className="font-sans text-sm text-danger-foreground">
-            {query.error}
-          </Text>
+          <Notice
+            tone="danger"
+            message={typeof query.error === "string" ? query.error : gt("Could not load subagent work.")}
+            actionLabel={gt("Try again")}
+            onAction={query.refresh}
+          />
         ) : children === undefined ? (
-          <Text className="font-sans text-sm text-foreground-secondary">{gt("Loading…")}</Text>
+          <View className="flex-row items-center gap-3 rounded-card border border-border bg-card px-4 py-4">
+            <AppActivityIndicator size="small" />
+            <Text className="font-sans text-sm text-foreground-secondary">
+              {gt("Loading subagent work…")}
+            </Text>
+          </View>
         ) : children.length === 0 ? (
-          <Text className="font-sans text-sm text-foreground-secondary">
-            {gt("The provider has no record of which subagents this call started.")}
-          </Text>
+          <EmptyState
+            title={gt("No subagents recorded")}
+            detail={gt("The provider has no record of which subagents this call started.")}
+          />
         ) : (
           children.map((child) => <NativeChild key={child.conversationId} child={child} />)
         )}
@@ -95,9 +103,9 @@ function NativeChild(props: { readonly child: OrchestrationV2NativeChildWork }) 
           {child.steps.map((step) => (
             <View key={step.index} className="gap-1">
               <Text className="font-goat-bold text-xs text-foreground-secondary">
-                {stepLabel(step.type)}
+                {localizeSubagentStepLabel(step.type, gt)}
                 {step.status !== null && step.status !== "DONE"
-                  ? ` · ${stepLabel(step.status)}`
+                  ? ` · ${localizeSubagentStepLabel(step.status, gt)}`
                   : ""}
               </Text>
               {step.toolCalls.length === 0 ? null : (

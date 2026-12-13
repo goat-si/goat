@@ -8,6 +8,9 @@ import { AppBar } from "../../components/ui/AppBar";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { EmptyState } from "../../components/ui/EmptyState";
+import { localizeNoteStatus } from "../../components/ui/statusLabels";
+import { useSafeGT } from "../../i18n/safeGT";
 import {
   flushNotes,
   notesError,
@@ -19,6 +22,7 @@ import {
 export function NoteConflictRouteScreen({
   route,
 }: StaticScreenProps<{ environmentId: string; path: string }>) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const environmentId = EnvironmentId.make(route.params.environmentId);
@@ -47,7 +51,7 @@ export function NoteConflictRouteScreen({
   };
   return (
     <View className="flex-1 bg-sheet">
-      <AppBar title="Compare versions" sidebar={false} onBack={() => navigation.goBack()} />
+      <AppBar title={gt("Compare versions")} sidebar={false} onBack={() => navigation.goBack()} />
       {row?.current ? (
         <>
           <ScreenScrollView
@@ -57,33 +61,44 @@ export function NoteConflictRouteScreen({
           >
             <View className="gap-1">
               <Text className="text-sm text-foreground-muted">
-                + Added on this phone · − Removed from the hub version
+                {gt("+ Added on this phone · − Removed from the hub version")}
               </Text>
               <Text className="text-xs text-foreground-muted">
-                Keep mine can conflict again if the hub changes.
-                {diff.wholeBlock ? " Large note: highlighting whole versions." : ""}
+                {gt("Keep mine can conflict again if the hub changes.")}
+                {diff.wholeBlock ? ` ${gt("Large note: highlighting whole versions.")}` : ""}
               </Text>
             </View>
             <View className="gap-3">
               <NoteVersion
-                title="On this phone"
-                status={row.status ?? row.current.status}
+                title={gt("On this phone")}
+                status={localizeNoteStatus(row.status ?? row.current.status, gt)}
                 lines={diff.phone}
+                emptyLabel={gt("Empty note")}
               />
-              <NoteVersion title="On the hub" status={row.current.status} lines={diff.hub} />
+              <NoteVersion
+                title={gt("On the hub")}
+                status={localizeNoteStatus(row.current.status, gt)}
+                lines={diff.hub}
+                emptyLabel={gt("Empty note")}
+              />
             </View>
           </ScreenScrollView>
           <View className="gap-2 px-4 pt-3" style={{ paddingBottom: Math.max(insets.bottom, 12) }}>
             {error ? (
-              <Text accessibilityRole="alert" className="text-danger-foreground">
-                {error}
-              </Text>
+              <View className="rounded-2xl border border-danger-border bg-danger px-3.5 py-3">
+                <Text
+                  accessibilityRole="alert"
+                  className="text-xs font-goat-medium text-danger-foreground"
+                >
+                  {error}
+                </Text>
+              </View>
             ) : null}
             <View className="flex-row gap-2">
               <View className="flex-1">
                 <Button
                   fullWidth
-                  label="Use theirs"
+                  label={gt("Use theirs")}
                   tone="secondary"
                   disabled={pending}
                   onPress={() => void resolve("theirs")}
@@ -93,7 +108,7 @@ export function NoteConflictRouteScreen({
                 <Button
                   fullWidth
                   tone="primary"
-                  label="Keep mine"
+                  label={gt("Keep mine")}
                   disabled={pending || !allowed}
                   onPress={() => void resolve("mine")}
                 />
@@ -102,8 +117,17 @@ export function NoteConflictRouteScreen({
           </View>
         </>
       ) : (
-        <ScreenScrollView contentInsetAdjustmentBehavior="automatic" className="flex-1">
-          <Text className="p-4 text-foreground-muted">This note has no unresolved conflict.</Text>
+        <ScreenScrollView
+          contentInsetAdjustmentBehavior="automatic"
+          className="flex-1"
+          contentContainerClassName="p-4"
+        >
+          <EmptyState
+            title={gt("No unresolved conflict")}
+            detail={gt("This note has no unresolved conflict.")}
+            actionLabel={gt("Back")}
+            onAction={() => navigation.goBack()}
+          />
         </ScreenScrollView>
       )}
     </View>
@@ -114,10 +138,12 @@ function NoteVersion({
   title,
   status,
   lines,
+  emptyLabel,
 }: {
   readonly title: string;
   readonly status: string;
   readonly lines: ReadonlyArray<NoteDiffLine>;
+  readonly emptyLabel: string;
 }) {
   // Stateless rows use source positions because blank and repeated lines have identical text.
   // oxlint-disable react/no-array-index-key
@@ -131,7 +157,7 @@ function NoteVersion({
       </Text>
       <View className="py-2">
         {lines.length === 0 ? (
-          <Text className="px-3 text-foreground-muted">Empty note</Text>
+          <Text className="px-3 text-foreground-muted">{emptyLabel}</Text>
         ) : (
           lines.map((line, index) => (
             <Text

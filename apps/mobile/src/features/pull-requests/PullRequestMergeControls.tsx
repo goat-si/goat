@@ -10,6 +10,8 @@ import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { SplitButton } from "../../components/ui/SplitButton";
+import { localizeMergeMethod } from "../../components/ui/statusLabels";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { composerPullRequests } from "../../state/pull-requests";
@@ -18,7 +20,7 @@ import {
   allowedMergeMethods,
   canPerformPullRequestAction,
   mergeUnavailableReason,
-  MERGE_METHODS,
+  mergeMethodTitle,
   mergeControlStatus,
   canExecuteImmediateMerge,
   pullRequestActionLabel,
@@ -36,6 +38,7 @@ export function PullRequestMergeControls(props: {
   readonly params: PullRequestParams;
   readonly stack: PullRequestStackState;
 }) {
+  const gt = useSafeGT();
   const { pr, stack } = props;
   const terminology = sourceControlClients.get(pr.provider).changeRequest;
   const target = pullRequestTarget(props.params);
@@ -70,25 +73,28 @@ export function PullRequestMergeControls(props: {
     permissions.connected && stack.supportsStackActions && !stack.isFresh && !stack.error;
   const reason =
     (!permissions.connected
-      ? "Reconnect to merge."
-      : mergeUnavailableReason(pr, permissions.canWrite, terminology)) ??
+      ? gt("Reconnect to merge.")
+      : mergeUnavailableReason(pr, permissions.canWrite, terminology, gt)) ??
     (stack.stack
       ? !stack.supportsStackActions
-        ? "This environment can display stacks but cannot merge them."
+        ? gt("This environment can display stacks but cannot merge them.")
         : !stack.isFresh
-          ? "Refresh the stack before merging."
+          ? gt("Refresh the stack before merging.")
           : scope?.reason
       : !canMergeSingle
         ? stack.error
-          ? "Couldn't check stack membership. Refresh before merging."
-          : "Checking stack membership…"
+          ? gt("Couldn't check stack membership. Refresh before merging.")
+          : gt("Checking stack membership…")
         : null);
   const canMerge = !busy && method !== undefined && !reason;
   const label = method
     ? scope && scope.layers.length > 1
-      ? `${MERGE_METHODS[method].title} stack (${scope.layers.length})`
-      : MERGE_METHODS[method].title
-    : "Merge unavailable";
+      ? gt("{method} stack ({count})", {
+          method: mergeMethodTitle(method, gt),
+          count: scope.layers.length,
+        })
+      : mergeMethodTitle(method, gt)
+    : gt("Merge unavailable");
   const nextAction =
     pr.state === "closed" ? "reopen" : pr.state === "open" && pr.isDraft ? "ready" : null;
   const status = mergeControlStatus(
@@ -97,6 +103,7 @@ export function PullRequestMergeControls(props: {
     checkingStack,
     busy,
     terminology,
+    gt,
   );
   const autoAction = pr.autoMergeEnabled ? "disable-auto-merge" : "enable-auto-merge";
   const canAutoMerge =
@@ -156,26 +163,47 @@ export function PullRequestMergeControls(props: {
     }
   };
   const confirm = (action: "merge" | "enable-auto-merge" | "disable-auto-merge") => {
+    const isMergeRequest = terminology.singular === "merge request";
+    const methodLabel = method ? localizeMergeMethod(method, gt) : gt("Merge");
     const title =
       action === "merge"
         ? scope && scope.layers.length > 1
-          ? `Merge ${scope.layers.length} stack layers?`
-          : `${pullRequestActionLabel("merge", terminology)}?`
+          ? gt("Merge {count} stack layers?", { count: scope.layers.length })
+          : gt("{action}?", { action: pullRequestActionLabel("merge", terminology, gt) })
         : action === "enable-auto-merge"
-          ? "Enable auto-merge?"
-          : "Disable auto-merge?";
+          ? gt("Enable auto-merge?")
+          : gt("Disable auto-merge?");
     const message =
       action === "merge" && scope
-        ? `Merge ${scope.layers.map((layer) => `#${layer.number}`).join(" → ")} into ${stack.stack?.base} using ${method}. Layers above #${pr.number} stay open.`
+        ? gt("Merge {layers} into {base} using {method}. Layers above #{number} stay open.", {
+            layers: scope.layers.map((layer) => `#${layer.number}`).join(" → "),
+            base: stack.stack?.base ?? pr.baseBranch,
+            method: methodLabel,
+            number: pr.number,
+          })
         : action === "enable-auto-merge"
-          ? `Merge #${pr.number} using ${method} when its requirements are met. This may happen immediately.`
+          ? gt(
+              "Merge #{number} using {method} when its requirements are met. This may happen immediately.",
+              { number: pr.number, method: methodLabel },
+            )
           : action === "disable-auto-merge"
-            ? `Stop the provider from automatically merging this ${terminology.singular}.`
-            : `Merge #${pr.number} into ${pr.baseBranch} using ${method}.`;
+            ? isMergeRequest
+              ? gt("Stop the provider from automatically merging this merge request.")
+              : gt("Stop the provider from automatically merging this pull request.")
+            : gt("Merge #{number} into {base} using {method}.", {
+                number: pr.number,
+                base: pr.baseBranch,
+                method: methodLabel,
+              });
     Dialog.alert(title, message, [
-      { text: "Cancel", style: "cancel" },
+      { text: gt("Cancel"), style: "cancel" },
       {
-        text: action === "merge" ? label : title.replace("?", ""),
+        text:
+          action === "merge"
+            ? label
+            : action === "enable-auto-merge"
+              ? gt("Enable auto-merge")
+              : gt("Disable auto-merge"),
         onPress: () => void perform(action),
       },
     ]);
@@ -185,18 +213,22 @@ export function PullRequestMergeControls(props: {
       <SplitButton
         label={
           busy || stateAction.busy
-            ? "Working…"
+            ? gt("Working…")
             : !permissions.connected
-              ? "Reconnect to merge"
+              ? gt("Reconnect to merge")
               : (status?.label ?? label)
         }
         accessibilityLabel={
           status
-            ? pr.autoMergeEnabled && status.label.startsWith("Auto-merge pending")
-              ? `${status.label}, merges once its requirements are met`
+            ? pr.autoMergeEnabled
+              ? gt("{status}, merges once its requirements are met", { status: status.label })
               : status.label
             : scope
-              ? `${label}, ${scope.layers.length} stack layers through #${pr.number}`
+              ? gt("{label}, {count} stack layers through #{number}", {
+                  label,
+                  count: scope.layers.length,
+                  number: pr.number,
+                })
               : label
         }
         icon={status?.icon ?? PullRequestGlyph.merged}
@@ -205,14 +237,14 @@ export function PullRequestMergeControls(props: {
         onPress={() =>
           status?.action ? void stateAction.perform(status.action) : confirm("merge")
         }
-        menuTitle="Merge options"
+        menuTitle={gt("Merge options")}
         actions={
           status?.final
             ? []
             : [
                 ...methods.map((id) => ({
                   id,
-                  title: MERGE_METHODS[id].title,
+                  title: mergeMethodTitle(id, gt),
                   state: id === method ? ("on" as const) : ("off" as const),
                   attributes: { disabled: !canMerge && !canAutoMerge },
                 })),
@@ -220,7 +252,9 @@ export function PullRequestMergeControls(props: {
                   ? [
                       {
                         id: autoAction,
-                        title: pr.autoMergeEnabled ? "Disable auto-merge" : "Enable auto-merge",
+                        title: pr.autoMergeEnabled
+                          ? gt("Disable auto-merge")
+                          : gt("Enable auto-merge"),
                         image: "clock",
                       },
                     ]
@@ -239,7 +273,7 @@ export function PullRequestMergeControls(props: {
         <Text className="px-1 text-xs text-foreground-muted">{reason}</Text>
       ) : null}
       {stack.error && stack.supportsStackActions ? (
-        <Button label="Retry stack lookup" tone="text" onPress={stack.refresh} />
+        <Button label={gt("Retry stack lookup")} tone="text" onPress={stack.refresh} />
       ) : null}
     </View>
   );

@@ -8,6 +8,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import type { RemoteClientConnectionState } from "../../lib/connection";
 
 export interface MobileComposerStatusSnapshot {
@@ -181,6 +182,7 @@ function StatusField(props: { readonly label: string; readonly value: string }) 
  * Ephemeral one-shot session status sheet opened by `/status` in the mobile composer.
  */
 export function ComposerStatusSheet(props: { readonly scopeKey: string }) {
+  const gt = useSafeGT();
   const snapshot = useMobileComposerStatusSheet(props.scopeKey);
   useEffect(() => () => closeMobileComposerStatusSheet(props.scopeKey), [props.scopeKey]);
   if (!snapshot) return null;
@@ -188,7 +190,7 @@ export function ComposerStatusSheet(props: { readonly scopeKey: string }) {
   return (
     <View
       accessibilityRole="summary"
-      accessibilityLabel="Session status"
+      accessibilityLabel={gt("Session status")}
       className="mb-2 rounded-[20px] border border-border bg-card px-3.5 py-3"
     >
       <View className="mb-2.5 flex-row items-center justify-between gap-2">
@@ -199,11 +201,11 @@ export function ComposerStatusSheet(props: { readonly scopeKey: string }) {
             tintColorClassName="accent-icon-muted"
             type="monochrome"
           />
-          <Text className="text-xs font-goat-semibold text-foreground">Session status</Text>
+          <Text className="text-xs font-goat-semibold text-foreground">{gt("Session status")}</Text>
         </View>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Dismiss status"
+          accessibilityLabel={gt("Dismiss status")}
           hitSlop={12}
           onPress={() => closeMobileComposerStatusSheet(props.scopeKey)}
           className="-me-1 p-1 active:opacity-60"
@@ -217,10 +219,10 @@ export function ComposerStatusSheet(props: { readonly scopeKey: string }) {
         </Pressable>
       </View>
       <View className="gap-2">
-        <StatusField label="Model" value={snapshot.providerModel} />
-        <StatusField label="Machine" value={snapshot.machine} />
-        <StatusField label="Workspace" value={snapshot.workspace} />
-        <StatusField label="Context" value={snapshot.contextUsage} />
+        <StatusField label={gt("Model")} value={snapshot.providerModel} />
+        <StatusField label={gt("Machine")} value={snapshot.machine} />
+        <StatusField label={gt("Workspace")} value={snapshot.workspace} />
+        <StatusField label={gt("Context")} value={snapshot.contextUsage} />
       </View>
     </View>
   );

@@ -582,7 +582,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                   {gt("No matching folders")}
                 </Text>
                 <Text className="mt-1 text-sm text-foreground-muted">
-                  No workspace folders match “{searchQuery.trim()}”.
+                  {gt("No workspace folders match “{query}”.", { query: searchQuery.trim() })}
                 </Text>
               </View>
             ) : activeEnvironment ? (
@@ -591,7 +591,9 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                   {gt("No workspace folders yet")}
                 </Text>
                 <Text className="mt-1 text-sm text-foreground-muted">
-                  Projects opened on {activeEnvironment.environmentLabel} will appear here.
+                  {gt("Projects opened on {machine} will appear here.", {
+                    machine: activeEnvironment.environmentLabel,
+                  })}
                 </Text>
               </View>
             ) : remoteMachine ? (

@@ -19,6 +19,7 @@ import { serverEnvironment } from "../../state/server";
 import { Button } from "../../components/ui/Button";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { useSafeGT } from "../../i18n/safeGT";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironmentQuery } from "../../state/query";
 
@@ -47,6 +48,7 @@ function Request({
   readonly task: ChannelTask;
   readonly target: ChannelAttentionTarget;
 }) {
+  const gt = useSafeGT();
   const linkTo = useLinkTo();
   const native = target.request;
   if (native !== undefined) {
@@ -64,21 +66,23 @@ function Request({
   const request = botAttentionRequest(task, target.requestId);
   if (request === null) return null;
   if (request.kind === "question" || request.kind === "answered")
-    return <Text>{request.text ?? "Answer recorded."}</Text>;
+    return <Text>{request.text ?? gt("Answer recorded.")}</Text>;
   const decision = botAttentionDecisionTarget(target.environmentId, task, target.requestId);
   return (
     <View className="gap-2">
-      <Text>{request.kind === "approval" ? "Approval needed." : "The worker has a question."}</Text>
+      <Text>
+        {request.kind === "approval" ? gt("Approval needed.") : gt("The worker has a question.")}
+      </Text>
       {decision !== null ? (
         <Text
           accessibilityRole="link"
           className="underline"
           onPress={() => linkTo("/decisions?" + new URLSearchParams(decision).toString())}
         >
-          Open request
+          {gt("Open request")}
         </Text>
       ) : (
-        <Text>The worker’s computer is unavailable.</Text>
+        <Text>{gt("The worker’s computer is unavailable.")}</Text>
       )}
     </View>
   );
@@ -91,6 +95,7 @@ function RemoteApproval({
   readonly target: ChannelAttentionTarget;
   readonly request: ChannelAttentionRequest;
 }) {
+  const gt = useSafeGT();
   const registry = useContext(RegistryContext);
   const allowed = useAtomValue(
     serverEnvironment.answerDecision.permissionAtom(target.environmentId),
@@ -121,22 +126,24 @@ function RemoteApproval({
   };
   return (
     <View className="gap-2">
-      <Text>Approval needed on {request.host}.</Text>
+      <Text>{gt("Approval needed on {host}.", { host: request.host })}</Text>
       {pending ? <Text>{item.context}</Text> : null}
       {!pending && status !== "answered" ? (
-        <Text>{query.isPending ? "Checking approval…" : "This approval is unavailable."}</Text>
+        <Text>
+          {query.isPending ? gt("Checking approval…") : gt("This approval is unavailable.")}
+        </Text>
       ) : null}
       {status === "answered" ? (
-        <Text accessibilityRole="alert">Response sent.</Text>
+        <Text accessibilityRole="alert">{gt("Response sent.")}</Text>
       ) : (
         <View className="flex-row gap-2">
           <Button
-            label="Approve"
+            label={gt("Approve")}
             disabled={!pending || destination === undefined || !allowed || status === "saving"}
             onPress={() => void respond("accept")}
           />
           <Button
-            label="Decline"
+            label={gt("Decline")}
             tone="secondary"
             disabled={!pending || destination === undefined || !allowed || status === "saving"}
             onPress={() => void respond("decline")}
@@ -144,7 +151,7 @@ function RemoteApproval({
         </View>
       )}
       {status === "unavailable" ? (
-        <Text accessibilityRole="alert">This approval could not be answered.</Text>
+        <Text accessibilityRole="alert">{gt("This approval could not be answered.")}</Text>
       ) : null}
     </View>
   );
@@ -160,6 +167,7 @@ export function MobileGoatBotAlertRequest({ target }: { readonly target: Channel
 }
 
 export function MobileGoatBotAlertTask({ target }: { readonly target: ChannelAttentionTarget }) {
+  const gt = useSafeGT();
   const result = useAlertTask(target);
   const task = result.successResult?.value;
   return (
@@ -171,7 +179,9 @@ export function MobileGoatBotAlertTask({ target }: { readonly target: ChannelAtt
           {task.resultSummary ? <Text>{task.resultSummary}</Text> : null}
         </>
       ) : (
-        <Text>{result.isPending ? "Loading task…" : "This task isn't available."}</Text>
+        <Text className="text-sm text-foreground-muted">
+          {result.isPending ? gt("Loading task…") : gt("This task isn't available.")}
+        </Text>
       )}
     </ScreenScrollView>
   );

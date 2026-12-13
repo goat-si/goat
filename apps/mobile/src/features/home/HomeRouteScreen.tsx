@@ -26,6 +26,7 @@ import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { useDeviceType, useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { WorkspaceEmptyDetail } from "../layout/WorkspaceEmptyDetail";
 import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
+import { useSafeGT } from "../../i18n/safeGT";
 import { checkForAppUpdateOnLaunch, startAppUpdateForegroundRecheck } from "../updates/app-updates";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
 import { HomeScreen } from "./HomeScreen";
@@ -84,6 +85,7 @@ export function HomeRouteScreen() {
   const { savedConnectionsById } = useSavedRemoteConnections();
   const savedHub = useStoredHubEnvironment();
   const navigation = useNavigation();
+  const gt = useSafeGT();
   const selectTab = useSelectWorkspaceTab();
   const pullRefresh = useHomePullRefresh();
   const [localSearchQuery, setLocalSearchQuery] = useState("");
@@ -231,7 +233,7 @@ export function HomeRouteScreen() {
           <Toolbar placement="left">
             {workspace === null ? (
               <Toolbar.Button
-                accessibilityLabel="Open notes"
+                accessibilityLabel={gt("Open notes")}
                 icon="doc.text"
                 onPress={() => navigation.navigate("Notes")}
               />
@@ -255,7 +257,7 @@ export function HomeRouteScreen() {
               </Toolbar.Menu>
             ) : null}
             <Toolbar.Button
-              accessibilityLabel="New task"
+              accessibilityLabel={gt("New task")}
               icon="square.and.pencil"
               onPress={startNewTask}
             />
@@ -263,7 +265,7 @@ export function HomeRouteScreen() {
         ) : null}
         {Platform.OS === "android" ? (
           <AndroidScreenHeader
-            title={legacyBotSplit ? "GOAT Bot" : "Threads"}
+            title={legacyBotSplit ? "GOAT Bot" : gt("Threads")}
             trailing={
               legacyBotSplit && botModel ? <GoatBotModelAndroidMenu menu={botModel} /> : null
             }

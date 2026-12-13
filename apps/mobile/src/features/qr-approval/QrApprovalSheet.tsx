@@ -6,8 +6,9 @@ import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection"
 import type { MeshJoinQrPayload, TempWebQrPayload } from "@goat2/shared/qrApproval";
 import * as Haptics from "expo-haptics";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
 
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { ModalSheet } from "../../components/ui/ModalSheet";
@@ -550,7 +551,7 @@ export function QrApprovalSheet(props: QrApprovalSheetProps) {
 
             {loading ? (
               <View className="flex-row items-center gap-3 rounded-2xl border border-border bg-card p-4">
-                <ActivityIndicator />
+                <AppActivityIndicator />
                 <Text className="text-sm text-foreground-muted">
                   {gt("Verifying QR request details…")}
                 </Text>

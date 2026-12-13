@@ -1,3 +1,4 @@
+import { useSafeGT } from "../../i18n/safeGT";
 import { useSetupDetails } from "./use-setup-details";
 import { ThreadStatusLine } from "./thread-status-line";
 import { createPendingTurnAppender } from "./pending-turn-feed";
@@ -147,6 +148,7 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
   const formatMessageTime = useMessageTimeFormatter();
   const { listRef, onEndFollowEnabledChange, onHeaderMaterialVisibilityChange } = props;
   const workflowOpening = useWorkflowOpening(props.detailRef);
+  const gt = useSafeGT();
   const guestShare = useThreadGuestShare(props.detailRef);
   const deviceType = useDeviceType();
   const duoColumns = useNativeWorkspaceColumnsSupported() && isDuoDevice(deviceType);
@@ -734,8 +736,8 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
     return (
       <ThreadFeedPlaceholder
         loading
-        title="Syncing conversation…"
-        detail="Loading recent messages from the host."
+        title={gt("Syncing conversation…")}
+        detail={gt("Loading recent messages from the host.")}
         topInset={anchorTopInset}
         bottomInset={bottomContentInset}
         keyboardLift={props.placeholderKeyboardLift}
@@ -933,7 +935,7 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
                       endpoints={props.pendingHandoff}
                       iconColor={iconSubtleColor}
                       surfaceColor={screenColor}
-                      label="Context handoff pending"
+                      label={gt("Context handoff pending")}
                     />
                   ) : null}
                   {props.statusLines?.map((line) => (
@@ -960,8 +962,10 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
             style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
           >
             <ThreadFeedPlaceholder
-              title="No conversation yet"
-              detail="Ask the agent to inspect the repo, run a command, or continue the active thread."
+              title={gt("No conversation yet")}
+              detail={gt(
+                "Ask the agent to inspect the repo, run a command, or continue the active thread.",
+              )}
               topInset={anchorTopInset}
               bottomInset={bottomContentInset}
               keyboardLift={props.placeholderKeyboardLift}

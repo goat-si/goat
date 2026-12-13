@@ -3,6 +3,7 @@ import { Platform, Pressable, View } from "react-native";
 import ImageViewing from "react-native-image-viewing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useSafeGT } from "../i18n/safeGT";
 import { useMediaActions } from "../state/mediaActions";
 import { AppText } from "./ui/AppText";
 import { SymbolView } from "./ui/AppSymbol";
@@ -18,6 +19,7 @@ type MediaImagePreviewProps = {
 const ImagePreviewContext = createContext<MediaImagePreviewProps | null>(null);
 
 function ImagePreviewHeader(header: { readonly imageIndex: number }) {
+  const gt = useSafeGT();
   const props = useContext(ImagePreviewContext);
   const insets = useSafeAreaInsets();
   const gallery = props?.source.gallery ?? (props ? [props.source] : []);
@@ -29,12 +31,15 @@ function ImagePreviewHeader(header: { readonly imageIndex: number }) {
     <View className="bg-black/70" style={{ paddingTop: insets.top }}>
       <View className="flex-row items-center gap-2 px-3">
         <AppText className="flex-1 text-base text-white" numberOfLines={2}>
-          {source.name ?? "Image"}
+          {source.name ?? gt("Image")}
         </AppText>
         {totalCount > 1 ? (
           <View
             accessible
-            accessibilityLabel={`Image ${header.imageIndex + 1} of ${totalCount}`}
+            accessibilityLabel={gt("Image {current} of {total}", {
+              current: header.imageIndex + 1,
+              total: totalCount,
+            })}
             className="rounded-full bg-black/60 px-2.5 py-1"
           >
             <AppText className="text-xs font-goat-medium text-white/90 tabular-nums">
@@ -45,7 +50,7 @@ function ImagePreviewHeader(header: { readonly imageIndex: number }) {
         <MediaActionsMenu media={mediaActions} inModal />
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Close image"
+          accessibilityLabel={gt("Close image")}
           onPress={props.onRequestClose}
           className={
             Platform.OS === "android"

@@ -13,6 +13,7 @@ import { fetch } from "expo/fetch";
 import { parse, SvgAst, type JsxAST } from "react-native-svg";
 import { Pressable, StyleSheet, View, type ViewStyle } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { AppActivityIndicator } from "../ui/AppActivityIndicator";
 import { useFilePreviewGallery } from "../FilePreviewGallery";
 import { runWithFinally } from "../../lib/asyncFinally";
@@ -305,6 +306,7 @@ function ThreadMarkdownImageRequest(props: {
   readonly onError: () => void;
   readonly format?: "svg";
 }) {
+  const gt = useSafeGT();
   const [loaded, setLoaded] = useState(false);
 
   return (
@@ -337,7 +339,7 @@ function ThreadMarkdownImageRequest(props: {
           pointerEvents="none"
           style={[StyleSheet.absoluteFill, { alignItems: "center", justifyContent: "center" }]}
         >
-          <Text className="text-xs text-foreground-muted">Loading image…</Text>
+          <Text className="text-xs text-foreground-muted">{gt("Loading image…")}</Text>
         </View>
       )}
     </>

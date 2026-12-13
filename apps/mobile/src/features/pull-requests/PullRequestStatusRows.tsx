@@ -81,7 +81,7 @@ export function PullRequestStatusMenu(props: RowProps) {
       title={gt("{term} status", { term })}
       actions={actions.map((id) => ({
         id,
-        title: pullRequestActionLabel(id, terminology),
+        title: pullRequestActionLabel(id, terminology, gt),
         image: PR_ACTION_ICONS[id],
         attributes: { destructive: id === "close" },
       }))}
@@ -92,7 +92,7 @@ export function PullRequestStatusMenu(props: RowProps) {
         else if (selected === "revert")
           action.confirm(
             selected,
-            pullRequestActionLabel("revert", terminology),
+            pullRequestActionLabel("revert", terminology, gt),
             gt("Open a new {singular} that reverses these changes?", {
               singular: terminology.singular,
             }),

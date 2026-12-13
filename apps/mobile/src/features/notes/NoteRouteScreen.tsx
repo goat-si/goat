@@ -375,7 +375,7 @@ function NoteContent(props: NoteParams) {
     : dirty
       ? gt("Unsaved edits")
       : row
-        ? noteSyncLabel(noteSyncState(row))
+        ? noteSyncLabel(noteSyncState(row), gt)
         : !restored
           ? gt("Loading saved edits…")
           : props.create && !note && !row
@@ -401,14 +401,18 @@ function NoteContent(props: NoteParams) {
       </Text>
       <Text className="text-sm text-foreground-muted">{props.path}</Text>
       {error ? (
-        <Text accessibilityRole="alert" className="text-danger-foreground">
-          {error}
-        </Text>
+        <View className="rounded-2xl border border-danger-border bg-danger px-3.5 py-2.5">
+          <Text accessibilityRole="alert" className="text-xs font-goat-medium text-danger-foreground">
+            {error}
+          </Text>
+        </View>
       ) : null}
       {notesOutbox.error(environmentId) ? (
-        <Text accessibilityRole="alert" className="text-danger-foreground">
-          {notesOutbox.error(environmentId)}
-        </Text>
+        <View className="rounded-2xl border border-danger-border bg-danger px-3.5 py-2.5">
+          <Text accessibilityRole="alert" className="text-xs font-goat-medium text-danger-foreground">
+            {notesOutbox.error(environmentId)}
+          </Text>
+        </View>
       ) : null}
       {bodyAvailable && !live && sourceReason && !editing ? (
         <Text className="text-sm text-foreground-muted">{sourceReason}</Text>
