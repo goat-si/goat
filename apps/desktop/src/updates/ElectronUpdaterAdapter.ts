@@ -19,6 +19,7 @@ import {
 } from "./updateIntegrity.ts";
 export { MAX_UPDATE_MANIFEST_BYTES, validateFeedUrl, type ValidateFeedUrlOptions } from "./updateIntegrity.ts";
 import { buildManifestUrl, isRecord, parseOfferFromManifest, type PendingOffer } from "./updateFeedOffer.ts";
+import { applyVerifiedDelta, DeltaFallback, findCachedFileBySha256 } from "./deltaOta.ts";
 import type { DownloadedUpdateInfo, QuitAndInstallOutcome, QuitAndInstallRequest, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 
 export interface NativeAutoUpdaterLike {
@@ -164,6 +165,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
   } | null = null;
   private bundleSnapshot: BundleSnapshot | null = null;
   private bundleSnapshotCaptured = false;
+  private manifestWasSigned = false;
   private checkInFlight = false;
   private downloadInFlight = false;
   private installInFlight = false;
@@ -353,6 +355,7 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         throw new UpdateDiagnostic("updateDiagnostic09");
       }
       this.verifyManifestEnvelopeIfRequired(manifestJson);
+      this.manifestWasSigned = typeof manifestJson["manifestSignature"] === "string" && manifestJson["manifestSignature"].trim().length > 0;
       assertSignedFeedFields(manifestJson, this.options.now?.(), this.options.requireSignedManifest === true);
       const offer = parseOfferFromManifest(manifestJson, manifestUrl, this.platform, this.arch, transitionPolicy, this.channel, this.allowPrerelease);
       const parsedOffer = parseSemver(offer.version);
@@ -461,6 +464,94 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
       return { offset: 0, ifRange: null };
     }
   }
+
+  private async stageVerifiedDelta(offer: PendingOffer, cacheDir: string, partPath: string): Promise<void> {
+    if (offer.delta === undefined) throw new DeltaFallback("no delta");
+    const trustedKeys = this.options.trustedPublicKeysPem ?? [];
+    const mustVerifyArtifact =
+      this.options.requireSignature === true || offer.signature !== null || trustedKeys.length > 0;
+    const basePath = await findCachedFileBySha256(cacheDir, offer.delta.baseSha256, this.maxDownloadBytes);
+    await applyVerifiedDelta({
+      delta: offer.delta,
+      urlPolicy: offer.urlPolicy,
+      cacheDir,
+      destinationPath: partPath,
+      basePath,
+      expectedSha256: offer.sha256,
+      expectedSha512Hex: offer.sha512Hex,
+      expectedSize: offer.expectedSize,
+      requirePatchSignature: mustVerifyArtifact && !this.manifestWasSigned,
+      trustedPublicKeysPem: trustedKeys,
+      maxBytes: this.maxDownloadBytes,
+      fetchValidated: (url, init) => this.fetchValidated(new URL(url), { timeoutMs: this.downloadTimeoutMs, urlPolicy: init.urlPolicy }),
+    });
+  }
+
+  private async finishDownloadedFile(
+    offer: PendingOffer,
+    cacheDir: string,
+    partPath: string,
+    finalPath: string,
+    metaPath: string,
+  ): Promise<readonly string[]> {
+    const hashes = await hashFileOnDisk(partPath);
+    if (hashes.bytes !== offer.expectedSize) {
+      throw new UpdateDiagnostic("updateDiagnostic35", { v1: String(offer.expectedSize), v2: String(hashes.bytes) });
+    }
+    if (offer.sha256 !== null && !digestHexEqual(offer.sha256, hashes.sha256Hex)) {
+      throw new UpdateDiagnostic("updateDiagnostic36");
+    }
+    if (offer.sha512Hex !== null && !digestHexEqual(offer.sha512Hex, hashes.sha512Hex)) {
+      throw new UpdateDiagnostic("updateDiagnostic37");
+    }
+    let signatureVerified = false;
+    const trustedKeys = this.options.trustedPublicKeysPem ?? [];
+    const mustVerifySignature =
+      this.options.requireSignature === true || offer.signature !== null || trustedKeys.length > 0;
+    if (mustVerifySignature) {
+      if (trustedKeys.length === 0) {
+        const reason = this.options.trustedPublicKeysError;
+        throw typeof reason === "function" ? reason() : typeof reason === "string" ? new Error(reason) : new UpdateDiagnostic("updateNoTrustedKeys");
+      }
+      if (offer.signature === null) throw new UpdateDiagnostic("updateDiagnostic38");
+      const ok = await verifyDetachedSignatureFile(
+        partPath,
+        hashes.bytes,
+        offer.signature,
+        trustedKeys,
+        offer.signatureAlgorithm,
+        this.maxEd25519Bytes,
+      );
+      if (!ok) throw new UpdateDiagnostic("updateDiagnostic39");
+      signatureVerified = true;
+    }
+    await rm(metaPath, { force: true }).catch(() => undefined);
+    await renameWithTransientRetry(partPath, finalPath);
+    const finalStat = await lstat(finalPath);
+    const downloadedInfo: DownloadedUpdateInfo = { ...offer.info, downloadedFile: finalPath };
+    this.lastDownloaded = {
+      file: finalPath,
+      info: downloadedInfo,
+      downgradeAuthorized: offer.downgradeAuthorized,
+      fingerprint: {
+        file: finalPath,
+        size: finalStat.size,
+        dev: finalStat.dev,
+        ino: finalStat.ino,
+        sha256Hex: hashes.sha256Hex,
+        sha512Hex: hashes.sha512Hex,
+      },
+      signature: offer.signature,
+      signatureAlgorithm: offer.signatureAlgorithm,
+      signatureVerified,
+    };
+    this.emit("download-progress", { percent: 100, bytesTransferred: offer.expectedSize, total: offer.expectedSize });
+    const protectedFiles = (await this.options.protectedCacheFiles?.().catch(() => null)) ?? [];
+    await pruneUpdateCache({ cacheDir, keep: [finalPath, this.handedOffFile, ...protectedFiles], partialMaxAgeMs: 0, now: Date.now(), mayContinue: () => true });
+    this.emit("update-downloaded", downloadedInfo);
+    return [finalPath];
+  }
+
   async downloadUpdate(): Promise<readonly string[]> {
     if (this.downloadInFlight) {
       throw new UpdateDiagnostic("updateDiagnostic25");
@@ -504,6 +595,17 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         keysRequireInMemoryEd25519(preflightTrustedKeys)
       ) {
         throw new UpdateDiagnostic("updateDiagnostic50");
+      }
+      if (offer.delta !== undefined) {
+        let staged = false;
+        try {
+          await this.stageVerifiedDelta(offer, cacheDir, partPath);
+          staged = true;
+        } catch (deltaError) {
+          if (!(deltaError instanceof DeltaFallback)) throw deltaError;
+          await rm(partPath, { force: true }).catch(() => undefined);
+        }
+        if (staged) return await this.finishDownloadedFile(offer, cacheDir, partPath, finalPath, metaPath);
       }
       let resumable = await this.readResumableState(partPath, metaPath, offer);
       const resumeIdentity = resumable.offset > 0 ? await partialIdentity(partPath) : null;

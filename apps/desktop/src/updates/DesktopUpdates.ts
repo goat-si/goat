@@ -21,6 +21,7 @@ import {
 } from "./updateMachine.ts";
 import type { UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 import { isPersonAway, type PresencePort } from "./updatePresence.ts";
+import { readUpdateReadiness } from "./updateReadinessGate.ts";
 
 export interface RunningWorkPort {
   count(): number;
@@ -712,6 +713,13 @@ export class DesktopUpdates {
     }
     this.waitingForAway = false;
     if (!this.isVersionTransitionAllowed(version)) return this.result(false);
+    if (!force) {
+      const readiness = readUpdateReadiness();
+      if (!readiness.ready) {
+        this.options.log?.("updates: install waiting: " + (readiness.reason ?? "not ready"));
+        return this.result(false);
+      }
+    }
 
     this.clearIdleInstallSchedule();
     this.restartCancelled = false;
