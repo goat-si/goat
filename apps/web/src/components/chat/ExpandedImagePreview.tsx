@@ -49,12 +49,6 @@ export interface ExpandedImagePreview {
   readonly labels?: ExpandedImageLabels | undefined;
 }
 
-export function expandedImageKey(preview: ExpandedImagePreview): string {
-  const item = preview.images[preview.index];
-  const asset = item?.actionsSource?.asset;
-  return `${item?.src ?? (asset ? JSON.stringify([asset.environmentId, asset.resource]) : "image")}:${preview.index}`;
-}
-
 export async function resolveMarkdownMediaPreview(input: {
   readonly source?: string;
   readonly resolvedFilePath?: string | undefined;

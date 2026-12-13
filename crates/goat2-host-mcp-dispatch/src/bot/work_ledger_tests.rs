@@ -18,6 +18,8 @@ use goat2_host_bot::bot::work_ledger::{
     WorkRequest, WorkState,
 };
 
+mod dismissed;
+
 const MIN: i64 = 60_000;
 const HOUR: i64 = 60 * MIN;
 const T0: i64 = 1_800_000_000_000;

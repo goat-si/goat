@@ -555,6 +555,12 @@ pub(super) async fn connection(
                             Ok(taken) => { let (tx, tools) = (tx.clone(), app.options.orchestration.clone()); tokio::spawn(async move { send(&tx, thread_groups::serve(tools.as_deref(), taken).await) }); continue; }
                             Err(frame) => frame,
                         };
+                        // Codex lifecycle hook discovery and trust updates: served directly through WsHost,
+                        // outside the command lock (remote-addressed frames were already forwarded above).
+                        let frame = match codex_hooks::take_frame(frame) {
+                            Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, codex_hooks::serve(&*host, taken).await) }); continue; }
+                            Err(frame) => frame,
+                        };
                         // Forge & Git status reads (P3-G): answered outside the command lock.
                         let frame = match crate::forge::ws::take_read_frame(frame) {
                             Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, crate::forge::ws::serve_read(&*host, taken).await) }); continue; }

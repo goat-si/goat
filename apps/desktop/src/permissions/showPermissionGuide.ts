@@ -32,4 +32,4 @@ const controller = createGuideController({
       ? Electron.systemPreferences.isTrustedAccessibilityClient(false)
       : Electron.systemPreferences.getMediaAccessStatus("screen") === "granted",
 });
-export const { showPermissionGuide, closePermissionGuide, closeLocalPermissionGuide } = controller;
+export const { showPermissionGuide, closePermissionGuide, closeLocalPermissionGuide, isPermissionGuideOpen } = controller;

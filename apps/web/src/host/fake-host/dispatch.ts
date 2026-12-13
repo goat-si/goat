@@ -16,6 +16,7 @@ import { demoTurnCheckpoints,encodedBytes,fakeFreshTail,redactFrame } from "./he
 import { fakeFoldSettledTurns } from "./fakeFold.ts";
 import { FakeHostForgeCommands } from "./commands-forge.ts";
 import { fakeScopedLedger, type FakeMachineLedger } from "./usageScope.ts";
+import { runFakeCodexHooksOp } from "./codexHooks.ts";
 
 /** A demo listing with the folders New folder made in that folder (a folder that exists only that way lists too). */
 function withCreatedFolders(
@@ -503,6 +504,20 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       const gate = this.appearanceUpdateGate;
       if (gate) void gate.then(() => this.updateAppearance(frame));
       else this.updateAppearance(frame);
+      return;
+    }
+    if (frame.type === "codex_hooks") {
+      const outcome = runFakeCodexHooksOp(this.codexHooksState, frame.request);
+      if (!outcome.ok) {
+        this.emit({ ...this.fail(outcome.code, outcome.message), reqId: frame.reqId });
+      } else {
+        this.emit({
+          type: "command_result",
+          reqId: frame.reqId,
+          ok: true,
+          value: { codexHooks: outcome.result },
+        });
+      }
       return;
     }
     if (rawFrame["type"] === "fleet_update_check" && typeof rawFrame["reqId"] === "string") {

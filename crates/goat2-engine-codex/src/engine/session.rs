@@ -59,6 +59,9 @@ pub struct CodexSession {
     pub(super) output_redaction: crate::output::OutputRedaction,
     /// The instance's private home never leaves in a reason or error.
     pub(super) redact: Redactor,
+    /// Shared config-home hook generation counter and the value observed when this session spawned.
+    pub(super) hooks_gen: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) spawn_hooks_gen: u64,
 }
 
 impl CodexSession {
@@ -428,6 +431,16 @@ impl EngineSession for CodexSession {
             i32::try_from(self.pgid).ok()
         } else {
             None
+        }
+    }
+
+    /// Reports `Stale` once a `codex_hooks` update advances the shared config-home generation so
+    /// idle Codex sessions recycle cleanly and busy turns recycle before their next turn.
+    fn program_status(&self) -> goat2_engine_api::ProgramStatus {
+        if self.hooks_gen.load(std::sync::atomic::Ordering::Acquire) != self.spawn_hooks_gen {
+            goat2_engine_api::ProgramStatus::Stale
+        } else {
+            goat2_engine_api::ProgramStatus::Current
         }
     }
 

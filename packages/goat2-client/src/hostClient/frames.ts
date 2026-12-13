@@ -226,7 +226,7 @@ export abstract class HostClientFrames extends HostClientConnection {
       }
       return;
     }
-    if (frame.type === "terminal_output" || frame.type === "terminal_exited" || frame.type === "terminal_resized" || (frame.type === "error" && frame.subId !== undefined && this.terminalSubs.has(frame.subId))) {
+    if (frame.type === "terminal_output" || frame.type === "terminal_exited" || frame.type === "terminal_resized" || frame.type === "terminal_status" || frame.type === "terminal_resume" || (frame.type === "error" && frame.subId !== undefined && this.terminalSubs.has(frame.subId))) {
       const watch = frame.subId === undefined ? undefined : this.terminalSubs.get(frame.subId);
       if (!watch || ("terminalId" in frame && frame.terminalId !== watch.terminalId)) return;
       if (frame.type === "terminal_output") watch.after = frame.cursor;

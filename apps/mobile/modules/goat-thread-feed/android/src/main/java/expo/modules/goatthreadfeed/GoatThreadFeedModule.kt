@@ -48,7 +48,11 @@ class GoatThreadFeedModule : Module() {
 
       // Batches are JSON strings through an async call (not a prop) and are parsed off the main thread.
       AsyncFunction("applyRowBatch") { view: GoatThreadFeedView, batchJson: String, promise: Promise ->
-        view.applyRowBatch(batchJson) { result -> promise.resolve(result) }
+        view.applyRowBatch(
+          batchJson,
+          resolve = { result -> promise.resolve(result) },
+          reject = { code, message -> promise.reject(code, message, null) },
+        )
       }
       AsyncFunction("scrollToBottom") { view: GoatThreadFeedView, _: Boolean -> view.scrollToBottom() }
       AsyncFunction("scrollToRow") { view: GoatThreadFeedView, rowId: String, position: String, _: Boolean ->

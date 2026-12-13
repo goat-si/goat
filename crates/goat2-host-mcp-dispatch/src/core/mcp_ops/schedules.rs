@@ -297,10 +297,7 @@ impl McpSurface {
         if let Some(refused) = schedule_update_refusal(&args) {
             return refused;
         }
-        let mutates_execution = args.prompt.is_some()
-            || args.schedule.is_some()
-            || args.bind_to_current_thread.is_some()
-            || args.enabled == Some(true);
+        let mutates_execution = args.mutates_execution();
         let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
             self,
             caller,

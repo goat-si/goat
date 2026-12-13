@@ -22,6 +22,8 @@ afterEach(async () => {
 // A folder name with spaces, parens and shell metacharacters: none of it may ever be parsed as shell code.
 const HOSTILE_DIR = "Apps (x) $(touch PWNED) `id` ;'\"";
 const APP_NAME = "GOAT 2 (Nightly).app";
+// Above Linux kernel PID_MAX_LIMIT (4194304) and macOS PID_MAX (99999), within signed 32-bit pid_t.
+const DEAD_PID = "99999999";
 
 async function tempRoot(): Promise<string> {
   // Resolved: on macOS tmpdir() is under /var, a link to /private/var, and the code under test resolves paths.
@@ -601,7 +603,7 @@ describe("staging cleanup", () => {
     const helper = await dummyApp();
     for (const dir of [waiting, orphan]) await mkdir(join(dir, "x"), { recursive: true });
     await writeFile(join(waiting, "helper.pid"), String(helper.pid));
-    await writeFile(join(orphan, "helper.pid"), "999999");
+    await writeFile(join(orphan, "helper.pid"), DEAD_PID);
     for (const dir of [waiting, orphan]) await utimes(dir, old, old);
     await applyVerifiedUpdateInPlace(f.request, makeFakeInPlaceDeps());
     assert.equal(await exists(waiting), true);
@@ -732,8 +734,10 @@ describe("swap helper script (real /bin/sh)", () => {
     const staged = join(staging, "x", APP_NAME);
     await mkdir(target, { recursive: true });
     await mkdir(staged, { recursive: true });
+    await chmod(staged, 0o755);
     await writeFile(join(target, "v"), "old");
     await writeFile(join(staged, "v"), "new");
+    await chmod(join(staged, "v"), 0o644);
     const log = join(root, "helper.log");
     const paths = { newTmp: join(parent, "." + APP_NAME + ".goat2-update-new-t"), backup: join(parent, "." + APP_NAME + ".goat2-update-old-t") };
     return { root, parent, target, staging, staged, log, ...paths };
@@ -763,11 +767,12 @@ describe("swap helper script (real /bin/sh)", () => {
     const newTmp = join(root, ".GOAT.AppImage.goat2-update-new-t");
     await writeFile(target, "old");
     await writeFile(newTmp, "new");
+    await chmod(newTmp, 0o755);
     const stub = await stubBin(root);
     const staging = join(root, "staging-x");
     await mkdir(staging);
     const code = await runHelper(
-      ["999999", target, newTmp, newTmp, join(root, ".GOAT.AppImage.goat2-update-old-t"), staging, join(root, "log"), "exec", "/bin/true", "1", "delete"],
+      [DEAD_PID, target, newTmp, newTmp, join(root, ".GOAT.AppImage.goat2-update-old-t"), staging, join(root, "log"), "exec", "/bin/true", "1", "delete"],
       { PATH: stub.dir + ":/usr/bin:/bin", GOAT2_UPDATE_HELPER_NO_EXCHANGE: "1" },
     );
     assert.equal(code, 0);
@@ -780,7 +785,7 @@ describe("swap helper script (real /bin/sh)", () => {
     const f = await helperFixture();
     const stub = await stubBin(f.root);
     const code = await runHelper(
-      ["999999", f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "keep"],
+      [DEAD_PID, f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "keep"],
       { PATH: stub.dir + ":/usr/bin:/bin" },
     );
     assert.equal(code, 0);
@@ -827,7 +832,7 @@ describe("swap helper script (real /bin/sh)", () => {
     await rm(f.target, { recursive: true });
     await symlink(elsewhere, f.target);
     const code = await runHelper(
-      ["999999", f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete"],
+      [DEAD_PID, f.target, f.staged, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete"],
       { PATH: stub.dir + ":/usr/bin:/bin" },
     );
     assert.equal(code, 1);
@@ -839,7 +844,7 @@ describe("swap helper script (real /bin/sh)", () => {
     await rename(f.staged, f.newTmp);
     const stub = await stubBin(f.root);
     const code = await runHelper(
-      ["999999", f.target, f.newTmp, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete", "foreground", join(f.staging, "cancel")],
+      [DEAD_PID, f.target, f.newTmp, f.newTmp, f.backup, f.staging, f.log, "open", f.target, "1", "delete", "foreground", join(f.staging, "cancel")],
       { PATH: stub.dir + ":/usr/bin:/bin" },
     );
     assert.equal(code, 0);

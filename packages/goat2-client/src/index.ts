@@ -53,3 +53,4 @@ export * from "./queueRpc.ts";
 export * from "./goalControl.ts";
 export * from "./sideChatRpc.ts";
 export * from "./preCompaction.ts";
+export * from "./codexHooks.ts";

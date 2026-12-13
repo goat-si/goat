@@ -755,19 +755,18 @@ pub fn panes() -> ComputerUsePanes {
 pub fn panes_for_os(os: &str) -> ComputerUsePanes {
     match os {
         "macos" => {
+            let control = crate::cua::permissions::MacosTccPaneKind::current();
             let pane = |permission: Permission| {
                 ComputerUsePane {
                 url: match permission {
-                    Permission::Accessibility => {
-                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-                    }
+                    Permission::Accessibility => control.settings_url(),
                     Permission::ScreenRecording => {
                         "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
                     }
                 }
                 .into(),
                 name: match permission {
-                    Permission::Accessibility => "Accessibility",
+                    Permission::Accessibility => control.display_name(),
                     Permission::ScreenRecording => "Screen Recording",
                 }
                 .into(),

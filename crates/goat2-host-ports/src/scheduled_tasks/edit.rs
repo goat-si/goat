@@ -4,9 +4,45 @@
 //! lock, the write and the ticker wake-up.
 
 use super::{
-    CreateTaskRequest, LastRunStatus, ScheduleError, StoredNotificationPolicy, StoredSchedule,
-    StoredTiming, TaskRecord, UpdateTaskRequest, compute_next_run_for, digest_webhook_secret,
+    CreateTaskRequest, GATE_SCRIPT_MAX_CHARS, LastRunStatus, MAX_GATE_TIMEOUT_MS,
+    MIN_GATE_TIMEOUT_MS, ScheduleError, StoredNotificationPolicy, StoredSchedule, StoredTiming,
+    TaskRecord, UpdateTaskRequest, compute_next_run_for, digest_webhook_secret,
 };
+
+pub fn normalize_gate_script(raw: Option<String>) -> Result<Option<String>, ScheduleError> {
+    let Some(script) = raw else {
+        return Ok(None);
+    };
+    let trimmed = script.trim();
+    if trimmed.is_empty() {
+        return Err(ScheduleError::InvalidRequest(
+            "gateScript must be non-empty when provided".to_owned(),
+        ));
+    }
+    if trimmed.contains('\0') {
+        return Err(ScheduleError::InvalidRequest(
+            "gateScript must not contain NUL bytes".to_owned(),
+        ));
+    }
+    if trimmed.chars().count() > GATE_SCRIPT_MAX_CHARS {
+        return Err(ScheduleError::InvalidRequest(format!(
+            "gateScript must be at most {GATE_SCRIPT_MAX_CHARS} characters"
+        )));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+pub fn normalize_gate_timeout_ms(raw: Option<u64>) -> Result<Option<u64>, ScheduleError> {
+    let Some(ms) = raw else {
+        return Ok(None);
+    };
+    if !(MIN_GATE_TIMEOUT_MS..=MAX_GATE_TIMEOUT_MS).contains(&ms) {
+        return Err(ScheduleError::InvalidRequest(format!(
+            "gateTimeoutMs must be between {MIN_GATE_TIMEOUT_MS} and {MAX_GATE_TIMEOUT_MS}"
+        )));
+    }
+    Ok(Some(ms))
+}
 
 /// The record a valid schedule.create request stores (a fresh id, no runs yet). The clock is read
 /// once, after the request was validated.
@@ -91,6 +127,8 @@ pub fn new_task_record(
         (None, None, None)
     };
 
+    let gate_script = normalize_gate_script(req.gate_script)?;
+    let gate_timeout_ms = normalize_gate_timeout_ms(req.gate_timeout_ms)?;
     let now_ms = now_ms();
     let id = goat2_host_kit::util::new_id("sched");
     let timing = StoredTiming::default();
@@ -128,6 +166,8 @@ pub fn new_task_record(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
+        gate_script,
+        gate_timeout_ms,
         timing,
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
@@ -343,6 +383,16 @@ pub fn updated_task_record(
         existing.next_run_at_ms
     };
 
+    let next_gate_script = match req.gate_script {
+        None => existing.gate_script.clone(),
+        Some(None) => None,
+        Some(Some(raw)) => normalize_gate_script(Some(raw))?,
+    };
+    let next_gate_timeout_ms = match req.gate_timeout_ms {
+        None => existing.gate_timeout_ms,
+        Some(None) => None,
+        Some(Some(ms)) => normalize_gate_timeout_ms(Some(ms))?,
+    };
     let next_creator_runtime_mode = req
         .creator_runtime_mode
         .or_else(|| existing.creator_runtime_mode.clone());
@@ -359,6 +409,8 @@ pub fn updated_task_record(
         webhook_secret_digest: next_webhook_secret_digest,
         webhook_signature_secret_ref: next_webhook_secret_ref,
         creator_runtime_mode: next_creator_runtime_mode,
+        gate_script: next_gate_script,
+        gate_timeout_ms: next_gate_timeout_ms,
         updated_at_ms: now_ms,
         ..existing
     };

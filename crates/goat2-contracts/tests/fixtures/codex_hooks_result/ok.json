@@ -1,0 +1,29 @@
+{
+  "status": "ok",
+  "bypassHookTrust": false,
+  "entries": [
+    {
+      "cwd": "/workspace/demo",
+      "hooks": [
+        {
+          "hookId": "codex_hook_0123456789abcdef0123456789abcdef",
+          "eventName": "preToolUse",
+          "handlerType": "command",
+          "command": "echo check",
+          "async": false,
+          "matcher": "Bash",
+          "timeoutSec": 30,
+          "sourcePath": "/workspace/demo/.codex/hooks.json",
+          "source": "project",
+          "displayOrder": 0,
+          "enabled": true,
+          "isManaged": false,
+          "currentHash": "decl123/content456",
+          "trustStatus": "untrusted"
+        }
+      ],
+      "warnings": [],
+      "errors": []
+    }
+  ]
+}

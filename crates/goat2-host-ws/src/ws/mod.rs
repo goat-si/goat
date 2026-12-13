@@ -2,6 +2,7 @@
 
 pub mod client_compression;
 mod codec;
+mod codex_hooks;
 mod conn_support;
 mod connection;
 use self::conn_support::*;

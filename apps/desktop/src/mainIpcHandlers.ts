@@ -25,6 +25,7 @@ import {
 import type { BrowserPermissionResponseDecision } from "./preview/BrowserPermissions.ts";
 import type { HostState } from "./hostSupervisor.ts";
 import type { ThreadPopouts, ThreadPopoutWindowOptions } from "./window/threadPopouts.ts";
+import { isGoatDeepLinkSchemeUrl } from "./window/fullscreenExit.ts";
 
 type Subsystems = typeof import("./mainSubsystems.ts");
 
@@ -55,6 +56,8 @@ export interface MainIpcBindings {
   /** P15: how main builds its windows, for the thread popouts (window/threadPopouts.ts). */
   readonly threadPopoutWindow: ThreadPopoutWindowOptions;
   readonly reveal: (win: Electron.BrowserWindow) => void;
+  /** Part 4-2 2.9c: leaves every tab's and the window page's HTML fullscreen; OS fullscreen stays (window/fullscreenExit.ts). */
+  readonly exitFullscreen: (win: Electron.BrowserWindow | undefined) => void;
   readonly subsystemsInstalled: () => boolean;
   readonly applicationUrl: string;
   readonly appUserModelId: string;
@@ -68,6 +71,14 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     const trusted = b.trustedInvoke(event);
     const win = trusted ? BrowserWindow.fromWebContents(event.sender) : null;
     return handleSecretCapture(secretCaptureGuard, trusted, win, payload, process.platform);
+  };
+  // Loaded on first use so the clipboard module stays out of the boot chunk.
+  const voiceStealthClipboardWrite = async (event: Electron.IpcMainInvokeEvent, payload: unknown) => {
+    if (!b.trustedInvoke(event)) throw new Error("Untrusted IPC sender.");
+    const mod = await import("./voice/stealthPasteboard.ts");
+    const request = mod.parseStealthClipboardWritePayload(payload);
+    if (request === null) throw new Error("Invalid stealth clipboard payload.");
+    return mod.copyDictationWithElectron(request);
   };
   const onUiStrings = (event: Electron.IpcMainEvent, payload: unknown) => {
     if (!b.trustedInvoke(event) || !setDesktopUiStrings(payload)) return;
@@ -480,6 +491,8 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
   /** v1 DesktopClerk resumeProviderAuth pattern: a link to the app's own origin opens in the main window. */
   function openAppLink(url: string | undefined): boolean {
     if (url === undefined || !b.isAppUrl(url)) return false;
+    // Part 4-2 2.9c: an accepted app link is never shown behind a page in HTML fullscreen.
+    b.exitFullscreen(b.mainWindow());
     const win = b.mainWindow();
     if (win === undefined || !b.windowLoader().isLoaded(win)) {
       b.windowLoader().setPendingUrl(url);
@@ -492,6 +505,9 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
   }
 
   function openIncomingUrl(url: string | undefined): boolean {
+    // Part 4-2 2.9c: every GOAT link leaves HTML fullscreen first, goat:// too (GOAT 1's, which this app never takes);
+    // the popout dock path (closeThreadPopout) delivers its link without it.
+    if (isGoatDeepLinkSchemeUrl(url)) b.exitFullscreen(b.mainWindow());
     const classified = classifyIncomingDeepLink(url, b.applicationUrl);
     // #5665: every received link is logged (scheme, host and decision only), so "nothing happened" can be diagnosed.
     const line = describeIncomingDeepLink(url, classified, b.applicationUrl);
@@ -501,7 +517,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
       // P15: a link to a thread that is popped out brings its popout forward.
       const openKey =
         classified.machineId === undefined ? classified.threadId : b.lazy().threadOpenKey({ threadId: classified.threadId, machineId: classified.machineId });
-      if (threadPopouts?.focusThread(openKey) === true) return true;
+      if (threadPopouts?.focusThread(openKey, b.exitFullscreen) === true) return true;
       deliverDeepLink(classified);
       return true;
     }
@@ -592,6 +608,7 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   return {
     setSecretCapture,
+    voiceStealthClipboardWrite,
     installWindowIpc,
     openThreadPopout,
     closeThreadPopout,

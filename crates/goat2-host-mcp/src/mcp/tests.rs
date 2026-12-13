@@ -72,6 +72,8 @@ struct Fake {
     discord_gate: std::sync::Mutex<goat2_contracts::DiscordToolGate>,
     /// `discord.*` paths that reached the host.
     discord_calls: std::sync::Mutex<Vec<String>>,
+    /// Computer use, agent browser access and agent device access are all off on this host.
+    screen_surfaces_off: std::sync::atomic::AtomicBool,
 }
 
 impl Fake {
@@ -88,6 +90,9 @@ impl Fake {
 
 #[async_trait]
 impl McpHost for Fake {
+    async fn screen_tools_enabled(&self) -> bool {
+        !self.screen_surfaces_off.load(Ordering::SeqCst)
+    }
     fn slack_tool_gate(&self) -> goat2_contracts::SlackToolGate {
         *self.slack_gate.lock().unwrap()
     }
@@ -3177,6 +3182,8 @@ fn registry_schema_fields_match_structs() {
                     "bindToCurrentThread": true,
                     "freshSession": false,
                     "clientRequestId": "k1",
+                    "gateScript": "test -s /tmp/flag",
+                    "gateTimeoutMs": 5000,
                     "host": "m-b"
                 });
                 fields::<schedule::ScheduleCreateArgs>(&full);
@@ -3198,6 +3205,8 @@ fn registry_schema_fields_match_structs() {
                     "bindToCurrentThread": true,
                     "freshSession": false,
                     "clientRequestId": "k1",
+                    "gateScript": "test -s /tmp/flag",
+                    "gateTimeoutMs": 5000,
                     "host": "m-b"
                 });
                 fields::<schedule::ScheduleUpdateArgs>(&full);

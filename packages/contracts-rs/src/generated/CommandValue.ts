@@ -25,6 +25,7 @@ import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
 import type { CodeJoinAnswer } from "./CodeJoinAnswer.ts";
 import type { CodeJoinResult } from "./CodeJoinResult.ts";
 import type { CodeJoinStarted } from "./CodeJoinStarted.ts";
+import type { CodexHooksResult } from "./CodexHooksResult.ts";
 import type { ComputerUseApps } from "./ComputerUseApps.ts";
 import type { ComputerUseControlState } from "./ComputerUseControlState.ts";
 import type { ComputerUseDriverInstall } from "./ComputerUseDriverInstall.ts";
@@ -707,4 +708,8 @@ sideChat?: ThreadSideChatCreateResult,
 /**
  * Result of `pre_compact_fork` / `thread.pre_compact_fork`.
  */
-preCompactFork?: PreCompactForkResult, };
+preCompactFork?: PreCompactForkResult,
+/**
+ * Result of `codex_hooks` (`list` or `update`).
+ */
+codexHooks?: CodexHooksResult, };

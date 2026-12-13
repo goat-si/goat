@@ -11,6 +11,10 @@ import type { BotRowData } from "../host/store.ts";
 /** The bot inspector's tabs; the workspace keeps the open one per bot. */
 export type InspectorTab = "activity" | "library" | "settings";
 
+/** Opens a task row's context menu where the pointer is (#5893: Open, Archive, Delete), by store key, told whether the
+ * task runs (Archive and Delete wait for it). */
+export type TaskRowMenu = (threadKey: string, running: boolean, position: { readonly x: number; readonly y: number }) => void;
+
 /** thread.sidePanel: the right panel of a bot chat while it shows no task peek, split thread or turn diff. */
 export interface ThreadSidePanelSlotProps {
   readonly bot: BotRowData;
@@ -19,6 +23,8 @@ export interface ThreadSidePanelSlotProps {
   readonly onHideSuggestion: (id: string) => void;
   /** Peeks a task in this panel (the peek has Open in Threads). */
   readonly onOpenTask: (threadId: string) => void;
+  /** A task row's context menu; a list without it offers none. */
+  readonly onTaskMenu?: TaskRowMenu | undefined;
   readonly onEdit: () => void;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;

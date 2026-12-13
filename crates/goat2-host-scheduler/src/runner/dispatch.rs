@@ -128,7 +128,7 @@ impl Runner {
             .await
     }
 
-    pub(super) async fn dispatch_task_inner(
+    pub(crate) async fn dispatch_task_inner(
         &self,
         host: &Host,
         task: TaskRecord,
@@ -200,6 +200,189 @@ impl Runner {
             .map(str::to_owned)
             .unwrap_or_else(|| crate::util::new_id("fire"));
         let requested_at = format_rfc3339_ms(now_ms);
+        let mut effective_prompt = task.prompt.clone();
+
+        // 0-token `gate_script` pre-check: runs BEFORE thread creation or LLM turn admission.
+        if let Some(script) = task.gate_script.as_deref() {
+            let (gate_cwd, effective_mode) = resolve_gate_context(host, &task);
+            let decision =
+                crate::gate_script::run_gate_script(crate::gate_script::GateExecutionRequest {
+                    task_id: &task.id,
+                    firing_id: &firing_id,
+                    script,
+                    cwd: std::path::Path::new(&gate_cwd),
+                    timeout_ms: task.gate_timeout_ms,
+                    effective_runtime_mode: &effective_mode,
+                })
+                .await;
+            match decision {
+                crate::gate_script::GateDecision::SkipNoop { .. } => {
+                    let completed_at = Some(format_rfc3339_ms(self.now_ms()));
+                    let noop_run = LastRunRecord {
+                        firing_id: firing_id.clone(),
+                        run_id: None,
+                        thread_id: task.bound_thread_id.clone(),
+                        status: "completed".to_owned(),
+                        dispatch_status: "gate_skipped".to_owned(),
+                        requested_at,
+                        dispatched_at: None,
+                        completed_at,
+                        error: None,
+                        notification_suppressed: Some(true),
+                        nothing_to_do: Some(true),
+                    };
+                    let updated_task = {
+                        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+                        store.record_gate_noop(&task.id, now_ms, noop_run)?
+                    };
+                    let view = updated_task
+                        .map(|t| t.to_view())
+                        .unwrap_or_else(|| task.to_view());
+                    return Ok(RunNowOutcome {
+                        scheduled_task_id: task.id,
+                        firing_id,
+                        thread_id: task.bound_thread_id.unwrap_or_default(),
+                        link: None,
+                        run_id: None,
+                        dispatch_status: "gate_skipped".to_owned(),
+                        task: view,
+                    });
+                }
+                crate::gate_script::GateDecision::Failed { error } => {
+                    let failed_run = LastRunRecord {
+                        firing_id: firing_id.clone(),
+                        run_id: None,
+                        thread_id: task.bound_thread_id.clone(),
+                        status: "failed".to_owned(),
+                        dispatch_status: "gate_failed".to_owned(),
+                        requested_at,
+                        dispatched_at: None,
+                        completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                        error: Some(error.clone()),
+                        notification_suppressed: None,
+                        nothing_to_do: None,
+                    };
+                    self.record_failed_firing(&task, now_ms, failed_run, &error, automatic);
+                    // Terminal and before admission: a webhook delivery is finished as failed
+                    // instead of retried (Internal means "maybe admitted, reconcile and retry").
+                    return Err(ScheduleError::InvalidRequest(error));
+                }
+                crate::gate_script::GateDecision::Proceed { output } => {
+                    if let Some(out) = output {
+                        let nonce = uuid::Uuid::new_v4().simple().to_string();
+                        effective_prompt = crate::gate_script::append_framed_gate_output(
+                            &effective_prompt,
+                            &out,
+                            &nonce,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Declarative team routine dispatch (`goat-team-routine/v1\n...` or `team-routine:<id>`).
+        if let Some(team_spec) = crate::team_routines::resolve_team_routine_from_prompt(
+            &host.options().data_dir,
+            &effective_prompt,
+        )? {
+            let (team_cwd, effective_mode) = resolve_gate_context(host, &task);
+            let record = crate::team_routines::TeamRoutineExecutor::execute(
+                self,
+                host,
+                &team_spec,
+                &firing_id,
+                std::path::Path::new(&team_cwd),
+                &effective_mode,
+            )
+            .await?;
+            let completed_at = Some(format_rfc3339_ms(self.now_ms()));
+            return match record.status {
+                crate::team_routines::TeamRoutineRunStatus::GateSkipped => {
+                    let noop_run = LastRunRecord {
+                        firing_id: firing_id.clone(),
+                        run_id: None,
+                        thread_id: task.bound_thread_id.clone(),
+                        status: "completed".to_owned(),
+                        dispatch_status: "gate_skipped".to_owned(),
+                        requested_at,
+                        dispatched_at: None,
+                        completed_at,
+                        error: None,
+                        notification_suppressed: Some(true),
+                        nothing_to_do: Some(true),
+                    };
+                    let updated_task = {
+                        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+                        store.record_gate_noop(&task.id, now_ms, noop_run)?
+                    };
+                    let view = updated_task
+                        .map(|t| t.to_view())
+                        .unwrap_or_else(|| task.to_view());
+                    Ok(RunNowOutcome {
+                        scheduled_task_id: task.id,
+                        firing_id,
+                        thread_id: task.bound_thread_id.unwrap_or_default(),
+                        link: None,
+                        run_id: None,
+                        dispatch_status: "gate_skipped".to_owned(),
+                        task: view,
+                    })
+                }
+                crate::team_routines::TeamRoutineRunStatus::Succeeded => {
+                    let ok_run = LastRunRecord {
+                        firing_id: firing_id.clone(),
+                        run_id: None,
+                        thread_id: task.bound_thread_id.clone(),
+                        status: "completed".to_owned(),
+                        dispatch_status: "accepted".to_owned(),
+                        requested_at,
+                        dispatched_at: completed_at.clone(),
+                        completed_at,
+                        error: None,
+                        notification_suppressed: None,
+                        nothing_to_do: None,
+                    };
+                    let updated_task = {
+                        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+                        store.record_gate_noop(&task.id, now_ms, ok_run)?
+                    };
+                    let view = updated_task
+                        .map(|t| t.to_view())
+                        .unwrap_or_else(|| task.to_view());
+                    Ok(RunNowOutcome {
+                        scheduled_task_id: task.id,
+                        firing_id,
+                        thread_id: task.bound_thread_id.unwrap_or_default(),
+                        link: None,
+                        run_id: None,
+                        dispatch_status: "accepted".to_owned(),
+                        task: view,
+                    })
+                }
+                crate::team_routines::TeamRoutineRunStatus::Failed => {
+                    let err_msg = record
+                        .error
+                        .unwrap_or_else(|| "declarative team routine failed".to_owned());
+                    let failed_run = LastRunRecord {
+                        firing_id: firing_id.clone(),
+                        run_id: None,
+                        thread_id: task.bound_thread_id.clone(),
+                        status: "failed".to_owned(),
+                        dispatch_status: "failed".to_owned(),
+                        requested_at,
+                        dispatched_at: None,
+                        completed_at,
+                        error: Some(err_msg.clone()),
+                        notification_suppressed: None,
+                        nothing_to_do: None,
+                    };
+                    self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
+                    // Terminal: retrying would run the steps that already ran again.
+                    Err(ScheduleError::InvalidRequest(err_msg))
+                }
+            };
+        }
+
         let is_fresh_thread = task.bound_thread_id.is_none();
 
         let mk_failed = |thread_id: Option<String>, err: &str| LastRunRecord {
@@ -340,7 +523,7 @@ impl Runner {
             created_by: None,
             sender_thread_id: None,
             creation_source: None,
-            text: task.prompt.clone(),
+            text: effective_prompt,
             attachments: Vec::new(),
             mode: Some(InputMode::Followup),
             client_request_id: firing_id.clone(),
@@ -472,6 +655,39 @@ impl Runner {
             task: view,
         })
     }
+}
+
+pub(crate) fn resolve_gate_context(
+    host: &Host,
+    task: &TaskRecord,
+) -> (String, goat2_contracts::RuntimeMode) {
+    let bound_card = task
+        .bound_thread_id
+        .as_deref()
+        .and_then(|id| host.store().card(&ThreadId::new(id.to_owned())));
+    let project_cwd = if !task.project_id.trim().is_empty() && task.project_id != "default" {
+        host.forge_state()
+            .projects()
+            .as_ref()
+            .ok()
+            .and_then(|projects| projects.get(&ProjectId::new(task.project_id.clone()), false))
+            .map(|p| p.workspace_root.as_str().to_owned())
+    } else {
+        None
+    };
+    let cwd = bound_card
+        .as_ref()
+        .map(|c| c.resolved_cwd().to_owned())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| task.creator_cwd.clone().filter(|s| !s.trim().is_empty()))
+        .or(project_cwd)
+        .unwrap_or_else(|| host.options().default_cwd.clone());
+    let mode = bound_card
+        .as_ref()
+        .map(|c| c.engine.runtime_mode.clone())
+        .or_else(|| task.creator_runtime_mode.clone())
+        .unwrap_or(goat2_contracts::RuntimeMode::ApprovalRequired);
+    (cwd, mode)
 }
 
 pub(crate) fn resolve_new_thread_defaults(

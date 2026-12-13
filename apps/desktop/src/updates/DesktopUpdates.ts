@@ -21,6 +21,7 @@ import {
 } from "./updateMachine.ts";
 import type { UpdateInfo, UpdaterEvent, UpdaterListener, UpdaterPort } from "./UpdaterPort.ts";
 import { isPersonAway, type PresencePort } from "./updatePresence.ts";
+import { readUpdateReadiness } from "./updateReadinessGate.ts";
 
 export interface RunningWorkPort {
   count(): number;
@@ -678,18 +679,19 @@ export class DesktopUpdates {
     return this.performInstall({
       interactive: true,
       deferOrigin: "explicit",
-      force: mode === "force",
+      force: mode === "force", bypassReadiness: mode === "force",
     });
   }
 
   private async performInstall({
     interactive,
     deferOrigin,
-    force = false,
+    force = false, bypassReadiness = false,
   }: {
     interactive: boolean;
     deferOrigin: "policy" | "explicit";
     force?: boolean;
+    bypassReadiness?: boolean;
   }): Promise<UpdateActionResult> {
     try { await this.ready; } catch { return this.result(false); }
     const fromConfirm = force && this.state.status === "restarting_confirm_active";
@@ -712,6 +714,13 @@ export class DesktopUpdates {
     }
     this.waitingForAway = false;
     if (!this.isVersionTransitionAllowed(version)) return this.result(false);
+    const readiness = bypassReadiness ? { ready: true } : readUpdateReadiness();
+    if (!readiness.ready) {
+      this.options.log?.("updates: install waiting: " + (readiness.reason ?? "not ready"));
+      if (automatic) this.scheduleRestartWhenIdle(this.awayRecheckDelay());
+      else this.timers.push(setTimeout(() => void this.performInstall({ interactive, deferOrigin, force }), this.awayRecheckDelay()));
+      return this.result(false);
+    }
 
     this.clearIdleInstallSchedule();
     this.restartCancelled = false;
