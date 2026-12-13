@@ -110,16 +110,20 @@ it("allows the RN fallback to scroll to the measured header only on iOS", async 
   vi.stubGlobal("expo", undefined);
   setupComposer();
   screenSession.rows = [reply("one")];
-  const chat = () => <HeaderHeightContext.Provider value={118}><GoatBotScreen visible /></HeaderHeightContext.Provider>;
+  const chat = () => (
+    <HeaderHeightContext.Provider value={118}>
+      <GoatBotScreen visible />
+    </HeaderHeightContext.Provider>
+  );
   const view = await render(chat());
   try {
     expect(list.props?.contentInsetStartAdjustment).toBe(118);
-    Object.assign(Platform, { OS: "android" });
+    Platform.OS = "android";
     await view.rerender(chat());
     expect(list.props?.contentInsetStartAdjustment).toBe(0);
     expect(list.props?.scrollToOverflowEnabled).toBeFalsy();
   } finally {
-    Object.assign(Platform, { OS: "ios" });
+    Platform.OS = "ios";
     await view.unmount();
   }
 });

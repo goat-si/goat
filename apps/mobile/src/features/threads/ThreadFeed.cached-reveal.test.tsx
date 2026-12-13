@@ -249,7 +249,13 @@ vi.mock("@legendapp/list/keyboard", async () => {
       };
       return () => props.ref?.(null);
     });
-    return <div data-feed-list data-inset={props.contentInsetStartAdjustment} data-hidden={props.style?.opacity === 0 ? "true" : "false"} />;
+    return (
+      <div
+        data-feed-list
+        data-inset={props.contentInsetStartAdjustment}
+        data-hidden={props.style?.opacity === 0 ? "true" : "false"}
+      />
+    );
   }
   return { KeyboardAwareLegendList };
 });

@@ -255,7 +255,7 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
   // LegendList cannot see UIKit's adjustedContentInset; include header height in anchor offsets.
   const navigationHeaderHeight = useContext(HeaderHeightContext);
   const anchorTopInset = usesNativeAutomaticInsets
-    ? (navigationHeaderHeight ?? insets.top + IOS_NAV_BAR_HEIGHT)
+    ? (props.contentTopInset ?? navigationHeaderHeight ?? topContentInset)
     : topContentInset;
 
   const theme = useUniwindTheme();

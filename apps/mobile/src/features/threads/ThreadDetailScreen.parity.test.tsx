@@ -6,6 +6,8 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
+import { buildThreadFeed } from "../../lib/threadActivity";
+import { projected, userMessage } from "../../lib/threadActivity.testkit";
 
 const mocks = vi.hoisted(() => ({
   feedTop: undefined as number | undefined,
@@ -457,10 +459,14 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
 
   it("reserves the measured glass header exactly once as the automation strip appears and leaves", async () => {
     const root = createRoot(document.createElement("div"));
-    const show = (height: number, automatic = true) => act(async () => {
+    const first = buildThreadFeed([projected(userMessage(), 0)]);
+    const show = (height: number, automatic = true, sent = true) => act(async () => {
       root.render(
         <HeaderHeightContext.Provider value={height}>
-          <ThreadDetailScreen {...makeProps("run-1", { usesAutomaticContentInsets: automatic })} />
+          <ThreadDetailScreen {...makeProps(sent ? "run-1" : null, {
+            usesAutomaticContentInsets: automatic,
+            selectedThreadFeed: sent ? first : [],
+          })} />
         </HeaderHeightContext.Provider>,
       );
     });
@@ -468,8 +474,10 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
       mocks.stripLayout?.({ nativeEvent: { layout: { height } } });
     });
     try {
-      await show(0);
+      await show(0, true, false);
       expect(mocks.feedTop).toBe(0);
+      await show(118, true, false);
+      expect(mocks.feedTop).toBe(118);
       await show(118);
       expect(mocks.feedTop).toBe(118);
       await strip(160);

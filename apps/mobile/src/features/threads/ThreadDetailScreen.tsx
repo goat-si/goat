@@ -373,6 +373,10 @@ function ThreadDetailBody(
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const [composerOverlayWidth, setComposerOverlayWidth] = useState<number | null>(null);
   const navigationHeaderHeight = useContext(HeaderHeightContext) ?? insets.top + 44;
+  // The strip includes header clearance in its own height whenever it is in flow.
+  const [automationStripVisible, setAutomationStripVisible] = useState(false);
+  const headerOverlap =
+    Platform.OS === "ios" && props.usesAutomaticContentInsets ? navigationHeaderHeight : 0;
   const [screenMetrics, setScreenMetrics] = useState<Regions.NativeLayoutMetrics | null>(null);
   const columnMetrics = useNativeColumnLayoutMetrics();
   const windowMetrics = useNativeLayoutMetrics();
@@ -1410,13 +1414,18 @@ function ThreadDetailBody(
                 : "absolute inset-0 bg-screen"
             }
           />
-          <MobileAutomationStrip
-            key={`automation:${props.environmentId}:${props.selectedThread.id}`}
-            environmentId={props.environmentId}
-            threadId={props.selectedThread.id}
-            feed={props.selectedThreadFeed}
-            topInset={props.usesAutomaticContentInsets ? navigationHeaderHeight : 0}
-          />
+          <View
+            testID="thread-automation-slot"
+            onLayout={(event) => setAutomationStripVisible(event.nativeEvent.layout.height > 0)}
+          >
+            <MobileAutomationStrip
+              key={`automation:${props.environmentId}:${props.selectedThread.id}`}
+              environmentId={props.environmentId}
+              threadId={props.selectedThread.id}
+              feed={props.selectedThreadFeed}
+              topInset={headerOverlap}
+            />
+          </View>
           <RenderErrorBoundary
             key={props.bodyMountKey}
             resetKeys={[props.threadCwd]}
@@ -1469,7 +1478,7 @@ function ThreadDetailBody(
                 keyboardOffset={composerKeyboardOffset}
                 sendingWithKeyboard={sendingWithKeyboard}
                 fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
-                contentTopInset={0}
+                contentTopInset={automationStripVisible ? 0 : headerOverlap}
                 contentBottomInset={
                   questionInFlow
                     ? 0

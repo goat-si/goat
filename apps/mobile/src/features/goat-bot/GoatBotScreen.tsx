@@ -289,7 +289,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     session.availability !== "ready" && !isConnecting && !modelPolicy.replacesBanner;
   const homeError = homeSettings.error;
   const topInset = Platform.OS === "ios" && NATIVE_LIQUID_GLASS_SUPPORTED ? headerHeight : 0;
-  // LegendList can't see UIKit's adjusted inset, so leave its top padding at zero.
   const [homeOpen, setHomeOpen] = useState(false);
   const composerPaneRef = useRef<GoatBotComposerPaneHandle>(null);
   // Each time the chat puts the caret in the message box; a tap on the chat that asked for it keeps
@@ -819,6 +818,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
         <LazyGoatBotNativeFeed
           key={sweepStatusKey}
           fallback={rnFeed}
+          contentInsetTop={feedTopOverlayOffset}
           handleRef={nativeFeedRef}
           items={unread.items}
           environmentId={session.historyEnvironmentId}
@@ -1086,7 +1086,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
               // A manual contentInset would zero UIKit's header inset and its scroll-edge region.
               contentInsetAdjustmentBehavior="automatic"
-              contentInsetStartAdjustment={0}
+              // Let short end scrolls reach the negative offset of the automatic header inset.
+              contentInsetStartAdjustment={feedTopOverlayOffset}
+              scrollToOverflowEnabled={feedTopOverlayOffset > 0}
               contentContainerStyle={GOAT_BOT_LIST_CONTENT_STYLE}
               scrollEventThrottle={16}
               onScroll={handleFeedScroll}
