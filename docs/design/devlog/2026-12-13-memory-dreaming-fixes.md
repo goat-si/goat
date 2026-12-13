@@ -104,3 +104,16 @@
   - `pnpm --filter @goat2/web build`: built cleanly; entry bundle gzip `1,413,158 B` (`< 2,960,000 B`).
   - `crates/goat2-host-core/src/` net diff: `-7` production lines (`-5` total lines); `MemorySettingsPage.tsx`: `993` lines (`<= 1000`); `.dSYM` count: `0`.
   - `NOT RUN:` Full `cargo test --workspace` and live Electron/Tauri host run; CI PR Fast Gate will verify the pushed PR head.
+
+## Phase C — Dual C-Gate Code Review (2026-12-13)
+- **Round 1 (`e6eb81ce85`):**
+  - Reviewer 1 (`antigravity / gemini-4-neon`, `thought_level: high`): `BLOCKED` on 1 P1 (`transaction.rs:1730-1738` deleting an existing valid `MEMORY.md` pending approval if Stage 4 emptied `surviving`).
+  - Fixed in `0a4054db74`: removed the inner empty-`surviving` deletion branch, merged untouched pending paths on `!surviving.is_empty()`, added `c_gate_p1_stage4_rejection_on_user_md_preserves_existing_valid_memory_md_pending_approval`, updated `store_ops.rs:231` and stale `goat2-host-ports` schema descriptions.
+- **Round 2 (`0a4054db74` -> `77db01464f`):**
+  - Both Reviewer 1 (`antigravity / gemini-4-neon`) and Reviewer 2 (`codex / anthropic/claude-opus-5-5`, `reasoningEffort: high`) identified the exact same residual P1 (`transaction.rs:1746`: outer `else if` could still delete a valid prior `MEMORY.md` pending approval when Stage 3 concurrent edit or Stage 4 archive-dep check emptied `pending_l1_list`), with zero other P0/P1 findings across all 44 files.
+  - Fixed in `77db01464f`: tracked explicit `prior_memory_pending_pruned` at the Stage 2 -> Stage 3 boundary (`executed_mode != "agentic" && prior_pending_run_id.is_some() && !skipped_paths_pre.contains("MEMORY.md") && pending_l1_list.iter().all(...)`) + `!skipped_paths.contains("MEMORY.md")`, and added `c_gate_r2_p1_stage3_concurrent_edit_preserves_existing_valid_memory_md_pending_approval`.
+  - Re-verified: `308/308` `goat2-host-memory` tests (`--skip live_watcher`), `cargo clippy -p goat2-host-memory --all-targets -- -D warnings`, `node scripts/check-discipline.ts origin/goat2 HEAD` (`0 findings`).
+- **Final Verdicts (`77db01464f`):**
+  - Reviewer 1 (`antigravity / gemini-4-neon`): **APPROVED** (`thr_f469dd58e0d6660a26293a4e3ba2aabb`).
+  - Reviewer 2 (`codex / anthropic/claude-opus-5-5`): **APPROVED** (`thr_f25227a2a3a47b038b6d1381f1087a76`, confirming `77db01464f` resolved the pending-approval pruning issue; final sign-off `thr_fc516a91fb1d9571be27e9698973aa78`).
+- **UI Screenshots:** Captured and visually verified Light & Dark screenshots of `Settings > Memory & Storage > Configure` (`MemoryDreamingBar` + default-ON `Provider access` toggles) via Playwright against `apps/web/dist`.
