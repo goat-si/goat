@@ -118,3 +118,16 @@ from unfinished pages omitted that peer. The last regression failed before
 the alias fix, then the three focused suites passed 24 tests. The search
 adapter now includes every physical project represented by the scoped
 shells, including fully loaded peers. No third independent review round.
+
+## Fast gate follow-up
+
+On PR #5998, the entry gate on `72efc2873701` measured 1,429,923 gzip bytes
+against 1,428,000. Reproduced locally with `node apps/web/scripts/check-entry-bundle.mjs`.
+After syncing `545de78fff` and retaining both adjacent client-runtime exports, the
+entry still exceeded its limit, as did threads with a terminal drawer. Workspace
+only mounts the sidebar rail menu when opened, so `apps/web/src/surfaces.shell.ts`
+now preloads it at idle via the existing deferred-dialog loader. The entry measured
+1,426,136 gzip bytes and the terminal start 2,958,341 of 2,960,000. No ceiling
+changed. Both compiled and plain menu tests now wait for the initial import
+before checking the original portal, keyboard, focus and reopen assertions.
+The six isolation and catalog tests and 52 focused shell tests passed.

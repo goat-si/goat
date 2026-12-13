@@ -14,6 +14,7 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]fixture[\\/]/,
   // Deferred v1 surfaces (src/surfaces.ts deferredSurface).
   /[\\/]src[\\/]rightPanel[\\/]V1ThreadRightPanel\.tsx$/,
+  /[\\/]src[\\/]sidebar[\\/]RailMorePopover\.tsx$/,
   /[\\/]src[\\/]fleet[\\/]FleetScreen\.tsx$/,
   /[\\/]src[\\/]inbox[\\/]InboxScreen\.tsx$/,
   /[\\/]src[\\/]GeneralSettingsScreen\.tsx$/,

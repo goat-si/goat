@@ -481,7 +481,7 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     expect(store.get().railBots).toEqual([]);
   });
 
-  it("portals RailMorePopover to the shared popup root, cleanly toggles closed via trigger click, restores focus on Escape, and wires all 3 sections", () => {
+  it("portals RailMorePopover to the shared popup root, cleanly toggles closed via trigger click, restores focus on Escape, and wires all 3 sections", async () => {
     const onPinBot = vi.fn();
     const onUnpinBot = vi.fn();
     const onToggleDestination = vi.fn();
@@ -532,6 +532,8 @@ describe("G23 Item D: railPrefs + unified RailMorePopover", () => {
     }
 
     const host = render(createElement(PopoverHarness));
+    // Exercise the first open before idle preload, then the synchronous reopen below.
+    await act(async () => { await vi.dynamicImportSettled(); });
 
     // Portaled into the shared popup root under document.body (gap G33: one popup layer), outside host, position fixed.
     const popover = document.body.querySelector<HTMLDivElement>("[data-rail-more-popover]");
