@@ -182,4 +182,6 @@
   - `P1-2` (`files/archive.rs`): add `reject_raw_cd_symlink_or_special` scanning raw central-directory `external_attributes >> 16` to catch spoofed `version_made_by = 0` symlinks + regression test; use Unicode `.to_lowercase()` for collision parity.
   - `P1-3` (`ArchiveFilePreview.tsx`): mutate `slot.promise = promise` and store `slot` directly in `archiveCache` (fixing 64 MiB LRU tracking & `settledOk` cleanup), add `if (stoppedEarly) return;` in `.on("data")`, and index `byNormalized` by both `normalizedPath` and fallback `rawName`.
   - `P1-4` (`agent_files.rs`): check `is_unc_or_network_raw(&strip_verbatim(raw))` so Windows verbatim drive paths (`\\?\C:\...`) pass while `\\?\UNC\...` stays rejected + regression test.
-- **Round 2:** Pending final `VERDICT: PASS` confirmation from both independent reviewers.
+- **Round 2 (`1d1fbdd563`):**
+  - Review #1 (`antigravity / gemini-4-neon`, WS1–WS3): **`VERDICT: PASS`** (0 P0, 0 P1).
+  - Review #2 (`antigravity / gemini-4-neon`, WS4–WS5): **`VERDICT: PASS`** (0 P0, 0 P1).
