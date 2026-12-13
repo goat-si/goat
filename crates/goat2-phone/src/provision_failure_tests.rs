@@ -30,10 +30,10 @@ fn write_executable(path: &Path, body: &str) {
     // version check reports as a launch failure instead of the loader's own error.
     let src = path.with_extension("src");
     std::fs::write(&src, body).unwrap();
-    let copied = std::process::Command::new("cp")
-        .arg(&src)
-        .arg(path)
-        .status()
+    let mut cp = std::process::Command::new("cp");
+    cp.arg(&src).arg(path);
+    let copied = goat2_engine_api::spawn_guard::spawn_locked(|| cp.spawn())
+        .and_then(|mut child| child.wait())
         .unwrap();
     assert!(copied.success());
     std::fs::remove_file(&src).unwrap();

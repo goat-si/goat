@@ -1,7 +1,6 @@
 //! Integration tests for PRD Part 90 Wave 90-B (`G-06` live window-stack safety,
 //! `H-08` surrogate-safe `<= 32` UTF-16 chunked typing, and PID-refcounted AX leases).
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -320,10 +319,8 @@ if "serve" in sys.argv and "--socket" in sys.argv:
 "#
     );
     let exe = dir.join("fake-wave90b-driver");
-    std::fs::write(&exe, script).expect("write fake driver");
-    let mut perms = std::fs::metadata(&exe).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&exe, perms).unwrap();
+    // Copied in by another process, so a sibling test's fork cannot make it "text file busy".
+    crate::cua::test_script::write_fake_executable(&exe, script);
     exe
 }
 
