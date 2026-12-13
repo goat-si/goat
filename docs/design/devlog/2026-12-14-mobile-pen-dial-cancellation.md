@@ -46,3 +46,18 @@ At the base, `go test -overlay` ran the two regression files before any producti
 
 - `TestCancelReleasesPendingPenHandshake` held the peer after the first binary frame and timed from caller cancellation. WebSocket and HTTP media both returned to the caller while the peer waited 10.001 s and 10.002 s respectively (2 s maximum in the test).
 - `TestCanceledWinnerLeavesFourPhoneSessionsAlive` canceled immediately after verification of the response. The daemon reported five confirmations and closed the oldest working stream with 4409. This reproduces the same replacement event category as the local log in a controlled fixture.
+
+## Implementation and local checks
+
+Regression commit `3b62a462de05e87ba257d693500b8a68ad82ff66`, fix `1f23c0f0b9569f0a650d0ae0d42397ee56ee9900`.
+Both design reviewers passed the revised plan. The bridge now cancels setup independently of the
+stream it hands to the caller. The shared tunnel and pooled HTTP dial keep their existing owners.
+Pairing stays on its separate invitation path. At `pen/internal/pathrace/pathrace.go:465,479` the
+caller's cancellation aborts an unconfirmed winner or releases a late success before recording it.
+
+- The same loopback run closed the socket and media peers in 74 and 60 microseconds, respectively. This is a single local sample. All four established sessions echoed after the canceled fifth attempt. Targeted tests passed with Go's race detector. The full Go bridge suite passed normally and with `-race`. Go formatting and vet passed in both modules.
+- `go test -count=1 ./mobile ./internal/pathrace ./internal/relay` passed in `pen/`. The full `go test -count=1 -p 4 -parallel 4 ./...` had one failure, `TestServiceDialEndsWhenTheDaemonStopsUnderBackpressure` at `pen/internal/daemon/servicedial_test.go:393`. The writer missed the 4 MiB threshold in 10 seconds. The isolated test failed both on the fix and with both production files in the Pen module restored from the base through a Go overlay. No threshold or test was changed.
+- Both Go packages cross-built for iOS and Android arm64. `go tool gobind -lang=go,java,objc` retained existing Java and Objective-C signatures. The new attempt keeps its context private.
+- Focused Rust tests passed for mobile transport (19), host WS phone (43) and the Rust mobile bridge (6). Client runtime resume, upgrade and session tests passed (49), as did the client suite (2,431). The mobile suite passed 10,150 with one opt-in fleet measurement skipped. A separate run with the measurement enabled passed all four tests in that file.
+- `cargo fmt --check`, `cargo clippy --all-targets -j 4 -- -D warnings`, layer manifests, discipline and oxlint passed. No Rust files changed.
+- NOT RUN: Release Hermes, physical handoff or live traffic replay. The Go bridge is exempt under `.github/scripts/pr-evidence.cjs:23-29`. No device or live host state was changed.
