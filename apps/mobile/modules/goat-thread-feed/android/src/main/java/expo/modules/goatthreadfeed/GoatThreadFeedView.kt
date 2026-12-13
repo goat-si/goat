@@ -90,6 +90,8 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   init {
+    webViews.enabled = false
+    webViews.visible = { id -> isShown && windowVisibility == View.VISIBLE && holderFor(id)?.itemView?.isShown == true }
     adapter.setHasStableIds(true)
     list.adapter = adapter
     addView(list, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -137,22 +139,33 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     context.registerComponentCallbacks(memory)
+    updateWindow(windowVisibility)
   }
 
   override fun onDetachedFromWindow() {
     context.unregisterComponentCallbacks(memory)
+    webViews.suspendViews()
     super.onDetachedFromWindow()
   }
 
   override fun onWindowVisibilityChanged(visibility: Int) {
     super.onWindowVisibilityChanged(visibility)
-    webViews.setPressure(if (visibility == View.VISIBLE) WebViewPressure.NORMAL else WebViewPressure.BACKGROUND)
+    updateWindow(visibility)
+  }
+
+  private fun updateWindow(visibility: Int) {
+    if (visibility == View.VISIBLE && isAttachedToWindow && !decoder.isShutdown) {
+      SharedFeedWebViewCoordinator.foreground()
+      webViews.enabled = true
+    } else {
+      webViews.suspendViews()
+    }
   }
 
   fun cleanup() {
     // shutdown() (not shutdownNow()) lets a queued batch run, so its promise is still answered.
     decoder.shutdown()
-    for (id in webViews.liveRowIds) webViews.remove(id)
+    webViews.suspendViews()
   }
 
   // Props
@@ -204,11 +217,15 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   fun apply(decoded: JsonValue?): Map<String, Any> {
     // O(1) snapshot reference: FeedModel.apply never mutates the previous rows list in place.
     val beforeRows = model.rows
+    val held = if (anchor.pinned) null else visibleAnchor()
     return when (val outcome = model.apply(decoded)) {
       is FeedBatchOutcome.Rejected ->
         mapOf("accepted" to false, "revision" to outcome.revision, "reason" to outcome.reason.wire, "opIndex" to outcome.opIndex)
       is FeedBatchOutcome.Applied -> {
         update(beforeRows, outcome.diff)
+        if (held != null && (beforeRows.firstOrNull()?.let { model.position(it.id) } ?: 0) > 0) {
+          model.position(held.first)?.let { layout.scrollToPositionWithOffset(it, held.second - list.paddingTop) }
+        }
         mapOf("accepted" to true, "revision" to outcome.revision)
       }
     }
@@ -246,7 +263,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       }
       followTailIfPinned()
       // A scroll asked for inside the layout that binds the new rows is dropped; follow again once they are measured.
-      list.post { followTailIfPinned() }
+      list.post { followTailIfPinned(); emitVisibleRange() }
       return
     }
     // Removals by old position (last first), then inserts by new position (first first), then changes.
@@ -317,6 +334,13 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   // Scrolling
+
+  private fun visibleAnchor(): Pair<String, Int>? {
+    val first = layout.findFirstVisibleItemPosition()
+    val child = layout.findViewByPosition(first) ?: return null
+    val id = (list.getChildViewHolder(child) as? FeedHolder)?.row?.id ?: return null
+    return id to child.top
+  }
 
   private fun followTailIfPinned() {
     if (!anchor.pinned || model.rows.isEmpty()) return
@@ -426,6 +450,10 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
         FeedKind.HTML_RENDER, FeedKind.MCP_APP -> WebViewHolder(host)
         else -> CardHolder(host, kind)
       }
+    }
+
+    override fun onViewAttachedToWindow(holder: FeedHolder) {
+      if (holder is WebViewHolder) holder.syncSlot()
     }
 
     override fun onBindViewHolder(holder: FeedHolder, position: Int) = holder.bind(model.rows[position])

@@ -95,6 +95,13 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     }
   }
 
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    if previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+      collectionView.collectionViewLayout.invalidateLayout()
+    }
+  }
+
   // MARK: Props
 
   func setThemeJson(_ json: String) {
@@ -202,7 +209,19 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
       }
       structural = !(diff.removed.isEmpty && diff.reloaded.isEmpty && diff.inserted.isEmpty && diff.updated.isEmpty)
     }
-    if structural { dataSource.apply(snapshot, animatingDifferences: false) }
+    let prepending = structural && !anchor.pinned && previous.first.flatMap { model.position(of: $0.id) } ?? 0 > 0
+    let held = prepending ? visibleAnchor() : nil
+    if let held, let position = model.position(of: held.id) {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      programmaticScroll = true
+      dataSource.apply(snapshot, animatingDifferences: false)
+      restore(position: position, top: held.top)
+      programmaticScroll = false
+      CATransaction.commit()
+    } else if structural {
+      dataSource.apply(snapshot, animatingDifferences: false)
+    }
     if !diff.text.isEmpty { updateTextInPlace(diff.text) }
     followTailIfPinned()
     emitVisibleRange()
@@ -234,6 +253,29 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   }
 
   // MARK: Scrolling
+
+  private func visibleAnchor() -> (id: String, top: CGFloat)? {
+    let y = collectionView.contentOffset.y
+    for path in collectionView.indexPathsForVisibleItems.sorted() {
+      guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame,
+            frame.maxY > y + insetTop, let id = dataSource.itemIdentifier(for: path) else { continue }
+      return (id, frame.minY - y)
+    }
+    return nil
+  }
+
+  private func restore(position: Int, top: CGFloat) {
+    let path = IndexPath(item: position, section: 0)
+    // The first pass moves to estimated frames. The next observes measured cells.
+    for _ in 0..<3 {
+      collectionView.layoutIfNeeded()
+      guard let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { break }
+      let y = frame.minY - top
+      if abs(collectionView.contentOffset.y - y) < 0.5 { break }
+      collectionView.contentOffset.y = y
+    }
+    collectionView.layoutIfNeeded()
+  }
 
   private var viewportHeight: Double { Double(collectionView.bounds.height - insetTop - insetBottom) }
 
@@ -406,8 +448,18 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
 final class FeedCollectionView: UICollectionView {
   var onContentSizeChange: (() -> Void)?
 
+  // Explicit UIKit jumps measure new cells before returning. A synchronous
+  // follow from that measurement would undo the jump.
+  private var jumping = false
+  override func scrollToItem(at indexPath: IndexPath, at scrollPosition: UICollectionView.ScrollPosition, animated: Bool) {
+    jumping = true
+    defer { jumping = false }
+    super.scrollToItem(at: indexPath, at: scrollPosition, animated: animated)
+    if !animated { layoutIfNeeded() }
+  }
+
   override var contentSize: CGSize {
-    didSet { if oldValue.height != contentSize.height { onContentSizeChange?() } }
+    didSet { if !jumping && oldValue.height != contentSize.height { onContentSizeChange?() } }
   }
 }
 

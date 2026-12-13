@@ -50,6 +50,7 @@ class FeedCell: UICollectionViewCell {
   func configure(_ row: FeedRow, theme: FeedTheme, host: FeedCellHost) {
     configureCount += 1
     self.row = row
+    accessibilityIdentifier = "thread-feed-row-" + row.id
     self.theme = theme
     self.host = host
     render(row)
@@ -151,6 +152,14 @@ func feedButton(_ title: String, theme: FeedTheme, primary: Bool, action: @escap
 
 /// Cells whose height comes from `FeedMarkdownView` instead of Auto Layout.
 class FeedManualCell: FeedCell {
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    addInteraction(UIContextMenuInteraction(delegate: self))
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unused") }
+
   static let gutter: CGFloat = 16
   static let vertical: CGFloat = 6
 
@@ -324,9 +333,16 @@ final class FeedReasoningCell: FeedManualCell {
   private let chevron = UIImageView()
   private let title = UILabel()
   let body = FeedMarkdownView()
-  private let headerHeight: CGFloat = 24
+  private let titleInset: CGFloat = 22
+
+  private func headerHeight(for width: CGFloat) -> CGFloat {
+    let size = title.sizeThatFits(CGSize(width: max(1, width - titleInset), height: .greatestFiniteMagnitude))
+    return max(24, ceil(size.height))
+  }
 
   override func setup() {
+    title.numberOfLines = 0
+    title.adjustsFontForContentSizeCategory = true
     header.addSubview(chevron)
     header.addSubview(title)
     header.addGestureRecognizer(FeedTap { [weak self] in
@@ -344,7 +360,7 @@ final class FeedReasoningCell: FeedManualCell {
     chevron.tintColor = theme.color("iconSubtle")
     chevron.contentMode = .center
     title.text = row.string("label") ?? ""
-    title.font = theme.font(theme.small.size, .medium)
+    title.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: theme.font(theme.small.size, .medium), compatibleWith: traitCollection)
     title.textColor = theme.color("foregroundMuted")
     body.isHidden = collapsed
     if !collapsed {
@@ -355,13 +371,14 @@ final class FeedReasoningCell: FeedManualCell {
   }
 
   override func contentHeight(width: CGFloat) -> CGFloat {
-    collapsed ? headerHeight : headerHeight + 8 + body.height(for: width)
+    headerHeight(for: width) + (collapsed ? 0 : 8 + body.height(for: width))
   }
 
   override func layoutContent(in rect: CGRect) {
+    let headerHeight = headerHeight(for: rect.width)
     header.frame = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: headerHeight)
     chevron.frame = CGRect(x: 0, y: 0, width: 16, height: headerHeight)
-    title.frame = CGRect(x: 22, y: 0, width: rect.width - 22, height: headerHeight)
+    title.frame = CGRect(x: titleInset, y: 0, width: max(0, rect.width - titleInset), height: headerHeight)
     if !collapsed { body.frame = CGRect(x: rect.minX, y: rect.minY + headerHeight + 8, width: rect.width, height: body.height(for: rect.width)) }
   }
 }

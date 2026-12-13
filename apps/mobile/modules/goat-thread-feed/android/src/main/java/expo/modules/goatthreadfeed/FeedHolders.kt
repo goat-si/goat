@@ -6,7 +6,6 @@ import android.graphics.drawable.GradientDrawable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
-import android.text.method.LinkMovementMethod
 import android.text.style.BackgroundColorSpan
 import android.text.style.ClickableSpan
 import android.text.style.ForegroundColorSpan
@@ -114,10 +113,10 @@ class FeedMarkdownBlocks(context: Context) : LinearLayout(context) {
     val view: View = when {
       wantsCode -> HorizontalScrollView(context).apply {
         isHorizontalScrollBarEnabled = false
-        addView(TextView(context).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(false) })
+        addView(TextView(context).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) })
       }
       wantsRule -> View(context).apply { tag = "rule" }
-      else -> TextView(context).apply { movementMethod = LinkMovementMethod.getInstance(); highlightColor = 0 }
+      else -> FeedLinkTextView(context)
     }
     val params = LayoutParams(LayoutParams.MATCH_PARENT, if (wantsRule) 1 else LayoutParams.WRAP_CONTENT)
     params.topMargin = if (index == 0) 0 else context.dp(8f)
@@ -210,6 +209,7 @@ abstract class FeedHolder(val root: ViewGroup, protected val host: FeedHolderHos
 
   fun bind(next: FeedRow) {
     row = next
+    root.tag = "thread-feed-row-" + next.id
     render(next, full = true)
   }
 
@@ -264,7 +264,13 @@ abstract class FeedHolder(val root: ViewGroup, protected val host: FeedHolderHos
   }
 
   companion object {
-    fun container(context: Context): LinearLayout = LinearLayout(context).apply {
+    fun container(context: Context): LinearLayout = object : LinearLayout(context) {
+      override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.viewIdResourceName = tag as? String
+      }
+    }.apply {
+      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
       orientation = LinearLayout.VERTICAL
       layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
       setPadding(context.dp(16f), context.dp(6f), context.dp(16f), context.dp(6f))
@@ -546,7 +552,6 @@ class WebViewHolder(host: FeedHolderHost) : FeedHolder(container((host as View).
     restore.gravity = Gravity.CENTER
     restore.setOnClickListener { attach() }
     frame.addView(restore, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-    frame.setOnTouchListener { _, _ -> host.webViews.noteTouch(); false }
     (root as LinearLayout).addView(frame, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, context.dp(120f)))
   }
 
@@ -555,7 +560,11 @@ class WebViewHolder(host: FeedHolderHost) : FeedHolder(container((host as View).
     frame.background = rounded(theme.color("card"), context.dp(12f).toFloat(), theme.color("borderSubtle"))
     restore.text = "↻  " + (row.string("restoreLabel") ?: "")
     restore.applyText(theme, theme.small.first, theme.small.second, theme.color("foregroundSecondary"))
-    attach()
+    if (root.isAttachedToWindow) attach() else showRestore()
+  }
+
+  fun syncSlot() {
+    if (rowId !in host.webViews.liveRowIds || restore.visibility == View.VISIBLE) attach()
   }
 
   fun attach() {

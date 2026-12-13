@@ -327,4 +327,34 @@ class GoatThreadFeedViewTest {
     assertEquals("new0", holderAt(feed, list, 0).row?.id)
     assertEquals("new2999", holderAt(feed, list, count - 1).row?.id)
   }
+
+  @Test
+  @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+  fun prependAndResizedResetKeepVisibleIdAndOffsetUnderTopInset() {
+    val (feed, list) = mountFeed()
+    feed.setContentInsets(top = 45, bottom = 33)
+    fun rows(prefix: String, words: Int) = (0..100).joinToString(",") {
+      row(prefix + it, "assistant", "words ".repeat(words + it % 12))
+    }
+    fun send(revision: Int, op: String) {
+      val result = apply(feed, """{"fromRevision":$revision,"revision":${revision + 1},"hasMore":false,"ops":[$op]}""")
+      assertEquals(true, result["accepted"])
+      relayout(feed)
+    }
+    send(0, """{"op":"resetWindow","rows":[${rows("a", 4)}]}""")
+    assertTrue(feed.scrollToRow("a0", "top"))
+    relayout(feed)
+    list.scrollBy(0, 12)
+    fun checkTop(index: Int) {
+      val view = list.findViewHolderForAdapterPosition(index)!!.itemView
+      assertEquals(33, view.top)
+      assertEquals("thread-feed-row-a0", view.tag)
+      assertEquals(view.tag, view.createAccessibilityNodeInfo().viewIdResourceName)
+    }
+    checkTop(0)
+    send(1, """{"op":"insert","afterId":null,"rows":[${rows("b", 7)}]}""")
+    checkTop(101)
+    send(2, """{"op":"resetWindow","rows":[${rows("c", 4)},${rows("b", 10)},${rows("a", 30)}]}""")
+    checkTop(202)
+  }
 }

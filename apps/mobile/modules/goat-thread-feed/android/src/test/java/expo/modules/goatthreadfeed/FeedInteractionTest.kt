@@ -42,6 +42,26 @@ class FeedInteractionTest {
     }
   }
 
+  @Test fun hiddenOwnerLosesItsSlotBeforeAnOlderVisibleOwner() {
+    val first = pool()
+    val hidden = pool()
+    try {
+      first.acquire(widget("one"))
+      hidden.acquire(widget("two"))
+      hidden.visible = { false }
+      assertNotNull(first.acquire(widget("three")))
+      assertTrue(hidden.liveRowIds.isEmpty())
+      assertNull(hidden.acquire(widget("four")))
+      assertEquals(setOf("one", "three"), first.liveRowIds.toSet())
+      first.suspendViews()
+      assertTrue(first.liveRowIds.isEmpty())
+      assertNull(first.acquire(widget("suspended")))
+    } finally {
+      first.suspendViews()
+      hidden.suspendViews()
+    }
+  }
+
   private fun blocks(): FeedMarkdownBlocks {
     val view = FeedMarkdownBlocks(RuntimeEnvironment.getApplication())
     val theme = FeedTheme.FALLBACK

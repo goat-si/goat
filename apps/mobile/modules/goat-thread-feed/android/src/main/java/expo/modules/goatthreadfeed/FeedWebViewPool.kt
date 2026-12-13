@@ -25,41 +25,48 @@ import androidx.webkit.WebViewFeature
  * unchanged as `onWebViewMessage` (the secret checks stay in the existing TypeScript).
  */
 class FeedWebViewPool(private val context: Context) {
-  private val lru = WebViewLru()
+  internal var visible: (String) -> Boolean = { true }
+  internal var enabled = true
+  private val coordinator = SharedFeedWebViewCoordinator
   private val views = HashMap<String, WebView>()
   private val rows = HashMap<String, FeedRow>()
   private val main = Handler(Looper.getMainLooper())
-  private var lastTouchAt = 0L
   private var renderProfileCleared = false
   var onEvicted: ((String) -> Unit)? = null
   var onMessage: ((String, String) -> Unit)? = null
   var onOpenLink: ((String, String) -> Unit)? = null
 
-  val liveRowIds: List<String> get() = lru.live
+  val liveRowIds: List<String> get() = views.keys.toList()
 
-  fun noteTouch() { lastTouchAt = SystemClock.uptimeMillis() }
+  fun suspendViews() {
+    enabled = false
+    liveRowIds.forEach(::evict)
+  }
 
   /** A live WebView for the row, or null while the pool cannot grant one (or cannot isolate it). */
   fun acquire(row: FeedRow): WebView? {
     val isolation = FeedWebViewIsolation.plan(row.kind, WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE))
     if (isolation == WebViewIsolation.Unavailable) return null
-    val touch = lru.touch(row.id)
-    evict(touch.evicted)
-    if (!touch.granted) return null
+    if (!coordinator.acquire(this, row.id)) return null
     val existing = views[row.id]
     if (existing != null && rows[row.id] == row) return existing
-    existing?.let { tearDown(it) }
-    val view = create(row, isolation)
-    views[row.id] = view
-    rows[row.id] = row
-    load(row, view)
-    return view
+    views.remove(row.id)?.let(::tearDown)
+    try {
+      val view = create(row, isolation)
+      views[row.id] = view
+      rows[row.id] = row
+      load(row, view)
+      return view
+    } catch (failure: RuntimeException) {
+      remove(row.id)
+      throw failure
+    }
   }
 
-  fun setPressure(pressure: WebViewPressure) = evict(lru.setPressure(pressure))
+  fun setPressure(pressure: WebViewPressure) = coordinator.setPressure(pressure)
 
   fun remove(rowId: String) {
-    lru.remove(rowId)
+    coordinator.release(this, rowId)
     rows.remove(rowId)
     views.remove(rowId)?.let { tearDown(it) }
   }
@@ -69,12 +76,9 @@ class FeedWebViewPool(private val context: Context) {
     view.evaluateJavascript(script) { completion(true) }
   }
 
-  private fun evict(ids: List<String>) {
-    for (id in ids) {
-      rows.remove(id)
-      views.remove(id)?.let { tearDown(it) }
-      onEvicted?.invoke(id)
-    }
+  internal fun evict(id: String) {
+    remove(id)
+    onEvicted?.invoke(id)
   }
 
   private fun tearDown(view: WebView) {
@@ -90,6 +94,11 @@ class FeedWebViewPool(private val context: Context) {
     val rowId = row.id
     // The profile must be set before the view does anything else.
     if (isolation is WebViewIsolation.Profile) isolate(view, isolation.name)
+    var lastTouchAt: Long? = null
+    view.setOnTouchListener { _, event ->
+      if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) lastTouchAt = SystemClock.uptimeMillis()
+      false
+    }
     view.setBackgroundColor(Color.TRANSPARENT)
     view.isVerticalScrollBarEnabled = false
     with(view.settings) {
@@ -105,7 +114,7 @@ class FeedWebViewPool(private val context: Context) {
     }
     view.addJavascriptInterface(object {
       @JavascriptInterface
-      fun postMessage(data: String) { main.post { if (views[rowId] != null) onMessage?.invoke(rowId, data) } }
+      fun postMessage(data: String) { main.post { if (views[rowId] === view) onMessage?.invoke(rowId, data) } }
     }, "ReactNativeWebView")
     // The bridge-secret preload belongs to html renders and is pinned to the render's own origin.
     val preloadOrigin = originOf(row.string("uri"))
@@ -115,32 +124,31 @@ class FeedWebViewPool(private val context: Context) {
     }
     view.webViewClient = object : WebViewClient() {
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-        !allows(rowId, request.url.toString(), request.isForMainFrame)
+        views[rowId] !== view || !allows(rowId, request.url.toString(), request.isForMainFrame)
 
       override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+        if (views[rowId] !== view) return
         if (preload != null && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
           view.evaluateJavascript(preload, null)
         }
       }
 
       override fun onPageFinished(view: WebView, url: String?) {
+        if (views[rowId] !== view) return
         rows[rowId]?.string("themeScript")?.let { view.evaluateJavascript(it, null) }
       }
 
       override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-        val held = rows[rowId]
-        views.remove(rowId)
-        tearDown(view)
-        rows.remove(rowId)
-        lru.remove(rowId)
-        if (held != null) onEvicted?.invoke(rowId)
+        if (views[rowId] === view) evict(rowId)
         return true
       }
     }
     view.webChromeClient = object : WebChromeClient() {
       override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+        if (views[rowId] !== view) return false
+        val touched = lastTouchAt ?: return false
         val href = view.hitTestResult.extra
-        if (rows[rowId]?.kind == FeedKind.HTML_RENDER && SystemClock.uptimeMillis() - lastTouchAt <= 1500 &&
+        if (rows[rowId]?.kind == FeedKind.HTML_RENDER && SystemClock.uptimeMillis() - touched <= 1500 &&
           href != null && feedIsHttpUrl(href)) {
           onOpenLink?.invoke(rowId, href)
         }
