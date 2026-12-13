@@ -4,7 +4,7 @@ import { desktopText, type DesktopTranslator } from "../i18n/desktopText.ts";
 // (Check for Updates, Settings..., Paste as Text, "Let GOAT Use a Browser Tab…"). v1's
 // "Server recovery..." is "Start Host" (leaves the host's crash-loop pause) and "Restart Host…"
 // (asks first, then ends the running host and starts a fresh one) here.
-import { Menu, type MenuItemConstructorOptions } from "electron";
+import { BrowserWindow, Menu, type MenuItemConstructorOptions } from "electron";
 
 /** View > Reset Appearance to Default. */
 export const RESET_APPEARANCE_ACCELERATOR = "CmdOrCtrl+Alt+Shift+R";
@@ -78,6 +78,9 @@ export function buildApplicationMenuTemplate(
       submenu: [
         { label: t("startHost"), click: actions.startHost },
         { label: t("restartHost"), click: actions.restartHost },
+        ...(platform !== "darwin" && (actions.checkForUpdates || actions.openSettings)
+          ? [{ type: "separator" as const }]
+          : []),
         ...(platform !== "darwin" && actions.checkForUpdates
           ? [{ label: t("checkUpdates"), click: actions.checkForUpdates }]
           : []),
@@ -91,6 +94,7 @@ export function buildApplicationMenuTemplate(
               },
             ]
           : []),
+        { type: "separator" as const },
         // Do NOT register an application-menu accelerator for CmdOrCtrl+W: Electron intercepts
         // menu accelerators before the renderer receives keydown, which steals Cmd/Ctrl+W from
         // renderer tab/panel close (`rightPanel.close` / `terminal.close`). DevTools Cmd/Ctrl+W
@@ -98,7 +102,7 @@ export function buildApplicationMenuTemplate(
         // Cmd/Ctrl+W belongs to the renderer's tab close; it must never close the window.
         platform === "darwin"
           ? { label: t("closeWindow"), click: (_item, window) => window?.close() }
-          : { role: "quit" },
+          : { role: "quit", label: t("quitNamed", { name: displayName }) },
       ],
     },
     {
@@ -149,16 +153,12 @@ export function buildApplicationMenuTemplate(
           visible: false,
           click: zoomClick("in"),
         },
-        ...(platform === "darwin"
-          ? [
-              {
-                label: t("zoomIn"),
-                accelerator: "CmdOrCtrl+Shift+=",
-                visible: false,
-                click: zoomClick("in"),
-              },
-            ]
-          : []),
+        {
+          label: t("zoomIn"),
+          accelerator: "CmdOrCtrl+Shift+=",
+          visible: false,
+          click: zoomClick("in"),
+        },
         { label: t("zoomOut"), accelerator: "CmdOrCtrl+-", click: zoomClick("out") },
         // Keypad codes do not match number-row accelerators.
         {
@@ -207,13 +207,14 @@ export function buildApplicationMenuTemplate(
       ],
     },
     {
-      // Electron's default Window submenu adds a Ctrl+W close role off macOS.
+      // Electron's default Window submenu adds a Ctrl+W close role off macOS; zoom/front are macOS-only roles.
       role: "windowMenu",
       label: t("windowMenu"),
       submenu: [
         { role: "minimize" },
-        { role: "zoom" },
-        ...(platform === "darwin" ? [{ type: "separator" as const }, { role: "front" as const }] : []),
+        ...(platform === "darwin"
+          ? [{ role: "zoom" as const }, { type: "separator" as const }, { role: "front" as const }]
+          : []),
       ],
     },
   );
@@ -266,4 +267,12 @@ export function attachDevToolsCloseShortcut(
 
 export function configureApplicationMenu(actions: DesktopApplicationMenuActions): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(buildApplicationMenuTemplate(actions)));
+  // Rebuilding the application menu (e.g. on language change) can surface native Win32/GTK menu bars.
+  if (actions.platform !== "darwin" && typeof BrowserWindow?.getAllWindows === "function") {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed()) continue;
+      win.setAutoHideMenuBar(true);
+      win.setMenuBarVisibility(false);
+    }
+  }
 }

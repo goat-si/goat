@@ -8,13 +8,16 @@ import ts from "typescript";
 
 interface MenuItemLike {
   readonly label?: string;
+  readonly role?: string;
+  readonly type?: string;
+  readonly visible?: boolean;
   readonly accelerator?: string;
   readonly registerAccelerator?: boolean;
   readonly click?: () => void;
   readonly submenu?: ReadonlyArray<MenuItemLike>;
 }
 
-function loadDesktopApplicationMenu() {
+function loadDesktopApplicationMenu(windows: ReadonlyArray<object> = []) {
   const path = new URL("./DesktopApplicationMenu.ts", import.meta.url);
   const source = readFileSync(path, "utf8");
   const js = ts.transpileModule(source, {
@@ -28,13 +31,18 @@ function loadDesktopApplicationMenu() {
     process,
     require: (id: string) =>
       id === "electron"
-        ? { Menu: { setApplicationMenu() {}, buildFromTemplate: (t: unknown) => t }, webContents: { getAllWebContents: () => [] } }
+        ? {
+            Menu: { setApplicationMenu() {}, buildFromTemplate: (t: unknown) => t },
+            BrowserWindow: { getAllWindows: () => windows },
+            webContents: { getAllWebContents: () => [] },
+          }
         : id.includes("desktopText")
           ? { desktopText: noopText }
           : require(id),
   });
   return exports as {
     readonly buildApplicationMenuTemplate: (actions: object) => ReadonlyArray<MenuItemLike>;
+    readonly configureApplicationMenu: (actions: object) => void;
     readonly attachDevToolsCloseShortcut: (contents: object, platform?: NodeJS.Platform) => void;
     readonly isDevToolsCloseChord: (input: object, platform: NodeJS.Platform) => boolean;
   };
@@ -258,4 +266,80 @@ describe("Help menu: logs, crash reports and diagnostics (#5631)", () => {
       assert.deepEqual(ran, ["logs", "crashes", "diagnostics"]);
     });
   }
+});
+
+describe("Cross-OS application menu hierarchy and non-macOS menu bar policy", () => {
+  it("gates macOS-only Window zoom/front roles to darwin and keeps Windows/Linux Window menu clean", () => {
+    const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
+    const darwinTemplate = buildApplicationMenuTemplate({
+      displayName: "GOAT 2", platform: "darwin", startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {},
+    });
+    const darwinWindow = darwinTemplate.find((item) => item.role === "windowMenu");
+    assert.ok(darwinWindow?.submenu?.some((item) => item.role === "zoom"));
+    assert.ok(darwinWindow?.submenu?.some((item) => item.role === "front"));
+
+    for (const platform of ["win32", "linux"] as const) {
+      const template = buildApplicationMenuTemplate({
+        displayName: "GOAT 2", platform, startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {},
+      });
+      const winMenu = template.find((item) => item.role === "windowMenu");
+      assert.ok(winMenu, `platform=${platform} must have Window menu`);
+      assert.deepEqual(
+        Array.from(winMenu.submenu ?? [], (item) => item.role),
+        ["minimize"],
+        `platform=${platform} must not include macOS-only zoom/front roles`,
+      );
+    }
+  });
+
+  it("groups File menu with separators, localizes Quit on Windows/Linux, and enables CmdOrCtrl+Shift+= zoom across all OSes", () => {
+    const { buildApplicationMenuTemplate } = loadDesktopApplicationMenu();
+    for (const platform of ["darwin", "win32", "linux"] as const) {
+      const template = buildApplicationMenuTemplate({
+        displayName: "GOAT 2",
+        platform,
+        startHost() {},
+        restartHost() {},
+        checkForUpdates() {},
+        openSettings() {},
+        zoomMain() {},
+        runMainContentsCommand() {},
+      });
+      const fileMenu = template.find((item) => item.label === "file");
+      assert.ok(fileMenu?.submenu);
+      const sepCount = fileMenu.submenu.filter((item) => item.type === "separator").length;
+      assert.ok(sepCount >= (platform === "darwin" ? 1 : 2), `platform=${platform} File menu must separate groups`);
+      if (platform !== "darwin") {
+        const quitItem = fileMenu.submenu.at(-1);
+        assert.equal(quitItem?.role, "quit");
+        assert.equal(quitItem?.label, "quitNamed");
+      }
+      const viewMenu = template.find((item) => item.label === "view");
+      const shiftEq = (viewMenu?.submenu ?? []).find((item) => item.accelerator === "CmdOrCtrl+Shift+=");
+      assert.ok(shiftEq, `platform=${platform} must register hidden CmdOrCtrl+Shift+= zoom-in`);
+      assert.equal(shiftEq.visible, false);
+    }
+  });
+
+  it("enforces autoHideMenuBar and hidden menu bar visibility on win32/linux when configureApplicationMenu runs", () => {
+    const calls: string[] = [];
+    const fakeWin = {
+      isDestroyed: () => false,
+      setAutoHideMenuBar: (value: boolean) => calls.push(`autoHide:${String(value)}`),
+      setMenuBarVisibility: (value: boolean) => calls.push(`visible:${String(value)}`),
+    };
+    const { configureApplicationMenu } = loadDesktopApplicationMenu([fakeWin]);
+    configureApplicationMenu({
+      displayName: "GOAT 2", platform: "darwin", startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {},
+    });
+    assert.deepEqual(calls, []);
+
+    configureApplicationMenu({
+      displayName: "GOAT 2", platform: "win32", startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {},
+    });
+    configureApplicationMenu({
+      displayName: "GOAT 2", platform: "linux", startHost() {}, restartHost() {}, zoomMain() {}, runMainContentsCommand() {},
+    });
+    assert.deepEqual(calls, ["autoHide:true", "visible:false", "autoHide:true", "visible:false"]);
+  });
 });
