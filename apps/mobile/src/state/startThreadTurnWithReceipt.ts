@@ -18,8 +18,10 @@ export async function startThreadTurnWithReceipt(
 ): Promise<string> {
   if (signal.aborted) throw new Error("Turn cancelled");
   let accepted: (value: string | null) => void;
-  const echo = new Promise<string | null>(resolve => { accepted = resolve; });
-  const unwatch = observePenInput(nodeId, input.threadId, input.commandId, id => accepted(id));
+  const echo = new Promise<string | null>((resolve) => {
+    accepted = resolve;
+  });
+  const unwatch = observePenInput(nodeId, input.threadId, input.commandId, (id) => accepted(id));
   const cancel = () => {
     clearTimeout(deadline);
     unwatch();
@@ -28,7 +30,10 @@ export async function startThreadTurnWithReceipt(
   const deadline = setTimeout(cancel, 30_000);
   signal.addEventListener("abort", cancel, { once: true });
   try {
-    const result = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, { environmentId, input });
+    const result = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
+      environmentId,
+      input,
+    });
     if (result._tag === "Failure") throw new Error("Thread refused turn");
     const id = await echo;
     if (!id) throw new Error("Input not confirmed");

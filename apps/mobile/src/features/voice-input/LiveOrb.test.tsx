@@ -14,6 +14,7 @@ import {
 } from "../../state/liveCall";
 import type { LiveFeedback } from "./liveSpeech";
 
+vi.mock("@tabler/icons-react-native/IconDots", () => ({ default: () => null }));
 vi.mock("@tabler/icons-react-native/IconChevronDown", () => ({ default: () => null }));
 vi.mock("@tabler/icons-react-native/IconMicrophone", () => ({ default: () => null }));
 vi.mock("@tabler/icons-react-native/IconMicrophoneOff", () => ({ default: () => null }));
@@ -29,6 +30,11 @@ const state = vi.hoisted(() => ({
   feedback: null as LiveFeedback | null,
   start: vi.fn(),
   background: (_value: string) => {},
+  keyboard: -300,
+  position: () => [] as object[],
+  begin: () => {},
+  move: (_event: { translationX: number; translationY: number }) => {},
+  end: () => {},
 }));
 type Props = { children?: ReactNode; accessibilityLabel?: string; onPress?: () => void };
 vi.mock("./LiveRtcMedia", () => ({ LiveRtcMedia: () => null }));
@@ -48,7 +54,7 @@ vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 49, left: 0, right: 0, bottom: 20 }),
 }));
 vi.mock("react-native-keyboard-controller", () => ({
-  useReanimatedKeyboardAnimation: () => ({ height: { get: () => -300 } }),
+  useReanimatedKeyboardAnimation: () => ({ height: { get: () => state.keyboard } }),
 }));
 vi.mock("react-native", () => ({
   AppState: {
@@ -70,15 +76,31 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-svg", () => ({ default: () => null, Circle: () => null, Path: () => null }));
 vi.mock("react-native-gesture-handler", () => {
-  const pan = {
-    minDistance: () => pan,
-    activeOffsetY: () => pan,
-    onStart: () => pan,
-    onUpdate: () => pan,
-    onEnd: () => pan,
+  const Pan = () => {
+    let drag = false;
+    const pan = {
+      minDistance: () => {
+        drag = true;
+        return pan;
+      },
+      activeOffsetY: () => pan,
+      onStart: (start: typeof state.begin) => {
+        state.begin = start;
+        return pan;
+      },
+      onUpdate: (update: typeof state.move) => {
+        state.move = update;
+        return pan;
+      },
+      onEnd: (end: typeof state.end) => {
+        if (drag) state.end = end;
+        return pan;
+      },
+    };
+    return pan;
   };
   const view = ({ children }: Props) => <div>{children}</div>;
-  return { Gesture: { Pan: () => pan }, GestureDetector: view, GestureHandlerRootView: view };
+  return { Gesture: { Pan }, GestureDetector: view, GestureHandlerRootView: view };
 });
 vi.mock("react-native-reanimated", () => ({
   default: { View: ({ children }: Props) => <div>{children}</div> },
@@ -91,7 +113,11 @@ vi.mock("react-native-reanimated", () => ({
         n = value;
       },
     }))[0],
-  useAnimatedStyle: (fn: () => unknown) => fn(),
+  useAnimatedStyle: (fn: () => { transform: object[] }) => {
+    const style = fn();
+    if (style.transform.some((t) => "translateX" in t)) state.position = () => fn().transform;
+    return style;
+  },
   withTiming: (value: number) => value,
   withRepeat: state.repeat,
   withSpring: (value: number) => value,
@@ -192,10 +218,38 @@ it("reserves the microphone and keeps a bot call pinned when browsing", () => {
   });
 });
 
-
 it("does not reuse a microphone authorization across paired computers", () => {
   openLiveCall(first);
   changeLiveCall({ confirmed: true, expanded: false });
   viewLiveThread({ ...second, environmentId: EnvironmentId.make("other") });
   expect(currentLiveCall()).toMatchObject({ confirmed: false, expanded: false });
+});
+
+it("drags to all four safe corners and follows the keyboard without a React render", async () => {
+  const root = createRoot(document.createElement("div"));
+  try {
+    openLiveCall(first);
+    changeLiveCall({ expanded: false });
+    await act(async () => root.render(<Workspace route="Threads" />));
+    for (const [dx, dy, x, y] of [
+      [-500, 900, 12, 368],
+      [500, 900, 318, 368],
+      [-500, -900, 12, 61],
+      [500, -900, 318, 61],
+    ] as const) {
+      state.begin();
+      state.move({ translationX: dx, translationY: dy });
+      state.end();
+      expect(state.position()).toEqual([{ translateX: x }, { translateY: y }]);
+    }
+    state.begin();
+    state.move({ translationX: -230, translationY: 230 });
+    state.end();
+    state.keyboard = 0;
+    expect(state.position()).toEqual([{ translateX: 12 }, { translateY: 648 }]);
+    expect(currentLiveCall()?.expanded).toBe(false);
+  } finally {
+    state.keyboard = -300;
+    await act(async () => root.unmount());
+  }
 });

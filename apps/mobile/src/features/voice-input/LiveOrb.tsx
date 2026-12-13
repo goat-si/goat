@@ -1,3 +1,4 @@
+import IconDots from "@tabler/icons-react-native/IconDots";
 import IconChevronDown from "@tabler/icons-react-native/IconChevronDown";
 import IconMicrophone from "@tabler/icons-react-native/IconMicrophone";
 import IconMicrophoneOff from "@tabler/icons-react-native/IconMicrophoneOff";
@@ -249,7 +250,16 @@ export function LiveOrb({ call }: { readonly call: LiveCall }) {
               : phase === "speaking"
                 ? gt("Speaking")
                 : gt("Connecting");
-  const size = Math.min(width * 0.6, height * 0.34, 270);
+  const compact = height - top - bottom < 540;
+  const size = Math.min(width * 0.6, height * (compact ? 0.2 : 0.34), 270);
+  const StatusIcon = muted
+    ? IconMicrophoneOff
+    : phase === "speaking"
+      ? IconVolume
+      : phase === "thinking" || phase === "connecting"
+        ? IconDots
+        : IconMicrophone;
+  const colors = useUniwindTheme();
   const sheet = (
     <GestureDetector gesture={swipe}>
       <View
@@ -265,15 +275,20 @@ export function LiveOrb({ call }: { readonly call: LiveCall }) {
           </Text>
         </View>
         <View className="flex-1 items-center justify-center gap-3">
-          <Sphere diameter={size} level={level} animate={animate} />
+          {(!compact || confirmed) && <Sphere diameter={size} level={level} animate={animate} />}
+          <View className="flex-row items-center justify-center gap-2">
+            {confirmed && (
+              <StatusIcon size={18} strokeWidth={1.75} color={colors["--color-foreground"]} />
+            )}
+            <Text
+              accessibilityLiveRegion="polite"
+              className="text-center text-base font-goat-medium text-foreground"
+            >
+              {label}
+            </Text>
+          </View>
           <Text
-            accessibilityLiveRegion="polite"
-            className="text-center text-base font-goat-medium text-foreground"
-          >
-            {label}
-          </Text>
-          <Text
-            numberOfLines={confirmed ? 4 : undefined}
+            numberOfLines={confirmed ? (compact ? 2 : 4) : undefined}
             ellipsizeMode="head"
             className="text-center text-base text-foreground-muted"
           >

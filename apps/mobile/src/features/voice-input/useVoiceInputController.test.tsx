@@ -8,7 +8,7 @@ const harness = vi.hoisted(() => {
     if (focused) focusedOwners.add(key);
     else focusedOwners.delete(key);
   };
-  return { focusedOwners, setOwnerFocused };
+  return { focusedOwners, setOwnerFocused, start: vi.fn(), stop: vi.fn(), recording: false };
 });
 
 vi.mock("@react-navigation/native", () => ({
@@ -18,16 +18,16 @@ vi.mock("./VoiceInputProvider", () => ({
   useGlobalVoiceInput: () => ({
     isAvailable: true,
     isAvailableForEnvironment: () => true,
-    state: { phase: "idle" as const, error: null, errorAction: null },
+    state: { phase: harness.recording ? "recording" : "idle", error: null, errorAction: null },
     audioLevels: [],
     elapsedSeconds: 0,
     isBusy: false,
-    ownerKey: null,
+    ownerKey: harness.recording ? "editor" : null,
     label: null,
     focusedOwners: harness.focusedOwners,
     setOwnerFocused: harness.setOwnerFocused,
-    session: {},
-    stop: () => {},
+    session: { start: harness.start },
+    stop: harness.stop,
     cancel: () => {},
   }),
 }));
@@ -85,23 +85,79 @@ it("keeps the editor and Send available during Live while reserving the dictatio
   const seen: { current?: ReturnType<typeof useVoiceInputController> } = {};
   function Editor() {
     const controls = useVoiceInputController({
-      ownerKey: "editor", label: "Thread", readDraftMessage: read,
-      subscribeToDraftChanges: () => () => {}, selection: { start: 5, end: 5 },
-      onChangeDraftMessage: commit, onChangeSelection: vi.fn(),
+      ownerKey: "editor",
+      label: "Thread",
+      readDraftMessage: read,
+      subscribeToDraftChanges: () => () => {},
+      selection: { start: 5, end: 5 },
+      onChangeDraftMessage: commit,
+      onChangeSelection: vi.fn(),
     });
-    useEffect(() => { seen.current = controls; });
+    useEffect(() => {
+      seen.current = controls;
+    });
     return null;
   }
   try {
     await act(async () => root.render(<Editor />));
     await act(async () => {
-      openLiveCall({ environmentId: EnvironmentId.make("home"), threadId: ThreadId.make("one"), title: "One" });
+      openLiveCall({
+        environmentId: EnvironmentId.make("home"),
+        threadId: ThreadId.make("one"),
+        title: "One",
+      });
       changeLiveCall({ confirmed: true });
     });
-    expect(seen.current).toMatchObject({ liveActive: true, freezesEditor: false, blocksSubmission: false });
+    expect(seen.current).toMatchObject({
+      liveActive: true,
+      freezesEditor: false,
+      blocksSubmission: false,
+    });
     expect(read).not.toHaveBeenCalled();
     expect(commit).not.toHaveBeenCalled();
   } finally {
-    await act(async () => { root.unmount(); endLiveCall(); });
+    await act(async () => {
+      root.unmount();
+      endLiveCall();
+    });
+  }
+});
+
+it("only sends an explicitly confirmed dictation once after its draft is committed", async () => {
+  const root = createRoot(document.createElement("div"));
+  const seen: { current?: ReturnType<typeof useVoiceInputController> } = {};
+  function Editor() {
+    const controls = useVoiceInputController({
+      ownerKey: "editor",
+      label: "Thread",
+      readDraftMessage: () => "",
+      subscribeToDraftChanges: () => () => {},
+      selection: { start: 0, end: 0 },
+      onChangeDraftMessage: vi.fn(),
+      onChangeSelection: vi.fn(),
+    });
+    useEffect(() => {
+      seen.current = controls;
+    });
+    return null;
+  }
+  try {
+    for (const send of [false, true]) {
+      await act(async () => root.render(<Editor />));
+      seen.current?.start();
+      harness.recording = true;
+      await act(async () => root.render(<Editor />));
+      if (send) seen.current?.stopAndSend();
+      else seen.current?.stop();
+      const target = harness.start.mock.calls.at(-1)?.[0];
+      target.commitDraft("dictated", { start: 8, end: 8 });
+      harness.recording = false;
+      await act(async () => root.render(<Editor />));
+      expect(seen.current?.takeDictatedSend("dictated")).toBe(send);
+      expect(seen.current?.takeDictatedSend("dictated")).toBe(false);
+    }
+  } finally {
+    harness.recording = false;
+    await act(async () => root.unmount());
   }
 });
