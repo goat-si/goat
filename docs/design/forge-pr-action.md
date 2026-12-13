@@ -1,6 +1,56 @@
 # Forge L1: `pull_request.action` (agents change pull request state)
 
-> Retired: since Forge Track B Step 6B (2026-12-11) the Node forge helper (`apps/forge-helper`) and the `packages/v1/source-control-*` packages this page refers to are gone; every forge provider runs natively in `crates/goat2-host-forge/src/forge/native/`. Their paths below resolve at `82fda87602`.
+## GitHub stack actions added 2026-12-14
+
+Use `pull_request.read` for both PRs. Call `pull_request.action` with a new
+`clientRequestId`, the GitHub `repository` in `owner/name` form, child `number`,
+`headRefName` and full `headSha`, the child's current `expectedBaseRefName`, and
+`parentNumber`, `parentRefName` and full `parentHeadSha`. Derive branch names
+from the read's `headBranch` and `baseBranch` and SHAs from `detail.headSha`.
+These fields are required together for the three actions below. Other actions
+reject the new fields. Stack actions refuse URLs, inferred links, forks, drafts,
+closed PRs, duplicate open PRs sharing a head, default branch heads, auto-merge
+and merge queues. Branch names use up to 255 ASCII letters, digits, dots,
+hyphens, underscores and slashes, subject to Git ref restrictions.
+
+| Action | Required relationship | Single write |
+|---|---|---|
+| `restack` | Child targets the named parent and has diverged from it. GitHub's test merge has those exact two parents. | `updateRefs` fast-forwards the child ref from its approved OID to the verified merge commit with force disabled. |
+| `fold` | Child is a leaf targeting the parent, includes its tip, has clean merge status, and both layers are free of merge holds. | `createCommitOnBranch` appends one squash commit to the parent ref ID with `expectedHeadOid`. The child stays open. |
+| `retarget` | Child is a leaf. The new parent is a different open PR whose head is an eligible base. | PATCH only the named child's base to the approved parent branch. Verify the returned number, branches and SHAs. |
+
+The host checks fresh capabilities and details on both layers under one
+credential, applies the panel's update-branch, squash or base-change permission
+rules, then delegates to GitHub's internal `pr.stack_action`. In approval-required
+mode the grant covers every argument, including the key, and cannot be reused for
+another operation. Plan mode refuses writes. Full-access mode keeps its ordinary
+policy. No action merges a stack, rewrites history, deletes a branch or automatically
+closes another PR.
+
+The GitHub schema at `origin/dev` commit `bd37d35b333b` in
+`packages/source-control-github/schema/github.graphql` shows that ordinary
+`MergePullRequestInput` (26068) and `UpdatePullRequestBranchInput` (71403)
+pin only the child head. A concurrent PR base change could redirect the merge.
+The native implementation uses `RefUpdate` (49443) and
+`CreateCommitOnBranchInput` (8263) to pin the destination and content directly.
+Fold compares complete recursive trees, verifies blob IDs, rechecks both PRs,
+and verifies the returned tree and single parent. It refuses truncated trees,
+changes to executable files, symlinks or submodules, more than 32 changed paths,
+and over 512 KiB of added or replacement content. GitHub metadata such as open
+state and the default branch can only be checked before dispatch. Retarget has
+no atomic condition on the old base or heads. A concurrent edit can be overwritten.
+A missing or inconsistent receipt after any mutation is an unknown outcome.
+Read both PRs before deciding what to do and never retry an uncertain write with
+a new key. Undo a branch change with a reviewed revert commit. To reverse a
+retarget, re-read both PRs and request a separately approved base change.
+
+Focused tests use the fake host and local HTTP replay in
+`extra_dispatch_pr_action_tests.rs` and `actions_layers_tests.rs`.
+Run `cargo test --locked --lib -p goat2-host-ports -p goat2-host-mcp-dispatch -p goat2-host-forge stack_actions`.
+
+## Original L1 design
+
+> Historical context. Since Forge Track B Step 6B (2026-12-11) the Node forge helper (`apps/forge-helper`) and the `packages/v1/source-control-*` packages this page refers to are gone; every forge provider runs natively in `crates/goat2-host-forge/src/forge/native/`. Their paths below resolve at `82fda87602`.
 
 Status: design, 2026-12-07, lane `goat2_forge_pr_action_mcp`. Owner brief: forge large item L1
 (`docs/design/forge-benchmark.md` "Also open: agents cannot change PR state through GOAT 2's MCP").

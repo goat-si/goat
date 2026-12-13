@@ -107,16 +107,18 @@ impl Shared {
         let message = text_field(&params, "message").unwrap_or_default();
         let policy = self.policy.lock().expect("policy").clone();
         let native_id = text_field(&params, "elicitationId");
-        if let Some(disposition) =
-            mcp_tool_approval_elicitation_disposition(&policy, &params, native_id.as_deref())
-            && disposition == Disposition::Allow
-        {
-            respond(responder, json!({"action": "accept", "content": {}}));
-            return;
-        }
+        let disposition =
+            mcp_tool_approval_elicitation_disposition(&policy, &params, native_id.as_deref());
         let mut out = Vec::new();
         {
             let mut state = self.state.lock().expect("state");
+            let unique_id =
+                str_field(&params, "elicitationId").filter(|id| state.url_completions.observe(id));
+            if disposition == Some(Disposition::Allow) {
+                drop(state);
+                respond(responder, json!({"action": "accept", "content": {}}));
+                return;
+            }
             let Some(turn_id) = state.turn.as_ref().map(|t| t.turn_id.clone()) else {
                 drop(state);
                 if mode == "url" {
@@ -163,6 +165,9 @@ impl Shared {
             }
             state.request_counter += 1;
             let key = match &native_id {
+                // The host remembers answered sign-in keys for this entire connection.
+                // Reused wire ids must still get a fresh manual request.
+                _ if mode == "url" => format!("url-elicitation:{}", state.request_counter),
                 // A reused id while the first is open gets a unique key (final review 7-1 finding 3).
                 Some(id) if state.pending.contains_key(&format!("elicitation:{id}")) => {
                     format!("elicitation:{id}:{}", state.request_counter)
@@ -192,6 +197,12 @@ impl Shared {
                     Pending::Elicitation {
                         responder,
                         form: None,
+                        url_attempt: unique_id
+                            .filter(|_| self.matches_elicitation_session(&params))
+                            .map(|id| UrlAttempt {
+                                id: id.to_owned(),
+                                turn_id: turn_id.clone(),
+                            }),
                         nested,
                     },
                 );
@@ -263,6 +274,7 @@ impl Shared {
                 Pending::Elicitation {
                     responder,
                     form: Some(form),
+                    url_attempt: None,
                     nested,
                 },
             );
@@ -286,6 +298,7 @@ impl Shared {
 
     /// Answer every open request as cancelled (ACP: a cancelled prompt cancels its requests).
     pub(super) fn cancel_pending(&self, state: &mut State, out: &mut Vec<EngineEvent>) {
+        state.url_completions.cancel();
         for (key, pending) in state.pending.drain() {
             match pending {
                 Pending::Permission { responder, .. } => {

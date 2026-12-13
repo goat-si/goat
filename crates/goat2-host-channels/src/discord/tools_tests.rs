@@ -267,3 +267,24 @@ fn allowed_mentions_do_not_parse_mass_or_roles() {
         json!({"parse":[], "users":["123"], "replied_user":false})
     );
 }
+
+#[test]
+fn dm_open_and_send_expose_the_same_backoff_to_the_caller() {
+    for error in [
+        map_error(
+            DiscordRestError::RateLimited {
+                retry_after_ms: 3500,
+            },
+            "discord.send",
+        ),
+        send_error(SendOutcome::Retryable {
+            message: "limited".into(),
+            retry_after_ms: 3500,
+        }),
+    ] {
+        assert_eq!(error.kind, DiscordToolErrorKind::Unavailable);
+        assert_eq!(error.code, "discord_rate_limited");
+        assert!(error.retryable);
+        assert_eq!(error.details, Some(json!({"retryAfterMs": 3500})));
+    }
+}

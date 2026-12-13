@@ -95,9 +95,10 @@ it("keeps native paging mounted, unpins manual loads and hands the visible ancho
   const onLoadEarlier = vi.fn();
   const onRefresh = vi.fn();
   const listRef = createRef();
+  let contentTopInset: number | undefined;
   const render = (history = true, loading = false, error: string | null = null) => act(async () => {
     const props = {
-      listRef, onFallback, threadId: "t", contentTopInset: 0, usesAutomaticContentInsets: true,
+      listRef, onFallback, threadId: "t", contentTopInset, usesAutomaticContentInsets: true,
       contentPresentation: { kind: "ready" }, latestRun: null,
       historyControls: history ? { hasMoreHistory: true, cursor: "p", loading, error, onLoadEarlier } : undefined,
       pullRefresh: { refreshing: false, onRefresh },
@@ -116,6 +117,16 @@ it("keeps native paging mounted, unpins manual loads and hands the visible ancho
       state.measure!({ nativeEvent: { layout: { height: 55 } } });
       state.accepted!(state.rows);
     });
+    expect(state.props.contentInsetTop).toBe(132);
+    // The automation strip can reserve all or part of the header after layout.
+    contentTopInset = 0;
+    await render();
+    expect(state.props.contentInsetTop).toBe(55);
+    contentTopInset = 24;
+    await render();
+    expect(state.props.contentInsetTop).toBe(79);
+    contentTopInset = undefined;
+    await render();
     expect(state.props.contentInsetTop).toBe(132);
     await emit("position");
     expect(onLoadEarlier).not.toHaveBeenCalled();
@@ -136,7 +147,13 @@ it("keeps native paging mounted, unpins manual loads and hands the visible ancho
     await render(false);
     // UIKit clamps the old offset if the header disappears before the async prepend.
     expect(state.props.contentInsetTop).toBe(132);
+    contentTopInset = 0;
+    await render(false);
+    expect(state.props.contentInsetTop).toBe(55);
     await act(async () => state.accepted!(state.rows));
+    expect(state.props.contentInsetTop).toBe(0);
+    contentTopInset = undefined;
+    await render(false);
     expect(state.props.contentInsetTop).toBe(77);
     await emit("refresh");
     expect(onRefresh).toHaveBeenCalledOnce();

@@ -118,6 +118,10 @@ impl CuaAppEngine {
         {
             return None;
         }
+        #[cfg(target_os = "linux")]
+        if self.linux_display_refusal().is_some() {
+            return None;
+        }
         self.drain_revocations(inner);
 
         let (app_identity, target_pid, target_window_id) = {

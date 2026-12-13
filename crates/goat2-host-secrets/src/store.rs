@@ -149,12 +149,42 @@ impl FileSecretStore {
     }
 }
 
+// The directory is trusted. Check the opened descriptor so the final component
+// cannot redirect a read and opening a FIFO cannot wait for a writer.
+#[cfg(unix)]
+fn read_value(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(StoreError::Read(e)),
+    };
+    if !file.metadata().map_err(StoreError::Read)?.is_file() {
+        return Err(StoreError::Read(io::Error::other(
+            "expected a regular file",
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(StoreError::Read)?;
+    Ok(Some(bytes))
+}
+
 impl SecretStore for FileSecretStore {
     fn directory(&self) -> Option<&Path> {
         Some(&self.dir)
     }
 
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        #[cfg(unix)]
+        return read_value(&self.path(name)?);
+
+        #[cfg(not(unix))]
         match fs::read(self.path(name)?) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -416,5 +446,58 @@ mod sealed_temp_cleanup_tests {
         assert!(!sealed_tmp.exists());
         assert!(!bin_tmp.exists());
         assert!(keep_sealed.exists());
+    }
+}
+
+#[cfg(all(unix, test))]
+mod read_tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn secret_reads_distinguish_missing_empty_and_regular_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        assert_eq!(store.get("item").unwrap(), None);
+        store.create("item", &[]).unwrap();
+        assert_eq!(store.get("item").unwrap(), Some(vec![]));
+        store.set("item", &[0, 255]).unwrap();
+        assert_eq!(store.get("item").unwrap(), Some(vec![0, 255]));
+    }
+
+    #[test]
+    fn secret_reads_reject_links_including_dangling_and_never_repair_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path().join("store")).unwrap();
+        let target = dir.path().join("fixture");
+        let link = store.path("item").unwrap();
+        symlink(&target, &link).unwrap();
+        for bytes in [None, Some(&b""[..]), Some(&b"fixture"[..])] {
+            if let Some(bytes) = bytes {
+                fs::write(&target, bytes).unwrap();
+            }
+            assert!(matches!(store.get("item"), Err(StoreError::Read(_))));
+            assert!(matches!(
+                store.get_or_create_random("item", 32),
+                Err(StoreError::Read(_))
+            ));
+            assert!(link.is_symlink());
+        }
+    }
+
+    #[test]
+    fn secret_reads_reject_existing_symlink_and_non_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path()).unwrap();
+        store.create("other", b"fixture").unwrap();
+        symlink("other.bin", store.path("alias").unwrap()).unwrap();
+        assert!(matches!(store.get("alias"), Err(StoreError::Read(_))));
+        fs::create_dir(store.path("folder").unwrap()).unwrap();
+        assert!(matches!(store.get("folder"), Err(StoreError::Read(_))));
+        let path = store.path("pipe").unwrap();
+        let fifo = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: the NUL-terminated name stays live through mkfifo.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(matches!(store.get("pipe"), Err(StoreError::Read(_))));
     }
 }

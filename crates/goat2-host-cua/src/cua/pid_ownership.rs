@@ -178,6 +178,11 @@ pub fn classify_pid_ownership(
         if parent.uid != expected_uid || parent.ruid != expected_uid {
             break;
         }
+        // Fence static-PPID reuse (e.g., Windows `InheritedFromUniqueProcessId`): a true parent
+        // started no later than its child.
+        if parent.start_time_us > child.start_time_us {
+            break;
+        }
         if owner_pids.contains(&current_pid) {
             return PidOwnershipResult {
                 kind: PidOwnershipKind::SelfOrDescendant,
@@ -278,7 +283,107 @@ fn macos_pid_path(pid: i32) -> Option<String> {
     )
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod win_inspect {
+    use std::collections::HashMap;
+    use std::mem::size_of;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    use super::{PidIdentity, ProcessInspector};
+    use crate::cua::windows_identity::{LiveProbeOutcome, probe_windows_process};
+
+    struct OwnedSnapshot(HANDLE);
+    impl Drop for OwnedSnapshot {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                // SAFETY: handle came from CreateToolhelp32Snapshot and is closed once here.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    pub(super) fn snapshot_ppids() -> HashMap<u32, u32> {
+        let mut map = HashMap::new();
+        // SAFETY: read-only process table snapshot; checked against INVALID_HANDLE_VALUE.
+        let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+            return map;
+        }
+        let snap = OwnedSnapshot(raw);
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap_or(0);
+        // SAFETY: `entry.dwSize` is initialized to `size_of::<PROCESSENTRY32W>()`.
+        if unsafe { Process32FirstW(snap.0, &mut entry) } == 0 {
+            return map;
+        }
+        loop {
+            map.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            // SAFETY: continues enumerating the valid snapshot handle into `entry`.
+            if unsafe { Process32NextW(snap.0, &mut entry) } == 0 {
+                break;
+            }
+        }
+        map
+    }
+
+    pub(super) fn inspect_with_ppids(pid: u32, ppids: &HashMap<u32, u32>) -> Option<PidIdentity> {
+        let LiveProbeOutcome::Alive(info) = probe_windows_process(pid) else {
+            return None;
+        };
+        let uid = u32::from(!info.same_or_lower_privilege);
+        Some(PidIdentity {
+            pid,
+            ppid: ppids.get(&pid).copied().unwrap_or(0),
+            uid,
+            ruid: uid,
+            pgid: 0,
+            start_time_us: info.start_time_us,
+            executable_path: Some(info.image_path),
+        })
+    }
+
+    /// Snapshot-backed inspector so a multi-hop ownership check takes at most one Toolhelp32
+    /// snapshot.
+    pub(super) struct SnapshotInspector {
+        ppids: HashMap<u32, u32>,
+    }
+
+    impl SnapshotInspector {
+        pub(super) fn capture() -> Self {
+            Self {
+                ppids: snapshot_ppids(),
+            }
+        }
+    }
+
+    impl ProcessInspector for SnapshotInspector {
+        fn inspect(&self, pid: u32) -> Option<PidIdentity> {
+            inspect_with_ppids(pid, &self.ppids)
+        }
+
+        fn current_euid(&self) -> u32 {
+            0
+        }
+    }
+}
+
+#[cfg(windows)]
+impl ProcessInspector for SystemProcessInspector {
+    fn inspect(&self, pid: u32) -> Option<PidIdentity> {
+        win_inspect::inspect_with_ppids(pid, &win_inspect::snapshot_ppids())
+    }
+
+    fn current_euid(&self) -> u32 {
+        0
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 impl ProcessInspector for SystemProcessInspector {
     fn inspect(&self, _pid: u32) -> Option<PidIdentity> {
         None
@@ -289,33 +394,210 @@ impl ProcessInspector for SystemProcessInspector {
     }
 }
 
+fn windows_basename(path: &str) -> &str {
+    let raw = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    raw.split(':')
+        .next()
+        .unwrap_or(raw)
+        .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
+}
+
+fn is_windows_goat_desktop_basename(basename_lower: &str) -> bool {
+    basename_lower == "electron.exe"
+        || basename_lower == "goat 2.exe"
+        || basename_lower == "goat 2 (dev).exe"
+        || basename_lower == "goat 2 (nightly).exe"
+        || basename_lower.starts_with("goat2-desktop")
+}
+
+/// Windows-specific host-process ownership check (#5974).
+///
+/// Unlike macOS (where `launch_app` spawns via `launchd`), Windows `cua-driver` spawns launched
+/// apps directly (`goat2-host.exe -> cua-driver.exe -> app.exe`), so blindly excluding every
+/// descendant of `self_pid` would break `launch_app` + `observe()` on Windows. Instead, a
+/// process is host-owned iff it is `self_pid`, `host_pid`, matches `self_exe` or
+/// `GOAT_EXCLUDED_EXECUTABLES`, or belongs to this host's verified GOAT/Electron desktop root
+/// (main + direct/nested same-executable children with monotonic `parent.start_time_us <=
+/// child.start_time_us`).
+pub fn is_windows_host_owned_pid_with(
+    target_pid: u32,
+    self_pid: u32,
+    host_pid: Option<u32>,
+    self_exe: Option<&str>,
+    inspector: &dyn ProcessInspector,
+) -> bool {
+    use crate::cua::manifest::GOAT_EXCLUDED_EXECUTABLES;
+    use crate::cua::windows_identity::normalize_windows_executable_path;
+
+    if target_pid <= 1 {
+        return false;
+    }
+    if target_pid == self_pid || host_pid.is_some_and(|h| h > 1 && target_pid == h) {
+        return true;
+    }
+    let Some(target) = inspector.inspect(target_pid) else {
+        return false;
+    };
+    let target_exe = target
+        .executable_path
+        .as_deref()
+        .and_then(normalize_windows_executable_path);
+    if let Some(ref exe) = target_exe {
+        let base = windows_basename(exe);
+        if GOAT_EXCLUDED_EXECUTABLES.contains(&base) {
+            return true;
+        }
+        if self_exe
+            .and_then(normalize_windows_executable_path)
+            .as_deref()
+            == Some(exe.as_str())
+        {
+            return true;
+        }
+    }
+
+    let expected_uid = inspector.current_euid();
+    if target.uid != expected_uid || target.ruid != expected_uid {
+        return false;
+    }
+
+    // Collect verified GOAT desktop roots (direct Electron/GOAT parent of self_pid and/or
+    // GOAT2_COMPUTER_USE_HOST_PID).
+    let mut roots: Vec<(u32, String)> = Vec::new();
+    if let Some(self_ident) = inspector.inspect(self_pid)
+        && self_ident.ppid > 1
+        && let Some(parent) = inspector.inspect(self_ident.ppid)
+        && parent.uid == expected_uid
+        && parent.ruid == expected_uid
+        && parent.start_time_us <= self_ident.start_time_us
+        && let Some(parent_exe) = parent
+            .executable_path
+            .as_deref()
+            .and_then(normalize_windows_executable_path)
+        && is_windows_goat_desktop_basename(windows_basename(&parent_exe))
+    {
+        roots.push((parent.pid, parent_exe));
+    }
+    if let Some(h) = host_pid.filter(|&h| h > 1)
+        && let Some(host_ident) = inspector.inspect(h)
+        && host_ident.uid == expected_uid
+        && host_ident.ruid == expected_uid
+        && let Some(host_exe) = host_ident
+            .executable_path
+            .as_deref()
+            .and_then(normalize_windows_executable_path)
+        && is_windows_goat_desktop_basename(windows_basename(&host_exe))
+        && !roots.iter().any(|(pid, _)| *pid == h)
+    {
+        roots.push((h, host_exe));
+    }
+
+    if roots.iter().any(|(rpid, _)| *rpid == target_pid) {
+        return true;
+    }
+    let Some(ref target_exe) = target_exe else {
+        return false;
+    };
+    let matching_roots: HashSet<u32> = roots
+        .iter()
+        .filter(|(_, rexe)| rexe == target_exe)
+        .map(|(rpid, _)| *rpid)
+        .collect();
+    if matching_roots.is_empty() {
+        return false;
+    }
+
+    let mut visited = HashSet::from([target_pid]);
+    let mut child = target;
+    let mut current_pid = child.ppid;
+    let mut depth = 0usize;
+    while current_pid > 1 && depth < MAX_ANCESTOR_DEPTH {
+        if !visited.insert(current_pid) {
+            break;
+        }
+        let Some(parent) = inspector.inspect(current_pid) else {
+            break;
+        };
+        let Some(rechecked) = inspector.inspect(child.pid) else {
+            return false;
+        };
+        if rechecked.start_time_us != child.start_time_us || rechecked.ppid != current_pid {
+            return false;
+        }
+        if parent.uid != expected_uid
+            || parent.ruid != expected_uid
+            || parent.start_time_us > child.start_time_us
+        {
+            break;
+        }
+        let parent_exe = parent
+            .executable_path
+            .as_deref()
+            .and_then(normalize_windows_executable_path);
+        if parent_exe.as_deref() != Some(target_exe.as_str()) {
+            break;
+        }
+        if matching_roots.contains(&current_pid) {
+            return true;
+        }
+        child = parent;
+        current_pid = child.ppid;
+        depth += 1;
+    }
+    false
+}
+
 /// Convenience helper returning true when `target_pid` is owned by this host process tree
-/// (directly, as a verified descendant, or inside the same enclosing `.app` bundle family such as
-/// Electron main/renderer siblings in a packaged GOAT app).
+/// (directly, as a verified descendant on macOS, inside the same enclosing `.app` bundle family,
+/// or on Windows as this host / its verified GOAT/Electron desktop tree).
 pub fn is_host_owned_pid(target_pid: u32) -> bool {
     let self_pid = std::process::id();
-    let mut owners = HashSet::from([self_pid]);
-    if let Ok(raw) = std::env::var("GOAT2_COMPUTER_USE_HOST_PID")
-        && let Ok(host_pid) = raw.trim().parse::<u32>()
-        && host_pid > 1
-    {
-        owners.insert(host_pid);
-    }
-    let ref_exe = std::env::current_exe()
+    let host_pid = std::env::var("GOAT2_COMPUTER_USE_HOST_PID")
         .ok()
-        .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)))
-        .map(|p| p.to_string_lossy().into_owned());
-    let res = classify_pid_ownership(
-        target_pid,
-        &owners,
-        None,
-        ref_exe.as_deref(),
-        &SystemProcessInspector,
-    );
-    matches!(
-        res.kind,
-        PidOwnershipKind::SelfOrDescendant | PidOwnershipKind::SameBundleFamily
-    )
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .filter(|&pid| pid > 1);
+    #[cfg(windows)]
+    {
+        if target_pid <= 4 {
+            return false;
+        }
+        if target_pid == self_pid || host_pid == Some(target_pid) {
+            return true;
+        }
+        let ref_exe = std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+        let inspector = win_inspect::SnapshotInspector::capture();
+        is_windows_host_owned_pid_with(
+            target_pid,
+            self_pid,
+            host_pid,
+            ref_exe.as_deref(),
+            &inspector,
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let mut owners = HashSet::from([self_pid]);
+        if let Some(pid) = host_pid {
+            owners.insert(pid);
+        }
+        let ref_exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| std::fs::canonicalize(&p).ok().or(Some(p)))
+            .map(|p| p.to_string_lossy().into_owned());
+        let res = classify_pid_ownership(
+            target_pid,
+            &owners,
+            None,
+            ref_exe.as_deref(),
+            &SystemProcessInspector,
+        );
+        matches!(
+            res.kind,
+            PidOwnershipKind::SelfOrDescendant | PidOwnershipKind::SameBundleFamily
+        )
+    }
 }
 
 /// Inspects a live process identity via the platform inspector (public `libproc` on macOS).

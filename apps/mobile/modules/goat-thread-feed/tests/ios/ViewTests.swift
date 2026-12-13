@@ -32,7 +32,51 @@ func atBottom(_ feed: GoatThreadFeedView) -> Bool {
   return abs(view.contentOffset.y - bottom) <= 1
 }
 
+private func checkShortFeedInsets() {
+  let feed = makeFeed()
+  let view = feed.collectionView
+  let first = #"{"op":"resetWindow","rows":[{"id":"day","kind":"separator","label":"Today"},{"id":"u","kind":"user","text":{"base":0,"value":"Hi"}}]}"#
+  func checkRows(_ top: CGFloat, _ stage: String) {
+    view.layoutIfNeeded()
+    check(view.contentSize.height < view.bounds.height - top - view.contentInset.bottom, "\(stage) fits")
+    check(abs(view.contentOffset.y + top) < 0.5, "\(stage) offset \(view.contentOffset.y), expected \(-top)")
+    for id in ["day", "u"] {
+      guard let cell = visibleCell(feed, id) else {
+        check(false, "\(stage) missing \(id)")
+        continue
+      }
+      let y = cell.convert(cell.bounds, to: feed).minY
+      check(y >= top, "\(stage) \(id) starts at \(y), header ends at \(top)")
+    }
+  }
+
+  // A late measurement must move rows already on screen, even though the logical anchor stays zero.
+  feed.apply(batch(0, 1, first))
+  check(view.contentOffset.y == 0, "without a header the first row rests at zero")
+  feed.setContentInsets(top: 118)
+  checkRows(118, "late header")
+  feed.apply(batch(1, 2, #"{"op":"resetWindow","rows":[]}"#))
+  feed.setContentInsets(top: 96)
+  check(view.contentOffset.y == -96, "empty window follows the header")
+  feed.apply(batch(2, 3, first))
+  checkRows(96, "first send while thinking")
+  feed.apply(batch(3, 4, #"{"op":"insert","afterId":"u","rows":[{"id":"a","kind":"assistant","text":{"base":0,"value":"H"}}]}"#))
+  feed.apply(batch(4, 5, #"{"op":"appendText","id":"a","lane":"text","offset":1,"text":"ello","base":0}"#))
+  check(feed.model.row(id: "a")?.text?.value == "Hello", "first reply streamed")
+  feed.setContentInsets(bottom: 240)
+  checkRows(96, "keyboard open")
+  feed.setContentInsets(bottom: 0)
+  checkRows(96, "keyboard dismissed")
+  feed.frame.size = CGSize(width: 640, height: 390)
+  feed.layoutIfNeeded()
+  feed.setContentInsets(top: 44)
+  checkRows(44, "rotated")
+  feed.apply(batch(5, 6, first))
+  checkRows(44, "short reset")
+}
+
 func runViewTests() {
+  checkShortFeedInsets()
   check(FeedTheme.decode(themeJSON()) != nil, "theme decodes")
   check(FeedTheme.decode(themeJSON().replacingOccurrences(of: "\"#808080\"", with: "\"oklch(0.2 0 0)\"")) == nil,
         "theme refuses colors it cannot draw")
@@ -348,7 +392,8 @@ func visibleCellFor(_ feed: GoatThreadFeedView, _ id: String) -> FeedCell? {
   let indexPath = IndexPath(item: position, section: 0)
   // Estimated heights settle as cells are measured: scroll again until the row is on screen.
   for _ in 0..<5 {
-    feed.collectionView.scrollToItem(at: indexPath, at: .top, animated: false)
+    // Use the feed's jump so self-sizing cannot pull the pinned viewport back to the tail.
+    feed.scrollToRow(id, position: "top", animated: false)
     feed.collectionView.layoutIfNeeded()
     if let cell = feed.collectionView.cellForItem(at: indexPath) as? FeedCell { return cell }
   }

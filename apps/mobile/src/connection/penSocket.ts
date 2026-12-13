@@ -161,6 +161,39 @@ export function getPenSocketReconnectDelayMs(
 /** Each machine's open machine sockets (Part 8 TS-4: a person's "Try direct connection" redials them). */
 const liveMachineSockets = new Map<string, Set<PenSocket>>();
 
+/**
+ * startTurn returns only a sequence. Watch the paired machine for its exact
+ * input.accepted while this command is in flight. No listener between turns.
+ */
+export function observePenInput(
+  nodeId: string,
+  threadId: string,
+  commandId: string,
+  onAccepted: (inputId: string) => void,
+) {
+  const sockets = [...(liveMachineSockets.get(nodeId) ?? [])];
+  const receive: Listener = event => {
+    if (!("data" in event) || typeof event.data !== "string" || !event.data.includes(commandId)) return;
+    let frame;
+    try { frame = JSON.parse(event.data); } catch { return; }
+    if (frame?.threadId !== threadId || frame.machine != null) return;
+    const lines = frame.type === "thread_event" ? [frame.line] :
+      frame.type === "thread_event_batch" || frame.type === "page" ? frame.lines : null;
+    if (!Array.isArray(lines)) return;
+    for (const line of lines) {
+      if (line?.type === "input.accepted" && line.clientRequestId === commandId &&
+          typeof line.inputId === "string" && line.inputId.length > 0) {
+        onAccepted(line.inputId);
+        return;
+      }
+    }
+  };
+  for (const socket of sockets) socket.addEventListener("message", receive);
+  return () => {
+    for (const socket of sockets) socket.removeEventListener("message", receive);
+  };
+}
+
 /** Close code of a socket ended so its machine redials over the direct path: retryable, never a refusal. */
 export const PEN_REDIAL_CLOSE_CODE = 4000;
 

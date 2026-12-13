@@ -72,3 +72,37 @@ fn v1_branch_prompt_and_latin_folding() {
         "feature/foo-ssearch"
     );
 }
+
+#[test]
+fn cjk_context_routes_whole_graphemes_to_branch_commit_and_pr_prompts() {
+    for unit in ["한", "ア", "あ", "界", "𠀀"] {
+        let text = unit.repeat(2_001);
+        let (prompt, _) = branch_prompt(&text);
+        assert!(
+            prompt.ends_with(&format!("{}\n\n[truncated]", unit.repeat(2_000))),
+            "{unit}"
+        );
+        assert_eq!(
+            limit_context(&format!("ab{unit}c"), 6),
+            format!("ab{unit}\n\n[truncated]")
+        );
+    }
+    assert_eq!(limit_context("ab👩‍💻x", 7), "ab\n\n[truncated]");
+    assert_eq!(limit_context("abcde", 5), "abcde");
+    assert_eq!(limit_context("aéé", 4), "aé\n\n[truncated]");
+    let patch = "한".repeat(15_001);
+    let (commit, _) = commit_prompt(None, "", &patch, false);
+    let (pr, _) = pr_prompt(
+        "base",
+        "head",
+        "",
+        "",
+        &limit_context(&patch, 60_000),
+        None,
+        None,
+    );
+    for prompt in [commit, pr] {
+        assert_eq!(prompt.matches('한').count(), 10_000);
+        assert_eq!(prompt.matches("[truncated]").count(), 1);
+    }
+}

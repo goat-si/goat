@@ -174,6 +174,9 @@ struct Turn {
     /// The root message whose usage the meter follows and its usage so far (v1 `streamUsage`);
     /// the usage is cleared by a compaction.
     stream_usage: Option<(String, Option<Value>)>,
+    cache_miss_cause: Option<String>,
+    // Late snapshots of previous messages must not roll the meter back.
+    measured_messages: std::collections::HashSet<String>,
     /// The last context measurement emitted (v1 `lastContextUsage`).
     last_usage: Option<UsageSample>,
     /// Where Claude compacts for this turn's model (v1 `autoCompactWindow`).
@@ -249,6 +252,8 @@ impl Turn {
             blocks: HashMap::new(),
             stream_message: None,
             stream_usage: None,
+            cache_miss_cause: None,
+            measured_messages: Default::default(),
             last_usage: None,
             auto_compact_window,
             held_for_interrupt: None,
@@ -857,3 +862,6 @@ mod parity_2026_12_06_tests;
 mod subagent_trace_tests;
 #[cfg(test)]
 mod tool_redaction_tests;
+
+#[cfg(test)]
+mod cache_miss_tests;

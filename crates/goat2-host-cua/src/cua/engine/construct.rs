@@ -136,6 +136,8 @@ impl CuaAppEngine {
                     crate::cua::native_recording::ActiveNativeRecordingTracker::default(),
             })),
             ready: Arc::new(std::sync::Mutex::new(None)),
+            #[cfg(target_os = "linux")]
+            linux_session: Default::default(),
             active_kill: Arc::new(std::sync::Mutex::new(None)),
             capture_cancel_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             driver_secure_input_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),

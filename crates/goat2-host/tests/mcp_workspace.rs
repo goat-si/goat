@@ -197,10 +197,9 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         failure(host.mcp().workspace_read(&caller, read("missing")).await)["reason"],
         "not_found"
     );
-    assert_eq!(
-        failure(host.mcp().workspace_read(&caller, read("binary")).await)["reason"],
-        "binary_file"
-    );
+    let binary = failure(host.mcp().workspace_read(&caller, read("binary")).await);
+    assert_eq!(binary["reason"], "binary_file");
+    assert_eq!(binary["details"]["non_text_reason"], "binary_file");
     assert_eq!(
         failure(
             host.mcp()
@@ -375,6 +374,21 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
             "{path}"
         );
     }
+    // Additional read fixtures go after the exact two-page listing assertions.
+    std::fs::write(root.join("korean.txt"), b"\xc7\xd1\xb1\xdb \x81\x41").unwrap();
+    let korean = value(host.mcp().workspace_read(&caller, read("korean.txt")).await);
+    assert_eq!(korean["contents"], "한글 갂");
+    assert_eq!(korean["textFormat"]["encoding"], "unsupported");
+    std::fs::write(root.join("invalid.txt"), [0xff, 0xfe]).unwrap();
+    let invalid = failure(
+        host.mcp()
+            .workspace_read(&caller, read("invalid.txt"))
+            .await,
+    );
+    assert_eq!(
+        invalid["details"]["non_text_reason"],
+        "unsupported_text_format"
+    );
 }
 
 #[tokio::test]

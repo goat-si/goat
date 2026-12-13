@@ -197,7 +197,7 @@ pub(super) async fn resolve_pr_target(
     Ok((cwd, pr_ref))
 }
 
-/// Approval policy for one `pull_request.action` call. Merge and close are asked per call and
+/// Approval policy for one `pull_request.action` call. Stack actions, merge and close are asked per call and
 /// bound to the named target, head, method and key; every other action shares the `pr.write`
 /// grant, which is not `pull_request.link`'s `pr.open` (docs/design/forge-pr-action.md, rule 4).
 // discipline-allow: suppression-reason SurfaceResult is the MCP handlers' refusal type, as for the other handlers in this file.
@@ -221,6 +221,42 @@ pub(super) fn pr_action_policy(
     }
     let target = explicit_pr_target(input)?;
     let head = input.head_sha.as_deref().unwrap_or("");
+    if action.is_stack() {
+        use sha2::{Digest, Sha256};
+        let encoded =
+            serde_json::to_vec(input).map_err(|_| invalid_params("Invalid stack action."))?;
+        let fingerprint = format!("{:x}", Sha256::digest(encoded));
+        let verb = action.as_str();
+        let parent = input
+            .parent_number
+            .ok_or_else(|| invalid_params("Missing parentNumber."))?;
+        let name = format!("{}#{}", target.repository, target.number);
+        let effect = match action {
+            goat2_contracts::PullRequestMcpAction::Restack => {
+                "Fast-forward the child to the checked merge commit."
+            }
+            goat2_contracts::PullRequestMcpAction::Fold => {
+                "Write one squash commit to the parent branch. The child stays open."
+            }
+            _ => "Change the child base to the named parent branch.",
+        };
+        return Ok(ExtraWritePolicy {
+            scope: format!("pr.merge:{fingerprint}"),
+            allow_session: false,
+            summary: format!("Allow {verb} for {name} with parent #{parent}?"),
+            detail: format!(
+                "{effect} Child {}/{name} on {} at {head}, currently targeting {}. Parent #{parent} on {} at {}.",
+                target.host,
+                input.head_ref_name.as_deref().unwrap_or_default(),
+                input.expected_base_ref_name.as_deref().unwrap_or_default(),
+                input.parent_ref_name.as_deref().unwrap_or_default(),
+                input.parent_head_sha.as_deref().unwrap_or_default()
+            ),
+            handoff_title: format!(
+                "This {verb} needs approval for {name} and parent #{parent}. Retry with the same arguments after approval."
+            ),
+        });
+    }
     let method = input
         .merge_method
         .as_ref()
@@ -276,7 +312,7 @@ pub(super) fn pr_action_policy(
     })
 }
 
-/// The pull request a merge or close names in its own arguments (never the thread's link).
+/// The pull request a per-call grant names in its own arguments (never the thread's link).
 // discipline-allow: suppression-reason SurfaceResult is the MCP handlers' refusal type, as for the other handlers in this file.
 #[allow(clippy::result_large_err)]
 pub(super) fn explicit_pr_target(
@@ -301,7 +337,7 @@ pub(super) fn explicit_pr_target(
     }
 }
 
-/// Shape, per-action rules, target thread and (for merge and close) the named target, checked
+/// Shape, per-action rules, target thread and (for per-call grants) the named target, checked
 /// before any key is reserved or any approval card opens.
 // discipline-allow: suppression-reason SurfaceResult is the MCP handlers' refusal type, as for the other handlers in this file.
 #[allow(clippy::result_large_err)]
@@ -392,7 +428,7 @@ pub(super) async fn handle_pr_action(host: &Host, caller: &Caller, args: Value) 
         Ok(found) => found,
         Err(res) => return *res,
     };
-    // Merge and close resolve the target from their own arguments, so the PR the card named is
+    // Per-call grants resolve the target from their own arguments, so the PR the card named is
     // the PR written (review R2 P1).
     if input.action.is_destructive() {
         match explicit_pr_target(&input) {
@@ -410,6 +446,11 @@ pub(super) async fn handle_pr_action(host: &Host, caller: &Caller, args: Value) 
     use goat2_host_ports::mcp::pr_action::PrWriteMethod;
     let forge = host.forge();
     let result = match plan.method {
+        PrWriteMethod::StackAction => {
+            forge
+                .pull_request_stack_action(cwd, pr_ref.clone(), plan.input)
+                .await
+        }
         PrWriteMethod::RunAction => {
             forge
                 .pull_request_run_action(cwd, pr_ref.clone(), plan.input)

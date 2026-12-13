@@ -56,6 +56,9 @@ it("keeps destructive menu actions inert while copy and retry remain keyboard ac
     await vi.waitFor(() => expect(document.querySelector('[data-edit-from-here-option="copy"]')).not.toBeNull());
     const forkButton = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="fork"]')!;
     const restoreButton = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!;
+    const revertButton = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="revert"]')!;
+    expect(revertButton.getAttribute("aria-disabled")).toBe("true");
+    await userEvent.click(revertButton, { force: true });
     expect(forkButton.getAttribute("aria-disabled")).toBe("true");
     expect(restoreButton.getAttribute("aria-disabled")).toBe("true");
     await userEvent.click(forkButton, { force: true });

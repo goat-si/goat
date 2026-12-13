@@ -306,9 +306,9 @@ export function ThreadFeedNativeAdapter({
     requireOptionalNativeModule<{ historyRevision?: number }>("GoatThreadFeed")?.historyRevision === 1,
   );
   const navigationHeader = useContext(HeaderHeightContext);
-  const top = props.usesAutomaticContentInsets && Platform.OS === "ios"
-    ? (navigationHeader ?? insets.top + IOS_NAV_BAR_HEIGHT)
-    : (props.contentTopInset ?? insets.top + IOS_NAV_BAR_HEIGHT);
+  // The project screen reports the overlap left after the automation strip, including zero.
+  const automaticHeader = props.usesAutomaticContentInsets && Platform.OS === "ios" ? navigationHeader : null;
+  const top = props.contentTopInset ?? automaticHeader ?? insets.top + IOS_NAV_BAR_HEIGHT;
   const [atStart, setAtStart] = useState(false);
   const [controlHeight, setControlHeight] = useState(0);
   const readingAnchor = useRef<NativeReadingAnchor | undefined>(undefined);

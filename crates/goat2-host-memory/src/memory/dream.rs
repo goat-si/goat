@@ -824,3 +824,6 @@ fn dream_commit_write_options() -> WriteV2Options {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod project_scope_tests;

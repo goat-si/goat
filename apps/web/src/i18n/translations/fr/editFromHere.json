@@ -3,6 +3,8 @@
   "editFromHere.forkUnavailableFirstMessage": "Indisponible sur le premier message",
   "editFromHere.forking": "Duplication…",
   "editFromHere.menuLabel": "Modifier à partir d’ici",
+  "editFromHere.restoreAndEdit": "Restaurer les fichiers et modifier le message",
   "editFromHere.restoreFiles": "Restaurer les fichiers de ce fil",
-  "editFromHere.restoreFilesSubtitle": "Réécrit uniquement les fichiers, conserve la conversation"
+  "editFromHere.restoreFilesSubtitle": "Réécrit uniquement les fichiers, conserve la conversation",
+  "editFromHere.revert": "Revenir ici"
 }

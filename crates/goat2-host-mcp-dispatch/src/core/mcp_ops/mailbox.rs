@@ -364,7 +364,15 @@ impl McpSurface {
         caller: &Caller,
         args: crate::api::ThreadTurnDiffArgs,
     ) -> SurfaceResult {
-        if let Some(denied) = history_denial(self, caller, &args.thread_id) {
+        if let Err(denied) = crate::core::cross_thread_access::authorize_history_access(
+            self,
+            caller,
+            &args.thread_id,
+            false,
+            false,
+        )
+        .await
+        {
             return denied.into();
         }
         let card = match self.readable_local_thread(&args.thread_id) {

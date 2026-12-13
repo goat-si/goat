@@ -124,6 +124,7 @@ function props(items: ReadonlyArray<GoatBotChatItem>, extra: Partial<GoatBotNati
   return {
     fallback: <div data-testid="rn-feed" />,
     handleRef: sharedRef,
+    contentInsetTop: 118,
     items,
     environmentId: EnvironmentId.make("env-1"),
     threadId: "thr_bot",
@@ -205,6 +206,7 @@ it("shows the chat natively and streams a reply as text appends only", async () 
   expect(ops.filter((op) => op.op === "resetWindow")).toHaveLength(1);
   expect(ops.slice(1).every((op) => op.op === "appendText")).toBe(true);
   expect(rows().at(-1)).toMatchObject({ id: "run-reply:r:0", text: { value: "Old pond, a frog jumps in" }, streaming: true });
+  expect(feed.props?.contentInsetTop).toBe(118);
 });
 
 it("routes artifact, proposal, link and scroll events like the RN rows", async () => {

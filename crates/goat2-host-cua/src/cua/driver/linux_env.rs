@@ -119,6 +119,7 @@ pub(crate) fn hydrate_linux_display_env_sync(env: &mut Vec<(String, String)>) {
         return;
     }
     let mut cmd = std::process::Command::new("systemctl");
+    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
     cmd.args(["--user", "show-environment"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -164,6 +165,7 @@ pub(super) async fn hydrate_linux_display_env_if_needed(env: &mut Vec<(String, S
         return;
     }
     let mut cmd = tokio::process::Command::new("systemctl");
+    goat2_engine_api::process::scrub_host_runtime_env(cmd.as_std_mut());
     cmd.args(["--user", "show-environment"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -182,4 +184,94 @@ pub(super) async fn hydrate_linux_display_env_if_needed(env: &mut Vec<(String, S
     }
     let text = String::from_utf8_lossy(&output.stdout);
     merge_linux_systemd_display_env(env, &text);
+}
+
+/// Do not decode arbitrary inherited values. In particular an unrelated non-UTF-8
+/// variable must not panic the probe or either transport. Never hydrate over a
+/// malformed explicit display selection and silently connect to a different desktop.
+#[cfg(target_os = "linux")]
+pub(crate) fn linux_environment() -> Result<Vec<(String, String)>, &'static str> {
+    let mut env = Vec::new();
+    for &key in PASSED_ENV {
+        let Some(value) = std::env::var_os(key) else {
+            continue;
+        };
+        match value.into_string() {
+            Ok(value) => env.push((key.to_owned(), value)),
+            Err(_)
+                if matches!(
+                    key,
+                    "DISPLAY"
+                        | "WAYLAND_DISPLAY"
+                        | "XAUTHORITY"
+                        | "XDG_RUNTIME_DIR"
+                        | "XDG_SESSION_TYPE"
+                        | "CUA_DRIVER_RS_ENABLE_WAYLAND"
+                        | "DBUS_SESSION_BUS_ADDRESS"
+                ) =>
+            {
+                return Err("display_unavailable");
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(env)
+}
+
+#[cfg(target_os = "linux")]
+impl DriverLaunch {
+    pub(super) async fn linux_environment_with_extra(
+        &self,
+        extra_env: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, CuaError> {
+        let host = if let Some(desktop) = LinuxDesktop::current() {
+            if !desktop.still_current() {
+                return Err(CuaError::Start(
+                    "Linux display changed before driver startup".into(),
+                ));
+            }
+            desktop.env.clone()
+        } else {
+            let mut env = linux_environment()
+                .map_err(|_| CuaError::Start("Invalid Linux display environment".into()))?;
+            hydrate_linux_display_env_if_needed(&mut env).await;
+            env
+        };
+        let mut env = self.environment_with_extra(host, extra_env);
+        let major = crate::cua::permissions::probe_gnome_shell_major_for_env(&env);
+        apply_linux_wayland_env(&mut env, major);
+        Ok(env)
+    }
+}
+
+/// The readiness gate, its permission driver and the later app driver use the same
+/// allowlisted session. A service's systemd environment can change between those steps.
+#[cfg(target_os = "linux")]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct LinuxDesktop {
+    pub(crate) display: Option<crate::cua::permissions::LinuxDisplay>,
+    pub(crate) env: Vec<(String, String)>,
+}
+
+#[cfg(target_os = "linux")]
+tokio::task_local! {
+    static ADMITTED_DESKTOP: std::sync::Arc<LinuxDesktop>;
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxDesktop {
+    pub(crate) fn current() -> Option<std::sync::Arc<Self>> {
+        ADMITTED_DESKTOP.try_with(std::sync::Arc::clone).ok()
+    }
+
+    pub(crate) async fn scope<F: std::future::Future>(
+        self: std::sync::Arc<Self>,
+        work: F,
+    ) -> F::Output {
+        ADMITTED_DESKTOP.scope(self, work).await
+    }
+
+    pub(crate) fn still_current(&self) -> bool {
+        self.display.as_ref().is_none_or(|d| d.still_current())
+    }
 }

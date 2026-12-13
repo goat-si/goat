@@ -410,7 +410,9 @@ pub fn parse_cache_miss_telemetry(body: &Value) -> Option<CacheMissTelemetry> {
     }
     let diagnostics = body.get("diagnostics")?.as_object()?;
     let raw_reason = diagnostics
-        .get("cache_miss_reason")
+        .get("cache_miss_cause")
+        .or_else(|| diagnostics.get("cacheMissCause"))
+        .or_else(|| diagnostics.get("cache_miss_reason"))
         .or_else(|| diagnostics.get("cacheMissReason"))
         .filter(|v| !v.is_null())?;
 
@@ -462,6 +464,18 @@ pub fn parse_cache_miss_telemetry(body: &Value) -> Option<CacheMissTelemetry> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
+    // The provider owns this string. Never relay arbitrary diagnostic text to logs or cards.
+    let reason_type = match reason_type.as_str() {
+        "messages_changed"
+        | "tools_changed"
+        | "system_prompt_changed"
+        | "model_changed"
+        | "cache_expired"
+        | "cold_start"
+        | "prompt_changed"
+        | "cache_evicted" => reason_type,
+        _ => "unknown".to_owned(),
+    };
     Some(CacheMissTelemetry {
         message_id,
         reason_type,
@@ -536,6 +550,7 @@ fn empty_snapshot(used_tokens: u64) -> ThreadTokenUsageSnapshot {
         tool_uses: None,
         duration_ms: None,
         auto_compact_threshold: None,
+        cache_miss_cause: None,
         compacts_automatically: None,
         cost: None,
     }

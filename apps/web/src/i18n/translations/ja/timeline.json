@@ -1,4 +1,7 @@
 {
+  "timeline.autoReview.approved": "自動承認",
+  "timeline.autoReview.denied": "自動拒否",
+  "timeline.autoReview.escalated": "確認を依頼",
   "timeline.botSessionReset": "ボットセッションをリセットしました",
   "timeline.compactingFor": "{duration} 圧縮中",
   "timeline.contextCleared": "コンテキストをクリアしました",

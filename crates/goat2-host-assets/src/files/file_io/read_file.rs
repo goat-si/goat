@@ -277,6 +277,11 @@ pub(super) fn read_whole(
     if bytes.contains(&0) {
         return Err(FileFailure::BinaryFile);
     }
+    if got as u64 == size
+        && let Some(decoded) = preview::korean(&bytes)
+    {
+        return preview::render(&bytes, &decoded, relative, None, escaped_budget);
+    }
     // v1's decoder takes the BOM as a mark, not text.
     let bom = bytes.starts_with(BOM);
     let skip = if bom { BOM.len() } else { 0 };
@@ -470,6 +475,38 @@ pub(super) fn read_page(
     bytes.truncate(got);
     if bytes.contains(&0) {
         return Err(FileFailure::BinaryFile);
+    }
+    // A CP949 trail byte may itself be ASCII. Check the preceding byte before skipping
+    // detection, so a range cannot expose half a Korean syllable as an ASCII letter.
+    let maybe_trail = if size <= READ_MAX_BYTES
+        && offset > 0
+        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+    {
+        file.seek(SeekFrom::Start(offset - 1)).or_else(failed)?;
+        let mut previous = [0];
+        file.read_exact(&mut previous).or_else(failed)?;
+        !previous[0].is_ascii()
+    } else {
+        false
+    };
+    if size <= READ_MAX_BYTES && (maybe_trail || !bytes.is_ascii()) {
+        let mut full = Vec::new();
+        let source = if offset == 0 && got as u64 == size {
+            &bytes
+        } else {
+            file.rewind().or_else(failed)?;
+            full.resize(size as usize, 0);
+            if read_up_to(file, &mut full).or_else(failed)? != full.len() {
+                return Err(FileFailure::ChangedOnDisk);
+            }
+            &full
+        };
+        if let Some(decoded) = preview::korean(source) {
+            if !same_file_state(before, &file.metadata().or_else(failed)?) {
+                return Err(FileFailure::ChangedOnDisk);
+            }
+            return preview::render(source, &decoded, relative, Some(range), escaped_budget);
+        }
     }
     if bytes.first().is_some_and(|b| b & 0xc0 == 0x80) && splits_character(file, offset)? {
         // The offset is inside a valid character. A stray continuation byte is not: it decodes

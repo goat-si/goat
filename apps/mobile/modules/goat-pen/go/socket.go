@@ -3,6 +3,7 @@ package penbridge
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -138,8 +139,9 @@ func formatRelaySocketClose(code int, cause error) error {
 	return &relaySocketCloseError{code: code, reason: reason, cause: cause}
 }
 
-// Socket is a text-only WebSocket over a Pen stream.
+// Socket is a WebSocket over a Pen stream.
 type Socket struct {
+	speech          bool
 	conn            *websocket.Conn
 	stream          io.ReadWriteCloser
 	streamCloseCode func() (int, error)
@@ -330,7 +332,9 @@ func openSocketWithTimeout(ctx context.Context, stream io.ReadWriteCloser, host,
 		return nil, fmt.Errorf("penbridge: websocket handshake: %w", err)
 	}
 	c.SetReadLimit(maxReceiveBytes)
-	return newSocket(c, stream, sc.relayCloseError, writeTimeout), nil
+	socket := newSocket(c, stream, sc.relayCloseError, writeTimeout)
+	socket.speech = strings.HasPrefix(parsed.Path, "/ws/speech/")
+	return socket, nil
 }
 
 func (s *Socket) enqueueWrite(text string) (<-chan error, error) {
@@ -369,6 +373,24 @@ func (s *Socket) SendText(text string) error {
 		return err
 	}
 	return s.awaitWrite(res)
+}
+
+// SendSpeech sends an unframed PCM16 chunk only on the paired speech routes.
+// Binary frames on the machine protocol still require a negotiated schema.
+func (s *Socket) SendSpeech(encoded string) error {
+	const maxPCM = 16 * 1024
+	if !s.speech || len(encoded) == 0 || len(encoded) > base64.StdEncoding.EncodedLen(maxPCM) {
+		return errors.New("penbridge: invalid speech frame")
+	}
+	pcm, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(pcm) == 0 || len(pcm) > maxPCM || len(pcm)%2 != 0 {
+		return errors.New("penbridge: invalid PCM16")
+	}
+	result, err := s.enqueueMessage(string(pcm), true)
+	if err != nil {
+		return err
+	}
+	return s.awaitWrite(result)
 }
 
 func (s *Socket) awaitWrite(res <-chan error) error {

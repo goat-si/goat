@@ -265,6 +265,11 @@ impl std::fmt::Debug for AcpEngineFactory {
     }
 }
 
+struct UrlAttempt {
+    id: String,
+    turn_id: String,
+}
+
 enum Pending {
     Permission {
         responder: ValueResponder,
@@ -282,6 +287,8 @@ enum Pending {
     Elicitation {
         responder: ValueResponder,
         form: Option<QuestionForm>,
+        /// Only an in-turn URL with a unique wire id may wait after explicit consent.
+        url_attempt: Option<UrlAttempt>,
         /// Legacy `session/elicitation` methods answer with the response nested in `action`.
         nested: bool,
     },
@@ -470,6 +477,7 @@ struct State {
     request_counter: u64,
     ordinal: u32,
     pending: HashMap<String, Pending>,
+    url_completions: url_completion::UrlCompletions,
     modes: Option<ModeState>,
     config_options: Vec<Value>,
     setup: SessionSetup,
@@ -702,6 +710,7 @@ mod support;
 #[cfg(test)]
 mod test_support;
 mod turn;
+mod url_completion;
 
 use idle::*;
 use launch::*;
@@ -720,5 +729,7 @@ mod external_mcp_redaction_tests;
 mod outliving_tests;
 #[cfg(test)]
 mod protocol_v2_tests;
+#[cfg(test)]
+mod url_completion_tests;
 #[cfg(test)]
 mod workspace_trust_tests;

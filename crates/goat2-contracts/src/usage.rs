@@ -143,6 +143,10 @@ pub struct ThreadTokenUsageSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub compacts_automatically: Option<bool>,
+    /// Provider-reported diagnostic for this request only. Never includes free-form text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cache_miss_cause: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cost: Option<TokenUsageCost>,

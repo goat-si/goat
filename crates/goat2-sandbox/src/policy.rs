@@ -18,9 +18,7 @@ pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 /// Exact environment variable names (matched ASCII case-insensitively) that can
 /// inject code into dynamic linkers, shells, or language runtimes.
 const FORBIDDEN_ENV_KEYS: &[&str] = &[
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-    "LD_AUDIT",
+    "GIT_SSH_COMMAND",
     "BASH_ENV",
     "ENV",
     "IFS",
@@ -37,7 +35,7 @@ const FORBIDDEN_ENV_KEYS: &[&str] = &[
 ];
 
 /// Forbidden environment key prefixes (matched ASCII case-insensitively).
-const FORBIDDEN_ENV_PREFIXES: &[&str] = &["GOAT2_SANDBOX_", "DYLD_"];
+const FORBIDDEN_ENV_PREFIXES: &[&str] = &["GOAT2_SANDBOX_", "LD_", "DYLD_"];
 
 fn default_policy_version() -> u32 {
     POLICY_VERSION
@@ -341,7 +339,7 @@ impl SandboxPolicy {
             if key.is_empty() || key.contains('=') || key.contains('\0') || value.contains('\0') {
                 continue;
             }
-            if is_dangerous_env_key(key) {
+            if is_dangerous_inherited_env_key(key) {
                 continue;
             }
             if self.env.scrub_all && !self.env.allow_keys.iter().any(|allowed| allowed == key) {
@@ -358,9 +356,14 @@ impl SandboxPolicy {
     }
 }
 
-/// Returns `true` if `key` is a dangerous dynamic-loader, runtime-injection, or
-/// sandbox-control environment variable name.
+/// Command overrides must never replace the host's executable search path.
 pub fn is_dangerous_env_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("PATH") || is_dangerous_inherited_env_key(key)
+}
+
+/// Keys forbidden even when inherited from the host. Inherited PATH remains
+/// subject to the policy allowlist and POSIX executable lookup checks.
+pub fn is_dangerous_inherited_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     if FORBIDDEN_ENV_KEYS.contains(&upper.as_str()) {
         return true;
@@ -373,7 +376,7 @@ pub fn is_dangerous_env_key(key: &str) -> bool {
         .any(|prefix| upper.starts_with(prefix))
 }
 
-fn validate_env_key(key: &str) -> Result<(), SandboxError> {
+fn validate_env_key(key: &str, forbidden: fn(&str) -> bool) -> Result<(), SandboxError> {
     if key.is_empty() {
         return Err(SandboxError::InvalidEnvKey {
             key: key.to_string(),
@@ -392,10 +395,10 @@ fn validate_env_key(key: &str) -> Result<(), SandboxError> {
             reason: "environment key must not contain NUL bytes",
         });
     }
-    if is_dangerous_env_key(key) {
+    if forbidden(key) {
         return Err(SandboxError::InvalidEnvKey {
             key: key.to_string(),
-            reason: "dangerous loader or runtime injection environment key is forbidden",
+            reason: "unsafe environment key for this sandbox policy",
         });
     }
     Ok(())
@@ -403,10 +406,10 @@ fn validate_env_key(key: &str) -> Result<(), SandboxError> {
 
 fn validate_env_policy(env: &EnvPolicy) -> Result<(), SandboxError> {
     for key in &env.allow_keys {
-        validate_env_key(key)?;
+        validate_env_key(key, is_dangerous_inherited_env_key)?;
     }
     for (key, value) in &env.set {
-        validate_env_key(key)?;
+        validate_env_key(key, is_dangerous_env_key)?;
         if value.contains('\0') {
             return Err(SandboxError::InvalidEnvValue {
                 key: key.clone(),
@@ -973,3 +976,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod env_tests;

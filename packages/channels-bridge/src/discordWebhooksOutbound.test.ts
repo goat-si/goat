@@ -346,3 +346,26 @@ describe("Managed Discord interactions webhook & outbound relay", () => {
     ]);
   });
 });
+
+it("relays Discord DM refusals and rounded retry delays on both outbound paths", async () => {
+  const ctx = await createBridgeTestContext();
+  const tok = await ctx.mintHostToken({ accountId: "acct_d", sub: "acct_d", nodeId: "node_d" });
+  await claimChannelBinding(ctx.db, "discord", "G_OWNED", "acct_d", "node_d", "conn_d", ctx.nowSec);
+  await connectHostWs(ctx, tok);
+  ctx.setFetchMock(async (input) => {
+    if (String(input).endsWith("/channels/CH_OWNED")) {
+      return Response.json({ id: "CH_OWNED", guild_id: "G_OWNED", type: 0 });
+    }
+    return Response.json({ code: 40003, retry_after: 7.25 }, { status: 400 });
+  });
+  for (const target of [
+    { guildId: "G_OWNED", channelId: "CH_OWNED" },
+    { action: "send_interaction_followup", externalScopeId: "G_OWNED", interactionToken: "interaction-fixture-01" },
+  ]) {
+    const res = await postAuthedJson(ctx, "/v1/channels/discord/send", tok, { ...target, content: "hello" });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({
+      error: "discord_upstream_error", upstreamCode: 40003, retryAfterSecs: 8,
+    });
+  }
+});

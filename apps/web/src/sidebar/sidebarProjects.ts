@@ -188,7 +188,9 @@ export function sidebarProjectGroupsOf(
   const sortOrder = isProjectGroupingSettings(options)
     ? (fallback?.sortOrder ?? DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder)
     : (options?.sortOrder ?? fallback?.sortOrder ?? DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder);
-  const cards = isProjectGroupingSettings(options) ? undefined : options?.cards;
+  // Manual order depends only on the projects and grouping preferences. Retain the
+  // cached copy (and its row lookup) across local and relayed card revisions.
+  const cards = sortOrder === "manual" || isProjectGroupingSettings(options) ? undefined : options?.cards;
   const overridesKey = serializeGroupingOverrides(grouping.sidebarProjectGroupingOverrides);
   const hit = groupCache.get(projects);
   if (

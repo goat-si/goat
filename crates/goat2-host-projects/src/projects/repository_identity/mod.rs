@@ -68,7 +68,54 @@ static PROBES: LazyLock<ProbeSlots> = LazyLock::new(|| ProbeSlots::new(MAX_OUTST
 /// with a check still running is not checked again, and with every slot taken a read fails at once.
 /// The thread is a plain detached one, so stuck checks never take Tokio's blocking pool from other
 /// work nor hold a runtime's shutdown.
+#[cfg(test)]
 pub(crate) async fn probe_dir(slots: &ProbeSlots, path: &Path) -> Result<bool, ResolveFailed> {
+    probe_workspace(slots, path)
+        .await
+        .map(|w| !matches!(w, Workspace::Missing))
+}
+
+enum Workspace {
+    Missing,
+    GitOrPlain,
+    Jujutsu(std::path::PathBuf),
+}
+
+fn marker(path: &Path) -> Result<Option<std::fs::FileType>, ResolveFailed> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta.file_type())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(ResolveFailed),
+    }
+}
+
+// Nearest marker wins. A colocated workspace uses Git. Never follow .jj metadata links,
+// invoke jj (which may snapshot), or borrow an enclosing Git repository's remote.
+fn workspace(path: &Path) -> Result<Workspace, ResolveFailed> {
+    if !path.is_dir() {
+        return Ok(Workspace::Missing);
+    }
+    let real = std::fs::canonicalize(path).map_err(|_| ResolveFailed)?;
+    for (depth, dir) in real.ancestors().enumerate() {
+        if depth >= 128 {
+            return Err(ResolveFailed);
+        }
+        if marker(&dir.join(".git"))?.is_some() {
+            break;
+        }
+        let jj = dir.join(".jj");
+        if marker(&jj)?.is_some_and(|t| t.is_dir())
+            && marker(&jj.join("repo"))?.is_some_and(|t| t.is_dir() || t.is_file())
+        {
+            return Ok(Workspace::Jujutsu(
+                goat2_engine_api::verbatim::plain_path(dir).into_owned(),
+            ));
+        }
+    }
+    Ok(Workspace::GitOrPlain)
+}
+
+async fn probe_workspace(slots: &ProbeSlots, path: &Path) -> Result<Workspace, ResolveFailed> {
     {
         let mut outstanding = slots.outstanding.lock().unwrap_or_else(|e| e.into_inner());
         if outstanding.len() >= slots.max || !outstanding.insert(path.to_path_buf()) {
@@ -83,12 +130,12 @@ pub(crate) async fn probe_dir(slots: &ProbeSlots, path: &Path) -> Result<bool, R
         .spawn(move || {
             #[cfg(test)]
             stuck_probe::wait(&probe);
-            let is_dir = probe.is_dir();
+            let result = workspace(&probe);
             outstanding
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&probe);
-            let _ = tx.send(is_dir);
+            let _ = tx.send(result);
         });
     if spawned.is_err() {
         slots
@@ -99,7 +146,7 @@ pub(crate) async fn probe_dir(slots: &ProbeSlots, path: &Path) -> Result<bool, R
         return Err(ResolveFailed);
     }
     match tokio::time::timeout(PROBE_TIMEOUT, rx).await {
-        Ok(Ok(is_dir)) => Ok(is_dir),
+        Ok(Ok(result)) => result,
         _ => Err(ResolveFailed),
     }
 }
@@ -136,8 +183,14 @@ pub async fn resolve_main_checkout(
     git: &Git,
     cwd: &Path,
 ) -> Result<Option<goat2_contracts::CardCheckout>, ResolveFailed> {
-    if !probe_dir(&PROBES, cwd).await? {
-        return Ok(None);
+    match probe_workspace(&PROBES, cwd).await? {
+        Workspace::Missing => return Ok(None),
+        Workspace::Jujutsu(root) => {
+            return Ok(Some(goat2_contracts::CardCheckout {
+                main_root: Some(root.to_str().ok_or(ResolveFailed)?.to_owned()),
+            }));
+        }
+        Workspace::GitOrPlain => {}
     }
     let out = git
         .run(
@@ -235,17 +288,17 @@ pub async fn resolve_repository_identity(
 ) -> Result<Option<RepositoryIdentity>, ResolveFailed> {
     // The existence check is a filesystem call: never on an async worker, bounded, and a folder
     // that does not answer fails this read instead of holding the host ([probe_dir]).
-    if !probe_dir(&PROBES, cwd).await? {
-        return Ok(None);
-    }
     resolve_repository_identity_probed(git, cwd).await
 }
 
-/// Read an identity after the caller has already probed the folder.
+/// Recheck the workspace boundary before running Git, including after checkout resolution.
 pub async fn resolve_repository_identity_probed(
     git: &Git,
     cwd: &Path,
 ) -> Result<Option<RepositoryIdentity>, ResolveFailed> {
+    if !matches!(probe_workspace(&PROBES, cwd).await?, Workspace::GitOrPlain) {
+        return Ok(None);
+    }
     let run = |operation: &'static str, dir: &Path, args: &'static [&'static str]| {
         let dir = dir.to_path_buf();
         async move {

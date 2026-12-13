@@ -3,6 +3,8 @@
   "editFromHere.forkUnavailableFirstMessage": "Недоступно для первого сообщения",
   "editFromHere.forking": "Создание ответвления…",
   "editFromHere.menuLabel": "Изменить отсюда",
+  "editFromHere.restoreAndEdit": "Восстановить файлы и открыть запрос для правки",
   "editFromHere.restoreFiles": "Восстановить файлы в этом треде",
-  "editFromHere.restoreFilesSubtitle": "Перезаписывает только файлы, разговор сохраняется"
+  "editFromHere.restoreFilesSubtitle": "Перезаписывает только файлы, разговор сохраняется",
+  "editFromHere.revert": "Вернуться к этому месту"
 }

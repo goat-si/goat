@@ -139,3 +139,114 @@ fn wayland_sessions_wait_for_the_portal_and_gnome_50_is_unavailable() {
     assert_eq!(gnome50.session, St::ActionNeeded);
     assert_eq!(gnome50.capture, St::Unavailable);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_display_driver_denial_overrides_a_present_x_display() {
+    let runtime = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut env = vec![
+        ("DISPLAY".into(), "localhost:10.0".into()),
+        (
+            "XDG_RUNTIME_DIR".into(),
+            runtime.path().to_string_lossy().into_owned(),
+        ),
+        (
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            "unix:path=/unused".into(),
+        ),
+    ];
+    for mixed in [false, true] {
+        if mixed {
+            env.push(("WAYLAND_DISPLAY".into(), "wayland-1".into()));
+        }
+        for x11 in [Some(false), Some(true), None] {
+            let status = LinuxPermissionStatus {
+                x11,
+                wayland_enabled: Some(false),
+                atspi: Some(true),
+                ..Default::default()
+            };
+            let diag = probe_linux_preflight_from_env(
+                &env,
+                None,
+                None,
+                Some(&status),
+                None,
+                Some(true),
+                None,
+                None,
+            );
+            if x11 == Some(false) {
+                assert_eq!(diag.blocking_code, Some("display_unavailable"));
+                let checks = diag.linux_session.unwrap();
+                assert_eq!(checks.session, St::ActionNeeded);
+                assert_eq!(checks.capture, St::Unavailable);
+                assert_eq!(checks.input, St::Unavailable);
+                assert_eq!(checks.atspi, St::Ready);
+                assert!(diag.next_step.unwrap().contains("XAUTHORITY"));
+            } else {
+                assert!(!diag.has_blocking());
+            }
+        }
+    }
+}
+
+#[test]
+fn linux_display_mismatch_cannot_show_ready_input_or_capture() {
+    let checks = session(&LinuxPreflightSnapshot {
+        xdg_session_type: s("wayland"),
+        uinput_writable: Some(true),
+        ..gnome_x11()
+    });
+    assert_eq!(checks.session, St::ActionNeeded);
+    assert_eq!(checks.capture, St::Unavailable);
+    assert_eq!(checks.input, St::Unavailable);
+    let step = linux_preflight_next_step("display_unavailable");
+    for term in ["unset", "restart", "XAUTHORITY"] {
+        assert!(step.contains(term), "{step}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_display_native_portal_and_atspi_are_independent() {
+    use std::os::unix::fs::PermissionsExt;
+    let runtime = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let env = [
+        (
+            "XDG_RUNTIME_DIR".into(),
+            runtime.path().to_string_lossy().into_owned(),
+        ),
+        (
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            "unix:path=/unused".into(),
+        ),
+        ("WAYLAND_DISPLAY".into(), "wayland-1".into()),
+    ];
+    for (portal, expected) in [(None, St::Waiting), (Some(false), St::ActionNeeded)] {
+        let status = LinuxPermissionStatus {
+            x11: Some(false),
+            wayland: Some(true),
+            wayland_enabled: Some(true),
+            atspi: Some(true),
+            portal_capture: portal,
+            ..Default::default()
+        };
+        let diag =
+            probe_linux_preflight_from_env(&env, None, None, Some(&status), None, None, None, None);
+        assert!(!diag.has_blocking());
+        assert_eq!(
+            diag.advisory_notes
+                .iter()
+                .any(|s| s.contains("ScreenCast portal")),
+            portal == Some(false)
+        );
+        let checks = diag.linux_session.unwrap();
+        assert_eq!(checks.atspi, St::Ready);
+        assert_eq!(checks.capture, expected);
+        assert_eq!(checks.input, St::Waiting);
+    }
+}

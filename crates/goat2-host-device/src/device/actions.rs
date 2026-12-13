@@ -38,15 +38,40 @@ pub(crate) fn validate_app_id(app_id: &str) -> Result<(), DeviceError> {
 }
 
 pub(crate) fn validate_open_url(raw: &str) -> Result<(), DeviceError> {
-    if raw.is_empty()
-        || raw.len() > 4096
-        || raw.starts_with('-')
-        || raw.bytes().any(|b| b.is_ascii_control())
+    let invalid = || {
+        DeviceError::invalid_input(
+            "Use an absolute https:// or http:// URL with a host and no credentials, whitespace or control characters.",
+        )
+    };
+    // The device receives the original string. Reject forms that the URL parser would
+    // silently repair, including missing slashes, empty userinfo and backslashes.
+    if raw.len() > 4096
+        || raw.contains('\\')
+        || raw.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err(DeviceError::invalid_input("Invalid URL for openUrl action"));
+        return Err(invalid());
     }
-    url::Url::parse(raw)
-        .map_err(|_| DeviceError::invalid_input("URL must include a valid scheme"))?;
+    let (scheme, rest) = raw.split_once("://").ok_or_else(invalid)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if !(scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        || authority.is_empty()
+        || authority.contains(['@', '%'])
+        || authority.ends_with(':')
+    {
+        return Err(invalid());
+    }
+    // Escaped spaces in paths and queries are fine. Invalid escapes and encoded
+    // ASCII controls (including CR/LF) are not.
+    for escape in rest.split('%').skip(1) {
+        let byte = escape.get(..2).and_then(|s| u8::from_str_radix(s, 16).ok());
+        if byte.is_none_or(|b| b.is_ascii_control()) {
+            return Err(invalid());
+        }
+    }
+    let url = url::Url::parse(raw).map_err(|_| invalid())?;
+    if !url.has_host() || !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid());
+    }
     Ok(())
 }
 
@@ -625,5 +650,88 @@ mod no_fork_tests {
             missing.contains("No such file or directory"),
             "unexpected error: {missing}"
         );
+    }
+}
+
+#[cfg(test)]
+mod phone_guard_tests {
+    use super::*;
+
+    #[test]
+    fn open_url_accepts_absolute_web_links() {
+        for raw in [
+            "https://example.org",
+            "hTtP://localhost:8080/a%20b?x=1&y=2",
+            "HTTPS://[::1]:443/path/@name?email=a@b.example#part",
+            "https://예시.한국/검색?q=한글",
+        ] {
+            assert!(validate_open_url(raw).is_ok(), "{raw}");
+        }
+        assert!(validate_open_url(&format!("https://a/{}", "a".repeat(4086))).is_ok());
+    }
+
+    #[test]
+    fn open_url_rejects_non_web_schemes_and_ambiguous_input_without_echoing_it() {
+        let mut accepted = Vec::new();
+        for raw in [
+            "intent://example",
+            "android-app://example",
+            "file:///example",
+            "javascript:void(0)",
+            "data:text/plain,example",
+            "tel:123",
+            "sms:123",
+            "content://example",
+            "vbscript:example",
+            "ftp://example",
+            "mailto:a@example.org",
+            "InTeNt://example",
+            "JaVaScRiPt:void(0)",
+            "custom://example",
+            "",
+            "//example.org",
+            "http:example.org",
+            "https:/example.org",
+            "https:///example.org",
+            "https://?q=x",
+            "https://#example",
+            "https://:443",
+            "https://example.org:99999",
+            "https://example.org:",
+            "https://[bad]",
+            " https://example.org",
+            "https://example.org ",
+            "http s://example.org",
+            "https://example.org/a b",
+            "https://example.org/\u{00a0}",
+            "https://example.org/\u{85}",
+            "https://example.org/\r\nx",
+            "https://example.org/\0",
+            "htt\tps://example.org",
+            "https://example.org/%0d%0A",
+            "https://example.org/?a=%09",
+            "https://user:private@example.org",
+            "http://user@example.org",
+            "https://@example.org",
+            "https://:@example.org",
+            "https://a%40b@example.org",
+            "https://a%40example.org",
+            "https://example.org\\@other.org",
+            "https:\\\\example.org",
+            &format!("https://a/{}", "a".repeat(4087)),
+        ] {
+            match validate_open_url(raw) {
+                Ok(()) => accepted.push(raw.to_owned()),
+                Err(err) => {
+                    assert_eq!(err.code, "invalid_input");
+                    assert!(!err.retryable);
+                    assert!(!err.message.contains("private"));
+                    if !err.message.contains("https://") {
+                        accepted.push("missing web URL guidance".into());
+                    }
+                }
+            }
+        }
+        assert!(accepted.is_empty(), "incorrect URL results: {accepted:?}");
     }
 }

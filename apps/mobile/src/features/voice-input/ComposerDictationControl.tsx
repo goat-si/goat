@@ -258,7 +258,7 @@ function VoiceActionButton(props: {
   readonly icon: AppSymbolName;
   readonly loading?: boolean;
   readonly onPress: () => void;
-  readonly variant?: "plain" | "primary";
+  readonly variant?: "plain" | "primary" | "subtle";
 }) {
   const variant = props.variant ?? "plain";
   const loadingVisibility = useSharedValue(props.loading ? 1 : 0);
@@ -280,7 +280,7 @@ function VoiceActionButton(props: {
       <View
         className={cn(
           "items-center justify-center",
-          variant === "primary"
+          variant !== "plain"
             ? props.size === "large"
               ? "size-[44px] rounded-full bg-subtle"
               : "size-[30px] rounded-full bg-subtle"
@@ -427,7 +427,7 @@ export function ComposerDictationPrimaryAction(props: {
         icon="checkmark"
         loading={!props.presentation.confirmationEnabled}
         onPress={props.onConfirm}
-        variant="primary"
+        variant="subtle"
       />
     );
   }

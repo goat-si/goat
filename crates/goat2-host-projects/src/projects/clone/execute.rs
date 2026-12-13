@@ -33,7 +33,7 @@ pub(in crate::projects) fn admit_clone(
         .map(|u| u.as_str().trim().to_owned())
         .filter(|u| !u.is_empty());
     let remote_url = match remote_url {
-        Some(url) => url,
+        Some(url) => super::remote_url::operational_url(&url),
         None if input.provider.is_some() && input.repository.is_some() => {
             return Err(CloneError::new(
                 "Looking up a repository by provider and name needs the forge module, which is not in this build yet; pass its clone URL instead.",

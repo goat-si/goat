@@ -67,6 +67,7 @@ type ActivityOrder = Exclude<SidebarProjectSortOrder, "manual">;
 interface ActivityIndex {
   cards: WeakRef<Cards>;
   order: ActivityOrder;
+  groupKeyByProjectRef: ReadonlyMap<string, string>;
   membership: Map<string, string>;
   heaps: Map<string, ActivityHeap>;
   groups: SidebarProjectSnapshot[];
@@ -82,8 +83,6 @@ export function sortProjectSnapshots(
   remoteCardGroupOf: (card: Goat2SidebarCard, groups: readonly SidebarProjectSnapshot[]) => SidebarProjectSnapshot | null,
 ): SidebarProjectSnapshot[] {
   if (sortOrder === "manual") return [...projects];
-  const groupKeyByProjectRef = new Map<string, string>(projects.flatMap((project) =>
-    project.memberProjectRefs.map((ref) => [`${ref.environmentId}\0${ref.projectId}`, project.projectKey] as const)));
   let entries = activityCache.get(projects);
   if (!entries) { entries = []; activityCache.set(projects, entries); }
   let index: ActivityIndex | undefined;
@@ -97,30 +96,49 @@ export function sortProjectSnapshots(
       if (keys) { index = candidate; changes = keys; break; }
     }
   }
-  const current = index ?? { cards: new WeakRef(cards ?? {}), order: sortOrder, membership: new Map<string, string>(), heaps: new Map<string, ActivityHeap>(), groups: [] };
+  const current: ActivityIndex = index ?? {
+    cards: new WeakRef(cards ?? {}),
+    order: sortOrder,
+    groupKeyByProjectRef: new Map(projects.flatMap((project) =>
+      project.memberProjectRefs.map((ref) => [`${ref.environmentId}\0${ref.projectId}`, project.projectKey] as const))),
+    membership: new Map(),
+    heaps: new Map(),
+    groups: [],
+  };
+  // Capture each affected project's maximum before its first mutation. A move
+  // touches both heaps and a batch can change the same heap more than once.
+  const previousMaxima = index ? new Map<string, number | undefined>() : null;
+  const remember = (group: string, heap: ActivityHeap) => {
+    if (previousMaxima && !previousMaxima.has(group)) previousMaxima.set(group, heap.maximum);
+  };
   const update = (key: string, card: Goat2SidebarCard | undefined) => {
     const old = current.membership.get(key);
     if (old !== undefined) {
       const oldHeap = current.heaps.get(old);
       if (!oldHeap) throw new Error("Missing project activity heap");
+      remember(old, oldHeap);
       oldHeap.remove(key);
       current.membership.delete(key);
     }
     if (!card || card.kind === "bot" || card.archivedAt !== null || card.sideChatOf || card.pinnedAt != null) return;
     const group = card.machine ? remoteCardGroupOf(card, projects)?.projectKey : card.projectId === null
-      ? undefined : groupKeyByProjectRef.get(`${GOAT2_ENVIRONMENT_ID}\0${card.projectId}`);
+      ? undefined : current.groupKeyByProjectRef.get(`${GOAT2_ENVIRONMENT_ID}\0${card.projectId}`);
     if (!group) return;
     const typed = card as CardWithTimestamps;
     const timestamp = getThreadSortTimestamp({ createdAt: typed.createdAt ?? typed.updatedAt, updatedAt: typed.updatedAt, latestUserMessageAt: typed.latestUserMessageAt ?? null }, sortOrder);
     let heap = current.heaps.get(group);
     if (!heap) { heap = new ActivityHeap(); current.heaps.set(group, heap); }
+    remember(group, heap);
     heap.set(key, timestamp); current.membership.set(key, group);
   };
   if (!index) {
     if (cards) for (const [key, card] of Object.entries(cards)) update(key, card);
-  } else if (cards && changes) {
+  } else if (cards && changes && previousMaxima) {
     for (const key of changes) update(key, cards[key]);
     current.cards = new WeakRef(cards);
+    if (Array.from(previousMaxima).every(([key, maximum]) => current.heaps.get(key)?.maximum === maximum)) {
+      return current.groups;
+    }
   }
   const groups = projects.map((project) => ({ project, timestamp: current.heaps.get(project.projectKey)?.maximum ??
     (sortOrder === "created_at" ? toSortableTimestamp(project.createdAt) : toSortableTimestamp(project.updatedAt ?? project.createdAt)) ?? Number.NEGATIVE_INFINITY }))
@@ -128,6 +146,8 @@ export function sortProjectSnapshots(
       const byTimestamp = right.timestamp === left.timestamp ? 0 : right.timestamp > left.timestamp ? 1 : -1;
       return byTimestamp || left.project.title.localeCompare(right.project.title) || left.project.projectKey.localeCompare(right.project.projectKey);
     }).map(({ project }) => project);
+  // A new maximum can still leave the project in the same position.
+  if (index && groups.every((group, i) => group === current.groups[i])) return current.groups;
   current.groups = groups;
   if (cards && !entries.includes(current)) {
     entries = entries.filter((entry) => entry.cards.deref() !== undefined);

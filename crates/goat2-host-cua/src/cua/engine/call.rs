@@ -22,6 +22,14 @@ impl CuaAppEngine {
         if skip_end_read {
             return Ok(tracker.finish(None));
         }
+        #[cfg(target_os = "linux")]
+        if self.linux_display_refusal().is_some()
+            || self
+                .restart_driver
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Ok(tracker.finish(None));
+        }
         let Some(driver) = inner.driver.as_ref().filter(|d| !d.is_connection_lost()) else {
             return Ok(tracker.finish(None));
         };
@@ -200,6 +208,10 @@ impl CuaAppEngine {
         // (owner 2026-12-03: a paused list_windows waited 15 s for its deadline).
         if method != AppMethod::EndForeground {
             self.hold_while_paused(inner, &ctx).await?;
+            #[cfg(target_os = "linux")]
+            if let Some(error) = self.linux_display_refusal() {
+                return Err(error);
+            }
         }
         if self
             .restart_driver

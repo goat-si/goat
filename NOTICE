@@ -45,3 +45,12 @@ openraft — https://github.com/databendlabs/openraft
   crates/goat2-control store, network and timing code is adapted from openraft v0.10.1 examples
   (log-mem, sm-mem, utils/append_reply, network-v2-http, raft-kv-memstore). MIT OR Apache-2.0,
   Copyright the openraft authors.
+
+Cua — https://github.com/trycua/cua
+  The vendored protocol contract crate (vendor/cua-driver-contract/), cursor motion modules in
+  packages/agent-cursor/src/motion/, and the bundled cua-driver computer-use driver
+  (https://github.com/goat-si/goat-cu, a fork of trycua/cua) include MIT-licensed code derived
+  from Cua.
+  MIT License, Copyright (c) 2025 Cua AI, Inc.
+  Full license text: LICENSES/Cua-MIT.txt, vendor/cua-driver-contract/LICENSE.md, and
+  packages/agent-cursor/src/motion/LICENSE.

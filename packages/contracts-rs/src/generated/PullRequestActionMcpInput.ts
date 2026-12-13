@@ -11,4 +11,8 @@ export type PullRequestActionMcpInput = { threadId?: ThreadId, url?: string, rep
 /**
  * Full 40- or 64-hex head from `pull_request.read`.
  */
-headSha?: string, mergeMethod?: PullRequestMergeMethod, body?: string, labels?: Array<string>, reviewers?: Array<PullRequestMcpReviewer>, clientRequestId: string, };
+headSha?: string,
+/**
+ * Stack actions name both branches and the current child base explicitly.
+ */
+headRefName?: string, expectedBaseRefName?: string, parentRefName?: string, parentNumber?: number, parentHeadSha?: string, mergeMethod?: PullRequestMergeMethod, body?: string, labels?: Array<string>, reviewers?: Array<PullRequestMcpReviewer>, clientRequestId: string, };

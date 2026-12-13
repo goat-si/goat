@@ -182,8 +182,8 @@ fn durable_user_decision_appends_markdown_shard_with_provenance_and_observed_dat
         std::fs::read_to_string(dir.path().join("episodic/2026-12-02/home-mac.md")).unwrap();
     assert!(shard.starts_with("# Episodic Log — 2026-12-02 (device: home-mac)\n"));
     assert!(shard.contains("## 14:22 UTC · thread:t_88a1 · project:goat2\n"));
-    assert!(shard.contains("src:user observed:2026-12-02 scope:shared -->"));
-    assert!(shard.contains("src:assistant observed:2026-12-02 scope:shared -->"));
+    assert!(shard.contains("src:user observed:2026-12-02 scope:project -->"));
+    assert!(shard.contains("src:assistant observed:2026-12-02 scope:project -->"));
     assert!(shard.contains("hotchpotch/bekko-embedding-v1-a8m"));
     assert!(shard.contains("앞으로 메모리 저장소는 항상 마크다운 파일 기준으로 사용한다."));
     assert!(shard.contains(

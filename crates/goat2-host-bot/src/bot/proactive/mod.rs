@@ -9,6 +9,9 @@ pub mod scheduler;
 pub mod store;
 #[cfg(test)]
 mod tests;
+mod unanswered;
+#[cfg(test)]
+mod unanswered_tests;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

@@ -131,9 +131,9 @@ macro_rules! client_frame_workspace_turns {
             /// [crate::limits::WORKSPACE_FILE_PATH_MAX_UTF16] UTF-16 units (serde is authoritative: the JSON
             /// Schema's `maxLength` counts code points, an accepted residual). `range` (new) reads one page.
             /// Answer: `command_result` with `workspaceFile`; a refusal's `error.reason` is a v1
-            /// `ProjectFileFailure` tag (see [CommandError]). As v1: a binary file (a NUL byte) is refused
-            /// with `binary_file`; text that is not UTF-8 is answered, decoded lossily, with
-            /// `textFormat.encoding` `unsupported`. The answer always fits one frame: the host ends
+            /// `ProjectFileFailure` tag (see [CommandError]). Binary and undecodable content is refused
+            /// with `error.details.non_text_reason`. Recognized EUC-KR/CP949 previews have read-only
+            /// `textFormat.encoding` `unsupported` and original byte offsets. To fit one frame the host ends
             /// `contents` early (`truncated`, `nextOffset` = the next unread byte) rather than exceed it, and
             /// refuses with `payload_too_large` when the request id leaves no room for any text. The
             /// `clientRequestId` is reserved with these arguments (another command or other arguments on it

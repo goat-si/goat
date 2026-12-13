@@ -15,7 +15,7 @@ use crate::attachments::{MultipartField, MultipartFile, build_multipart_form_dat
 
 use super::SecretToken;
 use super::format::{allowed_mentions_none, encode_reaction_emoji};
-use super::rate_limit::{DISCORD_DEFAULT_RETRY_AFTER_MS, DiscordRateLimiter, parse_seconds_to_ms};
+use super::rate_limit::{DiscordRateLimiter, parse_seconds_to_ms};
 
 /// Canonical Discord REST API v10 base URL.
 pub const DISCORD_API_BASE_URL: &str = "https://discord.com/api/v10";
@@ -342,6 +342,48 @@ impl DiscordRestClient {
         self.handle_non_write_response(route_key, resp).await
     }
 
+    // Only an explicit refusal is safe to retry. Discord's DM creation limit can be
+    // returned as a 400/403, without a rate-limit bucket or a Retry-After header.
+    fn retry_delay(
+        &self,
+        route: &str,
+        status: StatusCode,
+        headers: &reqwest::header::HeaderMap,
+        body: &str,
+    ) -> Option<u64> {
+        if !status.is_client_error() {
+            return None;
+        }
+        let error = serde_json::from_str::<DiscordErrorBody>(body).ok();
+        let delay = error
+            .as_ref()
+            .and_then(|e| e.retry_after)
+            .and_then(|seconds| parse_seconds_to_ms(&seconds.to_string()));
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            let global = error.and_then(|e| e.global).unwrap_or(false);
+            return Some(
+                self.rate_limiter
+                    .record_429(route, headers, delay, global)
+                    .max(1),
+            );
+        }
+        if !matches!(status, StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN)
+            || error?.code != Some(40003)
+        {
+            return None;
+        }
+        let limits = super::rate_limit::DiscordRateLimitHeaders::from_headers(headers);
+        Some(
+            delay
+                .into_iter()
+                .chain(limits.retry_after_ms)
+                .chain(limits.reset_after_ms)
+                .filter(|delay| *delay > 0)
+                .max()
+                .unwrap_or(super::outbox_store::DISCORD_OUTBOX_MAX_BACKOFF_MS),
+        )
+    }
+
     async fn handle_non_write_response<T: for<'de> Deserialize<'de>>(
         &self,
         route_key: &str,
@@ -355,16 +397,7 @@ impl DiscordRestClient {
             .await
             .map_err(|err| DiscordRestError::Network(err.without_url().to_string()))?;
 
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            let parsed = serde_json::from_str::<DiscordErrorBody>(&body).ok();
-            let body_retry = parsed
-                .as_ref()
-                .and_then(|b| b.retry_after)
-                .and_then(|s| parse_seconds_to_ms(&s.to_string()));
-            let is_global = parsed.as_ref().and_then(|b| b.global).unwrap_or(false);
-            let retry_after_ms = self
-                .rate_limiter
-                .record_429(route_key, &headers, body_retry, is_global);
+        if let Some(retry_after_ms) = self.retry_delay(route_key, status, &headers, &body) {
             return Err(DiscordRestError::RateLimited { retry_after_ms });
         }
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
@@ -423,21 +456,10 @@ impl DiscordRestClient {
             };
         }
 
-        let err_body = serde_json::from_str::<DiscordErrorBody>(&body).ok();
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            let body_retry = err_body
-                .as_ref()
-                .and_then(|b| b.retry_after)
-                .and_then(|s| parse_seconds_to_ms(&s.to_string()));
-            let is_global = err_body.as_ref().and_then(|b| b.global).unwrap_or(false);
-            let retry_after_ms = self
-                .rate_limiter
-                .record_429(route_key, &headers, body_retry, is_global);
+        if let Some(retry_after_ms) = self.retry_delay(route_key, status, &headers, &body) {
             return SendOutcome::Retryable {
                 message: extract_error_message(&body, status),
-                retry_after_ms: retry_after_ms
-                    .max(1)
-                    .max(DISCORD_DEFAULT_RETRY_AFTER_MS.min(retry_after_ms)),
+                retry_after_ms,
             };
         }
 
@@ -453,7 +475,9 @@ impl DiscordRestClient {
 
         SendOutcome::Permanent {
             status: status.as_u16(),
-            code: err_body.and_then(|b| b.code),
+            code: serde_json::from_str::<DiscordErrorBody>(&body)
+                .ok()
+                .and_then(|b| b.code),
             message: extract_error_message(&body, status),
         }
     }
@@ -872,16 +896,7 @@ impl DiscordRestClient {
             return Ok(());
         }
         let body = resp.text().await.unwrap_or_default();
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            let parsed = serde_json::from_str::<DiscordErrorBody>(&body).ok();
-            let body_retry = parsed
-                .as_ref()
-                .and_then(|b| b.retry_after)
-                .and_then(|s| parse_seconds_to_ms(&s.to_string()));
-            let is_global = parsed.as_ref().and_then(|b| b.global).unwrap_or(false);
-            let retry_after_ms = self
-                .rate_limiter
-                .record_429(route_key, &headers, body_retry, is_global);
+        if let Some(retry_after_ms) = self.retry_delay(route_key, status, &headers, &body) {
             return Err(DiscordRestError::RateLimited { retry_after_ms });
         }
         if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {

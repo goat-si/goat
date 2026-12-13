@@ -1,3 +1,4 @@
+import { useWebT } from "../../i18n/index";
 import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations";
 import { screenRunPresentation } from "../../timeline/screenCellRow";
 import { ScreenRunInlineSummary, ScreenRunRowIcon } from "./ScreenRunInline";
@@ -243,7 +244,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
   const setupRefusal = use(SetupRefusalContext);
-  const screenMeta = use(ToolRowDecorationsContext).get(workEntry.projectedItem?.item.id ?? "")?.screenRun;
+  const decoration = use(ToolRowDecorationsContext).get(workEntry.projectedItem?.item.id ?? "");
+  const screenMeta = decoration?.screenRun;
+  const tr = useWebT();
+  const audit = decoration?.autoReview;
+  const auditLabel = audit ? tr(`timeline.autoReview.${audit}`) : null;
   const screenPresentation = screenMeta ? screenRunPresentation(screenMeta) : undefined;
   const { threadRef, onImageExpand, timestampFormat } = ctx;
   const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
@@ -516,7 +521,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(previewText, threadTarget);
   const labelClassName = cn(
-    answerPreview || lineCounts || toolSummary ? "min-w-0" : "min-w-0 flex-1",
+    auditLabel || answerPreview || lineCounts || toolSummary ? "min-w-0" : "min-w-0 flex-1",
     "truncate",
     headingClass,
   );
@@ -524,6 +529,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     threadLabel?.text ?? previewText,
     answerPreview,
     toolSummary,
+    auditLabel,
     lineCounts ? lineCountsAccessibleText(lineCounts) : null,
   ]
     .filter(Boolean)
@@ -643,6 +649,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             {lineCounts ? <WorkLogLineCountsLabel counts={lineCounts} /> : null}
               </>
             )}
+            {auditLabel ? (
+              <span data-auto-review={audit} className="shrink-0 rounded-md bg-muted px-1.5 text-xs font-medium text-secondary-label">
+                {auditLabel}
+              </span>
+            ) : null}
           </p>
         </div>
       }

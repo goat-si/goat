@@ -382,19 +382,19 @@ impl CuaAppEngine {
         let embedded_callbacks_for_driver =
             (transport == DriverTransport::EmbeddedDaemon).then(|| self.build_driver_callbacks());
         self.startup_phase.set(DriverStartupPhase::Spawn);
+        let start = CuaDriver::start_with_transport_phase_and_flags(
+            &launch,
+            transport,
+            &manifest,
+            callbacks,
+            &mask_env,
+            Some(&self.startup_phase),
+            mcp_flags,
+        );
+        #[cfg(target_os = "linux")]
+        let start = Box::pin(self.start_on_linux_desktop(Box::pin(start)));
         let started = self
-            .start_within_deadline(
-                deadline,
-                CuaDriver::start_with_transport_phase_and_flags(
-                    &launch,
-                    transport,
-                    &manifest,
-                    callbacks,
-                    &mask_env,
-                    Some(&self.startup_phase),
-                    mcp_flags,
-                ),
-            )
+            .start_within_deadline(deadline, start)
             .await
             .map_err(|_| {
                 self.record_zero_rt_crash(inner);

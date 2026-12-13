@@ -5,6 +5,16 @@ import { expect, it } from "vitest";
 
 it("reconstructs the original lifted minimap", () => {
   let source = readFileSync(fileURLToPath(new URL("../components/chat/TimelineMinimap.tsx", import.meta.url)), "utf8");
+  // Inline the stable callbacks again so the existing reconstruction checks their full bodies.
+  source = source.replace('import { useStableCallback } from "~/hooks/useStableCallback";\n', "");
+  for (const name of ["selectPrevious", "selectNext"]) {
+    const start = `  const ${name} = useStableCallback(() => {\n`;
+    const body = source.split(start)[1]!.split("  });\n")[0]!;
+    const inline = body.trimEnd().split("\n").map((line) => "          " + line).join("\n");
+    source = source.replace(start + body + "  });\n", "")
+      .replace(`onClick={${name}}`, `onClick={() => {\n${inline}\n            }}`);
+  }
+  source = source.replace("\n\n\n  if (items.length < TIMELINE_MINIMAP_MIN_ITEMS)", "\n\n  if (items.length < TIMELINE_MINIMAP_MIN_ITEMS)");
   // #5525: the row keys ignore the Enter that confirms an IME composition.
   expect(source).toContain("import { isImeComposingEvent } from \"../../ui-state/ime.ts\";\n");
   source = source.replace("import { isImeComposingEvent } from \"../../ui-state/ime.ts\";\n", "");

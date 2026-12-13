@@ -82,6 +82,15 @@
         }
       ]
     },
+    "AutoReviewDecision": {
+      "description": "Provider-reported outcome for display only. Never grants permission to run a tool.",
+      "enum": [
+        "approved",
+        "escalated",
+        "denied"
+      ],
+      "type": "string"
+    },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
       "properties": {
@@ -959,6 +968,16 @@
     "NativeItemRef": {
       "description": "v1 `OrchestrationV2ProviderRef`: where the engine keeps this item.",
       "properties": {
+        "autoReview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutoReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "driver": {
           "type": "string"
         },

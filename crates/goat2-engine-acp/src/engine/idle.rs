@@ -72,6 +72,7 @@ pub(super) fn idle_settlement_plan(
     if turn.interrupted
         || turn.prompt_settled.is_some()
         || !state.pending.is_empty()
+        || state.url_completions.holds(&turn.turn_id)
         || state.subagents.blocks_turn(&turn.turn_id)
         || turn.projector.has_deferred_background_work()
         || turn
@@ -113,6 +114,7 @@ pub(super) fn can_fast_settle_from_transcript(
         || turn.prompt_settled.is_some()
         || turn.has_earlier_in_flight_prompt()
         || !state.pending.is_empty()
+        || state.url_completions.holds(&turn.turn_id)
         || state.subagents.blocks_turn(&turn.turn_id)
         || turn.projector.has_deferred_background_work()
         || !turn.schedule_tool_calls.is_empty()

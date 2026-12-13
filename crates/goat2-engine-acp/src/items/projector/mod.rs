@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod auto_review_tests;
 mod background;
 mod updates;
 
@@ -8,8 +10,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use goat2_contracts::{
-    AssistantMessagePhase, ItemId, MessageId, NativeItemRef, NativeRefStrength, PlanId, PlanStep,
-    ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
+    AssistantMessagePhase, AutoReviewDecision, EngineDriver, ItemId, MessageId, NativeItemRef,
+    NativeRefStrength, PlanId, PlanStep, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{EngineEvent, tool_media};
 use serde_json::{Value, json};
@@ -284,10 +286,33 @@ impl TurnProjector {
         ItemId::new(format!("{}:{kind}:{}", self.turn_id, self.counter))
     }
 
+    fn auto_review(&self, tool: &ToolState) -> Option<AutoReviewDecision> {
+        // Trust the configured flavor, never the agent name or a driver claimed in metadata.
+        if self.driver != "antigravity"
+            || !matches!(
+                self.hooks.as_ref()?.0.engine_driver(),
+                EngineDriver::Antigravity
+            )
+        {
+            return None;
+        }
+        let decision = tool
+            .meta
+            .as_ref()?
+            .pointer("/antigravity/autoReview/decision")?
+            .as_str()?;
+        match decision {
+            "auto_approve" => Some(AutoReviewDecision::Approved),
+            "escalate" | "escalated" => Some(AutoReviewDecision::Escalated),
+            "auto_deny" | "auto_reject" => Some(AutoReviewDecision::Denied),
+            _ => None,
+        }
+    }
+
     fn item(
         &mut self,
         id: ItemId,
-        native_id: Option<String>,
+        tool: Option<&ToolState>,
         status: TurnItemStatus,
         title: Option<String>,
         started_ms: Option<i64>,
@@ -295,7 +320,7 @@ impl TurnProjector {
     ) -> TurnItem {
         let ordinal = self.ordinal;
         self.ordinal += 1;
-        self.item_at(ordinal, id, native_id, status, title, started_ms, body)
+        self.item_at(ordinal, id, tool, status, title, started_ms, body)
     }
 
     /// [Self::item] at an ordinal taken before (a tool shown running keeps its place).
@@ -305,7 +330,7 @@ impl TurnProjector {
         &self,
         ordinal: u32,
         id: ItemId,
-        native_id: Option<String>,
+        tool: Option<&ToolState>,
         status: TurnItemStatus,
         title: Option<String>,
         started_ms: Option<i64>,
@@ -320,10 +345,11 @@ impl TurnProjector {
             provider_turn_id: Some(self.turn_id.clone()),
             native_item_ref: Some(NativeItemRef {
                 driver: self.driver.clone(),
-                native_id,
+                native_id: tool.map(|state| state.tool_call_id.clone()),
                 strength: NativeRefStrength::Weak,
                 fingerprint: None,
                 ordinal: None,
+                auto_review: tool.and_then(|state| self.auto_review(state)),
             }),
             parent_item_id: None,
             ordinal,
@@ -711,7 +737,6 @@ impl TurnProjector {
         self.written_tools.push(state.tool_call_id.clone());
         let id = self.tool_item_id(&state.tool_call_id);
         let status = tool_status(&state, turn_end);
-        let native_id = Some(state.tool_call_id.clone());
         let mut body = self.scrubbed_body(&state, tool_body(&state));
         // Images join the output after redaction, so the credential rules never rewrite image
         // bytes (the host stores them as thread blobs): the ones the flavor read from its own
@@ -754,18 +779,19 @@ impl TurnProjector {
         }
         let title = self.tool_title(&state, &body);
         // A tool shown running keeps the ordinal it took then (v1 resolveItemOrdinal).
-        let item = match self.tool_ordinals.remove(&state.tool_call_id) {
-            Some(ordinal) => self.item_at(
-                ordinal,
-                id,
-                native_id,
-                status,
-                title,
-                Some(state.started_ms),
-                body,
-            ),
-            None => self.item(id, native_id, status, title, Some(state.started_ms), body),
-        };
+        let ordinal = self
+            .tool_ordinals
+            .remove(&state.tool_call_id)
+            .unwrap_or_else(|| self.take_ordinal());
+        let item = self.item_at(
+            ordinal,
+            id,
+            Some(&state),
+            status,
+            title,
+            Some(state.started_ms),
+            body,
+        );
         out.push(self.completed(item));
     }
 
@@ -789,7 +815,7 @@ impl TurnProjector {
         let mut item = self.item_at(
             ordinal,
             self.tool_item_id(&state.tool_call_id),
-            Some(state.tool_call_id.clone()),
+            Some(&state),
             TurnItemStatus::Running,
             title,
             Some(state.started_ms),

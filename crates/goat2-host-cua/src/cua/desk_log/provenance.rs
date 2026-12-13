@@ -7,14 +7,14 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    DeliveredAs, DeliveryOutcome, InputId, InputSource, LaunchLineageKind, LogEvent, LogLine,
-    RunId, RuntimeMode, ThreadCard, ThreadId, ThreadKind,
+    DeliveredAs, DeliveryOutcome, InputId, InputSource, LaunchLineageKind, LaunchLineageVia,
+    LogEvent, LogLine, RunId, RuntimeMode, ThreadCard, ThreadId, ThreadKind,
 };
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    DeskEvents, DispatchedInputRef, RunInputProvenance, inspect_run_inputs_before,
-    person_facing_thread,
+    DeskEvents, DispatchedInputRef, RemoteLaunchOrigin, RunInputProvenance,
+    inspect_run_inputs_with_origin, person_facing_thread,
 };
 use crate::gate_log::LogViews;
 use crate::store::ThreadStore;
@@ -237,11 +237,17 @@ pub trait CuaProvenanceHost: Send + Sync {
     ) -> Option<DispatchedSender>;
 }
 
+struct RunAncestry {
+    local_ancestors: HashSet<ThreadId>,
+    remote_launch: Option<RemoteLaunchOrigin>,
+}
+
 fn full_access_cua_ancestry_inner<H: CuaProvenanceHost>(
     host: &H,
     thread_id: &ThreadId,
     visited: &mut HashSet<ThreadId>,
-) -> Option<HashSet<ThreadId>> {
+    allow_remote_user_launch: bool,
+) -> Option<RunAncestry> {
     let mut ancestors = HashSet::new();
     let mut current = thread_id.clone();
 
@@ -273,9 +279,17 @@ fn full_access_cua_ancestry_inner<H: CuaProvenanceHost>(
                     return None;
                 }
                 if let Some(side_of) = &card.side_chat_of {
-                    full_access_cua_ancestry_inner(host, side_of, visited)?;
+                    full_access_cua_ancestry_inner(
+                        host,
+                        side_of,
+                        visited,
+                        allow_remote_user_launch,
+                    )?;
                 }
-                return Some(ancestors);
+                return Some(RunAncestry {
+                    local_ancestors: ancestors,
+                    remote_launch: None,
+                });
             }
             (Some(parent_ref), None) => {
                 if card.kind != ThreadKind::Worker {
@@ -288,10 +302,38 @@ fn full_access_cua_ancestry_inner<H: CuaProvenanceHost>(
             (None, Some(lineage)) => {
                 if card.kind != ThreadKind::User
                     || lineage.kind != LaunchLineageKind::Launch
-                    || lineage.environment_id.is_some()
+                    || lineage.via == Some(LaunchLineageVia::DelegateTask)
                     || lineage.thread_id.as_str().is_empty()
                 {
                     return None;
+                }
+                if lineage.environment_id.is_some() {
+                    if !allow_remote_user_launch
+                        || goat2_contracts::is_external_channel_thread_id(
+                            lineage.thread_id.as_str(),
+                        )
+                        || goat2_contracts::is_unlinked_external_channel_thread_id(
+                            lineage.thread_id.as_str(),
+                        )
+                    {
+                        return None;
+                    }
+                    if let Some(side_of) = &card.side_chat_of {
+                        full_access_cua_ancestry_inner(
+                            host,
+                            side_of,
+                            visited,
+                            allow_remote_user_launch,
+                        )?;
+                    }
+                    let remote_launch = (current == *thread_id).then(|| RemoteLaunchOrigin {
+                        thread_id: current.clone(),
+                        origin_thread_id: lineage.thread_id.as_str().to_owned(),
+                    });
+                    return Some(RunAncestry {
+                        local_ancestors: ancestors,
+                        remote_launch,
+                    });
                 }
                 let next = ThreadId::new(lineage.thread_id.as_str());
                 ancestors.insert(next.clone());
@@ -310,7 +352,16 @@ pub fn full_access_cua_ancestry<H: CuaProvenanceHost>(
     thread_id: &ThreadId,
 ) -> Option<HashSet<ThreadId>> {
     let mut visited = HashSet::new();
-    full_access_cua_ancestry_inner(host, thread_id, &mut visited)
+    full_access_cua_ancestry_inner(host, thread_id, &mut visited, false)
+        .map(|ancestry| ancestry.local_ancestors)
+}
+
+fn full_access_cua_run_ancestry<H: CuaProvenanceHost>(
+    host: &H,
+    thread_id: &ThreadId,
+) -> Option<RunAncestry> {
+    let mut visited = HashSet::new();
+    full_access_cua_ancestry_inner(host, thread_id, &mut visited, true)
 }
 
 /// Whether `thread_id` (and its entire local ancestry chain, if dispatched) is eligible for
@@ -439,7 +490,7 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
         return false;
     }
     let result = async {
-        let Some(ancestors) = full_access_cua_ancestry(host, thread_id) else {
+        let Some(ancestry) = full_access_cua_run_ancestry(host, thread_id) else {
             return false;
         };
         if host.is_scheduled_task_origin(thread_id, run_id).await {
@@ -456,12 +507,13 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
         let provenance = tokio::task::spawn_blocking(move || match use_views {
             Some(views) => views
                 .with_events(store.as_ref(), &thread, |events| {
-                    inspect_run_inputs_before(
+                    inspect_run_inputs_with_origin(
                         events.iter().copied(),
                         &run,
-                        &ancestors,
+                        &ancestry.local_ancestors,
                         allow_child_wakes,
                         &HashSet::new(),
+                        ancestry.remote_launch.as_ref(),
                     )
                 })
                 .unwrap_or(RunInputProvenance::Unauthorized),
@@ -472,12 +524,13 @@ async fn is_full_access_cua_run_inner<H: CuaProvenanceHost>(
                         .as_ref()
                         .map(|point| late_steers(&lines, &run, point))
                         .unwrap_or_default();
-                    inspect_run_inputs_before(
+                    inspect_run_inputs_with_origin(
                         lines.iter().map(|l| &l.event),
                         &run,
-                        &ancestors,
+                        &ancestry.local_ancestors,
                         allow_child_wakes,
                         &late,
+                        ancestry.remote_launch.as_ref(),
                     )
                 })
                 .unwrap_or(RunInputProvenance::Unauthorized),

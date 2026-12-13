@@ -1,3 +1,4 @@
+import "../i18n/groups/contextUsage.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
 // Thread context window usage ring (Wave 2C): visualizes live `ThreadView.usage` (`thread_usage` frames from
 // store.ts) with fallback to `ThreadCard.contextUsage`. Modeled on GOAT v1 `ContextWindowMeter.tsx` &
@@ -9,7 +10,7 @@ import {
   PRE_COMPACTION_CONTEXT_RATIO_THRESHOLD,
   isPreCompactionRecommended,
 } from "@goat2/client/pre-compaction";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import type { ThreadTokenUsageSnapshot } from "../host/wire.ts";
 
@@ -81,13 +82,14 @@ export function summarizeContextUsage(
   const autoCompactThreshold =
     typeof usage.autoCompactThreshold === "number" &&
     Number.isFinite(usage.autoCompactThreshold) &&
-    usage.autoCompactThreshold > 0
+    usage.autoCompactThreshold > 0 &&
+    (maxTokens === null || usage.autoCompactThreshold <= maxTokens)
       ? usage.autoCompactThreshold
       : null;
   const budget = summarizeComposerContextBudget({ usedTokens, maxTokens });
   const autoCompactRatio =
     autoCompactThreshold !== null && maxTokens !== null
-      ? Math.min(1, Math.max(0, autoCompactThreshold / maxTokens))
+      ? autoCompactThreshold / maxTokens
       : null;
   return {
     usedTokens,
@@ -123,6 +125,7 @@ export function ContextUsageRing(props: {
   readonly preCompactForkError?: string | null | undefined;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLSpanElement | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -163,6 +166,11 @@ export function ContextUsageRing(props: {
     return cancelClose;
   }, [open]);
   const summary = summarizeContextUsage(props.usage, props.fallbackMaxTokens);
+  const threshold = summary?.autoCompactThreshold;
+  const ceiling = open && summary?.autoCompactRatio != null
+    ? new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(summary.autoCompactRatio)
+    : null;
+  const miss = props.usage?.cacheMissCause;
   const unreported = props.unreportedMessage ?? t("context.unreported");
 
   const radius = 5.75;
@@ -172,10 +180,10 @@ export function ContextUsageRing(props: {
 
   const ariaLabel =
     summary === null
-      ? t("context.ariaUnreported", { value: unreported })
+      ? t("contextUsage.ariaUnreported", { value: unreported })
       : summary.maxTokens !== null && summary.formattedUsedPercentage
-        ? t("context.ariaPercent", { value: summary.formattedUsedPercentage })
-        : t("context.ariaTokens", { value: formatContextTokens(summary.usedTokens) });
+        ? t("contextUsage.ariaPercent", { value: summary.formattedUsedPercentage })
+        : t("contextUsage.ariaTokens", { value: formatContextTokens(summary.usedTokens) });
 
   // DESIGN.md monochrome restraint: neutral ink / muted / track for normal & warning tiers; --goat2-danger only for >=90%.
   const trackStroke = summary === null ? "var(--goat2-faint, #8A8A90)" : "var(--goat2-ring-track, #DCDCE0)";
@@ -274,7 +282,7 @@ export function ContextUsageRing(props: {
         <AnchoredPopup anchor={anchor} placement={RING_POPOVER_PLACEMENT} zIndex={50}>
         <div
           role={interactivePopover ? "dialog" : "tooltip"}
-          aria-label={interactivePopover ? t("context.title") : undefined}
+          aria-label={interactivePopover ? t("contextUsage.title") : undefined}
           onMouseEnter={cancelClose}
           onMouseLeave={closeLater}
           onFocus={cancelClose}
@@ -296,27 +304,27 @@ export function ContextUsageRing(props: {
           }}
         >
           <div style={{ textAlign: "center", lineHeight: "20px", fontVariantNumeric: "tabular-nums" }}>
-          <div style={{ color: "var(--goat2-muted, #5E5E64)" }}>{t("context.title")}:</div>
+          <div style={{ color: "var(--goat2-muted, #5E5E64)" }}>{t("contextUsage.title")}:</div>
           {summary === null ? (
             <div style={{ fontWeight: 500 }}>{unreported}</div>
           ) : summary.maxTokens !== null && summary.formattedUsedPercentage ? (
             <>
               <div style={{ fontWeight: 600, color: summary.overloaded || summary.tier === "danger" ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-ink, #111113)", fontVariantNumeric: "tabular-nums" }}>
-                {t("context.percent", { used: summary.formattedUsedPercentage, remaining: summary.formattedRemainingPercentage ?? "" })}
+                {t("contextUsage.percent", { used: summary.formattedUsedPercentage, remaining: summary.formattedRemainingPercentage ?? "" })}
               </div>
               <div style={{ color: "var(--goat2-muted, #5E5E64)", fontVariantNumeric: "tabular-nums" }}>
-                {t("context.tokenPair", { used: formatContextTokens(summary.usedTokens), max: formatContextTokens(summary.maxTokens) })}
+                {t("contextUsage.tokenPair", { used: formatContextTokens(summary.usedTokens), max: formatContextTokens(summary.maxTokens) })}
               </div>
             </>
           ) : (
             <div style={{ fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
-              {t("context.tokens", { value: formatContextTokens(summary.usedTokens) })}
+              {t("contextUsage.tokens", { value: formatContextTokens(summary.usedTokens) })}
             </div>
           )}
           </div>
           {summary?.totalProcessedTokens !== null && summary !== null ? (
             <div style={{ display: "flex", justifyContent: "space-between", gap: 12, marginTop: 6, paddingTop: 6, borderTop: "1px solid var(--goat2-border, #ECECEE)", color: "var(--goat2-muted, #5E5E64)", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
-              <span>{t("context.processed")}</span>
+              <span>{t("contextUsage.processed")}</span>
               <span>{formatContextTokens(summary.totalProcessedTokens)}</span>
             </div>
           ) : null}
@@ -326,19 +334,27 @@ export function ContextUsageRing(props: {
               <span>{summary.costLabel}</span>
             </div>
           ) : null}
+          {miss ? (
+            <div data-context-cache-miss="" style={{ display: "flex", justifyContent: "space-between", gap: 8, color: "var(--fg-muted)", marginTop: 6 }}>
+              <span>{t("contextUsage.cacheMiss")}</span>
+              <span>{cacheMissLabel(miss, t)}</span>
+            </div>
+          ) : null}
           {summary?.compactsAutomatically ? (
-            <div style={{ marginTop: 6, color: "var(--goat2-faint, #8A8A90)", fontSize: 12, lineHeight: "15px" }}>
-              {summary.autoCompactThreshold
-                ? t("context.autoThreshold", { value: summary.autoCompactThreshold.toLocaleString() })
-                : props.modelName
-                  ? t("context.autoModel", { model: props.modelName })
-                  : t("context.auto")}
+            <div data-context-ceiling={ceiling ?? undefined} style={{ marginTop: 6, color: "var(--fg-muted)", fontSize: 12, lineHeight: 1.4 }}>
+              {threshold && ceiling
+                ? t("contextUsage.autoThresholdPercent", { value: threshold.toLocaleString(locale), percent: ceiling })
+                : threshold
+                  ? t("contextUsage.autoThreshold", { value: threshold.toLocaleString(locale) })
+                  : props.modelName
+                    ? t("contextUsage.autoModel", { model: props.modelName })
+                    : t("contextUsage.auto")}
             </div>
           ) : null}
           {props.onCompact ? <div style={{ marginTop: 8 }}>
             <button type="button" data-context-compact-button disabled={props.compactDisabled || props.compactBusy} onClick={props.onCompact} style={{ alignItems: "center", background: "transparent", border: "1px solid var(--goat2-border, #ECECEE)", borderRadius: 6, color: "var(--goat2-ink, #111113)", cursor: "pointer", display: "flex", fontSize: 12, fontWeight: 500, gap: 6, height: 26, justifyContent: "center", opacity: props.compactDisabled || props.compactBusy ? 0.55 : 1, width: "100%" }}>
               <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v5H3m13-5v5h5M8 21v-5H3m13 5v-5h5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
-              {props.compactBusy ? t("context.compacting") : t("context.compact")}
+              {props.compactBusy ? t("context.compacting") : t("contextUsage.compact")}
             </button>
             {props.compactDisabled && props.compactDisabledReason ? <div style={{ color: "var(--goat2-faint, #8A8A90)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}>{props.compactDisabledReason}</div> : null}
             {props.compactError ? <div role="alert" style={{ color: "var(--goat2-danger, #D83A3A)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}><HostErrorText message={props.compactError} /></div> : null}
@@ -346,7 +362,7 @@ export function ContextUsageRing(props: {
           {showPreCompactFork ? (
             <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--goat2-border)" }}>
               <div style={{ color: "var(--goat2-muted)", fontSize: 11, lineHeight: "15px", marginBottom: 6 }}>
-                {t("context.preCompactHint", { threshold: Math.round(PRE_COMPACTION_CONTEXT_RATIO_THRESHOLD * 100) })}
+                {t("contextUsage.preCompactHint", { threshold: Math.round(PRE_COMPACTION_CONTEXT_RATIO_THRESHOLD * 100) })}
               </div>
               <button
                 type="button"
@@ -373,7 +389,7 @@ export function ContextUsageRing(props: {
                 <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
                   <path d="M6 3v12m12-9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
-                {props.preCompactForkBusy ? t("context.preCompactForking") : t("context.preCompactFork")}
+                {props.preCompactForkBusy ? t("contextUsage.preCompactForking") : t("contextUsage.preCompactFork")}
               </button>
               {props.preCompactForkError ? (
                 <div role="alert" style={{ color: "var(--goat2-danger)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}>
@@ -387,4 +403,18 @@ export function ContextUsageRing(props: {
       ) : null}
     </span>
   );
+}
+
+function cacheMissLabel(cause: string, t: ReturnType<typeof useWebT>): string {
+  switch (cause) {
+    case "messages_changed": return t("contextUsage.messagesChanged");
+    case "tools_changed": return t("contextUsage.toolsChanged");
+    case "system_prompt_changed": return t("contextUsage.systemChanged");
+    case "model_changed": return t("contextUsage.modelChanged");
+    case "cache_expired": return t("contextUsage.expired");
+    case "cold_start": return t("contextUsage.cold");
+    case "prompt_changed": return t("contextUsage.promptChanged");
+    case "cache_evicted": return t("contextUsage.evicted");
+    default: return t("contextUsage.unknownCause");
+  }
 }

@@ -126,6 +126,8 @@ mod input_reply;
 mod launch;
 #[cfg(target_os = "linux")]
 mod linux_identity;
+#[cfg(target_os = "linux")]
+mod linux_session;
 mod live_providers;
 mod live_targets;
 mod menu_select_wait;
@@ -240,9 +242,10 @@ pub trait ApprovalDesk: Send + Sync {
     /// person-started run on a `FullAccess` person-facing thread, or a run on a dispatched
     /// `FullAccess` child/launched thread whose entire ancestry chain stays `FullAccess`
     /// (non-Plan, non-external, non-scheduled) and whose inputs (and ancestor spawning/sending
-    /// runs) trace back to authorized provenance. Default delegates to [Self::person_started].
+    /// runs) trace back to authorized provenance. Default requires both [Self::full_access] and
+    /// [Self::person_started].
     async fn full_access_run(&self, thread: &ThreadId, run: &RunId) -> bool {
-        self.person_started(thread, run).await
+        self.full_access(thread).await && self.person_started(thread, run).await
     }
     /// Live provenance check for `thread`'s currently active run (used by live preview frames and
     /// live view control so an unauthorized mid-run steer or run switch revokes access immediately
@@ -649,6 +652,8 @@ pub struct CuaAppEngine {
     desk: Arc<dyn ApprovalDesk>,
     inner: Arc<tokio::sync::Mutex<Inner>>,
     ready: Arc<std::sync::Mutex<Option<(std::time::Instant, AppReadiness)>>>,
+    #[cfg(target_os = "linux")]
+    linux_session: std::sync::Mutex<linux_session::LinuxSession>,
     /// Lock-free / non-blocking kill handle for the currently running driver so emergency stop
     /// cancels in-flight calls and terminates the child immediately before waiting on `inner`.
     active_kill: Arc<std::sync::Mutex<Option<DriverKillHandle>>>,

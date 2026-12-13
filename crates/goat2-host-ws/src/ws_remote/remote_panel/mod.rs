@@ -359,6 +359,7 @@ async fn execute_workspace_panel(
                     Some(&scope),
                     budget,
                 )
+                .and_then(crate::files::file_io::checked_preview)
             })
             .await
             .map_err(|_| command_error(Reason::Internal, "the file read did not finish"))?
