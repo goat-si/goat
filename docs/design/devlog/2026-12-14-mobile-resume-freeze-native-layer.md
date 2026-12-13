@@ -122,3 +122,8 @@ direct-address cache file I/O off dial paths) are on this baseline and were chec
 - P3 not taken: a single-op structural batch now builds the linked order (three dictionaries over the rows) where it
   used to insert into the array once; under a millisecond at 3000 rows, and one code path is simpler to keep correct.
 
+
+## 2026-12-14 dual gate round 2 on `eace55dbe2`
+- opus-5-5 (Codex) APPROVE and gemini-4-neon (Antigravity) APPROVE, no P0/P1. Both re-ran the Mac Catalyst harness:
+  347/347; with the old condition put back only the moved-reload check fails (346/347).
+
