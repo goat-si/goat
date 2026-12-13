@@ -757,6 +757,23 @@ pub(super) fn classify_bridge_result(
         Err(err) => {
             let redacted = redact_err(&err.to_string(), secrets);
             match err {
+                // The Discord bridge preserves the upstream numeric refusal code.
+                // Neither a transport failure nor free-form error text proves a safe retry.
+                BridgeError::HttpStatus {
+                    status: 400 | 403,
+                    ref code,
+                    retry_after_secs,
+                    ..
+                } if code == "discord_upstream_40003" => BridgeOutcome::Retryable {
+                    message: redacted,
+                    retry_after_ms: Some(
+                        retry_after_secs
+                            .filter(|s| *s > 0)
+                            .map(|s| s.saturating_mul(1_000))
+                            .unwrap_or(MAX_RETRY_BACKOFF_MS)
+                            .min(crate::discord::rate_limit::DISCORD_MAX_RETRY_AFTER_MS),
+                    ),
+                },
                 BridgeError::HttpStatus {
                     status: 429,
                     retry_after_secs,
@@ -803,4 +820,40 @@ pub(super) fn retry_backoff_ms(flush_interval: Duration, attempts: u32) -> u64 {
     let base = (flush_interval.as_millis() as u64).max(10);
     let shift = attempts.saturating_sub(1).min(10);
     base.saturating_mul(1u64 << shift).min(MAX_RETRY_BACKOFF_MS)
+}
+
+#[cfg(test)]
+mod managed_discord {
+    use super::{BridgeError, BridgeOutcome, classify_bridge_result};
+
+    #[test]
+    fn dm_limit_40003_retries_only_explicit_bridge_refusals() {
+        let classify = |status, code: &str, retry_after_secs| {
+            classify_bridge_result(
+                Err(BridgeError::HttpStatus {
+                    status,
+                    code: code.into(),
+                    message: "upstream refusal".into(),
+                    retry_after_secs,
+                }),
+                &[],
+            )
+        };
+        let limit = "discord_upstream_40003";
+        for (delay, expected) in [(None, 60_000), (Some(8), 8_000), (Some(u64::MAX), 300_000)] {
+            assert!(
+                matches!(classify(400, limit, delay), BridgeOutcome::Retryable {
+                retry_after_ms: Some(ms), ..
+            } if ms == expected)
+            );
+        }
+        assert!(matches!(
+            classify(502, limit, None),
+            BridgeOutcome::Ambiguous { .. }
+        ));
+        assert!(matches!(
+            classify(403, "discord_upstream_50013", None),
+            BridgeOutcome::Permanent { .. }
+        ));
+    }
 }

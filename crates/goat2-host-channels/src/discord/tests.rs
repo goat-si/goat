@@ -618,3 +618,75 @@ async fn gateway_parses_recursive_interaction_options_and_rest_interaction_webho
         SendOutcome::Permanent { status: 400, .. }
     ));
 }
+
+#[tokio::test]
+async fn dm_limit_40003_backs_off_without_blocking_other_routes() {
+    use super::rest::{DiscordRestError, DiscordToolApi};
+
+    let app = Router::new()
+        .route(
+            "/channels/{id}/messages",
+            post(
+                |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    let (status, retry) = match id.as_str() {
+                        "timed" => (StatusCode::BAD_REQUEST, Some(1.75)),
+                        "long" => (StatusCode::FORBIDDEN, Some(9999.0)),
+                        "uncertain" => (StatusCode::BAD_GATEWAY, None),
+                        _ => (StatusCode::BAD_REQUEST, None),
+                    };
+                    (
+                        status,
+                        axum::Json(json!({"code":40003,"retry_after":retry,"global":true})),
+                    )
+                },
+            ),
+        )
+        .route(
+            "/users/@me/channels",
+            post(|| async {
+                (
+                    StatusCode::BAD_REQUEST,
+                    [("retry-after", "12")],
+                    axum::Json(json!({"code":40003})),
+                )
+            }),
+        );
+    let client = DiscordRestClient::with_base_url(spawn_axum(app).await).unwrap();
+    let token = SecretToken::new("test-only".into());
+    for (id, expected) in [
+        ("timed", 1750),
+        ("long", 300_000),
+        ("fallback", 60_000),
+        ("uncertain", 0),
+    ] {
+        let result = client
+            .send_message(
+                &token,
+                &DiscordSendMessageRequest {
+                    channel_id: id.into(),
+                    content: "hello".into(),
+                    reply_to_message_id: None,
+                    components: None,
+                },
+            )
+            .await;
+        if expected == 0 {
+            assert!(matches!(result, SendOutcome::Ambiguous { .. }));
+        } else {
+            assert!(
+                matches!(result, SendOutcome::Retryable { retry_after_ms, .. } if retry_after_ms == expected),
+                "{result:?}"
+            );
+        }
+    }
+    let result = client
+        .request(&token, "POST", "/users/@me/channels", None)
+        .await;
+    assert!(matches!(
+        result,
+        Err(DiscordRestError::RateLimited {
+            retry_after_ms: 12_000
+        })
+    ));
+    assert_eq!(client.rate_limiter().stats().total_429s, 0);
+}
