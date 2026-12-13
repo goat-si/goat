@@ -239,6 +239,8 @@
   "composer.snapshotCapturing": "Захват снимка",
   "composer.snapshotCapturingHint": "Захват снимка… Нажмите Esc, чтобы отменить",
   "composer.snapshotContext": "Контекст снимка",
+  "composer.snapshotCopied": "Скопировано",
+  "composer.snapshotCopy": "Копировать",
   "composer.snapshotShortcut": "Сделать снимок ({shortcut})",
   "composer.snapshotTake": "Сделать снимок",
   "composer.snapshotUnsupported": "Снимки в настоящее время поддерживаются в macOS.",

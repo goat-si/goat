@@ -260,6 +260,10 @@ function withoutAdaptation(source: string): string {
   // Thread find (#5329, 2026-12-12): find keeps visible-content anchoring, so an older page find reads while it is
   // open does not push the rows under the reader down by the page's height.
   s = cut(s, "              // Find keeps the anchoring: an older page that find reads while it is open would\n              // otherwise push the rows under the reader down by the page's height.\n              maintainVisibleContentPosition={\n                citationPositioning ||\n", "              maintainVisibleContentPosition={\n                findActive ||\n                citationPositioning ||\n");
+  // PRD Part 5-02 §2.5 A11 (2026-12-13): resting rows skip rendering off screen once laid out (timeline/rowVisibility.ts).
+  s = cut(s, 'import { armTimelineRowSkipping } from "../../timeline/rowVisibility";\n', "");
+  s = cut(s, '            // A11 row skipping (timeline/rowVisibility.ts), off while find reads rows or a citation is placed.\n            data-timeline-row-skip={findActive || citationPositioning ? undefined : ""}\n', "");
+  s = cut(s, '        ref={armTimelineRowSkipping}\n        // Live rows keep rendering when off screen (timeline/rowVisibility.ts).\n        data-row-live={\n          (item.kind === "message" && item.message.streaming) ||\n          item.kind === "work-live" ||\n          item.kind === "working" ||\n          item.kind === "thinking" ||\n          item.id === fullscreenAppRowId\n            ? ""\n            : undefined\n        }\n', "");
   return undoPackageRename(s);
 }
 

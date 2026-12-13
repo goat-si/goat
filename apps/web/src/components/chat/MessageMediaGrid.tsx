@@ -217,10 +217,14 @@ function MessageImageTile(props: {
           />
         </button>
       </MediaActions>
-      {image.source?.kind === "snap-shot" && props.copySnapshot ? (
+      {image.source?.kind === "snap-shot" ? (
         <SnapShotAttachmentDetails
           source={image.source}
-          onCopySnapshot={() => props.copySnapshot?.(image.id) ?? Promise.resolve()}
+          onCopySnapshot={
+            props.copySnapshot
+              ? () => props.copySnapshot?.(image.id) ?? Promise.resolve()
+              : undefined
+          }
         />
       ) : null}
     </div>

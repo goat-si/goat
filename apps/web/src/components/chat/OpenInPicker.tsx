@@ -7,7 +7,7 @@ import {
   type EnvironmentId,
   type ResolvedKeybindingsConfig,
 } from "@goat2/contracts";
-import { memo, use, useEffect, useRef } from "react";
+import { lazy, memo, Suspense, use, useEffect, useRef } from "react";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { isOpenFavoriteEditorShortcut, shortcutLabelForCommand } from "../../keybindings";
 import { usePreferredEditor } from "../../editorPreferences";
@@ -53,20 +53,33 @@ import {
   VSCodium,
   Zed,
 } from "../Icons";
-import {
-  AquaIcon,
-  CLionIcon,
-  DataGripIcon,
-  DataSpellIcon,
-  GoLandIcon,
-  IntelliJIdeaIcon,
-  PhpStormIcon,
-  PyCharmIcon,
-  RiderIcon,
-  RubyMineIcon,
-  RustRoverIcon,
-  WebStormIcon,
-} from "../JetBrainsIcons";
+type JetBrainsIconName = keyof typeof import("../JetBrainsIcons");
+
+function deferredJetBrainsIcon(name: JetBrainsIconName): Icon {
+  const LazyIcon = lazy(() =>
+    import("../JetBrainsIcons").then((module) => ({ default: module[name] })),
+  );
+  return function DeferredJetBrainsIcon(props) {
+    return (
+      <Suspense fallback={<FolderClosedIcon {...props} />}>
+        <LazyIcon {...props} />
+      </Suspense>
+    );
+  };
+}
+
+const AquaIcon = deferredJetBrainsIcon("AquaIcon");
+const CLionIcon = deferredJetBrainsIcon("CLionIcon");
+const DataGripIcon = deferredJetBrainsIcon("DataGripIcon");
+const DataSpellIcon = deferredJetBrainsIcon("DataSpellIcon");
+const GoLandIcon = deferredJetBrainsIcon("GoLandIcon");
+const IntelliJIdeaIcon = deferredJetBrainsIcon("IntelliJIdeaIcon");
+const PhpStormIcon = deferredJetBrainsIcon("PhpStormIcon");
+const PyCharmIcon = deferredJetBrainsIcon("PyCharmIcon");
+const RiderIcon = deferredJetBrainsIcon("RiderIcon");
+const RubyMineIcon = deferredJetBrainsIcon("RubyMineIcon");
+const RustRoverIcon = deferredJetBrainsIcon("RustRoverIcon");
+const WebStormIcon = deferredJetBrainsIcon("WebStormIcon");
 import { announce } from "~/lib/announce";
 import { cn, isMacPlatform, isWindowsPlatform } from "~/lib/utils";
 import { shellEnvironment } from "~/state/shell";

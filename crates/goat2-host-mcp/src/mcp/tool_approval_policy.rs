@@ -296,6 +296,16 @@ pub fn evaluate_safety_ceiling(
     hook: Option<PreToolUseHookDecision>,
 ) -> SafetyCeilingOutcome {
     if let SafetyClassifierVerdict::Block { category, reason } = classifier {
+        if let Err(violation) = goat2_sandbox::ImmutableSafetyGate::global()
+            .enforce_block_unoverridable(true, category, reason)
+        {
+            let _ = violation;
+            return SafetyCeilingOutcome::Blocked {
+                code: ERR_SAFETY_CLASSIFIER_BLOCKED,
+                category: category.clone(),
+                reason: reason.clone(),
+            };
+        }
         return SafetyCeilingOutcome::Blocked {
             code: ERR_SAFETY_CLASSIFIER_BLOCKED,
             category: category.clone(),

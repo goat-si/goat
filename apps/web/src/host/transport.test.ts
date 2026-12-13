@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketTransport } from "./transport.ts";
+import { SwitchableTransport } from "./switchableTransport.ts";
 import { readSendTrace, sendTraceDigest } from "./sendTrace.ts";
 import { HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
@@ -519,5 +520,27 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     expect(closes).toEqual([{ code: 4007, reason: "client_ws_zstd_decode_error" }]);
     expect(transport.state).toBe("closed");
     transport.close();
+  });
+
+  it("H-41 reconnectNow() cancels backoff immediately and forwards through SwitchableTransport", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeSocket);
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(jsonResponse(200, { ticket: "manual-now" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const inner = new WebSocketTransport("ws://127.0.0.1:4123/ws", "secret-token");
+    const wrapped = new SwitchableTransport(inner);
+    await until(() => inner.state === "closed", "initial failed fetch");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Without waiting 500ms for the backoff timer, reconnectNow() retries immediately.
+    wrapped.reconnectNow();
+    await until(() => FakeSocket.instances.length === 1, "immediate reconnect socket");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(new URL(FakeSocket.instances[0]!.url).searchParams.get("ticket")).toBe("manual-now");
+    wrapped.close();
   });
 });

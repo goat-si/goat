@@ -16,6 +16,7 @@ import { HostProvider, createHostFromLocation, type HostContextValue } from "./h
 import { isHostedBrowserOrigin } from "./hosted/hostedRuntime.ts";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
 import { installMotionController } from "./motion/index.ts";
+import { scheduleMarkdownPrewarm } from "./markdownPrewarm.ts";
 import { installOverlayScrollbars } from "./shell/overlayScrollbars.ts";
 import { UiStore, type UiState } from "./ui-state/uiState.ts";
 
@@ -40,6 +41,7 @@ const FIRST_FRAME_WAIT_MS = 3_000;
 function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   if (location.pathname.startsWith("/popout/thread/")) {
     createRoot(rootEl).render(<StrictMode><RootErrorBoundary><HostProvider value={host}><Suspense fallback={null}><ThreadPopoutRoute /></Suspense></HostProvider></RootErrorBoundary></StrictMode>);
+    requestAnimationFrame(() => scheduleMarkdownPrewarm());
     return;
   }
   const ui = new UiStore(sceneState, scene ? null : host.client.getSnapshot().demo ? "goat2.demo.ui.v1" : "goat2.ui.v1");
@@ -78,6 +80,8 @@ function render(host: HostContextValue, ui: UiStore) {
   const preloadRoutes = () => { preloadWorkspaceRoutes().catch(() => undefined); };
   requestAnimationFrame(() => setTimeout(preloadRoutes, 0));
   setTimeout(preloadRoutes, 1_000);
+  // H2-#10: after the first frame, one idle-time warm-up of the markdown parser and highlighter (markdownPrewarm.ts).
+  requestAnimationFrame(() => scheduleMarkdownPrewarm());
 }
 
 if (new URLSearchParams(location.search).has("v1fixture")) {

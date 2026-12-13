@@ -239,6 +239,8 @@
   "composer.snapshotCapturing": "Capturando instantánea",
   "composer.snapshotCapturingHint": "Capturando instantánea... Presione Esc para cancelar",
   "composer.snapshotContext": "Contexto instantáneo",
+  "composer.snapshotCopied": "Copiado",
+  "composer.snapshotCopy": "Copiar",
   "composer.snapshotShortcut": "Tomar instantánea ({shortcut})",
   "composer.snapshotTake": "Tomar instantánea",
   "composer.snapshotUnsupported": "Actualmente, las instantáneas son compatibles con macOS",

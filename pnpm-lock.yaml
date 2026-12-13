@@ -868,6 +868,9 @@ importers:
       '@goat2/features':
         specifier: workspace:*
         version: link:../../packages/goat2-features
+      '@goat2/motion':
+        specifier: workspace:*
+        version: link:../../packages/motion
       '@goat2/pen-protocol':
         specifier: workspace:*
         version: link:../../packages/pen-protocol
@@ -1285,6 +1288,15 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 5.9.3
+
+  packages/motion:
+    devDependencies:
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.2(@types/node@24.12.4)(@vitest/browser-playwright@5.1.2)(@vitest/ui@5.1.2)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.4.0))(vite@8.4.0(@types/node@24.12.4)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.1))
 
   packages/pen-protocol:
     dependencies:

@@ -282,6 +282,7 @@ pub(crate) fn check_outside_client_policy(
         | "bot.read"
         | "mcp_server.list"
         | "mcp_server.status"
+        | "mcp.events"
         | "skill.list"
         | "secret.list"
         | "channel.list"

@@ -111,14 +111,14 @@ const LONG_BUBBLE_MIN_CHARS = 500;
 const LONG_BUBBLE_MIN_LINES = 12;
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)/;
-const LIVE_VISUAL_LANGS = new Set(["live-html", "chart-json"]);
+const LIVE_VISUAL_LANGS = new Set(["live-html", "chart-json", "genui", "interactive-card"]);
 
 /**
- * Whether an answer holds a live visual: a fenced `live-html` page or `chart-json` chart (the goat-viz kit, drawn by
- * ChatMarkdown's LiveVisualFrame / ChartJsonCard), never one quoted inside another fence.
+ * Whether an answer holds a live visual: a fenced `live-html` page, `chart-json` chart, or `genui` / `interactive-card`
+ * declarative card, never one quoted inside another fence.
  */
 export function botBubbleHasLiveVisual(text: string): boolean {
-  if (!/live-html|chart-json/i.test(text)) return false;
+  if (!/live-html|chart-json|genui|interactive-card/i.test(text)) return false;
   let outer: string | null = null;
   for (const line of text.split(/\r?\n/)) {
     const open = FENCE_OPEN.exec(line);

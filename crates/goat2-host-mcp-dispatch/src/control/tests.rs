@@ -1984,7 +1984,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + blockedBrowserHosts (Track 6A-2) + notifications (#4885, person only) + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (#5428, person only)
     // + promptSuggestions (composer next-prompt suggestions, agent writable).
     // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
-    assert_eq!(descriptors.len(), 53);
+    // + allowedModelProviders (PRD Part 2, person only).
+    assert_eq!(descriptors.len(), 54);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2016,6 +2017,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         lan_connections: Some(false),
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
         memory_dream_authorized_providers: vec!["codex".to_owned()],
+        allowed_model_providers: vec!["codex".to_owned()],
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -2057,8 +2059,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     }
     // promptSuggestions made 21 agent-writable.
     assert_eq!(agent_count, 21);
-    // memoryDreamAuthorizedProviders and memoryDreamModel made 32 person-only.
-    assert_eq!(person_count, 32);
+    // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only.
+    assert_eq!(person_count, 33);
 }
 
 #[test]
@@ -2196,6 +2198,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             mcp_eager_servers,
             disabled_built_in_skills,
             provider_order,
+            allowed_model_providers: _,
             remote_live_access: _,
             notifications: _,
             proactive_bot: _,

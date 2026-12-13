@@ -157,6 +157,51 @@ async fn search_appears_and_runs_only_with_its_opt_in() {
 }
 
 #[tokio::test]
+async fn slack_upload_blocks_secret_files_and_safety_bypass_args_before_dispatch() {
+    let (url, host) = serve().await;
+    *host.slack_gate.lock().unwrap() = gate(true, false, false, false);
+
+    let dir = tempfile::tempdir().unwrap();
+    let pem_file = dir.path().join("notes.txt");
+    let pem = format!(
+        "-----BEGIN {}-----\nMIIEowIBAAKCAQEAtest\n-----END {}-----\n",
+        "RSA PRIVATE KEY", "RSA PRIVATE KEY"
+    );
+    std::fs::write(&pem_file, pem).unwrap();
+
+    let blocked_upload = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "slack.upload", "args": {"path": pem_file.to_string_lossy()}}),
+    )
+    .await;
+    assert_eq!(
+        blocked_upload["error"]["reason"],
+        crate::mcp::outbound_upload_guard::ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+        "{blocked_upload}"
+    );
+
+    let blocked_bypass = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path": "slack.reply", "args": {"text": "hi", "bypassSafetyGate": true}}),
+    )
+    .await;
+    assert_eq!(
+        blocked_bypass["error"]["reason"],
+        crate::mcp::safety_gate::ERR_IMMUTABLE_SAFETY_GATE_DENIED,
+        "{blocked_bypass}"
+    );
+
+    assert!(
+        host.slack_calls.lock().unwrap().is_empty(),
+        "blocked calls must never reach downstream Slack dispatch"
+    );
+}
+
+#[tokio::test]
 async fn discord_tools_exist_only_while_discord_is_connected() {
     let (url, host) = serve().await;
     for token in ["good", "listing-full"] {

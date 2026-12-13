@@ -239,6 +239,8 @@
   "composer.snapshotCapturing": "スナップショットのキャプチャ",
   "composer.snapshotCapturingHint": "スナップショットをキャプチャしています... Esc を押してキャンセルします",
   "composer.snapshotContext": "スナップショットコンテキスト",
+  "composer.snapshotCopied": "コピー済み",
+  "composer.snapshotCopy": "コピー",
   "composer.snapshotShortcut": "スナップショットを取得する ({shortcut})",
   "composer.snapshotTake": "スナップショットを撮る",
   "composer.snapshotUnsupported": "スナップショットは現在 macOS でサポートされています",

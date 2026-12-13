@@ -90,6 +90,11 @@ export class SwitchableTransport implements Transport {
     this.inner?.wake?.(reason);
   }
 
+  reconnectNow(): void {
+    if (this.closed) return;
+    this.inner?.reconnectNow?.();
+  }
+
   send(frame: ClientFrame): void {
     if (this.closed) return;
     if (frame.type !== "send_input") {

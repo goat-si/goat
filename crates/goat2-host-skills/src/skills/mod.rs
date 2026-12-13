@@ -21,6 +21,7 @@ mod prompt_paths;
 pub mod provider;
 pub mod read_dedup;
 mod roots;
+pub mod skill_approval;
 mod turn;
 
 use std::collections::{HashMap, HashSet};

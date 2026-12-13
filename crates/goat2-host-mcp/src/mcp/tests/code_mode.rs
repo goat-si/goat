@@ -234,6 +234,7 @@ impl CodeModeMockHost {
             operations: operations::OperationRegistry::new(None),
             history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
             listen_sessions: Arc::new(ListenSessionTracker::default()),
+            event_bus: crate::mcp::events::global_mcp_event_bus().clone(),
             producer_entry: None,
         }
     }
@@ -3064,5 +3065,50 @@ async fn code_run_plan_mode_kv_lineage_replays_without_reapplying_mutations() {
     assert_eq!(
         value["value"], "second",
         "replay must not reapply the store: {value}"
+    );
+}
+
+#[tokio::test]
+async fn code_run_refuses_mcp_events_long_poll_wait_forbidden_and_allows_immediate_poll() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+    let refused = svc
+        .call(
+            &breaker,
+            grant.clone(),
+            "code.run",
+            json!({
+                "code": "await goat.call('mcp.events', { waitMs: 500 });"
+            }),
+        )
+        .await;
+    let err_json = serde_json::to_value(&refused).unwrap();
+    assert_eq!(err_json["value"]["status"], "failed", "{err_json}");
+    assert!(
+        err_json["value"]["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Blocking waits are forbidden"),
+        "expected blocking wait refusal for mcp.events(waitMs>0) in goat_run, got {err_json}"
+    );
+    // Immediate poll (no waitMs or waitMs: 0) passes the wait_forbidden gate cleanly.
+    let immediate = svc
+        .call(
+            &breaker,
+            grant,
+            "code.run",
+            json!({
+                "code": "try { await goat.call('mcp.events', { waitMs: 0 }); return 'ok'; } catch (e) { return String(e); }"
+            }),
+        )
+        .await;
+    let imm_json = serde_json::to_value(&immediate).unwrap();
+    assert!(
+        !imm_json
+            .to_string()
+            .contains("Blocking waits are forbidden"),
+        "immediate poll (waitMs=0) must not hit wait_forbidden: {imm_json}"
     );
 }

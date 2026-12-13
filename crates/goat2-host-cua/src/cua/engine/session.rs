@@ -357,7 +357,12 @@ impl CuaAppEngine {
         };
         let transport = self.effective_transport(&launch);
         let apps: Vec<AdmittedApp> = wanted.iter().cloned().map(admitted_app_from_id).collect();
-        let manifest = capability_manifest(&apps, None);
+        let mcp_flags = self.mcp_flags();
+        let manifest = if mcp_flags.read_only {
+            crate::cua::manifest::read_only_capability_manifest(&apps)
+        } else {
+            capability_manifest(&apps, None)
+        };
         let mask_policy = DisplayMaskPolicy::default_security(is_private_mode_enabled_from_env());
         let mut mask_env = mask_policy.to_driver_env();
         let secret_fill_host_key = {
@@ -380,13 +385,14 @@ impl CuaAppEngine {
         let started = self
             .start_within_deadline(
                 deadline,
-                CuaDriver::start_with_transport_and_phase(
+                CuaDriver::start_with_transport_phase_and_flags(
                     &launch,
                     transport,
                     &manifest,
                     callbacks,
                     &mask_env,
                     Some(&self.startup_phase),
+                    mcp_flags,
                 ),
             )
             .await

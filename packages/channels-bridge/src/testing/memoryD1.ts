@@ -510,6 +510,41 @@ export class MemoryD1Database implements D1Database {
       rec.updated_at = Number(params[3]);
       return { rows: [], changes: 1 };
     }
+    if (sql.startsWith("UPDATE channel_bindings SET status = 'revoked', version = version + 1, updated_at = ? WHERE platform = 'discord' AND account_id = ?")) {
+      const updatedAt = Number(params[0]);
+      const accountId = String(params[1]);
+      const hostNodeId = String(params[2]);
+      const connectionId = String(params[3]);
+      const hasRemainingGuild = [...this.channelBindings.values()].some(
+        (b) =>
+          b.platform === "discord" &&
+          b.account_id === accountId &&
+          b.host_node_id === hostNodeId &&
+          b.connection_id === connectionId &&
+          !b.external_scope_id.startsWith("user:") &&
+          b.status === "active",
+      );
+      if (hasRemainingGuild) {
+        return { rows: [], changes: 0 };
+      }
+      let changes = 0;
+      for (const rec of this.channelBindings.values()) {
+        if (
+          rec.platform === "discord" &&
+          rec.account_id === accountId &&
+          rec.host_node_id === hostNodeId &&
+          rec.connection_id === connectionId &&
+          rec.external_scope_id.startsWith("user:") &&
+          rec.status === "active"
+        ) {
+          rec.status = "revoked";
+          rec.version += 1;
+          rec.updated_at = updatedAt;
+          changes += 1;
+        }
+      }
+      return { rows: [], changes };
+    }
     if (sql.startsWith("UPDATE channel_bindings SET status = 'revoked', version = version + 1, updated_at = ? WHERE platform = ? AND external_scope_id = ? AND account_id = ?")) {
       const key = `${String(params[1])}\u0000${String(params[2])}`;
       const rec = this.channelBindings.get(key);

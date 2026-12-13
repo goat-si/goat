@@ -81,6 +81,7 @@ impl Host {
         );
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
         let settings = Arc::new(crate::settings::SettingsStore::open(&opts.data_dir));
+        providers.attach_settings_store(Arc::clone(&settings));
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
         // An agent theme left under review when the host stopped: revert it if its deadline passed,
         // otherwise revert it when it does (no window needs to be open).

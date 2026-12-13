@@ -93,6 +93,9 @@ export interface StageCopy {
   readonly actions: string;
   readonly noActions: string;
   readonly typing: string;
+  readonly tileLeft?: string;
+  readonly tileRight?: string;
+  readonly tileRestore?: string;
   readonly status: Readonly<Record<StageSurfaceStatus, string>>;
   /** The localized verb for an action row ("Clicked", "Typing", ...). */
   readonly action: (row: StageActionRow) => string;

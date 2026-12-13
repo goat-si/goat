@@ -1027,7 +1027,6 @@
   "src/changes/threadReviewComments.tsx",
   "src/chatRichBlockAlignment.browser.test.tsx",
   "src/components/AddProjectToMachineDialog.tsx",
-  "src/components/AnimatedHeight.tsx",
   "src/components/BranchToolbarBranchSelector.test.tsx",
   "src/components/ChatView.logic.ts",
   "src/components/ChatView.terminalRetention.test.ts",

@@ -43,6 +43,8 @@ export const IPC_CHANNELS = Object.freeze({
   SET_NOTIFICATION_BADGE: "goat2:set-notification-badge",
   SET_POWER_SAVE_BLOCK: "goat2:set-power-save-block",
   SET_SECRET_CAPTURE: "goat2:set-secret-capture",
+  STAGE_MODE_GET_STATE: "goat2:stage-mode-get-state",
+  STAGE_MODE_TILE: "goat2:stage-mode-tile",
   START_FILE_DRAG: "goat2:start-file-drag",
   SYSTEM_WAKE: "goat2:system-wake",
   THREAD_POPOUT_CLOSE: "goat2:thread-popout-close",

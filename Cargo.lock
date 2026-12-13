@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.73.1-goat.12"
+version = "0.73.1-goat.13"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -1296,6 +1296,7 @@ dependencies = [
 name = "goat2-acp-mcp-bridge"
 version = "0.0.0"
 dependencies = [
+ "goat2-secret-redaction",
  "libc",
  "reqwest",
  "serde_json",
@@ -2177,6 +2178,7 @@ dependencies = [
  "goat2-host-search",
  "goat2-host-secrets",
  "goat2-mesh",
+ "goat2-sandbox",
  "hmac",
  "jsonschema",
  "libc",
@@ -2599,6 +2601,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2640,6 +2643,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "libc",
+ "rand 0.9.5",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",

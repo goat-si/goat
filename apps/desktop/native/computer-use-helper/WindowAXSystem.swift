@@ -69,22 +69,6 @@ private final class WindowAXRunLoop: WindowAXExecutor {
 }
 
 private final class SystemWindowAX: WindowAXFunctions {
-  private typealias WindowBridge = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
-  private let bridge: WindowBridge?
-  private let framework: UnsafeMutableRawPointer?
-
-  init() {
-    // Resolve our own bridge in the system framework; no driver implementation or token state.
-    framework = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", RTLD_LAZY)
-    if let handle = framework {
-      if let symbol = dlsym(handle, "_AXUIElementGetWindow") {
-        bridge = unsafeBitCast(symbol, to: WindowBridge.self)
-      } else { bridge = nil }
-    } else { bridge = nil }
-  }
-
-  deinit { if let framework { dlclose(framework) } }
-
   private func ax(_ element: WindowAXElement) -> AXUIElement? {
     guard CFGetTypeID(element.reference) == AXUIElementGetTypeID() else { return nil }
     return unsafeBitCast(element.reference, to: AXUIElement.self)
@@ -109,11 +93,44 @@ private final class SystemWindowAX: WindowAXFunctions {
     return AXUIElementGetPid(element, &pid) == .success ? pid : nil
   }
 
+  /// Resolves an AXWindow element's CGWindowID strictly via public CoreGraphics + Accessibility APIs
+  /// (CGWindowListCopyWindowInfo(.optionAll) + kAXPositionAttribute / kAXSizeAttribute / kAXTitleAttribute).
+  /// Strictly public APIs only: matches AX window bounds and title against
+  /// `CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID)` via `WindowAXWindowMatch`.
   func windowID(_ element: WindowAXElement) -> UInt32? {
-    guard let bridge, let element = ax(element) else { return nil }
-    var id: CGWindowID = 0
-    guard bridge(element, &id) == .success, id != 0 else { return nil }
-    return id
+    guard let axElement = ax(element) else { return nil }
+    var ownerPid: pid_t = 0
+    guard AXUIElementGetPid(axElement, &ownerPid) == .success, ownerPid > 0 else { return nil }
+    guard let frame = axWindowFrame(axElement) else { return nil }
+    var titleRef: CFTypeRef?
+    let title: String? =
+      AXUIElementCopyAttributeValue(axElement, kAXTitleAttribute as CFString, &titleRef) == .success
+      ? (titleRef as? String)
+      : nil
+    let rawWindows =
+      CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]]
+    let records = WindowAXWindowMatch.parseRecords(rawWindows)
+    let snapshot = PublicAXWindowSnapshot(pid: ownerPid, frame: frame, title: title)
+    return WindowAXWindowMatch.matchWindowID(axWindow: snapshot, cgWindows: records)
+  }
+
+  private func axWindowFrame(_ element: AXUIElement) -> CGRect? {
+    var posRef: CFTypeRef?
+    var sizeRef: CFTypeRef?
+    guard
+      AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef) == .success,
+      AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
+      let posRef, let sizeRef,
+      CFGetTypeID(posRef) == AXValueGetTypeID(),
+      CFGetTypeID(sizeRef) == AXValueGetTypeID()
+    else { return nil }
+    var origin = CGPoint.zero
+    var size = CGSize.zero
+    guard AXValueGetValue(unsafeBitCast(posRef, to: AXValue.self), .cgPoint, &origin),
+      AXValueGetValue(unsafeBitCast(sizeRef, to: AXValue.self), .cgSize, &size)
+    else { return nil }
+    let rect = CGRect(origin: origin, size: size)
+    return WindowAXWindowMatch.isValidFrame(rect) ? rect : nil
   }
 
   func attribute(_ element: WindowAXElement, _ name: String) -> WindowAXAttribute {

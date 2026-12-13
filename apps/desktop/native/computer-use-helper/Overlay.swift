@@ -10,7 +10,122 @@
 // and window-server `confirmHidden` synchronization before acking a hide.
 
 import AppKit
+import ApplicationServices
 import QuartzCore
+
+/// Lightweight background-runloop AXObserver push sync for the overlay's target window.
+/// Runs strictly on its own background CFRunLoop (never blocks the main thread or `confirmHidden`),
+/// uses only public AXObserverCreate/AXObserverAddNotification, and falls back silently to
+/// OverlayFollowController polling when Accessibility is unavailable.
+private final class OverlayAXWindowSync {
+  private static let notifications = [
+    kAXMovedNotification as String,
+    kAXResizedNotification as String,
+    kAXUIElementDestroyedNotification as String,
+  ]
+
+  private let lock = NSLock()
+  private var pid: pid_t = 0
+  private var observer: AXObserver?
+  private var source: CFRunLoopSource?
+  private var loop: CFRunLoop?
+  private var appElement: AXUIElement?
+  private var contextPtr: UnsafeMutableRawPointer?
+  private var generation: UInt64 = 0
+
+  private final class CallbackBox {
+    let onEvent: (String) -> Void
+    init(_ onEvent: @escaping (String) -> Void) { self.onEvent = onEvent }
+  }
+
+  func attach(pid targetPid: Int, onEvent: @escaping (String) -> Void) {
+    guard targetPid > 0, AXIsProcessTrusted() else { detach(); return }
+    let nextPid = pid_t(clamping: targetPid)
+    lock.lock()
+    if self.pid == nextPid && observer != nil {
+      lock.unlock()
+      return
+    }
+    generation &+= 1
+    let myGen = generation
+    lock.unlock()
+    detachLocked(keepGeneration: true)
+
+    Thread.detachNewThread { [weak self] in
+      guard let self else { return }
+      var created: AXObserver?
+      let box = CallbackBox(onEvent)
+      let raw = Unmanaged.passRetained(box).toOpaque()
+      let status = AXObserverCreate(nextPid, { _, _, name, refcon in
+        guard let refcon else { return }
+        let retained = Unmanaged<CallbackBox>.fromOpaque(refcon).takeUnretainedValue()
+        retained.onEvent(name as String)
+      }, &created)
+      guard status == .success, let created else {
+        Unmanaged<CallbackBox>.fromOpaque(raw).release()
+        return
+      }
+      let appEl = AXUIElementCreateApplication(nextPid)
+      for name in Self.notifications {
+        _ = AXObserverAddNotification(created, appEl, name as CFString, raw)
+      }
+      let runSource = AXObserverGetRunLoopSource(created)
+      let currentLoop = CFRunLoopGetCurrent()
+      self.lock.lock()
+      guard self.generation == myGen else {
+        self.lock.unlock()
+        for name in Self.notifications {
+          _ = AXObserverRemoveNotification(created, appEl, name as CFString)
+        }
+        Unmanaged<CallbackBox>.fromOpaque(raw).release()
+        return
+      }
+      self.pid = nextPid
+      self.observer = created
+      self.source = runSource
+      self.loop = currentLoop
+      self.appElement = appEl
+      self.contextPtr = raw
+      self.lock.unlock()
+
+      if let currentLoop {
+        CFRunLoopAddSource(currentLoop, runSource, .defaultMode)
+        CFRunLoopRun()
+        CFRunLoopRemoveSource(currentLoop, runSource, .defaultMode)
+      }
+      CFRunLoopSourceInvalidate(runSource)
+      for name in Self.notifications {
+        _ = AXObserverRemoveNotification(created, appEl, name as CFString)
+      }
+      Unmanaged<CallbackBox>.fromOpaque(raw).release()
+    }
+  }
+
+  func detach() {
+    detachLocked(keepGeneration: false)
+  }
+
+  private func detachLocked(keepGeneration: Bool) {
+    lock.lock()
+    if !keepGeneration { generation &+= 1 }
+    let activeLoop = loop
+    let activeSource = source
+    pid = 0
+    observer = nil
+    source = nil
+    loop = nil
+    appElement = nil
+    contextPtr = nil
+    lock.unlock()
+    if let activeSource { CFRunLoopSourceInvalidate(activeSource) }
+    if let activeLoop {
+      CFRunLoopStop(activeLoop)
+      CFRunLoopWakeUp(activeLoop)
+    }
+  }
+
+  deinit { detach() }
+}
 
 /// Draws the target window's glow border and top-left status pill when `cursorWindowBorder` is on.
 final class AgentOverlayView: NSView {
@@ -161,7 +276,13 @@ final class AgentOverlay {
     onIdle: { [weak self] in
       self?.hideCursorOnIdle()
     })
-  var escapeAvailable = false
+  private let axSync = OverlayAXWindowSync()
+  private var cancelBanner: OverlayCancelBannerState = .idle
+  var escapeAvailable = false {
+    didSet {
+      if escapeAvailable != oldValue { refreshStatusText() }
+    }
+  }
 
   init() {
     panel = NSPanel(
@@ -297,9 +418,35 @@ final class AgentOverlay {
     hideVisuals()
   }
 
+  func showStoppingBanner(reason: String = "person_panic_chord") {
+    cancelBanner = .stopping(reason: reason)
+    refreshStatusText()
+    if panel.isVisible {
+      view.needsDisplay = true
+      panel.displayIfNeeded()
+    }
+  }
+
+  private func refreshStatusText() {
+    guard let plan = currentPlan else { return }
+    let app =
+      plan.pid.flatMap { NSRunningApplication(processIdentifier: pid_t($0))?.localizedName }
+      ?? "an app"
+    view.statusText = OverlayStatusCopy.format(
+      app: app,
+      customStatus: plan.customStatus,
+      needsYou: plan.needsYou,
+      showBorder: plan.showBorder,
+      escEnabled: plan.escEnabled,
+      escapeAvailable: escapeAvailable,
+      cancelBanner: cancelBanner)
+  }
+
   private func hideVisuals() {
+    axSync.detach()
     follow.hide()
     currentPlan = nil
+    cancelBanner = .idle
     view.showsBorder = false
     view.statusText = ""
     hideCursorLayers()
@@ -378,6 +525,7 @@ final class AgentOverlay {
   private func applyShow(_ plan: OverlayShowPlan) {
     let previousWindowId = currentPlan?.windowId
     currentPlan = plan
+    cancelBanner = .idle
 
     view.borderStyle = plan.borderStyle
     view.showsBorder = plan.borderStyle.visible
@@ -407,21 +555,26 @@ final class AgentOverlay {
       : NSColor.black.withAlphaComponent(0.82).cgColor
     CATransaction.commit()
 
-    let app =
-      plan.pid.flatMap { NSRunningApplication(processIdentifier: pid_t($0))?.localizedName }
-      ?? "an app"
-    let stopHint = "use Stop in GOAT"
-    if !plan.showBorder {
-      view.statusText = ""
-    } else if let customStatus = plan.customStatus {
-      view.statusText = plan.needsYou ? customStatus : "\(customStatus) · \(stopHint)"
-    } else if plan.needsYou {
-      view.statusText = "Waiting for you · \(app)"
-    } else {
-      view.statusText = "GOAT is using \(app) — \(stopHint)"
-    }
+    refreshStatusText()
 
     follow.show(windowId: plan.windowId, phase: plan.followPhase)
+    if let targetPid = plan.pid {
+      let targetWindowId = plan.windowId
+      axSync.attach(pid: targetPid) { [weak self] notification in
+        DispatchQueue.main.async {
+          guard let self, self.currentPlan?.windowId == targetWindowId else { return }
+          if notification == (kAXUIElementDestroyedNotification as String) {
+            if overlayWindowFrame(targetWindowId) == nil {
+              self.panel.orderOut(nil)
+            }
+          } else {
+            self.place(animate: false)
+          }
+        }
+      }
+    } else {
+      axSync.detach()
+    }
     if previousWindowId != plan.windowId {
       // A ring belongs to the window it was drawn on; never carry it over to another target.
       removeClickRings()
@@ -688,7 +841,11 @@ final class OverlayChannel: SessionOverlay {
     }, isActive: { [weak self] in
       self.map { !$0.isEnded } ?? false
     }, isDriverPid: isDriverPid, onEscape: { [weak self] in
+      // Emit emergency stop immediately with 0 ms delay, then reflect Stopping… on the overlay.
       self?.write { "{\"personStop\":\"person_panic_chord\"}\n" }
+      DispatchQueue.main.async { [weak self] in
+        self?.overlay.showStoppingBanner(reason: "person_panic_chord")
+      }
     }, onEscapeAvailability: { [weak self] live in
       self?.reportEscapeTap()
       DispatchQueue.main.async { [weak self] in self?.overlay.escapeAvailable = live }
@@ -712,6 +869,16 @@ final class OverlayChannel: SessionOverlay {
           guard let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
             let seq = message["seq"] as? Int, let command = message["command"] as? [String: Any]
           else { continue }
+          if command["op"] as? String == "cancelNotice" {
+            let reason = command["reason"] as? String ?? "person_panic_chord"
+            DispatchQueue.main.async {
+              guard !self.isEnded else { return }
+              overlay.showStoppingBanner(reason: reason)
+              CATransaction.flush()
+              self.write { OverlayHideSync.ackLine(seq: seq, hiddenConfirmed: true) }
+            }
+            continue
+          }
           interruptNativeMcp(command, session: native())
           if isEnded { continue }
           DispatchQueue.main.async {

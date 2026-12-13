@@ -95,6 +95,10 @@ pub struct LazyStdioConfig {
     pub crash_window: Duration,
     /// Clear any persisted quarantine state for [Self::cache_path] before starting (explicit manual restart).
     pub reset_quarantine: bool,
+    /// Configured MCP server name for event spool attribution.
+    pub server_name: Option<String>,
+    /// Optional bounded NDJSON event spool file (`<dataDir>/cache/mcp-lazy/mcp-events.jsonl`).
+    pub events_spool: Option<PathBuf>,
     /// The reaper command (this binary with `lazy-reaper`); it leads the server's process group.
     pub reaper_program: PathBuf,
     pub reaper_args: Vec<OsString>,
@@ -115,6 +119,8 @@ impl LazyStdioConfig {
             max_crashes: DEFAULT_MAX_CRASHES_IN_WINDOW,
             crash_window: DEFAULT_CRASH_WINDOW,
             reset_quarantine: false,
+            server_name: None,
+            events_spool: None,
             reaper_program,
             reaper_args: Vec::new(),
         }
@@ -1090,6 +1096,35 @@ impl Proxy {
                 } else if method == "notifications/tools/list_changed" {
                     self.cache.tools = None;
                     self.cache.save(self.cfg.cache_path.as_ref());
+                    self.emit_spool_event(
+                        "tools_list_changed",
+                        Some(method.as_str()),
+                        None,
+                        msg.get("params").cloned().unwrap_or_else(|| json!({})),
+                    );
+                } else if matches!(
+                    method.as_str(),
+                    "notifications/resources/updated"
+                        | "notifications/resources/list_changed"
+                        | "notifications/prompts/list_changed"
+                        | "notifications/message"
+                ) {
+                    let kind = match method.as_str() {
+                        "notifications/resources/updated" => "resources_updated",
+                        "notifications/resources/list_changed" => "resources_list_changed",
+                        "notifications/prompts/list_changed" => "prompts_list_changed",
+                        _ => "notification",
+                    };
+                    let uri = msg
+                        .pointer("/params/uri")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    self.emit_spool_event(
+                        kind,
+                        Some(method.as_str()),
+                        uri.as_deref(),
+                        msg.get("params").cloned().unwrap_or_else(|| json!({})),
+                    );
                 }
                 self.send_client(&msg);
             }
@@ -1289,6 +1324,21 @@ impl Proxy {
         Ok(())
     }
 
+    fn emit_spool_event(
+        &self,
+        kind: &str,
+        method: Option<&str>,
+        uri: Option<&str>,
+        payload: Value,
+    ) {
+        if let (Some(spool), Some(server_name)) = (
+            self.cfg.events_spool.as_deref(),
+            self.cfg.server_name.as_deref(),
+        ) {
+            crate::event_spool::append_event(spool, server_name, kind, method, uri, payload);
+        }
+    }
+
     fn record_failure(&mut self, ran_for: Option<Duration>) {
         let now_mono = Instant::now();
         let now_ms = now_epoch_ms();
@@ -1316,6 +1366,12 @@ impl Proxy {
                 &mut self.quarantined,
             );
             self.retry_at = None;
+            self.emit_spool_event(
+                "server_state_changed",
+                None,
+                None,
+                json!({ "state": "quarantined", "crashesInWindow": self.crash_timestamps.len() }),
+            );
             return;
         }
         save_quarantine_state(
@@ -1327,8 +1383,20 @@ impl Proxy {
         );
         if self.quarantined.is_some() {
             self.retry_at = None;
+            self.emit_spool_event(
+                "server_state_changed",
+                None,
+                None,
+                json!({ "state": "quarantined", "crashesInWindow": self.crash_timestamps.len() }),
+            );
             return;
         }
+        self.emit_spool_event(
+            "server_state_changed",
+            None,
+            None,
+            json!({ "state": "crashed", "crashesInWindow": self.crash_timestamps.len() }),
+        );
         if ran_for.is_some_and(|d| d >= BACKOFF_RESET_AFTER) {
             self.failures = 0;
         }

@@ -366,11 +366,19 @@ enum HelperSafety {
   /// Feature flags advertised in both service-mode (`main.swift`) and `--mcp`-mode
   /// (`McpRelay.swift`) hello greetings. Kept in one place so `--mcp` never drops required
   /// GOAT 2 features (`sessions`, `overlayAck`, and `framesPrivacy` alongside `frames`).
-  static func helloFeatures(frameCaptureAvailable: Bool) -> [String] {
-    (frameCaptureAvailable
-      ? ["watch", "frames", "framesPrivacy", "captureCheck"]
-      : ["watch"])
+  static func helloFeatures(
+    frameCaptureAvailable: Bool,
+    nativeRecordingAvailable: Bool = false
+  ) -> [String] {
+    var list =
+      (frameCaptureAvailable
+        ? ["watch", "frames", "framesPrivacy", "captureCheck"]
+        : ["watch"])
       + ["sessions", "overlayAck"]
+    if nativeRecordingAvailable {
+      list.append("nativeRecording")
+    }
+    return list
   }
 
   /// Canonical hello greeting payload shared by service mode and `--mcp` mode.
@@ -382,14 +390,22 @@ enum HelperSafety {
     version: String? = nil,
     accessibility: Bool? = nil,
     screenRecording: Bool? = nil,
-    inputMonitoring: Bool? = nil
+    inputMonitoring: Bool? = nil,
+    nativeRecordingAvailable: Bool = false,
+    extraFeatures: [String] = []
   ) -> [String: Any] {
+    var features = helloFeatures(
+      frameCaptureAvailable: frameCaptureAvailable,
+      nativeRecordingAvailable: nativeRecordingAvailable)
+    for feat in extraFeatures where !features.contains(feat) {
+      features.append(feat)
+    }
     var payload: [String: Any] = [
       "type": "hello",
       "protocol": protocolVersion,
       "pid": pid,
       "bundleId": bundleId,
-      "features": helloFeatures(frameCaptureAvailable: frameCaptureAvailable),
+      "features": features,
     ]
     if let version {
       payload["version"] = version

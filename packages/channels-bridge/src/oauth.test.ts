@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sha256Base64Url } from "./crypto.ts";
 import { handleFetch } from "./index.ts";
+import { registerDiscordGlobalCommands } from "./discordCommands.ts";
 import { claimChannelBinding, validateCallbackTarget } from "./oauth.ts";
 import { createBridgeTestContext } from "./testing/harness.ts";
 
@@ -661,6 +662,251 @@ describe("OAuth callback state checks before provider errors (#5554) and the sta
       expect(params.get("state_ref")).toBe(stateJti);
       expect(params.has("state"), "the raw host state never appears in a browser-visible URL").toBe(false);
     }
+  });
+
+  it("requests Discord identify scope, integration_type=0, and full managed bot permissions (incl. ADD_REACTIONS + SEND_MESSAGES_IN_THREADS), fetches @me without leaking access_token, binds DM user scope, registers guild slash commands, and cascades DM unbind", async () => {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken({ accountId: "acct_disc_full", sub: "acct_disc_full", nodeId: "node_df1" });
+    const hostState = "discord-host-state-256bit-full-0001";
+
+    let capturedMeAuth = "";
+    let registeredGuildUrl = "";
+    let registeredCommandsBody: unknown = null;
+
+    ctx.setFetchMock(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://discord.com/api/v10/oauth2/token") {
+        return new Response(
+          JSON.stringify({
+            access_token: "discord-user-secret-access-token",
+            token_type: "Bearer",
+            scope: "bot applications.commands identify",
+            guild: { id: "G_FULL_1", name: "Opencodex Guild" },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://discord.com/api/v10/users/@me") {
+        capturedMeAuth = new Headers(init?.headers).get("authorization") ?? "";
+        return new Response(
+          JSON.stringify({ id: "U_INSTALLER_42", username: "jun_dev", global_name: "Jun" }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://discord.com/api/v10/applications/discord-client-id-123/guilds/G_FULL_1/commands") {
+        registeredGuildUrl = url;
+        registeredCommandsBody = JSON.parse(String(init?.body ?? "[]"));
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response("", { status: 418 });
+    });
+
+    const initRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/discord/oauth/init", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          connectionId: "discord-oauth",
+          hostState,
+          callbackTarget: "manual",
+        }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(initRes.status).toBe(200);
+    const { authorizeUrl } = (await initRes.json()) as { authorizeUrl: string };
+    const authUrlObj = new URL(authorizeUrl);
+    expect(authUrlObj.searchParams.get("scope")).toBe("bot applications.commands identify");
+    expect(authUrlObj.searchParams.get("integration_type")).toBe("0");
+
+    const perms = BigInt(authUrlObj.searchParams.get("permissions") ?? "0");
+    expect((perms & (1n << 6n)) !== 0n, "ADD_REACTIONS bit 6").toBe(true);
+    expect((perms & (1n << 10n)) !== 0n, "VIEW_CHANNEL bit 10").toBe(true);
+    expect((perms & (1n << 11n)) !== 0n, "SEND_MESSAGES bit 11").toBe(true);
+    expect((perms & (1n << 16n)) !== 0n, "READ_MESSAGE_HISTORY bit 16").toBe(true);
+    expect((perms & (1n << 38n)) !== 0n, "SEND_MESSAGES_IN_THREADS bit 38").toBe(true);
+    expect(perms.toString()).toBe("274877975616");
+
+    const outerState = authUrlObj.searchParams.get("state") ?? "";
+    const cbRes = await handleFetch(
+      new Request(
+        `https://channels.trygoat.ai/v1/channels/discord/oauth/callback?code=disc-code-2&state=${encodeURIComponent(outerState)}`,
+      ),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(cbRes.status).toBe(200);
+    expect(capturedMeAuth).toBe("Bearer discord-user-secret-access-token");
+    expect(registeredGuildUrl).toBe(
+      "https://discord.com/api/v10/applications/discord-client-id-123/guilds/G_FULL_1/commands",
+    );
+    expect(Array.isArray(registeredCommandsBody)).toBe(true);
+    const cmdNames = (registeredCommandsBody as Array<{ name: string }>).map((c) => c.name);
+    expect(cmdNames).toEqual(["goat", "new", "link"]);
+
+    // Verify DM user binding was also recorded for U_INSTALLER_42
+    expect(ctx.db.channelBindings.get("discord\u0000user:U_INSTALLER_42")?.status).toBe("active");
+    expect(ctx.db.channelBindings.get("discord\u0000user:U_INSTALLER_42")?.host_node_id).toBe("node_df1");
+
+    const html = await cbRes.text();
+    const handoffCode = /<code>([^<]+)<\/code>/.exec(html)?.[1] ?? "";
+    const redeemRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/oauth/redeem", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "discord", handoffCode, hostState }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(redeemRes.status).toBe(200);
+    const redeemText = await redeemRes.text();
+    expect(redeemText).not.toContain("discord-user-secret-access-token");
+    expect(redeemText).not.toContain(ctx.env.DISCORD_BOT_TOKEN ?? "NEVER");
+    const redeemJson = JSON.parse(redeemText) as {
+      handoff: { authedUserId?: string; authedUsername?: string; commandsRegistered?: boolean };
+    };
+    expect(redeemJson.handoff.authedUserId).toBe("U_INSTALLER_42");
+    expect(redeemJson.handoff.authedUsername).toBe("Jun");
+    expect(redeemJson.handoff.commandsRegistered).toBe(true);
+
+    // Unbinding the sole guild binding cascades revocation to user:U_INSTALLER_42
+    const unbindRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/bindings/unbind", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "discord", externalScopeId: "G_FULL_1" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(unbindRes.status).toBe(200);
+    expect(ctx.db.channelBindings.get("discord\u0000G_FULL_1")?.status).toBe("revoked");
+    expect(ctx.db.channelBindings.get("discord\u0000user:U_INSTALLER_42")?.status).toBe("revoked");
+  });
+
+  it("registers global BOT_DM Discord commands strictly with integration_types=[0] and contexts=[1] (no guild overlap, no dm_permission)", async () => {
+    const ctx = await createBridgeTestContext();
+    let capturedUrl = "";
+    let capturedBody: Array<Record<string, unknown>> = [];
+    ctx.setFetchMock(async (input, init) => {
+      capturedUrl = typeof input === "string" ? input : input.toString();
+      capturedBody = JSON.parse(String(init?.body ?? "[]")) as Array<Record<string, unknown>>;
+      return new Response(JSON.stringify(capturedBody), { status: 200 });
+    });
+
+    const res = await registerDiscordGlobalCommands(ctx.env, ctx.runtime);
+    expect(res.ok).toBe(true);
+    expect(capturedUrl).toBe("https://discord.com/api/v10/applications/discord-client-id-123/commands");
+    expect(capturedBody.map((c) => c["name"])).toEqual(["goat", "new", "link"]);
+    for (const cmd of capturedBody) {
+      expect(cmd["integration_types"]).toEqual([0]);
+      expect(cmd["contexts"]).toEqual([1]);
+      expect("dm_permission" in cmd).toBe(false);
+    }
+  });
+
+  it("rolls back guild revocation atomically if DM cascade fails, then succeeds cleanly on retry", async () => {
+    const ctx = await createBridgeTestContext();
+    const tok = await ctx.mintHostToken({ accountId: "acct_atom", sub: "acct_atom", nodeId: "node_atom" });
+    await claimChannelBinding(ctx.db, "discord", "G_ATOM_1", "acct_atom", "node_atom", "discord-oauth", ctx.nowSec);
+    await claimChannelBinding(ctx.db, "discord", "user:U_ATOM_1", "acct_atom", "node_atom", "discord-oauth", ctx.nowSec);
+
+    ctx.db.failQueryPredicate = (sql) => sql.includes("LIKE 'user:%'");
+    const firstRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/bindings/unbind", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "discord", externalScopeId: "G_ATOM_1" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(firstRes.status).toBe(500);
+    // Atomic rollback: guild binding must remain active so retry can succeed cleanly.
+    expect(ctx.db.channelBindings.get("discord\u0000G_ATOM_1")?.status).toBe("active");
+    expect(ctx.db.channelBindings.get("discord\u0000user:U_ATOM_1")?.status).toBe("active");
+
+    ctx.db.failQueryPredicate = undefined;
+    const retryRes = await handleFetch(
+      new Request("https://channels.trygoat.ai/v1/channels/bindings/unbind", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+        body: JSON.stringify({ platform: "discord", externalScopeId: "G_ATOM_1" }),
+      }),
+      ctx.env,
+      ctx.runtime,
+    );
+    expect(retryRes.status).toBe(200);
+    expect(ctx.db.channelBindings.get("discord\u0000G_ATOM_1")?.status).toBe("revoked");
+    expect(ctx.db.channelBindings.get("discord\u0000user:U_ATOM_1")?.status).toBe("revoked");
+  });
+
+  it("skips side effects on guild 409 conflict and preserves existing owner's user:<id> binding on cross-account guild install", async () => {
+    const ctx = await createBridgeTestContext();
+    await claimChannelBinding(ctx.db, "discord", "G_TAKEN", "acct_orig", "node_orig", "discord-oauth", ctx.nowSec);
+    await claimChannelBinding(ctx.db, "discord", "user:U_SHARED", "acct_orig", "node_orig", "discord-oauth", ctx.nowSec);
+
+    const tokOther = await ctx.mintHostToken({ accountId: "acct_other", sub: "acct_other", nodeId: "node_other" });
+    let meCalls = 0;
+    let cmdCalls = 0;
+    let tokenGuildId = "G_TAKEN";
+    ctx.setFetchMock(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://discord.com/api/v10/oauth2/token") {
+        return new Response(
+          JSON.stringify({ access_token: "tok-other", guild: { id: tokenGuildId, name: "Guild" } }),
+          { status: 200 },
+        );
+      }
+      if (url === "https://discord.com/api/v10/users/@me") {
+        meCalls += 1;
+        return new Response(JSON.stringify({ id: "U_SHARED", username: "shared" }), { status: 200 });
+      }
+      if (url.includes("/commands")) {
+        cmdCalls += 1;
+        return new Response("[]", { status: 200 });
+      }
+      return new Response("", { status: 418 });
+    });
+
+    const runDiscordOAuth = async (hostState: string): Promise<Response> => {
+      const initRes = await handleFetch(
+        new Request("https://channels.trygoat.ai/v1/channels/discord/oauth/init", {
+          method: "POST",
+          headers: { authorization: `Bearer ${tokOther}`, "content-type": "application/json" },
+          body: JSON.stringify({ connectionId: "discord-oauth", hostState, callbackTarget: "manual" }),
+        }),
+        ctx.env,
+        ctx.runtime,
+      );
+      expect(initRes.status).toBe(200);
+      const { authorizeUrl } = (await initRes.json()) as { authorizeUrl: string };
+      const outerState = new URL(authorizeUrl).searchParams.get("state") ?? "";
+      return handleFetch(
+        new Request(`https://channels.trygoat.ai/v1/channels/discord/oauth/callback?code=c1&state=${encodeURIComponent(outerState)}`),
+        ctx.env,
+        ctx.runtime,
+      );
+    };
+
+    // 1. Guild 409 conflict must not call /users/@me, register commands, or touch user:U_SHARED
+    const conflictRes = await runDiscordOAuth("state-conflict-0001");
+    expect(conflictRes.status).toBe(409);
+    expect(meCalls).toBe(0);
+    expect(cmdCalls).toBe(0);
+    expect(ctx.db.channelBindings.get("discord\u0000user:U_SHARED")?.account_id).toBe("acct_orig");
+
+    // 2. Installing a different guild with the same Discord user succeeds for the guild while preserving acct_orig's DM binding
+    tokenGuildId = "G_OTHER_NEW";
+    const okRes = await runDiscordOAuth("state-other-ok-0001");
+    expect(okRes.status).toBe(200);
+    expect(meCalls).toBe(1);
+    expect(cmdCalls).toBe(1);
+    expect(ctx.db.channelBindings.get("discord\u0000G_OTHER_NEW")?.account_id).toBe("acct_other");
+    expect(ctx.db.channelBindings.get("discord\u0000user:U_SHARED")?.account_id).toBe("acct_orig");
+    expect(ctx.db.channelBindings.get("discord\u0000user:U_SHARED")?.host_node_id).toBe("node_orig");
   });
 });
 

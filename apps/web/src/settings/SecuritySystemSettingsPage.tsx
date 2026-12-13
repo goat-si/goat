@@ -12,6 +12,7 @@ import { AboutSettingsMain } from "./AboutSettingsPage.tsx";
 import { DeveloperSettingsMain } from "./DeveloperSettingsPage.tsx";
 import { PermissionsSettingsMain, permissionsAvailable } from "./PermissionsPage.tsx";
 import { SecretsSettingsMain } from "./SecretsSettingsPage.tsx";
+import { CertTrustSettingsCard } from "./CertTrustSettingsCard.tsx";
 import { ForgetSecretValueOnFailure } from "./secrets/forgetOnFailure.ts";
 import type { SecuritySystemTab } from "./SettingsMode.tsx";
 import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH, SettingsSegmentTabs } from "./SettingsPageShell.tsx";
@@ -226,7 +227,10 @@ export function SecuritySystemSettingsMain({
       ) : (
         <div id="secrets" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
           {scoped?.pending ? null : !remote ? (
-            <SecretsSettingsMain />
+            <>
+              <SecretsSettingsMain />
+              <CertTrustSettingsCard />
+            </>
           ) : remote.openable && remote.machine ? (
             <RemoteSecrets key={remote.machine.nodeId} machine={remote.machine} label={remote.label} />
           ) : (

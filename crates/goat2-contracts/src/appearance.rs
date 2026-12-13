@@ -959,44 +959,40 @@ pub struct MachineColorSetResult {
     pub machine_color: Option<MachineColorRecord>,
 }
 
-mod client_settings_version {
-    use serde::{Deserialize, Deserializer, Serializer, de, ser};
-
-    pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
-        if *v != super::APPEARANCE_CLIENT_SETTINGS_VERSION {
-            return Err(ser::Error::custom("unsupported client.json version"));
+macro_rules! version_serde {
+    ($name:ident, $ver:ident, $label:literal) => {
+        mod $name {
+            use serde::{Deserialize, Deserializer, Serializer, de, ser};
+            pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
+                if *v != super::$ver {
+                    return Err(ser::Error::custom(concat!(
+                        "unsupported ",
+                        $label,
+                        " version"
+                    )));
+                }
+                s.serialize_u32(*v)
+            }
+            pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+                let v = u32::deserialize(d)?;
+                if v != super::$ver {
+                    return Err(de::Error::custom(format!(
+                        concat!("unsupported ", $label, " version {}"),
+                        v
+                    )));
+                }
+                Ok(v)
+            }
         }
-        s.serialize_u32(*v)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-        let v = u32::deserialize(d)?;
-        if v != super::APPEARANCE_CLIENT_SETTINGS_VERSION {
-            return Err(de::Error::custom(format!(
-                "unsupported client.json version {v}"
-            )));
-        }
-        Ok(v)
-    }
+    };
 }
-
-mod keybindings_version {
-    use serde::{Deserialize, Deserializer, Serializer, de, ser};
-
-    pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
-        if *v != super::APPEARANCE_KEYBINDINGS_VERSION {
-            return Err(ser::Error::custom("unsupported keybindings.json version"));
-        }
-        s.serialize_u32(*v)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-        let v = u32::deserialize(d)?;
-        if v != super::APPEARANCE_KEYBINDINGS_VERSION {
-            return Err(de::Error::custom(format!(
-                "unsupported keybindings.json version {v}"
-            )));
-        }
-        Ok(v)
-    }
-}
+version_serde!(
+    client_settings_version,
+    APPEARANCE_CLIENT_SETTINGS_VERSION,
+    "client.json"
+);
+version_serde!(
+    keybindings_version,
+    APPEARANCE_KEYBINDINGS_VERSION,
+    "keybindings.json"
+);

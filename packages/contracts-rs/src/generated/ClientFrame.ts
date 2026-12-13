@@ -493,6 +493,11 @@ notifications?: HostNotificationSettings,
  */
 proactiveBot?: ProactiveBotSettings,
 /**
+ * Replaces [crate::HostSettings::allowed_model_providers] (whole list; empty clears).
+ * Absent leaves it unchanged; null or invalid entries are refused.
+ */
+allowedModelProviders?: Array<string>,
+/**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
 machine?: MachineRef, } | { "type": "set_client_presence",

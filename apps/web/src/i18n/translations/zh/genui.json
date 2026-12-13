@@ -1,0 +1,14 @@
+{
+  "genui.actionSent": "操作已发送",
+  "genui.collapse": "折叠",
+  "genui.commandProposalPrefix": "建议命令（运行前请确认）：",
+  "genui.copied": "已复制",
+  "genui.copy": "复制",
+  "genui.dismiss": "关闭",
+  "genui.dismissed": "已关闭交互卡片",
+  "genui.expand": "展开",
+  "genui.openFileUnavailable": "当前上下文无法预览文件",
+  "genui.reset": "已重置为默认值",
+  "genui.restore": "显示卡片",
+  "genui.streaming": "正在渲染交互卡片..."
+}

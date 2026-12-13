@@ -382,6 +382,12 @@ pub(super) async fn execute_5(
             follow_up_mode,
             ..
         } => {
+            if let Some(sel) = &model_selection {
+                goat2_host_ports::control::settings::check_provider_allowed_cmd(
+                    &host.inner.providers,
+                    sel.instance_id.as_str(),
+                )?;
+            }
             let plan_requested = matches!(
                 interaction_mode,
                 Some(goat2_contracts::ProviderInteractionMode::Plan)

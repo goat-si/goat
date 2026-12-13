@@ -214,22 +214,11 @@ pub(crate) async fn apply_bot_model_selection(
     let current = card.engine.provider_instance_id.to_string();
     let wanted = selection.instance_id.to_string();
     let cross_provider = wanted != current;
+    goat2_host_ports::control::settings::validate_provider_enabled_and_allowed_cmd(
+        &host.inner.providers,
+        &wanted,
+    )?;
     if cross_provider {
-        match host.inner.providers.instance(&wanted) {
-            None => {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    format!("No provider instance {wanted}."),
-                ));
-            }
-            Some(instance) if !instance.enabled => {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    format!("provider {wanted} is turned off in settings"),
-                ));
-            }
-            Some(_) => {}
-        }
         if let Some(other) = host
             .inner
             .providers

@@ -64,6 +64,7 @@ import {
   registerDesktopProtocol,
   registerDesktopSchemePrivilegesSync,
 } from "./electron/ElectronProtocol.ts";
+import { enforcePackagedCookieEncryptionPolicy } from "./electron/cookieEncryptionPolicy.ts";
 import {
   desktopChannelIdentity,
   resolveDesktopBuildChannel,
@@ -142,7 +143,7 @@ import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
 import { createMainQuit } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
 import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, registerProtocolClients, setDesktopAboutPanel } from "./mainReady.ts";
-import { desktopSettingsDeps } from "./mainSettingsBridge.ts";
+import { registerDesktopSettingsIpc } from "./mainSettingsBridge.ts";
 import { desktopAppUserModelId } from "./notifications/desktopPlatformIdentity.ts";
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
 import { createAfterFirstPaint, FIRST_PAINT_CAP_MS } from "./app/afterFirstPaint.ts";
@@ -275,11 +276,11 @@ if (droppedSshSessionNames.length > 0) {
   installInspectorGuard(process, inspectorOk, log);
   publishInspectorDecision(process.env, inspectorOk);
   const scrubbed = scrubNodeOptions(process.env, inspectorOk, app.isPackaged);
-  if (scrubbed === "all")
-    log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
-  else if (scrubbed === "inspector")
-    log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
+  if (scrubbed === "all") log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
+  else if (scrubbed === "inspector") log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
 }
+// Packaged builds lock EnableCookieEncryption on (electron-fuses-config.ts): reject downgrade flags before ready.
+enforcePackagedCookieEncryptionPolicy({ argv: process.argv, isPackaged: app.isPackaged, commandLine: app.commandLine, log, exit: (c) => app.exit(c) });
 
 // Lane P3-B / W2-H: the built-in browser (docs/structure/10_processes.md proposal: main also runs the browser
 // manager, and each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run
@@ -747,8 +748,7 @@ ipcMain.handle(PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, (event, payload) => mainIp
 ipcMain.handle(PREVIEW_PERMISSION_RESPOND_CHANNEL, (event, payload) => mainIpc.respondPermission(event, payload));
 ipcMain.handle(PREVIEW_PERMISSION_LIST_CHANNEL, (event) => mainIpc.listPermissions(event));
 ipcMain.handle(IPC_CHANNELS.REVEAL_WINDOW, (event) => mainIpc.revealWindowIpc(event));
-mainIpc.installNotificationIpc(ipcMain);
-mainIpc.installThreadPopoutIpc(ipcMain);
+mainIpc.installWindowIpc(ipcMain);
 ipcMain.on(IPC_CHANNELS.DEEP_LINK_READY, (event) => mainIpc.onDeepLinkReady(event));
 ipcMain.on(IPC_CHANNELS.OPEN_FILE_READY, (event) => mainIpc.onOpenFileReady(event));
 ipcMain.handle(IPC_CHANNELS.GET_AVAILABLE_EDITORS, (event) => mainIpc.getAvailableEditors(event));
@@ -969,32 +969,11 @@ app.on("will-quit", (event) => {
   afterFirstPaint.cancel();
   mainQuit.finishWillQuit(event);
 });
-const settingsDeps = (event: Electron.IpcMainInvokeEvent) => desktopSettingsDeps(event, {
-  trustedInvoke, lazy, DATA_DIR, cuaSafetyBridge, log,
+registerDesktopSettingsIpc({
+  ipcMain,
+  trustedInvoke,
+  getLazy: () => lazy,
+  DATA_DIR,
+  getCuaSafetyBridge: () => cuaSafetyBridge,
+  log,
 });
-ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, (event, pane: unknown, target: unknown) =>
-  lazy.openSystemSettings(event, pane, settingsDeps(event), target),
-);
-ipcMain.handle(IPC_CHANNELS.OPEN_PERMISSION_GUIDE, (event, pane: unknown, target: unknown) =>
-  lazy.openPermissionGuide(event, pane, settingsDeps(event), target),
-);
-ipcMain.handle(IPC_CHANNELS.REQUEST_COMPUTER_USE_PERMISSION, (event) =>
-  lazy.requestComputerUsePermissionPrompt(event, {
-    trustedInvoke,
-    platform: process.platform,
-    requestHost: () => cuaSafetyBridge.requestPermissionPrompt(),
-  }),
-);
-ipcMain.handle(IPC_CHANNELS.CLOSE_PERMISSION_GUIDE, (event) =>
-  lazy.closePermissionGuideIpc(event, {
-    trustedInvoke,
-    platform: process.platform,
-    closeGuide: () => {
-      lazy.closeLocalPermissionGuide();
-      void cuaSafetyBridge.invalidateReadiness();
-    },
-  }),
-);
-// Legacy settings callers see the retired HUD as disabled, including on upgrades.
-ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, () => false);
-ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, () => false);

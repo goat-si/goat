@@ -6862,6 +6862,10 @@ async fn goal_set_starts_a_configured_turn_then_activates_and_holds_it() {
     entries.push(expect(json!({"id": 8, "method": "turn/steer", "params": {"threadId": thread, "expectedTurnId": turn, "clientUserMessageId": "goal-check", "input": [{"type": "text", "text": "continue", "text_elements": []}]}})));
     entries.push(steer_taken(8, &turn));
     entries.push(emit(json!({"id": 7, "result": {"goal": {"threadId": thread, "objective": "keep going", "status": "active", "tokenBudget": null, "tokensUsed": 0, "timeUsedSeconds": 0, "createdAt": 1, "updatedAt": 2}}})));
+    // Wait for the client to observe GoalUpdated(Active) before emitting the continuation
+    // completion burst, so goal_updated("complete") cannot be drained ahead of id=7 under load.
+    entries.push(expect(json!({"id": 9, "method": "turn/steer", "params": {"threadId": thread, "expectedTurnId": turn, "clientUserMessageId": "goal-after-active", "input": [{"type": "text", "text": "keep going", "text_elements": []}]}})));
+    entries.push(steer_taken(9, &turn));
     entries.push(thread_idle(&thread));
     entries.push(turn_completed(&thread, &turn, "completed"));
     entries.extend(foreign_started(&thread, "goal-continuation"));
@@ -6903,7 +6907,21 @@ async fn goal_set_starts_a_configured_turn_then_activates_and_holds_it() {
             .await,
         SteerResult::Accepted
     ));
-    let events = until(&mut h, is_finished).await;
+    let mut events = until(&mut h, |e| {
+        matches!(
+            e,
+            EngineEvent::GoalUpdated { goal: Some(goal) }
+                if goal.status == goat2_contracts::ProviderGoalStatus::Active
+        )
+    })
+    .await;
+    assert!(matches!(
+        h.session
+            .steer(&turn, input("goal-after-active", "keep going"))
+            .await,
+        SteerResult::Accepted
+    ));
+    events.extend(until(&mut h, is_finished).await);
     assert!(events.iter().any(|e| matches!(e, EngineEvent::GoalUpdated { goal: Some(goal) } if goal.status == goat2_contracts::ProviderGoalStatus::Active)));
     assert!(events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "goal-continuation-message")), "{events:#?}");
     assert!(

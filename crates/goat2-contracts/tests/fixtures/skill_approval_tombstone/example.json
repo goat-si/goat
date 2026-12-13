@@ -1,0 +1,8 @@
+{
+  "proposalId": "skp_0123456789abcdef0123456789abcdef",
+  "baseContentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "status": "approved_and_applied",
+  "winningActor": "user:owner",
+  "resolvedAt": "2026-12-13T00:00:00Z",
+  "appliedContentSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}

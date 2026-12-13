@@ -66,7 +66,7 @@ impl std::fmt::Debug for DiscordConfigureByobRequest {
 }
 
 /// Request to complete a 1-Click OAuth2 Managed Discord connection (non-secret metadata only).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DiscordCompleteOAuthRequest {
     pub connection_id: String,
     pub guild_id: String,
@@ -74,6 +74,10 @@ pub struct DiscordCompleteOAuthRequest {
     pub bot_user_id: Option<String>,
     pub bot_handle: Option<String>,
     pub target_bot_id: Option<BotId>,
+    pub linked_external_user_id: Option<String>,
+    pub linked_external_username: Option<String>,
+    pub linked_goat_account_id: Option<String>,
+    pub now_ms: u64,
 }
 
 /// Request to update routing and access-control fields on an existing Discord connection.
@@ -436,6 +440,27 @@ impl DiscordChannelManager {
             remote_revoke_warning: None,
         };
         self.store.upsert_connection(&record)?;
+        if let (Some(ext_uid), Some(acct_id)) = (
+            req.linked_external_user_id
+                .as_deref()
+                .and_then(non_empty_trimmed),
+            req.linked_goat_account_id
+                .as_deref()
+                .and_then(non_empty_trimmed),
+        ) {
+            let display_name = req
+                .linked_external_username
+                .as_deref()
+                .and_then(non_empty_trimmed);
+            self.store.link_user(
+                &connection_id,
+                ext_uid,
+                acct_id,
+                RuntimeMode::FullAccess,
+                display_name,
+                req.now_ms,
+            )?;
+        }
         self.set_status(&connection_id, ChannelConnectionStatus::Connected);
         self.build_connection_view(&record)
     }
@@ -748,6 +773,40 @@ impl DiscordChannelManager {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(connection_id.to_owned(), status);
+    }
+
+    /// Updates live runtime status and persisted `last_error` for an active connection.
+    /// No-ops if the connection was removed or disabled so stale worker events never revive it.
+    pub fn record_runtime_status(
+        &self,
+        connection_id: &str,
+        status: ChannelConnectionStatus,
+        last_error: Option<String>,
+    ) -> Result<(), DiscordManagerError> {
+        let Some(mut record) = self.store.get_connection(connection_id)? else {
+            return Ok(());
+        };
+        if !record.enabled {
+            return Ok(());
+        }
+        let next_error = match status {
+            ChannelConnectionStatus::Connected => None,
+            _ => match last_error {
+                Some(err) => {
+                    let secrets = self.collect_secrets_with(connection_id, None);
+                    let refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
+                    let trimmed = redact_discord_error(&err, &refs);
+                    non_empty_trimmed(&trimmed).map(str::to_owned)
+                }
+                None => record.last_error.clone(),
+            },
+        };
+        if record.last_error != next_error {
+            record.last_error = next_error;
+            self.store.upsert_connection(&record)?;
+        }
+        self.set_status(connection_id, status);
+        Ok(())
     }
 
     fn build_connection_view(

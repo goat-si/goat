@@ -57,6 +57,8 @@
   "search.palette.loadingFolders": "フォルダを読み込み中...",
   "search.palette.lookup": "検索",
   "search.palette.needsSourceControl": "この接続には、ソース管理への書き込みとプロジェクト追加の権限が必要です。",
+  "search.palette.openInlineDiff": "インライン差分を開く",
+  "search.palette.pointAndAsk": "ポイントして質問 (SnapShot)",
   "search.palette.projectName": "プロジェクト名",
   "search.palette.relativeNeedsProject": "相対パスを使うには、アクティブなプロジェクトが必要です。",
   "search.palette.repoPathHint": "リポジトリのパスを入力し、Enter を押して検索してください。",

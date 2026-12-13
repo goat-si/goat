@@ -81,6 +81,7 @@ export {
   SettingsSecretValue,
   settingsSecretLiteral,
 } from "./secretReference.ts";
+export * from "./allowedModelProviders.ts";
 export * from "./blockedBrowserHosts.ts";
 export * from "./git.ts";
 export * from "./vcs.ts";

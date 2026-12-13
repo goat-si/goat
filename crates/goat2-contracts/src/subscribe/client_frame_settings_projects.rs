@@ -908,6 +908,16 @@ macro_rules! client_frame_settings_projects {
                 #[ts(optional)]
                 #[schemars(with = "crate::ProactiveBotSettings")]
                 proactive_bot: Option<Box<crate::ProactiveBotSettings>>,
+                /// Replaces [crate::HostSettings::allowed_model_providers] (whole list; empty clears).
+                /// Absent leaves it unchanged; null or invalid entries are refused.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::allowed_model_providers::deserialize_present_boxed"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "Vec<String>", length(max = 128))]
+                allowed_model_providers: Option<Box<Vec<String>>>,
                 /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
                 #[serde(
                     default,

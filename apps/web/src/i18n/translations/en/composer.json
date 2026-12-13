@@ -239,6 +239,8 @@
   "composer.snapshotCapturing": "Capturing snapshot",
   "composer.snapshotCapturingHint": "Capturing snapshot… Press Esc to cancel",
   "composer.snapshotContext": "Snapshot context",
+  "composer.snapshotCopied": "Copied",
+  "composer.snapshotCopy": "Copy",
   "composer.snapshotShortcut": "Take snapshot ({shortcut})",
   "composer.snapshotTake": "Take snapshot",
   "composer.snapshotUnsupported": "Snapshots are currently supported on macOS",

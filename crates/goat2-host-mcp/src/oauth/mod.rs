@@ -35,6 +35,7 @@ use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
 
 pub use gateway::{GATEWAY_SIGN_IN_ERROR, gateway_router};
+pub use goat2_host_secrets::mcp_oauth_sealed as sealed_store;
 pub use inject::{GatewaySession, gateway_url, resolve_session};
 pub use net_guard::NetGuard;
 
@@ -118,6 +119,7 @@ impl McpOAuthBroker {
         data_dir: &std::path::Path,
         settings: Arc<SettingsStore>,
     ) -> Result<Self, goat2_host_secrets::store::StoreError> {
+        crate::mcp::events::global_mcp_event_bus().attach_data_dir(data_dir);
         Ok(Self::new(
             McpOAuthTokenStore::open(data_dir)?,
             settings,

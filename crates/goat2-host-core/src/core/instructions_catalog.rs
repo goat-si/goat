@@ -253,6 +253,8 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "skill.set_enabled",
             "mcp_server.list",
             "mcp_server.status",
+            "mcp.events",
+            "workflow.run",
             "channel.list",
             "channel.status",
             "slack.reply",

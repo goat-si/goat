@@ -358,6 +358,24 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
                 return format!("Computer use driver {version} is ready ({source}). {next}");
             }
         }
+        Some(CliCommand::ComputerUseSnapshot { .. }) => {
+            let sid = value
+                .get("snapshot_id")
+                .or_else(|| value.get("snapshotId"))
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+            let compact = value
+                .get("compact")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let read_only = value
+                .get("readOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            return format!(
+                "Computer use snapshot {sid} (compact={compact}, readOnly={read_only})."
+            );
+        }
         Some(CliCommand::Usage { .. }) => {
             if let Some(rendered) = render_usage_human(value) {
                 return rendered;
