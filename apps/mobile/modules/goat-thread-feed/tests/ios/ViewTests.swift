@@ -288,9 +288,55 @@ func runViewTests() {
   // (Link classification runs on the shared fixture in FeedCoreTests.)
 
   measureStreaming()
+  checkCatchUpBatch()
 }
 
 func allSubviews(_ view: UIView) -> [UIView] { view.subviews + view.subviews.flatMap(allSubviews) }
+
+private func statusRows(_ prefix: String, _ count: Int) -> [String] {
+  (0..<count).map { #"{"id":"\#(prefix)\#($0)","kind":"status","tone":"info","text":{"base":0,"value":"row \#($0)"}}"# }
+}
+
+/// A return from the background hands the feed one catch-up batch: rows that arrived meanwhile land between the
+/// rows it holds, some are removed and some reloaded. The list must end in the model's order, and the main-thread
+/// cost of that batch is reported (the list update used to insert row by row, O(rows x inserts)).
+func checkCatchUpBatch() {
+  let held = 3000
+  let feed = makeFeed()
+  feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[\#(statusRows("h", held).joined(separator: ","))]}"#))
+  var ops: [String] = []
+  // A new row after every third held row, the last 200 held rows removed, 50 rows reloaded (removed and inserted again).
+  for index in stride(from: 0, to: held - 200, by: 3) {
+    let row = statusRows("n\(index)-", 1)[0]
+    ops.append(#"{"op":"insert","afterId":"h\#(index)","rows":[\#(row)]}"#)
+  }
+  ops.append(#"{"op":"remove","ids":[\#((held - 200..<held).map { "\"h\($0)\"" }.joined(separator: ","))]}"#)
+  ops.append(#"{"op":"remove","ids":[\#((1000..<1050).map { "\"h\($0)\"" }.joined(separator: ","))]}"#)
+  ops.append(#"{"op":"insert","afterId":"h999","rows":[\#((1000..<1050).map { #"{"id":"h\#($0)","kind":"separator","label":"again \#($0)"}"# }.joined(separator: ","))]}"#)
+  let decoded = batch(1, 2, ops.joined(separator: ","))
+  let start = DispatchTime.now().uptimeNanoseconds
+  let result = feed.apply(decoded)
+  feed.collectionView.layoutIfNeeded()
+  let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+  check(result["accepted"] as? Bool == true, "catch-up batch applies: \(result)")
+  let modelIds = feed.model.rows.map(\.id)
+  check(feed.collectionView.numberOfItems(inSection: 0) == modelIds.count, "list holds every model row")
+  let snapshotIds = (0..<feed.collectionView.numberOfItems(inSection: 0)).compactMap { item -> String? in
+    (feed.collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, String>)?
+      .itemIdentifier(for: IndexPath(item: item, section: 0))
+  }
+  check(snapshotIds == modelIds, "list order equals model order after the catch-up batch")
+  let reloaded = visibleCellFor(feed, "h1000")
+  check(reloaded == nil || reloaded is FeedSeparatorCell, "a reloaded row gets its new kind's cell")
+  print(String(format: "catch-up batch (%d held rows, %d ops): %.1f ms on the main thread", held, ops.count, elapsed))
+}
+
+func visibleCellFor(_ feed: GoatThreadFeedView, _ id: String) -> FeedCell? {
+  guard let position = feed.model.position(of: id) else { return nil }
+  feed.collectionView.scrollToItem(at: IndexPath(item: position, section: 0), at: .top, animated: false)
+  feed.collectionView.layoutIfNeeded()
+  return feed.collectionView.cellForItem(at: IndexPath(item: position, section: 0)) as? FeedCell
+}
 
 /// Prints the main-thread cost of one streaming append on a long message (model apply + list update +
 /// layout). Reported, not asserted: wall-clock limits flake on loaded machines.
