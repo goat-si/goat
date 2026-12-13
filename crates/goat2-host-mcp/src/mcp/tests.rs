@@ -1398,6 +1398,7 @@ impl McpHost for Fake {
             "thread.side_chat.create" => "thread.side_chat.create",
             "thread.pre_compact_fork" => "thread.pre_compact_fork",
             "ssh.thread_launch" => "ssh.thread_launch",
+            "project.secrets_check" => "project.secrets_check",
             "ssh.host_list" => "ssh.host_list",
             "ssh.host_status" => "ssh.host_status",
             "ssh.host_prepare" => "ssh.host_prepare",
@@ -2107,6 +2108,19 @@ async fn screen_direct_and_nested_calls_share_admission_without_a_surface() {
     assert_eq!(host.screen_calls.lock().unwrap().len(), 2);
 }
 
+/// Mirror of goat2-host-mcp-dispatch's private `project_secrets::SecretsCheckArgs` (the handler lives
+/// beside the real host), used to decode the catalog example and check its field parity.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)] // reason: fields are only read back through serde in the parity checks
+struct ProjectSecretsCheckArgs {
+    project_id: String,
+    #[serde(default)]
+    member_id: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+}
+
 #[test]
 fn registry_examples_decode() {
     for e in registry() {
@@ -2184,6 +2198,9 @@ fn registry_examples_decode() {
                 }
                 "project.read" => {
                     serde_json::from_value::<goat2_contracts::ProjectReadInput>(a).map(|_| ())
+                }
+                "project.secrets_check" => {
+                    serde_json::from_value::<ProjectSecretsCheckArgs>(a).map(|_| ())
                 }
                 "project.create" => serde_json::from_value::<api::ProjectCreateArgs>(a).map(|_| ()),
                 "project.update" => serde_json::from_value::<api::ProjectUpdateArgs>(a).map(|_| ()),
@@ -2983,16 +3000,6 @@ fn registry_schema_fields_match_structs() {
             }
             "project.read" => fields_host::<goat2_contracts::ProjectReadInput>(e),
             "project.secrets_check" => {
-                #[derive(serde::Serialize, serde::Deserialize)]
-                #[serde(rename_all = "camelCase", deny_unknown_fields)]
-                #[allow(dead_code)] // reason: schema field parity test mirror of project_secrets::SecretsCheckArgs
-                struct ProjectSecretsCheckArgs {
-                    project_id: String,
-                    #[serde(default)]
-                    member_id: Option<String>,
-                    #[serde(default)]
-                    host: Option<String>,
-                }
                 fields_of::<ProjectSecretsCheckArgs>(
                     e,
                     json!({"projectId": "example", "memberId": "m1", "host": "peer-a"}),
@@ -3703,6 +3710,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread.side_chat.create"
                 | "thread.pre_compact_fork"
                 | "ssh.thread_launch"
+                | "project.secrets_check"
                 | "ssh.host_list"
                 | "ssh.host_status"
                 | "ssh.host_prepare"

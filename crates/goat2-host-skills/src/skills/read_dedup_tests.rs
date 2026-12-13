@@ -1,5 +1,4 @@
 use super::*;
-use std::fs;
 
 #[test]
 fn dedup_requires_commit_after_delivery_and_detects_unchanged_and_changed_content() {
@@ -122,6 +121,7 @@ fn escapes_xml_attributes_and_isolates_threads_with_lru_eviction() {
 #[cfg(unix)]
 #[test]
 fn canonicalizes_in_root_paths_and_symlinks_while_rejecting_escapes() {
+    use std::fs;
     use std::os::unix::fs::symlink;
 
     let tmp = tempfile::tempdir().unwrap();

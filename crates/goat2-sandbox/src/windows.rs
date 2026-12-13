@@ -932,16 +932,16 @@ mod tests {
         assert!(block.ends_with(&[0u16, 0u16]));
 
         // Credential masks populate for explicit Windows profile.
-        let win_plan =
-            build_windows_plan_for_profile(&policy, Some(Path::new(r"C:\Users\alice"))).unwrap();
+        // Joined with the host's separator so the plan check also runs on macOS/Linux CI;
+        // on Windows these equal `C:\Users\alice\.ssh` and the sealed OAuth file exactly.
+        let profile = Path::new(r"C:\Users\alice");
+        let win_plan = build_windows_plan_for_profile(&policy, Some(profile)).unwrap();
+        assert!(win_plan.credential_masks.contains(&profile.join(".ssh")));
         assert!(
             win_plan
                 .credential_masks
-                .contains(&PathBuf::from(r"C:\Users\alice\.ssh"))
+                .contains(&profile.join(r".goat2\secrets\mcp-oauth.sealed"))
         );
-        assert!(win_plan.credential_masks.contains(&PathBuf::from(
-            r"C:\Users\alice\.goat2\secrets\mcp-oauth.sealed"
-        )));
     }
 
     #[test]
