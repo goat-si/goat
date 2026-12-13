@@ -37,6 +37,18 @@ export interface BotActivityCounts {
   readonly done: number;
 }
 
+/**
+ * The ledger rows of work still in play: a row whose worker card here is archived is left out, so a worker the bot or
+ * the person archived leaves the Tasks list even while a host still holds its row (#5893). Unarchived, its card lists it.
+ */
+export function liveBotWorkRows(
+  rows: ReadonlyArray<BotWorkRow> | undefined,
+  cards: Readonly<Record<string, Pick<ThreadCard, "archivedAt">>>,
+): ReadonlyArray<BotWorkRow> | undefined {
+  if (!rows || !rows.some((row) => row.threadId && cards[row.threadId]?.archivedAt)) return rows;
+  return rows.filter((row) => !(row.threadId && cards[row.threadId]?.archivedAt));
+}
+
 /** The ledger row for a card as the Tasks list matches it: same thread id, and for a remote card the same machine. */
 function ledgerRowOf(card: ThreadCard, rows: ReadonlyArray<BotWorkRow>): BotWorkRow | undefined {
   return rows.find((row) => row.threadId === card.id && (card.machine ? row.machine === card.machine.name : true));

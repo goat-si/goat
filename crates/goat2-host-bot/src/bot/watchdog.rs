@@ -45,6 +45,7 @@ use crate::core::actor::{Msg, NewInput};
 pub use goat2_host_ports::bot::watchdog::*;
 
 mod catch_up;
+mod dismiss;
 mod rows;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -52,6 +53,7 @@ pub use catch_up::FAIL_LOG_READS;
 use catch_up::catch_up;
 #[cfg(any(test, feature = "test-support"))]
 pub use catch_up::{RunEnd, fill_starts};
+pub use dismiss::{dismissed_workers, work_dismissed};
 use rows::has_open_usage_limit;
 pub(crate) use rows::publish_rows;
 pub use rows::work_rows;
@@ -296,6 +298,11 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
     let Some((bot, parent)) = worker_bot(host, card) else {
         return false;
     };
+    // Archived, or its preparation failed for good: the work leaves the ledger (#5893).
+    if let Some(queued) = dismiss::settle(host, card, now_ms) {
+        persist(host, true);
+        return queued;
+    }
     let thread = &card.id;
     // A tracked worker's state and whether its entry saw a run: a worker the ledger admitted
     // and bound before its first run ([work_ledger::LaneHold]) shows idle cards that end

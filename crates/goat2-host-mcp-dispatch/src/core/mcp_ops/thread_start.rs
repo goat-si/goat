@@ -466,6 +466,38 @@ impl McpSurface {
             .title
             .clone()
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
+        // A worktree child needs a folder inside a Git repository: refused here, before the bot's
+        // ledger or any thread is touched, instead of a child whose preparation fails for good and
+        // stays in the Tasks list (#5893).
+        if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree) {
+            let root = match args.cwd.clone() {
+                Some(explicit) => explicit,
+                None => match crate::worktree::wiring::resolve_thread_cwd(&parent_card).await {
+                    Ok(cwd) => cwd,
+                    Err(e) => {
+                        return err(ErrorCode::Unavailable, "worktree_missing", e.to_string());
+                    }
+                },
+            };
+            let given = if args.cwd.is_some() {
+                "the cwd you passed"
+            } else {
+                "this thread's folder (no cwd was passed)"
+            };
+            if let Some(refusal) =
+                goat2_host_ports::core::worktree_folder::worktree_folder_refusal(
+                    std::path::Path::new(&root),
+                    &format!("isolation \"worktree\" checks out {given}."),
+                    "not_a_git_repository",
+                    || format!(
+                        "isolation \"worktree\" needs a folder inside a Git repository, and {given}, {root}, is not one. Nothing was started. Pass a cwd inside a repository, or leave out isolation to work in the folder itself."
+                    ),
+                )
+                .await
+            {
+                return refusal;
+            }
+        }
         // A bot's own delegation (GOAT2_BOT_WATCHDOG, on by default): its work ledger decides first
         // (maxLanes FIFO, STOPPED_AGAIN, JOINED_NOTE, fan-out pause). The lane is freed on any
         // return before the child accepted its task.

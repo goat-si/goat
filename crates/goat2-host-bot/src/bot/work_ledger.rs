@@ -429,6 +429,13 @@ fn decide(
     };
     let now = super::watchdog::now_ms();
     let remote = remote_host.is_some();
+    // Work on this key that can never go on (archived, preparation failed for good) is settled
+    // first, so this request starts afresh instead of joining it (#5893).
+    let over = if remote {
+        Vec::new()
+    } else {
+        super::watchdog::dismissed_workers(host, bot, title)
+    };
     let (admission, existing_host) = {
         let mut book = book(host);
         if remote
@@ -445,6 +452,11 @@ fn decide(
         let flying: std::collections::BTreeSet<String> =
             book.remote_starting.keys().cloned().collect();
         let mut next = book.ledger.clone();
+        for thread in &over {
+            if let Some(p) = next.dismissed(thread, now) {
+                super::watchdog::enqueue_promotion(&mut next, p, now);
+            }
+        }
         let admission = next.request_with(req, now, |id| flying.contains(id));
         if let Err(err) = next.save(&path(host)) {
             if remote {
@@ -470,6 +482,9 @@ fn decide(
         };
         (admission, existing_host)
     };
+    if !over.is_empty() {
+        super::watchdog::publish_rows(host);
+    }
     let key = normalize_work_key(title);
     let quoted = serde_json::to_string(&key).unwrap_or_default();
     let again = match remote_host {
