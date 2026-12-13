@@ -1,3 +1,4 @@
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
@@ -268,4 +269,44 @@ describe("Android release performance plugin", () => {
     expect(NodeFS.readFileSync(baseline, "utf8")).toBe("HSPLa/B;->c()V\n");
     expect(NodeFS.existsSync(startup)).toBe(false);
   });
+});
+
+async function generateStartup(files) {
+  const projectRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "feed-startup-"));
+  projectRoots.push(projectRoot);
+  const source = "android/app/src/main/java/com/helloworld/";
+  const dir = NodePath.join(projectRoot, source);
+  NodeFS.mkdirSync(dir, { recursive: true });
+  const archive = NodePath.join(MOBILE_ROOT, "node_modules/expo/template.tgz");
+  for (const name of ["MainActivity.kt", "MainApplication.kt"]) {
+    const code = files?.[name] ?? NodeChildProcess.execFileSync("tar", ["-xOf", archive, "package/" + source + name]);
+    NodeFS.writeFileSync(NodePath.join(dir, name), code);
+  }
+  const { exp } = getConfig(MOBILE_ROOT, { isModdedConfig: true });
+  const { mainActivity, mainApplication } = exp.mods.android;
+  await compileModsAsync(
+    { ...exp, mods: { android: { mainActivity, ...(mainApplication ? { mainApplication } : {}) } } },
+    { projectRoot, platforms: ["android"] },
+  );
+  return Object.fromEntries(NodeFS.readdirSync(dir).map((file) => [file, NodeFS.readFileSync(NodePath.join(dir, file), "utf8")]));
+}
+
+it("disables Fabric preallocation after RN installs its release flags and before Expo starts", async () => {
+  const files = await generateStartup();
+  const app = files["MainApplication.kt"];
+  expect(app).toMatch(/loadReactNative\(this\)[^]*dangerouslyForceOverride[^]*ApplicationLifecycleDispatcher.onApplicationCreate/);
+  expect(app).toContain("override fun disableViewPreallocationAndroid(): Boolean = true");
+  expect(app).not.toContain("ReactNativeFeatureFlags.override(");
+  for (const level of ["Stable", "Canary", "Experimental"]) {
+    expect(app).toContain("ReactNativeFeatureFlagsOverrides_RNOSS_" + level + "_Android()");
+  }
+  expect(await generateStartup(files)).toEqual(files);
+});
+
+it("clears unused activity state after framework save before the stop transaction", async () => {
+  const files = await generateStartup();
+  const activity = files["MainActivity.kt"];
+  expect(activity).toContain("super.onCreate(null)");
+  expect(block(activity, "override fun onSaveInstanceState")).toMatch(/super\.onSaveInstanceState\(outState\)\s+outState.clear\(\)/);
+  expect(await generateStartup(files)).toEqual(files);
 });
