@@ -53,9 +53,29 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
 - `scripts/release/package-platform-release.ts` runs it after the fuses are flipped and read back, before tar or NSIS
   (the Windows uninstall list includes the files); `--compile-cache prepare` is the CLI default, programmatic callers
   opt in. `verify-release-artifacts.ts` checks a shipped cache (none is allowed).
-- macOS is not wired: after `set-electron-fuses.ts` the Electron Framework runs only once signed, so the run would need
-  sign, run, sign again inside `scripts/build-dev-app.sh`, which needs a Mac to prove. Runtime seeding already works on
-  macOS once a prepared cache ships, and Node never writes into the signed bundle (entries are replaced by rename).
+- macOS 3-stage `Sign -> Prepare -> Re-Sign` (`scripts/build-dev-app.sh`, `scripts/release/package-mac-release.ts`,
+  `scripts/release/verify-release-artifacts.ts`, `apps/desktop/scripts/prepare-compile-cache.ts`,
+  `apps/desktop/scripts/sign-macos-ad-hoc.ts`, `apps/desktop/src/runtime/compileCache.ts`):
+  - Stage 1: Pack `Resources/app.asar` + `ElectronAsarIntegrity`, apply 7/7 Electron fuses (`set-electron-fuses.ts`,
+    `RunAsNode=false`, never `ELECTRON_RUN_AS_NODE`), pre-sign inner helpers, Electron Framework, and `.app` bundle so
+    macOS AMFI allows execution.
+  - Stage 2: Run `apps/desktop/scripts/prepare-compile-cache.ts --platform darwin --arch arm64` (native `os.machine()`
+    guard, isolated `HOME`, `CFFIXED_USER_HOME`, `TMPDIR`, `GOAT2_DATA_DIR`, stripped `NODE_OPTIONS`/`ELECTRON_RUN_AS_NODE`/ambient
+    `GOAT2_*`, 60 s app cap / 120 s packager timeout), verifying 1:1 8-hex CRC32 entries against `app.asar/dist/*.js`
+    and 0 stray files. `nodePreparedFs.copyFile` sets `0644` so shipped cache files are world-readable inside
+    `/Applications/*.app`. Unregisters the staged bundle from LaunchServices (`lsregister -u`) even on failure. Dev
+    builds in non-Aqua sessions (e.g. remote SSH) print a named skip; Nightly/Stable require Aqua and fail closed.
+    `enablePreparingCompileCache` now allows `darwin` while still refusing unpackaged apps, already-prepared apps, and
+    notarized/stapled bundles (`Contents/CodeResources`).
+  - Stage 3: Final re-sign sealing `Contents/Resources/node-compile-cache/` into `_CodeSignature/CodeResources`
+    (`sign-macos-ad-hoc.ts` skips individual Mach-O signing on data files in `Contents/Resources/node-compile-cache/`
+    while the outer bundle seal covers every byte), then verify `codesign --verify --deep --strict`,
+    `scripts/verify-electron-fuses.ts`, `scripts/release/audit-electron-fuses.ts` (7/7), zero `.dSYM`, and zero
+    AppleDouble `._*`.
+  - Release packaging and verification: `package-mac-release.ts` verifies `checkPreparedCompileCache` (with
+    `--require-compile-cache` passed in `.github/workflows/goat2-release.yml`), zero `.dSYM`, and zero AppleDouble
+    `._*` before notarizing; `verify-release-artifacts.ts` checks `checkPreparedCompileCache` (against
+    `app.asar/dist/*.js`) and zero AppleDouble `._*` on both the mounted DMG `.app` and extracted ZIP `.app`.
 - Index refresh: ported as v1 (`crates/goat2-host-worktree/src/worktree/index_refresh.rs`), called in `create.rs`
   after a new checkout (and any carried fork snapshot), while GOAT still holds it. Differences: unique copy names,
   the lock is a hard link only, as v1 (C-Gate review 2), the background pass holds the repository's admin lock so GOAT's own
@@ -98,20 +118,29 @@ Baseline `7b0ec1c7307b` (origin/goat2, 2026-12-12). GOAT 1 read at goat origin/d
   entries in 386 ms; launch 12 linked, 12 accepted, 0 rejected, 12/12 still the shipped files.
 - In both launches Node also compiled 5 modules of `dist/node_modules/@goat2/secret-redaction` into the per-user cache:
   they are not top-level chunks and are not prepared.
+- End to end, macOS arm64 (real Electron 45.5.0, staged `.app` with spaces and Hangul in bundle name, 7/7 fuses
+  flipped, Stage 1 ad-hoc pre-sign -> Stage 2 `prepare-compile-cache.ts` -> Stage 3 ad-hoc re-sign):
+  - Stage 2 produced 14/14 world-readable (`0644`) 8-hex CRC32 cache files + `manifest.json` matching `app.asar/dist/*.js`,
+    invalidated Stage 1 outer signature as expected, created 0 entries in real `~/Library/{Caches,Application Support,Saved Application State,HTTPStorages}`,
+    and left the staged bundle unregistered in LaunchServices.
+  - Stage 3 sealed `Contents/Resources/node-compile-cache/manifest.json` into `_CodeSignature/CodeResources` with 0
+    `com.apple.cs.*` xattrs on cache data files; `codesign --verify --deep --strict`, `verify-electron-fuses.ts`, and
+    `audit-electron-fuses.ts` (7/7) all passed; 1-byte tamper in `manifest.json` broke `codesign --verify --deep --strict`.
+  - Read-only launch (`chmod -R a-w`, `GOAT2_WARM_COMPILE_CACHE=1`, `NODE_DEBUG_NATIVE=COMPILE_CACHE`): `prepared: 14 linked, 0 copied, 0 present`,
+    14/14 accepted, 0 rejected, `.ready` written into per-user `~/Library/Caches/<bundleId>/node-compile-cache/<version>`,
+    0 bytes written to `.app`, and `codesign --verify --deep --strict` still passed after launch.
 - Gates on the final head are listed in the PR description.
 
-NOT RUN: macOS packaging (not wired) and a macOS launch with a prepared cache.
+NOT RUN: Developer ID hardened-runtime Stage 1/3 signing and notarization on a release runner (requires release keychain/notary profile).
 NOT RUN: Linux arm64 and Windows arm64 prepare runs (their release legs run on native arm64 runners; the guard is unit
 tested only).
 NOT RUN: the release workflows themselves (tag or dispatch only).
-NOT RUN: `index_refresh_tests` on Linux and macOS (no Rust toolchain in WSL here); CI's full Rust lane covers them.
-NOT RUN: `cargo fmt --all --check` on Windows (os error 206, command line too long); `cargo fmt -p goat2-host-worktree
--- --check` passes and Fast Rust check runs the workspace form on Linux.
+NOT RUN: `index_refresh_tests` on Linux and macOS (no Rust toolchain changes in the macOS compile-cache slice).
+NOT RUN: `scripts/release/*.test.ts` in Fast CI (those suites require `node_modules` for `@electron/fuses`; they ran locally with 0 failures, while `apps/desktop/src/runtime/compileCache.test.ts` and `apps/desktop/scripts/prepare-compile-cache.test.ts` both run in Fast CI).
 
 ## Open Gaps
 
-1. P2: macOS packaging hook (`scripts/build-dev-app.sh`): fuse, ad-hoc sign, prepare, then the existing signing step;
-   prove on a Mac.
+1. Closed (2026-12-13): macOS 3-stage `Sign -> Prepare -> Re-Sign` packaging hook wired and proven on macOS arm64.
 2. P3: prepare the `dist/node_modules` ESM modules too (5 small modules today), which needs nested module paths in the
    manifest.
 3. P3: the boot chunk `dist/main.js` is still not cached (Perf-R1 gap 2).
