@@ -109,9 +109,12 @@ export function StreamingWordReveal({
     readonly snapshot: StreamingTextRevealSnapshot;
     /** True when an active reveal step produced this view (false for plain or reset text). */
     readonly live: boolean;
+    /** Highest offset already painted as settled plain text; clusters that grow behind it stay at opacity 1. */
+    readonly settledBefore: number;
   }>(() => ({
     text,
     live: false,
+    settledBefore: text.length,
     snapshot: {
       fadeFrom: text.length,
       drawsWhole: true,
@@ -129,6 +132,7 @@ export function StreamingWordReveal({
       setView({
         text,
         live: false,
+        settledBefore: text.length,
         snapshot: {
           fadeFrom: text.length,
           drawsWhole: true,
@@ -149,7 +153,15 @@ export function StreamingWordReveal({
     const next = controller.snapshot(text, nowMs, false);
     const endMs = typeof performance === "undefined" ? nowMs : performance.now();
     controller.recordStepDuration(endMs - startMs);
-    setView({ text, snapshot: next, live: true });
+    setView((prev) => ({
+      text,
+      snapshot: next,
+      live: true,
+      settledBefore:
+        prev.live && text.startsWith(prev.text)
+          ? Math.max(prev.settledBefore, next.fadeFrom)
+          : next.fadeFrom,
+    }));
 
     if (next.drawsWhole) return;
     const settleTimer = window.setTimeout(() => {
@@ -158,11 +170,16 @@ export function StreamingWordReveal({
         typeof performance === "undefined"
           ? nowMs + MOTION_TOKENS.governance.wordFadeWindowMs + 16
           : performance.now();
-      setView({
+      const settled = controller.snapshot(text, settleNow, isDocumentReducedMotion());
+      setView((prev) => ({
         text,
-        snapshot: controller.snapshot(text, settleNow, isDocumentReducedMotion()),
+        snapshot: settled,
         live: true,
-      });
+        settledBefore:
+          prev.live && text.startsWith(prev.text)
+            ? Math.max(prev.settledBefore, settled.fadeFrom)
+            : settled.fadeFrom,
+      }));
     }, MOTION_TOKENS.governance.wordFadeWindowMs + 16);
 
     return () => window.clearTimeout(settleTimer);
@@ -236,6 +253,7 @@ export function StreamingWordReveal({
             key={segment.offset}
             data-goat-reveal-word=""
             data-goat-reveal-offset={segment.offset}
+            data-goat-reveal-settled={segment.offset < view.settledBefore ? "" : undefined}
           >
             {segment.text}
           </span>

@@ -41,6 +41,7 @@ const FIRST_FRAME_WAIT_MS = 3_000;
 function mount(host: HostContextValue, sceneState: Partial<UiState>) {
   if (location.pathname.startsWith("/popout/thread/")) {
     createRoot(rootEl).render(<StrictMode><RootErrorBoundary><HostProvider value={host}><Suspense fallback={null}><ThreadPopoutRoute /></Suspense></HostProvider></RootErrorBoundary></StrictMode>);
+    requestAnimationFrame(() => scheduleMarkdownPrewarm());
     return;
   }
   const ui = new UiStore(sceneState, scene ? null : host.client.getSnapshot().demo ? "goat2.demo.ui.v1" : "goat2.ui.v1");

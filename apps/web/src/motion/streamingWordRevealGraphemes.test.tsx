@@ -55,5 +55,34 @@ describe("StreamingWordReveal grapheme safety", () => {
     expect(settled.length).toBeGreaterThan(0);
     for (const start of settled) expect(start).not.toMatch(CONTINUES_CLUSTER);
   });
+
+  it("marks a cluster extended after the fade window as settled so it never blinks from opacity 0", () => {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout", "Date"] });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+    act(() => root.render(createElement(StreamingWordReveal, { text: "Seed text. ", active: true })));
+    act(() => root.render(createElement(StreamingWordReveal, { text: "Seed text. \u304B", active: true })));
+    const initialSpan = container.querySelector<HTMLElement>("[data-goat-reveal-word]");
+    expect(initialSpan?.textContent).toBe("\u304B");
+    expect(initialSpan?.hasAttribute("data-goat-reveal-settled")).toBe(false);
+
+    // Let the base character settle into plain text.
+    act(() => vi.advanceTimersByTime(400));
+    expect(container.querySelectorAll("[data-goat-reveal-word]").length).toBe(0);
+
+    // A combining voiced mark extends the already-settled base; the grown cluster must stay at opacity 1,
+    // while the brand-new word after it fades in normally.
+    act(() => root.render(createElement(StreamingWordReveal, { text: "Seed text. \u304B\u3099 next", active: true })));
+    const spans = [...container.querySelectorAll<HTMLElement>("[data-goat-reveal-word]")];
+    const extended = spans.find((span) => span.textContent === "\u304B\u3099");
+    const fresh = spans.find((span) => span.textContent?.includes("next"));
+    expect(extended?.hasAttribute("data-goat-reveal-settled")).toBe(true);
+    expect(fresh?.hasAttribute("data-goat-reveal-settled")).toBe(false);
+  });
 });
 

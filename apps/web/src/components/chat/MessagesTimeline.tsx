@@ -1396,6 +1396,17 @@ const ConversationTimeline = memo(function ConversationTimeline({
     <TimelineRowCtx value={sharedState}>
       <div
         className="messages-timeline-row-frame"
+        ref={armTimelineRowSkipping}
+        // Live rows keep rendering when off screen (timeline/rowVisibility.ts).
+        data-row-live={
+          (item.kind === "message" && item.message.streaming) ||
+          item.kind === "work-live" ||
+          item.kind === "working" ||
+          item.kind === "thinking" ||
+          item.id === fullscreenAppRowId
+            ? ""
+            : undefined
+        }
         onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
         onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
         onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
@@ -1601,18 +1612,8 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
               : "pb-4",
         isAssistantMessage || row.kind === "assistant-meta" ? "group/assistant" : null,
       )}
-      ref={armTimelineRowSkipping}
       data-timeline-row-id={row.id}
       data-timeline-row-kind={row.kind}
-      // Live rows keep rendering when off screen (timeline/rowVisibility.ts).
-      data-row-live={
-        (row.kind === "message" && row.message.streaming) ||
-        row.kind === "work-live" ||
-        row.kind === "working" ||
-        row.kind === "thinking"
-          ? ""
-          : undefined
-      }
       data-message-id={
         row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
       }

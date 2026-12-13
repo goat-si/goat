@@ -79,3 +79,43 @@ describe.each(PATHS)("grapheme clusters (%s)", (_name, segmenter) => {
     expect(snapshot.segments[1]?.text.startsWith(GA)).toBe(true);
   });
 });
+
+describe("clusterStartAtOrBefore O(1) fast path", () => {
+  it("skips segmenting when neither neighbor can join, and falls back when a neighbor can", () => {
+    const real = defaultGraphemeSegmenter()!;
+    let segmentCalls = 0;
+    const spy: GraphemeSegmenter = {
+      segment(input) {
+        segmentCalls += 1;
+        return real.segment(input);
+      },
+    };
+    const fastSamples = ["Hello world", "한국어 문장", "日本語テスト", "中文段落\n第二行", "ＡＢＣ\t123"];
+    for (const text of fastSamples) {
+      for (let i = 1; i < text.length; i += 1) {
+        expect(clusterStartAtOrBefore(text, i, spy)).toBe(i);
+      }
+    }
+    expect(segmentCalls).toBe(0);
+
+    // Joining neighbors still consult the segmenter and snap to the cluster start.
+    expect(clusterStartAtOrBefore("Say " + GA, 5, spy)).toBe(4);
+    expect(clusterStartAtOrBefore("a" + HAN, 2, spy)).toBe(1);
+    expect(clusterStartAtOrBefore("a\r\nb", 2, spy)).toBe(1);
+    expect(clusterStartAtOrBefore("ab" + TECHNOLOGIST, 4, spy)).toBe(2);
+    expect(segmentCalls).toBe(4);
+  });
+
+  it("matches Intl.Segmenter on every boundary across representative script pairs", () => {
+    const real = defaultGraphemeSegmenter()!;
+    const chars = ["a", " ", "\t", "\n", "\r", "가", "힣", "あ", "ア", "中", "Ａ", "\u0301", "\u3099", "\u200D", "\uFE0F", "\u1112", "\u1161", "\u11AB", "\u{1F469}", "\u{1F1F0}"];
+    for (const left of chars) {
+      for (const right of chars) {
+        const pair = left + right;
+        const offset = left.length;
+        const expected = real.segment(pair).containing(offset)?.index ?? offset;
+        expect(clusterStartAtOrBefore(pair, offset, real)).toBe(expected);
+      }
+    }
+  });
+});

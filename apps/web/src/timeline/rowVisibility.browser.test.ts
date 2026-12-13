@@ -1,7 +1,9 @@
-// PRD Part 5-02 §2.5 (A11) in real Chromium: an off-screen timeline row skips rendering only after it was laid out,
-// keeps its real height when skipped (so the virtualized list never stores a placeholder), and live rows, a row with
-// a full-screen element and rows under an open find never skip.
+// PRD Part 5-02 §2.5 (A11) in real Chromium: an off-screen timeline row frame skips rendering only after it was laid
+// out, keeps its real height when skipped (so the virtualized list never stores a placeholder), keeps visible/nearby
+// rows rendered, never clips wide assistant tables extending into the right gutter, and never skips live rows,
+// full-screen MCP apps, or rows under an open find.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { armTimelineRowSkipping } from "./rowVisibility.ts";
 
 const cleanups: Array<() => void> = [];
@@ -10,7 +12,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-/** A scroller 400px tall inside the page, with rows of the given heights stacked in it. */
+/** A scroller 400px tall inside the page, with full-width row frames of the given heights stacked in it. */
 function mountTimeline(heights: readonly number[]): { readonly root: HTMLElement; readonly rows: HTMLElement[] } {
   const root = document.createElement("div");
   root.setAttribute("data-timeline-row-skip", "");
@@ -18,31 +20,39 @@ function mountTimeline(heights: readonly number[]): { readonly root: HTMLElement
   scroller.style.cssText = "height: 400px; overflow-y: auto; position: relative";
   root.append(scroller);
   const rows = heights.map((height, index) => {
+    const frame = document.createElement("div");
+    frame.className = "messages-timeline-row-frame";
+    const lane = document.createElement("div");
+    lane.className = "chat-content-lane";
     const row = document.createElement("div");
     row.setAttribute("data-timeline-row-id", "row-" + index);
     const body = document.createElement("p");
     body.style.cssText = "margin: 0; height: " + height + "px";
     body.textContent = "Row " + index;
     row.append(body);
-    scroller.append(row);
-    return row;
+    lane.append(row);
+    frame.append(lane);
+    scroller.append(frame);
+    return frame;
   });
   document.body.append(root);
-  for (const row of rows) {
-    const cleanup = armTimelineRowSkipping(row);
+  for (const frame of rows) {
+    const cleanup = armTimelineRowSkipping(frame);
     if (cleanup) cleanups.push(cleanup);
   }
   return { root, rows };
 }
 
-const armed = (row: HTMLElement) => row.hasAttribute("data-row-laid-out");
-// content-visibility skips what is inside a row, so ask about the row's content.
-// content-visibility skips what is inside a row, so ask about the row content.
-const skipped = (row: HTMLElement) => !(row.firstElementChild as HTMLElement).checkVisibility({ contentVisibilityAuto: true });
+const armed = (frame: HTMLElement) => frame.hasAttribute("data-row-laid-out");
+// content-visibility skips what is inside a frame, so ask about the frame's content.
+const skipped = (frame: HTMLElement) =>
+  !(frame.firstElementChild as HTMLElement).checkVisibility({ contentVisibilityAuto: true });
 
 describe("timeline row skipping", () => {
-  it("skips a far row only after it was laid out, at its real height", async () => {
+  it("skips a far row only after it was laid out, at its real height, while nearby rows stay rendered", async () => {
     const { rows } = mountTimeline([300, 300, 300, 300, 300, 300, 300, 300, 300, 640]);
+    const visible = rows[0] as HTMLElement;
+    const nearby = rows[1] as HTMLElement;
     const far = rows[9] as HTMLElement;
     // The first frame lays every row out unskipped, whatever its place.
     expect(getComputedStyle(far).contentVisibility).toBe("visible");
@@ -51,7 +61,9 @@ describe("timeline row skipping", () => {
     await vi.waitFor(() => expect(rows.every(armed)).toBe(true));
     expect(getComputedStyle(far).contentVisibility).toBe("auto");
     await vi.waitFor(() => expect(skipped(far)).toBe(true));
-    // Skipped, the row still reports the height it rendered at, not the 90px placeholder.
+    // Visible and near-viewport rows remain rendered; the skipped far row keeps its 640px height.
+    expect(skipped(visible)).toBe(false);
+    expect(skipped(nearby)).toBe(false);
     expect(far.getBoundingClientRect().height).toBe(640);
   });
 
@@ -68,22 +80,59 @@ describe("timeline row skipping", () => {
     expect(far.getBoundingClientRect().height).toBe(520);
   });
 
-  it("never skips a live row, a row holding a full-screen element, or any row while find is open", async () => {
+  it("does not clip a wide assistant table extending into the right gutter when skipping is armed", async () => {
+    await page.viewport(1440, 900);
+    const root = document.createElement("div");
+    root.setAttribute("data-timeline-row-skip", "");
+    root.style.cssText = "width: 1440px; margin: 0; padding: 0;";
+    const frame = document.createElement("div");
+    frame.className = "messages-timeline-row-frame";
+    frame.style.cssText = "width: 100%;";
+    const lane = document.createElement("div");
+    lane.style.cssText = "width: 832px; margin: 0 auto;";
+    const table = document.createElement("div");
+    // Mirrors lift-entry.css assistant table widening into the right gutter beyond the 832px prose column.
+    table.style.cssText = "width: 1040px; height: 120px; background: rgb(20, 40, 60);";
+    table.dataset.testid = "wide-table";
+    lane.append(table);
+    frame.append(lane);
+    root.append(frame);
+    document.body.append(root);
+    const cleanup = armTimelineRowSkipping(frame);
+    if (cleanup) cleanups.push(cleanup);
+
+    await vi.waitFor(() => expect(armed(frame)).toBe(true));
+    expect(getComputedStyle(frame).contentVisibility).toBe("auto");
+
+    const laneRect = lane.getBoundingClientRect();
+    const tableRect = table.getBoundingClientRect();
+    // 60px right of the 832px column lies in the right gutter; hit-testing must reach the table, not be clipped.
+    const gutterX = laneRect.right + 60;
+    const midY = tableRect.top + tableRect.height / 2;
+    expect(tableRect.right).toBeGreaterThan(gutterX);
+    expect(document.elementFromPoint(gutterX, midY)).toBe(table);
+  });
+
+  it("never skips a live row, a row holding a full-screen MCP app, or any row while find is open", async () => {
     const { root, rows } = mountTimeline([300, 300, 300, 300, 300, 300, 300, 300, 300, 300, 300]);
     const live = rows[8] as HTMLElement;
     live.setAttribute("data-row-live", "");
+    const appRow = rows[9] as HTMLElement;
+    const mcpApp = document.createElement("div");
+    mcpApp.setAttribute("data-fullscreen", "true");
+    appRow.append(mcpApp);
     const plain = rows[10] as HTMLElement;
+
     await vi.waitFor(() => expect(rows.every(armed)).toBe(true));
     await vi.waitFor(() => expect(skipped(plain)).toBe(true));
     expect(getComputedStyle(live).contentVisibility).toBe("visible");
+    expect(getComputedStyle(appRow).contentVisibility).toBe("visible");
+    expect(skipped(appRow)).toBe(false);
 
-    const video = document.createElement("div");
-    (rows[9] as HTMLElement).append(video);
-    await video.requestFullscreen().catch(() => undefined);
-    if (document.fullscreenElement === video) {
-      expect(getComputedStyle(rows[9] as HTMLElement).contentVisibility).toBe("visible");
-      await document.exitFullscreen();
-    }
+    // Exiting full-screen lets the far row skip again.
+    mcpApp.setAttribute("data-fullscreen", "false");
+    expect(getComputedStyle(appRow).contentVisibility).toBe("auto");
+    await vi.waitFor(() => expect(skipped(appRow)).toBe(true));
 
     // Thread find (and citation positioning) turn skipping off for the whole timeline.
     root.removeAttribute("data-timeline-row-skip");

@@ -28,12 +28,14 @@
    formatted text) keeps ambient motion awake. Before, only user input reset the 20 s rest, so a long answer froze its
    working shimmer at 20 s. `transitionstart` is not a delta (hover transitions would keep motion awake).
 3. **Grapheme-safe reveal** (`packages/motion/src/graphemes.ts`, `textReveal.ts`): segments, the fade start, stream
-   arrivals and the selection hold start snap to grapheme cluster starts (Intl.Segmenter, built-in UAX #29 subset as
-   fallback, an O(1) fast path when neither side of an offset can join). Spaceless-script ranges add conjoining
-   jamo, vertical/compat/small forms and CJK Ext B+, and drop variation selectors and half marks. Hangul still fades
-   per syllable. StreamingWordReveal's word spans carry `data-goat-reveal-offset` (offset in the HAST text value), so
-   the selection hold reads one attribute per boundary instead of walking the text; a token append never reads the
-   DOM. "HAST offset" in this PR means exactly that; no keys change.
+   arrivals and the selection hold start snap to grapheme cluster starts (`Intl.Segmenter`, built-in UAX #29 subset as
+   fallback, and an O(1) `isGuaranteedBoundary` fast path when neither side of an offset can join under UAX #29).
+   Spaceless-script ranges add conjoining jamo, vertical/compat/small forms and CJK Ext B+, and drop variation
+   selectors and half marks. Hangul still fades per syllable. `StreamingWordReveal`'s word spans carry
+   `data-goat-reveal-offset` (offset in the HAST text value), so the selection hold reads one attribute per boundary
+   instead of walking the text; a token append never reads the DOM. Clusters extended after the 350 ms settle window
+   carry `data-goat-reveal-settled` so already-painted bases stay at opacity 1 instead of blinking. "HAST offset" in
+   this PR means exactly that; no keys change.
 4. **AnimatedHeight removed.** WizardPanel renders its body plainly: animating the height between two steps needs
    measured heights (the old component read them on every resize), so step changes now resize at once. Disclosures
    inside a wizard fold with DisclosureFold (Publish repository "Advanced"). `holdHeight` existed to stop the ACP
@@ -46,12 +48,15 @@
    containers empty, so the far mounted rows are pins (first/last message, a held selection, playing audio, a citation
    target) and containers not yet reused. Rows use `content-visibility: auto`, not `hidden`: `hidden` would drop the
    heading pins from the accessibility tree and break selection, focus and citation focus; `auto` skips the same
-   off-screen rows while the browser keeps them focusable, selectable, findable and accessible. A row skips only after
-   it was laid out: every row records its rendered height (`contain-intrinsic-block-size: auto 90px`) and the first
-   IntersectionObserver callback for it (after layout) marks it `data-row-laid-out`, so LegendList never measures the
-   90 px placeholder. Live rows (streaming message, working, thinking, live work), a row holding a full-screen element,
-   and every row while thread find is open or a citation is positioning never skip. Ref callback with React 19
-   cleanup, no new effect. `overflow-clip-margin: 4px` keeps focus rings at a row edge visible under paint containment.
+   off-screen rows while the browser keeps them focusable, selectable, findable and accessible. The rule sits on each
+   row's full-width `.messages-timeline-row-frame` (direct child of LegendList's paint-contained container), not on
+   the narrower `[data-timeline-row-id]` inside `.chat-content-lane`, so wide assistant tables extending into the right
+   gutter are never clipped. A frame skips only after it was laid out: every frame records its rendered height
+   (`contain-intrinsic-block-size: auto 90px`) and the first IntersectionObserver callback for it (after layout) marks
+   it `data-row-laid-out`, so LegendList never measures the 90 px placeholder. Live rows (streaming message, working,
+   thinking, live work, full-screen MCP app row), any frame holding `:fullscreen` or `[data-fullscreen="true"]`, and
+   every frame while thread find is open or a citation is positioning never skip. Ref callback with React 19 cleanup,
+   no new effect.
 6. **H2-#10.** Measured first (jsdom probe, 40 messages, 138 KB, not committed): finalized first mount 414 ms, cached
    remount 297-319 ms, remount of a reply that streamed this session 385 ms (the stream cached its blocks one by one,
    the remount asked for the whole text and parsed it again), and 160 `isClosedCodeFence` calls per remount. The
@@ -62,11 +67,12 @@
    their nodes); the paragraph eligibility check runs only when a reveal can run. Live-html visual ids now use the
    offset in the whole message (`live-html:<id>:0:<offset>`), so a visual has the same id split or whole and saved
    visuals are found again after a reload; whole-mode ids are unchanged.
-7. **Prewarm** (`apps/web/src/markdownPrewarm.ts`): after the first frame, one `requestIdleCallback` (timeout 4 s;
-   one 1 s timeout where it is missing) imports ChatMarkdown and parses a sample with the assistant plugin set
-   (`breaks`, or `mathBreaks` when math rendering is on) and creates the shared highlighter for TypeScript. Nothing
-   heavy is imported statically, so the entry chunk does not grow. Trade-off: the prewarm holds no highlighter lease,
-   so the P14-6 reclaim frees the highlighter if nothing uses it for 30 s; the parser and module warm-up remain.
+7. **Prewarm** (`apps/web/src/markdownPrewarm.ts`): after the first frame (both main app and `/popout/thread/`
+   windows), one `requestIdleCallback` (timeout 4 s; one 1 s timeout where it is missing) imports ChatMarkdown and
+   parses a sample with the assistant plugin set (`breaks`, or `mathBreaks` when math rendering is on) and creates the
+   shared highlighter for TypeScript. Nothing heavy is imported statically, so the entry chunk does not grow.
+   Trade-off: the prewarm holds no highlighter lease, so the P14-6 reclaim frees the highlighter if nothing uses it for
+   30 s; the parser and module warm-up remain.
 
 ## Audits
 
@@ -76,7 +82,9 @@
 | A round 1 | Opus 5.5 (codex, xhigh) | NEAR-PASS, 2 P1 | H2-#10 retargeted from a measurement; `sourceOffset` dropped and "HAST offset" narrowed. |
 | A round 2 | Opus 5.5 | PASS | New P2s folded: live-html id split vs whole; row-skipping test proves measurement in Chromium. |
 | A round 2 | Grok 4.7 | FAIL, 1 P1 | `content-visibility: auto` on a never-rendered off-screen row would store 90 px: rows arm only after their first layout. |
-| C | Opus 5.5 + Grok 4.7 | see PR | |
+| C round 1 | Opus 5.5 (codex, xhigh) | FAIL, 1 P1, 2 P2, 3 P3 | P1: moved `content-visibility: auto` to full-width `.messages-timeline-row-frame` + gutter hit-test browser proof. P2: added multi-block `live-html` id split/whole test and unconditional `[data-fullscreen="true"]` + `fullscreenAppRowId` exemption. P3: added O(1) grapheme fast path, nearby-row browser assertion, and lockfile check. |
+| C round 1 | Grok 4.7 (codex, xhigh) | PASS, 0 P0/P1, 3 P2 | Folded all 3 P2s: O(1) grapheme boundary fast path, `data-goat-reveal-settled` no-blink for clusters grown after 350 ms window, and `/popout/thread/` markdown prewarm. |
+| C round 2 | Gemini 4 Neon (antigravity) | pending | |
 
 ## Verification
 

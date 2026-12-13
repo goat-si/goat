@@ -84,6 +84,31 @@ function fallbackClusterEnd(text: string, start: number): number {
   return cursor;
 }
 
+// BMP code units that cannot join with each other under UAX #29: printable ASCII, tab, Hiragana/Katakana letters
+// (excluding combining voiced marks), CJK ideographs, precomposed Hangul syllables (which only join with conjoining
+// L/V/T jamo outside this set), and fullwidth ASCII (excluding halfwidth voiced marks).
+function isSimpleClusterUnit(codeUnit: number): boolean {
+  return (
+    (codeUnit >= 0x20 && codeUnit <= 0x7e) ||
+    codeUnit === 0x09 ||
+    (codeUnit >= 0x3041 && codeUnit <= 0x3096) ||
+    (codeUnit >= 0x30a1 && codeUnit <= 0x30fa) ||
+    (codeUnit >= 0x3400 && codeUnit <= 0x4dbf) ||
+    (codeUnit >= 0x4e00 && codeUnit <= 0x9fff) ||
+    (codeUnit >= 0xac00 && codeUnit <= 0xd7a3) ||
+    (codeUnit >= 0xff01 && codeUnit <= 0xff60)
+  );
+}
+
+/** O(1) check: true when UAX #29 guarantees a cluster boundary between `offset - 1` and `offset`. */
+function isGuaranteedBoundary(text: string, offset: number): boolean {
+  const prev = text.charCodeAt(offset - 1);
+  const next = text.charCodeAt(offset);
+  if (prev === 0x0a) return true;
+  if (next === 0x0a && prev !== 0x0d) return true;
+  return isSimpleClusterUnit(prev) && isSimpleClusterUnit(next);
+}
+
 /** Start offset of the cluster that holds `offset` (`offset` itself when it is a boundary). */
 export function clusterStartAtOrBefore(
   text: string,
@@ -92,6 +117,7 @@ export function clusterStartAtOrBefore(
 ): number {
   if (offset <= 0) return 0;
   if (offset >= text.length) return text.length;
+  if (isGuaranteedBoundary(text, offset)) return offset;
   if (segmenter !== null) return segmenter.segment(text).containing(offset)?.index ?? offset;
   let cursor = 0;
   while (cursor < text.length) {
