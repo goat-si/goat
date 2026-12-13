@@ -256,8 +256,6 @@ pub fn read_store(
     Ok((events, seq, torn))
 }
 
-/// Wait (at most 2 s) until every queued event is on disk (host shutdown).
-
 pub fn cutoff() -> String {
     (chrono::Utc::now() - chrono::Duration::days(RETENTION_DAYS))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -275,9 +273,6 @@ pub struct Loaded {
     pub lost_ranges: Vec<(u64, u64)>,
 }
 
-/// Load the store if it is not loaded. The disk work runs outside the alerts lock, so a publish
-/// never waits on it; on an error nothing changes and the next call tries again.
-
 pub fn ensure_reserved(a: &mut Alerts, writer: &std::sync::mpsc::Sender<FileWrite>) -> bool {
     if a.next + SEQ_BLOCK / 2 >= a.requested {
         a.requested = a.next + SEQ_BLOCK;
@@ -291,8 +286,6 @@ pub fn ensure_reserved(a: &mut Alerts, writer: &std::sync::mpsc::Sender<FileWrit
     let _ = writer.send(FileWrite::Reserve(a.next + SEQ_BLOCK));
     false
 }
-
-/// The writer of a loaded store (started on first use); None while the store is not loaded.
 
 pub fn admit(
     a: &mut Alerts,
@@ -470,9 +463,6 @@ pub fn prune_events(events: &mut Vec<ChannelAttentionEvent>) -> Option<u64> {
     }
 }
 
-/// The bot a thread works for: its own bot thread, or the bot thread that started this worker.
-/// Archived bots are ignored so they never emit background attention wakes.
-
 pub struct New {
     pub kind: ChannelAttentionKind,
     pub thread: ThreadId,
@@ -551,8 +541,6 @@ pub fn kind_word(k: &ChannelAttentionKind) -> &'static str {
         ChannelAttentionKind::Unknown(_) => "unknown",
     }
 }
-
-/// Hook (every appended batch): write the attention events it makes.
 
 pub fn page_of(a: &Alerts, sequence: u64) -> AttentionPage {
     let ranges = &a.lost_ranges;

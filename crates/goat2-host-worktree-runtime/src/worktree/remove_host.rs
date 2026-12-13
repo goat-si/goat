@@ -19,31 +19,6 @@ use super::inventory::{
 };
 use super::removal::{BRAIN_PERMIT_RAN_OUT, RemovalInput, RemovalOutcome, remove};
 
-#[cfg(test)]
-pub(crate) mod test_hooks {
-    use std::{
-        collections::HashMap,
-        path::{Path, PathBuf},
-        sync::{LazyLock, Mutex},
-    };
-    type Hook = Box<dyn FnOnce() + Send>;
-    static HOOKS: LazyLock<Mutex<HashMap<(PathBuf, &'static str), Hook>>> =
-        LazyLock::new(Default::default);
-    fn key(path: &Path) -> PathBuf {
-        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-    }
-    #[cfg(unix)]
-    pub fn install(path: &Path, point: &'static str, hook: Hook) {
-        HOOKS.lock().unwrap().insert((key(path), point), hook);
-    }
-    pub fn run(path: &Path, point: &'static str) {
-        let hook = HOOKS.lock().unwrap().remove(&(key(path), point));
-        if let Some(hook) = hook {
-            hook();
-        }
-    }
-}
-
 pub use super::remove_core::*;
 
 /// Stop only eligible bound sessions, and only when every observed holder belongs to one of
@@ -837,4 +812,29 @@ async fn host_remove_worktree_keyed_inner(
         Err(e) => tracing::warn!(error = %e, "could not update a worktree removal receipt"),
     }
     result
+}
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::{
+        collections::HashMap,
+        path::{Path, PathBuf},
+        sync::{LazyLock, Mutex},
+    };
+    type Hook = Box<dyn FnOnce() + Send>;
+    static HOOKS: LazyLock<Mutex<HashMap<(PathBuf, &'static str), Hook>>> =
+        LazyLock::new(Default::default);
+    fn key(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+    #[cfg(unix)]
+    pub fn install(path: &Path, point: &'static str, hook: Hook) {
+        HOOKS.lock().unwrap().insert((key(path), point), hook);
+    }
+    pub fn run(path: &Path, point: &'static str) {
+        let hook = HOOKS.lock().unwrap().remove(&(key(path), point));
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
 }

@@ -200,11 +200,6 @@ fn read_loaded(host: &Host) -> Result<Loaded, AlertsError> {
     })
 }
 
-/// Whether `a.next` is reserved on disk. Asks the writer for the next block halfway through
-/// this one; never waits (it runs inside Host::publish): when the block already ran out (the
-/// writer is behind, or attention.seq cannot be written) it asks again and the caller drops the
-/// event rather than hand out a sequence that could repeat.
-
 fn writer_of(host: &Host, a: &mut Alerts) -> Option<std::sync::mpsc::Sender<FileWrite>> {
     if !a.loaded {
         return None;
@@ -225,9 +220,6 @@ fn writer_of(host: &Host, a: &mut Alerts) -> Option<std::sync::mpsc::Sender<File
     }
     a.writer.clone()
 }
-
-/// New events join the queue behind any already waiting (arrival order), past the cap the
-/// oldest is dropped; then the queue is numbered as far as the store and the reservation allow.
 
 fn bot_for(host: &Host, thread: &ThreadId) -> Option<BotProfile> {
     let bot = if let Some(bot) = super::registry::bot_of_thread(host, thread) {
