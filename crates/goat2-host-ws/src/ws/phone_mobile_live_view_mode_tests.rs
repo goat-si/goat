@@ -249,3 +249,92 @@ fn phone_update_settings_allows_only_notification_fields_under_settings_write() 
         PhoneFramePolicy::SessionControl
     );
 }
+
+/// #5921: the person can change memory and Dreaming choices from the phone, on this machine only, and
+/// revoke Dreaming provider consent there. The Dreaming model, sync and the semantic index stay local.
+#[test]
+fn phone_update_settings_allows_memory_and_dreaming_choices_under_settings_write() {
+    for allowed in [
+        json!({"type": "update_settings", "reqId": "r-me", "clientRequestId": "c-me", "memoryEnabled": false}),
+        json!({"type": "update_settings", "reqId": "r-mr", "clientRequestId": "c-mr", "memoryEpisodicRetention": "30d"}),
+        json!({"type": "update_settings", "reqId": "r-md", "clientRequestId": "c-md", "memoryDreamEnabled": false}),
+        json!({"type": "update_settings", "reqId": "r-ml", "clientRequestId": "c-ml", "memoryDreamRequireL1Approval": true}),
+        json!({"type": "update_settings", "reqId": "r-mp", "clientRequestId": "c-mp", "memoryDreamAuthorizedProviders": []}),
+        json!({"type": "update_settings", "reqId": "r-mp2", "clientRequestId": "c-mp2", "memoryDreamAuthorizedProviders": ["codex"]}),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-mix",
+            "clientRequestId": "c-mix",
+            "memoryDreamEnabled": true,
+            "notifications": {"turnCompleteMode": "off"}
+        }),
+    ] {
+        let decoded = frame(allowed.clone());
+        assert_eq!(
+            phone_frame_policy(&decoded),
+            PhoneFramePolicy::Scope("settings:write"),
+            "must allow {allowed}"
+        );
+        assert!(
+            !phone_frame_allowed_for_scopes(
+                &decoded,
+                &["orchestration:read", "orchestration:operate"]
+            ),
+            "needs settings:write: {allowed}"
+        );
+        assert!(
+            phone_frame_allowed_for_scopes(&decoded, &["settings:write"]),
+            "{allowed}"
+        );
+    }
+
+    for blocked in [
+        json!({
+            "type": "update_settings",
+            "reqId": "r-mm",
+            "clientRequestId": "c-mm",
+            "memoryDreamEnabled": false,
+            "machine": {"nodeId": "node-1", "name": "Mac Studio"}
+        }),
+        json!({"type": "update_settings", "reqId": "r-ms", "clientRequestId": "c-ms", "memorySyncEnabled": false}),
+        json!({"type": "update_settings", "reqId": "r-mse", "clientRequestId": "c-mse", "memorySemanticEnabled": true}),
+        json!({"type": "update_settings", "reqId": "r-mdm", "clientRequestId": "c-mdm", "memoryDreamModel": {"mode": "auto"}}),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-mx",
+            "clientRequestId": "c-mx",
+            "memoryEnabled": true,
+            "memorySyncEnabled": true
+        }),
+        json!({
+            "type": "update_settings",
+            "reqId": "r-mcu",
+            "clientRequestId": "c-mcu",
+            "memoryDreamAuthorizedProviders": ["codex"],
+            "computerUseEnabled": true
+        }),
+    ] {
+        assert_eq!(
+            phone_frame_policy(&frame(blocked.clone())),
+            PhoneFramePolicy::LocalUiOnly,
+            "must deny {blocked}"
+        );
+    }
+}
+
+#[test]
+fn phone_hello_lists_memory_settings_for_paired_phones_only() {
+    let services = PhoneServices::default();
+    let caps = phone_hello_for(&services, false, false).capabilities;
+    assert!(
+        caps.iter().any(|c| c == PHONE_CAP_MEMORY_SETTINGS),
+        "{caps:?}"
+    );
+    // Temporary web sessions are read-only and advertise nothing.
+    assert!(
+        !phone_mesh_hello()
+            .capabilities
+            .iter()
+            .any(|c| c == PHONE_CAP_MEMORY_SETTINGS)
+    );
+}

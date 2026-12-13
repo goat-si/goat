@@ -500,8 +500,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             }
         }
 
-        // Host-local settings: paired phones may ONLY update notification preferences (`notifications`
-        // and/or `goat_bot_alerts`) for this host (`machine: None`) under `settings:write`. Every field
+        // Host-local settings: paired phones may ONLY update the phone-safe fields listed in the
+        // UpdateSettings arm below for this host (`machine: None`) under `settings:write`. Every field
         // is destructured exhaustively (no `..`) so any future setting fails to compile until classified.
         ClientFrame::ProactiveAction { action, .. } => match action.as_ref() {
             goat2_contracts::ProactiveAction::GetStatus
@@ -580,13 +580,21 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             pull_request_watch_policy,
             machine,
         } => {
-            // A phone may change, on this machine only, what reaches it (notifications) and its
-            // own composer's prompt suggestions; every other host setting stays on a local UI.
+            // A phone may change, on this machine only, what reaches it (notifications), its own
+            // composer's prompt suggestions, and the person's memory and Dreaming choices (#5921:
+            // memory on/off, retention, L1 approval, automatic Dreaming and which providers may
+            // receive memory for Dreaming, so consent can be revoked from the phone). The Dreaming
+            // model, sync and semantic index, and every other host setting stay on a local UI.
             let has_phone_patch = goat_bot_alerts.is_some()
                 || notifications.is_some()
                 || proactive_bot.is_some()
-                || prompt_suggestions.is_some();
-            let only_notifications = machine.is_none()
+                || prompt_suggestions.is_some()
+                || memory_enabled.is_some()
+                || memory_episodic_retention.is_some()
+                || memory_dream_enabled.is_some()
+                || memory_dream_require_l1_approval.is_some()
+                || memory_dream_authorized_providers.is_some();
+            let only_phone_fields = machine.is_none()
                 && storage_cleanup.is_none()
                 && worktree_cleanup.is_none()
                 && snooze_presets.is_none()
@@ -606,13 +614,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && show_agent_cursor.is_none()
                 && cursor_name_label.is_none()
                 && cursor_window_border.is_none()
-                && memory_enabled.is_none()
                 && memory_sync_enabled.is_none()
-                && memory_episodic_retention.is_none()
-                && memory_dream_enabled.is_none()
-                && memory_dream_require_l1_approval.is_none()
                 && memory_dream_model.is_none()
-                && memory_dream_authorized_providers.is_none()
                 && memory_semantic_enabled.is_none()
                 && automatic_git_fetch_interval.is_none()
                 && sidebar_auto_settle_on_merge.is_none()
@@ -635,7 +638,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && remote_live_access.is_none()
                 && pull_request_watch_policy.is_none()
                 && allowed_model_providers.is_none();
-            if has_phone_patch && only_notifications {
+            if has_phone_patch && only_phone_fields {
                 PhoneFramePolicy::Scope("settings:write")
             } else {
                 PhoneFramePolicy::LocalUiOnly

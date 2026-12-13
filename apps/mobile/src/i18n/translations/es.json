@@ -3831,5 +3831,18 @@
   "80c0360e4c9710cc": "Enviando a {name}",
   "f64f693601878b3a": "Para {name}",
   "61f85e15920f4df6": "Dejar de enviar a {name}",
-  "6e242039d1553b4d": "Ningún bot activo se llama {handle}. Elige uno de la lista @."
+  "6e242039d1553b4d": "Ningún bot activo se llama {handle}. Elige uno de la lista @.",
+  "4498259813252f7b": "Acceso de proveedores",
+  "ffaff33edcc71e33": "Dreaming puede enviar memoria depurada de este equipo a los proveedores que permitas. Si desactivas un proveedor, las próximas ejecuciones de Dreaming dejarán de usarlo.",
+  "7dc47a5a77a4b5d2": "Inicia sesión en un proveedor disponible para autorizarlo.",
+  "6b309af339d99561": "Permitir que {provider} reciba memoria depurada",
+  "bdebbb904634bc20": "Permitido",
+  "24165d7ca1df35a8": "No permitido",
+  "87e948f1d4a091fa": "Vuelve a conectar este entorno para cambiar los ajustes de memoria.",
+  "8f1be788f4b15d60": "No se pudieron cargar los ajustes de memoria de {device}.",
+  "ccfd8c4916dbdbcf": "Cargando los ajustes de memoria de {device}…",
+  "8b1fb114bc4866ae": "Actualiza GOAT en {device} para cambiar estos ajustes desde tu teléfono.",
+  "e3afbf468e139bda": "Este teléfono no tiene permiso para cambiar los ajustes de {device}.",
+  "84f3fa72fcf87ddb": "Todavía se está guardando otro ajuste de memoria.",
+  "3252a27555bea7b9": "La conexión cambió antes de que {device} confirmara el cambio."
 }

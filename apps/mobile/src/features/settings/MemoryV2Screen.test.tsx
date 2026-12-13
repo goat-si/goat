@@ -177,6 +177,15 @@ vi.mock("./components/SettingsRow", () => ({
   ),
 }));
 
+vi.mock("../../components/ui/ListRowLayout", () => ({
+  ListRowLayout: ({ label, detail }: { label: string; detail?: string }) => (
+    <div>
+      {label}
+      {detail ? " " + detail : ""}
+    </div>
+  ),
+}));
+
 vi.mock("./components/SettingsActionRow", () => ({
   SettingsActionRow: ({
     label,

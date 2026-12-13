@@ -216,6 +216,7 @@ const reactTests = [
   "src/features/settings/MemorySyncDiagnostics.test.tsx",
   "src/features/settings/MemoryV2Screen.test.tsx",
   "src/features/settings/SettingsMemoryRouteScreen.goat2.test.tsx",
+  "src/features/settings/SettingsMemoryRouteScreen.memorySettings.test.tsx",
   "src/features/settings/ConversationMemorySettings.test.tsx",
   "src/features/settings/SettingsDecisionInboxRouteScreen.test.tsx",
   "src/features/settings/SettingsGoatBotRouteScreen.test.tsx",

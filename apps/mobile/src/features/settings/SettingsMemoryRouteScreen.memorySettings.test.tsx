@@ -1,0 +1,175 @@
+// #5921: Settings > Memory > Configure on a paired phone changes the host's memory and Dreaming settings and its
+// Dreaming provider consent through the GOAT 2 session, and shows explicit read-only rows when it cannot.
+import { act, type ReactNode } from "react";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
+import { GOAT2_MEMORY_SETTINGS_METHODS, type Goat2MemorySettingsState } from "@goat2/client-runtime/goat2/memory";
+import { createNativeMemoryHarness, nativeEnv, renderNative } from "../../testing/memoryNativeHarness";
+
+let view: ReturnType<typeof renderNative> | undefined;
+let harness: ReturnType<typeof createNativeMemoryHarness> | undefined;
+afterEach(async () => {
+  await view?.unmount(); view = undefined;
+  harness?.dispose(); harness = undefined;
+  vi.restoreAllMocks();
+});
+
+const baseSettings = {
+  memoryEnabled: true,
+  episodicRetention: "90d" as const,
+  dreamEnabled: true,
+  dreamRequireL1Approval: true,
+  dreamAuthorizedProviders: ["codex"],
+};
+
+// Polls (bounded by vi.waitFor) until the screen shows the expectation; each poll lets React apply pending updates.
+async function settle(shown: () => void) {
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    shown();
+  });
+}
+
+async function setup(initial: Goat2MemorySettingsState, update = vi.fn((_patch: unknown) => Effect.void)) {
+  const h = harness = createNativeMemoryHarness();
+  vi.doUnmock("./MemoryV2Screen");
+  vi.doMock("../../components/ui/SegmentedControl", () => ({
+    SegmentedControl: (props: { options: readonly { value: string; label: string }[]; onSelect: (value: string) => void }) => (
+      <div>{props.options.map((option) => <button key={option.value} onClick={() => props.onSelect(option.value)}>{option.label}</button>)}</div>
+    ),
+  }));
+  vi.doMock("../../components/ui/AppText", async () => ({
+    AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+    AppTextInput: () => <input />,
+  }));
+  const { buildDefaultMemoryV2Snapshot } = await import("./MemoryV2Screen");
+  const snapshot = { ...buildDefaultMemoryV2Snapshot("Test hub", true), deviceId: "device-a" };
+  vi.doMock("./Goat2Memory", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("./Goat2Memory")>()),
+    watchGoat2MemorySnapshots: () => Stream.concat(Stream.succeed(snapshot), Stream.never),
+  }));
+  const feed = Effect.runSync(PubSub.unbounded<Goat2MemorySettingsState>());
+  const client = {
+    [GOAT2_MEMORY_SETTINGS_METHODS.subscribe]: () => Stream.concat(Stream.succeed(initial), Stream.fromPubSub(feed)),
+    [GOAT2_MEMORY_SETTINGS_METHODS.update]: update,
+    [GOAT2_MEMORY_SETTINGS_METHODS.dreamProviders]: () => Effect.succeed([
+      { instanceId: "codex", name: "Codex", canAuthorize: true },
+      { instanceId: "claudeAgent", name: "Claude", canAuthorize: true },
+      { instanceId: "cursor", name: "Cursor", canAuthorize: false },
+    ]),
+  };
+  const { SettingsMemoryRouteScreen } = await import("./SettingsMemoryRouteScreen");
+  // Set right before the render mounts them: an unmounted atom value can be dropped while an import is awaited.
+  h.registry.set(h.transport(nativeEnv), Option.some({ client } as never));
+  h.registry.set(h.prepared(nativeEnv), Option.some({ target: { _tag: "Goat2PenConnectionTarget" } } as never));
+  const rendered = view = renderNative(h, <SettingsMemoryRouteScreen route={{ params: { environmentId: nativeEnv } }} />);
+  await rendered.render();
+  // Bounded waits on what the screen shows: the memory snapshot, then the settings feed.
+  await settle(() => expect(anyButton(rendered.container, "Configure")).toBeDefined());
+  await rendered.click("Configure");
+  await settle(() => expect(rendered.container.textContent).not.toContain("Loading memory settings"));
+  const publish = async (state: Goat2MemorySettingsState, shown: () => void) => {
+    await act(async () => { Effect.runSync(PubSub.publish(feed, state)); });
+    await settle(shown);
+  };
+  return { view: rendered, update, publish };
+}
+
+function control(container: HTMLElement, label: string) {
+  return [...container.querySelectorAll<HTMLButtonElement>("[role=switch]")].find((node) => node.textContent === label);
+}
+function anyButton(container: HTMLElement, label: string) {
+  return [...container.querySelectorAll("button")].find(
+    (node) => node.textContent?.startsWith(label) || node.getAttribute("aria-label")?.startsWith(label),
+  );
+}
+
+const MEMORY = "Use GOAT memory in conversations";
+const L1 = "Require approval before Dreaming edits MEMORY.md";
+const DREAM = "Automatic dreaming";
+
+it("wires memory, retention, L1 approval and automatic Dreaming to the host settings update", async () => {
+  const { view, update } = await setup({ state: "writable", settings: baseSettings });
+  for (const label of [MEMORY, L1, DREAM]) expect(control(view.container, label), label).toBeDefined();
+
+  await act(async () => { control(view.container, DREAM)!.click(); });
+  expect(update).toHaveBeenLastCalledWith({ memoryDreamEnabled: false });
+  expect(control(view.container, DREAM)!.getAttribute("aria-checked")).toBe("false");
+
+  await act(async () => { control(view.container, MEMORY)!.click(); });
+  expect(update).toHaveBeenLastCalledWith({ memoryEnabled: false });
+  await act(async () => { control(view.container, L1)!.click(); });
+  expect(update).toHaveBeenLastCalledWith({ memoryDreamRequireL1Approval: false });
+  await view.click("30 days");
+  expect(update).toHaveBeenLastCalledWith({ memoryEpisodicRetention: "30d" });
+  expect(update).toHaveBeenCalledTimes(4);
+});
+
+it("revokes and grants Dreaming provider consent and follows what the host saved", async () => {
+  const { view, update, publish } = await setup({ state: "writable", settings: baseSettings });
+  expect(control(view.container, "Codex")!.getAttribute("aria-checked")).toBe("true");
+  expect(control(view.container, "Claude")!.getAttribute("aria-checked")).toBe("false");
+  // Not ready and never granted: shown nowhere, so it cannot be granted by mistake.
+  expect(control(view.container, "Cursor")).toBeUndefined();
+
+  await act(async () => { control(view.container, "Codex")!.click(); });
+  expect(update).toHaveBeenLastCalledWith({ memoryDreamAuthorizedProviders: [] });
+  await publish(
+    { state: "writable", settings: { ...baseSettings, dreamAuthorizedProviders: [] } },
+    () => expect(control(view.container, "Codex")!.getAttribute("aria-checked")).toBe("false"),
+  );
+
+  await act(async () => { control(view.container, "Claude")!.click(); });
+  expect(update).toHaveBeenLastCalledWith({ memoryDreamAuthorizedProviders: ["claudeAgent"] });
+});
+
+it("keeps a grant for a removed provider revocable", async () => {
+  const { view, update } = await setup({
+    state: "writable",
+    settings: { ...baseSettings, dreamAuthorizedProviders: ["codex", "old-provider"] },
+  });
+  await act(async () => { control(view.container, "old-provider")!.click(); });
+  expect(update).toHaveBeenLastCalledWith({ memoryDreamAuthorizedProviders: ["codex"] });
+});
+
+it("shows a refused change and springs the switch back", async () => {
+  const update = vi.fn((_patch: unknown) => Effect.fail(new Error("This computer refused the change.")));
+  const { view } = await setup({ state: "writable", settings: baseSettings }, update as never);
+  await act(async () => { control(view.container, DREAM)!.click(); });
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(view.container.textContent).toContain("This computer refused the change.");
+  expect(control(view.container, DREAM)!.getAttribute("aria-checked")).toBe("true");
+});
+
+it("waits for one save before taking another change", async () => {
+  let finish!: () => void;
+  const update = vi.fn((_patch: unknown) => Effect.promise(() => new Promise<void>((resolve) => { finish = resolve; })));
+  const { view } = await setup({ state: "writable", settings: baseSettings }, update);
+  await act(async () => { control(view.container, DREAM)!.click(); });
+  expect(control(view.container, MEMORY)!.disabled).toBe(true);
+  expect(control(view.container, "Codex")!.disabled).toBe(true);
+  await act(async () => { control(view.container, MEMORY)!.click(); });
+  expect(update).toHaveBeenCalledTimes(1);
+  await act(async () => { finish(); });
+  expect(control(view.container, MEMORY)!.disabled).toBe(false);
+});
+
+it.each([
+  ["outdated" as const, "Update GOAT on Test hub to change these settings from your phone."],
+  ["no_permission" as const, "This phone is not allowed to change settings on Test hub."],
+])("shows read-only rows without a tap target when the host is %s", async (state, reason) => {
+  const { view, update } = await setup({ state, settings: baseSettings });
+  expect(view.container.textContent).toContain(reason);
+  for (const label of [MEMORY, L1, DREAM, "Codex"]) {
+    expect(control(view.container, label), label).toBeUndefined();
+    expect(anyButton(view.container, label), label).toBeUndefined();
+  }
+  expect(view.container.textContent).toContain("Automatic dreaming");
+  expect(view.container.textContent).toContain("Allowed");
+  expect(anyButton(view.container, "30 days")).toBeUndefined();
+  expect(update).not.toHaveBeenCalled();
+});
+

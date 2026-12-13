@@ -3831,5 +3831,18 @@
   "80c0360e4c9710cc": "Wird an {name} gesendet",
   "f64f693601878b3a": "An {name}",
   "61f85e15920f4df6": "Nicht mehr an {name} senden",
-  "6e242039d1553b4d": "Kein aktiver Bot heißt {handle}. Wähle einen aus der @-Liste."
+  "6e242039d1553b4d": "Kein aktiver Bot heißt {handle}. Wähle einen aus der @-Liste.",
+  "4498259813252f7b": "Anbieterzugriff",
+  "ffaff33edcc71e33": "Dreaming kann bereinigte Erinnerungsdaten von diesem Gerät an die Anbieter senden, die du erlaubst. Wenn du einen Anbieter ausschaltest, nutzen ihn künftige Dreaming-Läufe nicht mehr.",
+  "7dc47a5a77a4b5d2": "Melde dich bei einem verfügbaren Anbieter an, um ihn zu autorisieren.",
+  "6b309af339d99561": "{provider} den Empfang bereinigter Erinnerungsdaten erlauben",
+  "bdebbb904634bc20": "Erlaubt",
+  "24165d7ca1df35a8": "Nicht erlaubt",
+  "87e948f1d4a091fa": "Verbinde diese Umgebung erneut, um die Erinnerungseinstellungen zu ändern.",
+  "8f1be788f4b15d60": "Die Erinnerungseinstellungen konnten nicht von {device} geladen werden.",
+  "ccfd8c4916dbdbcf": "Erinnerungseinstellungen werden von {device} geladen…",
+  "8b1fb114bc4866ae": "Aktualisiere GOAT auf {device}, um diese Einstellungen vom Telefon aus zu ändern.",
+  "e3afbf468e139bda": "Dieses Telefon darf die Einstellungen auf {device} nicht ändern.",
+  "84f3fa72fcf87ddb": "Eine andere Erinnerungseinstellung wird noch gespeichert.",
+  "3252a27555bea7b9": "Die Verbindung hat sich geändert, bevor {device} die Änderung bestätigt hat."
 }

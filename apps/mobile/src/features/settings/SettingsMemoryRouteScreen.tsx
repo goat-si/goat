@@ -95,6 +95,7 @@ import { MemoryAdministration } from "./MemorySharingSettings";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { removeGoat2MemoryWithUndo, undoGoat2MemoryRemove, watchGoat2MemorySnapshots, withGoat2MemoryHistory } from "./Goat2Memory";
 import type { MemoryV2Actions, MemoryV2Snapshot } from "./MemoryV2Screen";
+import { useGoat2MemorySettings } from "./useGoat2MemorySettings";
 import { useFormattingLocale, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { SettingsRow } from "./components/SettingsRow";
 import {
@@ -313,7 +314,10 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
     };
   }, [client, deviceLabel, retryVersion]);
 
+  const online = Boolean(client) && state.client === client && !state.loading && !state.error;
+  const memorySettings = useGoat2MemorySettings({ client, online, deviceLabel, retryVersion });
   const actions: MemoryV2Actions = {
+    ...memorySettings.actions,
     onSearch: client
       ? (query) => Effect.runPromise(client[GOAT2_MEMORY_METHODS.search]({ query }))
       : undefined,
@@ -390,7 +394,9 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
       environmentId={environmentId}
       snapshot={state.snapshot}
       actions={actions}
-      online={Boolean(client) && state.client === client && !state.loading && !state.error}
+      online={online}
+      dreamConsent={memorySettings.dreamConsent}
+      settingsAccess={memorySettings.access}
     />
     </>
   );

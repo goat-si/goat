@@ -152,6 +152,8 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
         "secret_requests".to_owned(),
         "computer_use_stop".to_owned(),
         "host_memory".to_owned(),
+        // Memory and Dreaming settings a paired phone may change (phone_policy.rs, #5921).
+        PHONE_CAP_MEMORY_SETTINGS.to_owned(),
         "usage_ledger".to_owned(),
         // Bot chat tabs (#4246): bot_chat_tab and BotProfile.chatTabs (host_status.botChatTabs).
         "bot_chat_tabs".to_owned(),
@@ -178,6 +180,11 @@ pub fn phone_mesh_hello_for_mode(services: &PhoneServices, live_view: MobileLive
         host_version: goat2_host_kit::build_info::version(),
     }
 }
+
+/// The phone capability of a host whose phone policy accepts the person's memory and Dreaming settings
+/// (memory on/off, retention, L1 approval, automatic Dreaming, Dreaming provider consent) from a
+/// paired phone holding `settings:write`. An older host refuses them, so the phone shows them read-only.
+pub const PHONE_CAP_MEMORY_SETTINGS: &str = "host_memory_settings";
 
 /// The phone capability of a host that serves the `slack_channel` command's phone-safe ops
 /// ([slack_channel_policy]).

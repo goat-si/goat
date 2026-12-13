@@ -2,6 +2,7 @@ import { Effect, Stream } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import type { MemoryStatusSnapshot } from "@goat2/contracts-rs";
 import { GOAT2_MEMORY_METHODS, decodeGoat2MemoryStatus } from "@goat2/client/memory";
+import { GOAT2_MEMORY_SETTINGS_METHODS } from "./memoryMethods.ts";
 import {
   forgetGoat2Memory,
   getGoat2MemoryEffectivePrompt, listGoat2MemoryExternalSources, listGoat2MemoryFiles, listGoat2MemoryHistoryRuns,
@@ -113,7 +114,11 @@ describe("phone Memory wire", () => {
   });
 
   it("registers the exact phone surface and no maintenance methods", () => {
-    expect(Object.keys(goat2Methods).filter((name) => name.startsWith("goat2.memory."))).toEqual(["goat2.memory.externalSources", ...Object.values(GOAT2_MEMORY_METHODS)]);
+    expect(Object.keys(goat2Methods).filter((name) => name.startsWith("goat2.memory."))).toEqual([
+      "goat2.memory.externalSources", ...Object.values(GOAT2_MEMORY_METHODS),
+      // #5921: the person's memory and Dreaming settings and provider consent (phone policy: settings:write).
+      ...Object.values(GOAT2_MEMORY_SETTINGS_METHODS),
+    ]);
     for (const denied of [
       "goat2.memory.externalSourceAdd", "goat2.memory.externalSourceRefresh", "goat2.memory.externalSourceRemove",
       "goat2.memory.syncNow", "goat2.memory.compact", "goat2.memory.rebuildIndex",

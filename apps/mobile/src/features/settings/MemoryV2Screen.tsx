@@ -1,11 +1,12 @@
 import { claimMemoryUndo, clearQueuedMemoryUndo, enterMemoryUndoScreen, failQueuedMemoryUndo, forgetQueuedMemoryUndo, queueMemoryUndo, readQueuedMemoryUndo, releaseMemoryUndo, subscribeMemoryUndo } from "./memoryUndoQueue";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@goat2/contracts";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { AccessibilityInfo, Modal, Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { serverEnvironment } from "../../state/server";
@@ -172,12 +173,37 @@ export interface MemoryV2Actions {
   readonly onRevertRun?: (runId: string) => Promise<MemoryV2RevertFeedback> | MemoryV2RevertFeedback;
 }
 
+/** A provider row of Dreaming consent: whether it may receive sanitized memory for Dreaming. */
+export interface MemoryV2DreamProvider {
+  readonly instanceId: string;
+  readonly name: string;
+  /** Signed in and ready; a provider that is not can still be revoked while it holds a grant. */
+  readonly canAuthorize: boolean;
+}
+
+export interface MemoryV2DreamConsent {
+  readonly providers: readonly MemoryV2DreamProvider[];
+  readonly authorized: readonly string[];
+  /** Absent when this connection cannot change consent; the rows are then read-only. */
+  readonly onSetConsent?: (instanceId: string, allowed: boolean) => Promise<void>;
+}
+
+/** How the Configure settings can be changed on this connection. */
+export interface MemoryV2SettingsAccess {
+  /** A save is in flight; every settings control waits for it. */
+  readonly busy: boolean;
+  /** Why the settings are read-only here (offline, older host, no permission), or null when they can change. */
+  readonly unavailableReason: string | null;
+}
+
 export interface MemoryV2ScreenProps {
   readonly environmentId: EnvironmentId;
   readonly initialTab?: MemoryV2Tab;
   readonly snapshot?: MemoryV2Snapshot | null;
   readonly actions?: MemoryV2Actions | null;
   readonly online?: boolean;
+  readonly dreamConsent?: MemoryV2DreamConsent | null;
+  readonly settingsAccess?: MemoryV2SettingsAccess | null;
 }
 
 export interface MemoryV2FileSection {
@@ -431,7 +457,7 @@ function compactNotice(freed: number, freedNotice: string, alreadyCompactNotice:
   return freed > 0 ? freedNotice : alreadyCompactNotice;
 }
 
-export function MemoryV2Screen({ environmentId, initialTab = "overview", snapshot: providedSnapshot, actions, online = true }: MemoryV2ScreenProps) {
+export function MemoryV2Screen({ environmentId, initialTab = "overview", snapshot: providedSnapshot, actions, online = true, dreamConsent, settingsAccess }: MemoryV2ScreenProps) {
   const gt = useGT();
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -474,7 +500,18 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
       deviceLabel={deviceLabel}
       actions={actions ?? null}
       online={online}
+      dreamConsent={dreamConsent ?? null}
+      settingsAccess={settingsAccess ?? null}
     />
+  );
+}
+
+/** A setting shown as a value only: no drill-in chevron and no tap target, since nothing opens. */
+function ReadOnlySettingRow({ icon, label, value }: { readonly icon: ComponentProps<typeof ListRowLayout>["icon"]; readonly label: string; readonly value: string }) {
+  return (
+    <View accessible accessibilityLabel={label + ", " + value} className="bg-grouped-card">
+      <ListRowLayout icon={icon} label={label} detail={value} />
+    </View>
   );
 }
 
@@ -485,6 +522,8 @@ function MemoryV2ConnectedScreen({
   deviceLabel,
   actions,
   online,
+  dreamConsent,
+  settingsAccess,
 }: {
   readonly environmentId: EnvironmentId;
   readonly initialTab: MemoryV2Tab;
@@ -492,6 +531,8 @@ function MemoryV2ConnectedScreen({
   readonly deviceLabel: string;
   readonly actions: MemoryV2Actions | null;
   readonly online: boolean;
+  readonly dreamConsent: MemoryV2DreamConsent | null;
+  readonly settingsAccess: MemoryV2SettingsAccess | null;
 }) {
   const gt = useGT();
   const formattingLocale = useFormattingLocale();
@@ -711,6 +752,33 @@ function MemoryV2ConnectedScreen({
       setNotice(message);
     }
   };
+
+  const settingsBusy = settingsAccess?.busy === true;
+  const settingsUnavailableReason = settingsAccess?.unavailableReason ?? null;
+  // Settings switches hand ListToggleRow a promise that rejects on failure, so the switch springs back.
+  const runSettingsAction = async (handler: () => Promise<void> | void, onSuccess: () => void) => {
+    setNotice(null);
+    try {
+      await handler();
+      onSuccess();
+    } catch (error) {
+      const message = error instanceof Error && error.message.trim().length > 0
+        ? error.message.trim()
+        : gt("The host could not complete this request.");
+      setNotice(message);
+      throw error;
+    }
+  };
+  const authorizedProviders = new Set(dreamConsent?.authorized ?? []);
+  const consentRows = dreamConsent
+    ? [
+        ...dreamConsent.providers.filter((provider) => provider.canAuthorize || authorizedProviders.has(provider.instanceId)),
+        // A disconnected or removed provider can still hold a grant the person needs to revoke.
+        ...dreamConsent.authorized
+          .filter((id) => !dreamConsent.providers.some((provider) => provider.instanceId === id))
+          .map((id): MemoryV2DreamProvider => ({ instanceId: id, name: id, canAuthorize: false })),
+      ]
+    : [];
 
   const handleRemoveFile = async (path: string) => {
     if (!online || undo?.queued || !actions?.onRemoveFile || !actions.onUndoRemove || removalBusy.current || undoBusyRef.current) return;
@@ -1182,17 +1250,21 @@ function MemoryV2ConnectedScreen({
         {activeTab === "configure" ? (
           <View className="gap-4">
             <SettingsSection title={gt("Memory & retention")} footer={gt("Memory use and how long daily notes are kept on this device.")}>
+              {settingsUnavailableReason ? (
+                <View className="px-4 py-3" accessibilityLiveRegion="polite">
+                  <Text textRole="footnote" className="text-foreground-muted">{settingsUnavailableReason}</Text>
+                </View>
+              ) : null}
               {actions?.onToggleMemory ? <SettingsSwitchRow
                 icon="brain"
                 label={gt("Use GOAT memory in conversations")}
                 value={memoryEnabled}
-                onValueChange={(next) => {
-                  void runAction(
-                    actions?.onToggleMemory ? () => actions.onToggleMemory?.(next) : undefined,
-                    () => setOverrides((prev) => ({ ...prev, memoryEnabled: next })),
-                  );
-                }}
-              /> : <SettingsRow icon="brain" label={gt("Use GOAT memory in conversations")} value={enabledLabel(memoryEnabled)} />}
+                disabled={settingsBusy}
+                onValueChange={(next) => runSettingsAction(
+                  () => actions.onToggleMemory?.(next),
+                  () => setOverrides((prev) => ({ ...prev, memoryEnabled: next })),
+                )}
+              /> : <ReadOnlySettingRow icon="brain" label={gt("Use GOAT memory in conversations")} value={enabledLabel(memoryEnabled)} />}
               <View className="gap-2 px-4 py-3">
                 <Text textRole="footnote" className="text-foreground-muted">{gt("Keep daily notes")}</Text>
                 {actions?.onChangeRetention ? <SegmentedControl
@@ -1200,6 +1272,7 @@ function MemoryV2ConnectedScreen({
                   options={retentionOptions}
                   selected={retention}
                   onSelect={(next) => {
+                    if (settingsBusy || next === retention) return;
                     void runAction(
                       actions?.onChangeRetention ? () => actions.onChangeRetention?.(next) : undefined,
                       () => setOverrides((prev) => ({ ...prev, retention: next })),
@@ -1212,13 +1285,12 @@ function MemoryV2ConnectedScreen({
                 label={gt("Require approval before Dreaming edits MEMORY.md")}
                 subtitle={gt("Holds global rule updates for 1-click review instead of applying automatically.")}
                 value={requireL1Approval}
-                onValueChange={(next) => {
-                  void runAction(
-                    actions?.onToggleL1Approval ? () => actions.onToggleL1Approval?.(next) : undefined,
-                    () => setOverrides((prev) => ({ ...prev, requireL1Approval: next })),
-                  );
-                }}
-              /> : <SettingsRow icon="checkmark.circle" label={gt("Require approval before Dreaming edits MEMORY.md")} value={enabledLabel(requireL1Approval)} />}
+                disabled={settingsBusy}
+                onValueChange={(next) => runSettingsAction(
+                  () => actions.onToggleL1Approval?.(next),
+                  () => setOverrides((prev) => ({ ...prev, requireL1Approval: next })),
+                )}
+              /> : <ReadOnlySettingRow icon="checkmark.circle" label={gt("Require approval before Dreaming edits MEMORY.md")} value={enabledLabel(requireL1Approval)} />}
             </SettingsSection>
 
             <SettingsSection
@@ -1233,15 +1305,14 @@ function MemoryV2ConnectedScreen({
                 icon="clock"
                 label={gt("Automatic dreaming")}
                 value={dreamEnabled}
-                onValueChange={(next) => {
-                  void runAction(
-                    actions?.onToggleDreamEnabled ? () => actions.onToggleDreamEnabled?.(next) : undefined,
-                    () => setOverrides((prev) => ({ ...prev, dreamEnabled: next })),
-                  );
-                }}
-              /> : <SettingsRow icon="clock" label={gt("Automatic dreaming")} value={enabledLabel(dreamEnabled)} />}
-              <SettingsRow icon="house" label={gt("Home leader")} value={baseSnapshot.dreamLeaderDevice || gt("Not assigned")} />
-              <SettingsRow icon="clock" label={gt("Last run")} value={dateLabel(baseSnapshot.dreamLastRunAt)} />
+                disabled={settingsBusy}
+                onValueChange={(next) => runSettingsAction(
+                  () => actions.onToggleDreamEnabled?.(next),
+                  () => setOverrides((prev) => ({ ...prev, dreamEnabled: next })),
+                )}
+              /> : <ReadOnlySettingRow icon="clock" label={gt("Automatic dreaming")} value={enabledLabel(dreamEnabled)} />}
+              <ReadOnlySettingRow icon="house" label={gt("Home leader")} value={baseSnapshot.dreamLeaderDevice || gt("Not assigned")} />
+              <ReadOnlySettingRow icon="clock" label={gt("Last run")} value={dateLabel(baseSnapshot.dreamLastRunAt)} />
               <TabularStatRow label={gt("Pending sessions")} value={gt("{count} sessions pending", { count: baseSnapshot.dreamPendingSessions })} />
               {dreamStage ? (
                 <View className="gap-2 border-t border-border px-4 py-3">
@@ -1283,6 +1354,40 @@ function MemoryV2ConnectedScreen({
               ) : null}
             </SettingsSection>
 
+            {dreamConsent ? (
+              <SettingsSection
+                title={gt("Provider access")}
+                footer={gt("Dreaming can send sanitized memory from this machine to the providers you allow. Turning a provider off stops future Dreaming runs from using it.")}
+              >
+                {consentRows.length === 0 ? (
+                  <View className="px-4 py-3">
+                    <Text textRole="footnote" className="text-foreground-muted">{gt("Sign in to a ready provider to authorize it.")}</Text>
+                  </View>
+                ) : consentRows.map((provider) => {
+                  const allowed = authorizedProviders.has(provider.instanceId);
+                  const onSetConsent = dreamConsent.onSetConsent;
+                  return onSetConsent ? (
+                    <SettingsSwitchRow
+                      key={provider.instanceId}
+                      icon="lock.shield"
+                      label={provider.name}
+                      subtitle={gt("Allow {provider} to receive sanitized memory", { provider: provider.name })}
+                      value={allowed}
+                      disabled={settingsBusy || (!allowed && !provider.canAuthorize)}
+                      onValueChange={(next) => runSettingsAction(() => onSetConsent(provider.instanceId, next), () => undefined)}
+                    />
+                  ) : (
+                    <ReadOnlySettingRow
+                      key={provider.instanceId}
+                      icon="lock.shield"
+                      label={provider.name}
+                      value={allowed ? gt("Allowed") : gt("Not allowed")}
+                    />
+                  );
+                })}
+              </SettingsSection>
+            ) : null}
+
             <SettingsSection
               title={gt("Local semantic search")}
               footer={gt("Finds relevant pages by meaning on this device. Keyword search remains available.")}
@@ -1297,7 +1402,7 @@ function MemoryV2ConnectedScreen({
                     () => setOverrides((prev) => ({ ...prev, semanticEnabled: next })),
                   );
                 }}
-              /> : <SettingsRow icon="magnifyingglass" label={gt("Semantic recall")} value={enabledLabel(semanticEnabled)} />}
+              /> : <ReadOnlySettingRow icon="magnifyingglass" label={gt("Semantic recall")} value={enabledLabel(semanticEnabled)} />}
               <SettingsRow icon="info.circle" label={gt("Local search model")} value={semanticStatusLabel} valuePosition="below" />
               <TabularStatRow label={gt("Indexed sections")} value={gt("{count} indexed sections", { count: baseSnapshot.semantic.indexedSections })} />
               {actions?.onSemanticAction && (baseSnapshot.semantic.state === "not_downloaded" || baseSnapshot.semantic.state === "error") ? (
@@ -1338,7 +1443,7 @@ function MemoryV2ConnectedScreen({
                     () => setOverrides((prev) => ({ ...prev, syncEnabled: next })),
                   );
                 }}
-              /> : <SettingsRow icon="point.3.connected.trianglepath.dotted" label={gt("Sync across your devices")} value={enabledLabel(syncEnabled)} />}
+              /> : <ReadOnlySettingRow icon="point.3.connected.trianglepath.dotted" label={gt("Sync across your devices")} value={enabledLabel(syncEnabled)} />}
               <TabularStatRow label={gt("Pending removals")} value={String(baseSnapshot.sync.pendingRemovals)} />
               {baseSnapshot.sync.peers.length > 0 ? (
                 baseSnapshot.sync.peers.map((peer) => (
@@ -1392,7 +1497,7 @@ function MemoryV2ConnectedScreen({
                             })),
                         );
                       }}
-                    /> : <SettingsRow icon="person.2" label={bot.name} value={enabledLabel(bot.excludeSharedMemory)} />}
+                    /> : <ReadOnlySettingRow icon="person.2" label={bot.name} value={enabledLabel(bot.excludeSharedMemory)} />}
                     <SettingsActionRow
                       icon="eye"
                       label={gt("Preview effective prompt · {name}", { name: bot.name })}

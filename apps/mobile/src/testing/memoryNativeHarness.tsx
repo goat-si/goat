@@ -325,7 +325,7 @@ vi.mock("../features/settings/components/SettingsSwitchRow", () => ({
     label: string;
     subtitle?: string;
     value: boolean;
-    onValueChange: (value: boolean) => void;
+    onValueChange: (value: boolean) => unknown;
     disabled?: boolean;
   }) => (
     <div>
@@ -333,7 +333,11 @@ vi.mock("../features/settings/components/SettingsSwitchRow", () => ({
         disabled={props.disabled}
         role="switch"
         aria-checked={props.value}
-        onClick={() => props.onValueChange(!props.value)}
+        onClick={() => {
+          // Like ListToggleRow: a rejected save settles the row; the screen shows the error.
+          const result = props.onValueChange(!props.value);
+          if (result instanceof Promise) result.then(undefined, () => undefined);
+        }}
       >
         {props.label}
       </button>
@@ -374,6 +378,15 @@ function MockMenu(
     </div>
   );
 }
+// Read-only settings rows draw the row layout without a tap target; its symbols are native-only.
+vi.mock("../components/ui/ListRowLayout", () => ({
+  ListRowLayout: (props: { label: string; detail?: string; description?: string }) => (
+    <div>
+      {props.label}
+      {props.detail ?? props.description ? " " + (props.detail ?? props.description) : ""}
+    </div>
+  ),
+}));
 vi.mock("../components/ui/Menu", () => ({ Menu: MockMenu }));
 vi.mock("../components/ui/AndroidAnchoredMenu", () => ({ AndroidAnchoredMenu: MockMenu }));
 vi.mock("../features/settings/components/SettingsRow", () => ({
