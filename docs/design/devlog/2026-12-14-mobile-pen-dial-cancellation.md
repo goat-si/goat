@@ -61,3 +61,15 @@ caller's cancellation aborts an unconfirmed winner or releases a late success be
 - Focused Rust tests passed for mobile transport (19), host WS phone (43) and the Rust mobile bridge (6). Client runtime resume, upgrade and session tests passed (49), as did the client suite (2,431). The mobile suite passed 10,150 with one opt-in fleet measurement skipped. A separate run with the measurement enabled passed all four tests in that file.
 - `cargo fmt --check`, `cargo clippy --all-targets -j 4 -- -D warnings`, layer manifests, discipline and oxlint passed. No Rust files changed.
 - NOT RUN: Release Hermes, physical handoff or live traffic replay. The Go bridge is exempt under `.github/scripts/pr-evidence.cjs:23-29`. No device or live host state was changed.
+
+## Confirmation boundary review
+
+At `7fdb286003e` the media waiter's deferred close could still arrive after the dial had won.
+With that waiter held back, canceling the request after message 2 reproduced five confirmations
+and 4409. `40b6b3e802d8c56eece56cd2856af1c754033b94` reads the original request's cancellation
+through a bindable boolean callback at `pen/internal/pathrace/pathrace.go:483,497`. The test now
+exercises both the socket's explicit close and the media owner's cancellation through the
+exported attempt. Both passed under the race detector with four confirmations and four live echoes.
+The concurrent peer-close check measured 141 and 147 microseconds with the race detector on.
+The mobile, pathrace and relay suites, daemon roaming tests, bridge suite, vet, both arm64
+cross-builds and binding comparison passed again. The 52 ratchets passed.
