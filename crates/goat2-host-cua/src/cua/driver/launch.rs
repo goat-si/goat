@@ -2,6 +2,51 @@
 
 use super::*;
 
+/// MCP session mode flags (`--compact` and `--read-only`).
+/// Never forwarded as CLI flags to external pinned `cua-driver`; enforced in GOAT's native helper
+/// (`McpNativeSession`) and across all `CuaDriver` transports (`McpStdio`, `EmbeddedDaemon`,
+/// shared helper sessions).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct McpSessionFlags {
+    pub compact: bool,
+    pub read_only: bool,
+}
+
+impl McpSessionFlags {
+    pub const fn to_bits(self) -> u8 {
+        (if self.compact { 1 } else { 0 }) | (if self.read_only { 2 } else { 0 })
+    }
+
+    pub const fn from_bits(bits: u8) -> Self {
+        Self {
+            compact: (bits & 1) != 0,
+            read_only: (bits & 2) != 0,
+        }
+    }
+
+    /// Strict default-deny read-only tool check shared across all `CuaDriver` call paths.
+    pub fn allows_tool(self, tool: &str, args: &serde_json::Value) -> bool {
+        if !self.read_only {
+            return true;
+        }
+        if matches!(
+            tool,
+            "check_permissions"
+                | "list_apps"
+                | "list_windows"
+                | "get_window_state"
+                | "verify_state"
+                | "zoom"
+                | "wait_for_window_settle"
+                | "read_structured_text"
+                | "list_menubar_shortcuts"
+        ) {
+            return true;
+        }
+        tool == "menu_bar_extras" && super::is_menu_bar_extras_read_only(args)
+    }
+}
+
 /// Where the driver is and where its private state goes.
 #[derive(Debug, Clone)]
 pub struct DriverLaunch {

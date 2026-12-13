@@ -2,6 +2,119 @@ import CoreFoundation
 import Foundation
 
 let windowSettleToolName = "wait_for_window_settle"
+let readStructuredTextToolName = "read_structured_text"
+let listMenubarShortcutsToolName = "list_menubar_shortcuts"
+
+/// MCP session mode flags parsed from helper `--mcp` argv or `openSession` params.
+/// Never forwarded to the external pinned `cua-driver` argv.
+struct McpModeFlags: Equatable {
+  let compact: Bool
+  let readOnly: Bool
+
+  static let `default` = McpModeFlags(compact: false, readOnly: false)
+
+  static func parse(arguments: [String]) -> McpModeFlags {
+    var compact = false
+    var readOnly = false
+    for arg in arguments {
+      if arg == "--" { break }
+      if arg == "--compact" { compact = true }
+      if arg == "--read-only" { readOnly = true }
+    }
+    return McpModeFlags(compact: compact, readOnly: readOnly)
+  }
+}
+
+/// Fail-closed default-deny allowlist enforced when `--read-only` is active.
+enum McpReadOnlyPolicy {
+  /// Strictly read-only tools. `run_steps` and all input/mutating tools are unconditionally denied.
+  static let allowedTools: Set<String> = [
+    "check_permissions",
+    "list_apps",
+    "list_windows",
+    "get_window_state",
+    "verify_state",
+    "zoom",
+    windowSettleToolName,
+    readStructuredTextToolName,
+    listMenubarShortcutsToolName,
+  ]
+
+  /// Returns true ONLY when `toolName` (and its arguments for `menu_bar_extras`) is strictly read-only.
+  static func isAllowed(toolName: String, rawArguments: Data?) -> Bool {
+    if allowedTools.contains(toolName) { return true }
+    guard toolName == "menu_bar_extras" else { return false }
+    guard let rawArguments,
+      let obj = try? JSONSerialization.jsonObject(with: rawArguments) as? [String: Any]
+    else { return false }
+    for forbidden in ["item", "menu_item", "open_handle"] {
+      if obj[forbidden] != nil { return false }
+    }
+    guard let op = obj["operation"] as? String else { return false }
+    return op == "system" || op == "list"
+  }
+
+  static func isToolListedInReadOnly(_ toolName: String) -> Bool {
+    allowedTools.contains(toolName) || toolName == "menu_bar_extras"
+  }
+}
+
+/// Compact observation helpers for `--compact` mode. Never strips safety, identity, or snapshot fields.
+enum McpCompactPolicy {
+  /// Keys on `get_window_state` structuredContent that must ALWAYS be preserved.
+  static let requiredSafetyKeys: Set<String> = [
+    "pid", "window_id", "snapshot_id", "invalidated_snapshot_ids", "degraded", "degraded_reason",
+    "redactRects", "since_status", "code", "message", "elements", "elements_complete",
+    "tree_markdown", "tree_diff", "window_bounds", "window_title", "title", "truncated",
+  ]
+
+  static func applyToGetWindowStateArgs(_ args: inout [String: Any]) {
+    args["compact_tree"] = true
+    args["full_output"] = false
+  }
+}
+
+let readStructuredTextTool: [String: Any] = [
+  "name": readStructuredTextToolName,
+  "description": "Read structured text, selection ranges, and line metadata from an approved app's focused non-secure element using public Accessibility APIs. Fails closed on secure fields.",
+  "inputSchema": [
+    "type": "object", "additionalProperties": false, "required": ["pid"],
+    "properties": [
+      "pid": ["type": "integer", "minimum": 1, "maximum": Int(Int32.max)],
+    ],
+  ],
+  "annotations": [
+    "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false,
+  ],
+]
+
+let listMenubarShortcutsTool: [String: Any] = [
+  "name": listMenubarShortcutsToolName,
+  "description": "List an approved app's non-destructive menu bar items and keyboard shortcuts using public Accessibility APIs.",
+  "inputSchema": [
+    "type": "object", "additionalProperties": false, "required": ["pid"],
+    "properties": [
+      "pid": ["type": "integer", "minimum": 1, "maximum": Int(Int32.max)],
+    ],
+  ],
+  "annotations": [
+    "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false,
+  ],
+]
+
+func singlePidArgument(_ data: Data) -> Int32? {
+  guard data.count <= 1024,
+    let args = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+    Set(args.keys) == ["pid"],
+    let number = args["pid"] as? NSNumber,
+    CFGetTypeID(number) != CFBooleanGetTypeID(),
+    number.doubleValue.isFinite,
+    number.doubleValue.rounded() == number.doubleValue,
+    number.doubleValue >= 1,
+    number.doubleValue <= Double(Int32.max)
+  else { return nil }
+  return Int32(number.int64Value)
+}
 
 func readNativeManifest(_ path: String) -> NativeManifest? {
   guard let file = FileHandle(forReadingAtPath: path) else { return nil }

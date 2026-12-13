@@ -740,6 +740,23 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::ComputerUseInstallDriver => {
             super::computer_use_cmd::execute_install_driver(data_dir).await
         }
+        CliCommand::ComputerUseSnapshot {
+            pid,
+            window_id,
+            since,
+            compact,
+            read_only,
+        } => {
+            super::computer_use_cmd::execute_snapshot(
+                data_dir,
+                *pid,
+                *window_id,
+                since.as_deref(),
+                *compact,
+                *read_only,
+            )
+            .await
+        }
         CliCommand::Usage { window, refresh } => execute_usage(data_dir, *window, *refresh).await,
         CliCommand::ServiceInstall { .. }
         | CliCommand::ServiceUninstall { .. }

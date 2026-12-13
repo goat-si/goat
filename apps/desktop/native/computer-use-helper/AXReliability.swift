@@ -1,0 +1,514 @@
+// Strictly public macOS Accessibility (ApplicationServices) reliability helpers:
+// 1. Structured text read (AXStringForRange / AXAttributedStringForRange / AXRangeForLine / AXValue)
+//    with fail-closed AXRole + AXSubrole + ancestor + OS secure-input checks.
+// 2. Silent AXValue readback detection (pure comparator for set_value verification).
+// 3. Deterministic element recovery matching (pure multi-signal matcher).
+// 4. Menubar AX shortcut traversal & AXMenuItemCmdModifiers decoding (inverted NoCommand bit 3).
+
+import ApplicationServices
+import CoreGraphics
+import Foundation
+
+// MARK: - Structured Text Read
+
+struct AXTextRange: Equatable {
+  let location: Int
+  let length: Int
+
+  func toDictionary() -> [String: Int] {
+    ["location": location, "length": length]
+  }
+}
+
+struct AXStructuredTextResult: Equatable {
+  let text: String
+  let characterCount: Int
+  let selectedText: String?
+  let selectedRange: AXTextRange?
+  let visibleRange: AXTextRange?
+  let insertionPointLine: Int?
+  let source: String
+  let truncated: Bool
+
+  func toDictionary() -> [String: Any] {
+    var out: [String: Any] = [
+      "text": text,
+      "characterCount": characterCount,
+      "source": source,
+      "truncated": truncated,
+    ]
+    if let selectedText { out["selectedText"] = selectedText }
+    if let selectedRange { out["selectedRange"] = selectedRange.toDictionary() }
+    if let visibleRange { out["visibleRange"] = visibleRange.toDictionary() }
+    if let insertionPointLine { out["insertionPointLine"] = insertionPointLine }
+    return out
+  }
+}
+
+enum AXStructuredTextError: String, Error, Equatable {
+  case accessibilityNotGranted = "accessibility_not_granted"
+  case secureFieldRefused = "secure_field_refused"
+  case secureInputActive = "secure_input_active"
+  case elementUnavailable = "element_unavailable"
+  case roleUnknown = "role_unknown"
+  case unreadable = "unreadable"
+}
+
+enum AXStructuredTextReader {
+  static let maxCharacters = 65_536
+  static let maxAncestorDepth = 32
+
+  /// Fail-closed check for secure roles/subroles. Standard NSSecureTextField reports
+  /// AXRole = "AXTextField" with AXSubrole = "AXSecureTextField"; unreadable subrole on an
+  /// AXTextField fails closed just like WindowAXObserver.swift.
+  static func isSecureOrUnknown(role: String?, subrole: String?, subroleReadable: Bool) -> Bool {
+    guard let role, !role.isEmpty, role != "AXUnknown" else { return true }
+    if role == "AXSecureTextField" { return true }
+    if subrole == "AXSecureTextField" { return true }
+    if role == "AXTextField" && !subroleReadable { return true }
+    return false
+  }
+
+  /// Clamps a requested character range so parameterized AX queries stay bounded.
+  static func clampedRange(location: Int, length: Int, totalCharacters: Int?) -> (CFRange, Bool) {
+    let safeLoc = max(0, location)
+    let available = totalCharacters.map { max(0, $0 - safeLoc) } ?? maxCharacters
+    let requested = length > 0 ? length : available
+    let capped = min(requested, min(available, maxCharacters))
+    let truncated = requested > capped || (totalCharacters.map { safeLoc + capped < $0 } ?? false)
+    return (CFRange(location: safeLoc, length: max(0, capped)), truncated)
+  }
+
+  /// Reads structured text from a live focused element of `pid` (strictly public AX APIs).
+  /// Fails closed if Accessibility is untrusted, OS secure input is active, or the element or any
+  /// ancestor (depth <= 32) is secure or unknown.
+  static func readFocused(pid: Int32) -> Result<AXStructuredTextResult, AXStructuredTextError> {
+    guard AXIsProcessTrusted() else { return .failure(.accessibilityNotGranted) }
+    guard !isOSSecureInputActive() else { return .failure(.secureInputActive) }
+    guard pid > 0 else { return .failure(.elementUnavailable) }
+
+    let app = AXUIElementCreateApplication(pid)
+    var focusedRef: CFTypeRef?
+    let focusErr = AXUIElementCopyAttributeValue(
+      app, kAXFocusedUIElementAttribute as CFString, &focusedRef)
+    guard focusErr == .success, let focusedRef,
+      CFGetTypeID(focusedRef) == AXUIElementGetTypeID()
+    else {
+      return .failure(.elementUnavailable)
+    }
+    let element = unsafeBitCast(focusedRef, to: AXUIElement.self)
+    return readElement(element, app: app)
+  }
+
+  static func readElement(
+    _ element: AXUIElement,
+    app: AXUIElement
+  ) -> Result<AXStructuredTextResult, AXStructuredTextError> {
+    guard !isOSSecureInputActive() else { return .failure(.secureInputActive) }
+    if let failure = secureRefusalForChain(element, app: app) {
+      return .failure(failure)
+    }
+
+    let totalChars = copyInt(element, kAXNumberOfCharactersAttribute)
+    let selectedRange = copyCFRange(element, kAXSelectedTextRangeAttribute)
+    let visibleRange = copyCFRange(element, kAXVisibleCharacterRangeAttribute)
+    let insertionLine = copyInt(element, kAXInsertionPointLineNumberAttribute)
+
+    var text: String?
+    var source = "ax_value"
+    var truncated = false
+
+    if let totalChars, totalChars >= 0 {
+      let (range, wasTruncated) = clampedRange(location: 0, length: totalChars, totalCharacters: totalChars)
+      truncated = wasTruncated
+      if let rangeText = copyStringForRange(element, range: range) {
+        text = rangeText
+        source = "ax_string_for_range"
+      } else if let attrText = copyAttributedPlainStringForRange(element, range: range) {
+        text = attrText
+        source = "ax_attributed_string"
+      }
+    }
+
+    if text == nil {
+      if let rawValue = copyString(element, kAXValueAttribute) {
+        if rawValue.count > maxCharacters {
+          text = String(rawValue.prefix(maxCharacters))
+          truncated = true
+        } else {
+          text = rawValue
+        }
+        source = "ax_value"
+      } else if let title = copyString(element, kAXTitleAttribute) {
+        if title.count > maxCharacters {
+          text = String(title.prefix(maxCharacters))
+          truncated = true
+        } else {
+          text = title
+        }
+        source = "ax_title"
+      }
+    }
+
+    // Re-verify OS secure input and element chain after read so a mid-read transition drops text.
+    guard !isOSSecureInputActive() else { return .failure(.secureInputActive) }
+    if let failure = secureRefusalForChain(element, app: app) {
+      return .failure(failure)
+    }
+
+    guard let finalText = text else { return .failure(.unreadable) }
+    let selectedText: String? = copyString(element, kAXSelectedTextAttribute).map { raw in
+      raw.count > maxCharacters ? String(raw.prefix(maxCharacters)) : raw
+    }
+
+    return .success(
+      AXStructuredTextResult(
+        text: finalText,
+        characterCount: totalChars ?? finalText.count,
+        selectedText: selectedText,
+        selectedRange: selectedRange.map { AXTextRange(location: $0.location, length: $0.length) },
+        visibleRange: visibleRange.map { AXTextRange(location: $0.location, length: $0.length) },
+        insertionPointLine: insertionLine,
+        source: source,
+        truncated: truncated))
+  }
+
+  private static func isOSSecureInputActive() -> Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    if let pid = (session["kCGSSessionSecureInputPID"] as? NSNumber)?.intValue, pid > 0 {
+      return true
+    }
+    return false
+  }
+
+  private static func secureRefusalForChain(
+    _ element: AXUIElement,
+    app: AXUIElement
+  ) -> AXStructuredTextError? {
+    var node: AXUIElement = element
+    var visited: [AXUIElement] = []
+    for _ in 0..<maxAncestorDepth {
+      if CFEqual(node, app) { return nil }
+      if visited.contains(where: { CFEqual($0, node) }) { return .secureFieldRefused }
+      visited.append(node)
+
+      var roleRef: CFTypeRef?
+      let roleErr = AXUIElementCopyAttributeValue(node, kAXRoleAttribute as CFString, &roleRef)
+      guard roleErr == .success, let role = roleRef as? String else { return .roleUnknown }
+
+      var subroleRef: CFTypeRef?
+      let subroleErr = AXUIElementCopyAttributeValue(
+        node, kAXSubroleAttribute as CFString, &subroleRef)
+      let subroleReadable = (subroleErr == .success || subroleErr == .noValue || subroleErr == .attributeUnsupported)
+      let subrole = (subroleErr == .success) ? (subroleRef as? String) : nil
+
+      if isSecureOrUnknown(role: role, subrole: subrole, subroleReadable: subroleReadable) {
+        return .secureFieldRefused
+      }
+
+      var parentRef: CFTypeRef?
+      let parentErr = AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentRef)
+      if parentErr == .noValue || parentErr == .attributeUnsupported { return nil }
+      guard parentErr == .success, let parentRef,
+        CFGetTypeID(parentRef) == AXUIElementGetTypeID()
+      else { return .secureFieldRefused }
+      node = unsafeBitCast(parentRef, to: AXUIElement.self)
+    }
+    return .secureFieldRefused
+  }
+
+  private static func copyString(_ element: AXUIElement, _ attr: String) -> String? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success,
+      let str = value as? String
+    else { return nil }
+    return str
+  }
+
+  private static func copyInt(_ element: AXUIElement, _ attr: String) -> Int? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success,
+      let num = value as? NSNumber,
+      CFGetTypeID(num) != CFBooleanGetTypeID()
+    else { return nil }
+    return num.intValue
+  }
+
+  private static func copyCFRange(_ element: AXUIElement, _ attr: String) -> CFRange? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, attr as CFString, &value) == .success,
+      let value, CFGetTypeID(value) == AXValueGetTypeID()
+    else { return nil }
+    var range = CFRange(location: 0, length: 0)
+    guard AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cfRange, &range),
+      range.location >= 0, range.length >= 0
+    else { return nil }
+    return range
+  }
+
+  private static func copyStringForRange(_ element: AXUIElement, range: CFRange) -> String? {
+    var mutableRange = range
+    guard let axRange = AXValueCreate(.cfRange, &mutableRange) else { return nil }
+    var value: CFTypeRef?
+    guard
+      AXUIElementCopyParameterizedAttributeValue(
+        element, kAXStringForRangeParameterizedAttribute as CFString, axRange, &value) == .success,
+      let str = value as? String
+    else { return nil }
+    return str
+  }
+
+  private static func copyAttributedPlainStringForRange(
+    _ element: AXUIElement, range: CFRange
+  ) -> String? {
+    var mutableRange = range
+    guard let axRange = AXValueCreate(.cfRange, &mutableRange) else { return nil }
+    var value: CFTypeRef?
+    guard
+      AXUIElementCopyParameterizedAttributeValue(
+        element, kAXAttributedStringForRangeParameterizedAttribute as CFString, axRange, &value)
+        == .success,
+      let attr = value as? NSAttributedString
+    else { return nil }
+    // Plain text only; never serialize arbitrary NSAttributedString attributes.
+    return attr.string
+  }
+}
+
+// MARK: - Silent AXValue Readback Detection
+
+enum AXValueReadbackVerdict: String, Equatable {
+  case matched = "matched"
+  case idempotentAlreadyEqual = "idempotent_already_equal"
+  case silentDropUnchanged = "silent_drop_unchanged"
+  case transformedOrDiverged = "transformed_or_diverged"
+  case secureSkipped = "secure_skipped"
+  case unreadable = "unreadable"
+}
+
+enum AXValueReadback {
+  static func normalize(_ value: String, role: String) -> String {
+    if role == "AXTextArea" {
+      return value.replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n")
+    }
+    return value
+  }
+
+  static func evaluate(
+    before: String?,
+    requested: String,
+    after: String?,
+    role: String,
+    isSecure: Bool,
+    fullWindowTreeUnchanged: Bool
+  ) -> AXValueReadbackVerdict {
+    if isSecure || role == "AXSecureTextField" { return .secureSkipped }
+    let normReq = normalize(requested, role: role)
+    if let before, normalize(before, role: role) == normReq {
+      return .idempotentAlreadyEqual
+    }
+    guard let after else { return .unreadable }
+    let normAfter = normalize(after, role: role)
+    if normAfter == normReq {
+      return .matched
+    }
+    if let before, normalize(before, role: role) == normAfter, fullWindowTreeUnchanged {
+      return .silentDropUnchanged
+    }
+    return .transformedOrDiverged
+  }
+}
+
+// MARK: - Menubar AX Shortcuts
+
+struct AXMenubarShortcut: Equatable {
+  let path: [String]
+  let title: String
+  let shortcut: String?
+  let modifiers: [String]
+  let key: String?
+  let enabled: Bool
+
+  func toDictionary() -> [String: Any] {
+    var dict: [String: Any] = [
+      "path": path,
+      "title": title,
+      "modifiers": modifiers,
+      "enabled": enabled,
+    ]
+    if let shortcut { dict["shortcut"] = shortcut }
+    if let key { dict["key"] = key }
+    return dict
+  }
+}
+
+enum AXMenubarShortcuts {
+  static let maxDepth = 6
+  static let maxItems = 256
+
+  /// Public macOS AXMenuItemCmdModifiers bitmask:
+  /// - Bit 0 (1): Shift
+  /// - Bit 1 (2): Option
+  /// - Bit 2 (4): Control
+  /// - Bit 3 (8): NoCommand (INVERTED: when unset, Command IS present!)
+  static func decodeModifiers(_ bits: Int) -> [String] {
+    var result: [String] = []
+    if (bits & 8) == 0 { result.append("cmd") }
+    if (bits & 4) != 0 { result.append("ctrl") }
+    if (bits & 2) != 0 { result.append("option") }
+    if (bits & 1) != 0 { result.append("shift") }
+    return result
+  }
+
+  /// Maps common macOS virtual key codes from `AXMenuItemCmdVirtualKey` to canonical key names.
+  static func virtualKeyName(_ code: Int) -> String? {
+    switch code {
+    case 36: return "Return"
+    case 48: return "Tab"
+    case 49: return "Space"
+    case 51: return "Delete"
+    case 53: return "Escape"
+    case 115: return "Home"
+    case 116: return "PageUp"
+    case 117: return "ForwardDelete"
+    case 119: return "End"
+    case 121: return "PageDown"
+    case 123: return "Left"
+    case 124: return "Right"
+    case 125: return "Down"
+    case 126: return "Up"
+    case 122: return "F1"
+    case 120: return "F2"
+    case 99: return "F3"
+    case 118: return "F4"
+    case 96: return "F5"
+    case 97: return "F6"
+    case 98: return "F7"
+    case 100: return "F8"
+    case 101: return "F9"
+    case 109: return "F10"
+    case 103: return "F11"
+    case 111: return "F12"
+    default: return nil
+    }
+  }
+
+  /// Formats canonical chord string (e.g. "Cmd+Shift+S") from AX menu item attributes.
+  static func formatChord(cmdChar: String?, modifiersBits: Int?, virtualKey: Int?) -> (
+    shortcut: String?, modifiers: [String], key: String?
+  ) {
+    let trimmedChar = cmdChar?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let key: String?
+    if let c = trimmedChar, !c.isEmpty {
+      key = c.uppercased()
+    } else if let vk = virtualKey, let name = virtualKeyName(vk) {
+      key = name
+    } else {
+      return (nil, [], nil)
+    }
+    let mods = decodeModifiers(modifiersBits ?? 0)
+    let labels = mods.map { mod -> String in
+      switch mod {
+      case "cmd": return "Cmd"
+      case "ctrl": return "Ctrl"
+      case "option": return "Option"
+      case "shift": return "Shift"
+      default: return mod
+      }
+    }
+    let chord = (labels + [key!]).joined(separator: "+")
+    return (chord, mods, key)
+  }
+
+  /// Destructive / OS-level shortcut filter matching host guard baseline.
+  static func isBlockedShortcut(modifiers: [String], key: String?) -> Bool {
+    guard let key else { return false }
+    let k = key.lowercased()
+    let hasCmd = modifiers.contains("cmd")
+    let hasCtrl = modifiers.contains("ctrl")
+    let hasOpt = modifiers.contains("option")
+    let hasShift = modifiers.contains("shift")
+    if hasCmd && k == "q" && !hasShift && !hasOpt && !hasCtrl { return true }
+    if hasCmd && hasOpt && k == "escape" { return true }
+    if hasCmd && hasCtrl && k == "q" { return true }
+    return false
+  }
+
+  /// Lists live menubar shortcuts for `pid` using strictly public `kAXMenuBarAttribute`.
+  static func list(pid: Int32) -> Result<[AXMenubarShortcut], AXStructuredTextError> {
+    guard AXIsProcessTrusted() else { return .failure(.accessibilityNotGranted) }
+    guard pid > 0 else { return .failure(.elementUnavailable) }
+
+    let app = AXUIElementCreateApplication(pid)
+    var menuBarRef: CFTypeRef?
+    guard
+      AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
+      let menuBarRef, CFGetTypeID(menuBarRef) == AXUIElementGetTypeID()
+    else {
+      return .failure(.elementUnavailable)
+    }
+    let menuBar = unsafeBitCast(menuBarRef, to: AXUIElement.self)
+    var out: [AXMenubarShortcut] = []
+    walkChildren(menuBar, prefix: [], depth: 0, into: &out)
+    return .success(out)
+  }
+
+  private static func walkChildren(
+    _ container: AXUIElement,
+    prefix: [String],
+    depth: Int,
+    into out: inout [AXMenubarShortcut]
+  ) {
+    guard depth < maxDepth, out.count < maxItems else { return }
+    var childrenRef: CFTypeRef?
+    guard
+      AXUIElementCopyAttributeValue(container, kAXChildrenAttribute as CFString, &childrenRef)
+        == .success,
+      let list = childrenRef as? [CFTypeRef]
+    else { return }
+
+    for raw in list {
+      guard out.count < maxItems, CFGetTypeID(raw) == AXUIElementGetTypeID() else { continue }
+      let el = unsafeBitCast(raw, to: AXUIElement.self)
+      var roleRef: CFTypeRef?
+      _ = AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef)
+      let role = (roleRef as? String) ?? ""
+      var titleRef: CFTypeRef?
+      _ = AXUIElementCopyAttributeValue(el, kAXTitleAttribute as CFString, &titleRef)
+      let title = ((titleRef as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+      // Skip Apple system menu ( / "Apple") at top level.
+      if depth == 0 && (title == "Apple" || title == "\u{F8FF}") { continue }
+
+      if role == "AXMenu" {
+        walkChildren(el, prefix: prefix, depth: depth + 1, into: &out)
+        continue
+      }
+
+      let nextPath = title.isEmpty ? prefix : prefix + [title]
+      if role == "AXMenuItem" && !title.isEmpty {
+        var enabledRef: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &enabledRef)
+        let enabled = (enabledRef as? NSNumber)?.boolValue ?? true
+        var cmdCharRef: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(el, "AXMenuItemCmdChar" as CFString, &cmdCharRef)
+        var cmdModsRef: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(el, "AXMenuItemCmdModifiers" as CFString, &cmdModsRef)
+        var cmdVkRef: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(el, "AXMenuItemCmdVirtualKey" as CFString, &cmdVkRef)
+        let (shortcut, mods, key) = formatChord(
+          cmdChar: cmdCharRef as? String,
+          modifiersBits: (cmdModsRef as? NSNumber)?.intValue,
+          virtualKey: (cmdVkRef as? NSNumber)?.intValue)
+        if !isBlockedShortcut(modifiers: mods, key: key) {
+          out.append(
+            AXMenubarShortcut(
+              path: nextPath, title: title, shortcut: shortcut, modifiers: mods, key: key,
+              enabled: enabled))
+        }
+      }
+      walkChildren(el, prefix: nextPath, depth: depth + 1, into: &out)
+    }
+  }
+}

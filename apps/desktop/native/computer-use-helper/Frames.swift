@@ -111,11 +111,14 @@ final class FrameCapture {
     ].compactMap { $0 }.filter { $0 > 1 })
 
   private func goatOwns(pid: Int, bundleId: String?) -> Bool {
-    HostIdentity.ownsWindow(
+    let ownerPids = Set(goatPids.compactMap { Int32(exactly: $0) })
+    let ownership = PidOwnership.classify(targetPid: Int32(clamping: pid), ownerPids: ownerPids)
+    return HostIdentity.ownsWindow(
       ownerPid: pid,
       ownerBundleId: bundleId
         ?? NSRunningApplication(processIdentifier: pid_t(clamping: pid))?.bundleIdentifier,
-      goatPids: goatPids)
+      goatPids: goatPids,
+      isDescendantOfHost: ownership.kind == .selfOrDescendant)
   }
 
   func frames(_ params: [String: Any]) throws -> [String: Any] {
@@ -362,6 +365,126 @@ final class FrameCapture {
     }
     guard done.wait(timeout: .now() + 10) == .success, let result = answer.value else {
       throw HelperError(code: "timeout", message: "The capture check did not finish.")
+    }
+    return try result.get()
+  }
+
+  /// One-shot ephemeral final window screenshot: strictly in-memory single-window capture via
+  /// `SCContentFilter(desktopIndependentWindow:)` with zero disk writes and zero retained buffers,
+  /// enforcing both pre-capture and post-capture privacy, host-ownership, and session-lock checks.
+  func captureEphemeralFrame(_ params: [String: Any]) throws -> [String: Any] {
+    guard let pid = params["pid"] as? Int, pid > 0,
+      let windowId = params["windowId"] as? Int, windowId > 0
+    else {
+      throw HelperError(
+        code: "bad_request", message: "captureEphemeralFrame needs positive pid and windowId.")
+    }
+    if let apps = params["apps"], !(apps is [String]) {
+      throw HelperError(code: "bad_request", message: "apps must be a string array.")
+    }
+    let approvedApps = params["apps"] as? [String]
+    let privateMode = HelperSafety.isPrivateModeEnabled(override: params["privateMode"] as? Bool)
+    let requestedMaxWidth = params["maxWidth"] as? Int ?? 1280
+    let maxWidth = max(64, min(requestedMaxWidth, 1920))
+
+    guard #available(macOS 14.0, *) else {
+      throw HelperError(code: "unsupported", message: "This macOS cannot capture windows.")
+    }
+    let targetBundleId =
+      NSRunningApplication(processIdentifier: pid_t(clamping: pid))?.bundleIdentifier
+    if goatOwns(pid: pid, bundleId: targetBundleId)
+      || HelperSafety.isBlockedApp(
+        bundleId: targetBundleId,
+        extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+    {
+      throw HelperError(code: "appNotApproved", message: "Window is excluded from capture.")
+    }
+    if let sessionRefusal = HelperSafety.frameSessionRefusal(sessionInfo: currentSessionInfo()) {
+      throw HelperError(code: sessionRefusal, message: "Session state refuses capture.")
+    }
+    guard CGPreflightScreenCaptureAccess() else {
+      throw HelperError(code: "screenRecordingNotGranted", message: "Screen Recording is off.")
+    }
+    if HelperSafety.isPrivate(focusedSecureField(), targetPid: pid) {
+      throw HelperError(code: "private", message: "A secure field is focused.")
+    }
+
+    final class Answer: @unchecked Sendable { var value: Result<[String: Any], HelperError>? }
+    let answer = Answer()
+    let done = DispatchSemaphore(value: 0)
+    let fail = { (code: String, message: String) in
+      answer.value = .failure(HelperError(code: code, message: message))
+      done.signal()
+    }
+    let capturedAt = Int((Date().timeIntervalSince1970 * 1000).rounded(.down))
+    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) {
+      [weak self] content, error in
+      guard let self else { return fail("internal", "The capture ended.") }
+      if let refusal = HelperSafety.shareableContentRefusal(
+        contentPresent: content != nil, errorCode: (error as NSError?)?.code)
+      {
+        return fail(refusal, "Could not enumerate shareable windows.")
+      }
+      guard let window = content?.windows.first(where: { Int($0.windowID) == windowId }),
+        let owner = window.owningApplication, Int(owner.processID) == pid
+      else { return fail("windowGone", "The window is gone.") }
+      if let refusal = HelperSafety.frameWindowRefusal(
+        ownerBundleId: owner.bundleIdentifier,
+        approvedApps: approvedApps,
+        isOwnedByHost: self.goatOwns(pid: pid, bundleId: owner.bundleIdentifier),
+        sessionInfo: self.currentSessionInfo(),
+        focus: focusedSecureField(),
+        targetPid: pid,
+        windowTitle: window.title,
+        privateModeEnabled: privateMode)
+      {
+        return fail(refusal, "Window refused for ephemeral capture.")
+      }
+      self.captureImage(window, maxWidth: maxWidth) { image in
+        guard let image, let data = jpeg(image) else {
+          return fail("captureFailed", "The ephemeral capture returned no image.")
+        }
+        let sessionNow = self.currentSessionInfo()
+        if let sessionRefusal = HelperSafety.frameSessionRefusal(sessionInfo: sessionNow) {
+          return fail(sessionRefusal, "Session state changed during capture.")
+        }
+        if HelperSafety.isPrivate(focusedSecureField(), targetPid: pid) {
+          return fail("private", "Secure field focused during capture.")
+        }
+        if let wid = CGWindowID(exactly: windowId) {
+          let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], wid) as? [[String: Any]]
+          if let postRefusal = HelperSafety.postCaptureWindowRefusal(
+            windowInfo: list?.first,
+            expectedPid: pid,
+            expectedWindowId: windowId,
+            ownerBundleId: owner.bundleIdentifier,
+            privateMode: privateMode,
+            sessionInfo: sessionNow,
+            isOwnedByHost: { ownerPid in self.goatOwns(pid: ownerPid, bundleId: nil) })
+          {
+            return fail(postRefusal, "Window changed during capture.")
+          }
+        }
+        let frame = window.frame
+        answer.value = .success([
+          "ephemeral": true,
+          "pid": pid,
+          "windowId": windowId,
+          "width": image.width,
+          "height": image.height,
+          "mimeType": "image/jpeg",
+          "data": data.base64EncodedString(),
+          "capturedAt": capturedAt,
+          "windowBounds": [
+            "x": frame.origin.x, "y": frame.origin.y,
+            "width": frame.size.width, "height": frame.size.height,
+          ],
+        ])
+        done.signal()
+      }
+    }
+    guard done.wait(timeout: .now() + 10) == .success, let result = answer.value else {
+      throw HelperError(code: "timeout", message: "The ephemeral capture timed out.")
     }
     return try result.get()
   }

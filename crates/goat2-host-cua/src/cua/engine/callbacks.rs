@@ -459,6 +459,7 @@ impl CuaAppEngine {
         self.session_locked
             .store(locked, std::sync::atomic::Ordering::SeqCst);
         if locked {
+            self.abort_active_recordings("screen_locked").await;
             self.live_control_state.revoke_all();
             {
                 let mut bridge = self

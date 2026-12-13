@@ -307,6 +307,13 @@ impl CuaAppEngine {
             })
         });
         let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
+        let driver_version = inner
+            .driver
+            .as_ref()
+            .map_or(crate::cua::pin::DRIVER_VERSION, CuaDriver::version)
+            .to_owned();
+        let (normalized_args, forwarding_opts) =
+            normalize_input_forwarding(tool, args_map).map_err(|e| app_error(&e))?;
         let (
             bound_pid,
             bound_window_id,
@@ -319,14 +326,7 @@ impl CuaAppEngine {
             if inner.cell_trackers.len() >= 256 && !inner.cell_trackers.contains_key(&tracker_key) {
                 inner.cell_trackers.clear();
             }
-            let driver_version = inner
-                .driver
-                .as_ref()
-                .map_or(crate::cua::pin::DRIVER_VERSION, CuaDriver::version)
-                .to_owned();
             let strict_guards = self.strict_input_guards();
-            let (normalized_args, forwarding_opts) =
-                normalize_input_forwarding(tool, args_map).map_err(|e| app_error(&e))?;
             let Inner {
                 bound: bound_map,
                 observations: obs_map,
@@ -537,19 +537,35 @@ impl CuaAppEngine {
             false,
             written_value.as_deref(),
         );
+        let (pre_write_ax, stale_fingerprint) = inner.bound.get(&key).map_or((None, None), |b| {
+            let tok = prepared.element_token.as_deref();
+            (
+                Self::capture_pre_write_ax_snapshot(b, tool, tok, written_value.as_deref()),
+                Self::capture_element_fingerprint(b, tok),
+            )
+        });
         let mut ambiguous_error: Option<Box<crate::cua::screen_error::ScreenRunError>> = None;
-        let reply = match self
-            .send_input(
+        let (dispatch, recovered_evidence_tag) = self
+            .send_input_with_stale_recovery_locked(
                 inner,
                 ctx,
                 &key,
+                bound_pid,
+                bound_window_id,
                 tool,
-                Value::Object(forwarded),
+                forwarded,
                 &app,
                 window_point,
+                stale_fingerprint.as_ref(),
+                &normalized_args,
+                args_map,
+                &forwarding_opts,
+                foreground_granted,
+                active_foreground_lease,
+                &driver_version,
             )
-            .await?
-        {
+            .await?;
+        let reply = match dispatch {
             InputDispatch::Envelope(envelope) => envelope,
             InputDispatch::PassThroughRefusal(refused) => return Ok(refused),
             InputDispatch::Ambiguous { envelope, error } => {
@@ -582,6 +598,9 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = None;
         }
         let mut result = driver_result(tool, &reply);
+        if let Some(tag) = recovered_evidence_tag {
+            result.evidence.push(tag.to_owned());
+        }
         if tool == "bring_to_front"
             && bound_window_id > 0
             && driver_error(&reply, Some("bring_to_front"), None).is_none()
@@ -771,6 +790,27 @@ impl CuaAppEngine {
                 if unchanged {
                     return Ok(verified_type_text_refusal_reply(raw_code, result.evidence));
                 }
+            }
+        }
+        if let Some(pre) = pre_write_ax.as_ref()
+            && ambiguous_error.is_none()
+            && !hit_close
+            && !verify_window_changed
+        {
+            match self
+                .verify_set_value_readback_locked(
+                    inner,
+                    ctx,
+                    bound_pid,
+                    bound_window_id,
+                    full_rows_baseline.as_ref(),
+                    pre,
+                    result,
+                )
+                .await?
+            {
+                reliability::ReadbackCheckOutcome::Continue(updated) => result = updated,
+                reliability::ReadbackCheckOutcome::SilentDropRefusal(reply) => return Ok(reply),
             }
         }
         // Wire `confirm_by_tree` for `SuspectedNoop` writes when a whole-tree baseline exists.

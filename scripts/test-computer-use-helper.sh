@@ -18,6 +18,10 @@ checks=(
   "OverlayOrder.swift:OverlayFollowTests.swift"
   "HelperSafety.swift:HelperSafetyTests.swift"
   "FrameScale.swift:FrameScaleTests.swift"
+  "WindowAXWindowMatch.swift:WindowAXWindowMatchTests.swift"
+  "PidOwnership.swift:PidOwnershipTests.swift"
+  "DisplayLayoutGuard.swift:DisplayLayoutGuardTests.swift"
+  "AXReliability.swift:AXReliabilityTests.swift"
 )
 failed=0
 for pair in "${checks[@]}"; do
@@ -34,4 +38,59 @@ for pair in "${checks[@]}"; do
     echo "FAIL $check"; grep -v '^ok' "$binary.log"; failed=1
   fi
 done
+
+# Multi-file pure checks: NativeRecordingTests & McpModeFlagsTests.
+run_multi_check() {
+  local name="$1"; shift
+  local binary="$WORK/$name"
+  if ! xcrun swiftc -parse-as-library -o "$binary" "$@" 2>"$binary.build.log"; then
+    echo "FAIL build $name"; cat "$binary.build.log"; failed=1; return
+  fi
+  xattr -d com.apple.quarantine "$binary" 2>/dev/null || true
+  if "$binary" >"$binary.log" 2>&1; then
+    echo "ok   $name ($(grep -c '^ok' "$binary.log") checks)"
+  else
+    echo "FAIL $name"; grep -v '^ok' "$binary.log"; failed=1
+  fi
+}
+
+run_multi_check "McpModeFlagsTests.swift" \
+  "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" "$SRC/McpNativeToolContract.swift" \
+  "$SRC/OverlayOrder.swift" "$SRC/tests/McpModeFlagsTests.swift"
+
+run_multi_check "NativeRecordingTests.swift" \
+  -target "$(uname -m)-apple-macos13.0" \
+  "$SRC/HelperSafety.swift" "$SRC/HostIdentity.swift" "$SRC/PidOwnership.swift" \
+  "$SRC/FrameScale.swift" "$SRC/NativeRecording.swift" "$SRC/tests/NativeRecordingTests.swift"
+
+# Full helper compile (macOS 13.0 deployment target) + nm -u ZERO private SPI audit.
+ALL_SOURCES=()
+while IFS= read -r f; do ALL_SOURCES+=("$f"); done < <(find "$SRC" -maxdepth 1 -name '*.swift' | LC_ALL=C sort)
+ARCH="$(uname -m)"
+FULL_BIN="$WORK/helper-nm-audit"
+if ! xcrun swiftc -O -target "$ARCH-apple-macos13.0" -lbsm -o "$FULL_BIN" "${ALL_SOURCES[@]}" 2>"$FULL_BIN.build.log"; then
+  echo "FAIL build full helper ($ARCH-apple-macos13.0)"; cat "$FULL_BIN.build.log"; failed=1
+else
+  # Audit undefined symbols: ZERO private SkyLight/CGS/SLPS/SLS/_AXUIElementGetWindow symbols.
+  # Public CoreGraphics `CGSessionCopyCurrentDictionary` (CGSession.h) starts with `_CGS` by prefix only.
+  PRIVATE_SYMS="$(nm -u "$FULL_BIN" | grep -E '(_CGS|_SLS|_SLPS|SkyLight|_AXUIElementGetWindow)' | grep -vx '_CGSessionCopyCurrentDictionary' || true)"
+  if [[ -n "$PRIVATE_SYMS" ]]; then
+    echo "FAIL nm -u private SPI audit found forbidden symbols:"
+    echo "$PRIVATE_SYMS"
+    failed=1
+  else
+    echo "ok   full helper compile ($ARCH-apple-macos13.0) + nm -u private SPI audit (0 private symbols)"
+  fi
+  # Source scan for dynamic dlsym references to forbidden private SPIs.
+  FORBIDDEN_SRC="$(grep -rnE '(_AXUIElementGetWindow|SkyLight|CGSMainConnectionID|SLSMainConnectionID|_SLPS|SLPS)' "$SRC"/*.swift | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true)"
+  if [[ -n "$FORBIDDEN_SRC" ]]; then
+    echo "FAIL source private SPI audit found forbidden reference:"
+    echo "$FORBIDDEN_SRC"
+    failed=1
+  else
+    echo "ok   source private SPI audit (0 forbidden references)"
+  fi
+fi
+
+# Compile NativeRecordingTests against NativeRecording + dependencies (uses test stub for HelperError/randomToken/focusedSecureField).
 exit $failed

@@ -59,6 +59,7 @@ func runMcp() -> Never {
     mcpFail(70, "The helper service started without a window server connection.")
   }
   let arguments = Array(CommandLine.arguments.dropFirst())
+  let modeFlags = McpModeFlags.parse(arguments: arguments)
   guard let flag = arguments.firstIndex(of: "--capability-manifest"),
     flag + 1 < arguments.count, arguments[flag + 1].hasPrefix("/")
   else { mcpFail(64, "--mcp needs --capability-manifest with an absolute path.") }
@@ -74,7 +75,9 @@ func runMcp() -> Never {
       ?? "",
     accessibility: AXIsProcessTrusted(),
     screenRecording: CGPreflightScreenCaptureAccess(),
-    inputMonitoring: CGPreflightListenEventAccess())
+    inputMonitoring: CGPreflightListenEventAccess(),
+    nativeRecordingAvailable: NativeRecordingController.isAvailable,
+    extraFeatures: ["displayLayout", "ephemeralFrame", "axReliability"])
   let launched: SessionDriver
   do {
     // Only the knobs a host may set come from this process's environment; the rest is fixed.
@@ -105,7 +108,8 @@ func runMcp() -> Never {
   let providerWire = McpWire(FileHandle.standardOutput, failure: { terminate($0, $1) })
   let native = McpNativeSession(
     driver: driverWire, provider: providerWire,
-    manifest: readNativeManifest(arguments[flag + 1]), fail: { terminate($0, $1) })
+    manifest: readNativeManifest(arguments[flag + 1]),
+    flags: modeFlags, fail: { terminate($0, $1) })
   let outputDrained = relayMcp(
     toDriver: launched.input, fromDriver: launched.output,
     native: native, fail: terminate)

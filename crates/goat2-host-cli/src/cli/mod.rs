@@ -153,6 +153,23 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         args::CliCommand::ComputerUseInstallDriver => {
             computer_use_cmd::execute_install_driver(&data_dir).await
         }
+        args::CliCommand::ComputerUseSnapshot {
+            pid,
+            window_id,
+            since,
+            compact,
+            read_only,
+        } => {
+            computer_use_cmd::execute_snapshot(
+                &data_dir,
+                *pid,
+                *window_id,
+                since.as_deref(),
+                *compact,
+                *read_only,
+            )
+            .await
+        }
         args::CliCommand::Ssh(cmd @ args::SshCommand::Add { .. }) => {
             use std::io::IsTerminal as _;
             let mut terminal = domains::ssh_cmd::TerminalPrompt;

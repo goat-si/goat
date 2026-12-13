@@ -23,4 +23,16 @@ enum HostIdentity {
   static func ownsWindow(ownerPid: Int, ownerBundleId: String?, goatPids: Set<Int>) -> Bool {
     goatPids.contains(ownerPid) || ownerBundleId.map(isGoatBundleId) == true
   }
+
+  /// Extended ownership check incorporating an external ancestry verdict (e.g. `PidOwnership`
+  /// libproc walk) alongside the independent fail-closed `isGoatBundleId` OR guard.
+  static func ownsWindow(
+    ownerPid: Int,
+    ownerBundleId: String?,
+    goatPids: Set<Int>,
+    isDescendantOfHost: Bool
+  ) -> Bool {
+    isDescendantOfHost || ownsWindow(
+      ownerPid: ownerPid, ownerBundleId: ownerBundleId, goatPids: goatPids)
+  }
 }

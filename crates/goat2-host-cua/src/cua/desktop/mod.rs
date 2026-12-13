@@ -4,10 +4,14 @@
 //! Each file names its v1 source; the engine that wires them to the driver and the screen port
 //! comes in later slices.
 
+pub mod ax_text;
 pub mod bound;
 pub mod browser_surface;
 pub mod clipboard_owner;
+pub mod display_guard;
 pub mod driver_replies;
+pub mod element_recovery;
+pub mod ephemeral_screenshot;
 pub mod evidence;
 pub mod expected_change;
 pub mod frames;
@@ -19,6 +23,7 @@ pub mod hops;
 pub mod host;
 pub mod input_plan;
 pub mod launch;
+pub mod menubar_shortcuts;
 pub mod observation_budget;
 pub mod observations;
 pub mod observe;
@@ -31,6 +36,7 @@ mod observe_tests;
 pub mod selected_rows;
 pub mod selection_extras;
 pub mod sheets;
+pub mod snapshot_delta;
 pub mod stale_targets;
 pub mod target_points;
 pub mod tree_effect;

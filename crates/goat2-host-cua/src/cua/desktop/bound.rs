@@ -91,6 +91,9 @@ pub struct BoundWindow {
     pub has_ax_web_area: bool,
     /// Hash of the latest captured screenshot bytes on this window (for paint-freeze detection).
     pub last_screenshot_hash: Option<u64>,
+    /// Cached live macOS AX menubar shortcuts queried for this bound app, used synchronously by
+    /// `prepare_desktop_input` alongside the static destructive shortcut floor.
+    pub menubar_shortcuts: Option<super::menubar_shortcuts::MenubarShortcutCache>,
 }
 
 impl BoundWindow {
@@ -146,6 +149,7 @@ impl BoundWindow {
             window_bounds: None,
             has_ax_web_area: false,
             last_screenshot_hash: None,
+            menubar_shortcuts: None,
         }
     }
 

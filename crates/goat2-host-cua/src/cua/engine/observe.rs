@@ -80,6 +80,9 @@ impl CuaAppEngine {
                 bound.window_id,
             )
         };
+        if let Some(err) = self.check_host_pid_exclusion(target_pid) {
+            return Err(err);
+        }
         self.approved(inner, ctx, &app).await?;
         self.activity_handle().touch_session(&ctx.thread);
         // Promote the admitted target window before driver dispatch (matching `input`) so live
@@ -523,6 +526,7 @@ impl CuaAppEngine {
                         // Nothing the refused read produced stays, and its title is never
                         // recorded.
                         if let Some(b) = inner.bound.get_mut(&key) {
+                            let (b_pid, b_wid) = (b.pid, b.window_id);
                             self.refuse_bound_window(
                                 &ctx.thread,
                                 b,
@@ -531,6 +535,10 @@ impl CuaAppEngine {
                                 tree_title,
                                 reason,
                             );
+                            inner
+                                .snapshot_deltas
+                                .purge_window(ctx.thread.as_str(), b_pid, b_wid);
+                            inner.ephemeral_frames.purge_window(&ctx.thread, b_wid);
                         } else {
                             self.suppress_overlay_for_privacy(reason);
                         }
@@ -643,6 +651,14 @@ impl CuaAppEngine {
                     map.insert("redactRects".into(), json!(redact_rects));
                 }
                 if !capture {
+                    Self::apply_snapshot_delta_after_observe(
+                        inner,
+                        &ctx.thread,
+                        &key,
+                        args_map,
+                        &mut value,
+                    );
+                    self.apply_display_layout_guard(args_map, shot_basis, &mut value)?;
                     return Ok(AppReply {
                         value,
                         effect: Effect::NotSent,
@@ -877,6 +893,18 @@ impl CuaAppEngine {
                 {
                     map.remove("imageRef");
                 }
+                if args_map.get("ephemeral") == Some(&Value::Bool(true))
+                    && let Some(ref img) = image
+                {
+                    Self::store_ephemeral_frame_locked(
+                        inner,
+                        &ctx.thread,
+                        overlay_pid,
+                        active_window_id,
+                        img,
+                    );
+                }
+                self.apply_display_layout_guard(args_map, shot_basis, &mut value)?;
                 Ok(AppReply {
                     value,
                     effect: Effect::NotSent,
