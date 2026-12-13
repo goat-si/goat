@@ -29,44 +29,8 @@ pub struct NewInput {
     pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
 
-/// Why an actor refused a request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal {
-    pub code: Reason,
-    pub message: String,
-    /// Set only by [Refusal::passing]: a refusal of a passing condition, given before the
-    /// request wrote or sent anything, that the command dedupe lets a repeat run again
-    /// (`core::commands::Refused`). A refusal made with [Refusal::new] is replayed.
-    pub passing: bool,
-    /// Optional structured wire details forwarded to `CommandError::details`.
-    pub details: Option<serde_json::Value>,
-}
-
-impl Refusal {
-    pub fn new(code: Reason, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-            passing: false,
-            details: None,
-        }
-    }
-
-    pub fn with_details(mut self, details: serde_json::Value) -> Self {
-        self.details = Some(details);
-        self
-    }
-
-    /// A refusal of a passing condition (the terminal UI holds the thread, a service is
-    /// momentarily unavailable), given before anything was written or sent. Use it only where
-    /// both hold: the command dedupe then runs a repeat again instead of replaying it.
-    pub fn passing(code: Reason, message: impl Into<String>) -> Self {
-        Self {
-            passing: true,
-            ..Self::new(code, message)
-        }
-    }
-}
+/// Why an actor refused a request (defined in `goat2-host-api`).
+pub use crate::api::Refusal;
 
 pub type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 

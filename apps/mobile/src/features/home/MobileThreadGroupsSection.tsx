@@ -53,23 +53,21 @@ export function MobileThreadGroupsSection({
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  // Promise chain instead of try/finally: the React Compiler cannot lower a finally clause yet.
-  const handleForceStop = (threadId: string, machineId: string, ownerMachine: string) => {
+  const handleForceStop = async (threadId: string, machineId: string, ownerMachine: string) => {
     if (!onForceStop) return;
     setStoppingId(threadId);
-    const release = () => setStoppingId(null);
-    return Promise.resolve()
-      .then(() =>
-        onForceStop({
-          threadId,
-          ...(machineId !== ownerMachine ? { host: machineId } : {}),
-          reason: "Stopped from mobile Orchestration Board",
-        }),
-      )
-      .then(release, (error: unknown) => {
-        release();
-        throw error;
-      });
+    const params = {
+      threadId,
+      ...(machineId !== ownerMachine ? { host: machineId } : {}),
+      reason: "Stopped from mobile Orchestration Board",
+    };
+    try {
+      await onForceStop(params);
+    } catch (err: unknown) {
+      setStoppingId(null);
+      throw err;
+    }
+    setStoppingId(null);
   };
 
   return (

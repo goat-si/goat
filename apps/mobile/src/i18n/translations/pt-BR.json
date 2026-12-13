@@ -3816,13 +3816,10 @@
   "e6ed80acf64cfd7f": "Atualizar token do bot",
   "391c8871d6c40441": "Adicionar bot personalizado",
   "9cefe78f8a3bfad8": "Desconectar e Remover ficam no app GOAT para desktop em {computer}: Configurações › Canais.",
-  "6aa5882f39b5696a": "Será enviada quando voltar a ficar online",
-  "034fdea6d48c153a": "Esta solicitação não está mais aberta",
-  "ad7ee9bee6f2bf84": "Outro dispositivo pode ter respondido ou o agente a fechou. Não há mais nada a fazer aqui.",
-  "74569d79fb6a3c04": "Grupos de threads",
-  "e7e7d2d9f853cb97": "Grupo de threads ({count})",
-  "59d374a4343a3c2d": "{total} threads · {running} em execução",
-  "90c09e9e2c95ebce": "{total} threads",
+  "74569d79fb6a3c04": "Grupos de conversas",
+  "e7e7d2d9f853cb97": "Grupo de conversas ({count})",
+  "59d374a4343a3c2d": "{total} conversas · {running} em execução",
+  "90c09e9e2c95ebce": "{total} conversas",
   "0c53fef866977e24": "Quadro",
   "68a50f7dde938d62": "ocioso",
   "98020b3a2fc0ff41": "Forçar parada",
@@ -3830,5 +3827,8 @@
   "0d7bb29bf298e767": "Pasta de tarefas e segredos",
   "e8e4aad077f6c3a6": "{count} pastas anexadas",
   "065e321d89f7c878": "Verificar segredos",
-  "92c6139b2f010f3c": "Nenhuma vinculação de segredo configurada para este projeto."
+  "92c6139b2f010f3c": "Nenhum segredo configurado para este projeto.",
+  "6aa5882f39b5696a": "Será enviada quando voltar a ficar online",
+  "034fdea6d48c153a": "Esta solicitação não está mais aberta",
+  "ad7ee9bee6f2bf84": "Outro dispositivo pode ter respondido ou o agente a fechou. Não há mais nada a fazer aqui."
 }

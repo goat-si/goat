@@ -2,6 +2,7 @@ import type { OrchestrationMessageContext, ServerProviderSkill } from "@goat2/co
 import type { Ref } from "react";
 import type { StyleProp, TextStyle, ViewStyle } from "react-native";
 
+import type { ComposerBotMentionTarget } from "../lib/composerBotMentions";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 
 export type { ComposerEnterBehavior };
@@ -30,6 +31,8 @@ export interface ComposerEditorProps {
   readonly context?: OrchestrationMessageContext;
   /** The app icon file each `@Finder` chip shows, by context id. */
   readonly appChipIconUris?: ReadonlyMap<string, string>;
+  /** Active bots whose `@handle` mentions render as bot avatar chips instead of file chips. */
+  readonly botMentions?: ReadonlyArray<ComposerBotMentionTarget>;
   readonly clipboardFragment?: string;
   readonly onPasteContext?: (
     clipboard: ComposerTextPaste & {

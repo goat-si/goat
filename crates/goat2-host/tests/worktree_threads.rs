@@ -50,6 +50,9 @@ async fn open_with(data: &Path, script: FakeScript) -> T {
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
         ..HostOptions::new(data.to_path_buf(), 1, "ui-token".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            ))
     };
     let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
@@ -2029,7 +2032,9 @@ async fn create_cache_write_failure_preserves_saved_launch_across_host_restart()
     let stall = StallRecorder::open(&data).unwrap();
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
-        ..HostOptions::new(data.clone(), 1, "ui-token".into(), "/tmp".into())
+        ..HostOptions::new(data.clone(), 1, "ui-token".into(), "/tmp".into()).with_worktree_runtime(
+            std::sync::Arc::new(goat2_host::worktree::WorktreeRuntimeDispatch),
+        )
     };
     let host = Host::open(opts, store.clone(), Arc::new(fake), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
@@ -3092,7 +3097,9 @@ async fn scheduled_storage_cleanup_respects_preview_and_keeps_dirty_without_snap
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
         storage_cleanup_sweep: Some(Duration::from_millis(80)),
-        ..HostOptions::new(data.clone(), 1, "ui-token".into(), "/tmp".into())
+        ..HostOptions::new(data.clone(), 1, "ui-token".into(), "/tmp".into()).with_worktree_runtime(
+            std::sync::Arc::new(goat2_host::worktree::WorktreeRuntimeDispatch),
+        )
     };
     let host = Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());

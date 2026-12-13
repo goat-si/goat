@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use crate::api::{self, ErrorCode, SurfaceResult};
 
+pub mod artifact_transfer;
 pub mod artifacts;
 pub mod cell_recover;
 pub mod code_mode;
@@ -24,6 +25,7 @@ pub mod part5_ops;
 pub mod pr_action;
 pub mod provider_lifecycle;
 pub mod remote_dispatch;
+pub mod remote_dispatch_framing;
 pub mod repo_map;
 pub mod schedule;
 pub mod workspace_path;

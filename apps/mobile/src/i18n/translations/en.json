@@ -3816,9 +3816,6 @@
   "e6ed80acf64cfd7f": "Update bot token",
   "391c8871d6c40441": "Add custom bot",
   "9cefe78f8a3bfad8": "Disconnect and Remove stay in the GOAT desktop app on {computer}: Settings › Channels.",
-  "6aa5882f39b5696a": "Sends when back online",
-  "034fdea6d48c153a": "This request is no longer open",
-  "ad7ee9bee6f2bf84": "Another device may have answered it, or the agent closed it. Nothing more to do here.",
   "74569d79fb6a3c04": "Thread groups",
   "e7e7d2d9f853cb97": "Thread group ({count})",
   "59d374a4343a3c2d": "{total} threads · {running} running",
@@ -3830,5 +3827,8 @@
   "0d7bb29bf298e767": "Task Folder & Secrets",
   "e8e4aad077f6c3a6": "{count} attached folders",
   "065e321d89f7c878": "Check secrets",
-  "92c6139b2f010f3c": "No secret bindings configured for this project."
+  "92c6139b2f010f3c": "No secret bindings configured for this project.",
+  "6aa5882f39b5696a": "Sends when back online",
+  "034fdea6d48c153a": "This request is no longer open",
+  "ad7ee9bee6f2bf84": "Another device may have answered it, or the agent closed it. Nothing more to do here."
 }

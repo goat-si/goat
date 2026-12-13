@@ -589,6 +589,7 @@ impl Host {
         }
         if self
             .inner
+            .engine_lifecycle
             .shutting_down
             .load(std::sync::atomic::Ordering::SeqCst)
         {
@@ -605,9 +606,10 @@ impl Host {
         }
         let id = self
             .inner
+            .engine_lifecycle
             .retire_seq
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let retiring = self.inner.retiring_engines.clone();
+        let retiring = self.inner.engine_lifecycle.retiring_engines.clone();
         // Held while the task is spawned: it can only leave the map after it is in it.
         let mut entries = retiring.lock().expect("retiring engines");
         let task = tokio::spawn({
@@ -1019,6 +1021,7 @@ impl Host {
     pub fn wait_mode_children(&self, parent_run: &RunId) -> Vec<ThreadId> {
         let mut children: HashSet<ThreadId> = self
             .inner
+            .child_waits
             .waiters
             .lock()
             .expect("waiters")
@@ -1034,6 +1037,7 @@ impl Host {
             .collect();
         if let Some(owned) = self
             .inner
+            .child_waits
             .wait_mode
             .lock()
             .expect("wait_mode")
@@ -1046,6 +1050,7 @@ impl Host {
 
     pub fn record_wait_mode(&self, parent_run: &RunId, child: &ThreadId) {
         self.inner
+            .child_waits
             .wait_mode
             .lock()
             .expect("wait_mode")
@@ -1060,6 +1065,7 @@ impl Host {
     pub fn detach_wait_mode_child(&self, caller: &ThreadId, parent_run: &RunId, child: &ThreadId) {
         let started_in_wait_mode = self
             .inner
+            .child_waits
             .wait_mode
             .lock()
             .expect("wait_mode")
@@ -1075,6 +1081,7 @@ impl Host {
         self.forget_wait_mode_children(parent_run, std::slice::from_ref(child));
         if own_child {
             self.inner
+                .child_waits
                 .promoted_waits
                 .lock()
                 .expect("promoted_waits")
@@ -1087,6 +1094,7 @@ impl Host {
     /// The run's promoted wait children (see `promoted_waits`), taken out for Stop.
     pub(crate) fn take_promoted_waits(&self, parent_run: &RunId) -> Vec<ThreadId> {
         self.inner
+            .child_waits
             .promoted_waits
             .lock()
             .expect("promoted_waits")
@@ -1097,11 +1105,13 @@ impl Host {
 
     pub(crate) fn forget_wait_mode(&self, parent_run: &RunId) {
         self.inner
+            .child_waits
             .wait_mode
             .lock()
             .expect("wait_mode")
             .remove(parent_run);
         self.inner
+            .child_waits
             .promoted_waits
             .lock()
             .expect("promoted_waits")
@@ -1112,7 +1122,7 @@ impl Host {
         if children.is_empty() {
             return;
         }
-        let mut wait_mode = self.inner.wait_mode.lock().expect("wait_mode");
+        let mut wait_mode = self.inner.child_waits.wait_mode.lock().expect("wait_mode");
         if let Some(list) = wait_mode.get_mut(parent_run) {
             list.retain(|id| !children.contains(id));
             if list.is_empty() {
@@ -1129,6 +1139,7 @@ impl Host {
     /// A wait call is still blocked on this child.
     pub(crate) fn has_live_waiter(&self, child: &ThreadId) -> bool {
         self.inner
+            .child_waits
             .waiters
             .lock()
             .expect("waiters")
@@ -1144,6 +1155,7 @@ impl Host {
 
     pub(crate) fn has_live_child_waiter(&self, child: &ThreadId, caller: &ThreadId) -> bool {
         self.inner
+            .child_waits
             .waiters
             .lock()
             .expect("waiters")
@@ -1159,7 +1171,7 @@ impl Host {
 
     /// Drop waiters whose call already returned (timeout).
     pub fn prune_waiters(&self, child: &ThreadId) {
-        let mut waiters = self.inner.waiters.lock().expect("waiters");
+        let mut waiters = self.inner.child_waits.waiters.lock().expect("waiters");
         if let Some(ws) = waiters.get_mut(child) {
             ws.retain(|w| !w.tx.is_closed());
             if ws.is_empty() {
@@ -1176,7 +1188,12 @@ impl Host {
     /// Reserve one child slot under the parent's cap, atomically with the busy count. The slot
     /// is released when the guard drops (after the child's first input made it busy).
     pub fn reserve_child(&self, parent: &ThreadId) -> Option<ChildReservation> {
-        let mut reserved = self.inner.child_reservations.lock().expect("reservations");
+        let mut reserved = self
+            .inner
+            .child_waits
+            .child_reservations
+            .lock()
+            .expect("reservations");
         let pending = reserved.get(parent).copied().unwrap_or(0);
         if self.busy_children(parent) + pending >= self.inner.opts.max_children {
             return None;
@@ -1190,7 +1207,14 @@ impl Host {
 
     /// Release every waiter of a parent run without a result (Stop / interrupt).
     pub(crate) fn drop_waiters_of(&self, parent_run: &RunId) {
-        for ws in self.inner.waiters.lock().expect("waiters").values_mut() {
+        for ws in self
+            .inner
+            .child_waits
+            .waiters
+            .lock()
+            .expect("waiters")
+            .values_mut()
+        {
             ws.retain(|w| {
                 &w.parent_run != parent_run || w.detached.load(std::sync::atomic::Ordering::Acquire)
             });
@@ -1199,12 +1223,25 @@ impl Host {
 
     /// Detach any live waiters and wait-mode ownership referencing a promoted child thread.
     pub fn detach_child_waiters(&self, child: &ThreadId) {
-        self.inner.waiters.lock().expect("waiters").remove(child);
-        for children in self.inner.wait_mode.lock().expect("wait_mode").values_mut() {
+        self.inner
+            .child_waits
+            .waiters
+            .lock()
+            .expect("waiters")
+            .remove(child);
+        for children in self
+            .inner
+            .child_waits
+            .wait_mode
+            .lock()
+            .expect("wait_mode")
+            .values_mut()
+        {
             children.remove(child);
         }
         for children in self
             .inner
+            .child_waits
             .promoted_waits
             .lock()
             .expect("promoted_waits")
@@ -1224,6 +1261,7 @@ impl Host {
     ) -> oneshot::Receiver<ChildOutcome> {
         let (tx, rx) = oneshot::channel();
         self.inner
+            .child_waits
             .waiters
             .lock()
             .expect("waiters")
@@ -1259,6 +1297,7 @@ impl Host {
     ) -> bool {
         let waiters = self
             .inner
+            .child_waits
             .waiters
             .lock()
             .expect("waiters")

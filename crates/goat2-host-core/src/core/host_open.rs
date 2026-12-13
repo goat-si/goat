@@ -536,20 +536,10 @@ impl Host {
                     cursor_phases,
                     computer_use_state,
                 ),
-                waiters: Mutex::new(HashMap::new()),
-                wait_mode: Mutex::new(HashMap::new()),
-                promoted_waits: Mutex::new(HashMap::new()),
-                inflight_waits: Mutex::new(wait_promotion::WaitPromotionHub::default()),
-                child_reservations: Mutex::new(HashMap::new()),
-                child_registrations: Mutex::new(()),
+                child_waits: ChildWaitState::default(),
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
-                shutting_down: std::sync::atomic::AtomicBool::new(false),
-                starting: Mutex::new(HashMap::new()),
-                retiring_engines: Arc::new(Mutex::new(HashMap::new())),
-                retire_seq: std::sync::atomic::AtomicU64::new(0),
-                start_seq: std::sync::atomic::AtomicU64::new(0),
-                starts_settled: tokio::sync::Notify::new(),
+                engine_lifecycle: EngineLifecycleState::default(),
                 bot: host_bot::BotState::new(bot_model_policy, scheduled_tasks, bot_runtime),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),
@@ -658,7 +648,7 @@ impl Host {
         // holds the store only while it reads the cards (adoption writes worktree records, never
         // the thread store), so the store and its lock never outlive the host through it.
         let store = Arc::downgrade(&self.inner.store);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let adoption_done = self.inner.forge.adoption_done().clone();
         runtime.spawn(async move {
             let timeout = std::time::Duration::from_secs(30);
@@ -679,7 +669,7 @@ impl Host {
                 }
                 Err(_) => tracing::debug!("managed worktree adoption timed out"),
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             adoption_done.notify_one();
         });
     }

@@ -33,20 +33,18 @@ export function MobileProjectTaskFolderSecretsCard(props: {
   const [error, setError] = useState<string | null>(null);
   const members = props.project.memberRoots ?? [];
 
-  // Promise chain instead of try/finally: the React Compiler cannot lower a finally clause yet.
-  const handleCheck = () => {
-    const check = props.onCheckSecrets;
-    if (!check) return;
+  const handleCheck = async () => {
+    if (!props.onCheckSecrets) return;
     setChecking(true);
     setError(null);
-    return Promise.resolve()
-      .then(() => check(props.project.id))
-      .then(
-        (result) => setChecks(result),
-        (err: unknown) =>
-          setError(err instanceof Error && err.message ? err.message : gt("Could not check project secrets.")),
-      )
-      .then(() => setChecking(false));
+    try {
+      setChecks(await props.onCheckSecrets(props.project.id));
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error && err.message ? err.message : gt("Could not check project secrets."),
+      );
+    }
+    setChecking(false);
   };
 
   return (

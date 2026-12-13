@@ -138,7 +138,7 @@ pub async fn host_list_worktrees(
                 }
                 InventoryReason(s)
             };
-            super::cleanup_run::plan_facts(host, &git, &ctx, &facts, &rules, now, None)
+            super::cleanup_run::plan_facts(host, &git, &ctx, &facts, &rules, now)
                 .await
                 .into_iter()
                 .map(|d| {

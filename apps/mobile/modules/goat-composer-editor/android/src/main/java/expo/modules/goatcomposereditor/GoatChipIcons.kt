@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import java.net.URL
 import java.util.concurrent.Executors
 
@@ -50,6 +51,15 @@ internal object GoatChipIcons {
 
   private fun decodeLocal(context: Context, uri: String): Bitmap? = runCatching {
     when {
+      uri.startsWith("data:image/") -> {
+        val comma = uri.indexOf(',')
+        if (comma > 0 && uri.substring(0, comma).contains(";base64")) {
+          val bytes = Base64.decode(uri.substring(comma + 1), Base64.DEFAULT)
+          BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } else {
+          null
+        }
+      }
       uri.startsWith("/") -> BitmapFactory.decodeFile(uri)
       uri.startsWith("file:") -> Uri.parse(uri).path?.let(BitmapFactory::decodeFile)
       else -> context.resources.getIdentifier(uri, "drawable", context.packageName)

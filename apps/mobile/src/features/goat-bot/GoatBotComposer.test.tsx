@@ -164,6 +164,11 @@ vi.mock("./GoatBotComposerAttachments", () => ({
   GoatBotAttachmentStrip: () => <div data-testid="attachment-strip" />,
   discardGoatBotPaste: editor.discarded,
 }));
+vi.mock("./GoatBotFace", () => ({
+  GoatBotFaceAvatar: (props: { emoji?: string | null; accent?: { background?: string } | null }) => (
+    <span data-bot-avatar="" data-emoji={props.emoji ?? ""} data-accent={props.accent?.background ?? ""} />
+  ),
+}));
 vi.mock("./GoatBotModelPill", () => ({
   GoatBotModelPill: (props: { menu: { accessibilityLabel: string }; iconOnly?: boolean }) => (
     <button
@@ -638,6 +643,31 @@ it("opens the mention tray on @ with machines and threads first, inserting a ref
   expect(chat.box()?.value).toBe("Run it on @Mac-Studio ");
 });
 
+it("shows bot avatars in @ autocomplete and inserts @handle directly into the composer", async () => {
+  const botSources: GoatBotTriggerSources = {
+    ...triggerSources,
+    bots: [
+      { botId: "shuffle", name: "셔플", role: "member", avatar: "squircle", color: "wheat", purpose: "요약" },
+      { botId: "main", name: "GOAT", role: "main", avatar: null, purpose: "Coordinator" },
+    ],
+  };
+  const chat = await draw({ triggerSources: botSources });
+  await typeIntoBox("@셔");
+  expect(trayRows(chat.container)).toEqual(["Tag bot @셔플"]);
+  expect(tray(chat.container)?.querySelector("[data-bot-avatar]")).not.toBeNull();
+  await act(async () => chat.button("Tag bot @셔플")?.click());
+  expect(chat.box()?.value).toBe("@셔플 ");
+  expect(tray(chat.container)).toBeNull();
+  // Caret sync or typing message words matching the bot's purpose must not reopen the tray.
+  await act(async () => editor.props?.onSelectionChange?.({ start: 4, end: 4 }));
+  expect(tray(chat.container)).toBeNull();
+  await typeIntoBox("@셔플 요약");
+  expect(tray(chat.container)).toBeNull();
+  // Typing a fresh @ mention later in the message still opens the tray.
+  await typeIntoBox("@셔플 요약 @");
+  expect(tray(chat.container)).not.toBeNull();
+});
+
 it("lists bot commands on /, leaves coding-only ones out, and sends an unknown /command as plain text", async () => {
   const openModel = vi.fn();
   const chat = await draw({ triggerSources, onOpenModelSettings: openModel });
@@ -766,4 +796,36 @@ it("keeps Stop reachable during voice dictation and blocks Return submit during 
   });
   expect(guarded.button("Send message")?.disabled).toBe(true);
   expect(editor.props?.onSubmit).toBeUndefined();
+});
+
+it("reopens the @ bot tray after picking a bot and then clearing externally or backspacing to @", async () => {
+  const botSources: GoatBotTriggerSources = {
+    ...triggerSources,
+    bots: [
+      { botId: "b-shuffle", name: "셔플", role: "member", avatar: "squircle", color: "wheat", purpose: "Briefings" },
+      { botId: "b-new", name: "New-bot", role: "member", avatar: "cloud", color: "ember", purpose: "Reviews" },
+    ],
+  };
+  const chat = await draw({ triggerSources: botSources });
+  await typeIntoBox("@");
+  expect(trayRows(chat.container)).toContain("Tag bot @셔플");
+
+  // Pick @셔플 -> tray closes cleanly.
+  await act(async () => chat.button("Tag bot @셔플")?.click());
+  expect(chat.box()?.value).toBe("@셔플 ");
+  expect(tray(chat.container)).toBeNull();
+
+  // Backspace back to "@" -> tray must reopen.
+  await act(async () => editor.props?.onChangeText("@"));
+  expect(trayRows(chat.container)).toContain("Tag bot @셔플");
+
+  // Pick again, then clear draft externally (e.g. switching chat tab or sending) while staying focused.
+  await act(async () => chat.button("Tag bot @셔플")?.click());
+  expect(tray(chat.container)).toBeNull();
+  await act(async () => voice.input?.onChangeDraftMessage(""));
+  expect(chat.box()?.value).toBe("");
+
+  // Typing "@" again at index 0 must reopen the bot tray.
+  await act(async () => editor.props?.onChangeText("@"));
+  expect(trayRows(chat.container)).toContain("Tag bot @셔플");
 });

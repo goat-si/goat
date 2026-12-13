@@ -131,3 +131,8 @@ Lane: Part 7-02, `$cxc-loop` single cycle (P, dual A-gate, B, dual C-gate, D). B
   failed is saved once storage works. Tests: `sendQueue.test.ts` (refused attempt, backoff save) and
   `useMobileGoatBotSession.outbox.test.tsx` (read that fails once).
 - Review rounds are now used up (two, AGENTS.md review rules).
+
+## Merge of origin/goat2 82fa011ed0
+
+- #5894 landed the same base fix (missing i18n keys and React Compiler bailouts from #5836) while this PR was open;
+  the merge takes goat2's versions of the two files and catalogs, and this PR now adds only its own three strings.

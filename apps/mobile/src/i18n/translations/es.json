@@ -3816,12 +3816,9 @@
   "e6ed80acf64cfd7f": "Actualizar token del bot",
   "391c8871d6c40441": "Añadir bot personalizado",
   "9cefe78f8a3bfad8": "Desconectar y Quitar permanecen en la app de escritorio GOAT en {computer}: Ajustes › Canales.",
-  "6aa5882f39b5696a": "Se enviará al volver a estar en línea",
-  "034fdea6d48c153a": "Esta solicitud ya no está abierta",
-  "ad7ee9bee6f2bf84": "Puede que otro dispositivo la haya respondido o que el agente la haya cerrado. No hay nada más que hacer aquí.",
   "74569d79fb6a3c04": "Grupos de hilos",
   "e7e7d2d9f853cb97": "Grupo de hilos ({count})",
-  "59d374a4343a3c2d": "{total} hilos · {running} en curso",
+  "59d374a4343a3c2d": "{total} hilos · {running} en ejecución",
   "90c09e9e2c95ebce": "{total} hilos",
   "0c53fef866977e24": "Tablero",
   "68a50f7dde938d62": "inactivo",
@@ -3830,5 +3827,8 @@
   "0d7bb29bf298e767": "Carpeta de tareas y secretos",
   "e8e4aad077f6c3a6": "{count} carpetas adjuntas",
   "065e321d89f7c878": "Comprobar secretos",
-  "92c6139b2f010f3c": "No hay vínculos de secretos configurados para este proyecto."
+  "92c6139b2f010f3c": "No hay secretos configurados para este proyecto.",
+  "6aa5882f39b5696a": "Se enviará al volver a estar en línea",
+  "034fdea6d48c153a": "Esta solicitud ya no está abierta",
+  "ad7ee9bee6f2bf84": "Puede que otro dispositivo la haya respondido o que el agente la haya cerrado. No hay nada más que hacer aquí."
 }

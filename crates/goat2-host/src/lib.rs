@@ -72,5 +72,5 @@ pub use goat2_host_core::thread_actions;
 pub use goat2_host_core::update;
 pub use goat2_host_core::util;
 pub use goat2_host_core::vcs_refs;
-pub use goat2_host_core::worktree;
+pub use goat2_host_worktree_runtime::worktree;
 pub mod ws;

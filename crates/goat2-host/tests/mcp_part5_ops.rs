@@ -39,6 +39,9 @@ impl TestEnv {
                 "ui-token".into(),
                 path.display().to_string(),
             )
+            .with_worktree_runtime(Arc::new(
+                goat2_host_worktree_runtime::WorktreeRuntimeDispatch,
+            ))
         };
         let (store, _) = LaneAStore::open(path).unwrap();
         let fake = FakeEngine::new(FakeScript {

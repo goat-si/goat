@@ -4,6 +4,9 @@
 use crate::api::{CommandError, Reason};
 
 pub mod history;
+pub mod merge;
+pub mod merge_receipt;
+pub mod merge_summary;
 pub mod source;
 
 pub type ForkResult<T> = Result<T, Box<CommandError>>;

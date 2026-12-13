@@ -7,9 +7,8 @@ pub(crate) use goat2_host_ports::core::usage_limit::{
     USAGE_LIMIT_REQ_PREFIX, USAGE_LIMIT_RESET_UNKNOWN_CONTEXT, active_usage_limit_request,
     exhausted_windows_reset_ms, is_retry_input_for, latest_failed_run,
     parse_usage_limit_request_id, parse_usage_limit_run_id, recorded_usage_limit_for,
-    retry_guard_events, retry_input_id, retry_origin_run_of_input, usage_limit_due_ms,
-    usage_limit_recheck_ms, usage_limit_request_opened, usage_limit_reset_unknown,
-    usage_limit_summary,
+    retry_guard_events, retry_input_id, usage_limit_due_ms, usage_limit_recheck_ms,
+    usage_limit_request_opened, usage_limit_reset_unknown, usage_limit_summary,
 };
 
 /// Outcome of an auto-resume attempt triggered by `thread_actions::timers`.
