@@ -653,7 +653,7 @@ impl UnifiedBotChannelsManager {
                 let (slack, id, target) = (self.slack.clone(), cid.clone(), p.target_bot_id);
                 tokio::task::spawn_blocking(move || {
                     let now = now_ms();
-                    slack.upsert_oauth_connection(
+                    let cfg = slack.upsert_oauth_connection(
                         &id,
                         &team_id,
                         bot_user_id.as_deref(),
@@ -664,7 +664,7 @@ impl UnifiedBotChannelsManager {
                         &slack,
                         &id,
                         &team_id,
-                        bot_user_id.as_deref(),
+                        cfg.bot_user_id.as_deref().or(bot_user_id.as_deref()),
                         authed_user_id.as_deref(),
                         now,
                     )?;

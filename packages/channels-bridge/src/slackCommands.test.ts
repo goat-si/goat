@@ -169,9 +169,42 @@ describe("Slack slash commands (/v1/channels/slack/commands & interactions fallb
     const allFrames = ws?.receivedFrames.filter((f) => f.type === "inbound_event") ?? [];
     expect(allFrames.length).toBe(3);
     expect(JSON.stringify(allFrames[2])).not.toContain("SECRET_CAPABILITY_TOKEN");
+
+    // 7. Invalid command -> 400; missing channel_id -> 200 ephemeral guidance
+    const badCmd = await postSignedForm(ctx, "/v1/channels/slack/commands", {
+      team_id: "T_CMD_1",
+      channel_id: "C_GEN",
+      user_id: "U_1",
+      command: "new",
+      trigger_id: "trig-bad-cmd",
+    });
+    expect(badCmd.status).toBe(400);
+
+    const missingChan = await postSignedForm(ctx, "/v1/channels/slack/commands", {
+      team_id: "T_CMD_1",
+      channel_id: "",
+      user_id: "U_1",
+      command: "/new",
+      trigger_id: "trig-no-ch",
+    });
+    expect(missingChan.status).toBe(200);
+    expect(((await missingChan.json()) as { text?: string }).text).toContain("Missing Slack");
+
+    // 8. Offline host queues delivery in D1 and returns 200 ephemeral queued reply
+    await claimChannelBinding(ctx.db, "slack", "T_OFF_1", "acct_cmd", "node_offline", "slack-T_OFF_1", ctx.nowSec);
+    const offRes = await postSignedForm(ctx, "/v1/channels/slack/commands", {
+      team_id: "T_OFF_1",
+      channel_id: "C_OFF",
+      user_id: "U_1",
+      command: "/new",
+      text: "later",
+      trigger_id: "trig-off-1",
+    });
+    expect(offRes.status).toBe(200);
+    expect(((await offRes.json()) as { text?: string }).text).toContain("host offline");
   });
 
-  it("forwards botId and filters hidden/bot_message/non-file_share Slack event subtypes", async () => {
+  it("filters unsupported event types, bot posts, and non-file_share subtypes while forwarding eventType, channelType, and clientMsgId", async () => {
     const ctx = await createBridgeTestContext();
     const tok = await ctx.mintHostToken({ accountId: "acct_ev", sub: "acct_ev", nodeId: "node_ev" });
     await claimChannelBinding(ctx.db, "slack", "T_EV_1", "acct_ev", "node_ev", "slack-T_EV_1", ctx.nowSec);
@@ -215,7 +248,16 @@ describe("Slack slash commands (/v1/channels/slack/commands & interactions fallb
     expect(editRes.status).toBe(200);
     expect((await editRes.json() as { ignored?: boolean }).ignored).toBe(true);
 
-    // app_mention forwards eventType & channelType
+    const homeRes = await postEv({
+      type: "event_callback",
+      team_id: "T_EV_1",
+      event_id: "Ev_HOME_1",
+      event: { type: "app_home_opened", channel: "D_1", user: "U_UNLINKED", tab: "messages" },
+    });
+    expect(homeRes.status).toBe(200);
+    expect((await homeRes.json() as { ignored?: boolean }).ignored).toBe(true);
+
+    // app_mention & file_share forward eventType, channelType, and clientMsgId
     const mentionRes = await postEv({
       type: "event_callback",
       team_id: "T_EV_1",
@@ -225,16 +267,40 @@ describe("Slack slash commands (/v1/channels/slack/commands & interactions fallb
         channel: "C_1",
         channel_type: "channel",
         user: "U_HUMAN",
+        client_msg_id: "cmsg-1",
         text: "<@U_BOT> hello",
         ts: "1.3",
       },
     });
     expect(mentionRes.status).toBe(200);
+    const fileShareRes = await postEv({
+      type: "event_callback",
+      team_id: "T_EV_1",
+      event_id: "Ev_FILE_1",
+      event: {
+        type: "message",
+        subtype: "file_share",
+        channel: "D_1",
+        channel_type: "im",
+        user: "U_HUMAN",
+        bot_profile: null,
+        client_msg_id: "cmsg-2",
+        text: "see file",
+        ts: "1.4",
+      },
+    });
+    expect(fileShareRes.status).toBe(200);
     const delivered = ws?.receivedFrames.filter((f) => f.type === "inbound_event") ?? [];
-    expect(delivered.length).toBe(1);
+    expect(delivered.length).toBe(2);
     if (delivered[0]?.type === "inbound_event") {
       expect(delivered[0].event.eventType).toBe("app_mention");
       expect(delivered[0].event.channelType).toBe("channel");
+      expect(delivered[0].event.clientMsgId).toBe("cmsg-1");
+    }
+    if (delivered[1]?.type === "inbound_event") {
+      expect(delivered[1].event.eventType).toBe("message");
+      expect(delivered[1].event.channelType).toBe("im");
+      expect(delivered[1].event.clientMsgId).toBe("cmsg-2");
     }
   });
 });

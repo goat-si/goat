@@ -25,7 +25,6 @@ import {
   type NormalizedInboundEvent,
 } from "./types.ts";
 import {
-  commitAtomicWebhookDelivery,
   deliverToHostHub,
   isWebhookDedupRecorded,
   lookupActiveBinding,
@@ -157,13 +156,16 @@ export async function handleSlackEventsWebhook(
     return jsonResponse({ ok: true, routed: false });
   }
 
+  if (eventType !== "message" && eventType !== "app_mention") {
+    return jsonResponse({ ok: true, ignored: true });
+  }
   const subtype = readStringField(eventObj, "subtype");
   const botId = readStringField(eventObj, "bot_id");
   const appId = readStringField(eventObj, "app_id");
   if (
     eventObj["hidden"] === true ||
     botId !== undefined ||
-    eventObj["bot_profile"] !== undefined ||
+    (eventObj["bot_profile"] !== undefined && eventObj["bot_profile"] !== null) ||
     appId !== undefined ||
     subtype === "bot_message" ||
     (subtype !== undefined && subtype !== "file_share")

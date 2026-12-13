@@ -3377,22 +3377,26 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-9","event":{"platform":"slack","kind":"message","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.105","senderId":"U2ALICE01","botId":"B999BOT","text":"bot echo","dedupKey":"slack:event:EvBot1"}}))
         .unwrap();
+    // Unsupported eventType (e.g. app_home_opened / reaction_added) must be ignored without spamming NEED_LINK!
+    frame_tx
+        .send(json!({"type":"inbound_event","deliveryId":"d-9a","event":{"platform":"slack","kind":"message","eventType":"app_home_opened","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"D9HOME01","senderId":"U9HOME01","dedupKey":"slack:event:EvHome1"}}))
+        .unwrap();
     // Unlinked coworker chatting in #general without mentioning the bot -> MUST NOT spam NEED_LINK or deliver!
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-9b","event":{"platform":"slack","kind":"message","eventType":"message","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.1055","senderId":"U8COWORKER","text":"anyone want lunch?","dedupKey":"slack:event:EvChatter1"}}))
         .unwrap();
     // Duplicate Slack Events API pair: `message` with <@U1BOT001> + `app_mention` with <@U1BOT001> -> delivered ONCE!
     frame_tx
-        .send(json!({"type":"inbound_event","deliveryId":"d-9c","event":{"platform":"slack","kind":"message","eventType":"message","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.106","senderId":"U2ALICE01","text":"<@U1BOT001> sentinel","dedupKey":"slack:event:EvSentMsg1"}}))
+        .send(json!({"type":"inbound_event","deliveryId":"d-9c","event":{"platform":"slack","kind":"message","eventType":"message","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.106","senderId":"U2ALICE01","text":"<@U1BOT001> 안녕하세요","dedupKey":"slack:event:EvSentMsg1"}}))
         .unwrap();
     frame_tx
-        .send(json!({"type":"inbound_event","deliveryId":"d-10","event":{"platform":"slack","kind":"message","eventType":"app_mention","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.106","senderId":"U2ALICE01","text":"<@U1BOT001> sentinel","dedupKey":"slack:event:EvSentMention1"}}))
+        .send(json!({"type":"inbound_event","deliveryId":"d-10","event":{"platform":"slack","kind":"message","eventType":"app_mention","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","messageId":"1700.106","senderId":"U2ALICE01","text":"<@U1BOT001> 안녕하세요","dedupKey":"slack:event:EvSentMention1"}}))
         .unwrap();
     let m4 = tokio::time::timeout(TEST_TIMEOUT, inbound_rx.recv())
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(m4.text, "sentinel");
+    assert_eq!(m4.text, "안녕하세요");
     // Follow-up in the tracked thread (without re-mentioning) IS delivered to the same thread!
     frame_tx
         .send(json!({"type":"inbound_event","deliveryId":"d-11","event":{"platform":"slack","kind":"message","eventType":"message","channelType":"channel","externalScopeId":"T1RPLY01","connectionId":"slack-T1RPLY01","channelId":"C1GEN001","threadId":"1700.106","messageId":"1700.107","senderId":"U2ALICE01","text":"follow up in thread","dedupKey":"slack:event:EvFollow1"}}))

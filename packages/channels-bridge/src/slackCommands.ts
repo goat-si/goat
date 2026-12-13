@@ -94,7 +94,7 @@ export async function handleSlackSlashCommandParams(
   if (delivery.duplicate) {
     return ephemeralSlackReply("Command already received.");
   }
-  if (delivery.delivered) {
+  if (delivery.delivered || delivery.timedOut) {
     return ephemeralSlackReply(`Received \`${command}\` — forwarding to GOAT…`);
   }
   return ephemeralSlackReply(`Queued \`${command}\` for GOAT (host offline). It will run once GOAT reconnects.`);

@@ -1618,7 +1618,11 @@ fn parse_new_conversation_command(text: &str) -> Option<&str> {
     if trimmed.eq_ignore_ascii_case("/new") {
         return Some("");
     }
-    if trimmed.len() > 4 && trimmed[..4].eq_ignore_ascii_case("/new") {
+    if trimmed
+        .as_bytes()
+        .get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"/new"))
+    {
         let rest = &trimmed[4..];
         if rest.starts_with(char::is_whitespace) {
             return Some(rest.trim());
@@ -1662,10 +1666,18 @@ async fn process_managed_slack_frame(
         tracing::info!(connection_id = %cid, team_id = %team_id, kind = ?kind, "managed slack frame ignored: unsupported kind");
         return Ok(());
     }
+    let is_slash_command = kind == Some("slash_command");
+    let event_type = jstr(v, "eventType");
+    if !is_slash_command
+        && let Some(et) = event_type.as_deref()
+        && !matches!(et, "message" | "app_mention")
+    {
+        tracing::info!(connection_id = %cid, team_id = %team_id, event_type = %et, "managed slack frame ignored: unsupported eventType");
+        return Ok(());
+    }
     let Some(lease_seq) = ensure_slack_lease(deps, &cid) else {
         return Err("failed to acquire slack lease".into());
     };
-    let is_slash_command = kind == Some("slash_command");
     let channel_id = jstr(v, "channelId").unwrap_or_default();
     let message_ts = jstr(v, "messageId")
         .or_else(|| jstr(v, "messageTs"))
@@ -1706,7 +1718,6 @@ async fn process_managed_slack_frame(
         || v.get("isDirectMessage").and_then(Value::as_bool) == Some(true)
         || jstr(v, "channelType").as_deref() == Some("im");
     let raw_text = jstr(v, "text").unwrap_or_default();
-    let event_type = jstr(v, "eventType");
     if !is_slash_command && !is_direct_message && event_type.as_deref() == Some("message") {
         if bot_user_id
             .as_deref()
@@ -1871,12 +1882,13 @@ async fn process_managed_slack_frame(
             .map(|b| b.bot_token)
     };
     let (suggested_tid, _, _) = build_slack_thread_spec(&cid, &conv_key, acc.linked, &text);
+    let suggested_tid_str = suggested_tid.as_str().to_owned();
     let msg = UnifiedInboundMessage {
         platform: ChannelPlatform::Slack,
         connection_id: cid.clone(),
         conversation_key: conv_key.clone(),
         existing_thread_id: None,
-        suggested_thread_id: suggested_tid.as_str().to_owned(),
+        suggested_thread_id: suggested_tid_str.clone(),
         input_source: acc.input_source.clone(),
         sender_id: user_id,
         linked: acc.linked,
@@ -1887,22 +1899,60 @@ async fn process_managed_slack_frame(
         attachments: inb.refs,
         auth_header_value,
     };
-    let tid = sink.deliver_inbound(msg).await?;
+    // Pre-register before deliver_inbound so an immediate CardUpdate::Changed cannot miss the map.
+    let pre_inserted = {
+        let mut convs = deps
+            .managed_slack_convs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if convs.contains_key(&suggested_tid_str) {
+            false
+        } else {
+            convs.insert(
+                suggested_tid_str.clone(),
+                ManagedSlackConv {
+                    connection_id: cid.clone(),
+                    reply_address: addr.clone(),
+                    notified_seq: 0,
+                },
+            );
+            true
+        }
+    };
+    let tid = match sink.deliver_inbound(msg).await {
+        Ok(tid) => tid,
+        Err(err) => {
+            if pre_inserted {
+                deps.managed_slack_convs
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&suggested_tid_str);
+            }
+            return Err(err);
+        }
+    };
     if update_dm_epoch {
         deps.managed_slack_dm_epochs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(dm_scope_key, conv_key);
     }
-    deps.managed_slack_convs
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .entry(tid.as_str().to_owned())
-        .or_insert(ManagedSlackConv {
-            connection_id: cid,
-            reply_address: addr,
-            notified_seq: 0,
-        });
+    if tid.as_str() != suggested_tid_str {
+        let mut convs = deps
+            .managed_slack_convs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if pre_inserted {
+            convs.remove(&suggested_tid_str);
+        }
+        convs
+            .entry(tid.as_str().to_owned())
+            .or_insert(ManagedSlackConv {
+                connection_id: cid,
+                reply_address: addr,
+                notified_seq: 0,
+            });
+    }
     let _ = deps.slack.commit_admitted(&acc.dedup_keys, now_ms());
     Ok(())
 }

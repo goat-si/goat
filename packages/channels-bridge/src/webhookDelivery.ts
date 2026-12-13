@@ -124,18 +124,26 @@ export async function pushFrameToHostHub(
 async function awaitPushWithBudget(
   pushPromise: Promise<{ readonly delivered: boolean; readonly queued: boolean }>,
   options?: DeliveryPushOptions,
-): Promise<{ readonly delivered: boolean; readonly queued: boolean }> {
+): Promise<{ readonly delivered: boolean; readonly queued: boolean; readonly timedOut: boolean }> {
   const timeoutMs = options?.pushTimeoutMs;
   if (timeoutMs === undefined || timeoutMs <= 0) {
-    return pushPromise;
+    const res = await pushPromise;
+    return { ...res, timedOut: false };
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<{ readonly delivered: boolean; readonly queued: boolean }>((resolve) => {
-    timer = setTimeout(() => resolve({ delivered: false, queued: true }), timeoutMs);
+  const timedOut = new Promise<{
+    readonly delivered: boolean;
+    readonly queued: boolean;
+    readonly timedOut: boolean;
+  }>((resolve) => {
+    timer = setTimeout(() => resolve({ delivered: false, queued: true, timedOut: true }), timeoutMs);
   });
   try {
-    const res = await Promise.race([pushPromise, timedOut]);
-    if (res.queued) {
+    const res = await Promise.race([
+      pushPromise.then((r) => ({ ...r, timedOut: false })),
+      timedOut,
+    ]);
+    if (res.timedOut) {
       options?.waitUntil?.(pushPromise.catch(() => undefined));
     }
     return res;
@@ -155,7 +163,12 @@ export async function commitAtomicWebhookDelivery(
   nowSec: number,
   extraStmts: readonly D1PreparedStatement[] = [],
   options?: DeliveryPushOptions,
-): Promise<{ readonly duplicate: boolean; readonly delivered: boolean; readonly queued: boolean }> {
+): Promise<{
+  readonly duplicate: boolean;
+  readonly delivered: boolean;
+  readonly queued: boolean;
+  readonly timedOut?: boolean;
+}> {
   try {
     await env.DB.batch([
       prepareStrictWebhookDedup(env.DB, dedupKey, platform, nowSec),
@@ -178,7 +191,12 @@ export async function commitAtomicWebhookDelivery(
     );
   }
   const pushed = await awaitPushWithBudget(pushFrameToHostHub(env, hostNodeId, frame), options);
-  return { duplicate: false, delivered: pushed.delivered, queued: pushed.queued };
+  return {
+    duplicate: false,
+    delivered: pushed.delivered,
+    queued: pushed.queued,
+    ...(pushed.timedOut ? { timedOut: true } : {}),
+  };
 }
 
 export async function deliverToHostHub(
@@ -188,7 +206,12 @@ export async function deliverToHostHub(
   nowSec: number,
   extraStmts: readonly D1PreparedStatement[] = [],
   options?: DeliveryPushOptions,
-): Promise<{ readonly duplicate: boolean; readonly delivered: boolean; readonly queued: boolean }> {
+): Promise<{
+  readonly duplicate: boolean;
+  readonly delivered: boolean;
+  readonly queued: boolean;
+  readonly timedOut?: boolean;
+}> {
   const deliveryId = randomBase64Url(18);
   return commitAtomicWebhookDelivery(
     env,
