@@ -22,7 +22,7 @@ pub use goat2_host_core::checkpoint;
 pub mod cli;
 pub use goat2_host_core::config;
 pub mod connect;
-pub use goat2_host_core::control;
+pub use goat2_host_control_runtime::control;
 pub use goat2_host_core::control_plane;
 pub mod core;
 pub mod cua;

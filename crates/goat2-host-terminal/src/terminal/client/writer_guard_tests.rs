@@ -139,6 +139,7 @@ async fn writer_skips_already_queued_frames_after_guard_revokes() {
         bytes: blocking_payload.clone(),
         allow: Some(guard.clone()),
         on_sent: None,
+        fate: None,
     })
     .await
     .unwrap();
@@ -156,6 +157,7 @@ async fn writer_skips_already_queued_frames_after_guard_revokes() {
         on_sent: Some(Box::new(move || {
             committed_revoked_clone.store(true, Ordering::Release);
         })),
+        fate: None,
     })
     .await
     .unwrap();
@@ -167,6 +169,7 @@ async fn writer_skips_already_queued_frames_after_guard_revokes() {
         on_sent: Some(Box::new(move || {
             committed_local_clone.store(true, Ordering::Release);
         })),
+        fate: None,
     })
     .await
     .unwrap();
@@ -689,4 +692,59 @@ async fn hello_handshake_detects_stale_and_matching_hc_versions_without_dropping
     );
     drop(client);
     let _ = server.await;
+}
+
+#[tokio::test]
+async fn send_input_with_fate_distinguishes_guard_refusal_written_and_abort_mid_write_outcome_unknown()
+ {
+    // 1. Guard revoked while queued behind a blocked frame -> NotWrittenRejected (never written).
+    let (mut reader, writer_half) = tokio::io::duplex(64);
+    let client = test_client(writer_half);
+    let blocking = vec![b'B'; 256];
+    client.send_frame(1, frame::DATA, &blocking).await.unwrap();
+    let mut first = [0u8; 1];
+    reader.read_exact(&mut first).await.unwrap();
+
+    let allowed = Arc::new(AtomicBool::new(true));
+    let guard: FrameGuard = {
+        let allowed = allowed.clone();
+        Arc::new(move || allowed.load(Ordering::Acquire))
+    };
+    let (fate_tx, fate_rx) = oneshot::channel();
+    client
+        .send_input_with_fate(1, b"DROPPED_BY_GUARD", Some(guard), move |fate| {
+            let _ = fate_tx.send(fate);
+        })
+        .await
+        .unwrap();
+    allowed.store(false, Ordering::Release);
+    // Drain the blocking frame so writer advances to the queued guarded frame.
+    let mut drain = vec![0u8; 255 + 9];
+    reader.read_exact(&mut drain).await.unwrap();
+    assert_eq!(
+        fate_rx.await.unwrap(),
+        frame::FrameWriteFate::NotWrittenRejected
+    );
+    drop(client);
+
+    // 2. Writer task aborted mid-write_all -> Drop guard resolves FrameWriteFate::OutcomeUnknown.
+    let (mut reader2, writer_half2) = tokio::io::duplex(64);
+    let client2 = test_client(writer_half2);
+    let (fate2_tx, fate2_rx) = oneshot::channel();
+    let payload = vec![b'X'; 256];
+    client2
+        .send_input_with_fate(1, &payload, None, move |fate| {
+            let _ = fate2_tx.send(fate);
+        })
+        .await
+        .unwrap();
+    // Read 1 byte so we prove write_all has started and is blocked mid-frame.
+    let mut b1 = [0u8; 1];
+    reader2.read_exact(&mut b1).await.unwrap();
+    // Dropping the last client handle aborts the writer task mid-write_all!
+    drop(client2);
+    assert_eq!(
+        fate2_rx.await.unwrap(),
+        frame::FrameWriteFate::OutcomeUnknown
+    );
 }

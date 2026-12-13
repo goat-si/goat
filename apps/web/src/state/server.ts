@@ -687,8 +687,3 @@ export const serverEnvironment = {
 export const primaryServerProvidersAtom: Atom.Atom<ReadonlyArray<ServerProvider>> = Atom.make(
   (get) => get(providersValueAtom(GOAT2_ENVIRONMENT_ID)) ?? EMPTY_SERVER_PROVIDERS,
 );
-
-/** v1 state/server.ts:220-227 also reuses a list whose only change is checkedAt; GOAT 2 passes the list through. */
-export const providersIgnoringCheckedAtAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => get(providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS),
-);

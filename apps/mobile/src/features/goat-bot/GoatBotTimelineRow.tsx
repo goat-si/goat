@@ -83,6 +83,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
   /** A question's Something else: the message box answers it, or takes a plain message. */
   readonly onSomethingElse?: ((target: GoatBotAnswerTarget | null) => void) | undefined;
   readonly onRetry: (key: string) => void;
+  readonly onEdit?: ((key: string, text: string) => void) | undefined;
   readonly onDiscard?: (key: string) => void;
   readonly onSelectThread: (thread: ThreadSelection) => void;
   readonly resolveProposal?: Parameters<typeof GoatBotProposalCard>[0]["resolve"];
@@ -309,6 +310,7 @@ export const GoatBotTimelineRow = memo(function GoatBotTimelineRow(props: {
           botName={botName}
           canSend={props.canSend}
           onRetry={props.onRetry}
+          onEdit={props.onEdit}
           onDiscard={props.onDiscard}
         />
       </View>

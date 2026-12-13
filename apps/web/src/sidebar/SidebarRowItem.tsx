@@ -5,6 +5,7 @@ import { useLatestRef } from "../lib/useLatest.ts";
 import { SortableThreadRow } from "../components/sidebar/SidebarThreadRow.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
+import { useUiStateStore } from "../uiStateStore.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 
 /** One sidebar row with its hover preview, memoized on flat props (PERF-P0-05): a card frame for another thread hands
@@ -16,10 +17,18 @@ export const SidebarRowItem = memo(function SidebarRowItem({ hoverCard, hoverKey
   readonly hoverDragging: boolean;
   readonly onOpenHoverThread: (threadKey: string) => void;
 }) {
+  const localVisitedAt = useUiStateStore((state) => (row.wokeAt == null ? undefined : state.threadLastVisitedAtById[hoverKey]));
+  const wokeAt =
+    row.wokeAt != null &&
+    localVisitedAt !== undefined &&
+    Number.isFinite(Date.parse(localVisitedAt)) &&
+    Date.parse(localVisitedAt) >= Date.parse(row.wokeAt)
+      ? null
+      : row.wokeAt;
   return (
     <SidebarThreadHoverPreview threadId={hoverCard.id} environmentId={row.thread.environmentId} threadKey={hoverKey} threadTitle={hoverCard.title} card={hoverCard}
       isActive={row.isActive} dragging={hoverDragging} onOpenThread={(id) => onOpenHoverThread(threadKey(id, hoverCard.machine))}>
-      <SortableThreadRow {...row} />
+      <SortableThreadRow {...row} wokeAt={wokeAt} />
     </SidebarThreadHoverPreview>
   );
 });

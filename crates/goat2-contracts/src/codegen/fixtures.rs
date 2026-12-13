@@ -344,6 +344,10 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "proactive_briefing",
         "proactive_draft",
         "proactive_audit_entry",
+        "skill_modification_proposal",
+        "skill_approval_reply",
+        "skill_approval_tombstone",
+        "skill_approval_commit_outcome",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

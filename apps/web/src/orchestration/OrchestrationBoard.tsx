@@ -12,6 +12,7 @@ import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
 import { boardView, forceStopRequest, formatCost, statusKey, stoppable, type BoardClient, type BoardMember } from "../features/orchestration/index.ts";
 import { sectionTitle } from "./sectionMenu.ts";
+import { ContinueOnMachineDialog, type HandoffPeerMachine } from "./ContinueOnMachineDialog.tsx";
 
 export interface OrchestrationBoardProps {
   readonly group: ThreadGroup | null;
@@ -20,13 +21,25 @@ export interface OrchestrationBoardProps {
   readonly onClose: () => void;
   readonly onOpenThread: (key: string) => void;
   readonly onError: (message: string) => void;
+  readonly peerMachines?: readonly HandoffPeerMachine[] | undefined;
+  readonly onContinueOnMachine?: ((targetNodeId: string) => Promise<void>) | undefined;
 }
 
 const numberFormat = new Intl.NumberFormat();
 
-export function OrchestrationBoard({ group, cards, client, onClose, onOpenThread, onError }: OrchestrationBoardProps) {
+export function OrchestrationBoard({
+  group,
+  cards,
+  client,
+  onClose,
+  onOpenThread,
+  onError,
+  peerMachines,
+  onContinueOnMachine,
+}: OrchestrationBoardProps) {
   const webT = useWebT();
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
+  const [handoffOpen, setHandoffOpen] = useState(false);
   const view = group ? boardView(group, cards) : null;
   const costs = view ? Object.entries(view.costs).map(([currency, amount]) => formatCost(amount, currency)) : [];
 
@@ -54,8 +67,27 @@ export function OrchestrationBoard({ group, cards, client, onClose, onOpenThread
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogPopup data-orchestration-board={group?.groupId ?? ""} className="max-w-4xl">
+        {handoffOpen && peerMachines && onContinueOnMachine ? (
+          <ContinueOnMachineDialog
+            machines={peerMachines}
+            onTransfer={onContinueOnMachine}
+            onClose={() => setHandoffOpen(false)}
+          />
+        ) : null}
         <DialogHeader>
-          <DialogTitle>{group ? sectionTitle(group) : webT("orchestration.board.title")}</DialogTitle>
+          <div className="flex items-center justify-between gap-2">
+            <DialogTitle>{group ? sectionTitle(group) : webT("orchestration.board.title")}</DialogTitle>
+            {peerMachines && onContinueOnMachine ? (
+              <button
+                type="button"
+                data-board-continue-on-machine=""
+                onClick={() => setHandoffOpen(true)}
+                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-sm border border-border px-2 text-xs text-foreground hover:bg-accent"
+              >
+                {webT("worktree.continueOnMachine.title")}
+              </button>
+            ) : null}
+          </div>
           <DialogDescription>
             {view ? (
               <span data-board-summary="" className="tabular-nums">

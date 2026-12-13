@@ -1,6 +1,7 @@
 import { playwright } from "@vitest/browser-playwright";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+import { exfilTrapCommands } from "./src/test/exfilTrapCommands.ts";
 import { LIFTED_OPTIMIZE_DEPS, webAlias } from "./vite-resolve.ts";
 
 // Vitest 5 applies process.env.VITEST_MAX_WORKERS after fileParallelism=false in resolveConfig(),
@@ -133,7 +134,14 @@ export default defineConfig({
           exclude: ["src/**/*.performance.browser.test.tsx"],
           // One localStorage per test file: parallel files otherwise share the origin's and rehydrate each other's state.
           setupFiles: ["./src/test/isolateBrowserStorage.ts", "./src/test/registerWebCatalogGroups.ts"],
-          browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
+          browser: {
+            enabled: true,
+            headless: true,
+            provider: playwrightProvider,
+            instances: [{ browser: "chromium" }],
+            // The document viewer's exfiltration proof listens on loopback from Node (src/test/exfilTrapCommands.ts).
+            commands: exfilTrapCommands,
+          },
         },
       },
       {

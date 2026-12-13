@@ -142,6 +142,9 @@ func (d *Daemon) handleOpen(ctx context.Context, c relay.Conn) {
 		hctx = d.opt.HandshakeContext(ctx)
 	}
 	sec, err := session.Respond(hctx, c, d.id, d.nodeID, admit)
+	if err == nil {
+		defer d.trackSession(sec)()
+	}
 	if codeJoin != nil {
 		defer d.removeCodeJoin(codeJoin)
 		if err == nil {

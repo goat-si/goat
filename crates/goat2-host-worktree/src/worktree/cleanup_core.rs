@@ -6,16 +6,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use goat2_contracts::storage_cleanup::{
-    CleanupPreviewId, CleanupPreviewResponse, CleanupRunId, CleanupText, StorageCleanupCounts,
-    StorageCleanupOutcome, StorageCleanupReport, StorageCleanupReportEntry, StorageCleanupRun,
-    StorageCleanupRunState, StorageCleanupTrigger, WorktreeCleanup, WorktreeCleanupPreview,
-    WorktreeCleanupRules, WorktreeKeepWhen,
+    CleanupRunId, CleanupText, StorageCleanupCounts, StorageCleanupOutcome, StorageCleanupReport,
+    StorageCleanupReportEntry, StorageCleanupRun, StorageCleanupRunState, StorageCleanupTrigger,
+    WorktreeCleanup, WorktreeCleanupPreview, WorktreeCleanupRules, WorktreeKeepWhen,
 };
 use goat2_contracts::{IsoDateTime, ThreadCard};
-use serde::{Deserialize, Serialize};
+
+pub use super::cleanup_preview::*;
 
 use crate::worktree::cleanup_fs::folder_ages;
 use crate::worktree::git::Git;
@@ -162,6 +161,54 @@ impl Decision {
             files: None,
             snapshot_ref: None,
             planned: None,
+        }
+    }
+}
+
+/// Converts a worktree removal outcome into its cleanup report entry, retiring managed ownership
+/// and recording paths whose preview entries should be retired after the pass.
+pub fn record_removal_outcome(
+    data_dir: &Path,
+    decision: &Decision,
+    reason: String,
+    size: Option<crate::worktree::disk_usage::Usage>,
+    outcome: crate::worktree::removal::RemovalOutcome,
+    retire_paths: &mut Vec<String>,
+) -> StorageCleanupReportEntry {
+    let path = &decision.facts.entry.path;
+    match outcome {
+        crate::worktree::removal::RemovalOutcome::Removed { snapshot_ref, .. } => {
+            if let Err(error) = crate::worktree::managed_record::retire(data_dir, path) {
+                tracing::warn!(%error, "could not retire managed worktree ownership");
+            }
+            crate::worktree::disk_usage::forget(path);
+            retire_paths.push(path.to_string_lossy().into_owned());
+            let mut e = decision.entry(StorageCleanupOutcome::Removed, reason);
+            e.bytes = size.map(|u| u.bytes);
+            e.files = size.map(|u| u.files);
+            e.snapshot_ref = Some(text(snapshot_ref));
+            e
+        }
+        crate::worktree::removal::RemovalOutcome::Kept { reason } => {
+            decision.entry(StorageCleanupOutcome::Kept, reason)
+        }
+        crate::worktree::removal::RemovalOutcome::Retained {
+            snapshot_ref,
+            recoverable_path,
+            reason,
+            ..
+        } => {
+            retire_paths.push(path.to_string_lossy().into_owned());
+            let mut e = decision.entry(
+                StorageCleanupOutcome::Failed,
+                format!("{reason}; it is at {}", recoverable_path.display()),
+            );
+            e.snapshot_ref = Some(text(snapshot_ref));
+            e
+        }
+        crate::worktree::removal::RemovalOutcome::Unknown { reason, .. } => {
+            retire_paths.push(path.to_string_lossy().into_owned());
+            decision.entry(StorageCleanupOutcome::Failed, reason)
         }
     }
 }
@@ -576,138 +623,6 @@ pub async fn commits_saved(
         return saved_by(git, &known).await;
     }
     saved_by(git, &with_ahead(git, facts).await).await
-}
-
-/// The first-run preview's state (v1 WorktreeCleanupPreviewState), kept in
-/// `<data dir>/worktree-cleanup-preview.json`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreviewState {
-    pub id: String,
-    pub planned: Vec<String>,
-    pub started_at: i64,
-    pub seen_at: Option<i64>,
-    pub confirmed: bool,
-}
-
-pub fn preview_file(data_dir: &Path) -> PathBuf {
-    data_dir.join("worktree-cleanup-preview.json")
-}
-
-pub fn read_preview(data_dir: &Path) -> Option<PreviewState> {
-    std::fs::read(preview_file(data_dir))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-}
-
-pub fn write_preview(data_dir: &Path, state: &PreviewState) -> Result<(), String> {
-    use std::io::Write;
-    let file = preview_file(data_dir);
-    let tmp = file.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(&bytes).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-    }
-    std::fs::rename(&tmp, &file).map_err(|e| e.to_string())?;
-    crate::worktree::snapshot::sync_dir_after_rename(data_dir);
-    Ok(())
-}
-
-pub fn preview_wire(state: &PreviewState) -> WorktreeCleanupPreview {
-    WorktreeCleanupPreview {
-        id: CleanupPreviewId(state.id.clone()),
-        planned_count: state.planned.len() as u64,
-        started_at: iso(state.started_at),
-        seen_at: state.seen_at.map(iso),
-        // v1: a day after the preview was seen.
-        activates_at: state.seen_at.map(|s| iso(s + DAY_MS)),
-        requires_confirmation: false,
-    }
-}
-
-/// Whether the preview lets these planned removals go now, and the preview to show otherwise.
-pub fn gate(
-    data_dir: &Path,
-    planned: &[String],
-    now: i64,
-) -> Result<Option<WorktreeCleanupPreview>, String> {
-    let current = read_preview(data_dir);
-    if let Some(state) = &current {
-        // A planned set the preview already covers: allowed once confirmed or a day after seen.
-        let covered = planned.iter().all(|p| state.planned.contains(p));
-        if covered && (state.confirmed || state.seen_at.is_some_and(|s| now >= s + DAY_MS)) {
-            return Ok(None);
-        }
-        if covered {
-            return Ok(Some(preview_wire(state)));
-        }
-    }
-    // A first or larger planned set starts a new preview.
-    let mut sorted = planned.to_vec();
-    sorted.sort();
-    let id = {
-        use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(sorted.join("\n").as_bytes());
-        digest
-            .iter()
-            .take(8)
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    };
-    let state = PreviewState {
-        id,
-        planned: sorted,
-        started_at: now,
-        seen_at: None,
-        confirmed: false,
-    };
-    write_preview(data_dir, &state)?;
-    Ok(Some(preview_wire(&state)))
-}
-
-/// v1 `respondPreview`: "seen" starts the one-day wait, "confirm" allows removal now. A response
-/// for another preview id is ignored (the planned set changed since). Holds the preview file's
-/// lock while it reads and writes the file (never the pass lock, so a running pass does not delay
-/// the answer) and bumps `generation` when it changed the preview; returns the generation after
-/// the response. Call it on a blocking thread.
-pub fn respond(
-    data_dir: &Path,
-    preview_lock: &std::sync::Mutex<()>,
-    generation: &AtomicU64,
-    preview_id: &str,
-    response: &CleanupPreviewResponse,
-) -> Result<(Answer, u64), String> {
-    let _preview = preview_lock
-        .lock()
-        .map_err(|_| "cleanup preview lock".to_string())?;
-    let current = generation.load(Ordering::SeqCst);
-    let Some(mut state) = read_preview(data_dir) else {
-        return Ok((Answer::Stale, current));
-    };
-    if state.id != preview_id {
-        return Ok((Answer::Stale, current));
-    }
-    match response {
-        CleanupPreviewResponse::Seen => {
-            if state.seen_at.is_some() {
-                return Ok((Answer::Repeat, current));
-            }
-            state.seen_at = Some(now_ms());
-        }
-        CleanupPreviewResponse::Confirm => {
-            if state.confirmed {
-                return Ok((Answer::Repeat, current));
-            }
-            state.confirmed = true;
-        }
-    }
-    write_preview(data_dir, &state)?;
-    Ok((
-        Answer::Changed,
-        generation.fetch_add(1, Ordering::SeqCst) + 1,
-    ))
 }
 
 /// What a cleanup command answers: the latest finished report and the run it started or joined.

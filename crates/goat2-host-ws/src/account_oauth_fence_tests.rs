@@ -124,8 +124,10 @@ fn completions(calls: &Arc<Mutex<Vec<Value>>>) -> usize {
         .count()
 }
 
+/// A paired phone is a remote caller. It must not log this machine out, so it also cannot
+/// cancel a sign-in the desktop already started.
 #[tokio::test]
-async fn a_phone_sign_out_cancels_a_sign_in_started_on_the_desktop() {
+async fn a_phone_sign_out_cannot_cancel_a_sign_in_started_on_the_desktop() {
     let (auth_base, auth_calls, auth_handle) = spawn_mock_auth_server(None).await;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let pen = recording_pen(&calls);
@@ -146,7 +148,9 @@ async fn a_phone_sign_out_cancels_a_sign_in_started_on_the_desktop() {
         .send()
         .await
         .unwrap();
-    assert_eq!(logout.status(), reqwest::StatusCode::OK);
+    assert_eq!(logout.status(), reqwest::StatusCode::FORBIDDEN);
+    let blocked: Value = logout.json().await.unwrap();
+    assert_eq!(blocked["error"], "REMOTE_SELF_LOCKOUT_BLOCKED");
     let callback = test_http()
         .get(format!(
             "{desktop}/api/account/oauth/callback?state={state}&handoff=GOAT-HANDOFF-1"
@@ -154,9 +158,12 @@ async fn a_phone_sign_out_cancels_a_sign_in_started_on_the_desktop() {
         .send()
         .await
         .unwrap();
-    assert_eq!(callback.status(), reqwest::StatusCode::BAD_REQUEST);
-    assert!(auth_calls.lock().unwrap().is_empty(), "nothing redeemed");
-    assert_eq!(completions(&calls), 0);
+    assert_eq!(callback.status(), reqwest::StatusCode::OK);
+    assert!(
+        !auth_calls.lock().unwrap().is_empty(),
+        "the desktop sign-in is still redeemed"
+    );
+    assert_eq!(completions(&calls), 1);
     desktop_handle.abort();
     phone_handle.abort();
     auth_handle.abort();

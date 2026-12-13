@@ -131,10 +131,33 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, errors.New("--owner can only be used when initializing a new mesh"))
 	}
 
+	// A running daemon keeps the policy it started with. Refuse before writing the marker, so this
+	// command does not change the next start while telling the user nothing changed.
+	if RequirePQ && !*foreground && !*supervise {
+		var running daemon.Status
+		if err := daemon.CallWithin(st, daemon.Request{Op: "status"}, &running, probeTimeout); err == nil {
+			return fail(stderr, errors.New("--require-pq does not change a node that is already running; goat2-pen down, then goat2-pen --require-pq up"))
+		}
+	}
+	if RequirePQ {
+		if err := SavePQRequire(st); err != nil {
+			return fail(stderr, err)
+		}
+	}
+	if *foreground || *supervise {
+		ApplySavedPQRequire(st)
+	}
+	noteRequire := func() {
+		if RequirePQ {
+			fmt.Fprintln(stderr, "goat2-pen: --require-pq: PQ_REQUIRED (classical sessions close 4400)")
+		}
+	}
 	if *supervise {
+		noteRequire()
 		return runSupervised(st, stderr, req)
 	}
 	if *foreground {
+		noteRequire()
 		return runForeground(st, stderr, *zeroRelayAnon)
 	}
 	var s daemon.Status
@@ -166,6 +189,7 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 	if note := startNote(mode, *noService); note != "" {
 		fmt.Fprintln(stderr, note) // stderr: goat2-pen join and goat2-pen login discard goat2-pen up's stdout
 	}
+	noteRequire()
 	return 0
 }
 
@@ -242,7 +266,7 @@ func startDetachedWithZeroRelay(st *state.Store, zeroRelayAnon bool) error {
 		cmd := exec.Command(exe, "up", "--spawn-daemon")
 		env := append(os.Environ(), state.HomeEnv()+"="+st.Dir)
 		env = append(env, state.Env("ZERO_RELAY_ANONYMOUS")+"="+strconv.FormatBool(zeroRelayAnon))
-		cmd.Env = env
+		cmd.Env = WithPQEnv(env)
 		cmd.Stderr = logf
 		return cmd
 	}, w, func(cmd *exec.Cmd) (err error) {
@@ -292,7 +316,7 @@ func spawnDetached(st *state.Store, stdout, stderr io.Writer) int {
 		if setting := os.Getenv(state.Env("ZERO_RELAY_ANONYMOUS")); setting != "" {
 			cmd.Args = append(cmd.Args, "--zero-relay-anonymous="+setting)
 		}
-		cmd.Env = append(os.Environ(), state.HomeEnv()+"="+st.Dir)
+		cmd.Env = WithPQEnv(append(os.Environ(), state.HomeEnv()+"="+st.Dir))
 		cmd.Stdout, cmd.Stderr = logf, logf
 		return cmd
 	}, ready, (*exec.Cmd).Start)

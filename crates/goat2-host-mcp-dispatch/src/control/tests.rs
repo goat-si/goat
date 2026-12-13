@@ -683,8 +683,7 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
         ("bot.update", Some("goat:")),
         ("bot.update", Some("  :  ")),
     ] {
-        let err = host
-            .authorize_control_write(&full_caller, path, bad_target)
+        let err = super::gate::authorize_control_write(&host, &full_caller, path, bad_target)
             .await
             .expect_err("invalid target must be rejected");
         let (code, reason, _) = err_parts(err);
@@ -732,23 +731,38 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
     // 2. Even in FullAccess, bot.create requires explicit Accept/Decline approval scoped to the
     //    single call digest.
     let create_req_a = needs_human_id(
-        host.authorize_control_write(&full_caller, "bot.create", Some("create-digest-a"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.create",
+            Some("create-digest-a"),
+        )
+        .await
+        .unwrap_err(),
         "bot.create",
     );
     let _ = inspect_opened(&full_id, &create_req_a);
 
     resolve_request(&host, &full_id, &create_req_a, RequestOutcome::Accept).await;
-    host.authorize_control_write(&full_caller, "bot.create", Some("create-digest-a"))
-        .await
-        .expect("approved bot.create target A should pass");
+    super::gate::authorize_control_write(
+        &host,
+        &full_caller,
+        "bot.create",
+        Some("create-digest-a"),
+    )
+    .await
+    .expect("approved bot.create target A should pass");
 
     // A different bot.create target in the same run still requires its own approval.
     let create_req_b = needs_human_id(
-        host.authorize_control_write(&full_caller, "bot.create", Some("create-digest-b"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.create",
+            Some("create-digest-b"),
+        )
+        .await
+        .unwrap_err(),
         "bot.create",
     );
     assert_ne!(create_req_a, create_req_b);
@@ -756,9 +770,14 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
     // 3. Even in FullAccess, bot.update requires explicit Accept/Decline approval naming botId,
     //    and approving target A NEVER authorizes a different bot (e.g. Main Bot) or different patch.
     let update_member_a = needs_human_id(
-        host.authorize_control_write(&full_caller, "bot.update", Some("bot_member:digest-a"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.update",
+            Some("bot_member:digest-a"),
+        )
+        .await
+        .unwrap_err(),
         "bot.update",
     );
     let opened_member = inspect_opened(&full_id, &update_member_a);
@@ -773,24 +792,39 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
     );
 
     resolve_request(&host, &full_id, &update_member_a, RequestOutcome::Accept).await;
-    host.authorize_control_write(&full_caller, "bot.update", Some("bot_member:digest-a"))
-        .await
-        .expect("approved bot.update target A should pass");
+    super::gate::authorize_control_write(
+        &host,
+        &full_caller,
+        "bot.update",
+        Some("bot_member:digest-a"),
+    )
+    .await
+    .expect("approved bot.update target A should pass");
 
     // Same bot, different patch digest -> still gated.
     let update_member_b = needs_human_id(
-        host.authorize_control_write(&full_caller, "bot.update", Some("bot_member:digest-b"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.update",
+            Some("bot_member:digest-b"),
+        )
+        .await
+        .unwrap_err(),
         "bot.update",
     );
     assert_ne!(update_member_a, update_member_b);
 
     // Main Bot ('goat') -> still gated, prompt names 'goat', and Decline blocks the call.
     let update_main = needs_human_id(
-        host.authorize_control_write(&full_caller, "bot.update", Some("goat:digest-a"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.update",
+            Some("goat:digest-a"),
+        )
+        .await
+        .unwrap_err(),
         "bot.update",
     );
     assert_ne!(update_member_a, update_main);
@@ -806,9 +840,14 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
     );
     resolve_request(&host, &full_id, &update_main, RequestOutcome::Decline).await;
     let (code, reason, _) = err_parts(
-        host.authorize_control_write(&full_caller, "bot.update", Some("goat:digest-a"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.update",
+            Some("goat:digest-a"),
+        )
+        .await
+        .unwrap_err(),
     );
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "capability_denied");
@@ -832,20 +871,30 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
         "environment.settings_update",
         invoke_mutation(&host, &auto_caller, "environment.settings_update", "sw-1").await,
     );
-    host.authorize_control_write(&auto_caller, "skill.set_enabled", None)
+    super::gate::authorize_control_write(&host, &auto_caller, "skill.set_enabled", None)
         .await
         .expect("settings.write AcceptForSession should authorize skill.set_enabled");
 
     let auto_create_req = needs_human_id(
-        host.authorize_control_write(&auto_caller, "bot.create", Some("auto-create-1"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &auto_caller,
+            "bot.create",
+            Some("auto-create-1"),
+        )
+        .await
+        .unwrap_err(),
         "bot.create",
     );
     let auto_update_req = needs_human_id(
-        host.authorize_control_write(&auto_caller, "bot.update", Some("goat:auto-update-1"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &auto_caller,
+            "bot.update",
+            Some("goat:auto-update-1"),
+        )
+        .await
+        .unwrap_err(),
         "bot.update",
     );
     assert_ne!(auto_create_req, settings_req);

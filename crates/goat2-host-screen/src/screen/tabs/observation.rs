@@ -51,6 +51,26 @@ pub(super) fn render_element_body(element: &Value) -> String {
             h.round() as i64
         ));
     }
+    // State comes before the name (Part 4-2 2.7): a long name cut by the line or observe budget never hides that a
+    // control is disabled or checked.
+    let mut states: Vec<&str> = element["states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if element
+        .get("field")
+        .and_then(|field| field.get("required"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        && !states.contains(&"required")
+    {
+        states.push("required");
+    }
+    if !states.is_empty() {
+        body.push_str(&format!(" [{}]", states.join(", ")));
+    }
     if let Some(name) = element["name"].as_str() {
         body.push_str(&format!(" {name:?}"));
     }
@@ -80,24 +100,6 @@ pub(super) fn render_element_body(element: &Value) -> String {
     }
     if let Some(href) = element["href"].as_str() {
         body.push_str(&format!(" -> {href}"));
-    }
-    let mut states: Vec<&str> = element["states"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    if element
-        .get("field")
-        .and_then(|field| field.get("required"))
-        .and_then(Value::as_bool)
-        == Some(true)
-        && !states.contains(&"required")
-    {
-        states.push("required");
-    }
-    if !states.is_empty() {
-        body.push_str(&format!(" [{}]", states.join(", ")));
     }
     body
 }

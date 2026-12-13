@@ -89,6 +89,7 @@ import {
   type CheckpointRollbackDialogRequest,
 } from "./CheckpointRollbackDialog.tsx";
 import { isThreadCardForkable } from "../state/v2ItemSupport.ts";
+import { applyCheckpointPlan, redoCheckpointRestore } from "../state/checkpointPlanRestore.ts";
 import { checkpointLoadErrorBanner, currentThreadUndoMarker, executeCheckpointRollback, isUndoStateValidForThread, resolveCheckpointItemRollbackTarget, useCheckpointRollbackStore, useCheckpointPending, useThreadCheckpoints } from "../state/checkpointRollback.ts";
 import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
@@ -740,23 +741,19 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
     });
   };
 
-  const handleConfirmRollbackRestore = () => {
+  const handleConfirmRollbackRestore = (planHash?: string): Promise<{ readonly stale?: boolean } | void> | void => {
     if (!rollbackDialog || rollbackDialog.threadId !== threadId || !client) return;
     const req = rollbackDialog;
-    void executeCheckpointRollback({
-      client,
-      threadId: req.threadId,
-      turn: req.turn,
-      restoreFiles: true,
-      isWorking,
-      completedRunCount,
-    }).then((outcome) => {
-      if (outcome.ok) {
-        setRollbackDialog(null);
-        if (req.source === "user-message" && req.messageText !== undefined) {
-          applyMessageToComposer(req.messageText);
-        }
-      }
+    const applied = () => {
+      setRollbackDialog(null);
+      if (req.source === "user-message" && req.messageText !== undefined) applyMessageToComposer(req.messageText);
+    };
+    // Part 2-02 §3.1: the dialog previewed this plan with checkpoint_restore; apply exactly that plan.
+    if (planHash !== undefined) {
+      return applyCheckpointPlan({ client, threadId: req.threadId, turn: req.turn, planHash, completedRunCount }).then((outcome) => (outcome.ok ? applied() : { stale: outcome.stale }));
+    }
+    void executeCheckpointRollback({ client, threadId: req.threadId, turn: req.turn, restoreFiles: true, isWorking, completedRunCount }).then((outcome) => {
+      if (outcome.ok) applied();
     });
   };
 
@@ -780,13 +777,9 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
 
   const handleUndoRollback = () => {
     if (!client) return;
-    void executeCheckpointRollback({
-      client,
-      threadId,
-      restoreFiles: true,
-      undo: true,
-      isWorking,
-    });
+    // Part 2-02 §3.2: a checkpoint_restore record undoes (and redoes) through checkpoint_redo.
+    if (visibleUndoState?.redoId) void redoCheckpointRestore({ client, threadId, undo: visibleUndoState });
+    else void executeCheckpointRollback({ client, threadId, restoreFiles: true, undo: true, isWorking });
   };
 
   // v1 shows a message the server has not confirmed as an optimistic user message (session-logic optimisticMessages).
@@ -901,10 +894,10 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
                   {checkpointBanner !== null ? <div data-checkpoint-load-error={checkpointBanner.reason} role="status" className="text-xs text-muted-foreground">{checkpointBanner.label} · <button type="button" className="underline" onClick={retryCheckpoints}>{tr("rollback.dialog.retry")}</button></div> : null}
                   {visibleUndoState !== null ? (
                     <div role="status" data-checkpoint-undo-banner="" className="mx-auto mb-2 flex w-full max-w-(--chat-content-max-width) items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-foreground">
-                      <span>{visibleUndoState.label ? tr("rollback.strip.restored", { target: visibleUndoState.label }) : tr("rollback.strip.restoredFallback")}</span>
+                      <span>{visibleUndoState.redoPhase === "undone" ? tr("rollback.strip.undone") : visibleUndoState.label ? tr("rollback.strip.restored", { target: visibleUndoState.label }) : tr("rollback.strip.restoredFallback")}</span>
                       <div className="flex shrink-0 items-center gap-2">
-                        <button type="button" data-checkpoint-undo-action="" disabled={isRevertingCheckpoint || isWorking} onClick={handleUndoRollback} className="cursor-pointer rounded-md border border-border bg-background px-2 py-0.5 font-medium text-foreground hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-50">
-                          {isRevertingCheckpoint ? tr("rollback.strip.undoing") : tr("rollback.strip.undo")}
+                        <button type="button" data-checkpoint-undo-action="" data-checkpoint-redo-phase={visibleUndoState.redoPhase} disabled={isRevertingCheckpoint || isWorking} onClick={handleUndoRollback} className="cursor-pointer rounded-md border border-border bg-background px-2 py-0.5 font-medium text-foreground hover:bg-muted/70 disabled:cursor-not-allowed disabled:opacity-50">
+                          {visibleUndoState.redoPhase === "undone" ? tr(isRevertingCheckpoint ? "rollback.strip.redoing" : "rollback.strip.redo") : tr(isRevertingCheckpoint ? "rollback.strip.undoing" : "rollback.strip.undo")}
                         </button>
                         <button type="button" data-checkpoint-undo-dismiss="" onClick={() => useCheckpointRollbackStore.getState().clearUndoAvailable(threadId, { dismissed: true })} className="cursor-pointer text-muted-foreground hover:text-foreground">
                           {tr("rollback.strip.dismiss")}

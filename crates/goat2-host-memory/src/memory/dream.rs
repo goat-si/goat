@@ -47,6 +47,8 @@ mod page_family;
 #[cfg(test)]
 mod pressure_tests;
 #[cfg(test)]
+mod safety_layers_tests;
+#[cfg(test)]
 mod tier_rank_tests;
 mod topic_routing;
 
@@ -56,6 +58,7 @@ use topic_routing::ConceptFactIndex;
 pub mod agentic;
 pub mod agentic_mcp;
 pub mod agentic_telemetry;
+pub mod anti_wipeout;
 mod apply;
 mod bullets;
 mod candidates;
@@ -71,14 +74,17 @@ mod pressure;
 mod recovery;
 mod scheduler;
 mod sentences;
+pub mod staging_overlay;
 mod stores;
 mod tokens;
 mod topics;
 mod transaction;
+pub mod trust_gate;
 
 pub use agentic::*;
 pub use agentic_mcp::*;
 pub use agentic_telemetry::*;
+pub use anti_wipeout::*;
 use apply::*;
 use bullets::*;
 pub use candidates::*;
@@ -94,9 +100,11 @@ pub use model_tier::*;
 pub use pressure::PressureDreamOutcome;
 pub use scheduler::*;
 pub use sentences::*;
+pub use staging_overlay::*;
 pub use stores::*;
 use tokens::*;
 use topics::*;
+pub use trust_gate::*;
 
 const DREAM_ACTOR: &str = "memory-dream";
 const WATERMARK_DIR: &str = ".dream";

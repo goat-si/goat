@@ -11,16 +11,10 @@ import {
 } from "./windows-nsis-script.ts";
 
 // Runs the Install and Uninstall sections buildWindowsNsisScript emits against a model of the user's disk and
-// registry, the way the desktop updater runs the setup: "setup.exe /S" after GOAT quit. The model follows NSIS and
-// Windows where it matters here: Rename fails when the target exists, the source is missing, a file inside is in use,
-// or the installer's working folder is inside it; File sets the error flag when it cannot write; message boxes take
-// their /SD answer in silent mode; FindFirst lists "." and ".." first; a path through a link (junction or symbolic
-// link) reaches the folder it points to, RMDir on the link removes only the link (or fails, e.g. denied by its ACL),
-// and DeleteFile on it fails; GetFileAttributesW (System::Call) reports a link with FILE_ATTRIBUTE_REPARSE_POINT and
-// returns -1 for a path it cannot read; StrCmp ignores case and StrCmpS does not; FileRead at the end of a file sets
-// the error flag and an empty string. An
-// uninstaller started with _?=<folder> runs in place on that folder and cannot delete itself; the one of a version
-// already shipped deletes its files, the uninstall entry and the shortcut unconditionally.
+// registry (setup.exe /S). StrCmp ignores case; StrCmpS does not. StrCpy honors maxlen and start_offset, including
+// a negative maxlen (drop that many tail characters) and "" maxlen (start_offset only). An uninstaller started
+// with _?=<folder> runs in place ($EXEDIR == $INSTDIR, image locked) and must exit 0 after removing every other
+// install file; a copy under %TEMP% still deletes itself.
 
 const APP = "GOAT 2 (Nightly)";
 const EXE = "GOAT 2 (Nightly).exe";
@@ -41,43 +35,27 @@ const OLD_VERSION = "0.1.0-nightly.20261201.1";
 type UninstallerKind = "shipped" | "current";
 
 interface Disk {
-  /** Top folders and the paths of the files in them, relative to the folder. */
   readonly folders: Map<string, Set<string>>;
   readonly registry: Map<string, string>;
   readonly registryKeys: Map<string, Map<string, string>>;
   shortcut: boolean;
-  /** Which uninstaller sits in a folder (keyed by the folder's file set, so it follows renames). */
   readonly uninstallers: WeakMap<Set<string>, UninstallerKind>;
-  /** Text of files that have any (the marker), keyed like uninstallers. */
   readonly texts: WeakMap<Set<string>, Map<string, string>>;
-  /** Links (junctions): full path of the link -> the top folder it points to. */
   readonly links: Map<string, string>;
-  /** Files under TEMP used by uninstall helper proofs (kept out of install-tree assertions). */
   readonly tempFiles: Set<string>;
 }
 
 interface Faults {
-  /** Folders with a file in use (a running process): they cannot be renamed. */
   readonly inUse?: readonly string[];
-  /** File cannot write into this folder. */
   readonly unpackFailsIn?: string;
-  /** These exact renames fail (e.g. antivirus holding a folder, or a folder appearing at the target). */
   readonly renameFails?: readonly string[];
-  /** These renames fail this many times, then work (a scanner holding a file for a moment). */
   readonly renameFailsTimes?: Readonly<Record<string, number>>;
-  /** Files (full paths) that cannot be deleted because they are open. */
   readonly locked?: readonly string[];
-  /** The install-owned desktop and host processes are running. */
   readonly ownedProcesses?: boolean;
-  /** False when those processes refuse or survive the close helper. */
   readonly closeOwnedProcesses?: boolean;
-  /** The installer process is killed after this many Delete lines. */
   readonly killAfterDeletes?: number;
-  /** The installer process is killed right after this many renames that worked. */
   readonly killAfterRenames?: number;
-  /** Links (full paths) whose RMDir fails: the link stays. */
   readonly linkRemovalFails?: readonly string[];
-  /** Paths whose attributes cannot be read (GetFileAttributesW returns -1). */
   readonly unreadableAttributes?: readonly string[];
 }
 
@@ -210,6 +188,9 @@ function run(
 ): number | typeof KILLED {
   assert.ok(script().includes('InstallDirRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GOAT2Nightly" "InstallLocation"'));
   let instdir = instdirArg ?? disk.registry.get("InstallLocation") ?? DEFAULT_DIR;
+  // _?=<dir> passes running = that dir's Uninstall.exe, so $EXEDIR is the install dir. Otherwise the %TEMP% copy.
+  const exeDir = running !== undefined ? running.slice(0, Math.max(running.lastIndexOf("\\"), 0)) : TEMP + "\\~nsu.tmp";
+  const exePath = running ?? exeDir + "\\Uninstall.exe";
   const vars = new Map<string, string>();
   for (let i = 0; i <= 9; i++) { vars.set("$" + i, ""); vars.set("$R" + i, ""); }
   const stack: string[] = [];
@@ -225,6 +206,8 @@ function run(
   let steps = 0;
   const expand = (value: string) => {
     let out = value
+      .replaceAll("$EXEPATH", exePath)
+      .replaceAll("$EXEDIR", exeDir)
       .replaceAll("$INSTDIR", instdir)
       .replaceAll("$TEMP", TEMP)
       .replaceAll("$WINDIR", "C:\\Windows")
@@ -441,7 +424,7 @@ function run(
             break;
           }
           const found = locate(disk, path);
-          if (path === running || disk.links.has(path) || locked.has(follow(disk, path)) || found === undefined || !found.files.has(found.rel)) {
+          if ((running !== undefined && path.toLowerCase() === running.toLowerCase()) || disk.links.has(path) || locked.has(follow(disk, path)) || found === undefined || !found.files.has(found.rel)) {
             errors = true;
             break;
           }
@@ -558,9 +541,21 @@ function run(
           if (code !== undefined) return code;
           break;
         }
-        case "StrCpy":
-          setVar(raw[0] as string, args[1] as string);
+        case "StrCpy": {
+          let value = args[1] as string;
+          if (raw.length > 2) {
+            const start = raw[3] === undefined || raw[3] === "" ? 0 : Number(raw[3]);
+            assert.ok(Number.isFinite(start), "StrCpy start " + line);
+            const from = start < 0 ? Math.max(0, value.length + start) : Math.min(Math.max(start, 0), value.length);
+            const token = raw[2] as string;
+            let maxlen = token === "" ? value.length - from : Number(token);
+            assert.ok(Number.isFinite(maxlen), "StrCpy maxlen " + line);
+            if (maxlen < 0) maxlen = Math.max(0, value.length - from + maxlen);
+            value = value.slice(from, from + Math.max(0, maxlen));
+          }
+          setVar(raw[0] as string, value);
           break;
+        }
         case "CreateShortcut":
           disk.shortcut = true;
           break;
@@ -728,7 +723,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg"]);
     assert.equal(disk.links.size, 0);
   });
-
   it("removes a leftover that is itself a link as a link, even when the folder it points to carries the marker", () => {
     const disk = installedDisk();
     addPhotos(disk, ["holiday.jpg", MARKER]);
@@ -738,7 +732,6 @@ describe("Windows NSIS installer run with /S", () => {
     assertUpdated(disk, [PHOTOS]);
     assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg", MARKER].sort());
   });
-
   it("never follows a link inside a marked folder that cannot be removed; the folder stays marked", () => {
     const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, ...STALE_FILES], undefined, MARKER_TEXT]]);
     addPhotos(disk);
@@ -750,7 +743,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(markerText(disk, OLD_DIR), MARKER_TEXT, "the folder stays marked for a later run");
     assertOldInstallKept(disk);
   });
-
   it("never follows a leftover that is itself a link when the link cannot be removed", () => {
     const disk = installedDisk();
     addPhotos(disk, ["holiday.jpg", MARKER]);
@@ -759,7 +751,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(run(disk, "Install", DEFAULT_DIR, { linkRemovalFails: [OLD_DIR] }), 6);
     assert.deepEqual(sorted(disk.folders.get(PHOTOS)), ["holiday.jpg", MARKER].sort());
   });
-
   it("touches nothing through a leftover link it cannot remove, not even the marker the folder it points to holds", () => {
     const disk = installedDisk();
     addPhotos(disk, [MARKER]);
@@ -768,27 +759,23 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(run(disk, "Install", DEFAULT_DIR, { linkRemovalFails: [OLD_DIR], killAfterDeletes: 0 }), 6);
     assert.equal(markerText(disk, PHOTOS), MARKER_TEXT);
   });
-
   it("never opens a folder whose attributes cannot be read", () => {
     const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, ...STALE_FILES], undefined, MARKER_TEXT]]);
     assert.equal(run(disk, "Install", DEFAULT_DIR, { unreadableAttributes: [OLD_DIR + "\\resources"] }), 6);
     assert.deepEqual(sorted(disk.folders.get(OLD_DIR)), [MARKER, ...STALE_FILES].sort());
     assert.equal(markerText(disk, OLD_DIR), MARKER_TEXT);
   });
-
   it("never touches a folder beside the install whose marker file holds other text, and stops (exit 6)", () => {
     const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, "photo.jpg"], undefined, "my notes"]]);
     assert.equal(run(disk, "Install"), 6);
     assert.deepEqual(sorted(disk.folders.get(OLD_DIR)), [MARKER, "photo.jpg"].sort());
     assertOldInstallKept(disk);
   });
-
   it("the marker text is compared case-sensitively", () => {
     const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, "photo.jpg"], undefined, MARKER_TEXT.toUpperCase()]]);
     assert.equal(run(disk, "Install"), 6);
     assert.ok(disk.folders.has(OLD_DIR));
   });
-
   it("never touches a folder beside the install that this installer did not make, and stops (exit 6)", () => {
     const disk = installedDisk(DEFAULT_DIR, [], [[NEW_DIR, ["Uninstall.exe", "photo.jpg"], "shipped"]]);
     assert.equal(run(disk, "Install"), 6);
@@ -797,7 +784,6 @@ describe("Windows NSIS installer run with /S", () => {
     const message = script().split("\n").find((line) => line.includes("MessageBox") && line.includes(".update-new"));
     assert.ok(message?.includes("$INSTDIR.update-new"), "the message names the folder: " + message);
   });
-
   it("leaves the old install untouched and exits 4 while GOAT still runs from it", () => {
     const disk = installedDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR, { inUse: [DEFAULT_DIR] }), 4);
@@ -805,21 +791,18 @@ describe("Windows NSIS installer run with /S", () => {
     assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
     assert.equal(markerText(disk, DEFAULT_DIR), undefined, "the install that stays is not marked");
   });
-
   it("removes a marked leftover of a shipped install and keeps the uninstall entry when the update then fails", () => {
     const disk = installedDisk(DEFAULT_DIR, [], [[OLD_DIR, [MARKER, "Uninstall.exe", ...OLD_FILES], "shipped", ""]]);
     assert.equal(run(disk, "Install", DEFAULT_DIR, { inUse: [DEFAULT_DIR] }), 4);
     assertOldInstallKept(disk);
     assert.equal(disk.folders.has(OLD_DIR), false);
   });
-
   it("restores the old install and exits 5 when the new folder cannot be moved in", () => {
     const disk = installedDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR, { renameFails: [NEW_DIR + " -> " + DEFAULT_DIR] }), 5);
     assertOldInstallKept(disk);
     assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
   });
-
   it("#4764: retries each swap rename a scanner holds for a moment, and the update completes", () => {
     const disk = installedDisk();
     const code = run(disk, "Install", undefined, {
@@ -828,7 +811,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(code, 0);
     assertUpdated(disk);
   });
-
   it("#4764: retries moving the old install back after a failed swap (exit 5, not 7)", () => {
     const disk = installedDisk();
     const code = run(disk, "Install", undefined, {
@@ -839,14 +821,12 @@ describe("Windows NSIS installer run with /S", () => {
     assertOldInstallKept(disk);
     assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
   });
-
   it("exits 3 without touching the old install when unpacking fails", () => {
     const disk = installedDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR, { unpackFailsIn: NEW_DIR }), 3);
     assertOldInstallKept(disk);
     assert.deepEqual([...disk.folders.keys()], [DEFAULT_DIR]);
   });
-
   it("updates where GOAT is registered, and refuses (exit 8) to touch a folder chosen with /D=", () => {
     const custom = "D:\\Tools";
     const disk = installedDisk(custom, ["my-script.ps1"]);
@@ -857,7 +837,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.registry.get("DisplayVersion"), OLD_VERSION);
     assert.equal(disk.shortcut, true);
   });
-
   it("registers the old app where it is (exit 7) when it cannot be moved back, and the next run moves it back and updates", () => {
     const disk = installedDisk();
     const code = run(disk, "Install", undefined, {
@@ -872,7 +851,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(run(disk, "Install"), 0);
     assertUpdated(disk);
   });
-
   it("#4764: a recovery run that still cannot move the old app back exits 7 again and keeps it registered where it is", () => {
     const disk = installedDisk(OLD_DIR);
     assert.equal(run(disk, "Install", undefined, { renameFails: [OLD_DIR + " -> " + DEFAULT_DIR] }), 7);
@@ -885,7 +863,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(run(killed, "Install"), 0);
     assertUpdated(killed);
   });
-
   it("#4764: a recovery run killed between moving the app back and registering it is finished by the next run", () => {
     const disk = installedDisk(OLD_DIR);
     assert.equal(run(disk, "Install", undefined, { killAfterRenames: 1 }), KILLED);
@@ -894,14 +871,12 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(run(disk, "Install"), 0);
     assertUpdated(disk);
   });
-
   it("#4764: never treats the folder beside the install as a recovery when the default folder exists (exit 8)", () => {
     const disk = installedDisk(OLD_DIR, [], [[DEFAULT_DIR, [...OLD_FILES, "Uninstall.exe"], "shipped"]]);
     assert.equal(run(disk, "Install"), 8);
     assert.deepEqual(sorted(disk.folders.get(OLD_DIR)), OLD_INSTALL);
     assert.equal(disk.registry.get("InstallLocation"), OLD_DIR);
   });
-
   it("#4764: a recovery run moves the old app back, then stops (exit 6) at a folder beside it that is not its own", () => {
     const disk = installedDisk(OLD_DIR, [], [[NEW_DIR, ["notes.txt"]]]);
     assert.equal(run(disk, "Install"), 6);
@@ -909,7 +884,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.deepEqual(sorted(disk.folders.get(NEW_DIR)), ["notes.txt"], "a folder this installer did not make is never touched");
     assert.equal(disk.folders.has(OLD_DIR), false);
   });
-
   it("uninstalls exactly what an update installed", () => {
     const disk = installedDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
@@ -920,7 +894,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.registryKeys.size, 0);
     assert.equal(disk.shortcut, false);
   });
-
   it("uninstall closes install-owned desktop and host processes before removing the install", () => {
     const disk = installedDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
@@ -934,7 +907,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.registryKeys.size, 0);
     assert.equal(disk.shortcut, false);
   });
-
   it("uninstall exits 9 before unregistering or deleting files when install-owned processes survive", () => {
     const disk = installedDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
@@ -949,7 +921,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.registry.get("InstallLocation"), DEFAULT_DIR);
     assert.equal(disk.shortcut, true);
   });
-
   it("uninstall exits 9 and keeps registration when any installed file stays locked", () => {
     const disk = installedDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
@@ -959,7 +930,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.registry.get("InstallLocation"), DEFAULT_DIR);
     assert.equal(disk.shortcut, true);
   });
-
   it("a failed uninstall restores the uninstaller and close helper so closing the lock allows a retry", () => {
     const disk = installedDisk(); assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
     assert.equal(run(disk, "Uninstall", DEFAULT_DIR, { locked: [DEFAULT_DIR + "\\resources\\app.asar"] }), 9);
@@ -970,7 +940,6 @@ describe("Windows NSIS installer run with /S", () => {
   it("the uninstaller chooses the native x64 PowerShell through SysNative when it exists", () => {
     assert.match(script(), /[$]WINDIR\\SysNative\\WindowsPowerShell\\v1\.0\\powershell\.exe/u); assert.match(script(), /nsExec::ExecToStack '"?[$]1"? -NoProfile/u);
   });
-
   it("uninstall removes only the channel protocol command that points at this install", () => {
     const disk = emptyDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
@@ -986,7 +955,6 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(run(foreign, "Uninstall", DEFAULT_DIR), 0);
     assert.equal(foreign.registryKeys.get(commandKey)?.get(""), `"C:\\Other\\${EXE}" "%1"`);
   });
-
   it("registers the channel AppUserModelId key on install and removes it on uninstall", () => {
     const disk = emptyDisk();
     assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
@@ -995,6 +963,37 @@ describe("Windows NSIS installer run with /S", () => {
     assert.equal(disk.registryKeys.get(aumidKey)?.get("IconUri"), `${DEFAULT_DIR}\\GOAT 2 (Nightly).exe`);
     assert.equal(run(disk, "Uninstall", DEFAULT_DIR), 0);
     assert.equal(disk.registryKeys.has(aumidKey), false);
+  });
+  it("#5740: _?=$INSTDIR runs in place, exits 0, and leaves only the locked uninstaller", () => {
+    const running = (DEFAULT_DIR + "\\Uninstall.exe").toLowerCase();
+    const disk = installedDisk();
+    assert.equal(run(disk, "Install", DEFAULT_DIR), 0);
+    assert.equal(run(disk, "Uninstall", DEFAULT_DIR, {}, running), 0);
+    assert.deepEqual([sorted(disk.folders.get(DEFAULT_DIR)), disk.registryKeys.size, disk.shortcut], [["Uninstall.exe"], 0, false]);
+    const slash = installedDisk();
+    assert.equal(run(slash, "Install", DEFAULT_DIR), 0);
+    assert.equal(run(slash, "Uninstall", DEFAULT_DIR + "\\", {}, running), 0);
+    assert.deepEqual([sorted(slash.folders.get(DEFAULT_DIR)), slash.registryKeys.size], [["Uninstall.exe"], 0]);
+  });
+  it("#5740: %TEMP% uninstall still exits 9 when Uninstall.exe is locked; in-place still exits 9 on an app file or subdirectory", () => {
+    const running = DEFAULT_DIR + "\\Uninstall.exe";
+    const temp = installedDisk();
+    assert.equal(run(temp, "Install", DEFAULT_DIR), 0);
+    assert.equal(run(temp, "Uninstall", DEFAULT_DIR, { locked: [running] }), 9);
+    assert.equal(temp.registry.get("InstallLocation"), DEFAULT_DIR);
+    assert.equal(temp.shortcut, true);
+    assert.deepEqual([temp.folders.get(DEFAULT_DIR)?.has("Uninstall.exe"), temp.folders.get(DEFAULT_DIR)?.has("resources\\goat2-uninstall-close.ps1")], [true, true]);
+    const locked = installedDisk();
+    assert.equal(run(locked, "Install", DEFAULT_DIR), 0);
+    assert.equal(run(locked, "Uninstall", DEFAULT_DIR, { locked: [DEFAULT_DIR + "\\resources\\app.asar"] }, running), 9);
+    assert.equal(locked.folders.get(DEFAULT_DIR)?.has("resources\\app.asar"), true);
+    assert.equal(locked.registry.get("InstallLocation"), DEFAULT_DIR);
+    const stray = installedDisk();
+    assert.equal(run(stray, "Install", DEFAULT_DIR), 0);
+    stray.folders.get(DEFAULT_DIR)?.add("resources\\stray.txt");
+    assert.equal(run(stray, "Uninstall", DEFAULT_DIR, {}, running), 9);
+    assert.equal(stray.folders.get(DEFAULT_DIR)?.has("resources\\stray.txt"), true);
+    assert.equal(stray.registry.get("InstallLocation"), DEFAULT_DIR);
   });
 });
 

@@ -75,6 +75,13 @@ pub fn restored_ref(thread_id: &str) -> String {
     format!("{}/restored", thread_refs_prefix(thread_id))
 }
 
+/// `refs/goat/checkpoints/<base64url(threadId)>/redo`: the record of the latest
+/// `checkpoint_restore` or `checkpoint_redo` (part 2-02 §3.2), one slot per thread. Stored outside
+/// `/turn/<n>` so `rebuild_index` never treats it as a turn checkpoint.
+pub fn redo_ref(thread_id: &str) -> String {
+    format!("{}/redo", thread_refs_prefix(thread_id))
+}
+
 /// v1 `TurnDiffFileSummary`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnDiffFile {

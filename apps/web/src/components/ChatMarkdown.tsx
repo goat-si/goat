@@ -1,4 +1,4 @@
-import { StreamingWordReveal } from "~/motion/index";
+import { markMotionDelta, StreamingWordReveal } from "~/motion/index";
 import { selectInlineCode } from "./chat/selectInlineCode";
 import { isElectronRenderer } from "../electronEnv";
 import { resolveWorkspaceFilePath } from "@goat2/shared/path";
@@ -108,7 +108,7 @@ import { openInEditorMenuLabel } from "../editorLabels";
 import { resolveDiffThemeName } from "../lib/diffRendering";
 import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import { useRenderedAppearance } from "../hooks/useTheme";
-import { useClientSettings } from "../hooks/useSettings";
+import { getClientSettings, useClientSettings } from "../hooks/useSettings";
 import { chatMarkdownClipboardPayload } from "../markdown-clipboard";
 import {
   resolveInlineCodeFileLinkMeta,
@@ -214,7 +214,8 @@ import {
   nodeToPlainText,
 } from "./chat/MarkdownCodeBlock.logic";
 import { reportMarkdownActionFailure } from "./chat/markdownActionFailure";
-import { useShouldFadeStreaming } from "./chat/useStreamingReveal";
+import { streamedThisSession, useShouldFadeStreaming } from "./chat/useStreamingReveal";
+import { getSyntaxHighlighterPromise } from "../lib/syntaxHighlighting";
 import {
   handleMarkdownLinkAuxClick,
   markdownLinkNeedsExternalBridge,
@@ -903,6 +904,25 @@ const ChatMarkdownRendererContext = React.createContext<
 const ChatMarkdownTextContext = React.createContext("");
 const StreamingTailContext = React.createContext(false);
 const ChatMarkdownBlockIndexContext = React.createContext(0);
+// Where the block starts in the whole message: ids built from offsets stay the same whether the message renders
+// whole or split into blocks (a saved live-html visual is found again after a reload).
+const ChatMarkdownBlockOffsetContext = React.createContext(0);
+// H2-#10: the incomplete-fence check per parsed code node. A finalized message's element tree is cached
+// (markdownRenderer.ts) and keeps its HAST nodes, so a remount (thread switch, a row scrolled back) reads the answer
+// instead of scanning the fence again; a streamed tail is parsed again per chunk, with new nodes.
+const closedFenceByNode = new WeakMap<object, boolean>();
+function closedCodeFence(
+  node: Parameters<typeof isClosedCodeFence>[0],
+  text: string,
+  code: string,
+): boolean {
+  if (node === undefined) return isClosedCodeFence(node, text, code);
+  const known = closedFenceByNode.get(node);
+  if (known !== undefined) return known;
+  const closed = isClosedCodeFence(node, text, code);
+  closedFenceByNode.set(node, closed);
+  return closed;
+}
 // A quote card is a block. These say nothing else shares its paragraph or list item on that side.
 const LIST_MARKER = String.raw`(?:[-*+]|\d+[.)])[ \t]+`;
 const CITATION_LEADS_BLOCK = new RegExp(
@@ -949,9 +969,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const reveal = use(StreamingTailContext);
     const [selectionHeld, setSelectionHeld] = React.useState(false);
     const rendered = renderSkillInlineMarkdownChildren(children, skills, threadRef);
-    const plain = node?.children.length === 1 && node.children[0]?.type === "text" &&
+    // Only the streaming tail (or a selection it still holds) can fade words; a finalized paragraph skips the check.
+    const plain = (reveal || selectionHeld) && node?.children.length === 1 && node.children[0]?.type === "text" &&
       typeof children === "string" && rendered === children && source.trim() === children;
-    return <p {...props}>{(reveal || selectionHeld) && plain ? <StreamingWordReveal text={children} active={reveal} onSelectionHoldChange={setSelectionHeld} /> : rendered}</p>;
+    return <p {...props}>{plain ? <StreamingWordReveal text={children} active={reveal} onSelectionHoldChange={setSelectionHeld} /> : rendered}</p>;
   },
   blockquote: function MarkdownBlockquote({ node: _node, children, ...props }) {
     const alertKind = String((props as Record<string, unknown>)["data-alert"] ?? "");
@@ -1578,6 +1599,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
     const blockIndex = use(ChatMarkdownBlockIndexContext);
+    const blockOffset = use(ChatMarkdownBlockOffsetContext);
     const visualScopeFromContext = use(ChatMarkdownVisualScopeContext);
     const codeBlock = extractCodeBlock(children);
     if (!codeBlock) {
@@ -1589,7 +1611,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       language === "math" &&
       (!isStreaming ||
         mathKind(codeBlock.className) === "display" ||
-        isClosedCodeFence(node, text, codeBlock.code))
+        closedCodeFence(node, text, codeBlock.code))
     ) {
       return <MarkdownMath tex={codeBlock.code} display focusable={!inline} />;
     }
@@ -1618,7 +1640,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     );
     const languageLower = language.toLowerCase();
     if (languageLower === "chart-json" && !inline) {
-      const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
+      const isFinal = !isStreaming || closedCodeFence(node, text, codeBlock.code);
       return (
         <RenderErrorBoundary resetKeys={[codeBlock.code, isFinal]} fallback={highlightedCode}>
           <ChartJsonCard
@@ -1632,17 +1654,18 @@ const CHAT_MARKDOWN_COMPONENTS = {
     }
     if (languageLower === "live-html" && !inline) {
       const { mode, title, compact } = parseLiveHtmlFenceMeta(fenceMeta);
-      const isFinal = !isStreaming || isClosedCodeFence(node, text, codeBlock.code);
-      const offset = node?.position?.start.offset ?? 0;
+      const isFinal = !isStreaming || closedCodeFence(node, text, codeBlock.code);
+      // Offsets in the whole message, so a split message (streaming) and a whole one give a visual the same id.
+      const offset = blockOffset + (node?.position?.start.offset ?? 0);
       const parsedOrdinal = node?.properties?.["data-live-html-ordinal"];
       const visualOrdinal = typeof parsedOrdinal === "string" ? parsedOrdinal : String(offset);
       const visualScope = streamingId === undefined ? visualScopeFromContext : undefined;
       const visualId =
         streamingId !== undefined
-          ? `live-html:${streamingId}:${blockIndex}:${offset}`
+          ? `live-html:${streamingId}:0:${offset}`
           : visualScope !== undefined
             ? `live-html:${visualScope}:${blockIndex}:f${visualOrdinal}`
-            : `live-html:${threadRef?.threadId ?? "inline"}:${blockIndex}:${offset}`;
+            : `live-html:${threadRef?.threadId ?? "inline"}:0:${offset}`;
       return (
         <RenderErrorBoundary
           resetKeys={[visualId, isFinal]}
@@ -1668,7 +1691,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           code={codeBlock.code}
           fenceTitle={fenceTitle}
           theme={resolvedTheme}
-          isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}
+          isStreaming={isStreaming && !closedCodeFence(node, text, codeBlock.code)}
           onExpand={(src) => expandMedia({ images: [{ src, name: "Mermaid diagram" }], index: 0 })}
         >
           {highlightedCode}
@@ -1682,7 +1705,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         fenceTitle={fenceTitle}
         theme={resolvedTheme}
         onRunShellCommand={
-          onRunShellCommand && !isStreaming && isClosedCodeFence(node, text, codeBlock.code)
+          onRunShellCommand && !isStreaming && closedCodeFence(node, text, codeBlock.code)
             ? onRunShellCommand
             : undefined
         }
@@ -1722,6 +1745,24 @@ function markdownRenderer(remarkPlugins: PluggableList, rehypePlugins: Pluggable
   }
   return renderer;
 }
+const PREWARM_MARKDOWN = [
+  "## Prewarm",
+  "A **short** answer with `inline code`, a [link](https://example.com) and a list:",
+  "- one\n- two",
+  "```ts\nconst prewarm = 1;\n```",
+].join("\n\n");
+/**
+ * PRD Part 5-02 §2.6 (H2-#10): parses a small answer with the plugin set an assistant answer uses (line breaks, and
+ * math when it is on) through the shared renderer, and creates the shared syntax highlighter, once, in idle time after
+ * the first frame (markdownPrewarm.ts), so the first thread opened does not pay their start-up. The sample's element is
+ * not cached. The highlighter holds no lease: the P14-6 reclaim still frees it when nothing uses it for 30 s.
+ */
+export async function prewarmChatMarkdown(): Promise<void> {
+  const plugins = CHAT_MARKDOWN_REMARK_PLUGIN_SETS[getClientSettings().mathRenderingEnabled ? "mathBreaks" : "breaks"];
+  markdownRenderer(plugins, CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS)(PREWARM_MARKDOWN);
+  const highlighter = await getSyntaxHighlighterPromise("typescript");
+  highlighter.codeToHtml("const prewarm = 1;", { lang: "typescript", theme: resolveDiffThemeName("dark") });
+}
 const MarkdownSource = memo(function MarkdownSource({
   text,
   remarkPlugins,
@@ -1742,6 +1783,8 @@ const MarkdownSource = memo(function MarkdownSource({
   // oxlint-disable-next-line goat/react-effect-budget -- Cache only after React commits the render.
   useEffect(() => {
     if (shared && cache) render.remember(text, element);
+    // The streaming tail changed on screen: a motion delta, so ambient motion does not rest mid-answer.
+    else markMotionDelta();
   }, [render, text, element, shared, cache]);
   return <ChatMarkdownTextContext value={text}>{element}</ChatMarkdownTextContext>;
 }, sameMarkdownSource);
@@ -1767,10 +1810,18 @@ function ChatMarkdown({
   const [streamSession, setStreamSession] = useState<{
     readonly streamingId: string | undefined;
     readonly active: boolean;
-  }>(() => ({ streamingId: props.streamingId, active: props.isStreaming === true }));
+  }>(() => ({
+    streamingId: props.streamingId,
+    // H2-#10: a reply that streamed earlier in this session mounts again (thread switch, scroll back) with the
+    // blocks its stream parsed and cached, instead of parsing its whole text again.
+    active: props.isStreaming === true || streamedThisSession(props.streamingId),
+  }));
   const sameStreamSession = streamSession.streamingId === props.streamingId;
   if (!sameStreamSession) {
-    setStreamSession({ streamingId: props.streamingId, active: props.isStreaming === true });
+    setStreamSession({
+      streamingId: props.streamingId,
+      active: props.isStreaming === true || streamedThisSession(props.streamingId),
+    });
   } else if (props.isStreaming === true && !streamSession.active) {
     setStreamSession({ streamingId: props.streamingId, active: true });
   }
@@ -1855,12 +1906,19 @@ function ChatMarkdown({
         extraRemarkPlugins,
       );
   const blocks = streamingBlocks ?? [text];
+  // Blocks are consecutive slices of the text: each starts where the ones before it end.
+  const blockStarts: number[] = [];
+  for (let index = 0, start = 0; index < blocks.length; index += 1) {
+    blockStarts.push(start);
+    start += (blocks[index] ?? "").length;
+  }
   const content = (
     <ChatMarkdownRendererContext value={componentState}>
       <MarkdownEnvironmentContext value={componentState.environmentId}>
         {blocks.map((source, index) => (
           // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
           <ChatMarkdownBlockIndexContext key={index} value={index}>
+            <ChatMarkdownBlockOffsetContext value={blockStarts[index] ?? 0}>
             <StreamingTailContext value={revealStreamingTail && props.isStreaming === true && streamingBlocks !== null && index === blocks.length - 1}>
             <MarkdownSource
               text={source}
@@ -1875,6 +1933,7 @@ function ChatMarkdown({
               cache={!props.isStreaming || index < blocks.length - 1}
             />
             </StreamingTailContext>
+            </ChatMarkdownBlockOffsetContext>
           </ChatMarkdownBlockIndexContext>
         ))}
       </MarkdownEnvironmentContext>

@@ -1,0 +1,158 @@
+{
+  "$defs": {
+    "SkillApprovalScope": {
+      "description": "Ownership scope of a proposed skill file mutation.",
+      "enum": [
+        "bot_local",
+        "workspace",
+        "user"
+      ],
+      "type": "string"
+    },
+    "SkillDiffLine": {
+      "description": "One rendered line in a structured skill modification diff hunk.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/SkillDiffLineKind"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SkillDiffLineKind": {
+      "description": "Line classification inside a [`SkillUnifiedHunk`].",
+      "enum": [
+        "context",
+        "deletion",
+        "addition"
+      ],
+      "type": "string"
+    },
+    "SkillMutationOperation": {
+      "description": "Mutation kind gated by the skill modification approval card.",
+      "enum": [
+        "create",
+        "modify",
+        "delete",
+        "rename"
+      ],
+      "type": "string"
+    },
+    "SkillUnifiedHunk": {
+      "description": "One structured unified diff hunk displayed on the Skill Modification Diff Proposal Card.",
+      "properties": {
+        "header": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/SkillDiffLine"
+          },
+          "type": "array"
+        },
+        "newCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "newStart": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "oldCount": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "oldStart": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "oldStart",
+        "oldCount",
+        "newStart",
+        "newCount",
+        "lines"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Structured Skill Modification Diff Proposal Card payload (`[P0 H4-#7]`).",
+  "properties": {
+    "alwaysAllowForbidden": {
+      "const": true
+    },
+    "baseContentSha256": {
+      "type": "string"
+    },
+    "decisionToken": {
+      "type": "string"
+    },
+    "isBinary": {
+      "description": "`true` when either side is not UTF-8 text; `unified_hunks` is then empty.",
+      "type": "boolean"
+    },
+    "operation": {
+      "$ref": "#/$defs/SkillMutationOperation"
+    },
+    "previousPath": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "proposalId": {
+      "type": "string"
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scope": {
+      "$ref": "#/$defs/SkillApprovalScope"
+    },
+    "targetPath": {
+      "type": "string"
+    },
+    "unifiedHunks": {
+      "items": {
+        "$ref": "#/$defs/SkillUnifiedHunk"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "proposalId",
+    "decisionToken",
+    "scope",
+    "operation",
+    "targetPath",
+    "baseContentSha256",
+    "unifiedHunks",
+    "isBinary",
+    "alwaysAllowForbidden"
+  ],
+  "title": "SkillModificationProposal",
+  "type": "object"
+}

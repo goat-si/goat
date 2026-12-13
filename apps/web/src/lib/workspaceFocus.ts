@@ -450,9 +450,3 @@ export function moveWorkspaceFocus(direction: 1 | -1, fromArea?: string): boolea
 export function requestWorkspaceFocus(target: WorkspaceFocusTarget) {
   controller?.request(target);
 }
-
-export function requestWorkspaceContentFocus() {
-  // Resolve after the layout commits: closing a maximized panel makes the
-  // composer available again, while hiding a sidebar may leave only the panel.
-  requestWorkspaceFocus({ area: "content" });
-}

@@ -139,10 +139,6 @@ const STATUS_LABELS: Readonly<Record<string, string>> = {
   stopped: "Stopped",
 };
 
-export function formatThreadStatusLabel(status: string): string {
-  return STATUS_LABELS[status] ?? status.replace(/_/g, " ");
-}
-
 /** Lowercases, strips diacritics, and normalizes whitespace for forgiving search matching. */
 export function normalizeSearchText(input: string): string {
   return input
@@ -218,49 +214,6 @@ export function fuzzyScore(query: string, candidate: string): number | null {
     total += s;
   }
   return fullScore !== null ? Math.max(fullScore + 40, total) : total;
-}
-
-export interface WeightedField {
-  readonly text: string | null | undefined;
-  readonly weight: number;
-}
-
-/** Scores a query across weighted fields, allowing multi-token queries to span fields. */
-export function scoreFields(query: string, fields: ReadonlyArray<WeightedField>): number | null {
-  const normQuery = normalizeSearchText(query);
-  if (!normQuery) return 0;
-
-  let bestSingle: number | null = null;
-  const normalizedFields: Array<{ readonly norm: string; readonly weight: number }> = [];
-  for (const field of fields) {
-    if (!field.text) continue;
-    const norm = normalizeSearchText(field.text);
-    if (!norm) continue;
-    normalizedFields.push({ norm, weight: field.weight });
-    const s = fuzzyScore(normQuery, norm);
-    if (s !== null) {
-      const weighted = Math.round(s * field.weight);
-      if (bestSingle === null || weighted > bestSingle) bestSingle = weighted;
-    }
-  }
-  if (bestSingle !== null) return bestSingle;
-
-  const tokens = normQuery.split(" ");
-  if (tokens.length <= 1) return null;
-  let combined = 0;
-  for (const token of tokens) {
-    let tokenBest: number | null = null;
-    for (const field of normalizedFields) {
-      const s = scoreToken(token, field.norm);
-      if (s !== null) {
-        const weighted = Math.round(s * field.weight);
-        if (tokenBest === null || weighted > tokenBest) tokenBest = weighted;
-      }
-    }
-    if (tokenBest === null) return null;
-    combined += tokenBest;
-  }
-  return combined;
 }
 
 const hostSearcherCache = new WeakMap<

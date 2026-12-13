@@ -1,0 +1,8 @@
+{
+  "proposalId": "skp_0123456789abcdef0123456789abcdef",
+  "decisionToken": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "baseContentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "decision": "approve_once",
+  "actor": "user:owner",
+  "comment": "Looks right."
+}

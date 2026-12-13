@@ -1,5 +1,5 @@
 import "./motion.css";
-import { MOTION_TOKENS } from "@goat2/client/motion";
+import { MOTION_TOKENS } from "@goat2/motion";
 import { useEffect, useState, type ReactNode, type TransitionEvent } from "react";
 import { isDocumentReducedMotion } from "./motionClock.ts";
 

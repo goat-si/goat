@@ -104,27 +104,10 @@ fn private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Writes `bytes` to `path` through a new temporary file in the same folder and a rename.
+/// Writes `bytes` to `path` through a durable 0600 temporary file, explicit fsync, atomic rename,
+/// and parent directory sync.
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| io::Error::other("no parent folder"))?;
-    let temp = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        io::Write::write_all(&mut options.open(&temp)?, bytes)?;
-        fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    goat2_host_kit::durable_fs::write_file_atomic_with_mode(path, bytes, 0o600)
 }
 
 fn remove_dir(dir: &Path) -> io::Result<()> {

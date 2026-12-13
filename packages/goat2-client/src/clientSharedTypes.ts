@@ -119,7 +119,7 @@ export interface AgentCursorFrameEvent {
   readonly subId: string;
   readonly machine?: MachineRef | undefined;
 }
-export type VcsAnswer = FrameOf<HostFrame, "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "error">;
+export type VcsAnswer = FrameOf<HostFrame, "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "checkpoint_restore" | "checkpoint_redo" | "error">;
 export type LiveViewControlListener = (control: LiveViewControlState) => void;
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {

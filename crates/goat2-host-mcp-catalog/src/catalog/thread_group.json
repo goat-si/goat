@@ -193,6 +193,15 @@
         "threadId": {
           "type": "string",
           "minLength": 1
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
         }
       },
       "required": [],
@@ -206,7 +215,7 @@
         }
       }
     ],
-    "guide": "Each group names its members by machineId and threadId; read a member's progress with thread.status (host for another machine).",
+    "guide": "Each group names its members by machineId and threadId; read a member's progress with thread.status (host for another machine). Paginate with cursor and limit (default 64, max 256) while hasMore is true.",
     "annotations": {
       "title": "List thread groups",
       "openWorldHint": false,
@@ -428,6 +437,7 @@
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "thread",
+    "hostRoutable": true,
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "thread.status",
@@ -450,6 +460,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -476,7 +490,7 @@
         }
       }
     ],
-    "guide": "The target must be a thread this thread launched on this machine (as for thread.stop); a thread on another machine is stopped with thread.interrupt, stopCascade and host. With runId only that run is stopped: a thread already on another run is left alone and answers already_stopped. status is stopped, already_stopped (nothing ran; a repeat is safe) or pending (the thread did not take the stop within 15 s; it runs when the thread takes it). The engine gets its hard teardown (ACP agents: TERM, then KILL within 300 ms; others: shutdown, then the process group is killed after 3 s). Resume the held queue with queue.resume. Every call writes one audit line (audit in the result).",
+    "guide": "The target must be a thread this thread launched on this machine or on another mesh machine named by host (subject to the caller's runtime-mode ceiling). With runId only that run is stopped: a thread already on another run is left alone and answers already_stopped. status is stopped, already_stopped (nothing ran; a repeat is safe) or pending (the thread did not take the stop within 15 s; it runs when the thread takes it). The engine gets its hard teardown (ACP agents: TERM, then KILL within 300 ms; others: shutdown, then the process group is killed after 3 s). Resume the held queue with queue.resume. Every call writes one audit line (audit in the result).",
     "annotations": {
       "title": "Force stop a thread",
       "idempotentHint": true,
@@ -485,7 +499,8 @@
     "parameters": {
       "threadId": "The thread to stop.",
       "runId": "Stop only this run.",
-      "reason": "Why, recorded on the run and in the audit."
+      "reason": "Why, recorded on the run and in the audit.",
+      "host": "Optional mesh machine name or node id when force-stopping a remote thread over Pen 2."
     }
   }
 ]

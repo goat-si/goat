@@ -46,11 +46,6 @@ function matchesRefEnvironment(ref: ScopedThreadRef, card: ThreadCard): boolean 
   return ref.environmentId === GOAT2_ENVIRONMENT_ID || cardEnvironmentId(card) === ref.environmentId;
 }
 
-export function useThreadRefs(): ReadonlyArray<ScopedThreadRef> {
-  const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
-  return Object.values(cards).map((card) => scopeThreadRef(cardEnvironmentId(card), ThreadId.make(card.id)));
-}
-
 /** Checks only the given scoped thread keys against HostState.cards (`O(candidateKeys.length)` instead of scanning
  * all 500-1,000 cards on every card_changed). Returns a stable empty array when no candidates exist. */
 export function useExistingServerThreadKeys(candidateKeys: ReadonlyArray<string>): ReadonlyArray<string> {

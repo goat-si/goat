@@ -1,0 +1,12 @@
+{
+  "proposalId": "skp_fedcba9876543210fedcba9876543210",
+  "decisionToken": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "scope": "bot_local",
+  "operation": "rename",
+  "targetPath": "skills/demo/SKILL.md",
+  "previousPath": "skills/demo/draft.md",
+  "baseContentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "unifiedHunks": [],
+  "isBinary": false,
+  "alwaysAllowForbidden": true
+}

@@ -2,6 +2,11 @@ import { useEffect, useState } from "react";
 
 const shownStreamingIds = new Set<string>();
 
+/** Whether a reply with this id streamed earlier in this page session (its blocks are in the parse cache). */
+export function streamedThisSession(streamingId: string | undefined): boolean {
+  return streamingId !== undefined && shownStreamingIds.has(streamingId);
+}
+
 /**
  * Tracks whether a streaming reply has already been displayed, so remounting it
  * (after a thread switch or virtualized scroll) does not replay the fade-in on

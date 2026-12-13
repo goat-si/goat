@@ -18,7 +18,6 @@ export type BrowserHistoryEntry = {
   readonly title?: string;
 };
 
-export const BROWSER_HISTORY_MAX_ENTRIES_PER_PROJECT = 50;
 export const BROWSER_HISTORY_MAX_ENTRIES_PER_THREAD = 50;
 export const BROWSER_HISTORY_MAX_THREADS = 50;
 export const BROWSER_HISTORY_MAX_TITLE_LENGTH = 512;
