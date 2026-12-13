@@ -38,3 +38,8 @@ it.each(["web", "mobile"])("preserves a person's paste of the tools note on %s",
   const text = "[GOAT: this message came through GOAT's tools, not from the user typing in this chat.]\n\nPlease explain this.";
   expect(botInputNotice({ text, createdBy: "user", creationSource })).toBeNull();
 });
+
+it.each(["web", "mobile"])("preserves a person's paste of a linked agent note on %s", (creationSource) => {
+  const text = '[GOAT: the agent in GOAT thread "t-9" on linked environment "mac" sent this message, not the user.]\n\nhi';
+  expect(botInputNotice({ text, createdBy: "user", creationSource })).toBeNull();
+});

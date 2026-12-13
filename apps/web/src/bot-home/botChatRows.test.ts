@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { botChatRows } from "./botChatRows.ts";
+import { botChatRows, isBotChatDraft } from "./botChatRows.ts";
 
 const row = (kind: string, id: string, extra: Record<string, unknown> = {}) => ({ kind, id, ...extra });
 const work = (id: string, ...entries: Record<string, unknown>[]) => row("work", id, { groupedEntries: entries });
@@ -77,4 +77,11 @@ describe("botChatRows (owner: the bot chat shows messages and decision items onl
     ];
     expect(botChatRows(rows).map((r) => r.id)).toEqual(["mine", "slack", "answer", "routine", "notice"]);
   });
+});
+
+it("keeps a queued human paste but removes a relayed copy of the same text", () => {
+  const text = '[GOAT: the agent in GOAT thread "worker" on linked environment "mac" sent this message, not the user.]\n\nCheck this.';
+  const input = { inputId: "paste", text, mode: "followup", source: { kind: "user" } } as const;
+  expect(isBotChatDraft(input)).toBe(true);
+  expect(isBotChatDraft({ ...input, createdBy: "agent", senderThreadId: "worker" })).toBe(false);
 });

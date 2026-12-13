@@ -120,10 +120,11 @@ it("omits cross-thread inputs from bot chat", () => {
       user("report", at, "<remote_reports>report</remote_reports>"),
       { ...user("agent", at, "wake"), createdBy: "agent" },
       { ...user("sender", at, "child"), senderThreadId: ThreadId.make("child") },
-      user("peer", at, '[GOAT: the agent in GOAT thread "t-9" on linked environment "mac" sent this message, not the user.]\n\nhi'),
+      { ...user("peer", at, '[GOAT: the agent in GOAT thread "t-9" on linked environment "mac" sent this message, not the user.]\n\nhi'), creationSource: "provider" },
     ]),
     pendingInputs: [], readers: readers(),
   });
+  expect(rows.find((row) => row.kind === "event" && row.id === "peer")).toMatchObject({ text: "Update from another thread" });
   expect(rows.filter((row) => row.kind === "user").map((row) => row.id)).toEqual(["person"]);
 });
 
@@ -174,4 +175,13 @@ it("never copies a main chat answer or agent notice into a task sharing that his
   const input = { visibleTurnItems, pendingInputs: [], readers: readers() };
   expect(buildGoatBotTimeline(input).filter((row) => row.kind === "event")).toHaveLength(2);
   expect(buildGoatBotTimeline({ ...input, taskId: "unrelated" })).toEqual([]);
+});
+
+it("retains a linked-agent note verbatim when pasted by a person", () => {
+  const text = '[GOAT: the agent in GOAT thread "t-9" on linked environment "mac" sent this message, not the user.]\n\nhi';
+  const rows = buildGoatBotTimeline({
+    visibleTurnItems: rowsOf([user("paste", "2026-10-12T12:00:00Z", text)]),
+    pendingInputs: [], readers: readers(),
+  });
+  expect(rows.filter((row) => row.kind !== "day")).toMatchObject([{ kind: "user", id: "paste", text }]);
 });
