@@ -30,7 +30,6 @@ export function GeneralWorkTimeline(props: {
   const [error, setError] = useState("");
   const view = projectGeneralWork({
     kind: card.botWorkKind, state, items: props.items, runId: props.runId, now: props.now,
-    excerpt: card.latestAnswerExcerpt,
   });
   if (!view) return null;
 
@@ -79,7 +78,7 @@ export function GeneralWorkTimeline(props: {
                 {s.state === "done" ? <svg viewBox="0 0 16 16" width="16" height="16"><path d="m3 8 3 3 7-7" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" /></svg> : <span className="gw-dot" />}
               </span>
               <span className="gw-summary">
-                <span className="bh-sr-only">{s.state === "done" ? copy.completed : s.state === "upcoming" ? copy.upcoming : copy[state]} </span>
+                {s.key !== state && <span className="bh-sr-only">{s.state === "done" ? copy.completed : s.state === "upcoming" ? copy.upcoming : copy[state]} </span>}
                 {generalStepName(s, copy)}
               </span>
               {s.count > 0 && <span className="gw-count"><span className="bh-sr-only">{copy.count} </span>×{s.count}{s.elapsedMs !== null && " · " + generalElapsed(s.elapsedMs)}</span>}
@@ -104,7 +103,7 @@ export function GeneralWorkTimeline(props: {
           step.details.length ? step.details.map((detail, i) => <pre key={i}>{detail}</pre>) :
           <p>{step.label || card.title} · {step.state === "upcoming" ? copy.upcoming : step.state === "done" ? copy.completed : copy[state]}</p>
         ) : selected === "result" && result ? (
-          <div className="gw-preview"><strong>{result.files.join(", ")}</strong>{result.text}</div>
+          <div className="gw-preview"><strong>{result.files.join(", ")}</strong><div>{result.text}</div></div>
         ) : null}
         <button type="button" onClick={props.open}>{copy.details}</button>
       </dialog>

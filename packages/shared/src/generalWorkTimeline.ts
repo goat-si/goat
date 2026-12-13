@@ -1,3 +1,4 @@
+import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
 import { commandDisplayText } from "@goat2/client/work-log";
 import { resolveGoatMcpItemCall, resolveGoatMcpShippedToolId } from "./goatMcpToolPresentation.ts";
 import type { generalWorkCopy } from "./generalWorkCopy.ts";
@@ -24,6 +25,8 @@ export interface GeneralActivity {
   readonly markdown?: string;
   readonly streaming?: boolean;
   readonly input?: unknown;
+  readonly output?: unknown;
+  readonly outputMeta?: unknown;
   readonly toolName?: string | null;
   readonly fileName?: string;
   readonly pattern?: string;
@@ -69,6 +72,24 @@ function phaseOf(command: string): Phase {
   if (/^(?:rg|ag|grep|ls|find|tree|head|tail|cat|bat|curl|wget|sed|aside\s+exec)\b/iu.test(program)) return "research";
   if (/^(?:pandoc|libreoffice|soffice|wkhtmltopdf|weasyprint)\b|\.(?:pdf|docx?|pptx?|xlsx)\b/iu.test(program)) return "document";
   return "working";
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// The web log retains outputMeta. Mobile projects that same compact metadata as output.
+function writtenArtifact(item: GeneralActivity) {
+  if (item.type !== "dynamic_tool" || item.status !== "completed") return null;
+  const path = resolveGoatMcpShippedToolId(item.toolName) === "goat_call"
+    ? goatCallTarget(item.input).path : item.toolName;
+  if (typeof path !== "string" || !/(?:^artifact\.|(?:^|[._:-])goat_artifact_)(?:create|update|promote)$/u.test(path)) return null;
+  const output = item.outputMeta ?? item.output;
+  if (!record(output) || output.isError === true) return null;
+  const payload = output.status === "ok" && record(output.value) ? output.value : output;
+  const ref = payload.artifact;
+  return record(ref) && typeof ref.artifactId === "string" && typeof ref.title === "string" && ref.title.trim()
+    ? { id: ref.artifactId, title: ref.title.trim() } : null;
 }
 
 function activity(item: GeneralActivity): { phase: Phase; detail: string; report?: string } | null {
@@ -121,7 +142,6 @@ export function projectGeneralWork(input: {
   readonly runId: string | null;
   readonly items: readonly GeneralActivity[];
   readonly now: number;
-  readonly excerpt?: string | undefined;
 }) {
   if (input.kind !== "general" && input.kind !== "chore") return null;
   const { state, now } = input;
@@ -134,6 +154,7 @@ export function projectGeneralWork(input: {
   let answer = "";
   let report = "";
   const files = new Set<string>();
+  const artifacts = new Map<string, string>();
   for (const item of input.items) {
     if (!input.runId || item.runId !== input.runId) continue;
     if (item.type === "assistant_message" && !item.streaming) {
@@ -155,7 +176,9 @@ export function projectGeneralWork(input: {
       phase = undefined;
       continue;
     }
-    const action = activity(item);
+    const artifact = writtenArtifact(item);
+    if (artifact) artifacts.set(artifact.id, artifact.title);
+    const action = artifact ? { phase: "document" as const, detail: artifact.title, report: undefined } : activity(item);
     if (!action) continue;
     if (action.report) {
       report = action.detail;
@@ -210,7 +233,8 @@ export function projectGeneralWork(input: {
     }
     steps.push(node(state, state === "completed" ? "done" : "paused"));
   }
-  const text = answer || report || input.excerpt?.trim() || "";
+  for (const title of artifacts.values()) files.add(title);
+  const text = answer || report;
   const result = state === "completed" && (text || files.size) ? { text, files: [...files] } : null;
   return { steps, result };
 }

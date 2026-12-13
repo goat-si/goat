@@ -59,3 +59,15 @@ describe("general work", () => {
     expect(generalWorkCopy("ko-KR").details).toBe("세부 기록");
   });
 });
+
+it("shows only the latest saved version of a written artifact, never a read or a failed write", () => {
+  const ref = (id: string, title: string) => ({ artifact: { artifactId: id, title, version: 1 } });
+  const write = { runId: "r", type: "dynamic_tool", status: "completed", toolName: "goat_artifact_create" };
+  const view = projectGeneralWork({ kind: "general", runId: "r", now: 1000, state: "completed", items: [
+    { ...write, id: "1", outputMeta: ref("art_a", "First draft") },
+    { ...write, id: "2", toolName: "goat_call", input: { path: "artifact.update", args: {} }, output: ref("art_a", "Kyoto guide") },
+    { ...write, id: "3", toolName: "goat_artifact_read", output: ref("art_b", "Other document") },
+    { ...write, id: "4", status: "failed", output: ref("art_c", "Failed") },
+  ] });
+  expect(view?.result?.files).toEqual(["Kyoto guide"]);
+});

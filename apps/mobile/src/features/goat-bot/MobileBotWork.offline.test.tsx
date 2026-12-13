@@ -127,6 +127,8 @@ const state = vi.hoisted(() => ({
   detail: null as null | { status: string; data: boolean; error: string | null },
   messages: [] as object[],
   runs: [] as object[],
+  operate: false,
+  threadAction: vi.fn(async (_action: string, _input: unknown) => ({ _tag: "Success" })),
   life: [] as string[],
   draft: vi.fn(() => true),
   openTask: vi.fn(),
@@ -191,7 +193,7 @@ vi.mock("../../state/server", () => ({
   },
 }));
 vi.mock("../../state/entities", () => ({
-  useThreadShell: () => ({ id: "bot", projectId: "bot-project", modelSelection: null }),
+  useThreadShell: (ref: { threadId: string; environmentId: string } | null) => state.operate && ref ? { id: ref.threadId, environmentId: ref.environmentId } : ({ id: "bot", projectId: "bot-project", modelSelection: null }),
 }));
 vi.mock("@expo/ui/community/datetime-picker", () => ({
   DateTimePicker: (props: { onValueChange: (event: unknown, date: Date) => void }) => (
@@ -200,7 +202,13 @@ vi.mock("@expo/ui/community/datetime-picker", () => ({
     </button>
   ),
 }));
-vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
+vi.mock("../../state/session", () => ({ useEnvironmentScope: () => state.operate }));
+vi.mock("../../state/threads", () => ({
+  threadEnvironment: { pin: "pin", unpin: "unpin", settle: "settle", unsettle: "unsettle" },
+}));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (action: string) => (input: unknown) => state.threadAction(action, input),
+}));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({
     presentationById: new Map([
@@ -210,6 +218,8 @@ vi.mock("../../state/environments", () => ({
           serverConfig: {
             environment: {
               capabilities: {
+                threadPinning: true,
+                threadSettlement: true,
                 goatBotTaskThreads: state.taskSupported,
                 goatBotChildWork: state.childSupported,
                 goatBotMembers: state.membersSupported,
@@ -426,6 +436,7 @@ afterEach(async () => {
     detail: null,
     messages: [],
     runs: [],
+    operate: false,
     life: [],
     workRevision: null,
     hidden: [],
@@ -908,6 +919,7 @@ it("a routine's recent runs show while its computer is connected and are gone wh
 
 it("opens a GOAT 2 chore in Home before any activity and keeps its scoped thread behind Details", async () => {
   const id = "remote:mini:guide";
+  state.operate = true;
   state.rows = [
     task(id, "Prepare a travel guide"),
     decode({ kind: "coding", taskId: id, environmentId: "env", threadId: id,
@@ -918,6 +930,11 @@ it("opens a GOAT 2 chore in Home before any activity and keeps its scoped thread
   expect(container.textContent).toContain("Task started");
   expect(container.textContent).toContain("Getting ready");
   expect(button("Go to thread")).toBeUndefined();
+  await act(async () => { await import("./MobileGeneralThreadActions"); });
+  await press("Pin");
+  expect(state.threadAction).toHaveBeenCalledWith("pin", { environmentId: "env", input: { threadId: id } });
+  await press("Mark done");
+  expect(state.threadAction).toHaveBeenCalledWith("settle", { environmentId: "env", input: { threadId: id } });
   await press("Details");
   expect(state.openThread).toHaveBeenCalledWith({ environmentId: "env", id });
 });
@@ -944,4 +961,23 @@ it("keeps the active command inside the native detail sheet and closes it on Bac
   await act(async () => (back as HTMLButtonElement).click());
   expect(container.textContent).not.toContain("cat notes.txt");
   expect(button("Details")).toBeDefined();
+});
+
+it("finishes a cached running task from its live worker and ignores an older attempt", async () => {
+  state.rows = [
+    task("trip", "Plan a trip"),
+    decode({ kind: "coding", taskId: "trip", environmentId: "env", threadId: "trip",
+      title: "Plan a trip", state: "bound", workKind: "chore", lastActivityAt: at }),
+  ];
+  state.runs = [{ id: "old", status: "completed", completedAt: Date.parse(at) - 1000 }];
+  state.messages = [{ item: { id: "a", runId: "old", type: "assistant_message", text: "Old result" } }];
+  await open();
+  await press("Plan a trip");
+  expect(container.textContent).not.toContain("Old result");
+  expect(container.textContent).toContain("Getting ready");
+  state.runs = [...state.runs, { id: "fresh", status: "completed", completedAt: Date.parse(at) + 1000 }];
+  state.messages = [...state.messages, { item: { id: "b", runId: "fresh", type: "assistant_message", text: "New result" } }];
+  await press("Getting ready");
+  expect(container.textContent).toContain("New result");
+  expect(container.textContent).not.toContain("Old result");
 });

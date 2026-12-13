@@ -589,3 +589,12 @@ it("sends general task actions to the scoped machine and shows a refusal", async
     expect(host.querySelector('[role="alert"]')).not.toBeNull();
   }
 });
+
+it("does not turn a retained excerpt into a deliverable after an empty retry", () => {
+  const { transport, client, cardsSub } = setup();
+  const card = makeWorkerCard("retry", { botWorkKind: "general", status: "idle", latestRunOutcome: "completed", latestAnswerExcerpt: "Previous attempt" });
+  transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  const host = mountPanel(client, card.id);
+  expect(host.textContent).not.toContain("Previous attempt");
+  expect(host.querySelector(".gw-result")).toBeNull();
+});

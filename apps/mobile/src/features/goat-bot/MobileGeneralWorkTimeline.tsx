@@ -50,17 +50,26 @@ export function MobileGeneralWorkTimeline(props: {
   const [selection, select] = useState<{ id: string; run: string | null } | null>(null);
   const projection = Option.getOrNull(detail.data);
   const active = shell?.runtime?.activeRunId;
-  const run = active ? projection?.runs.find(r => r.id === active) : projection?.runs.at(-1);
+  // Home can lag behind the worker subscription in either direction. A finished run
+  // older than the task's latest start belongs to the previous attempt.
+  const latest = active ? projection?.runs.find(r => r.id === active) : projection?.runs.at(-1);
+  const listedLive = task.status === "running" || task.status === "dispatching" || task.status === "received";
+  const ended = generalTime(latest?.completedAt);
+  const stale = !active && ended !== null && ended < Date.parse(task.completedAt ?? task.updatedAt);
+  const run = stale && (listedLive || task.completedAt) ? undefined : latest;
   const wait = botTaskWait(row, props.chips.get(task.taskId));
   const error = detail.status === "deleted" || Option.isSome(detail.error);
+  const terminal = run?.status === "completed" || run?.status === "failed" || run?.status === "interrupted";
+  const liveRun = !terminal && (active || run?.status === "running" || run?.status === "starting");
   const state: GeneralState = !connected || error ? "unknown"
-    : wait || task.status === "waiting_input" ? "waiting"
-    : task.status === "running" || task.status === "dispatching" || task.status === "received" ? "working"
+    : wait || task.status === "waiting_input" || run?.status === "waiting" ? "waiting"
+    : liveRun ? "working"
     : task.status === "failed" || run?.status === "failed" ? "failed"
     : task.status === "cancelled" || run?.status === "interrupted" ? "stopped"
-    : task.status === "completed" && run?.status === "completed" ? "completed" : "unknown";
+    : run?.status === "completed" ? "completed"
+    : listedLive ? "working" : "unknown";
   const live = state === "working" || state === "waiting";
-  const runId = live ? active ?? (run?.status === "running" || run?.status === "waiting" ? run.id : null) : run?.id ?? null;
+  const runId = active ?? run?.id ?? null;
   const now = useSyncExternalStore(live && props.visible ? secondTick.subscribe : noTick, secondTick.getSnapshot);
   const start = generalTime(run && run.id === runId ? run.startedAt : null);
   const end = live ? now : generalTime(run?.completedAt);

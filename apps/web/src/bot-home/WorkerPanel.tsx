@@ -13,9 +13,9 @@ import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import type { LogLine, ThreadCard, TurnItem } from "../host/wire.ts";
 import { duration } from "../lib/format.ts";
 import { secondTick } from "../lib/clock.ts";
-import { V1BotMarkdown } from "../surfaces.ts";
+import { generalWorkCopy, V1BotMarkdown } from "../surfaces.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { webT } from "../i18n/index.ts";
+import { useWebLocale, webT } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { taskListState } from "./taskListState.ts";
@@ -29,8 +29,6 @@ import {
 } from "./workerStepPresentation.ts";
 import "./botHome.css";
 import { GeneralWorkTimeline } from "./GeneralWorkTimeline.tsx";
-import { generalWorkCopy } from "../surfaces.ts";
-import { useWebLocale } from "../i18n/index.ts";
 
 type Outcome = { readonly label: string; readonly detail: string | null; readonly next: string | null };
 
@@ -483,7 +481,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
       </button>
       <div id={stopNoteId} data-worker-stop-note="" className="bh-worker-note">{copy.peekStopNote}</div>
       {stopState?.error ? (
-        <div data-worker-stop-error="" role="alert" className="bh-worker-note" style={{ color: "var(--goat2-danger, #D83A3A)" }}>
+        <div data-worker-stop-error="" role="alert" className="bh-worker-note" style={{ color: "var(--goat2-danger)" }}>
           {copy.peekStopFailed.replace("{reason}", stopState.error)}
         </div>
       ) : null}
@@ -492,7 +490,9 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
 
   if (general) {
     const last = view?.lines.findLast(line => line.type === "run.finished");
-    const runId = card.status === "queued" ? null : card.activeRunId ?? t.activeRunId ?? (isRunning ? null : last?.runId ?? null);
+    const finished = last && (!card.latestRunCompletedAt || Date.parse(last.at) === Date.parse(card.latestRunCompletedAt))
+      ? last.runId : null;
+    const runId = card.status === "queued" ? null : card.activeRunId ?? t.activeRunId ?? (isRunning ? null : finished);
     const outcome = card.latestRunOutcome ?? last?.outcome;
     return frame(
       <GeneralWorkTimeline
