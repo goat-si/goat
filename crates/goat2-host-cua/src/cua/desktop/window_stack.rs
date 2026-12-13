@@ -93,6 +93,9 @@ pub struct WindowStackTarget {
     /// panel (which floats right above the bound target) is skipped without excluding the main
     /// interactive GOAT desktop app window.
     pub overlay_pid: Option<u32>,
+    /// True when the OS process inspector confirmed the target PID is still alive (used by the
+    /// off-screen `BackgroundElement` branch so exited/stale targets still fail closed).
+    pub target_pid_alive: bool,
 }
 
 /// Strictly redacted metadata for an occluding or blocking peer/excluded window.
@@ -346,10 +349,32 @@ pub fn check_desktop_target_safe(
         .find(|(_, w)| w.window_id == target.window_id && w.pid == target.pid && w.is_on_screen);
 
     // Background AX element delivery can validly address a window that is minimized or on another
-    // Space (not returned by on-screen-only OS window queries). Still fail closed if an elevated
-    // system security prompt is active anywhere on screen.
+    // Space (not returned by on-screen-only OS window queries). Still fail closed if the target
+    // PID is no longer alive, if the target is a browser whose private title cannot be verified,
+    // or if an elevated system security prompt is active anywhere on screen.
     let Some((target_pos, target_win)) = target_match else {
         if delivery_mode == DeliveryMode::BackgroundElement {
+            if !target.target_pid_alive {
+                return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
+                    code: "target_missing",
+                    detail: "target_pid_not_alive",
+                    message: "The target process is no longer running; nothing was sent.",
+                    next_step: "Re-launch or re-bind the target application before acting again.",
+                    redacted_occluder: None,
+                });
+            }
+            if target.private_mode_enabled
+                && !target.helper_verifies_private_titles
+                && is_browser_bundle(target.bundle_id.as_deref())
+            {
+                return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
+                    code: "window_stack_unverified",
+                    detail: "browser_title_unreadable",
+                    message: "Could not verify whether this off-screen browser window is private; desktop input was refused.",
+                    next_step: "Bring the browser window on screen and ensure Screen Recording permission is granted.",
+                    redacted_occluder: None,
+                });
+            }
             for win in live_windows {
                 if !win.is_on_screen || win.layer <= 0 || is_overlay(win) {
                     continue;
@@ -457,9 +482,26 @@ pub fn check_desktop_target_safe(
         .collect();
 
     let center_point = rect_center(target_win.bounds);
-    let frontmost_window_id = live_windows
+    let is_visible_normal_candidate = |w: &LiveWindowRecord| -> bool {
+        w.is_on_screen
+            && w.alpha.is_finite()
+            && w.alpha > 0.01
+            && !is_overlay(w)
+            && w.bounds.w.is_finite()
+            && w.bounds.h.is_finite()
+            && w.bounds.w > 0.0
+            && w.bounds.h > 0.0
+    };
+    let frontmost_any_layer_id = live_windows
         .iter()
-        .find(|w| w.is_on_screen && w.layer >= 0 && w.alpha > 0.01 && !is_overlay(w))
+        .find(|w| w.layer >= 0 && is_visible_normal_candidate(w))
+        .map(|w| w.window_id);
+    // On macOS, Menubar (layer 24), Control Center (layer 25), and Dock (layer 20) always precede
+    // normal (layer 0) app windows in CGWindowListCopyWindowInfo; compute the frontmost window on
+    // the target's own layer so `is_frontmost` remains accurate for layer-0 apps.
+    let frontmost_target_layer_id = live_windows
+        .iter()
+        .find(|w| w.layer == target_win.layer && is_visible_normal_candidate(w))
         .map(|w| w.window_id);
 
     // For all delivery modes: an elevated excluded security prompt (layer > 0, e.g.
@@ -475,7 +517,9 @@ pub fn check_desktop_target_safe(
             target.private_mode_enabled,
             target.helper_verifies_private_titles,
         );
-        let is_frontmost = frontmost_window_id == Some(front.window_id) || front.z_order == 0;
+        let is_frontmost = frontmost_target_layer_id == Some(front.window_id)
+            || frontmost_any_layer_id == Some(front.window_id)
+            || front.z_order == 0;
 
         let covers_center =
             center_point.is_some_and(|(cx, cy)| rect_contains_point(front.bounds, cx, cy));
@@ -610,11 +654,18 @@ pub fn check_desktop_target_safe(
 
 /// Resolves absolute screen points to verify for a desktop input (including drag start, midpoint,
 /// and end so composite drags re-verify across the entire trajectory).
+///
+/// Coordinate space handling:
+/// - `coordinate_space == "window_points"`: window-relative points offset by `window_basis` / `window_bounds`.
+/// - `snapshot_id` present (Windows/Linux screenshot pixel targets): scaled from `screenshot_pixels`
+///   into `window_bounds` and offset by window origin (matching `input_reply.rs`).
+/// - Otherwise: coordinates are already in global screen coordinates (never double-offset).
 pub fn resolve_screen_points_for_input(
     tool: &str,
     forwarded: &Map<String, Value>,
     window_point: Option<(f64, f64)>,
     window_bounds: Option<Rect>,
+    screenshot_pixels: Option<(f64, f64)>,
 ) -> (DeliveryMode, Vec<(f64, f64)>) {
     let explicit_foreground = forwarded
         .get("delivery")
@@ -648,6 +699,10 @@ pub fn resolve_screen_points_for_input(
 
     let is_window_points =
         forwarded.get("coordinate_space").and_then(Value::as_str) == Some("window_points");
+    let has_snapshot_id = forwarded
+        .get("snapshot_id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
     let origin = forwarded
         .get("window_basis")
         .and_then(|v| {
@@ -664,8 +719,28 @@ pub fn resolve_screen_points_for_input(
         if is_window_points {
             let (ox, oy) = origin?;
             Some((ox + wx, oy + wy))
+        } else if has_snapshot_id {
+            if let (Some(bounds), Some((pw, ph))) = (window_bounds, screenshot_pixels)
+                && bounds.x.is_finite()
+                && bounds.y.is_finite()
+                && bounds.w.is_finite()
+                && bounds.h.is_finite()
+                && bounds.w > 0.0
+                && bounds.h > 0.0
+                && pw.is_finite()
+                && ph.is_finite()
+                && pw > 0.0
+                && ph > 0.0
+            {
+                return Some((
+                    bounds.x + (wx / pw) * bounds.w,
+                    bounds.y + (wy / ph) * bounds.h,
+                ));
+            }
+            let (ox, oy) = origin?;
+            Some((ox + wx, oy + wy))
         } else {
-            // Coordinates not tagged `coordinate_space: "window_points"` are already in global
+            // Coordinates not tagged `window_points` or `snapshot_id` are already in global
             // screen coordinates; never double-offset by the window origin.
             Some((wx, wy))
         }

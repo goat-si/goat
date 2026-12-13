@@ -69,6 +69,16 @@ impl CuaAppEngine {
                 "Bind the window again before acting.",
             ));
         };
+        let target_pid_alive = {
+            #[cfg(target_os = "macos")]
+            {
+                inspect_live_pid(pid32).is_some()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                true
+            }
+        };
         let target = WindowStackTarget {
             pid: pid32,
             window_id: bound.window_id,
@@ -86,6 +96,7 @@ impl CuaAppEngine {
                 .as_ref()
                 .and_then(|d| d.helper())
                 .map(|h| h.pid),
+            target_pid_alive,
         };
         let probe = self
             .window_stack_probe
@@ -96,11 +107,17 @@ impl CuaAppEngine {
             WindowStackProbeResult::Live(live_windows) => {
                 let empty = Map::new();
                 let fwd_map = forwarded.as_object().unwrap_or(&empty);
+                let screenshot_pixels = bound
+                    .latest_screenshot
+                    .as_ref()
+                    .filter(|s| s.pixel_width > 0.0 && s.pixel_height > 0.0)
+                    .map(|s| (s.pixel_width, s.pixel_height));
                 let (delivery_mode, points) = resolve_screen_points_for_input(
                     tool,
                     fwd_map,
                     window_point,
                     bound.window_bounds.or(bound.frames_basis),
+                    screenshot_pixels,
                 );
                 check_desktop_target_safe(&target, delivery_mode, &live_windows, &points, &[])
             }

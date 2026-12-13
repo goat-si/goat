@@ -203,11 +203,16 @@ pub(super) mod macos {
         }
     }
 
-    fn is_goat_overlay_bundle(bundle_id: Option<&str>) -> bool {
-        bundle_id.is_some_and(|b| {
-            let lower = b.to_ascii_lowercase();
-            lower.starts_with("si.goat.goat2") && lower.ends_with(".computer-use")
-        })
+    fn is_goat_overlay_bundle(bundle_id: Option<&str>, is_host_owned: bool) -> bool {
+        is_host_owned
+            && bundle_id.is_some_and(|b| {
+                matches!(
+                    b.to_ascii_lowercase().as_str(),
+                    "si.goat.goat2.computer-use"
+                        | "si.goat.goat2.dev.computer-use"
+                        | "si.goat.goat2.nightly.computer-use"
+                )
+            })
     }
 
     #[derive(Clone)]
@@ -322,7 +327,8 @@ pub(super) mod macos {
                                 .as_deref()
                                 .and_then(fallback_bundle_from_owner_name)
                         });
-                    let is_goat_overlay = is_goat_overlay_bundle(bundle_id.as_deref());
+                    let is_goat_overlay =
+                        is_goat_overlay_bundle(bundle_id.as_deref(), is_host_owned);
                     CachedPidMeta {
                         is_host_owned,
                         bundle_id,

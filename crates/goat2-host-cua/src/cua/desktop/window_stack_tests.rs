@@ -42,6 +42,7 @@ fn target(pid: u32, window_id: u64, bundle_id: Option<&str>) -> WindowStackTarge
         secure_input_active: false,
         helper_verifies_private_titles: false,
         overlay_pid: None,
+        target_pid_alive: true,
     }
 }
 
@@ -312,7 +313,7 @@ fn composite_drag_resolves_start_midpoint_and_end_screen_points() {
         "window_basis": { "x": 100.0, "y": 50.0, "w": 500.0, "h": 400.0 }
     });
     let (mode, pts) =
-        resolve_screen_points_for_input("drag", args.as_object().unwrap(), None, None);
+        resolve_screen_points_for_input("drag", args.as_object().unwrap(), None, None, None);
     assert_eq!(mode, DeliveryMode::CoordinateOrForeground);
     assert_eq!(pts, vec![(110.0, 70.0), (160.0, 170.0), (210.0, 270.0)]);
 }
@@ -433,12 +434,28 @@ fn global_screen_coords_are_not_double_offset_and_debug_redacts_foreign_pid() {
         h: 400.0,
     });
     let (mode, pts) =
-        resolve_screen_points_for_input("click", args.as_object().unwrap(), None, bounds);
+        resolve_screen_points_for_input("click", args.as_object().unwrap(), None, bounds, None);
     assert_eq!(mode, DeliveryMode::CoordinateOrForeground);
     assert_eq!(
         pts,
         vec![(250.0, 180.0)],
         "global screen coordinates must NOT be double-offset by window origin"
+    );
+
+    // Screenshot pixel coordinates (Windows/Linux `snapshot_id` path) MUST scale into window bounds + origin.
+    let win_shot_args = json!({ "x": 500.0, "y": 400.0, "snapshot_id": "snap-1" });
+    let (shot_mode, shot_pts) = resolve_screen_points_for_input(
+        "click",
+        win_shot_args.as_object().unwrap(),
+        None,
+        bounds,
+        Some((1000.0, 800.0)),
+    );
+    assert_eq!(shot_mode, DeliveryMode::CoordinateOrForeground);
+    assert_eq!(
+        shot_pts,
+        vec![(350.0, 250.0)],
+        "screenshot pixels (500/1000, 400/800) must map to (100 + 250, 50 + 200)"
     );
 
     let secret_win = win(
@@ -498,7 +515,8 @@ fn same_app_popover_and_offscreen_background_element_are_allowed() {
         "non-private same-app popover/menu must not be blocked as a foreign occluder"
     );
 
-    // Off-screen target window still permits BackgroundElement when no security prompt is active.
+    // Off-screen target window still permits BackgroundElement when no security prompt is active
+    // and target PID is alive and not an unverified browser.
     let other = win(
         20,
         200,
@@ -509,9 +527,42 @@ fn same_app_popover_and_offscreen_background_element_are_allowed() {
         0,
     );
     assert_eq!(
-        check_desktop_target_safe(&t, DeliveryMode::BackgroundElement, &[other], &[], &[]),
+        check_desktop_target_safe(
+            &t,
+            DeliveryMode::BackgroundElement,
+            std::slice::from_ref(&other),
+            &[],
+            &[]
+        ),
         DesktopTargetSafetyOutcome::Safe
     );
+
+    // Off-screen BackgroundElement MUST still fail closed when target PID is dead/exited.
+    let mut dead_target = t.clone();
+    dead_target.target_pid_alive = false;
+    assert!(matches!(
+        check_desktop_target_safe(
+            &dead_target,
+            DeliveryMode::BackgroundElement,
+            std::slice::from_ref(&other),
+            &[],
+            &[]
+        ),
+        DesktopTargetSafetyOutcome::Unsafe(ref r) if r.code == "target_missing"
+    ));
+
+    // Off-screen BackgroundElement MUST still fail closed for a browser when private mode is on.
+    let offscreen_browser = target(100, 10, Some("com.google.Chrome"));
+    assert!(matches!(
+        check_desktop_target_safe(
+            &offscreen_browser,
+            DeliveryMode::BackgroundElement,
+            &[other],
+            &[],
+            &[]
+        ),
+        DesktopTargetSafetyOutcome::Unsafe(ref r) if r.code == "window_stack_unverified"
+    ));
 }
 
 #[cfg(target_os = "macos")]
@@ -525,4 +576,110 @@ fn macos_probe_resolves_system_app_bundle_id_via_public_corefoundation() {
             Some("com.apple.TextEdit")
         );
     }
+}
+
+#[test]
+fn keyboard_mode_blocks_frontmost_layer0_excluded_or_private_even_below_macos_menubar_chrome() {
+    let menubar = win(
+        1001,
+        10,
+        Some("com.apple.WindowServer"),
+        Some("Menubar"),
+        (0.0, 0.0, 1440.0, 24.0),
+        24,
+        0,
+    );
+    let control_center = win(
+        1002,
+        11,
+        Some("com.apple.controlcenter"),
+        Some("Control Center"),
+        (1100.0, 0.0, 340.0, 24.0),
+        25,
+        1,
+    );
+    let target_w = win(
+        10,
+        100,
+        Some("com.apple.Notes"),
+        Some("Notes"),
+        (0.0, 100.0, 600.0, 500.0),
+        0,
+        3,
+    );
+    let t = target(100, 10, Some("com.apple.Notes"));
+
+    // 1. Side-by-side frontmost layer-0 1Password window MUST block Keyboard.
+    let one_pw = win(
+        200,
+        200,
+        Some("com.1password.1password"),
+        Some("Vault"),
+        (700.0, 100.0, 500.0, 500.0),
+        0,
+        2,
+    );
+    assert!(matches!(
+        check_desktop_target_safe(
+            &t,
+            DeliveryMode::Keyboard,
+            &[
+                menubar.clone(),
+                control_center.clone(),
+                one_pw,
+                target_w.clone()
+            ],
+            &[],
+            &[],
+        ),
+        DesktopTargetSafetyOutcome::Unsafe(ref r) if r.code == "app_excluded"
+    ));
+
+    // 2. Frontmost layer-0 main GOAT desktop app window MUST block Keyboard even below Menubar.
+    let mut goat_app = win(
+        201,
+        201,
+        Some("si.goat.goat2"),
+        Some("GOAT 2"),
+        (0.0, 100.0, 600.0, 500.0),
+        0,
+        2,
+    );
+    goat_app.is_host_owned = true;
+    assert!(matches!(
+        check_desktop_target_safe(
+            &t,
+            DeliveryMode::Keyboard,
+            &[
+                menubar.clone(),
+                control_center.clone(),
+                goat_app,
+                target_w.clone()
+            ],
+            &[],
+            &[],
+        ),
+        DesktopTargetSafetyOutcome::Unsafe(ref r) if r.code == "app_excluded"
+    ));
+
+    // 3. Side-by-side frontmost layer-0 Safari Private Browsing window MUST block Keyboard.
+    let safari_priv = win(
+        202,
+        202,
+        Some("com.apple.Safari"),
+        Some("Bank — Private Browsing"),
+        (700.0, 100.0, 500.0, 500.0),
+        0,
+        2,
+    );
+    assert!(matches!(
+        check_desktop_target_safe(
+            &t,
+            DeliveryMode::Keyboard,
+            &[menubar, control_center, safari_priv, target_w],
+            &[],
+            &[],
+        ),
+        DesktopTargetSafetyOutcome::Unsafe(ref r) if r.code == "private_surface"
+    ));
 }
