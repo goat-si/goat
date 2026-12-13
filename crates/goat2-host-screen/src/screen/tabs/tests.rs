@@ -5192,6 +5192,92 @@ fn render_element_body_shows_an_empty_fields_placeholder_after_its_name() {
     );
 }
 
+#[test]
+fn render_element_body_places_state_tokens_before_element_label_for_truncation_safety() {
+    let disabled_btn = json!({
+        "role": "button",
+        "name": "Submit Order",
+        "states": ["disabled"]
+    });
+    let rendered = super::render_element_body(&disabled_btn);
+    assert_eq!(rendered, "button [disabled] \"Submit Order\"");
+
+    let checked_box = json!({
+        "role": "checkbox",
+        "name": "A very long label that could be truncated under tight observation budgets",
+        "states": ["checked", "disabled"],
+        "field": {"required": true}
+    });
+    let rendered_box = super::render_element_body(&checked_box);
+    assert!(
+        rendered_box.starts_with("checkbox [checked, disabled, required] \"A very long label"),
+        "state tokens must precede the label so truncation never hides control state; got: {rendered_box}"
+    );
+}
+
+/// Part 4-2 2.1-2.3 through a cell: an obfuscated, foreign-scheme or tier A address and page input on a sign-in page
+/// are refused before anything reaches the desktop; observing the sign-in page carries the authWall note.
+#[tokio::test]
+async fn agent_url_and_auth_wall_refusals_send_nothing_and_observe_notes_the_wall() {
+    let relay = relay();
+    let sent = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sent_by_desktop = sent.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| {
+        let op = format!("{req:?}");
+        sent_by_desktop
+            .lock()
+            .unwrap()
+            .push(op.split([' ', '{']).next().unwrap_or("").to_owned());
+        match req {
+            ScreenTabRequest::Observe { .. } => {
+                let mut sign_in = page();
+                sign_in["url"] = json!("https://accounts.google.com/v3/signin/identifier");
+                Some(ok(Some(sign_in)))
+            }
+            other => desktop(other),
+        }
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-wall",
+        "c-wall",
+        r#"
+            const out = [];
+            for (const url of ['http://0x7f.0.0.1/', 'https://user:pw@example.com/', 'javascript:alert(1)',
+                               'http://%6c%6f%63%61%6c%68%6f%73%74/', 'https://chromewebstore.google.com/detail/x']) {
+                try { await screen.openTab({url}); out.push('opened'); }
+                catch (e) { out.push([e.code, e.nothingSent]); }
+            }
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const o = await t.observe();
+            out.push(o.authWall && o.authWall.kind);
+            for (const act of [() => t.click(o.ref(1)), () => t.type('me@example.com'), () => t.press('Enter')]) {
+                try { await act(); out.push('acted'); }
+                catch (e) { out.push([e.code, e.nothingSent]); }
+            }
+            return out;
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let restricted = json!(["restricted_url", true]);
+    let wall = json!(["auth_wall", true]);
+    assert_eq!(
+        res.frame["value"],
+        json!([
+            restricted, restricted, restricted, restricted, restricted, "sign_in", wall, wall, wall
+        ]),
+        "{}",
+        res.frame
+    );
+    assert_eq!(
+        *sent.lock().unwrap(),
+        vec!["Open".to_owned(), "Observe".to_owned()],
+        "only the plain open and the observe reached the desktop"
+    );
+}
+
 #[tokio::test]
 async fn b3_host_evaluate_refuses_cookie_expressions_before_relay_and_allows_benign() {
     let relay = relay();

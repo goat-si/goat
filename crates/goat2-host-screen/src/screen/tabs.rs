@@ -25,8 +25,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use tokio::time::Instant;
 
+mod agent_url;
 mod annotate;
 mod args;
+mod auth_wall;
 mod binding;
 mod blocked_host;
 mod cookie_guard;
@@ -720,6 +722,13 @@ async fn call_impl(
     if let Some(refusal) = blocked_host::protected_storage_refusal(&request, tab_url.as_deref()) {
         return (refusal, false);
     }
+    // Part 4-2: a URL out of its plain form, a tier A page (extension store, password vault), or input on a page only
+    // the person acts on (sign-in, bot challenge, payment).
+    if let Some(refusal) = agent_url::refusal(&request, tab_url.as_deref())
+        .or_else(|| auth_wall::refusal(method, tab_url.as_deref()))
+    {
+        return (refusal, false);
+    }
 
     let minted_id = target
         .as_ref()
@@ -1150,6 +1159,7 @@ async fn call_impl(
     };
 
     let (verdict, evidence) = classify_browser_action_outcome(method, &mut value);
+    auth_wall::annotate(&mut value);
 
     // Host backstop: non-observe replies (or an observe envelope that cannot fit even after
     // truncation) over the cell's return limit are refused; an effect stays possibly landed.
@@ -1168,6 +1178,12 @@ async fn call_impl(
     {
         obj.remove("siteNote");
         drop(pending_site_note.take());
+        size = json_byte_len(&result_payload);
+    }
+    if size > ctx.return_bytes
+        && let Some(obj) = result_payload.get_mut("v").and_then(Value::as_object_mut)
+        && obj.remove("authWall").is_some()
+    {
         size = json_byte_len(&result_payload);
     }
     if size > ctx.return_bytes {

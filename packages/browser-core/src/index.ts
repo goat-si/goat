@@ -2,6 +2,7 @@ export type { CdpSessionTransport, DetachReason, TabLifecycleHost } from "./tran
 export type { CryptoProvider, DnsResolver, FileProvider } from "./ports.ts";
 export {
   FIXED_PASSWORD_MASK,
+  PASSWORD_VALUE_MASK,
   maskPasswordBullets,
   redactAxTreePasswords,
 } from "./passwordAxMask.ts";
