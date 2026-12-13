@@ -4611,5 +4611,19 @@
   "5d973795984549fc": "Instalar",
   "4bc7ff58a24df74d": "Descartar aviso de actualización",
   "d1104f874df2ec41": "Progreso de descarga",
-  "cc7bfc132b89e4c1": "Verificado con SHA-256"
+  "cc7bfc132b89e4c1": "Verificado con SHA-256",
+  "1a4fea891cee5ee1": "Minimizar llamada",
+  "30bf314ca9efbe49": "Detener y enviar",
+  "4d486212ad5962bf": "Iniciar conversación de voz",
+  "5ab617660d884b07": "Iniciar llamada",
+  "695ac7932f6e78e3": "En silencio",
+  "8132082def4a2431": "Voz no disponible. Comprueba el micrófono y el equipo vinculado.",
+  "854186eb538620c4": "Escuchando",
+  "b2168a14592ad530": "Abrir conversación de voz",
+  "bb0f67b290d970e7": "Leer respuestas en voz alta",
+  "d16b4232a2c07009": "Finalizar llamada",
+  "cb785ee9291b63fe": "El proveedor de voz recibe el contexto reciente. Lo que digas puede enviarse directamente a este chat.",
+  "f09eef7d73da2dca": "Leyendo la respuesta",
+  "f433bbf4425b5f10": "Silenciar respuestas",
+  "f8a31591a7f50ead": "Estás hablando"
 }

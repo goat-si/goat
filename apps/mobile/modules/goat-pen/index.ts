@@ -322,6 +322,7 @@ interface NativePen {
   closePairing(id: string): Promise<void>;
   openSocket(options: NativeSocketOptions): Promise<string>;
   sendText(id: string, text: string): Promise<void>;
+  sendSpeech(id: string, pcm: string): Promise<void>;
   closeSocket(id: string, code: number, reason: string): Promise<void>;
   fetchToSink(options: FetchToSinkOptions): Promise<FetchToSinkResult>;
   upload(options: UploadOptions): Promise<UploadResult>;
@@ -829,6 +830,12 @@ export function openSocket(options: SocketOptions) {
   }
 }
 export function sendText(id: string, text: string): Promise<void> {
+  return enqueueFrame(id, text, false);
+}
+export function sendSpeech(id: string, pcm: string): Promise<void> {
+  return enqueueFrame(id, pcm, true);
+}
+function enqueueFrame(id: string, text: string, speech: boolean): Promise<void> {
   const byteLength = utf8Length(text);
   const queued = outboundQueuedBytes.get(id) ?? 0;
   if (queued + byteLength > MAX_QUEUED_CHARS) {
@@ -836,7 +843,7 @@ export function sendText(id: string, text: string): Promise<void> {
   }
   outboundQueuedBytes.set(id, queued + byteLength);
   const runSend = (): Promise<void> =>
-    native.sendText(id, text).finally(() => {
+    (speech ? native.sendSpeech(id, text) : native.sendText(id, text)).finally(() => {
       const current = outboundQueuedBytes.get(id);
       if (current === undefined) return;
       const remaining = current - byteLength;

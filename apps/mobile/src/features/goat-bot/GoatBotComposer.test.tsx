@@ -213,12 +213,14 @@ vi.mock("../voice-input/useVoiceInputController", () => ({
   },
 }));
 
+import { changeLiveCall, endLiveCall } from "../../state/liveCall";
 import { GoatBotComposer } from "./GoatBotComposer";
 import type { GoatBotTriggerSources } from "./goatBotComposerTriggers";
 import type { GoatBotVoiceTarget } from "./useGoatBotDictation";
 import type { GoatBotComposerStopControl } from "./useGoatBotTurnStop";
 
 const target: GoatBotVoiceTarget = {
+  botId: "main",
   ownerKey: "goat-bot:goat2-mbp:bot-session:",
   environmentId: EnvironmentId.make("goat2-mbp"),
   threadId: ThreadId.make("bot-session"),
@@ -246,6 +248,7 @@ let unmount: (() => Promise<void>) | null = null;
 afterEach(async () => {
   await unmount?.();
   unmount = null;
+  endLiveCall();
   voice.state = { phase: "idle", error: null, errorAction: null };
   voice.available = true;
   voice.input = null;
@@ -333,11 +336,11 @@ it("renders a compact 1-row glass pill when empty or short, and expands to 2 row
     "Message GOAT Bot",
     menu.accessibilityLabel,
     "Start dictation",
-    "Send message",
+    "Start live voice",
   ]);
   expect(chat.box()?.getAttribute("data-multiline")).toBe("true");
   expect(chat.modelButton()?.getAttribute("data-icon-only")).toBe("true");
-  expect(chat.button("Send message")?.disabled).toBe(true);
+  expect(chat.button("Start live voice")?.disabled).toBe(false);
 
   // Adding an attachment forces 2-row expansion and reveals the full model label.
   await chat.rerender({ attachments: [sampleAttachment] });
@@ -477,7 +480,7 @@ it("leaves the mic out where the chat has nowhere to send or voice input is not 
     "Add to message",
     "Message GOAT Bot",
     menu.accessibilityLabel,
-    "Send message",
+    "Start live voice",
   ]);
 });
 it("follows the Return setting and pastes copied GOAT context as text at the caret", async () => {
@@ -590,7 +593,7 @@ it("keeps the idle box a single clean row: no suggestion tray until a trigger is
     "Message GOAT Bot",
     menu.accessibilityLabel,
     "Start dictation",
-    "Send message",
+    "Start live voice",
   ]);
   await typeIntoBox("Check the disks on the studio");
   expect(tray(chat.container)).toBeNull();
@@ -837,6 +840,7 @@ it("keeps one primary slot and the typed draft while a live call owns the microp
   expect(live?.disabled).toBe(false);
   await act(async () => live?.click());
   expect(chat.button("Open live voice")).not.toBeNull();
+  await act(async () => changeLiveCall({ confirmed: true, expanded: false }));
   await typeIntoBox("Still typing");
   expect(chat.button("Open live voice")).toBeNull();
   expect(chat.box()?.value).toBe("Still typing");

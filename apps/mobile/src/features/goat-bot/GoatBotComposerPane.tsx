@@ -397,6 +397,9 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       voice={
         visible && sendEnvironmentId !== null && sendThreadId !== null
           ? {
+              ...(taskId === undefined && answering.target === null && recipient === null
+                ? { botId: currentBotId, liveDisabled: !canSend || holdsDraft || intake > 0 }
+                : {}),
               ownerKey: `goat-bot:${sendEnvironmentId}:${sendThreadId}:${taskId ?? ""}`,
               environmentId: sendEnvironmentId,
               threadId: sendThreadId,

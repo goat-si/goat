@@ -73,7 +73,7 @@ async function open(element: ReactElement, rows: GoatBotRow[] = []) {
   return { view, surface, labels, send, box };
 }
 
-it("puts the message box, +, the model control, the mic and Send in one glass surface", async () => {
+it("puts the message box, +, the model control, the mic and Live in one glass surface", async () => {
   models.main = mainMenu;
   screenSession.sending = { environmentId: "env", threadId: "bot" };
   const chat = await open(<GoatBotScreen visible />);
@@ -87,7 +87,7 @@ it("puts the message box, +, the model control, the mic and Send in one glass su
       "Add to message: Reset bot memory",
       mainMenu.accessibilityLabel,
       "Start dictation",
-      "Send message",
+      "Start live voice",
     ]);
     // The model control is the coding composer's inline control, compact icon-only on a 1-line row.
     const model = chat.surface()?.querySelector('button[aria-label="' + mainMenu.accessibilityLabel + '"]');

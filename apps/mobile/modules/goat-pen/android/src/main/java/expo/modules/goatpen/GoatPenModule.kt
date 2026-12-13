@@ -464,6 +464,26 @@ class GoatPenModule : Module() {
         }
       }
     }
+    AsyncFunction("sendSpeech") { id: String, text: String, promise: Promise ->
+      val pair = synchronized(lock) {
+        val sock = sockets[id]
+        val exec = sendExecutors[id]
+        if (sock != null && exec != null) sock to exec else null
+      }
+      if (pair == null) {
+        promise.reject("ERR_PEN_SEND", "unknown socket", null)
+        return@AsyncFunction
+      }
+      val (socket, sendExec) = pair
+      sendExec.execute {
+        try {
+          socket.sendSpeech(text)
+          promise.resolve(null)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_SEND", e.message ?: "send failed", e)
+        }
+      }
+    }
     AsyncFunction("closeSocket") { id: String, code: Int, reason: String, promise: Promise ->
       val socket = synchronized(lock) {
         sendExecutors.remove(id)

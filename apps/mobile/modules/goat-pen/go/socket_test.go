@@ -41,13 +41,17 @@ func (l *pipeListener) Close() error {
 func (l *pipeListener) Addr() net.Addr { return dummyAddr("server") }
 
 func pair(t *testing.T) (*Socket, *websocket.Conn, net.Conn) {
+	return pairAt(t, "/ws?x=1")
+}
+
+func pairAt(t *testing.T, path string) (*Socket, *websocket.Conn, net.Conn) {
 	t.Helper()
 	client, server := net.Pipe()
 	listener := &pipeListener{conn: server, done: make(chan struct{})}
 	accepted := make(chan *websocket.Conn, 1)
 	failures := make(chan error, 1)
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "node-id" || r.URL.RequestURI() != "/ws?x=1" {
+		if r.Host != "node-id" || r.URL.RequestURI() != path {
 			failures <- io.ErrUnexpectedEOF
 			return
 		}
@@ -59,7 +63,7 @@ func pair(t *testing.T) (*Socket, *websocket.Conn, net.Conn) {
 		accepted <- c
 	})}
 	go srv.Serve(listener)
-	sock, err := openSocket(context.Background(), client, "node-id", "/ws?x=1")
+	sock, err := openSocket(context.Background(), client, "node-id", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,5 +488,29 @@ func TestMidStreamRelayOverCap4430ReportsClosed4430(t *testing.T) {
 	}
 	if CloseCodeOf(err) != 4430 {
 		t.Fatalf("CloseCodeOf(err) = %d, want 4430", CloseCodeOf(err))
+	}
+}
+
+func TestSpeechFrames(t *testing.T) {
+	ordinary, _, _ := pair(t)
+	if ordinary.SendSpeech("AQACAA==") == nil {
+		t.Fatal("raw binary on machine socket")
+	}
+	for _, path := range []string{"/ws/speech/session", "/ws/speech/live/session"} {
+		socket, peer, _ := pairAt(t, path)
+		for _, bad := range []string{"", "not base64", "AA==", strings.Repeat("A", 24000)} {
+			if socket.SendSpeech(bad) == nil {
+				t.Fatal("accepted invalid audio")
+			}
+		}
+		done := make(chan error, 1)
+		go func() { done <- socket.SendSpeech("AQACAA==") }()
+		typ, data, err := peer.Read(context.Background())
+		if err != nil || typ != websocket.MessageBinary || string(data) != "\x01\x00\x02\x00" {
+			t.Fatalf("PCM write failed: %v", err)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

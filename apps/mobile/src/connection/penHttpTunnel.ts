@@ -503,6 +503,35 @@ async function runWithPenCancellation<T>(
   }
 }
 
+/** Speech has its own socket. Never expose dialing material to a UI component. */
+export async function openPenSpeech(
+  target: Goat2PenConnectionTarget,
+  path: string,
+  signal: AbortSignal,
+) {
+  if (!/^\/ws\/speech\/(live\/)?[a-zA-Z0-9_.-]{1,128}$/.test(path)) throw new Error("Invalid speech path");
+  const { Pen, node } = await loadPenNodeOptions(target, 15_000, signal);
+  const cancel = () => { void Pen.cancelOpen(node.requestId).catch(() => undefined); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const id = await Pen.openSocket({ ...node, path });
+    const close = () => Pen.closeSocket(id, 1000, "");
+    if (signal.aborted) {
+      await close();
+      throw new Error("Voice ended");
+    }
+    return {
+      send: (pcm: string) => Pen.sendSpeech(id, pcm),
+      control: (body: string) => Pen.sendText(id, body),
+      messages: (receive: (text: string) => void) => Pen.onSocketMessage(id, event => receive(event.text)),
+      closed: (onClose: () => void) => Pen.onSocketClose(id, onClose),
+      close,
+    };
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 type FetchPenToSinkInput = {
   readonly target: Goat2PenConnectionTarget;
   readonly path: string;

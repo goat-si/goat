@@ -469,6 +469,21 @@ public class GoatPenModule: Module {
         }
       }
     }
+    AsyncFunction("sendSpeech") { (id: String, text: String, promise: Promise) in
+      self.lock.lock()
+      let socket = self.sockets[id]
+      let sendQueue = self.sendQueues[id]
+      self.lock.unlock()
+      guard let socket, let sendQueue else { promise.reject(failed()); return }
+      sendQueue.async {
+        do {
+          try socket.sendSpeech(text)
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_SEND", error.localizedDescription)
+        }
+      }
+    }
     AsyncFunction("closeSocket") { (id: String, code: Int, reason: String, promise: Promise) in
       self.lock.lock()
       let socket = self.sockets.removeValue(forKey: id)

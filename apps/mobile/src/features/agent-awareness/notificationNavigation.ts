@@ -24,6 +24,7 @@ import { subscribeBotChatOnScreen, threadOnScreenWith } from "./botChatOnScreen"
 import { type Doorbell, doorbellTapRoute } from "./doorbell";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { sharedNotificationFatiguePolicy } from "./notificationFatiguePolicy";
+import { currentLiveCall, subscribeLiveCall } from "../../state/liveCall";
 import { buildMobilePresencePayload, sendMobileClientPresenceCommand } from "./mobilePresence";
 import { startMobileNotificationDismissSync } from "./mobileNotificationDismissRuntime";
 import { startLocalAgentActivityLazily } from "./localAgentActivityRuntime";
@@ -93,7 +94,9 @@ export function useAgentNotificationNavigation(
           environmentPresentations.presentationAtom(environmentId),
         )?.connection.phase;
         if (phase !== "connected") continue;
+        const live = currentLiveCall();
         const payload = buildMobilePresencePayload({
+          liveEnvironmentId: live?.confirmed && !live.muted ? live.target.environmentId : undefined,
           environmentId,
           appActive,
           threadOnScreen: threadOnScreenWith(deepLinkOnScreen.current),
@@ -107,6 +110,7 @@ export function useAgentNotificationNavigation(
       emitPresence(nextState === "active");
     });
     // Opening or leaving a bot conversation changes the thread in front without a route change.
+    const stopVoice = subscribeLiveCall(() => emitPresence(AppState.currentState === "active"));
     const stopBotChat = subscribeBotChatOnScreen(() => {
       setAndroidThreadOnScreen(threadOnScreenWith(deepLinkOnScreen.current));
       emitPresence(AppState.currentState === "active");
@@ -128,6 +132,7 @@ export function useAgentNotificationNavigation(
     });
     return () => {
       appStateSub.remove();
+      stopVoice();
       stopBotChat();
       Notifications.setNotificationHandler(null);
     };
