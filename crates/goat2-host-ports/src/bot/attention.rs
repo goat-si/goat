@@ -1,0 +1,473 @@
+//! Read marks and `ThreadCard.unread` state machine (moved from `goat2-host-core::bot::attention`,
+//! host free).
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadId, TurnItemBody};
+use serde_json::{Map, Value};
+
+use crate::store::ThreadStore;
+use crate::thread_rules as rules;
+
+pub const FILE: &str = "ui-state.json";
+const KEY: &str = "lastReadSeq";
+const WAKE_KEY: &str = "snoozeWake";
+const SCAN_PAGE: usize = 64;
+const SCAN_PAGES: usize = 4;
+
+/// A host snooze-timer wake persisted in `ui-state.json` until `lastReadSeq` passes `seq` or the
+/// thread is replied to, snoozed, settled, archived, or pinned. Manual unsnooze never writes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimerWake {
+    pub seq: u64,
+    pub at: String,
+}
+
+/// Read marks and the newest-news cache.
+#[derive(Debug, Default)]
+pub struct Attention {
+    loaded: bool,
+    /// The whole file, so keys this module does not own survive a rewrite.
+    doc: Map<String, Value>,
+    read: HashMap<ThreadId, u64>,
+    /// Active timer-driven snooze wakes keyed by thread id.
+    wakes: HashMap<ThreadId, TimerWake>,
+    /// Expired `snoozedUntil` timestamps already dismissed via `mark_read` before the host timer
+    /// retired them (memory only: closes the millisecond race before `timers::wake` runs).
+    acked_expired_snooze: HashMap<ThreadId, String>,
+    /// Seq of the newest line not from the person, per thread (filled lazily, kept current by
+    /// [noted_with]).
+    news: HashMap<ThreadId, u64>,
+    /// Threads whose news seq is being scanned outside the lock (an append meanwhile records
+    /// its seq in [Attention::news] directly).
+    scanning: HashSet<ThreadId>,
+    generations: HashMap<ThreadId, u64>,
+    pending: HashSet<ThreadId>,
+    pending_notify: Arc<tokio::sync::Notify>,
+    dirty: bool,
+    /// Wakes the writer when [Attention::dirty] is set (P4-B: it sleeps otherwise).
+    dirty_notify: Arc<tokio::sync::Notify>,
+}
+
+impl Attention {
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.dirty_notify.notify_one();
+    }
+
+    pub fn pending_notify(&self) -> Arc<tokio::sync::Notify> {
+        self.pending_notify.clone()
+    }
+
+    pub fn dirty_notify(&self) -> Arc<tokio::sync::Notify> {
+        self.dirty_notify.clone()
+    }
+
+    pub fn pop_pending(&mut self) -> Option<ThreadId> {
+        let id = self.pending.iter().next().cloned()?;
+        self.pending.remove(&id);
+        Some(id)
+    }
+
+    pub fn clear_news_cache(&mut self, thread: &ThreadId) {
+        self.news.remove(thread);
+    }
+}
+
+pub fn state_file_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(FILE)
+}
+
+/// A line the person did not write: what makes a thread unread.
+pub fn is_news(line: &LogLine) -> bool {
+    match &line.event {
+        LogEvent::ItemCompleted(done) => {
+            !matches!(done.item.body, TurnItemBody::UserMessage { .. })
+        }
+        LogEvent::UserNotified(_) | LogEvent::RequestOpened(_) => true,
+        LogEvent::InputAccepted(i) => !i.from.is_human(),
+        _ => false,
+    }
+}
+
+pub fn load_at(data_dir: &Path, a: &mut Attention) {
+    if a.loaded {
+        return;
+    }
+    a.loaded = true;
+    let Ok(bytes) = std::fs::read(state_file_path(data_dir)) else {
+        return;
+    };
+    let Ok(Value::Object(doc)) = serde_json::from_slice::<Value>(&bytes) else {
+        tracing::warn!("ui-state.json is not a JSON object; read marks start empty");
+        return;
+    };
+    if let Some(Value::Object(marks)) = doc.get(KEY) {
+        for (id, seq) in marks {
+            if let Some(seq) = seq.as_u64() {
+                a.read.insert(ThreadId::new(id.clone()), seq);
+            }
+        }
+    }
+    if let Some(Value::Object(wakes)) = doc.get(WAKE_KEY) {
+        for (id, entry) in wakes {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            let Some(seq) = obj.get("seq").and_then(Value::as_u64) else {
+                continue;
+            };
+            let Some(at) = obj.get("at").and_then(Value::as_str) else {
+                continue;
+            };
+            if rules::parse_ms(at).is_some() {
+                a.wakes.insert(
+                    ThreadId::new(id.clone()),
+                    TimerWake {
+                        seq,
+                        at: at.to_owned(),
+                    },
+                );
+            }
+        }
+    }
+    a.doc = doc;
+}
+
+fn active_woke_at(card: &ThreadCard, read: u64, wake: Option<&TimerWake>) -> Option<String> {
+    let wake = wake?;
+    if card.snoozed_until.is_some()
+        || card.settled_at.is_some()
+        || card.archived_at.is_some()
+        || card.applied_seq < wake.seq
+        || read >= wake.seq
+        || card.last_snooze_wake_at.as_deref() != Some(wake.at.as_str())
+    {
+        return None;
+    }
+    if let (Some(pinned), Some(wake_ms)) = (
+        card.pinned_at.as_deref().and_then(rules::parse_ms),
+        rules::parse_ms(&wake.at),
+    ) && pinned >= wake_ms
+    {
+        return None;
+    }
+    Some(wake.at.clone())
+}
+
+/// Tentatively registers a timer-driven wake right before `store.append_if` commits under the
+/// thread's publish lock so the very first broadcast card already carries `woke_at`.
+pub fn begin_timer_wake_with(
+    data_dir: &Path,
+    attention: &Mutex<Attention>,
+    thread: &ThreadId,
+    expected_seq: u64,
+    at: &str,
+) -> (bool, Option<TimerWake>) {
+    let mut a = attention.lock().expect("attention");
+    load_at(data_dir, &mut a);
+    if a.acked_expired_snooze
+        .get(thread)
+        .is_some_and(|acked| acked == at)
+    {
+        return (false, None);
+    }
+    let prev = a.wakes.insert(
+        thread.clone(),
+        TimerWake {
+            seq: expected_seq,
+            at: at.to_owned(),
+        },
+    );
+    (true, prev)
+}
+
+/// Finalizes a committed timer wake and marks `ui-state.json` dirty for persistence.
+pub fn commit_timer_wake_with(
+    data_dir: &Path,
+    attention: &Mutex<Attention>,
+    thread: &ThreadId,
+    actual_seq: u64,
+    at: &str,
+) -> bool {
+    let mut a = attention.lock().expect("attention");
+    load_at(data_dir, &mut a);
+    let read = a.read.get(thread).copied().unwrap_or(0);
+    if a.acked_expired_snooze.remove(thread).as_deref() == Some(at) || read >= actual_seq {
+        if a.wakes.remove(thread).is_some() {
+            a.mark_dirty();
+        }
+        return false;
+    }
+    a.wakes.insert(
+        thread.clone(),
+        TimerWake {
+            seq: actual_seq,
+            at: at.to_owned(),
+        },
+    );
+    a.mark_dirty();
+    true
+}
+
+/// Clears any pending expired-snooze acknowledgement after a suppressed timer wake commits.
+pub fn clear_acked_expired_snooze_with(attention: &Mutex<Attention>, thread: &ThreadId) {
+    let mut a = attention.lock().expect("attention");
+    a.acked_expired_snooze.remove(thread);
+}
+
+/// Restores prior wake state if the conditional timer-wake write raced or failed.
+pub fn rollback_timer_wake_with(
+    attention: &Mutex<Attention>,
+    thread: &ThreadId,
+    previous: Option<TimerWake>,
+) {
+    let mut a = attention.lock().expect("attention");
+    match previous {
+        Some(prev) => {
+            a.wakes.insert(thread.clone(), prev);
+        }
+        None => {
+            a.wakes.remove(thread);
+        }
+    }
+}
+
+/// Drops read and wake UI state when a thread is deleted.
+pub fn forget_with(data_dir: &Path, attention: &Mutex<Attention>, thread: &ThreadId) {
+    let mut a = attention.lock().expect("attention");
+    load_at(data_dir, &mut a);
+    let removed_read = a.read.remove(thread).is_some();
+    let removed_wake = a.wakes.remove(thread).is_some();
+    a.acked_expired_snooze.remove(thread);
+    a.news.remove(thread);
+    a.pending.remove(thread);
+    *a.generations.entry(thread.clone()).or_default() += 1;
+    if removed_read || removed_wake {
+        a.mark_dirty();
+    }
+}
+
+/// The newest news seq of a thread, from the end of its log.
+fn scan_news(store: &dyn ThreadStore, thread: &ThreadId) -> u64 {
+    let Some(mut before) = store.last_seq(thread).map(|s| s + 1) else {
+        return 0;
+    };
+    for _ in 0..SCAN_PAGES {
+        let Ok((lines, older)) = store.read_page(thread, before, SCAN_PAGE) else {
+            return 0;
+        };
+        if let Some(line) = lines.iter().rev().find(|l| is_news(l)) {
+            return line.seq;
+        }
+        match lines.first() {
+            Some(first) if older => before = first.seq,
+            _ => return 0,
+        }
+    }
+    0
+}
+
+/// Hook (every appended batch): keep the news seq current and clear wakes superseded by human
+/// replies, re-snoozes, settlements, or archiving.
+pub fn noted_with(
+    data_dir: &Path,
+    attention: &Mutex<Attention>,
+    thread: &ThreadId,
+    lines: &[LogLine],
+) {
+    let news_seq = lines.iter().rev().find(|l| is_news(l)).map(|l| l.seq);
+    let clear_wake_seq = lines
+        .iter()
+        .rev()
+        .find(|line| match &line.event {
+            LogEvent::InputAccepted(i) => i.from.is_human(),
+            LogEvent::ThreadChanged(c) => {
+                matches!(c.snoozed_until, Some(Some(_)))
+                    || matches!(c.settled_at, Some(Some(_)))
+                    || matches!(c.archived_at, Some(Some(_)))
+                    || matches!(c.pinned_at, Some(Some(_)))
+            }
+            _ => false,
+        })
+        .map(|l| l.seq);
+    let clears_acked_snooze = lines.iter().any(|line| {
+        matches!(
+            &line.event,
+            LogEvent::ThreadChanged(c) if matches!(c.snoozed_until, Some(Some(_)))
+        )
+    });
+    if news_seq.is_none() && clear_wake_seq.is_none() && !clears_acked_snooze {
+        return;
+    }
+    let mut a = attention.lock().expect("attention");
+    if let Some(seq) = news_seq {
+        if let Some(known) = a.news.get_mut(thread) {
+            *known = (*known).max(seq);
+        } else if a.scanning.contains(thread) {
+            // A scan is running without the lock: this newer line wins over what it finds.
+            a.news.insert(thread.clone(), seq);
+        }
+    }
+    if clears_acked_snooze {
+        a.acked_expired_snooze.remove(thread);
+    }
+    if let Some(seq) = clear_wake_seq {
+        load_at(data_dir, &mut a);
+        if a.wakes.get(thread).is_some_and(|wake| seq >= wake.seq) {
+            a.wakes.remove(thread);
+            a.mark_dirty();
+        }
+    }
+}
+
+/// The card as the UI sees it: `unread` and `woke_at` derived from persisted UI state.
+pub fn serve_with(
+    data_dir: &Path,
+    attention: &Mutex<Attention>,
+    store: &dyn ThreadStore,
+    mut card: ThreadCard,
+) -> ThreadCard {
+    let mut a = attention.lock().expect("attention");
+    load_at(data_dir, &mut a);
+    let read = a.read.get(&card.id).copied().unwrap_or(0);
+    card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
+    if read >= card.applied_seq || card.applied_seq <= 1 {
+        card.unread = false;
+        return card;
+    }
+    let news = match a.news.get(&card.id) {
+        Some(seq) => *seq,
+        None => {
+            // The log scan reads disk: never under the attention lock, which every append
+            // (Host::publish -> noted) takes.
+            a.scanning.insert(card.id.clone());
+            let generation = a.generations.get(&card.id).copied().unwrap_or(0);
+            drop(a);
+            let scanned = scan_news(store, &card.id);
+            let mut a = attention.lock().expect("attention");
+            a.scanning.remove(&card.id);
+            if a.generations.get(&card.id).copied().unwrap_or(0) != generation {
+                card.unread = false;
+                return card;
+            }
+            let entry = a.news.entry(card.id.clone()).or_insert(0);
+            *entry = (*entry).max(scanned);
+            *entry
+        }
+    };
+    card.unread = news > read;
+    card
+}
+
+/// Memory-only overlay for a snapshot; unknown history is resolved after the answer.
+pub fn serve_snapshot_with(
+    attention: &Mutex<Attention>,
+    mut card: ThreadCard,
+) -> (ThreadCard, bool) {
+    let a = attention.lock().expect("attention");
+    let read = a.read.get(&card.id).copied().unwrap_or(0);
+    card.woke_at = active_woke_at(&card, read, a.wakes.get(&card.id));
+    let known = read >= card.applied_seq || card.applied_seq <= 1;
+    let news = a.news.get(&card.id).copied();
+    card.unread = news.is_some_and(|seq| seq > read) && !known;
+    (card, !known && news.is_none())
+}
+
+/// Queue threads for the background historical snapshot scanner.
+pub fn refresh_snapshots_with(attention: &Mutex<Attention>, threads: Vec<ThreadId>) {
+    let mut a = attention.lock().expect("attention");
+    a.pending.extend(threads);
+    a.pending_notify.notify_one();
+}
+
+/// Advance the read mark and clear wakes / expired snooze state for `mark_read`. Returns whether
+/// the stored read mark advanced.
+pub fn advance_read_mark(
+    data_dir: &Path,
+    attention: &Mutex<Attention>,
+    thread: &ThreadId,
+    card: &ThreadCard,
+    last: u64,
+    seq: u64,
+) -> bool {
+    let mut a = attention.lock().expect("attention");
+    load_at(data_dir, &mut a);
+    let mark = a.read.entry(thread.clone()).or_insert(0);
+    let next = (*mark).max(seq.min(last));
+    let advanced = next != *mark;
+    if advanced {
+        *mark = next;
+        a.mark_dirty();
+    }
+    if a.wakes.get(thread).is_some_and(|wake| next >= wake.seq) {
+        a.wakes.remove(thread);
+        a.mark_dirty();
+    }
+    if let Some(until) = card.snoozed_until.as_deref()
+        && rules::parse_ms(until).is_some_and(|until_ms| until_ms <= rules::now_ms())
+    {
+        a.acked_expired_snooze
+            .insert(thread.clone(), until.to_owned());
+        if a.wakes.get(thread).is_some_and(|wake| wake.at == until) {
+            a.wakes.remove(thread);
+            a.mark_dirty();
+        }
+    }
+    advanced
+}
+
+/// Write the file if marks changed (atomic replace, serialized per host).
+pub fn flush_with(
+    data_dir: &Path,
+    attention: &Mutex<Attention>,
+    flush_lock: &Mutex<()>,
+) -> std::io::Result<()> {
+    let _flush_guard = flush_lock.lock().expect("attention flush");
+    let bytes = {
+        let mut a = attention.lock().expect("attention");
+        if !a.dirty {
+            return Ok(());
+        }
+        a.dirty = false;
+        let marks: Map<String, Value> = a
+            .read
+            .iter()
+            .map(|(id, seq)| (id.to_string(), Value::from(*seq)))
+            .collect();
+        let wakes: Map<String, Value> = a
+            .wakes
+            .iter()
+            .map(|(id, wake)| {
+                let mut entry = Map::new();
+                entry.insert("seq".to_owned(), Value::from(wake.seq));
+                entry.insert("at".to_owned(), Value::from(wake.at.clone()));
+                (id.to_string(), Value::Object(entry))
+            })
+            .collect();
+        let mut doc = a.doc.clone();
+        doc.insert(KEY.to_owned(), Value::Object(marks));
+        doc.insert(WAKE_KEY.to_owned(), Value::Object(wakes));
+        a.doc = doc.clone();
+        serde_json::to_vec_pretty(&Value::Object(doc)).map_err(std::io::Error::other)?
+    };
+    let target = state_file_path(data_dir);
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = target.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(tmp, target)
+}
+
+/// For tests: the read marks as stored.
+pub fn stored_marks(data_dir: &Path) -> HashMap<String, u64> {
+    std::fs::read(state_file_path(data_dir))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v.get(KEY).cloned())
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}

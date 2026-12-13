@@ -27,6 +27,10 @@ import {
   contextChipPresentation,
   contextRecordFileName,
 } from "../lib/composerChipPresentation";
+import {
+  buildComposerBotMentionIndex,
+  resolveComposerBotChip,
+} from "../lib/composerBotMentions";
 import { contextChipIconUri } from "../lib/contextChipIconSource";
 import { MOBILE_TYPOGRAPHY } from "../lib/typography";
 import { useNativePaste } from "../lib/useNativePaste";
@@ -199,10 +203,31 @@ export function ComposerEditor({
 
   const skillLabels = useMemo(() => composerSkillLabels(skills), [skills]);
   const modelTokens = useComposerModelTokens(props.value);
+  const botMentionIndex = useMemo(
+    () => buildComposerBotMentionIndex(props.botMentions),
+    [props.botMentions],
+  );
   const chipTextColor = createNativeComposerTheme(theme).text;
   const tokensJson = useMemo(() => {
     return JSON.stringify(
       composerContextEditorTokens(props.value, tokens, skillLabels, modelTokens).map((token) => {
+        if (token.type === "mention") {
+          const botChip = resolveComposerBotChip(token.value, botMentionIndex, theme);
+          if (botChip !== null) {
+            return {
+              type: "bot",
+              source: token.source,
+              start: token.start,
+              end: token.end,
+              accent: chipTextColor,
+              label: botChip.label,
+              detail: "",
+              iconUri: botChip.iconUri,
+              tintsIcon: false,
+              botAvatar: botChip.botAvatar,
+            };
+          }
+        }
         const record =
           token.type === "context"
             ? props.context?.records.find((record) => record.contextId === token.contextId)
@@ -240,6 +265,7 @@ export function ComposerEditor({
   }, [
     props.value,
     modelTokens,
+    botMentionIndex,
     tokens,
     props.context,
     props.appChipIconUris,

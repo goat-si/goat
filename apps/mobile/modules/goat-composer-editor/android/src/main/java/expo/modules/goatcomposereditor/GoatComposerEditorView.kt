@@ -513,7 +513,13 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   }
 
   fun setSelection(start: Int, end: Int) {
-    applySelection(start, end)
+    val previous = applyingNativeValue
+    applyingNativeValue = true
+    try {
+      applySelection(start, end)
+    } finally {
+      applyingNativeValue = previous
+    }
   }
 
   private fun applySelection(start: Int, end: Int) {
@@ -721,7 +727,8 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
               label = token.label,
               detail = token.detail,
               iconUri = token.iconUri,
-              tintsIcon = token.tintsIcon
+              tintsIcon = token.tintsIcon,
+              botAvatar = token.botAvatar
             ),
             fontSize = editor.textSize,
             color = GoatContextChip.color(token.accent, editor.currentTextColor),
@@ -820,7 +827,8 @@ internal data class ComposerToken(
   val iconUri: String,
   val tintsIcon: Boolean,
   val start: Int,
-  val end: Int
+  val end: Int,
+  val botAvatar: GoatContextChip.BotAvatar? = null
 )
 
 internal class ComposerChipSpan(
@@ -864,6 +872,66 @@ internal class ComposerChipSpan(
   }
 }
 
+private fun parseBotAvatar(obj: org.json.JSONObject?): GoatContextChip.BotAvatar? {
+  if (obj == null) return null
+  val kind = obj.optString("kind")
+  if (kind.isEmpty()) return null
+  val viewBoxArray = obj.optJSONArray("viewBox")
+  val viewBox = if (viewBoxArray != null) {
+    List(viewBoxArray.length()) { idx -> viewBoxArray.optDouble(idx, 0.0).toFloat() }
+  } else {
+    emptyList()
+  }
+  val bodyPathsArray = obj.optJSONArray("bodyPaths")
+  val bodyPaths = if (bodyPathsArray != null) {
+    List(bodyPathsArray.length()) { idx -> bodyPathsArray.optString(idx) }.filter { it.isNotEmpty() }
+  } else {
+    emptyList()
+  }
+  val ellipsesArray = obj.optJSONArray("bodyEllipses")
+  val bodyEllipses = if (ellipsesArray != null) {
+    List(ellipsesArray.length()) { idx ->
+      val item = ellipsesArray.optJSONObject(idx)
+      GoatContextChip.BotAvatarEllipse(
+        cx = item?.optDouble("cx", 0.0)?.toFloat() ?: 0f,
+        cy = item?.optDouble("cy", 0.0)?.toFloat() ?: 0f,
+        rx = item?.optDouble("rx", 0.0)?.toFloat() ?: 0f,
+        ry = item?.optDouble("ry", 0.0)?.toFloat() ?: 0f
+      )
+    }
+  } else {
+    emptyList()
+  }
+  val eyesArray = obj.optJSONArray("eyes")
+  val eyes = if (eyesArray != null) {
+    List(eyesArray.length()) { idx ->
+      val item = eyesArray.optJSONObject(idx)
+      GoatContextChip.BotAvatarEye(
+        cx = item?.optDouble("cx", 0.0)?.toFloat() ?: 0f,
+        cy = item?.optDouble("cy", 0.0)?.toFloat() ?: 0f,
+        rx = item?.optDouble("rx", 0.0)?.toFloat() ?: 0f,
+        ry = item?.optDouble("ry", 0.0)?.toFloat() ?: 0f,
+        rotateDeg = item?.optDouble("rotateDeg", 0.0)?.toFloat() ?: 0f
+      )
+    }
+  } else {
+    emptyList()
+  }
+  return GoatContextChip.BotAvatar(
+    kind = kind,
+    crop = obj.optString("crop", "circle"),
+    viewBox = viewBox,
+    bodyPaths = bodyPaths,
+    bodyEllipses = bodyEllipses,
+    eyes = eyes,
+    bodyFill = if (obj.isNull("bodyFill")) "" else obj.optString("bodyFill"),
+    eyesFill = if (obj.isNull("eyesFill")) "" else obj.optString("eyesFill"),
+    glyph = if (obj.isNull("glyph")) "" else obj.optString("glyph"),
+    badgeFill = if (obj.isNull("badgeFill")) "" else obj.optString("badgeFill"),
+    badgeTextFill = if (obj.isNull("badgeTextFill")) "" else obj.optString("badgeTextFill")
+  )
+}
+
 private fun parseTokens(value: String): List<ComposerToken> = try {
   val array = org.json.JSONArray(value)
   List(array.length()) { index ->
@@ -878,6 +946,7 @@ private fun parseTokens(value: String): List<ComposerToken> = try {
       tintsIcon = token.optBoolean("tintsIcon"),
       start = token.optInt("start"),
       end = token.optInt("end"),
+      botAvatar = parseBotAvatar(token.optJSONObject("botAvatar")),
     )
   }
 } catch (_: Exception) {

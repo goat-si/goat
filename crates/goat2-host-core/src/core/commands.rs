@@ -1,6 +1,5 @@
 //! UI commands (`ClientFrame` command variants) and the [WsHost] implementation.
 
-use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -88,14 +87,13 @@ use self::workspace::*;
 
 // The command core, by topic, re-exported at its old paths.
 mod admission;
-mod dedupe_cache;
 mod execute;
 mod helpers;
 mod ws_host;
 mod ws_host_reads;
 use admission::*;
-pub use dedupe_cache::*;
 pub use execute::*;
+pub use goat2_host_ports::core::dedupe_cache::*;
 pub use helpers::*;
 
 #[cfg(any(test, feature = "test-support"))]

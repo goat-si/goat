@@ -1,104 +1,18 @@
-//! Decisions an agent reads and answers over MCP (`decision.list`, `decision.read`,
-//! `decision.answer`): the open requests of the calling thread and of the worker threads it
-//! started, as v1 inbox rows (`DecisionItem`). Opening one is `goat_ask` ([super::asks]).
-//!
-//! Lifted from GOAT v1 (goat origin/dev 916b5ccc1b2) `packages/contracts/src/agentSurface/
-//! entries/decision.ts` (paths, names, guide text, a reason with every answer, silence never
-//! approves) and `packages/contracts/src/decisions.ts` via lane C's `DecisionItem`: ids
-//! `decision:<thread>:<request>` for a durable decision and `pending:<thread>:<request>` for a
-//! projected question; a provider approval needs a person (humanRequired). Not carried in Part 2:
-//! remote hosts, permission profiles, expiry (GOAT 2 records none yet), escalation and parent
-//! routing (a worker's question reaches the person's inbox at once; its parent bot sees it here
-//! and may answer it).
+//! Host-bound decision inbox and answer handlers (pure projection, pagination, and remote merging live in
+//! `goat2_host_ports::bot::decisions`).
 
 use goat2_contracts::{
     DecisionDock, DecisionFrom, DecisionItem, DecisionPending, DecisionPendingApproval,
     DecisionRoute, DecisionSource, DecisionStatus, LogEvent, RequestId, RequestKind, RequestOpened,
     RequestOutcome, RuntimeMode, ThreadCard, ThreadId, TurnItemBody,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
 use crate::core::actor::{Msg, Resolution};
 
-// The argument types and `InboxError` live in goat2-host-ports (PART_HOT Wave 2 W2-ports): McpHost and the
-// inbox feed name them. This path keeps resolving them.
 pub use goat2_host_ports::bot::decisions::*;
-
-const DECISION_LIST_DEFAULT_LIMIT: u32 = 20;
-const DECISION_LIST_MAX_LIMIT: u32 = 100;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DecisionListCursor {
-    created_at: String,
-    id: String,
-}
-
-fn decision_order_key(
-    created_at: &str,
-    id: &str,
-    other_created_at: &str,
-    other_id: &str,
-) -> std::cmp::Ordering {
-    other_created_at
-        .cmp(created_at)
-        .then_with(|| id.cmp(other_id))
-}
-
-fn paginate_decisions(
-    mut items: Vec<DecisionItem>,
-    limit: usize,
-    after: Option<&DecisionListCursor>,
-) -> (Vec<DecisionItem>, bool, Option<String>) {
-    items.sort_by(|a, b| decision_order_key(&a.created_at, &a.id, &b.created_at, &b.id));
-    if let Some(cursor) = after {
-        items.retain(|item| {
-            decision_order_key(&cursor.created_at, &cursor.id, &item.created_at, &item.id)
-                == std::cmp::Ordering::Less
-        });
-    }
-    let truncated = items.len() > limit;
-    items.truncate(limit);
-    let next_cursor = truncated
-        .then(|| {
-            items.last().map(|item| {
-                serde_json::to_string(&DecisionListCursor {
-                    created_at: item.created_at.clone(),
-                    id: item.id.clone(),
-                })
-                .expect("decision cursor serialization")
-            })
-        })
-        .flatten();
-    (items, truncated, next_cursor)
-}
-
-fn err(code: ErrorCode, reason: &str, message: impl Into<String>) -> SurfaceResult {
-    SurfaceResult::err(code, reason, message, false)
-}
-
-/// `decision:<thread>:<request>` or `pending:<thread>:<request>`.
-pub fn parse_id(id: &str) -> Option<(ThreadId, RequestId)> {
-    let rest = id
-        .strip_prefix("decision:")
-        .or_else(|| id.strip_prefix("pending:"))?;
-    let (thread, request) = rest.rsplit_once(':')?;
-    (!thread.is_empty() && !request.is_empty())
-        .then(|| (ThreadId::new(thread), RequestId::new(request)))
-}
-
-/// v1 item id: `decision:<thread>:<request>` for a durable decision, `pending:...` otherwise.
-pub fn item_id(thread: &ThreadId, r: &RequestOpened) -> String {
-    let kind = if r.kind == RequestKind::Decision {
-        "decision"
-    } else {
-        "pending"
-    };
-    format!("{kind}:{thread}:{}", r.request_id)
-}
 
 /// The threads whose items the caller sees: its own and its workers'.
 fn visible(host: &Host, caller: &ThreadId) -> Vec<ThreadCard> {
@@ -118,19 +32,6 @@ fn caller_limit(host: &Host, caller: &Caller) -> Option<RuntimeMode> {
         .map(|c| c.engine.runtime_mode.clone())
 }
 
-pub(crate) fn human_required(kind: &RequestKind) -> bool {
-    // Only a person can sign in, type a secret or finish a step on a handed-over screen; a
-    // newer kind this host does not know needs the person too (never granted to an agent).
-    matches!(
-        kind,
-        RequestKind::Approval
-            | RequestKind::Signin
-            | RequestKind::Secret
-            | RequestKind::Handoff
-            | RequestKind::Unknown(_)
-    )
-}
-
 /// The open items of one thread. `limit` = the reading agent's runtime mode: a question whose
 /// thread runs with more than that needs a person (v1 DecisionInbox projectPending,
 /// exceededDispatchModeLimit); None = the person reads.
@@ -140,23 +41,6 @@ pub fn items_of(
     limit: Option<RuntimeMode>,
 ) -> Result<Vec<DecisionItem>, InboxError> {
     project(host, card, limit, false)
-}
-
-/// The store holds this failure for the thread until a restart (not worth retrying now).
-fn damaged(err: &crate::store::StoreError) -> bool {
-    use crate::store::StoreError as E;
-    matches!(
-        err,
-        E::CorruptLog { .. } | E::UnsupportedEvent { .. } | E::Poisoned { .. } | E::Json(_)
-    )
-}
-
-/// The inbox: every readable item, and the threads whose decisions could not be read because
-/// their log is damaged (their items are missing; say so).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct InboxRead {
-    pub items: Vec<DecisionItem>,
-    pub unreadable: Vec<ThreadId>,
 }
 
 /// `resend`: include resend holds (the person's inbox lists and counts them, owner O-2; agents
@@ -362,68 +246,6 @@ impl<'a> Ctx<'a> {
     }
 }
 
-/// The waiting item a request points at (its question or approval card). Item ids can repeat
-/// across runs (an ACP agent relaunched on its resumed session numbers its turns from 1 again,
-/// goat2-engine-acp engine.rs turn ids), so a run's request takes the item of its own run, and a
-/// thread-level request (runId null) the newest with that id written at or before its
-/// request.opened: the host writes a request's item in the same append, just before the request
-/// (actor.rs engine requests, mcp_ops.rs agent asks).
-fn request_item<'l>(
-    lines: &'l [goat2_contracts::LogLine],
-    r: &RequestOpened,
-) -> Option<&'l goat2_contracts::ItemCompleted> {
-    let item = r.item_id.as_ref()?;
-    let completions = |lines: &'l [goat2_contracts::LogLine]| {
-        lines.iter().rev().filter_map(move |l| match &l.event {
-            LogEvent::ItemCompleted(done) if &done.item.id == item => Some(done.as_ref()),
-            _ => None,
-        })
-    };
-    match &r.run_id {
-        Some(run) => completions(lines).find(|done| &done.run_id == run),
-        None => {
-            let end = lines
-                .iter()
-                .position(|l| {
-                    matches!(&l.event, LogEvent::RequestOpened(o) if o.request_id == r.request_id)
-                })
-                .map_or(lines.len(), |at| at + 1);
-            completions(&lines[..end]).next()
-        }
-    }
-}
-
-/// Texts the host and the store write when they close a request nobody answered.
-const HOST_CLOSES: [&str; 4] = [
-    "the run ended",
-    "closed by the engine",
-    "The host restarted before this request was answered.",
-    "expired unanswered",
-];
-
-/// v1 status of a closed request (`DecisionInbox.ts:366-373`): a question or decision
-/// closed with Cancel is withdrawn, a person's Cancel on an approval is an answer; closes nobody
-/// answered (run end, engine, restart) are withdrawn.
-pub fn closed_status(
-    r: &RequestOpened,
-    outcome: &RequestOutcome,
-    text: Option<&str>,
-) -> DecisionStatus {
-    match outcome {
-        RequestOutcome::Expired => DecisionStatus::Expired,
-        RequestOutcome::Withdrawn | RequestOutcome::Unknown(_) => DecisionStatus::Withdrawn,
-        RequestOutcome::Cancel => {
-            let host_close = text.is_some_and(|t| HOST_CLOSES.contains(&t));
-            if host_close || r.kind != RequestKind::Approval {
-                DecisionStatus::Withdrawn
-            } else {
-                DecisionStatus::Answered
-            }
-        }
-        _ => DecisionStatus::Answered,
-    }
-}
-
 /// Closed items of one thread, newest first (I-6 history: answered, expired, withdrawn).
 pub fn closed(host: &Host, card: &ThreadCard) -> Result<Vec<DecisionItem>, InboxError> {
     let Some(ctx) = Ctx::new(host, card, true)? else {
@@ -461,118 +283,6 @@ pub fn closed(host: &Host, card: &ThreadCard) -> Result<Vec<DecisionItem>, Inbox
     }
     out.reverse();
     Ok(out)
-}
-
-/// Projects open requests (`card.needs_you`) from reachable remote peers in `hub` into
-/// wire-clamped `DecisionItem`s carrying authoritative `machine` attribution. Unreachable or
-/// detached peers are skipped so offline peers degrade gracefully without stalling local inbox
-/// delivery (`B-F08`).
-pub fn remote_inbox_items(hub: &goat2_mesh::remote::RemoteCards) -> Vec<DecisionItem> {
-    let answer = hub.answer(None);
-    let mut out = Vec::new();
-    for machine_answer in answer.machines {
-        if !machine_answer.reachable {
-            continue;
-        }
-        let cards: Vec<&ThreadCard> = machine_answer
-            .changes
-            .iter()
-            .filter_map(|change| match change {
-                goat2_mesh::cards::CardChange::Changed(card) => Some(card.as_ref()),
-                goat2_mesh::cards::CardChange::Removed { .. } => None,
-            })
-            .collect();
-        let by_id: std::collections::HashMap<&ThreadId, &ThreadCard> =
-            cards.iter().map(|card| (&card.id, *card)).collect();
-        let node_slug: String = machine_answer
-            .machine
-            .node_id
-            .chars()
-            .map(|ch| if ch == ':' { '-' } else { ch })
-            .take(64)
-            .collect();
-        for card in cards {
-            let Some(needs) = card.needs_you.as_ref() else {
-                continue;
-            };
-            let durable = needs.kind == RequestKind::Decision;
-            let prefix = if durable { "decision" } else { "pending" };
-            let kind_slug: String = needs
-                .kind
-                .as_str()
-                .chars()
-                .map(|ch| if ch == ':' { '-' } else { ch })
-                .take(32)
-                .collect();
-            let id = format!("{prefix}:{}:remote-{node_slug}-{kind_slug}", card.id);
-            let parent = card
-                .parent
-                .as_ref()
-                .and_then(|parent| by_id.get(&parent.thread_id).copied());
-            let at = card
-                .needs_you_at
-                .clone()
-                .unwrap_or_else(|| card.updated_at.clone());
-            let title = if needs.summary.trim().is_empty() {
-                card.title.clone()
-            } else {
-                needs.summary.clone()
-            };
-            let mut item = DecisionItem {
-                machine: Some((*machine_answer.machine).clone()),
-                kind: Some(needs.kind.clone()),
-                bot_id: card
-                    .bot_id
-                    .clone()
-                    .or_else(|| parent.and_then(|p| p.bot_id.clone())),
-                counted: needs.kind != RequestKind::UsageLimit,
-                dock: None,
-                id,
-                source: if durable {
-                    DecisionSource::Decision
-                } else {
-                    DecisionSource::PendingRequest
-                },
-                from: DecisionFrom {
-                    thread_id: Some(card.id.clone()),
-                    thread_title: Some(card.title.clone()),
-                    parent_thread_id: card.parent.as_ref().map(|p| p.thread_id.clone()),
-                    parent_thread_title: parent.map(|p| p.title.clone()),
-                },
-                title,
-                context: String::new(),
-                options: Vec::new(),
-                recommended: None,
-                expires_at: None,
-                status: DecisionStatus::Open,
-                answer: None,
-                answered_by: None,
-                answered_by_label: None,
-                created_at: at.clone(),
-                updated_at: at,
-                human_required: human_required(&needs.kind),
-                routed_to: Some(DecisionRoute::Person),
-                escalation: None,
-                pending: None,
-                truncated: true,
-            };
-            item.clamp_for_wire();
-            item.truncated = true;
-            out.push(item);
-        }
-    }
-    out
-}
-
-/// Replaces any previously merged remote items in `items` with the current reachable remote peer
-/// snapshot from `hub` and sorts newest-first (`created_at desc, id asc`).
-pub fn merge_remote_inbox_items(
-    items: &mut Vec<DecisionItem>,
-    hub: &goat2_mesh::remote::RemoteCards,
-) {
-    items.retain(|item| item.machine.is_none());
-    items.extend(remote_inbox_items(hub));
-    items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
 }
 
 /// Every open item the person may see (the inbox, v1 DecisionFeed), newest first (v1
@@ -741,20 +451,6 @@ fn listed(
     }
 }
 
-fn unreadable(e: InboxError) -> SurfaceResult {
-    SurfaceResult::err(
-        ErrorCode::Unavailable,
-        "decisions_unreadable",
-        e.to_string(),
-        // A damaged thread stays so until a restart; a failed read may work next time.
-        e != InboxError::Damaged,
-    )
-}
-
-fn missing(code: ErrorCode, reason: &str, message: &str) -> Box<SurfaceResult> {
-    Box::new(err(code, reason, message))
-}
-
 fn find(host: &Host, caller: &Caller, id: &str) -> Result<DecisionItem, Box<SurfaceResult>> {
     let Some((thread, _)) = parse_id(id) else {
         return Err(missing(
@@ -806,13 +502,6 @@ pub async fn read(host: &Host, caller: &Caller, args: DecisionReadArgs) -> Surfa
         Ok(item) => SurfaceResult::ok(json!({ "item": wire(item) })),
         Err(e) => *e,
     }
-}
-
-/// An item as an agent tool returns it (C5-21 bounds). Only the tool results are clamped:
-/// [find] and [inbox] keep every option, so one the clamp left out can still be answered.
-fn wire(mut item: DecisionItem) -> DecisionItem {
-    item.clamp_for_wire();
-    item
 }
 
 pub async fn answer(
@@ -978,13 +667,6 @@ pub(crate) fn launched_items(
     Ok((out, truncated))
 }
 
-/// A `decision.list` cursor, or None when it is not one.
-fn parse_cursor(raw: &str) -> Option<DecisionListCursor> {
-    serde_json::from_str::<DecisionListCursor>(raw)
-        .ok()
-        .filter(|cursor| !cursor.id.is_empty())
-}
-
 /// The open item `id` of a thread in `launched` (the full item, for answering; [wire] it before
 /// sending it as a read).
 pub(crate) fn find_launched(
@@ -1019,11 +701,6 @@ pub(crate) fn find_launched(
         })
 }
 
-/// An item as a read returns it (C5-21 bounds).
-pub(crate) fn wire_item(item: DecisionItem) -> DecisionItem {
-    wire(item)
-}
-
 /// v1 decision.escalate: the parent the item was routed to hands it to the person.
 pub async fn escalate(
     host: &Host,
@@ -1056,37 +733,6 @@ pub async fn escalate(
             "not_allowed",
             "only the parent the item was routed to may escalate it, while it is open",
         ),
-    }
-}
-
-/// How a durable decision is answered: one of its options, or the answerer's own words.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DecisionChoice {
-    Option(String),
-    Typed(String),
-}
-
-/// The answer `args` gives `item` (a durable decision, checked against the full stored item):
-/// `optionId` names one of its options, `text` is a typed answer, and `optionId: "other"` with
-/// `text` is a typed answer too when no option has that id (an "Other" choice).
-pub(crate) fn decision_choice(
-    item: &DecisionItem,
-    args: &goat2_contracts::DecisionAnswerInput,
-) -> Result<DecisionChoice, &'static str> {
-    let other = |o: &str| {
-        args.text.is_some()
-            && o == goat2_contracts::DECISION_OTHER_OPTION_ID
-            && !item.options.iter().any(|x| x.id == o)
-    };
-    let option = args.option_id.as_deref().filter(|o| !other(o));
-    match (option, &args.text) {
-        (Some(_), Some(_)) => Err("send optionId or text, not both"),
-        (Some(option), None) if item.options.iter().any(|o| o.id == option) => {
-            Ok(DecisionChoice::Option(option.to_owned()))
-        }
-        (Some(_), None) => Err("optionId is not one of the options"),
-        (None, Some(text)) => Ok(DecisionChoice::Typed(text.clone())),
-        (None, None) => Err("a decision is answered with optionId, or with text in your own words"),
     }
 }
 

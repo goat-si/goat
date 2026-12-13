@@ -17,10 +17,32 @@ vi.mock("react-native", () => ({
     children?: ReactNode;
     accessibilityLabel?: string;
   }) => <span aria-label={accessibilityLabel}>{children}</span>,
-  Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
+  Pressable: ({
+    children,
+    testID,
+    accessibilityLabel,
+    disabled,
+    onPress,
+  }: {
+    children?: ReactNode;
+    testID?: string;
+    accessibilityLabel?: string;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button
+      data-testid={testID}
+      aria-label={accessibilityLabel}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {children}
+    </button>
+  ),
   StyleSheet: { absoluteFill: {} },
   Easing: { linear: (value: number) => value },
   useAnimatedValue: () => ({ setValue: () => {}, interpolate: () => 0 }),
+  useWindowDimensions: () => ({ width: 393, height: 852 }),
   Animated: {
     View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
     timing: (_value: unknown, config: { useNativeDriver?: boolean }) => {
@@ -149,6 +171,50 @@ it("draws a bot's emoji avatar in the header in place of its face, keeping the s
     expect(title?.getAttribute("aria-label")).toBe("Ada, Reading");
   } finally {
     header.state = "idle";
+    await act(async () => root.unmount());
+  }
+});
+
+it("renders the compact + New chat button beside the bot name chip on one header line", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onOpenHome = vi.fn();
+  const onNewChat = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        <GoatBotHeaderFace
+          activity={null}
+          title="GOAT"
+          onPress={onOpenHome}
+          onNewChat={onNewChat}
+        />,
+      ),
+    );
+    const newChat = container.querySelector<HTMLButtonElement>('[data-testid="goat-bot-chat-new"]');
+    expect(newChat).not.toBeNull();
+    expect(newChat?.getAttribute("aria-label")).toBe("New chat");
+    expect(newChat?.disabled).toBe(false);
+    await act(async () => newChat?.click());
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+    expect(onOpenHome).not.toHaveBeenCalled();
+
+    await act(async () =>
+      root.render(
+        <GoatBotHeaderFace
+          activity={null}
+          title="GOAT"
+          onPress={onOpenHome}
+          onNewChat={onNewChat}
+          newChatDisabled
+        />,
+      ),
+    );
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-testid="goat-bot-chat-new"]')?.disabled,
+    ).toBe(true);
+  } finally {
     await act(async () => root.unmount());
   }
 });

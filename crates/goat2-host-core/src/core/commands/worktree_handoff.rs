@@ -224,7 +224,7 @@ pub async fn person_worktree_handoff(host: &Host, frame: Command) -> crate::api:
             }
         }
     };
-    crate::worktree::handoff_person::check_interrupt(&host.options().data_dir, "after_bind")
+    crate::worktree::handoff_person::check_interrupt(host, &host.options().data_dir, "after_bind")
         .map_err(|e| *e)?;
     // After the durable bind, finish independently of the socket: cancellation cannot
     // release the workspace guards while a continuation is still entering the mailbox.
