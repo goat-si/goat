@@ -353,8 +353,6 @@ pub(super) struct StreamSearchContext<'a> {
     pub(super) root: &'a Path,
     #[cfg(unix)]
     pub(super) held: &'a std::os::fd::OwnedFd,
-    #[cfg(not(unix))]
-    pub(super) held: &'a (),
     pub(super) excluded: Option<&'a Excluded>,
     pub(super) max_bytes: u64,
     pub(super) deadline: Instant,
@@ -501,14 +499,17 @@ pub(crate) mod toctou_hook {
         static HOOK: RefCell<Option<Hook>> = RefCell::new(None);
     }
 
+    #[cfg(unix)]
     pub(crate) struct Guard;
 
+    #[cfg(unix)]
     impl Drop for Guard {
         fn drop(&mut self) {
             HOOK.with(|h| *h.borrow_mut() = None);
         }
     }
 
+    #[cfg(unix)]
     pub(crate) fn install(hook: impl FnMut(&Path) + 'static) -> Guard {
         HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
         Guard

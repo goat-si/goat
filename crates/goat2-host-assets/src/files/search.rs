@@ -327,6 +327,7 @@ fn identity(_: &Path) -> Option<(u64, u64)> {
 
 impl Excluded {
     /// Device and inode identity of the excluded directory on Unix.
+    #[cfg(unix)]
     pub(super) fn id(&self) -> Option<(u64, u64)> {
         self.id
     }
@@ -764,6 +765,7 @@ pub fn search_contents_cancellable(
     let mut stopped_early = walk_truncated;
     let stream_ctx = search_stream::StreamSearchContext {
         root: &root,
+        #[cfg(unix)]
         held: &held,
         excluded: excluded.as_ref(),
         max_bytes: CONTENT_FILE_MAX_BYTES,
