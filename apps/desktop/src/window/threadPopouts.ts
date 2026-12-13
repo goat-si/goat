@@ -82,6 +82,7 @@ function createThreadPopoutWindow(deps: ThreadPopoutInstallDeps, request: Thread
     index,
     anchor: main !== undefined && !main.isDestroyed() ? main.getBounds() : undefined,
     workAreas: displayWorkAreas(deps.log),
+    surface: request.surface,
   });
   const win = new BrowserWindow({
     ...bounds,

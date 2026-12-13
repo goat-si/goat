@@ -1,9 +1,20 @@
+import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
+import { ThreadId } from "@goat2/contracts";
 import type { ReactNode } from "react";
 
+import { ExternalLinkIcon } from "~/components/solar";
+import { useDiffPanelStore } from "~/diffPanelStore";
 import { isElectron } from "~/electronEnv";
+import { GOAT2_ENVIRONMENT_ID } from "~/environment";
 import { cn } from "~/lib/utils";
+import { useChangesScopeStore } from "~/state/review";
+import { useTimelineThreadId } from "~/timeline/threadContext";
 
+import { useWebT } from "../i18n/index.ts";
+import { popOutSurface, useIsInSurfacePopout, type PopoutDiffScope } from "../popout/surfacePopout.ts";
+import { Button } from "./ui/button";
 import { Skeleton } from "./ui/skeleton";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
 export type DiffPanelMode = "inline" | "sheet" | "sidebar" | "embedded";
 
@@ -21,12 +32,83 @@ function getDiffPanelHeaderRowClassName(mode: DiffPanelMode) {
   );
 }
 
+function readDiffPopoutTarget(threadId: string): {
+  readonly diffScope?: PopoutDiffScope;
+  readonly baseRef?: string;
+  readonly turnId?: string;
+  readonly targetPath?: string;
+} {
+  const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+  const key = scopedThreadKey(threadRef);
+  if (useChangesScopeStore.getState().threadScope[key] === true) {
+    return { diffScope: "thread" };
+  }
+  const selection = useDiffPanelStore.getState().byThreadKey[key];
+  if (!selection) return {};
+  if (selection.kind === "turn") {
+    return {
+      diffScope: "turn",
+      turnId: selection.turnId,
+      ...(selection.filePath ? { targetPath: selection.filePath } : {}),
+    };
+  }
+  if (selection.kind === "branch") {
+    return {
+      diffScope: "branch",
+      ...(selection.baseRef ? { baseRef: selection.baseRef } : {}),
+    };
+  }
+  if (selection.kind === "tool-call") {
+    return selection.filePath ? { targetPath: selection.filePath } : {};
+  }
+  return { diffScope: selection.kind };
+}
+
 export function DiffPanelShell(props: {
   mode: DiffPanelMode;
   header: ReactNode;
   children: ReactNode;
 }) {
+  const t = useWebT();
+  const timelineThreadId = useTimelineThreadId();
+  const inSurfacePopout = useIsInSurfacePopout();
   const shouldUseDragRegion = isElectron && props.mode !== "sheet" && props.mode !== "embedded";
+  const canPopOutDiff = !inSurfacePopout && timelineThreadId !== null;
+  const popOutLabel = t("popout.surface.openDiff");
+
+  const headerContent = canPopOutDiff ? (
+    <>
+      <div className="flex min-w-0 flex-1 items-center justify-between gap-2">{props.header}</div>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0 [-webkit-app-region:no-drag]"
+              data-surface-popout-trigger="diff"
+              aria-label={popOutLabel}
+              onClick={() => {
+                const target = readDiffPopoutTarget(timelineThreadId);
+                void popOutSurface({
+                  surface: "diff",
+                  environmentId: GOAT2_ENVIRONMENT_ID,
+                  threadKey: timelineThreadId,
+                  ...target,
+                });
+              }}
+            />
+          }
+        >
+          <ExternalLinkIcon className="size-3.5" />
+        </TooltipTrigger>
+        <TooltipPopup side="top">{popOutLabel}</TooltipPopup>
+      </Tooltip>
+    </>
+  ) : (
+    props.header
+  );
 
   return (
     <div
@@ -39,10 +121,10 @@ export function DiffPanelShell(props: {
       )}
     >
       {shouldUseDragRegion ? (
-        <div className={getDiffPanelHeaderRowClassName(props.mode)}>{props.header}</div>
+        <div className={getDiffPanelHeaderRowClassName(props.mode)}>{headerContent}</div>
       ) : (
         <div className={getDiffPanelHeaderRowClassName(props.mode)} data-surface-subheader>
-          {props.header}
+          {headerContent}
         </div>
       )}
       {props.children}
