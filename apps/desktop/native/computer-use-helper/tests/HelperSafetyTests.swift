@@ -492,7 +492,7 @@ struct HelperSafetyTests {
         && withoutFrames["inputMonitoring"] == nil)
     let withGrants = HelperSafety.helloGreeting(
       protocolVersion: 1, pid: 789, bundleId: "si.goat.goat2.nightly.computer-use",
-      frameCaptureAvailable: true, version: "0.73.1-goat.12",
+      frameCaptureAvailable: true, version: "0.73.1-goat.13",
       accessibility: true, screenRecording: true, inputMonitoring: false)
     check(
       "hello greeting carries optional accessibility and screenRecording preflight booleans",

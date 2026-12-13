@@ -937,7 +937,7 @@ mkdir -p "$HC_STAGE"
 tar -xzf "$HC_TARBALL" -C "$HC_STAGE" herdr-core LICENSE THIRD-PARTY-NOTICES
 
 # Lane P3-U computer use: goat-cu's cua-driver, the release asset goat2-host pins (cua/pin.rs).
-# scripts/fetch-cua-driver.sh downloads it from the public mirror goat-si/goat-cu-releases (no credentials) and
+# scripts/fetch-cua-driver.sh downloads it from the public release repo goat-si/goat-cu (no credentials) and
 # proves it (the release's SHA256SUMS, the pinned sha256, its SLSA build attestation from goat-ci at the pinned
 # commit, checked offline from the mirrored bundle, and its --version; needs gh) and prints its path.
 # Since G36 the driver ships only inside the computer use helper below (its Contents/Resources/cua-driver):
