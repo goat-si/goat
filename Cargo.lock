@@ -1906,6 +1906,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-store",
  "goat2-host-testkit",
+ "image",
  "libc",
  "regex",
  "rmcp",
