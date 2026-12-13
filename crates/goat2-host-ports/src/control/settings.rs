@@ -155,7 +155,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 33] = [
+pub const PERSON_ONLY_KEYS: [&str; 34] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
@@ -170,6 +170,7 @@ pub const PERSON_ONLY_KEYS: [&str; 33] = [
     "automaticServerUpdates",
     "enableAgentThemeWrites",
     "cuaStrictInputGuards",
+    "enableComputerScreenCapture",
     "finalConfirm",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
@@ -191,11 +192,12 @@ pub const PERSON_ONLY_KEYS: [&str; 33] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 54] = [
+pub const ALL_KNOWN_KEYS: [&str; 55] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
     "cuaStrictInputGuards",
+    "enableComputerScreenCapture",
     "finalConfirm",
     "promptSuggestions",
     "enableAgentBrowserAccess",
@@ -258,7 +260,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 54] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 55] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -438,6 +440,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 54] = [
         value_type: "boolean",
         agent_writable: false,
         description: "Enforce strict computer-use input guards (paste block, chat send confirmation, table-cell edit guard).",
+    },
+    SettingDescriptor {
+        key: "enableComputerScreenCapture",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Let computer use capture screen pixels; off keeps it to the accessibility tree.",
     },
     SettingDescriptor {
         key: "finalConfirm",
@@ -620,6 +628,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         }
         "enableAgentThemeWrites" => "Agent theme write permission is person-only.",
         "cuaStrictInputGuards" => "A person chooses whether input guards restrict agents.",
+        "enableComputerScreenCapture" => {
+            "A person chooses whether computer use may capture screen pixels."
+        }
         "finalConfirm" => {
             "A person chooses whether agents pause for final confirmation before external actions."
         }
@@ -1249,6 +1260,7 @@ pub fn build_update_frame(
         automatic_server_updates: None,
         computer_use_enabled,
         cua_strict_input_guards: None,
+        enable_computer_screen_capture: None,
         final_confirm: None,
         prompt_suggestions,
         enable_agent_browser_access: None,
@@ -1312,6 +1324,7 @@ pub fn text_generation_update_frame(
         automatic_server_updates: None,
         computer_use_enabled: None,
         cua_strict_input_guards: None,
+        enable_computer_screen_capture: None,
         final_confirm: None,
         prompt_suggestions: None,
         enable_agent_browser_access: None,
@@ -1461,6 +1474,7 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
         | "automaticServerUpdates"
         | "enableAgentThemeWrites"
         | "cuaStrictInputGuards"
+        | "enableComputerScreenCapture"
         | "finalConfirm"
         | "enableAgentBrowserAccess"
         | "showAgentCursor"
@@ -1625,6 +1639,7 @@ pub fn build_human_update_frame(
     let mut automatic_server_updates = None;
     let mut computer_use_enabled = None;
     let mut cua_strict_input_guards = None;
+    let mut enable_computer_screen_capture = None;
     let mut final_confirm = None;
     let mut prompt_suggestions = None;
     let mut enable_agent_browser_access = None;
@@ -1705,6 +1720,9 @@ pub fn build_human_update_frame(
             }
             "cuaStrictInputGuards" => {
                 cua_strict_input_guards = Some(parse_bool_value(key, value)?);
+            }
+            "enableComputerScreenCapture" => {
+                enable_computer_screen_capture = Some(parse_bool_value(key, value)?);
             }
             "finalConfirm" => {
                 final_confirm = Some(parse_bool_value(key, value)?);
@@ -1870,6 +1888,7 @@ pub fn build_human_update_frame(
         automatic_server_updates,
         computer_use_enabled,
         cua_strict_input_guards,
+        enable_computer_screen_capture,
         final_confirm,
         prompt_suggestions,
         enable_agent_browser_access,
@@ -2060,6 +2079,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "automaticServerUpdates"
             | "enableAgentThemeWrites"
             | "cuaStrictInputGuards"
+            | "enableComputerScreenCapture"
             | "finalConfirm"
             | "enableAgentBrowserAccess"
             | "showAgentCursor"

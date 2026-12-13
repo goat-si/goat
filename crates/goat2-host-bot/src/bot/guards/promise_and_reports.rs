@@ -308,6 +308,11 @@ pub fn watch_child_report(
     input: &InputId,
     run: Option<RunId>,
 ) {
+    let summary = super::super::silent_recap::resolve_fallback_summary(
+        host,
+        &outcome.child_thread_id,
+        &outcome.summary,
+    );
     host.bot_services()
         .guards
         .lock()
@@ -320,7 +325,7 @@ pub fn watch_child_report(
                 run,
                 title: title.to_owned(),
                 status: outcome.status.clone(),
-                summary: outcome.summary.clone(),
+                summary,
             },
         );
     let host = host.clone();

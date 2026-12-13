@@ -439,7 +439,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 54] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 55] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -723,6 +723,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 54] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("A person chooses whether input guards restrict agents."),
+    },
+    SettingSchemaSpec {
+        key: "enableComputerScreenCapture",
+        value_type: "boolean",
+        description: "Whether computer use may capture screen pixels; false keeps it to the accessibility tree and refuses screenshots.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person chooses whether computer use may capture screen pixels."),
     },
     SettingSchemaSpec {
         key: "finalConfirm",

@@ -3831,5 +3831,8 @@
   "80c0360e4c9710cc": "Enviando a {name}",
   "f64f693601878b3a": "Para {name}",
   "61f85e15920f4df6": "Dejar de enviar a {name}",
-  "6e242039d1553b4d": "Ningún bot activo se llama {handle}. Elige uno de la lista @."
+  "6e242039d1553b4d": "Ningún bot activo se llama {handle}. Elige uno de la lista @.",
+  "6aa5882f39b5696a": "Se enviará al volver a estar en línea",
+  "034fdea6d48c153a": "Esta solicitud ya no está abierta",
+  "ad7ee9bee6f2bf84": "Puede que otro dispositivo la haya respondido o que el agente la haya cerrado. No hay nada más que hacer aquí."
 }

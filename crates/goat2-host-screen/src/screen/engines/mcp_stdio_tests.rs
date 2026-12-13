@@ -174,3 +174,23 @@ async fn garbage_is_a_protocol_error() {
     );
     drop(server.await.unwrap());
 }
+
+#[tokio::test]
+async fn tool_output_past_the_cap_fails_the_call() {
+    let (read, write, _, _) = serve(
+        &["repl"],
+        Arc::new(|_| {
+            let part = "x".repeat(MAX_TOOL_OUTPUT_BYTES / 2);
+            Some(json!({"content": [
+                {"type": "text", "text": part},
+                {"type": "text", "text": part},
+            ]}))
+        }),
+    );
+    let mut client = McpStdio::new(read, write);
+    client.initialize("test", soon()).await.unwrap();
+    assert_eq!(
+        client.call_tool("repl", json!({}), soon()).await,
+        Err(McpError::Protocol("tool output too large"))
+    );
+}

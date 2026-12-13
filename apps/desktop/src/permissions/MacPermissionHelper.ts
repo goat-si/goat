@@ -176,6 +176,11 @@ export class MacPermissionHelper {
     this.window = undefined;
   }
 
+  /** True only while the TCC guide window exists. App windows mounting IPC listeners are not this. */
+  isOpen(): boolean {
+    return this.window !== undefined && !this.window.isDestroyed();
+  }
+
   async show(
     permission: MacPermission,
     preload: string,

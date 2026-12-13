@@ -284,7 +284,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     cursorNeedsYou: desktopCursor?.needsYou === true,
     dockState: dock.cuaState,
   });
-  const modelSelection = bot.card?.engine.modelSelection ?? DEFAULT_SELECTION;
+  const profileSelection = useHostSelector((s) => s.state.bots[bot.botId]?.defaultModelSelection, Object.is);
+  const explicitModelSelection = bot.card?.engine.modelSelection ?? profileSelection ?? null;
+  const modelSelection = explicitModelSelection ?? DEFAULT_SELECTION;
   const engineProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(modelSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(modelSelection, providerEntries);
@@ -423,7 +425,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const viewResultSeed = view?.botResultSeed;
   // Kept by hand: a scan of every line that returns a string, and React Compiler does not cache primitive results.
   const deliveredResultAt = useMemo(() => botDeliveredResultAt(viewLines, viewResultSeed), [viewLines, viewResultSeed]);
-  const providerUsage = useProviderUsage(modelSelection);
+  const providerUsage = useProviderUsage(explicitModelSelection, bot.card?.machine ?? null);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
   const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
   const remoteCommands = useRemoteThreadCommands();
@@ -862,6 +864,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         {editing === null ? <BotReplyChip polish={polish} /> : null}
         <V1ThreadComposer
           variant="bot"
+          providerUsage={providerUsage}
           onShortcutStop={running && bot.threadId && !effectiveStopButton.isStopping ? requestStopFromComposer : undefined}
           runtimeMode={modePending?.threadId === bot.threadId ? modePending.mode : bot.card?.engine.runtimeMode}
           onRuntimeModeChange={bot.threadId && bot.card && (!bot.card.machine || client.remoteThreadCommands?.() === true) ? (mode: RuntimeModeKnown) => {

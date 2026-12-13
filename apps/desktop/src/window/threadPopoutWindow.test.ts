@@ -291,6 +291,19 @@ describe("thread popout windows", () => {
     assert.equal(created[0]!.focusCount, 0);
   });
 
+  it("runs beforeFocus on the popout a deep link focuses, before it comes forward", () => {
+    const { manager, created } = setup();
+    manager.open({ threadId: "t-1", machineId: null });
+    const win = created[0]!;
+    const seen: Array<{ readonly target: FakeWindow; readonly focusCount: number }> = [];
+    const focusBefore = win.focusCount;
+    assert.equal(manager.focusThread("t-1", (target) => seen.push({ target, focusCount: target.focusCount })), true);
+    assert.deepEqual(seen, [{ target: win, focusCount: focusBefore }]);
+    assert.equal(win.focusCount, focusBefore + 1);
+    assert.equal(manager.focusThread("t-missing", (target) => seen.push({ target, focusCount: -1 })), false);
+    assert.equal(seen.length, 1);
+  });
+
   it("reports a window that could not be built and holds nothing for it", () => {
     const { manager, main } = setup({ createFails: true });
     assert.deepEqual(manager.open({ threadId: "a", machineId: null }), { ok: false, reason: "unavailable" });

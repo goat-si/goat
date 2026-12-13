@@ -9,6 +9,7 @@ import { CLOUD, DRIVERS } from "./catalogMeta.ts";
 import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, isProbeChecking, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
 import { CodeModeSection } from "./CodeModeSection.tsx";
+import { CodexHooksSection } from "./CodexHooksSection.tsx";
 import { GrokAuthSection } from "./GrokAuthSection.tsx";
 import { ANTIGRAVITY_AUTH_MODES, AntigravityDetailsFields, AntigravityLoginNote } from "./AntigravityAuthSection.tsx";
 import { useSignInAfterInstall } from "./signInAfterInstall.ts";
@@ -152,6 +153,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       <UsageSection e={e} now={now} />
       <ModelsSection key={e.instanceId} e={e} />
       <CodeModeSection e={e} />
+      <CodexHooksSection e={e} />
       <Section title={tr("providers.detail.runsOn")}>
         <Row label={runsOnLabel}>
           <span style={{ alignItems: "center", display: "flex", gap: 6 }}>

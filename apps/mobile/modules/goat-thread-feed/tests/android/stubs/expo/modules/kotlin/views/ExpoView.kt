@@ -1,7 +1,9 @@
 package expo.modules.kotlin.views
 
 import android.content.Context
-import android.widget.FrameLayout
+import android.widget.LinearLayout
 import expo.modules.kotlin.AppContext
 
-open class ExpoView(context: Context, val appContext: AppContext) : FrameLayout(context)
+open class ExpoView(context: Context, val appContext: AppContext) : LinearLayout(context) {
+  open val shouldUseAndroidLayout: Boolean = false
+}

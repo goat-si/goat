@@ -10,6 +10,7 @@ import {
   approvalTextParts,
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
+  isApprovalRequestNoLongerOpen,
 } from "@goat2/client-runtime/state/thread-requests";
 import { type ComponentRef, useRef, useState } from "react";
 import {
@@ -24,6 +25,7 @@ import Animated, { type AnimatedStyle } from "react-native-reanimated";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { useSafeGT } from "../../i18n/safeGT";
 import type { PendingApproval } from "../../lib/threadActivity";
 import { approvalActionsFitPinned } from "./approvalCardLayout";
 
@@ -33,6 +35,10 @@ export interface PendingApprovalCardProps {
   readonly respondingApprovalId: RuntimeRequestId | null;
   /** Caps the card; the request text scrolls while the actions stay in view. */
   readonly maxHeightStyle?: StyleProp<AnimatedStyle<StyleProp<ViewStyle>>>;
+  /**
+   * The answer's result. One the machine refuses because the request is no longer open (another
+   * device or the agent settled it first) turns the card into a closed notice without buttons.
+   */
   readonly onRespond: (
     requestId: RuntimeRequestId,
     decision: ProviderApprovalDecision,
@@ -142,6 +148,7 @@ function resolveApprovalPresentation(approval: PendingApproval): ApprovalPresent
 type MeasuredPart = "header" | "actions" | "card";
 
 export function PendingApprovalCard(props: PendingApprovalCardProps) {
+  const gt = useSafeGT();
   const presentation = resolveApprovalPresentation(props.approval);
   const options: ReadonlyArray<ProviderApprovalOption> =
     props.approval.options && props.approval.options.length > 0
@@ -150,7 +157,17 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const warning = options.find((option) => option.warning)?.warning;
   const canRespond = props.approval.responseCapability === "live";
   const isResponding = props.respondingApprovalId === props.approval.requestId;
-  const disabled = !canRespond || isResponding;
+  // First reply wins (Part 7-02): kept per request, so a card reused for the next one starts open.
+  const [closedRequestId, setClosedRequestId] = useState<RuntimeRequestId | null>(null);
+  const closed = closedRequestId === props.approval.requestId;
+  const disabled = !canRespond || isResponding || closed;
+  const respond = (decision: ProviderApprovalDecision) => {
+    const requestId = props.approval.requestId;
+    const markClosed = (outcome: unknown) => {
+      if (isApprovalRequestNoLongerOpen(outcome)) setClosedRequestId(requestId);
+    };
+    void props.onRespond(requestId, decision).then(markClosed, markClosed);
+  };
   const [explanationOpen, setExplanationOpen] = useState(false);
   const [measured, setMeasured] = useState({ header: 0, actions: 0, card: 0 });
   const measure = (part: MeasuredPart) => (event: LayoutChangeEvent) => {
@@ -232,7 +249,16 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       ) : null}
     </>
   );
-  const actions = (
+  const actions = closed ? (
+    <View className="gap-1" accessibilityLiveRegion="polite" onLayout={measure("actions")}>
+      <Text className="font-goat-medium text-sm text-foreground">
+        {gt("This request is no longer open")}
+      </Text>
+      <Text className="font-sans text-xs leading-normal text-foreground-muted">
+        {gt("Another device may have answered it, or the agent closed it. Nothing more to do here.")}
+      </Text>
+    </View>
+  ) : (
     <View className="gap-3" onLayout={measure("actions")}>
       <View className="flex-row flex-wrap gap-2">
         {options.map((option) => (
@@ -242,7 +268,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
             tone={option.decision === "accept" ? "primary" : "secondary"}
             compact
             disabled={disabled || !props.canOperateThread}
-            onPress={() => void props.onRespond(props.approval.requestId, option.decision)}
+            onPress={() => respond(option.decision)}
           />
         ))}
       </View>

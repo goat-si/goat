@@ -29,8 +29,7 @@ pub(super) async fn execute_8(
         } => {
             use crate::assets::{AssetError, AssetSource};
             let assets = host.inner.files.assets().clone();
-            let thread_known = host.inner.store.card(&thread_id).is_some();
-            if !thread_known {
+            if host.inner.store.card(&thread_id).is_none() {
                 return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
             }
             let minted = tokio::task::spawn_blocking(move || {
@@ -213,6 +212,7 @@ pub(super) async fn execute_9(
             memory_sync_enabled,
             memory_episodic_retention,
             memory_dream_enabled,
+            enable_computer_screen_capture,
             memory_dream_require_l1_approval,
             memory_dream_model,
             memory_dream_authorized_providers,
@@ -381,6 +381,7 @@ pub(super) async fn execute_9(
                         automatic_runtime_updates,
                         automatic_server_updates,
                         computer_use_enabled,
+                        enable_computer_screen_capture,
                         cua_strict_input_guards,
                         final_confirm,
                         prompt_suggestions,

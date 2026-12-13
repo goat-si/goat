@@ -1,0 +1,20 @@
+{
+  "consumerOauthProxyingAllowed": false,
+  "modes": [
+    "thread_live",
+    "bot_live"
+  ],
+  "transports": [
+    {
+      "transport": "codex_webrtc_v3_byos",
+      "available": true,
+      "authPolicy": "official_app_server_only",
+      "byokProviders": [],
+      "voices": [
+        "marin"
+      ]
+    }
+  ],
+  "activeSessionCount": 0,
+  "maxConcurrentSessions": 4
+}

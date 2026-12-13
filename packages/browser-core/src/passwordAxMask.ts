@@ -48,66 +48,98 @@ interface AxProperty {
   value?: AxValueHolder;
 }
 
-interface AxNode {
-  value?: AxValueHolder;
-  name?: AxValueHolder;
-  description?: AxValueHolder;
-  properties?: AxProperty[];
+type Obj = Record<PropertyKey, unknown>;
+
+/**
+ * Writes `obj[key] = value` in place when the object allows it; a frozen or read-only object (a cached CDP answer,
+ * a frozen fixture) gets a shallow copy carrying the new value instead, so redaction never throws.
+ */
+function put<T extends object>(obj: T, key: PropertyKey, value: unknown): T {
+  if (Reflect.set(obj, key, value)) return obj;
+  if (Array.isArray(obj)) {
+    const copy: unknown[] = obj.slice();
+    copy[key as number] = value;
+    return copy as T;
+  }
+  return { ...obj, [key]: value } as T;
+}
+
+function maskHolder(holder: unknown, mask: (text: string) => string): unknown {
+  if (!holder || typeof holder !== "object") return holder;
+  const current = (holder as AxValueHolder).value;
+  if (typeof current !== "string") return holder;
+  const next = mask(current);
+  return next === current ? holder : put(holder, "value", next);
+}
+
+function isProtectedNode(properties: unknown): boolean {
+  if (!Array.isArray(properties)) return false;
+  for (const raw of properties) {
+    if (!raw || typeof raw !== "object") continue;
+    const prop = raw as AxProperty;
+    const value = prop.value && typeof prop.value === "object" ? prop.value.value : undefined;
+    if (prop.name === "protected" && value === true) return true;
+    if (prop.name === "roleDescription" && typeof value === "string" && value.toLowerCase().includes("password")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function redactAxNode(rawNode: unknown): unknown {
+  if (!rawNode || typeof rawNode !== "object") return rawNode;
+  let node = rawNode as Obj;
+  const isProtected = isProtectedNode(node["properties"]);
+  // On a protected node a single glyph is a one-character password too; elsewhere a lone bullet is
+  // page punctuation ("Home • Docs").
+  const minRun = isProtected ? 1 : 2;
+  const mask = (text: string): string => maskGlyphRuns(text, minRun);
+  const maskValue = (text: string): string => (isProtected && text.length > 0 ? PASSWORD_VALUE_MASK : mask(text));
+  for (const key of ["value", "name", "description"] as const) {
+    const holder = node[key];
+    const next = maskHolder(holder, key === "value" ? maskValue : mask);
+    if (next !== holder) node = put(node, key, next);
+  }
+  const properties = node["properties"];
+  if (Array.isArray(properties)) {
+    let props: unknown[] = properties;
+    for (let i = 0; i < props.length; i += 1) {
+      const prop = props[i];
+      if (!prop || typeof prop !== "object") continue;
+      const holder = (prop as AxProperty).value;
+      const nextHolder = maskHolder(holder, mask);
+      if (nextHolder === holder) continue;
+      const nextProp = put(prop, "value", nextHolder);
+      if (nextProp !== prop) props = put(props, i, nextProp);
+    }
+    if (props !== properties) node = put(node, "properties", props);
+  }
+  return node;
 }
 
 /**
- * Masks the AX payload of any `Accessibility.*` read in place: `{ nodes: [...] }` (getFullAXTree, getPartialAXTree,
- * queryAXTree, getChildAXNodes, getAXNodeAndAncestors) and `{ node }` (getRootAXNode).
+ * Masks the AX payload of any `Accessibility.*` read: `{ nodes: [...] }` (getFullAXTree, getPartialAXTree,
+ * queryAXTree, getChildAXNodes, getAXNodeAndAncestors) and `{ node }` (getRootAXNode). One pass over every node and
+ * string; a mutable payload is masked in place and a frozen one comes back as a redacted copy, so callers use the
+ * return value.
  */
 export function redactAxTreePasswords<T>(axTree: T): T {
   if (!axTree || typeof axTree !== "object") {
     return axTree;
   }
-  const holder = axTree as { nodes?: unknown; node?: unknown };
-  const nodes = Array.isArray(holder.nodes) ? holder.nodes : [];
-  const all = holder.node && typeof holder.node === "object" ? [...nodes, holder.node] : nodes;
-  for (const rawNode of all) {
-    if (!rawNode || typeof rawNode !== "object") {
-      continue;
+  let holder = axTree as Obj;
+  const nodes = holder["nodes"];
+  if (Array.isArray(nodes)) {
+    let list: unknown[] = nodes;
+    for (let i = 0; i < list.length; i += 1) {
+      const node = list[i];
+      const next = redactAxNode(node);
+      if (next !== node) list = put(list, i, next);
     }
-    const node = rawNode as AxNode;
-    const isProtected =
-      Array.isArray(node.properties) &&
-      node.properties.some((prop) => {
-        if (prop.name === "protected" && prop.value?.value === true) {
-          return true;
-        }
-        if (
-          prop.name === "roleDescription" &&
-          typeof prop.value?.value === "string" &&
-          prop.value.value.toLowerCase().includes("password")
-        ) {
-          return true;
-        }
-        return false;
-      });
-
-    // On a protected node a single glyph is a one-character password too; elsewhere a lone bullet is
-    // page punctuation ("Home • Docs").
-    const minRun = isProtected ? 1 : 2;
-    const mask = (text: string): string => maskGlyphRuns(text, minRun);
-    if (node.value && typeof node.value.value === "string") {
-      node.value.value =
-        isProtected && node.value.value.length > 0 ? PASSWORD_VALUE_MASK : mask(node.value.value);
-    }
-    if (node.name && typeof node.name.value === "string") {
-      node.name.value = mask(node.name.value);
-    }
-    if (node.description && typeof node.description.value === "string") {
-      node.description.value = mask(node.description.value);
-    }
-    if (Array.isArray(node.properties)) {
-      for (const prop of node.properties) {
-        if (prop.value && typeof prop.value.value === "string") {
-          prop.value.value = mask(prop.value.value);
-        }
-      }
-    }
+    if (list !== nodes) holder = put(holder, "nodes", list);
   }
-  return axTree;
+  const single = holder["node"];
+  const nextSingle = redactAxNode(single);
+  if (nextSingle !== single) holder = put(holder, "node", nextSingle);
+  return holder as T;
 }

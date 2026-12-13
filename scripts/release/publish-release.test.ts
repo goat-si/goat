@@ -782,3 +782,38 @@ NodeTest.test("publishRelease never drops the ML-DSA-65 signature once a channel
   previous(transitional, false);
   NodeAssert.equal((await publishRelease({ options: makeOptions(unsigned, "nightly", NIGHTLY_VERSION), client: transitional })).outcome, "published");
 });
+
+NodeTest.test("publishRelease enforces monotonic live desktop feed serial (blocks rollback-undo and older-serial publishes)", async (t) => {
+  const dir = makeTempReleaseDir(t, "stable", STABLE_VERSION, TEST_SHA, {}, { includeMldsaSig: true });
+  const feedPath = NodePath.join(dir, "latest.json");
+  NodeFS.writeFileSync(feedPath, JSON.stringify({ version: STABLE_VERSION, channel: "latest", serial: 1000 }), "utf8");
+  const updatedSums = NodeFS.readFileSync(NodePath.join(dir, "SHA256SUMS"), "utf8")
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0)
+    .map((line) => (line.endsWith("  latest.json") ? `${sha256Hex(NodeFS.readFileSync(feedPath))}  latest.json` : line));
+  NodeFS.writeFileSync(NodePath.join(dir, "SHA256SUMS"), `${updatedSums.join("\n")}\n`, "utf8");
+
+  const client = new FakeGitHubClient() as FakeGitHubClient & { getLiveFeedJson?: (p: string) => Promise<string | null> };
+  client.getLiveFeedJson = async (repoPath) =>
+    repoPath === "feeds/latest.json" ? JSON.stringify({ version: "0.0.9", channel: "latest", serial: 2000 }) : null;
+
+  await NodeAssert.rejects(
+    () => publishRelease({ options: makeOptions(dir, "stable", STABLE_VERSION), client }),
+    /non-monotonic stable feed serial 1000 \(live feed serial is 2000\)/,
+  );
+  NodeAssert.equal(client.createDraftCalls.length, 0);
+  NodeAssert.equal(client.publishCalls.length, 0);
+});
+
+NodeTest.test("publishRelease --stage rc publishes immutable goat2-vX.Y.Z as prerelease without syncing Stable feeds", async (t) => {
+  const dir = makeTempReleaseDir(t, "stable", STABLE_VERSION, TEST_SHA, {}, { includeMldsaSig: true });
+  const client = new FakeGitHubClient();
+  const res = await publishRelease({
+    options: { ...makeOptions(dir, "stable", STABLE_VERSION), stage: "rc" },
+    client,
+  });
+  NodeAssert.equal(res.outcome, "published");
+  NodeAssert.equal(client.createDraftCalls[0]?.prerelease, true);
+  NodeAssert.equal(client.publishCalls[0]?.prerelease, true);
+  NodeAssert.equal(client.putContentsCalls.length, 0, "RC staging must not touch feeds/latest.json or latest");
+});

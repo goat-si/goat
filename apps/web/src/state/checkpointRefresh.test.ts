@@ -188,4 +188,45 @@ describe("useThreadCheckpoints seal polling", () => {
       vi.useRealTimers();
     }
   });
+
+  it("suppresses transient timeout/unavailable errors while running and reloads automatically when idle", async () => {
+    const vcsDiff = vi.fn()
+      .mockRejectedValueOnce(new Error("request timed out"))
+      .mockResolvedValueOnce(diffList(false));
+    const client = { subscribe: () => () => {}, getSnapshot: () => ({ connection: "open" }), vcsDiff } as unknown as HostClient;
+    const root = createRoot(document.createElement("div"));
+    await act(async () => { root.render(createElement(RunningLoader, { client, running: true })); });
+    await flush();
+    expect(vcsDiff).toHaveBeenCalledTimes(1);
+    expect(shown()?.error ?? null).toBeNull();
+    expect(shown()?.loaded ?? false).toBe(false);
+
+    // Same completedRunCount, only running transitions true -> false: reloads and succeeds.
+    await act(async () => { root.render(createElement(RunningLoader, { client, running: false })); });
+    await flush();
+    expect(vcsDiff).toHaveBeenCalledTimes(2);
+    expect(shown()?.error).toBeNull();
+    expect(shown()?.loaded).toBe(true);
+    expect(shown()?.turns.map((t) => t.runId)).toEqual(["run-1", "run-2"]);
+    await act(async () => { root.unmount(); });
+  });
+
+  it("suppresses an unavailable worktree-preparing response while running and surfaces real idle failures", async () => {
+    const vcsDiff = vi.fn()
+      .mockResolvedValueOnce(answeredList("unavailable", { turns: [], hasUndo: undefined, restoreSafety: undefined, message: "The worktree for this thread is still being prepared." }))
+      .mockRejectedValueOnce(new Error("request timed out"));
+    const client = { subscribe: () => () => {}, getSnapshot: () => ({ connection: "open" }), vcsDiff } as unknown as HostClient;
+    const root = createRoot(document.createElement("div"));
+    await act(async () => { root.render(createElement(RunningLoader, { client, running: true })); });
+    await flush();
+    expect(shown()?.error ?? null).toBeNull();
+    expect(shown()?.loaded ?? false).toBe(false);
+
+    await act(async () => { root.render(createElement(RunningLoader, { client, running: false })); });
+    await flush();
+    expect(vcsDiff).toHaveBeenCalledTimes(2);
+    expect(shown()?.error).toBe("request timed out");
+    expect(shown()?.loaded).toBe(true);
+    await act(async () => { root.unmount(); });
+  });
 });

@@ -76,7 +76,7 @@ pub async fn serve_diff(
         Err(err) => {
             return Some(DiffList {
                 scope: scope.clone(),
-                state: DiffListState::Unavailable,
+                state: cwd_error_diff_list_state(&err, scope),
                 run_id: run_id.cloned(),
                 turn: None,
                 from: None,
@@ -161,6 +161,20 @@ pub async fn serve_patch(
     serve_patch_in_cwd(svc, thread_id, &cwd, from, to, paths, ignore_whitespace).await
 }
 
+/// A worktree that is still being prepared answers `WaitingForCheckpoint` on turn scope instead
+/// of `Unavailable`; missing, unreadable, or non-responding workspaces stay `Unavailable`.
+fn cwd_error_diff_list_state(
+    err: &crate::worktree::wiring::WorktreeCwdError,
+    scope: &DiffScope,
+) -> DiffListState {
+    match (err, scope) {
+        (crate::worktree::wiring::WorktreeCwdError::WorktreePreparing, DiffScope::Turn) => {
+            DiffListState::WaitingForCheckpoint
+        }
+        _ => DiffListState::Unavailable,
+    }
+}
+
 /// The `error` frame code for a thread folder that did not resolve.
 pub(crate) fn cwd_error_code(
     err: crate::worktree::wiring::WorktreeCwdError,
@@ -213,5 +227,25 @@ mod commit_selector_tests {
         assert!(validate_commit_selector(&DiffScope::Commit, None).is_err());
         assert!(validate_commit_selector(&DiffScope::Branch, Some("abc")).is_err());
         assert!(validate_commit_selector(&DiffScope::Branch, None).is_ok());
+    }
+
+    #[test]
+    fn worktree_preparing_answers_waiting_for_checkpoint_on_turn_scope() {
+        let preparing = crate::worktree::wiring::WorktreeCwdError::WorktreePreparing;
+        assert_eq!(
+            cwd_error_diff_list_state(&preparing, &DiffScope::Turn),
+            DiffListState::WaitingForCheckpoint
+        );
+        assert_eq!(
+            cwd_error_diff_list_state(&preparing, &DiffScope::Branch),
+            DiffListState::Unavailable
+        );
+        let missing = crate::worktree::wiring::WorktreeCwdError::WorktreeMissing {
+            path: "/repo".to_owned(),
+        };
+        assert_eq!(
+            cwd_error_diff_list_state(&missing, &DiffScope::Turn),
+            DiffListState::Unavailable
+        );
     }
 }

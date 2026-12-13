@@ -1,0 +1,7 @@
+{
+  "sessionId": "live-1",
+  "accepted": true,
+  "cancelledTurnId": 1,
+  "activeTurnId": 2,
+  "state": "interrupted"
+}

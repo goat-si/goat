@@ -99,6 +99,7 @@ pub(in crate::mcp) fn listed_in_full(
             let path = entry["path"].as_str().unwrap_or("");
             !switches.channel_hides(path)
                 && !switches.media.hides(path)
+                && !switches.screen_hides(path)
                 && (switches.artifacts || !super::super::artifacts::handles(path))
                 && (switches.proposals || !matches!(path, "bot.propose" | "bot.proposals"))
                 && path != "thread.report_result"
@@ -119,6 +120,7 @@ pub(super) fn visible_in_describe(
         && (code_mode_exposed || p != "code.run")
         && !switches.channel_hides(p)
         && !switches.media.hides(p)
+        && !switches.screen_hides(p)
 }
 
 pub(super) fn described(

@@ -71,6 +71,8 @@ export function attachPreviewWebviews(
           claim(ownerId: number, guest: Electron.WebContents): boolean;
         }
       | undefined;
+    /** Part 4-2 2.9c: follows a browser tab's HTML fullscreen so a GOAT deep link can leave it (window/fullscreenExit.ts). */
+    readonly trackGuestFullscreen?: (guest: Electron.WebContents) => void;
   },
 ): void {
   const { log, browserSessions, guestPreload, installGuestContextMenu, previewManager } = deps;
@@ -115,6 +117,7 @@ export function attachPreviewWebviews(
   win.webContents.on("did-attach-webview", (_event, contents) => {
     // A document viewer guest is not a browser tab: no context menu, no preview manager.
     if (deps.docViewer?.()?.claim(win.webContents.id, contents) === true) return;
+    deps.trackGuestFullscreen?.(contents);
     installGuestContextMenu(win, contents, log);
     void previewManager.prepareWebview(contents);
   });

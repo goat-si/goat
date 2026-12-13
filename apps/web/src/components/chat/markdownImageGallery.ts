@@ -4,7 +4,7 @@
 // clicking any inline image opens a swipeable lightbox gallery starting at that image.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { mediaKindFromPath } from "./mediaKind.ts";
-import { mediaUrlReference } from "../../../../../packages/client-runtime/src/mediaReference.ts";
+import { mediaUrlReference } from "@goat2/client/runtime/mediaReference";
 import { resolveExternalWebLinkHost } from "./externalLinkContextMenu.ts";
 import { resolveProtocolRelativeMediaUrl } from "../media/mediaContent.ts";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
