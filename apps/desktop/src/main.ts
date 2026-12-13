@@ -64,6 +64,7 @@ import {
   registerDesktopProtocol,
   registerDesktopSchemePrivilegesSync,
 } from "./electron/ElectronProtocol.ts";
+import { enforcePackagedCookieEncryptionPolicy } from "./electron/cookieEncryptionPolicy.ts";
 import {
   desktopChannelIdentity,
   resolveDesktopBuildChannel,
@@ -273,11 +274,11 @@ if (droppedSshSessionNames.length > 0) {
   installInspectorGuard(process, inspectorOk, log);
   publishInspectorDecision(process.env, inspectorOk);
   const scrubbed = scrubNodeOptions(process.env, inspectorOk, app.isPackaged);
-  if (scrubbed === "all")
-    log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
-  else if (scrubbed === "inspector")
-    log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
+  if (scrubbed === "all") log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
+  else if (scrubbed === "inspector") log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
 }
+// Packaged builds lock EnableCookieEncryption on (electron-fuses-config.ts): reject downgrade flags before ready.
+enforcePackagedCookieEncryptionPolicy({ argv: process.argv, isPackaged: app.isPackaged, commandLine: app.commandLine, log, exit: (c) => app.exit(c) });
 
 // Lane P3-B / W2-H: the built-in browser (docs/structure/10_processes.md proposal: main also runs the browser
 // manager, and each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run

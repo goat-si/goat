@@ -5,11 +5,144 @@
 //! Linux, and Windows. Runtime JobObject enforcement via [`apply_windows_job`]
 //! is compiled on Windows only.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
+use crate::credentials::{is_sensitive_credential_env_key, windows_credential_targets_for_profile};
 use crate::error::SandboxError;
-use crate::policy::{NetworkPolicy, SandboxPolicy};
+use crate::policy::{NetworkPolicy, SandboxPolicy, is_dangerous_env_key};
+use crate::safety_gate::ImmutableSafetyGate;
+
+/// Windows-specific code-injection and profiler environment keys (matched ASCII case-insensitively).
+const WINDOWS_FORBIDDEN_ENV_KEYS: &[&str] = &[
+    "COR_ENABLE_PROFILING",
+    "COR_PROFILER",
+    "COR_PROFILER_PATH",
+    "COR_PROFILER_PATH_32",
+    "COR_PROFILER_PATH_64",
+    "CORECLR_ENABLE_PROFILING",
+    "CORECLR_PROFILER",
+    "CORECLR_PROFILER_PATH",
+    "CORECLR_PROFILER_PATH_32",
+    "CORECLR_PROFILER_PATH_64",
+    "DOTNET_STARTUP_HOOKS",
+    "COMPLUS_STARTUP_HOOKS",
+    "APPINIT_DLLS",
+];
+
+/// Returns `true` if `key` is a dangerous Windows loader/CLR/runtime injection variable.
+pub fn is_dangerous_windows_env_key(key: &str) -> bool {
+    if is_dangerous_env_key(key) {
+        return true;
+    }
+    let upper = key.to_ascii_uppercase();
+    WINDOWS_FORBIDDEN_ENV_KEYS.contains(&upper.as_str())
+}
+
+/// Planned Windows environment isolation result (ASCII case-insensitively deduplicated).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsEnvIsolationPlan {
+    pub scrub_all: bool,
+    pub effective_env: BTreeMap<String, String>,
+    pub stripped_keys: Vec<String>,
+}
+
+/// Scrub inherited Windows environment variables according to `policy`.
+///
+/// Security invariants:
+/// - Deduplicates keys ASCII case-insensitively (matching Windows `CreateProcessW` semantics).
+/// - Always strips dangerous loader/profiler/CLR/sandbox-bypass keys.
+/// - When `policy.mask_credentials` is `true`, always strips credential/token keys from inherited
+///   variables even if `scrub_all` is `false`.
+/// - When `policy.env.scrub_all` is `true`, keeps only keys explicitly named in `allow_keys`
+///   (matched ASCII case-insensitively) plus explicit `policy.env.set` overrides.
+pub fn scrub_windows_environment(
+    policy: &SandboxPolicy,
+    inherited: &[(String, String)],
+) -> Result<WindowsEnvIsolationPlan, SandboxError> {
+    policy.validate()?;
+    ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
+
+    // Track canonical key casing by uppercase key so later entries replace earlier case variants.
+    let mut by_upper: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut stripped_keys: Vec<String> = Vec::new();
+
+    for (key, value) in inherited {
+        if key.is_empty() || key.contains('=') || key.contains('\0') || value.contains('\0') {
+            continue;
+        }
+        let upper = key.to_ascii_uppercase();
+        if is_dangerous_windows_env_key(key) {
+            stripped_keys.push(key.clone());
+            continue;
+        }
+        if policy.mask_credentials && is_sensitive_credential_env_key(key) {
+            stripped_keys.push(key.clone());
+            continue;
+        }
+        if policy.env.scrub_all
+            && !policy
+                .env
+                .allow_keys
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(key))
+        {
+            stripped_keys.push(key.clone());
+            continue;
+        }
+        by_upper.insert(upper, (key.clone(), value.clone()));
+    }
+
+    for (key, value) in &policy.env.set {
+        if is_dangerous_windows_env_key(key) {
+            return Err(SandboxError::InvalidEnvKey {
+                key: key.clone(),
+                reason: "dangerous Windows loader or profiler environment key is forbidden",
+            });
+        }
+        let upper = key.to_ascii_uppercase();
+        by_upper.insert(upper, (key.clone(), value.clone()));
+    }
+
+    let mut effective_env = BTreeMap::new();
+    for (_upper, (k, v)) in by_upper {
+        effective_env.insert(k, v);
+    }
+
+    Ok(WindowsEnvIsolationPlan {
+        scrub_all: policy.env.scrub_all,
+        effective_env,
+        stripped_keys,
+    })
+}
+
+/// Build a `CREATE_UNICODE_ENVIRONMENT` UTF-16LE environment block sorted ASCII case-insensitively.
+///
+/// Always returns a valid double-NUL-terminated block (`[0, 0]` when `env` is empty, never empty)
+/// so callers never pass `null()` to `CreateProcessW` (which would inherit the host environment).
+pub fn build_windows_env_block(env: &BTreeMap<String, String>) -> Vec<u16> {
+    let mut entries: Vec<(&str, &str)> = env
+        .iter()
+        .filter(|(k, v)| {
+            !k.is_empty() && !k.contains('\0') && !k.contains('=') && !v.contains('\0')
+        })
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    if entries.is_empty() {
+        return vec![0u16, 0u16];
+    }
+    entries.sort_by_key(|(a, _)| a.to_ascii_uppercase());
+
+    let mut block = Vec::new();
+    for (k, v) in entries {
+        block.extend(k.encode_utf16());
+        block.push(u16::from(b'='));
+        block.extend(v.encode_utf16());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
 
 /// Well-known Windows AppContainer capability SID descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,16 +195,30 @@ pub struct JobObjectLimitsPlan {
     pub per_job_user_time_limit_100ns: Option<i64>,
 }
 
-/// Complete Windows sandbox plan combining AppContainer and JobObject settings.
+/// Complete Windows sandbox plan combining AppContainer, JobObject, and credential masks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowsSandboxPlan {
     pub app_container: AppContainerPlan,
     pub job_limits: JobObjectLimitsPlan,
+    /// Windows credential paths that must never be granted ACL access.
+    pub credential_masks: Vec<PathBuf>,
 }
 
 /// Compile a validated [`SandboxPolicy`] into a [`WindowsSandboxPlan`].
 pub fn build_windows_plan(policy: &SandboxPolicy) -> Result<WindowsSandboxPlan, SandboxError> {
+    let profile = std::env::var_os("USERPROFILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    build_windows_plan_for_profile(policy, profile.as_deref())
+}
+
+/// Compile a validated [`SandboxPolicy`] into a [`WindowsSandboxPlan`] for an explicit user profile.
+pub fn build_windows_plan_for_profile(
+    policy: &SandboxPolicy,
+    user_profile: Option<&Path>,
+) -> Result<WindowsSandboxPlan, SandboxError> {
     policy.validate()?;
+    ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
 
     let capabilities = match &policy.network {
         NetworkPolicy::Deny => Vec::new(),
@@ -83,6 +230,14 @@ pub fn build_windows_plan(policy: &SandboxPolicy) -> Result<WindowsSandboxPlan, 
                     .to_string(),
             });
         }
+        NetworkPolicy::ProxyOnly { .. } => {
+            return Err(SandboxError::EnforcementFailed {
+                stage: "windows_network",
+                detail: "Windows AppContainer/JobObject cannot enforce proxy-only network routing \
+                         without leaking LAN access; use network mode `deny`"
+                    .to_string(),
+            });
+        }
         NetworkPolicy::Allowlist { .. } => {
             return Err(SandboxError::EnforcementFailed {
                 stage: "windows_network",
@@ -91,6 +246,21 @@ pub fn build_windows_plan(policy: &SandboxPolicy) -> Result<WindowsSandboxPlan, 
                     .to_string(),
             });
         }
+    };
+
+    let credential_masks: Vec<PathBuf> = if policy.mask_credentials {
+        let mut masks = Vec::new();
+        if let Some(profile) = user_profile {
+            masks.extend(
+                windows_credential_targets_for_profile(profile)
+                    .into_iter()
+                    .map(|t| t.path),
+            );
+        }
+        masks.extend(policy.masked_paths.iter().cloned());
+        masks
+    } else {
+        Vec::new()
     };
 
     let write_set: BTreeSet<PathBuf> = policy.write_paths.iter().cloned().collect();
@@ -166,16 +336,348 @@ pub fn build_windows_plan(policy: &SandboxPolicy) -> Result<WindowsSandboxPlan, 
     Ok(WindowsSandboxPlan {
         app_container,
         job_limits,
+        credential_masks,
     })
 }
 
-/// RAII handle owning an active Windows JobObject assigned to the current process.
+/// RAII handle owning an active Windows JobObject assigned to a sandboxed process.
 ///
 /// Dropping the guard closes the JobObject handle (which triggers
 /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` if no other handle keeps it open).
 #[cfg(windows)]
+#[derive(Debug)]
 pub struct WindowsJobGuard {
     handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+// SAFETY: A Windows JobObject HANDLE is a kernel object handle safe to transfer and reference
+// across threads; CloseHandle is invoked exactly once in Drop.
+#[cfg(windows)]
+unsafe impl Send for WindowsJobGuard {}
+#[cfg(windows)]
+unsafe impl Sync for WindowsJobGuard {}
+
+/// Kernel-queried JobObject limits returned by [`query_windows_job_limits`].
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowsJobObservedLimits {
+    pub limit_flags: u32,
+    pub active_process_limit: u32,
+    pub process_memory_limit: usize,
+    pub per_job_user_time_limit_100ns: i64,
+    pub ui_restrictions_class: u32,
+}
+
+/// Query active kernel-enforced limits directly from a live [`WindowsJobGuard`].
+#[cfg(windows)]
+pub fn query_windows_job_limits(
+    guard: &WindowsJobGuard,
+) -> Result<WindowsJobObservedLimits, SandboxError> {
+    use std::io;
+    use std::mem::{size_of, zeroed};
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+    };
+
+    let mut ext: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+    let ok_ext = unsafe {
+        QueryInformationJobObject(
+            guard.handle,
+            JobObjectExtendedLimitInformation,
+            (&mut ext as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            null_mut(),
+        )
+    };
+    if ok_ext == 0 {
+        return Err(SandboxError::Io {
+            stage: "windows_query_job_extended_limits",
+            source: io::Error::last_os_error(),
+        });
+    }
+
+    let mut ui: JOBOBJECT_BASIC_UI_RESTRICTIONS = unsafe { zeroed() };
+    let ok_ui = unsafe {
+        QueryInformationJobObject(
+            guard.handle,
+            JobObjectBasicUIRestrictions,
+            (&mut ui as *mut JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(),
+            size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+            null_mut(),
+        )
+    };
+    if ok_ui == 0 {
+        return Err(SandboxError::Io {
+            stage: "windows_query_job_ui_restrictions",
+            source: io::Error::last_os_error(),
+        });
+    }
+
+    Ok(WindowsJobObservedLimits {
+        limit_flags: ext.BasicLimitInformation.LimitFlags,
+        active_process_limit: ext.BasicLimitInformation.ActiveProcessLimit,
+        process_memory_limit: ext.ProcessMemoryLimit,
+        per_job_user_time_limit_100ns: ext.BasicLimitInformation.PerJobUserTimeLimit,
+        ui_restrictions_class: ui.UIRestrictionsClass,
+    })
+}
+
+/// A Windows child process spawned suspended, assigned to a fail-closed JobObject with a scrubbed
+/// environment block, and resumed without a TOCTOU window.
+#[cfg(windows)]
+pub struct IsolatedWindowsProcess {
+    pid: u32,
+    process_handle: windows_sys::Win32::Foundation::HANDLE,
+    job_guard: WindowsJobGuard,
+}
+
+#[cfg(windows)]
+unsafe impl Send for IsolatedWindowsProcess {}
+#[cfg(windows)]
+unsafe impl Sync for IsolatedWindowsProcess {}
+
+#[cfg(windows)]
+impl IsolatedWindowsProcess {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn job_guard(&self) -> &WindowsJobGuard {
+        &self.job_guard
+    }
+
+    /// Wait for the process up to `timeout_ms` milliseconds and return its exit code (`Some(code)`)
+    /// or `None` if it timed out.
+    pub fn wait_exit_code(&self, timeout_ms: u32) -> Result<Option<u32>, SandboxError> {
+        use std::io;
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+
+        let rc = unsafe { WaitForSingleObject(self.process_handle, timeout_ms) };
+        if rc == WAIT_TIMEOUT {
+            return Ok(None);
+        }
+        if rc != WAIT_OBJECT_0 {
+            return Err(SandboxError::Io {
+                stage: "windows_wait_process",
+                source: io::Error::last_os_error(),
+            });
+        }
+        let mut code: u32 = 0;
+        if unsafe { GetExitCodeProcess(self.process_handle, &mut code) } == 0 {
+            return Err(SandboxError::Io {
+                stage: "windows_get_exit_code",
+                source: io::Error::last_os_error(),
+            });
+        }
+        Ok(Some(code))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for IsolatedWindowsProcess {
+    fn drop(&mut self) {
+        if !self.process_handle.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.process_handle);
+            }
+        }
+    }
+}
+
+/// Spawn a Windows process suspended (`CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT`),
+/// attach it to a fail-closed JobObject BEFORE its main thread runs, and resume it.
+///
+/// If JobObject assignment or thread resumption fails, terminates the suspended process immediately
+/// (`TerminateProcess`) before closing handles so no orphaned process can leak.
+#[cfg(windows)]
+pub fn spawn_isolated_windows_process(
+    policy: &SandboxPolicy,
+    command_line: &str,
+    cwd: Option<&Path>,
+    inherited_env: &[(String, String)],
+) -> Result<IsolatedWindowsProcess, SandboxError> {
+    use std::io;
+    use std::mem::{size_of, zeroed};
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null;
+
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+        PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
+    };
+
+    if command_line.is_empty() || command_line.contains('\0') {
+        return Err(SandboxError::EnforcementFailed {
+            stage: "windows_command_line",
+            detail: "Windows command_line must be non-empty and must not contain NUL bytes"
+                .to_string(),
+        });
+    }
+    if let Some(dir) = cwd
+        && dir.as_os_str().encode_wide().any(|u| u == 0)
+    {
+        return Err(SandboxError::InvalidPath {
+            field: "working_dir",
+            path: dir.to_string_lossy().into_owned(),
+            reason: "Windows working_dir must not contain NUL bytes",
+        });
+    }
+
+    let env_plan = scrub_windows_environment(policy, inherited_env)?;
+    let env_block = build_windows_env_block(&env_plan.effective_env);
+
+    let mut cmd_wide: Vec<u16> = command_line
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let cwd_wide: Option<Vec<u16>> = cwd.map(|p| {
+        p.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    });
+
+    let mut si: STARTUPINFOW = unsafe { zeroed() };
+    si.cb = size_of::<STARTUPINFOW>() as u32;
+    let mut pi: PROCESS_INFORMATION = unsafe { zeroed() };
+
+    let flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+    let ok = unsafe {
+        CreateProcessW(
+            null(),
+            cmd_wide.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            flags,
+            env_block.as_ptr().cast(),
+            cwd_wide.as_ref().map_or(null(), |v| v.as_ptr()),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return Err(SandboxError::Io {
+            stage: "windows_create_process_suspended",
+            source: io::Error::last_os_error(),
+        });
+    }
+
+    let job_guard = match apply_windows_job_to_process(policy, pi.hProcess) {
+        Ok(guard) => guard,
+        Err(err) => {
+            unsafe {
+                TerminateProcess(pi.hProcess, 1);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+            return Err(err);
+        }
+    };
+
+    let prev_suspend = unsafe { ResumeThread(pi.hThread) };
+    unsafe {
+        CloseHandle(pi.hThread);
+    }
+    if prev_suspend == u32::MAX {
+        let err = io::Error::last_os_error();
+        unsafe {
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hProcess);
+        }
+        return Err(SandboxError::Io {
+            stage: "windows_resume_thread",
+            source: err,
+        });
+    }
+
+    Ok(IsolatedWindowsProcess {
+        pid: pi.dwProcessId,
+        process_handle: pi.hProcess,
+        job_guard,
+    })
+}
+
+/// Resume all suspended threads belonging to Windows process `pid` (e.g. after spawning with
+/// `CREATE_SUSPENDED` and attaching a fail-closed Job Object via [`apply_windows_job_to_process`]).
+///
+/// Fails closed if the thread snapshot fails or zero threads belonging to `pid` are resumed.
+#[cfg(windows)]
+pub fn resume_windows_process_threads(pid: u32) -> Result<(), SandboxError> {
+    use std::io;
+    use std::mem::{size_of, zeroed};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(SandboxError::Io {
+            stage: "windows_thread_snapshot",
+            source: io::Error::last_os_error(),
+        });
+    }
+
+    let mut entry: THREADENTRY32 = unsafe { zeroed() };
+    entry.dwSize = size_of::<THREADENTRY32>() as u32;
+
+    let mut resumed = 0usize;
+    let mut first_err: Option<io::Error> = None;
+
+    if unsafe { Thread32First(snapshot, &mut entry) } != 0 {
+        loop {
+            if entry.th32OwnerProcessID == pid {
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                if !thread.is_null() {
+                    let prev = unsafe { ResumeThread(thread) };
+                    unsafe {
+                        CloseHandle(thread);
+                    }
+                    if prev == u32::MAX {
+                        if first_err.is_none() {
+                            first_err = Some(io::Error::last_os_error());
+                        }
+                    } else {
+                        resumed += 1;
+                    }
+                } else if first_err.is_none() {
+                    first_err = Some(io::Error::last_os_error());
+                }
+            }
+            entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            if unsafe { Thread32Next(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+    } else {
+        first_err = Some(io::Error::last_os_error());
+    }
+
+    unsafe {
+        CloseHandle(snapshot);
+    }
+
+    if resumed == 0 {
+        return Err(match first_err {
+            Some(source) => SandboxError::Io {
+                stage: "windows_resume_process_threads",
+                source,
+            },
+            None => SandboxError::EnforcementFailed {
+                stage: "windows_resume_process_threads",
+                detail: format!("no suspended threads found to resume for pid {pid}"),
+            },
+        });
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -365,6 +867,81 @@ mod tests {
                 ..
             })
         ));
+
+        let proxy_only = SandboxPolicy {
+            network: NetworkPolicy::ProxyOnly {
+                proxy_port: Some(8080),
+                proxy_socket: None,
+            },
+            ..Default::default()
+        };
+        assert!(matches!(
+            build_windows_plan(&proxy_only),
+            Err(SandboxError::EnforcementFailed {
+                stage: "windows_network",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn windows_env_isolation_strips_profilers_credentials_and_builds_sorted_utf16_block() {
+        let mut policy = SandboxPolicy::default();
+        policy.env.allow_keys.push("SystemRoot".to_string());
+        policy.env.allow_keys.push("PATH".to_string());
+        policy
+            .env
+            .set
+            .insert("GOAT_ISOLATED".to_string(), "1".to_string());
+
+        let inherited = vec![
+            ("systemroot".to_string(), r"C:\Windows".to_string()),
+            ("Path".to_string(), r"C:\Windows\System32".to_string()),
+            ("OPENAI_API_KEY".to_string(), "sk-secret".to_string()),
+            ("GOAT2_HOST_TOKEN".to_string(), "tok-secret".to_string()),
+            (
+                "DOTNET_STARTUP_HOOKS".to_string(),
+                r"C:\evil.dll".to_string(),
+            ),
+            ("COR_ENABLE_PROFILING".to_string(), "1".to_string()),
+            ("NODE_OPTIONS".to_string(), "--require evil.js".to_string()),
+        ];
+
+        let plan = scrub_windows_environment(&policy, &inherited).unwrap();
+        assert_eq!(
+            plan.effective_env.get("systemroot").map(String::as_str),
+            Some(r"C:\Windows")
+        );
+        assert_eq!(
+            plan.effective_env.get("Path").map(String::as_str),
+            Some(r"C:\Windows\System32")
+        );
+        assert_eq!(
+            plan.effective_env.get("GOAT_ISOLATED").map(String::as_str),
+            Some("1")
+        );
+        assert!(!plan.effective_env.contains_key("OPENAI_API_KEY"));
+        assert!(!plan.effective_env.contains_key("GOAT2_HOST_TOKEN"));
+        assert!(!plan.effective_env.contains_key("DOTNET_STARTUP_HOOKS"));
+        assert!(!plan.effective_env.contains_key("COR_ENABLE_PROFILING"));
+        assert!(!plan.effective_env.contains_key("NODE_OPTIONS"));
+
+        // Empty env block is `[0, 0]`, never empty/null.
+        assert_eq!(build_windows_env_block(&BTreeMap::new()), vec![0u16, 0u16]);
+        let block = build_windows_env_block(&plan.effective_env);
+        assert!(block.ends_with(&[0u16, 0u16]));
+
+        // Credential masks populate for explicit Windows profile.
+        let win_plan =
+            build_windows_plan_for_profile(&policy, Some(Path::new(r"C:\Users\alice"))).unwrap();
+        assert!(
+            win_plan
+                .credential_masks
+                .contains(&PathBuf::from(r"C:\Users\alice\.ssh"))
+        );
+        assert!(win_plan.credential_masks.contains(&PathBuf::from(
+            r"C:\Users\alice\.goat2\secrets\mcp-oauth.sealed"
+        )));
     }
 
     #[test]

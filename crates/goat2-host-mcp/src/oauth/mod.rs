@@ -35,6 +35,7 @@ use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
 
 pub use gateway::{GATEWAY_SIGN_IN_ERROR, gateway_router};
+pub use goat2_host_secrets::mcp_oauth_sealed as sealed_store;
 pub use inject::{GatewaySession, gateway_url, resolve_session};
 pub use net_guard::NetGuard;
 

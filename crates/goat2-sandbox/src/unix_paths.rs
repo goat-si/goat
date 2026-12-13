@@ -338,7 +338,7 @@ fn passwd_home_for_uid(uid: libc::uid_t) -> Option<String> {
 /// Collect candidate home directories from both `$HOME` (if set) and the Unix passwd
 /// database (`getpwuid_r` for real/effective UID) so stripped-env invocations still
 /// protect the user's home directory.
-fn candidate_home_dirs() -> Vec<String> {
+pub(crate) fn candidate_home_dirs() -> Vec<String> {
     let mut homes = Vec::with_capacity(3);
     if let Some(home_os) = std::env::var_os("HOME")
         && let Some(home_str) = home_os.to_str()
@@ -362,6 +362,21 @@ fn candidate_home_dirs() -> Vec<String> {
         {
             homes.push(pw_ehome);
         }
+    }
+    homes
+}
+
+/// Union of [`candidate_home_dirs`] and any Unix-absolute `HOME` configured in `policy.env.set`.
+///
+/// Captured before `clear_process_environment()` so macOS Seatbelt credential masking and Linux
+/// Bubblewrap credential masking still protect the user's home directory after environment wipe.
+pub fn candidate_home_dirs_with_policy(policy: &crate::policy::SandboxPolicy) -> Vec<String> {
+    let mut homes = candidate_home_dirs();
+    if let Some(policy_home) = policy.env.set.get("HOME")
+        && is_unix_absolute(policy_home)
+        && !homes.contains(policy_home)
+    {
+        homes.push(policy_home.clone());
     }
     homes
 }
