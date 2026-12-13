@@ -41,10 +41,21 @@ Baseline `82fa011ed0` (2026-12-13).
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/bcb31a74` | issue #5893 thread | host ledger, preflight, web | `41176b06ee` (2026-12-13), review fixes follow |
+| `fix/5893-bot-failed-task-cleanup` | issue #5893 thread | host ledger, preflight, web | `41176b06ee` + review round 1 (2026-12-13) |
+
+## Review (C-gate, 2026-12-13)
+- Reviewer A (`anthropic/claude-opus-5-5`, ledger focus): PASS. Taken: a remote request also settles dead local workers
+  of its key; `dismissed` keeps a worker's ended runs that still wait for their report (silent-death watch).
+- Reviewer B (`anthropic/claude-opus-5-5`, preflight and web focus): FAIL on one P1, fixed: the preflight read the raw
+  cwd, so `~/repo` (a real task.create shape) was refused; it now expands `~` as thread creation does
+  (`goat2_host_worktree::home_path::expand_home_path`) and follows symlinks into a repository. Also taken: remote ledger
+  rows match their archived card by machine; Delete clears the side panel; host errors are localized; Shift+F10 opens the
+  row menu; a task with a live run keeps Archive and Delete disabled.
+- Left as fix-forward (P3): archive undo in the Tasks row menu; a remote worker archived on its peer is not settled here
+  (its peer's reports settle it); re-reading the card inside the ledger lock in `decide`.
 
 ## Verification Proofs
-On `41176b06ee` (lidge, Linux):
+On `41176b06ee` and again after review round 1 (lidge, Linux):
 - RED on the baseline wiring, GREEN after: `cargo test -p goat2-host-mcp-dispatch --lib dismissed` (4 host tests failed
   without the fix; 5/5 pass with it); `apps/web` `BotTaskCleanup.test.tsx` and `sidebarParityBatch1.test.ts` (4 failed
   without the fix, pass with it).
