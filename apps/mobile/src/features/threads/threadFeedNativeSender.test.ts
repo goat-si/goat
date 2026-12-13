@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { FeedRow, RowBatch } from "../../../modules/goat-thread-feed";
 import {
   applyRowBatch,
@@ -111,6 +111,66 @@ describe("createNativeFeedSender", () => {
     await flush();
     expect(view.sent).toHaveLength(1);
     expect(fallbacks).toEqual([]);
+  });
+
+  describe("a batch the native view never answers (#5914)", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("falls back to the RN feed once instead of leaving the feed blank", async () => {
+      vi.useFakeTimers();
+      const view = fakeView();
+      const fallbacks: Array<string> = [];
+      const sender = createNativeFeedSender({ apply: (batch) => view.apply(batch), onFallback: (reason) => fallbacks.push(reason), timeoutMs: 1_000 });
+      sender.submit([row("a", "H")]);
+      vi.advanceTimersByTime(999);
+      expect(fallbacks).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(fallbacks).toEqual(["native-timeout"]);
+      // A late answer changes nothing and sends nothing more.
+      view.settle();
+      await flush();
+      sender.submit([row("a", "Hello")]);
+      expect(fallbacks).toEqual(["native-timeout"]);
+      expect(view.sent).toHaveLength(1);
+    });
+
+    it("does not fire for batches answered in time or after dispose", async () => {
+      vi.useFakeTimers();
+      const view = fakeView();
+      const fallbacks: Array<string> = [];
+      const sender = createNativeFeedSender({ apply: (batch) => view.apply(batch), onFallback: (reason) => fallbacks.push(reason), timeoutMs: 1_000 });
+      sender.submit([row("a", "H")]);
+      vi.advanceTimersByTime(900);
+      view.settle();
+      await flush();
+      vi.advanceTimersByTime(5_000);
+      expect(fallbacks).toEqual([]);
+      sender.submit([row("a", "Hi")]);
+      sender.dispose();
+      vi.advanceTimersByTime(5_000);
+      expect(fallbacks).toEqual([]);
+    });
+
+    it("gives the view a fresh window when the timer fires late after the app was suspended", async () => {
+      vi.useFakeTimers();
+      const view = fakeView();
+      const fallbacks: Array<string> = [];
+      const sender = createNativeFeedSender({ apply: (batch) => view.apply(batch), onFallback: (reason) => fallbacks.push(reason), timeoutMs: 1_000 });
+      sender.submit([row("a", "H")]);
+      // Suspended for a minute: the clock moves on, the overdue timer fires on resume.
+      vi.setSystemTime(Date.now() + 60_000);
+      vi.advanceTimersByTime(1_000);
+      expect(fallbacks).toEqual([]);
+      view.settle();
+      await flush();
+      expect(view.state.rows).toEqual([row("a", "H")]);
+      // In the foreground a batch that stays unanswered still falls back on time.
+      sender.submit([row("a", "Hi")]);
+      vi.advanceTimersByTime(1_000);
+      expect(fallbacks).toEqual(["native-timeout"]);
+    });
   });
 
   it("clears the native rows with an empty resetWindow when the window empties after a rejection", async () => {

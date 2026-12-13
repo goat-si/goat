@@ -7,18 +7,22 @@
 //!   external engine's readiness only when a tab needs it, keeps every tab on the engine that
 //!   opened it and records the [goat2_contracts::EngineChoice] each cell reports.
 //! - [aside::AsideEngine] drives Aside through one long-lived `aside mcp` server.
+//! - [cli_adapter::WrappedCliBrowserEngine] drives a wrapped browser command line (Ego) with one
+//!   bounded, validated process per call.
 //!
 //! [EngineSelection::Default] keeps every tab in GOAT browser; `GOAT2_BROWSER_ENGINE=auto` turns
 //! the automatic order on. It stays opt-in until Aside serves observe, click and type.
 
 pub mod aside;
 pub mod chrome;
+pub mod cli_adapter;
 mod mcp_stdio;
 pub mod port;
 pub mod routing;
 
 pub use aside::{AsideCli, AsideEngine};
 pub use chrome::ChromeExtensionEngine;
+pub use cli_adapter::WrappedCliBrowserEngine;
 pub use port::{ExternalTabEngine, RoutingTabPort};
 pub use routing::{ENGINE_ENV, EngineSelection};
 
@@ -27,8 +31,8 @@ use std::sync::Arc;
 
 use crate::chrome_bridge::broker::ChromeBridgeBrokerHandle;
 
-/// The routing port a host serves screen cells with: `builtin` for GOAT browser, Aside through
-/// its CLI when the selection can use it, and the selection read from [ENGINE_ENV].
+/// The routing port a host serves screen cells with: `builtin` for GOAT browser, Aside and Ego
+/// through their CLIs when the selection can use them, and the selection read from [ENGINE_ENV].
 pub fn host_routing_port(
     builtin: Arc<dyn crate::screen::relay::TabPort>,
     device: impl Into<String>,
@@ -54,6 +58,14 @@ pub fn host_routing_port_with_chrome(
             device.clone(),
             Arc::new(AsideCli),
         )));
+    }
+    // Ego only where the plan can reach it; when its CLI is missing its readiness says not
+    // installed, so the automatic order skips it without starting anything.
+    if matches!(
+        selection,
+        EngineSelection::Auto | EngineSelection::Explicit(goat2_contracts::BrowserEngine::Ego)
+    ) {
+        externals.push(Arc::new(WrappedCliBrowserEngine::ego(device.clone())));
     }
     if chrome_bridge.is_some()
         || matches!(

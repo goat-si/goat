@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use goat2_contracts::terminal::TerminalWireStatus;
 use goat2_contracts::{HostFrame, TerminalCursor as WireCursor, TerminalExitReason};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
@@ -100,6 +101,52 @@ impl Out {
             rows: grid.rows,
         })
         .await
+    }
+
+    async fn status(
+        &self,
+        status: TerminalWireStatus,
+        live: bool,
+        exit_code: Option<i32>,
+        signal: Option<i32>,
+    ) -> bool {
+        self.send(HostFrame::TerminalStatus {
+            sub_id: self.sub_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+            status,
+            live,
+            exit_code,
+            signal,
+        })
+        .await
+    }
+
+    async fn resume(&self, cursor: WireCursor, resumed: bool) -> bool {
+        self.send(HostFrame::TerminalResume {
+            sub_id: self.sub_id.clone(),
+            terminal_id: self.terminal_id.clone(),
+            cursor,
+            resumed,
+        })
+        .await
+    }
+
+    async fn exit_with_status(&self, reason: &Value) -> bool {
+        let code = reason["exit_code"]
+            .as_i64()
+            .and_then(|c| i32::try_from(c).ok());
+        let signal = reason["signal"]
+            .as_i64()
+            .and_then(|c| i32::try_from(c).ok());
+        let status = if reason["reason"] == "not_owned" {
+            TerminalWireStatus::Error
+        } else {
+            TerminalWireStatus::Exited
+        };
+        self.status(status, false, code, signal).await
+            && self
+                .send(exit_frame(&self.sub_id, &self.terminal_id, reason))
+                .await
     }
 
     /// Everything the attach's buffer holds after `at`. Output always comes from the buffer, so a
@@ -261,13 +308,7 @@ pub(super) async fn stream(
             // live, or it cannot attach yet): ask the core what became of it.
             match service.record(&out.terminal_id).await {
                 Ok(info) if !info.live => {
-                    let _ = out
-                        .send(exit_frame(
-                            &out.sub_id,
-                            &out.terminal_id,
-                            &final_reason(&info),
-                        ))
-                        .await;
+                    let _ = out.exit_with_status(&final_reason(&info)).await;
                     return;
                 }
                 Ok(_) if disconnects < 3 => {
@@ -281,6 +322,40 @@ pub(super) async fn stream(
         }
         // A cursor from before (another attach) makes this a reset for the client.
         let reset = sub.read.reset || after.is_some_and(|c| c.epoch != sub.read.epoch);
+        let (status, live, code, signal) = match sub.exited.as_ref() {
+            Some(reason) => (
+                if reason["reason"] == "not_owned" {
+                    TerminalWireStatus::Error
+                } else {
+                    TerminalWireStatus::Exited
+                },
+                false,
+                reason["exit_code"]
+                    .as_i64()
+                    .and_then(|c| i32::try_from(c).ok()),
+                reason["signal"]
+                    .as_i64()
+                    .and_then(|c| i32::try_from(c).ok()),
+            ),
+            None => (TerminalWireStatus::Running, true, None, None),
+        };
+        let resume_at = (!reset).then(|| WireCursor {
+            epoch: sub.read.epoch,
+            position: after.map(|c| c.position).unwrap_or(0),
+        });
+        if !out.status(status, live, code, signal).await
+            || !out
+                .resume(
+                    resume_at.unwrap_or(WireCursor {
+                        epoch: sub.read.epoch,
+                        position: sub.read.read.position,
+                    }),
+                    resume_at.is_some(),
+                )
+                .await
+        {
+            return;
+        }
         let first = sub.read.read;
         if !out.output(sub.read.epoch, &first, reset).await {
             return;
@@ -353,11 +428,7 @@ pub(super) async fn stream(
             }
         };
         // The last output (a held-back character is complete now), then one exit frame for this attach.
-        if !out.drain(&attach, &mut at).await
-            || !out
-                .send(exit_frame(&out.sub_id, &out.terminal_id, &reason))
-                .await
-        {
+        if !out.drain(&attach, &mut at).await || !out.exit_with_status(&reason).await {
             return;
         }
         reported = Some(attach.id());
@@ -367,9 +438,7 @@ pub(super) async fn stream(
                 match wait_for_new_shell(&service, &out, &attach, &mut events, cols, rows).await {
                     AfterLoss::Follow(sub) => pending = Some(*sub),
                     AfterLoss::Final(reason) => {
-                        let _ = out
-                            .send(exit_frame(&out.sub_id, &out.terminal_id, &reason))
-                            .await;
+                        let _ = out.exit_with_status(&reason).await;
                         return;
                     }
                     AfterLoss::Stop => return,

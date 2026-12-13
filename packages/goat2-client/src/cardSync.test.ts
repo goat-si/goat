@@ -16,6 +16,7 @@ import {
   mergeCardCursor,
   publishCardRevision,
   removeRemoteFromCardCursor,
+  sameCardValue,
 } from "./cardSync.ts";
 import type { TimerPort } from "./ports.ts";
 
@@ -104,6 +105,24 @@ describe("cardSync cursor & card-state helpers", () => {
     expect(cardsSettled({ cardsCaughtUp: true })).toBe(true);
     expect(cardsSettled({ cardsCaughtUp: true, machinesReplaying: [] })).toBe(true);
     expect(cardsSettled({ cardsCaughtUp: true, machinesReplaying: ["m1"] })).toBe(false);
+  });
+
+  it("compares card values structurally only when numeric cardSeq matches", () => {
+    const a = makeCard("t1", { cardSeq: 5 });
+    const b = makeCard("t1", { cardSeq: 5 });
+    expect(sameCardValue(a, a)).toBe(true);
+    expect(sameCardValue(a, b)).toBe(true);
+    expect(sameCardValue(undefined, b)).toBe(false);
+    expect(sameCardValue(a, makeCard("t1", { cardSeq: 6 }))).toBe(false);
+    expect(sameCardValue(a, makeCard("t1", { cardSeq: 5, title: "changed" }))).toBe(false);
+    expect(sameCardValue(a, makeCard("t1", { cardSeq: 5, extraField: 1 } as never))).toBe(false);
+    // Key order does not matter; nested array/object diffs, undefined-vs-missing keys, and NaN cardSeq are handled safely.
+    expect(sameCardValue({ cardSeq: 5, a: 1, b: { x: [1, 2], y: "ok" } } as never, { b: { y: "ok", x: [1, 2] }, a: 1, cardSeq: 5 } as never)).toBe(true);
+    expect(sameCardValue({ cardSeq: 5, b: { x: [1, 2] } } as never, { cardSeq: 5, b: { x: [1, 3] } } as never)).toBe(false);
+    expect(sameCardValue({ cardSeq: 5, a: undefined } as never, { cardSeq: 5 } as never)).toBe(false);
+    expect(sameCardValue({ cardSeq: Number.NaN } as never, { cardSeq: Number.NaN } as never)).toBe(false);
+    // Partial mock cards without a numeric cardSeq must never short-circuit as equal.
+    expect(sameCardValue({ title: "x" } as never, { title: "x" } as never)).toBe(false);
   });
 
 });

@@ -13,6 +13,7 @@ import {
   type HumanYieldFrame,
   type TabRemovedFrame,
 } from "./protocol.ts";
+import { redactAxTreePasswords } from "./axPasswordMask.ts";
 import { ISOLATED_WORLD_NAME, type HumanYieldManager } from "./humanYield.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 import type { UrlGuard } from "./urlGuard.ts";
@@ -479,10 +480,9 @@ export class DebuggerManager {
       try {
         const result = await this.api.sendCommand(target, method, params);
         this.humanYield.recordObservationCompleted(tabId, method);
-        return result ?? {};
+        return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
       } catch (err) {
-        // Do not replay a command whose delivery failed. Forget a lost attachment so a
-        // later command can attach again, without overriding a concurrent human yield.
+        // Never replay a failed delivery; forget a lost attachment (not a human yield) so a later command re-attaches.
         if (
           /debugger is not attached/iu.test(toErrorMessage(err)) &&
           this.attachedTabs.get(tabId) === runtime

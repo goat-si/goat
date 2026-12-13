@@ -11,6 +11,8 @@ pub(super) const PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// Longest line read from the server; a longer one ends the session.
 const MAX_LINE_BYTES: u64 = 8 * 1024 * 1024;
+/// Most text one tool answer may carry (its text parts joined); more fails the call.
+pub(super) const MAX_TOOL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Why a call did not produce an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +94,7 @@ impl McpStdio {
             .collect())
     }
 
-    /// Calls one tool and answers its text content.
+    /// Calls one tool and answers its text content, at most [MAX_TOOL_OUTPUT_BYTES].
     pub(super) async fn call_tool(
         &mut self,
         name: &str,
@@ -106,7 +108,7 @@ impl McpStdio {
                 deadline,
             )
             .await?;
-        let text = result
+        let parts: Vec<&str> = result
             .get("content")
             .and_then(Value::as_array)
             .map(|parts| {
@@ -114,10 +116,15 @@ impl McpStdio {
                     .iter()
                     .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
                     .filter_map(|part| part.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                    .collect()
             })
             .ok_or(McpError::Protocol("tools/call answered without content"))?;
+        let joined_len =
+            parts.iter().map(|p| p.len()).sum::<usize>() + parts.len().saturating_sub(1);
+        if joined_len > MAX_TOOL_OUTPUT_BYTES {
+            return Err(McpError::Protocol("tool output too large"));
+        }
+        let text = parts.join("\n");
         Ok(ToolOutput {
             text,
             is_error: result.get("isError").and_then(Value::as_bool) == Some(true),

@@ -1,8 +1,6 @@
 //! Scheduled-task writes shared by the schedule.* MCP tools and a peer's schedule reads and writes on this
 //! machine (remote dispatch): create, update and delete as a given creator, and their refusals.
 
-use goat2_host_ports::unshipped::Unshipped;
-
 use goat2_contracts::ThreadId;
 use serde_json::json;
 
@@ -13,6 +11,7 @@ use goat2_host_ports::core::mcp_ops::{
     convert_notification_policy, convert_schedule_trigger, normalize_runtime_mode,
     runtime_mode_rank, schedule_error_to_surface,
 };
+pub use goat2_host_ports::core::mcp_ops::{schedule_create_refusal, schedule_update_refusal};
 use goat2_host_ports::scheduled_tasks::derive_schedule_title;
 
 impl Host {
@@ -154,6 +153,7 @@ impl Host {
     ) -> Result<goat2_host_ports::scheduled_tasks::TaskView, crate::scheduled_tasks::ScheduleError>
     {
         let (creator_model_selection, creator_runtime_mode, creator_cwd) = creator;
+        args.require_gate_script_mode(creator_runtime_mode.as_ref())?;
         let title = args
             .title
             .as_deref()
@@ -161,22 +161,18 @@ impl Host {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| derive_schedule_title(&args.prompt));
-
         let (schedule, webhook_secret, webhook_signature_secret_ref) =
             convert_schedule_trigger(&args.schedule);
-
         let policy = args
             .notification_policy
             .map(convert_notification_policy)
             .unwrap_or(crate::scheduled_tasks::StoredNotificationPolicy::AllRuns);
-
         let req = crate::scheduled_tasks::CreateTaskRequest {
             project_id,
             title,
             prompt: args.prompt,
             enabled: args.enabled.unwrap_or(true),
             bound_thread_id,
-            fresh_session: false,
             schedule,
             notification_policy: policy,
             webhook_secret,
@@ -184,6 +180,9 @@ impl Host {
             creator_model_selection,
             creator_runtime_mode,
             creator_cwd,
+            gate_script: args.gate_script,
+            gate_timeout_ms: args.gate_timeout_ms,
+            ..Default::default()
         };
         self.inner.bot.scheduled_tasks().create_task(req)
     }
@@ -241,11 +240,11 @@ impl Host {
                 .unwrap_or(goat2_contracts::RuntimeMode::FullAccess)
         };
 
-        let mutates_execution = args.prompt.is_some()
-            || args.schedule.is_some()
-            || args.bind_to_current_thread.is_some()
-            || args.enabled == Some(true);
-        if mutates_execution && runtime_mode_rank(&caller_mode) < runtime_mode_rank(&effective_mode)
+        if let Err(msg) = args.check_gate_script_mode(&caller_mode) {
+            return err(ErrorCode::PermissionDenied, "not_allowed", msg);
+        }
+        if args.mutates_execution()
+            && runtime_mode_rank(&caller_mode) < runtime_mode_rank(&effective_mode)
         {
             return err(
                 ErrorCode::PermissionDenied,
@@ -339,12 +338,14 @@ impl Host {
             fresh_session: args.fresh_session,
             schedule,
             notification_policy: args.notification_policy.map(convert_notification_policy),
-            webhook_filters: None,
             preserve_webhook_filters,
             preserve_webhook_dedupe,
             webhook_secret,
             webhook_signature_secret_ref,
             creator_runtime_mode: updated_creator_runtime_mode,
+            gate_script: args.gate_script,
+            gate_timeout_ms: args.gate_timeout_ms,
+            ..Default::default()
         };
         match self.inner.bot.scheduled_tasks().update_task(req) {
             Ok(view) => SurfaceResult::ok(view),
@@ -382,37 +383,3 @@ pub type ScheduleCreator = (
     Option<goat2_contracts::RuntimeMode>,
     Option<String>,
 );
-
-/// What `schedule.create` refuses before any gate, here and from another machine.
-pub fn schedule_create_refusal(
-    args: &goat2_host_ports::mcp::schedule::ScheduleCreateArgs,
-) -> Option<SurfaceResult> {
-    if let Err(msg) = goat2_host_ports::mcp::schedule::validate_create(args) {
-        return Some(err(ErrorCode::InvalidRequest, "invalid_params", msg));
-    }
-    if args.fresh_session == Some(true) {
-        return Some(Unshipped::FreshSession.surface());
-    }
-    (args.schedule.kind == goat2_host_ports::mcp::schedule::ScheduleTriggerKind::Webhook)
-        .then(webhook_unavailable)
-}
-
-/// What `schedule.update` refuses before any gate, here and from another machine.
-pub fn schedule_update_refusal(
-    args: &goat2_host_ports::mcp::schedule::ScheduleUpdateArgs,
-) -> Option<SurfaceResult> {
-    if let Err(msg) = goat2_host_ports::mcp::schedule::validate_update(args) {
-        return Some(err(ErrorCode::InvalidRequest, "invalid_params", msg));
-    }
-    if args.fresh_session == Some(true) {
-        return Some(Unshipped::FreshSession.surface());
-    }
-    args.schedule
-        .as_ref()
-        .is_some_and(|s| s.kind == goat2_host_ports::mcp::schedule::ScheduleTriggerKind::Webhook)
-        .then(webhook_unavailable)
-}
-
-pub fn webhook_unavailable() -> SurfaceResult {
-    Unshipped::WebhookSchedule.surface()
-}

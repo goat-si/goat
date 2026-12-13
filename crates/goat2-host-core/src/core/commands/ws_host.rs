@@ -954,6 +954,10 @@ impl WsHost for Host {
         ))
     }
 
+    fn redact_dynamic_secrets(&self, text: &str) -> String {
+        self.approval_values().redact(text)
+    }
+
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
         Some(self.inner.files.assets().clone())
     }

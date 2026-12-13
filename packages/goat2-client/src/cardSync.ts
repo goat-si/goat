@@ -57,6 +57,47 @@ export function isStaleCardUpdate(
   return previous !== undefined && previous.cardSeq > next.cardSeq;
 }
 
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameJsonValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  let countA = 0;
+  for (const key in recA) {
+    if (!Object.prototype.hasOwnProperty.call(recA, key)) continue;
+    countA += 1;
+    if (!Object.prototype.hasOwnProperty.call(recB, key)) return false;
+    if (!sameJsonValue(recA[key], recB[key])) return false;
+  }
+  let countB = 0;
+  for (const key in recB) {
+    if (Object.prototype.hasOwnProperty.call(recB, key)) countB += 1;
+  }
+  return countA === countB;
+}
+
+/**
+ * True when two cards share the exact same numeric `cardSeq` and identical field values.
+ * Gated on numeric `cardSeq` so normal advancing updates exit in O(1) and partial test cards without `cardSeq` never short-circuit.
+ */
+export function sameCardValue(
+  previous: Partial<Pick<ThreadCard, "cardSeq">> | undefined,
+  next: Partial<Pick<ThreadCard, "cardSeq">>,
+): boolean {
+  if (previous === next) return true;
+  if (previous === undefined) return false;
+  if (typeof previous.cardSeq !== "number" || previous.cardSeq !== next.cardSeq) return false;
+  return sameJsonValue(previous, next);
+}
+
 /** True when a card status means no run is currently live (`needs_you` keeps live run items). */
 export function isEndedCardStatus(status: ThreadCard["status"]): boolean {
   return status === "idle" || status === "queued" || status === "failed";

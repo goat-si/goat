@@ -15,6 +15,7 @@ import * as P from "../../paper/parts.tsx";
 import { ChevronRightIcon, ComputerChromeIcon } from "../../bot-home/BotChromeChips.tsx";
 import { useBotHomeCopy } from "../../bot-home/copy.ts";
 import type { TaskListState } from "../../bot-home/taskListState.ts";
+import type { TaskRowMenu } from "../../feature-sdk/slots.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
 import "../../bot-home/botHome.css";
 
@@ -115,6 +116,7 @@ export function BotOverviewTasks({
   listState = "ready",
   heading,
   headingIcon,
+  onTaskMenu,
 }: {
   readonly tasks: ReadonlyArray<ThreadCard>;
   /** The bot's work ledger rows (goat2_p7_host_events S5), only when the host keeps the ledger (host_status.botWorkLedger):
@@ -130,6 +132,8 @@ export function BotOverviewTasks({
   readonly heading?: string | undefined;
   /** A mark before the heading (the Slack logo for Slack & channels). */
   readonly headingIcon?: ReactNode;
+  /** A row's context menu (#5893: Open, Archive, Delete), by store key, told whether the task runs; none without it. */
+  readonly onTaskMenu?: TaskRowMenu | undefined;
 }) {
   const webT = useWebT();
   const copy = useBotHomeCopy();
@@ -306,6 +310,14 @@ export function BotOverviewTasks({
                   data-task-status={bucket}
                   aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
                   onClick={() => onOpenTask(key)}
+                  onContextMenu={onTaskMenu ? (e) => { e.preventDefault(); onTaskMenu(key, bucket === "running" || Boolean(card.activeRunId), { x: e.clientX, y: e.clientY }); } : undefined}
+                  onKeyDown={onTaskMenu ? (e) => {
+                    // Shift+F10 or the ContextMenu key opens the same menu under the row (macOS has no ContextMenu key).
+                    if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+                    e.preventDefault();
+                    const at = e.currentTarget.getBoundingClientRect();
+                    onTaskMenu(key, bucket === "running" || Boolean(card.activeRunId), { x: at.left, y: at.bottom });
+                  } : undefined}
                 >
                   <TaskStatusGlyph bucket={bucket} still={still !== null ? stillRow(card, bucket)?.state : undefined} />
                   <span

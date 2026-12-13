@@ -759,6 +759,13 @@ pub async fn probe_antigravity_login_status(
     let (_, mut env) = super::support::command_environments(&command);
     if storage == crate::agents::antigravity_auth::AntigravityCredentialStorage::SystemCli {
         env.remove("GEMINI_HOME");
+    } else {
+        env.insert(
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(),
+            "1".to_owned(),
+        );
+        env.insert("AGY_ACP_FORCE_FILE_STORAGE".to_owned(), "1".to_owned());
+        env.insert("GEMINI_HOME".to_owned(), profile.display().to_string());
     }
     let mut args =
         crate::agents::antigravity_auth::cli_scope_args(Some(profile.as_path()), storage);

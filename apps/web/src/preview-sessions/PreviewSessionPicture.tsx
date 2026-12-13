@@ -5,6 +5,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import type { AssetResource } from "@goat2/contracts";
@@ -25,6 +26,8 @@ import { useAssetUrls } from "../assets/assetUrls.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { sanitizeMediaUrl } from "../timeline/assetUrl.ts";
 import { AppPictureAgentCursor } from "./AppPictureAgentCursor.tsx";
+import { RemoteBrowserImeSink } from "../browser/RemoteBrowserImeSink.tsx";
+import { createLiveImeGuard, liveKeyTypesText, resetLiveImeGuard, suppressLiveImeKey } from "../browser/remoteBrowserInput.ts";
 import {
   clearPreviewCardDisconnected,
   clearPreviewCardPrivate,
@@ -264,6 +267,9 @@ export function PreviewSessionPicture({
     liveControlTarget && liveControl?.controller === "you" && liveControl.canOperate && !isStopped,
   );
   const [controlBusy, setControlBusy] = useState(false);
+  // The live view's hidden IME sink and its composition state (mounted only while the person holds the surface).
+  const [imeGuard] = useState(createLiveImeGuard);
+  const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [memory, setMemory] = useState<CardPictureMemory | null>(null);
   const liveFrame = event?.type === "frame" ? event : null;
@@ -408,6 +414,7 @@ export function PreviewSessionPicture({
 
     const handleTakeLiveControl = () => {
       if (!client || !liveControlTarget || controlBusy) return;
+      resetLiveImeGuard(imeGuard);
       setControlBusy(true);
       void Promise.resolve(client.liveViewTakeControl(liveControlTarget))
         .then((res) => {
@@ -423,6 +430,7 @@ export function PreviewSessionPicture({
 
     const handleReleaseLiveControl = () => {
       if (!client || !liveControlTarget || controlBusy) return;
+      resetLiveImeGuard(imeGuard);
       setControlBusy(true);
       void Promise.resolve(client.liveViewReleaseControl(liveControlTarget))
         .then((res) => {
@@ -454,7 +462,10 @@ export function PreviewSessionPicture({
       // Desktop CUA ignores hover moves; skip them so hovering never saturates the 64-slot Pen 2 queue.
       if (action === "move" && surface === "desktop" && (pointerEvent.buttons & 7) === 0) return;
       if (action === "down") {
-        pointerEvent.currentTarget.focus();
+        // The IME sink takes the keys so an OS input method (Korean, Japanese, Chinese) composes into it.
+        const sink = imeInputRef.current;
+        if (sink) sink.focus({ preventScroll: true });
+        else pointerEvent.currentTarget.focus();
       }
       const { x, y } = scaleClientPoint(
         pointerEvent.currentTarget,
@@ -477,13 +488,13 @@ export function PreviewSessionPicture({
 
     const dispatchKey = (action: "down" | "up", keyEvent: ReactKeyboardEvent<HTMLDivElement>) => {
       if (!inLiveControl) return;
-      if (keyEvent.nativeEvent.isComposing || keyEvent.key === "Process" || keyEvent.keyCode === 229) return;
-      // Let native paste fire `onPaste` on desktop live views so pasted text/Unicode routes via `LiveViewInputEvent::Text`.
+      if (suppressLiveImeKey(imeGuard, action, keyEvent, keyEvent.timeStamp)) return;
+      // Let native paste fire `onPaste` so pasted text/Unicode routes via `LiveViewInputEvent::Text` (desktop and browser;
+      // on the desktop also Cmd/Ctrl+Shift+V).
       if (
-        surface === "desktop" &&
-        action === "down" &&
         (keyEvent.metaKey || keyEvent.ctrlKey) &&
         !keyEvent.altKey &&
+        (surface === "desktop" || !keyEvent.shiftKey) &&
         keyEvent.key.toLowerCase() === "v"
       ) {
         return;
@@ -499,13 +510,15 @@ export function PreviewSessionPicture({
         }
         return;
       }
+      // Cmd and Ctrl chords are shortcuts and carry no text; Option and AltGr (Ctrl+Alt) characters are typed.
+      const typed = liveKeyTypesText(action, keyEvent);
       sendLiveInput({
         type: "key",
         action,
         key: keyEvent.key,
         code: keyEvent.code,
         ...(typeof keyEvent.keyCode === "number" && keyEvent.keyCode > 0 ? { keyCode: keyEvent.keyCode } : {}),
-        ...(action === "down" && keyEvent.key.length === 1 ? { text: keyEvent.key } : {}),
+        ...(typed ? { text: keyEvent.key } : {}),
         modifiers: modifiersBitmask(keyEvent),
       });
     };
@@ -543,6 +556,14 @@ export function PreviewSessionPicture({
             onPointerDown={inLiveControl ? (ev) => dispatchPointer("down", ev) : undefined}
             onPointerMove={inLiveControl ? (ev) => dispatchPointer("move", ev) : undefined}
             onPointerUp={inLiveControl ? (ev) => dispatchPointer("up", ev) : undefined}
+            onFocus={
+              inLiveControl
+                ? (ev) => {
+                    // Focus given to the surface itself (Stage after a yield, Tab) moves on into the IME sink.
+                    if (ev.target === ev.currentTarget) imeInputRef.current?.focus({ preventScroll: true });
+                  }
+                : undefined
+            }
             onContextMenu={inLiveControl ? (ev) => ev.preventDefault() : undefined}
             onPaste={
               inLiveControl
@@ -558,6 +579,16 @@ export function PreviewSessionPicture({
             onKeyDown={inLiveControl ? (ev) => dispatchKey("down", ev) : undefined}
             onKeyUp={inLiveControl ? (ev) => dispatchKey("up", ev) : undefined}
           >
+            {inLiveControl ? (
+              <RemoteBrowserImeSink
+                inputRef={imeInputRef}
+                imeGuard={imeGuard}
+                inControl={inLiveControl}
+                ariaLabel={card.target}
+                onInput={sendLiveInput}
+                keys="bubble"
+              />
+            ) : null}
             <img
               src={shownLive.src}
               alt={card.target}

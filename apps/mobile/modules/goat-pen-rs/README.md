@@ -2,9 +2,10 @@
 
 This folder holds the native side of the phone's Rust code. Expo autolinks it (`GoatPenRsModule` and
 `GoatConversationCacheModule`) into every build whose Rust artifacts match the sources, and leaves it out of every other
-build (see "Linking" below). Linked or not, the default launch runs no Rust code: both Part 12 flags start on their safe
-values (`mobile.clientCore = "rn"`, `mobile.conversationCache = "off"`), and the modules build their engine or cache
-only on the first `attachSocket` or `start`.
+build (see "Linking" below). Since Part 12 Cut R4 both flags default on (`mobile.clientCore = "rust"`,
+`mobile.conversationCache = "on"`), so a linked build runs this code by default; an unlinked build, the kill switch and
+the crash-loop guard run the safe values (`"rn"`, `"off"`). The modules build their engine or cache only on the first
+`attachSocket` or `start`.
 
 ## Client core FFI (Part 12 P12-8)
 

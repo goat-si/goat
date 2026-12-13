@@ -37,6 +37,7 @@ mod resolution_cache;
 mod resolve;
 mod service_client;
 mod service_manager;
+mod upgrade_journal;
 mod version_floor;
 
 pub use self::install::*;

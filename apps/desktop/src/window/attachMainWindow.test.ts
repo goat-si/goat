@@ -22,6 +22,7 @@ interface LoadedAttachMainWindow {
         prepareWebview(contents: unknown): void | Promise<void>;
       };
       readonly docViewer?: () => unknown;
+      readonly trackGuestFullscreen?: (guest: unknown) => void;
     },
   ) => void;
 }
@@ -62,6 +63,7 @@ describe("attachPreviewWebviews", () => {
     const contextMenuCalls: Array<{ readonly win: unknown; readonly contents: unknown }> = [];
     const prepared: unknown[] = [];
     const setMainWindows: unknown[] = [];
+    const fullscreenTracked: unknown[] = [];
 
     attachPreviewWebviews(win, {
       guestPreload: "/app/guest-preload.cjs",
@@ -82,6 +84,7 @@ describe("attachPreviewWebviews", () => {
           prepared.push(contents);
         },
       },
+      trackGuestFullscreen: (guest) => fullscreenTracked.push(guest),
     });
 
     assert.deepEqual(setMainWindows, [win]);
@@ -118,6 +121,7 @@ describe("attachPreviewWebviews", () => {
     didAttach?.({}, guestContents);
     assert.deepEqual(contextMenuCalls, [{ win, contents: guestContents }]);
     assert.deepEqual(prepared, [guestContents]);
+    assert.deepEqual(fullscreenTracked, [guestContents], "every browser tab guest is tracked for the goat:// fullscreen exit");
   });
 
   it("routes the document viewer partition through its own gate, never the browser preload or tab hooks", () => {

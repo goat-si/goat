@@ -162,8 +162,6 @@ function MarkdownStandardThreadLink(props: {
 }
 
 export { THREAD_LINK_AMBIGUOUS };
-export const THREAD_LINK_NOT_FOUND = "This thread isn't on any machine that answered";
-export const THREAD_LINK_LOOKUP_FAILED = "Can't look up this thread right now";
 
 const machineName = (machine: MachineRef) => machine.name.trim() || machine.nodeId;
 

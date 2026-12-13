@@ -16,6 +16,7 @@ export function desktopSettingsDeps(event: IpcMainInvokeEvent, input: {
   return {
     trustedInvoke,
     platform: process.platform,
+    macosVersion: process.platform === "darwin" ? process.getSystemVersion() : null,
     openExternal: (url: string) => shell.openExternal(url),
     resolveTarget: (rawTarget: unknown) =>
       lazy.resolveLocalGuideTarget(rawTarget, process.execPath, { dataDir: DATA_DIR }),

@@ -66,6 +66,8 @@ pub enum Notification {
         success: bool,
         error: Option<String>,
     },
+    /// Official `thread/realtime/*` notification (WebRTC V3 BYOS).
+    Realtime(crate::realtime::RealtimeNotification),
     /// A method this build does not read.
     Unknown {
         method: String,
@@ -336,6 +338,9 @@ pub fn parse_notification(method: &str, params: Value) -> Notification {
             })
         }
         other => {
+            if let Some(rt) = crate::realtime::parse_realtime_notification(other, params) {
+                return rt;
+            }
             return Notification::Unknown {
                 method: other.to_string(),
             };

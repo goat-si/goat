@@ -84,10 +84,10 @@ impl axum::extract::FromRef<SpeechRouteState> for Arc<SpeechService> {
 }
 
 #[derive(Clone)]
-struct SpeechRouteState {
-    service: Arc<SpeechService>,
-    ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
-    http_guard: HttpGuard,
+pub(crate) struct SpeechRouteState {
+    pub(crate) service: Arc<SpeechService>,
+    pub(crate) ws_tickets: Option<crate::auth::ws_ticket::WsTicketStore>,
+    pub(crate) http_guard: HttpGuard,
     rejected_body_drain_semaphore: Arc<Semaphore>,
 }
 
@@ -129,7 +129,11 @@ struct HttpTranscribeSuccessBody {
     total_bytes: u64,
 }
 
-fn json_error(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
+pub(crate) fn json_error(
+    status: StatusCode,
+    code: &'static str,
+    message: impl Into<String>,
+) -> Response {
     (
         status,
         Json(HttpSpeechErrorBody {
@@ -141,7 +145,7 @@ fn json_error(status: StatusCode, code: &'static str, message: impl Into<String>
         .into_response()
 }
 
-fn is_bearer_authorized(service: &SpeechService, headers: &HeaderMap) -> bool {
+pub(crate) fn is_bearer_authorized(service: &SpeechService, headers: &HeaderMap) -> bool {
     let bearer = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -222,6 +226,30 @@ fn router_inner(
             "/api/speech/models/{action}",
             post(model_action_http).options(preflight_post_http),
         )
+        .route(
+            crate::speech::realtime::LIVE_VOICE_CAPABILITIES_PATH,
+            get(crate::speech::realtime::http::capabilities_http)
+                .options(crate::speech::realtime::http::preflight_live_get),
+        )
+        .route(
+            crate::speech::realtime::LIVE_VOICE_SESSIONS_PATH,
+            post(crate::speech::realtime::http::start_session_http)
+                .options(crate::speech::realtime::http::preflight_live_post),
+        )
+        .route(
+            crate::speech::realtime::LIVE_VOICE_BARGE_IN_PATH,
+            post(crate::speech::realtime::http::barge_in_http)
+                .options(crate::speech::realtime::http::preflight_live_post),
+        )
+        .route(
+            crate::speech::realtime::LIVE_VOICE_STOP_PATH,
+            post(crate::speech::realtime::http::stop_session_http)
+                .options(crate::speech::realtime::http::preflight_live_post),
+        )
+        .route(
+            crate::speech::realtime::LIVE_VOICE_WS_PATH,
+            get(crate::speech::realtime::ws::upgrade_live_ws),
+        )
         .merge(transcribe_route)
         .with_state(SpeechRouteState {
             service,
@@ -233,7 +261,7 @@ fn router_inner(
         })
 }
 
-fn attach_origin_cors(guard: &HttpGuard, headers: &HeaderMap, response: &mut Response) {
+pub(crate) fn attach_origin_cors(guard: &HttpGuard, headers: &HeaderMap, response: &mut Response) {
     // Validate `Origin` against the exact local/desktop allowlist before echoing CORS headers.
     if let Some(origin) = guard.allowed_origin_header(headers) {
         response
@@ -245,7 +273,7 @@ fn attach_origin_cors(guard: &HttpGuard, headers: &HeaderMap, response: &mut Res
     }
 }
 
-fn preflight_response(
+pub(crate) fn preflight_response(
     guard: &HttpGuard,
     headers: &HeaderMap,
     allow_methods: &'static str,

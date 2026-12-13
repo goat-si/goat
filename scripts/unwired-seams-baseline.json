@@ -17,7 +17,7 @@
       "items": []
     },
     "ts-orphan-exports-and-stubs": {
-      "count": 226,
+      "count": 219,
       "description": "Exported TS declarations no other production file uses (and unused in their own file), and 'not implemented' throws",
       "items": [
         "orphan:apps/desktop/src/app/desktopChannel.ts#penChannelForDataDir",
@@ -71,17 +71,10 @@
         "orphan:apps/web/src/browserHistoryStore.ts#resetBrowserHistoryForTests",
         "orphan:apps/web/src/components/chat/AssistantCitationChip.tsx#ResponseReplyCard",
         "orphan:apps/web/src/components/chat/ComposerVoiceButton.tsx#resetComposerSpeechCapabilityForTest",
-        "orphan:apps/web/src/components/chat/ExpandedImagePreview.tsx#expandedImageKey",
-        "orphan:apps/web/src/components/chat/MarkdownFileLink.logic.ts#hasMarkdownFilePrimaryAction",
-        "orphan:apps/web/src/components/chat/MarkdownFileLink.logic.ts#shouldUseMarkdownFileBrowserPrimaryAction",
-        "orphan:apps/web/src/components/chat/MarkdownThreadLink.tsx#THREAD_LINK_LOOKUP_FAILED",
-        "orphan:apps/web/src/components/chat/MarkdownThreadLink.tsx#THREAD_LINK_NOT_FOUND",
         "orphan:apps/web/src/components/chat/ThreadAutomationsPanel.tsx#clearThreadAutomations",
         "orphan:apps/web/src/components/chat/ThreadAutomationsPanel.tsx#setThreadAutomations",
         "orphan:apps/web/src/components/chat/liveVisualShell.ts#GOAT_LIVE_VISUAL_BOOTSTRAP_HTML",
         "orphan:apps/web/src/components/chat/liveVisualShell.ts#sanitizeInlineStyleText",
-        "orphan:apps/web/src/components/settings/CodexSetupSection.tsx#CodexManagedRuntimeFields",
-        "orphan:apps/web/src/components/settings/settingsSearch.ts#isSettingsOverviewVisible",
         "orphan:apps/web/src/components/settings/settingsSearch.ts#searchSettings",
         "orphan:apps/web/src/composer/composerDraftStore.ts#__resetComposerDraftStoreForTests",
         "orphan:apps/web/src/composer/composerMarkdown.ts#shouldSubmitComposerOnEnter",

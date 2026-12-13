@@ -72,6 +72,8 @@ function emptyMeasured(): Record<RatchetId, RatchetFinding[]> {
     "lifted-v1-package-stale-files": [],
     "core-imports-feature": [],
     "feature-imports-core-internal": [],
+    "macos-private-spi-symbols": [],
+    "android-expoview-missing-layout": [],
   };
 }
 

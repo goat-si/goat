@@ -16,6 +16,7 @@ export const WINDOWS_INSTALL_HELPER_SCRIPT = String.raw`param(
   [Parameter(Mandatory = $true)][string]$CurrentExe,
   [Parameter(Mandatory = $true)][string]$LogPath,
   [Parameter(Mandatory = $true)][string]$ReadyPath,
+  [Parameter(Mandatory = $true)][string]$GoPath,
   [Parameter(Mandatory = $true)][string]$LockPath,
   [Parameter(Mandatory = $true)][string]$ResultPath,
   [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
@@ -99,6 +100,107 @@ function Release-Lock {
     try { $script:lock.Dispose() } catch { }
     $script:lock = $null
   }
+}
+
+# #5892: where Windows left this helper. Explorer itself may run in a job that allows no breakaway, and then the helper
+# stays in a job GOAT was started in. The helper reports its job and GOAT decides (windowsHelperJobVerdict): it writes
+# 'go <pid>' to GoPath only for a helper that will outlive it. Nothing is locked, waited for or installed before.
+$jobProbeSource = @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class Goat2HelperJob {
+  [StructLayout(LayoutKind.Sequential)]
+  struct BASIC_LIMIT {
+    public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit; public uint LimitFlags;
+    public UIntPtr MinimumWorkingSetSize; public UIntPtr MaximumWorkingSetSize; public uint ActiveProcessLimit;
+    public UIntPtr Affinity; public uint PriorityClass; public uint SchedulingClass;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct IO_COUNTERS {
+    public ulong ReadOperationCount; public ulong WriteOperationCount; public ulong OtherOperationCount;
+    public ulong ReadTransferCount; public ulong WriteTransferCount; public ulong OtherTransferCount;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct EXTENDED_LIMIT {
+    public BASIC_LIMIT BasicLimitInformation; public IO_COUNTERS IoInfo; public UIntPtr ProcessMemoryLimit;
+    public UIntPtr JobMemoryLimit; public UIntPtr PeakProcessMemoryUsed; public UIntPtr PeakJobMemoryUsed;
+  }
+
+  [DllImport("kernel32.dll")]
+  static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+  [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "QueryInformationJobObject")]
+  static extern bool QueryLimits(IntPtr job, int infoClass, out EXTENDED_LIMIT info, int length, IntPtr returned);
+  [DllImport("kernel32.dll", SetLastError = true, EntryPoint = "QueryInformationJobObject")]
+  static extern bool QueryList(IntPtr job, int infoClass, IntPtr info, int length, IntPtr returned);
+
+  const int JobObjectBasicProcessIdList = 3, JobObjectExtendedLimitInformation = 9, ERROR_MORE_DATA = 234;
+
+  // "none" outside every job. Else "0x<limit flags> <1|0>": the limit flags of this process's immediate job (a NULL
+  // job handle names it) and whether that job's process list, which holds the processes of its child jobs too,
+  // holds appPid. Throws when the job cannot be read.
+  public static string Facts(int appPid) {
+    bool inJob;
+    if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out inJob)) throw new Win32Exception(Marshal.GetLastWin32Error());
+    if (!inJob) return "none";
+    EXTENDED_LIMIT limits;
+    if (!QueryLimits(IntPtr.Zero, JobObjectExtendedLimitInformation, out limits, Marshal.SizeOf(typeof(EXTENDED_LIMIT)), IntPtr.Zero)) {
+      throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+    int capacity = 1024;
+    for (int attempt = 0; attempt < 4; attempt++) {
+      int size = 8 + capacity * IntPtr.Size;
+      IntPtr list = Marshal.AllocHGlobal(size);
+      try {
+        Marshal.WriteInt64(list, 0);
+        bool ok = QueryList(IntPtr.Zero, JobObjectBasicProcessIdList, list, size, IntPtr.Zero);
+        int error = ok ? 0 : Marshal.GetLastWin32Error();
+        if (!ok && error != ERROR_MORE_DATA) throw new Win32Exception(error);
+        int assigned = Marshal.ReadInt32(list, 0);
+        int listed = Marshal.ReadInt32(list, 4);
+        if (ok && listed >= assigned && listed <= capacity) {
+          bool holdsApp = false;
+          for (int i = 0; i < listed; i++) {
+            if (Marshal.ReadIntPtr(list, 8 + i * IntPtr.Size).ToInt64() == appPid) { holdsApp = true; break; }
+          }
+          return String.Format("0x{0:x8} {1}", limits.BasicLimitInformation.LimitFlags, holdsApp ? 1 : 0);
+        }
+        capacity = Math.Max(capacity * 2, assigned + 64);
+      } finally {
+        Marshal.FreeHGlobal(list);
+      }
+    }
+    throw new InvalidOperationException("the job's process list kept changing");
+  }
+}
+'@
+$jobAppPid = 0
+[void][int]::TryParse(([string](($WaitPids -split ',')[0])).Trim(), [ref]$jobAppPid)
+$jobFacts = 'unreadable'
+try {
+  Add-Type -TypeDefinition $jobProbeSource
+  $jobFacts = [Goat2HelperJob]::Facts($jobAppPid)
+} catch {
+  Write-Log ('could not read the job this helper runs in: ' + $_.Exception.Message)
+}
+try {
+  [IO.File]::WriteAllText($ReadyPath, 'job ' + [string]$PID + ' ' + $jobFacts)
+} catch {
+  Write-Log 'could not report the job this helper runs in; nothing installed'
+  exit 14
+}
+$goDeadline = [DateTime]::UtcNow.AddSeconds(60)
+$go = ''
+while ($go -ne ('go ' + [string]$PID)) {
+  if ([DateTime]::UtcNow -ge $goDeadline) {
+    Write-Log ('GOAT did not let this helper go on (job: ' + $jobFacts + '); nothing installed')
+    exit 13
+  }
+  Start-Sleep -Milliseconds 100
+  try { $go = ([IO.File]::ReadAllText($GoPath)).Trim() } catch { $go = '' }
 }
 
 $lock = Open-Lock

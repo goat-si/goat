@@ -1,0 +1,7 @@
+{
+  "type": "barge_in_ack",
+  "sessionId": "live-1",
+  "cancelledTurnId": 1,
+  "activeTurnId": 2,
+  "reason": "vad_speech_start"
+}

@@ -22,6 +22,28 @@ pub(super) struct BuiltObservation {
     pub(super) snapshot: StoredTabObservation,
 }
 
+/// Order of the compact state prefix: value states, then states that block or limit actuation, then visibility.
+fn state_prefix_rank(state: &str) -> usize {
+    const ORDER: [&str; 12] = [
+        "checked",
+        "mixed",
+        "selected",
+        "pressed",
+        "expanded",
+        "collapsed",
+        "disabled",
+        "readonly",
+        "required",
+        "focused",
+        "occluded",
+        "offscreen",
+    ];
+    ORDER
+        .iter()
+        .position(|known| *known == state)
+        .unwrap_or(ORDER.len())
+}
+
 pub(super) fn render_element_body(element: &Value) -> String {
     let role = element["role"].as_str().unwrap_or("generic");
     if let Some(reason) = element["omitted"].as_str() {
@@ -52,22 +74,24 @@ pub(super) fn render_element_body(element: &Value) -> String {
         ));
     }
     // State comes before the name (Part 4-2 2.7): a long name cut by the line or observe budget never hides that a
-    // control is disabled or checked.
-    let mut states: Vec<&str> = element["states"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    if element
+    // control is disabled or checked. The prefix is compact and stable: known states in one fixed order, each once.
+    let mut states: Vec<&str> = Vec::new();
+    let required = element
         .get("field")
         .and_then(|field| field.get("required"))
         .and_then(Value::as_bool)
-        == Some(true)
-        && !states.contains(&"required")
+        == Some(true);
+    let raw = element["states"].as_array().into_iter().flatten();
+    for state in raw
+        .filter_map(Value::as_str)
+        .chain(required.then_some("required"))
     {
-        states.push("required");
+        if !state.is_empty() && !states.contains(&state) {
+            states.push(state);
+        }
     }
+    // Stable sort: unknown states keep their source order after the known ones.
+    states.sort_by_key(|state| state_prefix_rank(state));
     if !states.is_empty() {
         body.push_str(&format!(" [{}]", states.join(", ")));
     }

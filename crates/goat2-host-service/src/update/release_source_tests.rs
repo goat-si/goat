@@ -377,3 +377,19 @@ fn an_update_target_keeps_the_channel_and_never_goes_back() {
     assert!(check_update_target("goat2-v0.1.0", "0.0.0+dev", none).is_ok());
     assert!(check_update_target("1", "0.0.0", none).is_ok());
 }
+
+#[test]
+fn a_feed_serial_is_a_positive_integer_and_a_string_is_refused() {
+    let tag = "goat2-v0.2.0-nightly.20261204.1";
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&feed(tag, serde_json::json!({}))).unwrap();
+    value["serial"] = serde_json::json!("150");
+    assert!(parse_host_feed(&serde_json::to_vec(&value).unwrap(), &remote_origin(), None).is_err());
+    value["serial"] = serde_json::json!(0);
+    assert!(parse_host_feed(&serde_json::to_vec(&value).unwrap(), &remote_origin(), None).is_err());
+    value["serial"] = serde_json::json!(150);
+    let release =
+        parse_host_feed(&serde_json::to_vec(&value).unwrap(), &remote_origin(), None).unwrap();
+    assert_eq!(release.serial, Some(150));
+    assert_eq!(release.channel.as_deref(), Some("nightly"));
+}
