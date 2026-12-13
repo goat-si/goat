@@ -22,6 +22,7 @@ import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
 import type { ClientPreferencesPatch } from "./ClientPreferencesPatch.ts";
 import type { ClientSurfaceKind } from "./ClientSurfaceKind.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
+import type { CodexHooksRequest } from "./CodexHooksRequest.ts";
 import type { ComposerContextRecord } from "./ComposerContextRecord.ts";
 import type { CursorNameLabel } from "./CursorNameLabel.ts";
 import type { DeviceSettingsRequest } from "./DeviceSettingsRequest.ts";
@@ -338,6 +339,11 @@ automaticServerUpdates?: boolean,
  * A person's setting: when false, computer use fails closed on the host.
  */
 computerUseEnabled?: boolean,
+/**
+ * Sets [crate::HostSettings::enable_computer_screen_capture]. Absent leaves it; null
+ * is invalid. A person's setting: when false, computer use never captures pixels.
+ */
+enableComputerScreenCapture?: boolean,
 /**
  * Sets [crate::HostSettings::cua_strict_input_guards]. Absent leaves it; null is invalid.
  * A person's setting (`DF-411`): controls whether strict input guards restrict agents.
@@ -829,6 +835,10 @@ environment?: Array<ProviderEnvironmentPatch>,
 machine?: MachineRef, } | { "type": "delete_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId,
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
+ */
+machine?: MachineRef, } | { "type": "codex_hooks", reqId: string, clientRequestId: string, request: CodexHooksRequest,
+/**
+ * Target another Pen-linked machine (settings-scoped via `UiSettings`, thread-scoped via `UiThreadPanel`).
  */
 machine?: MachineRef, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null,
 /**

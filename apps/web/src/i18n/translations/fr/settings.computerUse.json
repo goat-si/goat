@@ -178,6 +178,8 @@
   "settings.computerUse.revealFailed": "Impossible d’afficher l’utilitaire dans le Finder.",
   "settings.computerUse.safetyNote": "Les agents n’agissent que dans les apps approuvées. Appuyez sur Échap à tout moment pour arrêter.",
   "settings.computerUse.saveFailed": "Impossible d’enregistrer le paramètre d’utilisation de l’ordinateur.",
+  "settings.computerUse.screenCapture.description": "Activé par défaut. L'utilisation de l'ordinateur peut prendre des captures des fenêtres qu'elle contrôle. Désactivé, elle se limite à l'arbre d'accessibilité : les captures sont refusées et aucun pixel n'atteint l'agent.",
+  "settings.computerUse.screenCapture.title": "Capture d'écran",
   "settings.computerUse.setup.accessibility.detail": "Lit les boutons et les champs, et clique ou saisit dans les apps que vous approuvez.",
   "settings.computerUse.setup.accessibility.title": "Accessibilité",
   "settings.computerUse.setup.allSet": "Tout est prêt",

@@ -10,6 +10,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
+import { assertMonotonicFeedSerial, parseFeedSerialFromJson } from "./desktop-feed.ts";
 import { RELEASE_PUBLIC_KEY_ASSET, renderChecksumVerification } from "./release-checksums.ts";
 
 export type ReleaseChannel = "nightly" | "stable";
@@ -69,7 +70,9 @@ export interface GitHubReleasesClient {
   uploadAsset(releaseId: number, name: string, bytes: Uint8Array): Promise<GitHubReleaseAsset>;
   downloadAsset(assetId: number): Promise<Uint8Array>;
   getContents(repoPath: string): Promise<GitHubContentsEntry | null>;
+  getLiveFeedJson?(repoPath: string): Promise<string | null>;
   putContents(repoPath: string, bytes: Uint8Array, tag: string, sha?: string): Promise<void>;
+  deleteContents?(repoPath: string, tag: string, sha: string): Promise<void>;
 }
 
 export interface PublishCliOptions {
@@ -78,6 +81,7 @@ export interface PublishCliOptions {
   readonly version: string;
   readonly tag: string;
   readonly channel: ReleaseChannel;
+  readonly stage?: "rc" | "stable";
   readonly name: string;
   readonly sha: string;
   readonly dryRun: boolean;
@@ -289,6 +293,12 @@ export function validatePublishOptions(options: PublishCliOptions): void {
   if (!options.dir || options.dir.trim().length === 0) throw new PublishReleaseError("--dir is required.");
   if (options.channel !== "nightly" && options.channel !== "stable") {
     throw new PublishReleaseError("--channel must be nightly or stable.");
+  }
+  if (options.stage !== undefined && options.stage !== "stable" && options.stage !== "rc") {
+    throw new PublishReleaseError(`--stage must be stable or rc (got "${String(options.stage)}").`);
+  }
+  if (options.stage === "rc" && options.channel !== "stable") {
+    throw new PublishReleaseError("--stage rc is only valid with --channel stable.");
   }
   if (!SHA40_PATTERN.test(options.sha)) {
     throw new PublishReleaseError("--sha must be a 40-character lowercase hex commit SHA.");
@@ -695,12 +705,22 @@ export function createGitHubReleasesClient(
       const response = await request(`${base}/contents/${encodeRepoPath(repoPath)}?ref=main`, {}, true);
       return response.status === 404 ? null : parseGitHubContents(await readJson(response));
     },
+    getLiveFeedJson: async (repoPath: string) => {
+      const response = await request(`${base}/contents/${encodeRepoPath(repoPath)}?ref=main`, {}, true);
+      if (response.status === 404) return null;
+      const p = await readJson(response);
+      if (!isObjectRecord(p) || typeof p.content !== "string") throw new PublishReleaseError(`Malformed GitHub contents payload for ${repoPath}.`);
+      return Buffer.from(p.content.replace(/\s+/g, ""), "base64").toString("utf8");
+    },
     putContents: async (repoPath: string, bytes: Uint8Array, tag: string, sha?: string) => {
       await jsonRequest(`${base}/contents/${encodeRepoPath(repoPath)}`, "PUT", {
-        message: `chore: sync ${repoPath} for ${tag}`,
-        content: Buffer.from(bytes).toString("base64"),
-        branch: "main",
+        message: `chore: sync ${repoPath} for ${tag}`, content: Buffer.from(bytes).toString("base64"), branch: "main",
         ...(sha === undefined ? {} : { sha }),
+      });
+    },
+    deleteContents: async (repoPath: string, tag: string, sha: string) => {
+      await jsonRequest(`${base}/contents/${encodeRepoPath(repoPath)}`, "DELETE", {
+        message: `chore: neutralize ${repoPath} for ${tag}`, branch: "main", sha,
       });
     },
   };
@@ -813,26 +833,29 @@ export async function publishRelease(input: {
   const client = input.client;
   if (!client) throw new PublishReleaseError("GitHub client is required when --dry-run is not set.");
 
-  const prerelease = options.channel === "nightly";
+  const isRcStage = options.channel === "stable" && options.stage === "rc";
+  const prerelease = options.channel === "nightly" || isRcStage;
   const releases = await client.listReleases();
   const localByName = new Map(localAssets.map((asset) => [asset.name, asset]));
   const existingPublished = releases.find((r) => !r.draft && r.tag_name === options.tag);
 
+  const feedName = feedChannelFor(options.channel);
+  const liveSerial = !isRcStage && client.getLiveFeedJson ? parseFeedSerialFromJson(await client.getLiveFeedJson(`feeds/${feedName}.json`)) : null;
+  const candidateSerial = liveSerial !== null ? parseFeedSerialFromJson(NodeFS.readFileSync(NodePath.join(options.dir, `${feedName}.json`), "utf8")) : null;
+
   if (existingPublished) {
-    const identical = await allRemoteAssetsMatch(client, existingPublished.id, localAssets);
-    if (!identical) {
+    if (!(await allRemoteAssetsMatch(client, existingPublished.id, localAssets))) {
       throw new PublishReleaseError(`Release tag ${options.tag} is already published with different bytes.`);
     }
-    // Repair any interrupted main-branch feed sync only if this release is still the newest in its channel.
-    if (findNewerPublishedVersion(releases, options.channel, options.version) === null) {
+    const serialSuperseded = liveSerial !== null && (candidateSerial === null || liveSerial > candidateSerial);
+    if (!isRcStage && findNewerPublishedVersion(releases, options.channel, options.version) === null && !serialSuperseded) {
       await syncRepositoryFiles(client, options, localByName);
     }
-    return {
-      outcome: "already-published",
-      releaseUrl: existingPublished.html_url ?? fallbackUrl,
-      assetCount: localAssets.length,
-      notes,
-    };
+    return { outcome: "already-published", releaseUrl: existingPublished.html_url ?? fallbackUrl, assetCount: localAssets.length, notes };
+  }
+
+  try { assertMonotonicFeedSerial({ candidateSerial, liveSerial, channelLabel: options.channel }); } catch (error) {
+    throw new PublishReleaseError(error instanceof Error ? error.message : String(error));
   }
 
   const newerVersion = findNewerPublishedVersion(releases, options.channel, options.version);
@@ -883,19 +906,12 @@ export async function publishRelease(input: {
 
   const published = await client.getRelease(draft.id);
   if (published.draft || published.prerelease !== prerelease) {
-    throw new PublishReleaseError(
-      `Published release must be a non-draft ${prerelease ? "prerelease" : "stable release"}.`,
-    );
+    throw new PublishReleaseError(`Published release must be a non-draft ${prerelease ? "prerelease" : "stable release"}.`);
   }
 
-  await syncRepositoryFiles(client, options, localByName);
+  if (!isRcStage) await syncRepositoryFiles(client, options, localByName);
 
-  return {
-    outcome: "published",
-    releaseUrl: published.html_url ?? fallbackUrl,
-    assetCount: localAssets.length,
-    notes,
-  };
+  return { outcome: "published", releaseUrl: published.html_url ?? fallbackUrl, assetCount: localAssets.length, notes };
 }
 
 export function parsePublishCliArgs(
@@ -909,14 +925,13 @@ export function parsePublishCliArgs(
   let channel = "";
   let name = "";
   let sha = "";
+  let stage: "rc" | "stable" | undefined;
   let dryRun = false;
   let highlights: string | undefined;
 
   const takeValue = (flag: string, index: number): string => {
     const value = argv[index + 1];
-    if (value === undefined || value.startsWith("--")) {
-      throw new PublishReleaseError(`${flag} requires a value.`);
-    }
+    if (value === undefined || value.startsWith("--")) throw new PublishReleaseError(`${flag} requires a value.`);
     return value;
   };
 
@@ -927,6 +942,7 @@ export function parsePublishCliArgs(
     else if (arg === "--version") { version = takeValue(arg, i); i += 1; }
     else if (arg === "--tag") { tag = takeValue(arg, i); i += 1; }
     else if (arg === "--channel") { channel = takeValue(arg, i); i += 1; }
+    else if (arg === "--stage") { const s = takeValue(arg, i); if (s !== "rc" && s !== "stable") throw new PublishReleaseError("--stage must be stable or rc."); stage = s; i += 1; }
     else if (arg === "--name") { name = takeValue(arg, i); i += 1; }
     else if (arg === "--sha") { sha = takeValue(arg, i); i += 1; }
     else if (arg === "--highlights") { highlights = takeValue(arg, i); i += 1; }
@@ -934,24 +950,13 @@ export function parsePublishCliArgs(
     else throw new PublishReleaseError(`Unknown argument: ${String(arg)}`);
   }
 
-  if (channel !== "nightly" && channel !== "stable") {
-    throw new PublishReleaseError("--channel must be nightly or stable.");
-  }
-
+  if (channel !== "nightly" && channel !== "stable") throw new PublishReleaseError("--channel must be nightly or stable.");
   const rawHighlights = highlights ?? env.GOAT2_RELEASE_HIGHLIGHTS;
-  const trimmedHighlights = rawHighlights !== undefined && rawHighlights.trim().length > 0
-    ? rawHighlights
-    : undefined;
+  const trimmedHighlights = rawHighlights !== undefined && rawHighlights.trim().length > 0 ? rawHighlights : undefined;
 
   const parsed: PublishCliOptions = {
-    repo,
-    dir,
-    version,
-    tag,
-    channel,
-    name,
-    sha,
-    dryRun,
+    repo, dir, version, tag, channel, name, sha, dryRun,
+    ...(stage !== undefined ? { stage } : {}),
     ...(trimmedHighlights !== undefined ? { highlights: trimmedHighlights } : {}),
   };
   validatePublishOptions(parsed);

@@ -192,16 +192,14 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 prompt,
                 enabled: enabled.unwrap_or(true),
                 bound_thread_id: resolved_bound,
-                fresh_session: false,
                 schedule: stored_schedule,
                 notification_policy: notification_policy
                     .map(Into::into)
                     .unwrap_or(crate::scheduled_tasks::StoredNotificationPolicy::AllRuns),
-                webhook_secret: None,
-                webhook_signature_secret_ref: None,
                 creator_model_selection,
                 creator_runtime_mode,
                 creator_cwd,
+                ..Default::default()
             };
             let view = svc
                 .create_task(req)

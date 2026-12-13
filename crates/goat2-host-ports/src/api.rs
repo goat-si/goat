@@ -126,6 +126,17 @@ pub trait WsHost: Send + Sync + 'static {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Whether this host serves `codex_hooks` (`list` and `update`) for Codex hook approval.
+    fn codex_hooks_served(&self) -> bool {
+        false
+    }
+    /// Serve a `codex_hooks` UI request (`list` or `update`). Returns `None` when not served.
+    async fn codex_hooks(
+        &self,
+        _request: goat2_contracts::CodexHooksRequest,
+    ) -> Option<Result<goat2_contracts::CodexHooksResult, CommandError>> {
+        None
+    }
     /// Restore and expire origin-owned remote card subscriptions for this Pen session.
     fn reconcile_remote_card_holds(&self, _links: &Arc<crate::pen_links::PenLinks>) {}
     /// The UI bearer token (`GOAT2_HOST_TOKEN` or generated).
@@ -551,6 +562,10 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<crate::diagnostics::ProblemReportBundle> {
         let _ = request;
         None
+    }
+    /// Redacts live/vault dynamic secret values held by this host (used by Support Share).
+    fn redact_dynamic_secrets(&self, text: &str) -> String {
+        text.to_owned()
     }
     /// Resolves the bound device id for an authenticated Pen 2 `pen_node_id`, when known.
     fn peer_device_id(&self, _pen_node_id: &str) -> Option<String> {
@@ -1104,6 +1119,13 @@ pub trait McpHost: Send + Sync + 'static {
     /// Whether bot proposal tools are enabled on this host.
     fn bot_proposals_enabled(&self) -> bool {
         false
+    }
+    /// Whether any screen surface (computer use, agent browser access or agent device access) is
+    /// on for agents. When all three are off, goat_screen_run leaves tools/list and goat_describe
+    /// hides screen.run, so an agent pays 0 bytes for surfaces it cannot use; a direct call keeps
+    /// its per-surface refusal. The default keeps the screen tools listed.
+    async fn screen_tools_enabled(&self) -> bool {
+        true
     }
     /// Whether the durable artifact store is open, which turns the `artifact.*` tools on (GOAT
     /// Artifacts P1-B; switch `GOAT2_ARTIFACTS_STORE`).

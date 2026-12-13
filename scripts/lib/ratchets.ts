@@ -6,7 +6,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import ts from "typescript";
 import { windowsSpawnFindings } from "./ratchet-windows-spawns.ts";
-import { layersPython } from "./layers-python.ts";
+import { measureCrateLayers } from "./ratchet-crate-layers.ts";
 import { windowsReadonlySyncFindings, windowsSplitPathsFindings } from "./ratchet-windows-sync.ts";
 
 import {
@@ -25,6 +25,9 @@ import { CLIENT_CORE_DESCRIPTIONS, CLIENT_CORE_RATCHET_IDS, measureClientCoreRat
 import { HOT_MAP_CONTEXT_READERS, MOBILE_LAZY_IMPORTS, PERF_SAFETY_DESCRIPTIONS, PERF_SAFETY_RATCHET_IDS, hotMapContextReaderStaleFindings, measureLiftedPerfSafety, mobileLazyImportStaleFindings, perfSafetyFindings } from "./ratchet-perf-safety.ts";
 import { LATTICE_DESCRIPTIONS, LATTICE_RATCHET_IDS, measureLatticeRatchets } from "./ratchet-lattice.ts";
 import { FEATURE_DESCRIPTIONS, FEATURE_RATCHET_IDS, measureFeatureRatchets } from "./ratchet-features.ts";
+import { PRIVATE_SPI_DESCRIPTION, PRIVATE_SPI_RATCHET_ID, measurePrivateSpiRatchet } from "./ratchet-private-spi.ts";
+import { ANDROID_EXPOVIEW_DESCRIPTION, ANDROID_EXPOVIEW_RATCHET_ID, measureAndroidExpoViewRatchet } from "./ratchet-android-expoview.ts";
+export { measureCrateLayers } from "./ratchet-crate-layers.ts";
 export { MAX_FILE_LINES, analyzePlaceholderSource, analyzeRustSource, countLines,
   isBudgetedFile, isTestCode, isWebCode, normalizeRepoPath, staleAllowlistFindings, stalePlaceholderWaitStateFindings } from "./ratchet-source.ts";
 
@@ -64,6 +67,8 @@ export const RATCHET_IDS = [
   ...PERF_SAFETY_RATCHET_IDS,
   ...LATTICE_RATCHET_IDS,
   ...FEATURE_RATCHET_IDS,
+  PRIVATE_SPI_RATCHET_ID,
+  ANDROID_EXPOVIEW_RATCHET_ID,
 ] as const;
 
 export type RatchetId = (typeof RATCHET_IDS)[number];
@@ -142,6 +147,8 @@ export const RATCHET_DESCRIPTIONS: Readonly<Record<RatchetId, string>> = {
   ...PERF_SAFETY_DESCRIPTIONS,
   ...LATTICE_DESCRIPTIONS,
   ...FEATURE_DESCRIPTIONS,
+  [PRIVATE_SPI_RATCHET_ID]: PRIVATE_SPI_DESCRIPTION,
+  [ANDROID_EXPOVIEW_RATCHET_ID]: ANDROID_EXPOVIEW_DESCRIPTION,
 };
 
 const EFFECT_HOOKS = new Set(["useEffect", "useLayoutEffect", "useInsertionEffect"]);
@@ -663,6 +670,8 @@ export function measureRepoRatchets(
   }
   const testOnlyRust = rustTestOnlyFiles(new Map([...rustModules, ...rustTestSourceModules(repoRoot)]));
   byRatchet["rust-production-unwrap-expect"] = byRatchet["rust-production-unwrap-expect"].filter((f) => !testOnlyRust.has(f.file));
+  byRatchet[PRIVATE_SPI_RATCHET_ID].push(...measurePrivateSpiRatchet(repoRoot, testOnlyRust));
+  byRatchet[ANDROID_EXPOVIEW_RATCHET_ID].push(...measureAndroidExpoViewRatchet(repoRoot));
   for (const finding of measureLiftedPerfSafety(repoRoot, files)) byRatchet[finding.ratchet].push(finding);
   byRatchet["raw-engine-cwd-reads"].push(...measureRawEngineCwdReads(repoRoot));
   byRatchet["mobile-unsafe-dynamic-imports"].push(...mobileLazyImportStaleFindings(MOBILE_LAZY_IMPORTS, (file) => (NodeFS.existsSync(NodePath.join(repoRoot, file)) ? NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8") : undefined)));
@@ -675,41 +684,6 @@ export function measureRepoRatchets(
   byRatchet["crates-without-layer"].push(...layers.missing);
   byRatchet["crate-layer-violations"].push(...layers.violations);
   return byRatchet;
-}
-
-interface LayerReport {
-  readonly missing: readonly { readonly crate: string; readonly manifest: string }[];
-  readonly violations: readonly { readonly crate: string; readonly manifest: string; readonly detail: string }[];
-}
-
-/** scripts/check-layers.py over the Cargo.toml files (no cargo needed); it exits 1 when it finds anything. */
-export function measureCrateLayers(repoRoot: string): { missing: RatchetFinding[]; violations: RatchetFinding[] } {
-  let stdout: string;
-  try {
-    stdout = NodeChildProcess.execFileSync(layersPython(), ["scripts/check-layers.py", "--manifests", "--json"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-    });
-  } catch (error) {
-    const failed = error as { status?: number; stdout?: string };
-    if (failed.status !== 1 || !failed.stdout) throw error;
-    stdout = failed.stdout;
-  }
-  const report = JSON.parse(stdout) as LayerReport;
-  return {
-    missing: report.missing.map((m) => ({
-      ratchet: "crates-without-layer" as const,
-      file: m.manifest,
-      line: 1,
-      detail: `${m.crate} has no [package.metadata.goat2] layer`,
-    })),
-    violations: report.violations.map((v) => ({
-      ratchet: "crate-layer-violations" as const,
-      file: v.manifest,
-      line: 1,
-      detail: `${v.crate}: ${v.detail}`,
-    })),
-  };
 }
 
 const ENGINE_CWD_PATTERN = /\bengine\??\.cwd\b/u;

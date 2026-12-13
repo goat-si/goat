@@ -264,6 +264,25 @@ const attachFamily = Atom.family((key: string) => {
             exit = { exitCode: frame.exitCode ?? null, signal: frame.signal ?? null };
           }
           break;
+        case "terminal_status":
+          if (frame.status === "exited") {
+            buffer = { ...buffer, status: "exited", error: null, version: buffer.version + 1 };
+            exit = { exitCode: frame.exitCode ?? null, signal: frame.signal ?? null };
+          } else if (frame.status === "error") {
+            buffer = { ...buffer, status: "error", error: "The terminal reported an error.", version: buffer.version + 1 };
+          } else if (frame.status === "starting") {
+            buffer = { ...buffer, status: "starting", error: null, version: buffer.version + 1 };
+          } else if (frame.live) {
+            buffer = { ...buffer, status: "running", error: null };
+          }
+          break;
+        case "terminal_resume":
+          // A resumed attach keeps the bytes already on screen. A fresh view still replays from output.
+          if (frame.resumed) {
+            waitingForAttach = false;
+            if (buffer.status !== "running") buffer = { ...buffer, status: "running", error: null };
+          }
+          break;
         case "terminal_resized":
           // The shared PTY grid (another viewer's resize, or this one's echoed): the surface draws at
           // most this grid (ghostty setSharedGrid). The view's own measured grid stays what it asks for.

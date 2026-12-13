@@ -521,4 +521,23 @@ describe("a finished turn leaves no live row on an idle thread (owner report 202
 
     client.close();
   });
+
+  it("never sends vcs_diff or renders a checkpoint load banner when ThreadColumn opens a running worker thread", async () => {
+    const workerCard = makeCard("t-long", {
+      kind: "worker",
+      status: "running",
+      activeRunId: "run-2",
+      activeRunStartedAt: "2026-11-30T10:01:02Z",
+      appliedSeq: 6,
+    } as Partial<ThreadCard>);
+    const { transport, client } = openThreadFrames([workerCard], FINISHED_FIRST_TURN, 3);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const vcsDiffFrames = transport.sent.filter((f) => f.type === "vcs_diff");
+    expect(vcsDiffFrames).toHaveLength(0);
+    expect(host.querySelector("[data-checkpoint-load-error]")).toBeNull();
+    expect(host.textContent).not.toContain("Checkpoints didn't load");
+    client.close();
+  });
 });

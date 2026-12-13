@@ -1,5 +1,6 @@
 // BD-201: Per-child-frame AX collection, safe OOPIF observation stitching (collectSafeOopifObservations),
 // and frameId -> flattened CDP sessionId routing with viewport coordinate translation.
+import { redactAxTreePasswords } from "@goat2/browser-core";
 import { isSensitiveField } from "@goat2/secret-redaction";
 import {
   collectSafeOopifObservations,
@@ -21,6 +22,8 @@ import {
 import type { Cookie } from "./pageSecrets.ts";
 
 const MAX_INPROC_CHILD_AX_FRAMES = 32;
+/** Every Accessibility.* answer routed here leaves with password glyph runs collapsed to the fixed mask (Part 4-2 2.7). */
+const redactAx = (method: string, res: unknown): unknown => (method.startsWith("Accessibility.") ? redactAxTreePasswords(res) : res);
 
 export interface FlattenedDebugger {
   sendCommand(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown>;
@@ -272,7 +275,7 @@ export async function collectChildFrameAxNodes(
   if (targetFrameIds.length === 0) return [];
   const results = await Promise.all(
     targetFrameIds.map(async (frameId) => {
-      const res = (await send("Accessibility.getFullAXTree", { frameId }).catch(() => null)) as {
+      const res = redactAxTreePasswords(await send("Accessibility.getFullAXTree", { frameId }).catch(() => null)) as {
         nodes?: ReadonlyArray<AxNode>;
       } | null;
       const nodes = Array.isArray(res?.nodes) ? res.nodes : [];
@@ -581,11 +584,11 @@ export function createOopifRouter() {
     params: Record<string, unknown> | undefined,
     frameId: string | undefined,
   ): Promise<unknown> => {
-    if (frameId === undefined) return debuggerOf.sendCommand(method, params);
+    if (frameId === undefined) return redactAx(method, await debuggerOf.sendCommand(method, params));
     const route = routesByTab.get(tabId)?.get(frameId);
     if (!route) {
       if (inProcessFramesByTab.get(tabId)?.has(frameId)) {
-        return debuggerOf.sendCommand(method, params);
+        return redactAx(method, await debuggerOf.sendCommand(method, params));
       }
       throw new Error(`Stale or disallowed frameId ${frameId} for tab ${tabId}`);
     }
@@ -618,7 +621,7 @@ export function createOopifRouter() {
         const offset = await readLiveOffset(tabId, debuggerOf, route);
         return translateBoxModelResult(raw, offset.x, offset.y);
       }
-      return raw;
+      return redactAx(method, raw);
     };
     const firstSessionId = await ensureSessionId(tabId, debuggerOf, route);
     try {
@@ -856,7 +859,7 @@ export function createOopifRouter() {
             }
             return res;
           }
-          return debuggerOf.sendCommand(method, params);
+          return redactAx(method, await debuggerOf.sendCommand(method, params));
         };
 
         const stitched = await collectSafeOopifObservations({
@@ -874,7 +877,7 @@ export function createOopifRouter() {
                 includePaintOrder: true,
                 includeDOMRects: true,
               }),
-              childSend("Accessibility.getFullAXTree"),
+              childSend("Accessibility.getFullAXTree").then(redactAxTreePasswords),
               childSend("Page.getFrameTree").catch(() => ({
                 frameTree: { frame: { id: target.frameId, parentId: target.parentFrameId ?? undefined, url: target.url } },
               })),
@@ -910,11 +913,7 @@ export function createOopifRouter() {
               ...n,
               frameId: target.frameId,
             }));
-            const nestedAxNodes = await collectChildFrameAxNodes(
-              childSend,
-              typedSnap,
-              childFrameTree,
-            );
+            const nestedAxNodes = await collectChildFrameAxNodes(childSend, typedSnap, childFrameTree);
             const { draft: childDraft, sensitiveValues } = buildObservationDraft({
               ref: baseDraft.ref,
               surfaceGeneration: baseDraft.surfaceGeneration,

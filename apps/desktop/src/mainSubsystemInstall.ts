@@ -29,6 +29,8 @@ import {
 } from "./preview/channels.ts";
 import type { DocViewerContentsLike, DocViewerSessionLike } from "./security/docViewerIsolation.ts";
 import { performForceQuitAndRelaunch } from "./updates/forceQuitRelaunch.ts";
+import { registerUpdateReadinessSources } from "./updates/updateReadinessGate.ts";
+import { isPermissionGuideOpen } from "./permissions/showPermissionGuide.ts";
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 
@@ -399,6 +401,11 @@ export function buildLateDesktopSubsystems(
         contents.send(PREVIEW_PROMPT_SETTLED_CHANNEL, event);
       }
     },
+  });
+  registerUpdateReadinessSources({
+    permissionGuideOpen: isPermissionGuideOpen,
+    promptPendingCount: () => promptBridge.listPending().length,
+    rendererBlocked: () => liveAppWindows().some((win) => !win.isDestroyed() && !win.webContents.isDestroyed() && win.webContents.isCrashed()),
   });
   // BD-205: Person-owned tabs keep Electron's native Save dialog; agent/background tabs save
   // headlessly into an isolated per-thread host directory (`<dataDir>/agent-downloads/<bucket>`) that

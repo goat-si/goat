@@ -15,6 +15,7 @@ import {
   type RuntimeRequestId,
 } from "@goat2/contracts";
 import { Atom } from "effect/reactivity";
+import * as Cause from "effect/Cause";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { getProjectionArrayReplacementIndex } from "./orchestrationV2Projection.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
@@ -30,6 +31,35 @@ export type ApprovalResponder = (
   decision: ProviderApprovalDecision,
   feedback?: string,
 ) => Promise<AtomCommandResult<unknown, unknown> | undefined>;
+
+const REQUEST_NO_LONGER_OPEN = "request_not_found";
+
+/**
+ * Whether an approval answer (an atom command result, its failure or a thrown error) was refused because
+ * the request is no longer open. The host settles each request once (first reply wins) and refuses
+ * any later answer with `request_not_found`: another device or the agent answered it, or its run
+ * ended. It does not say which, so clients say the request is closed, never who closed it.
+ */
+export function isApprovalRequestNoLongerOpen(resultOrError: unknown): boolean {
+  let value: unknown = resultOrError;
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "_tag" in value &&
+    value._tag === "Failure" &&
+    "cause" in value &&
+    Cause.isCause(value.cause)
+  ) {
+    value = Cause.squash(value.cause);
+  }
+  // A GOAT 2 refusal arrives as a dispatch error naming the reason, around the host's command error.
+  for (let depth = 0; depth < 4 && typeof value === "object" && value !== null; depth += 1) {
+    if ("reason" in value && value.reason === REQUEST_NO_LONGER_OPEN) return true;
+    if ("detail" in value && value.detail === REQUEST_NO_LONGER_OPEN) return true;
+    value = "cause" in value ? value.cause : undefined;
+  }
+  return false;
+}
 
 /** Feedback belongs to the displayed request, which may be a native child's tool call. */
 export async function sendApprovalFeedback(
@@ -50,7 +80,9 @@ export async function declinePendingApprovals(
   for (const approval of approvals) {
     // A request the provider can no longer answer has nothing to decline.
     if (approval.responseCapability !== "live") continue;
-    if ((await respond(approval.requestId, "decline"))?._tag !== "Success") return false;
+    const result = await respond(approval.requestId, "decline");
+    // One another device or the agent already settled no longer blocks the agent either.
+    if (result?._tag !== "Success" && !isApprovalRequestNoLongerOpen(result)) return false;
   }
   return true;
 }

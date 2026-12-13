@@ -416,7 +416,21 @@ pub async fn probe_antigravity_usage(
             env.remove("GEMINI_HOME");
             None
         } else {
-            (!profile.as_os_str().is_empty()).then_some(profile.as_path())
+            if profile.as_os_str().is_empty() {
+                return unavailable(
+                    instance_id,
+                    "Antigravity isolated profile directory is unavailable",
+                );
+            }
+            // Enforce isolated file-backed token storage even if an instance's launch env attempted
+            // to clear or override these keys, so secondary instances never probe the system login.
+            env.insert(
+                "AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(),
+                "1".to_owned(),
+            );
+            env.insert("AGY_ACP_FORCE_FILE_STORAGE".to_owned(), "1".to_owned());
+            env.insert("GEMINI_HOME".to_owned(), profile.display().to_string());
+            Some(profile.as_path())
         };
     let cwd = (!profile.as_os_str().is_empty())
         .then_some(profile.as_path())
@@ -1032,6 +1046,191 @@ mod tests {
                 && lines[1].contains("GEMINI_HOME="),
             "IsolatedProfile usage must scope --gemini_dir, FORCE_FILE=1, and GEMINI_HOME: {}",
             lines[1]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_antigravity_usage_fails_closed_for_launchless_extra_instance_via_with_target() {
+        use crate::agents::antigravity::Antigravity;
+        use crate::agents::antigravity_auth::{
+            AntigravityAuthConfig, AntigravityCredentialStorage,
+        };
+        use goat2_contracts::{
+            ProviderInstanceId, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState,
+        };
+        use goat2_engine_api::{LaunchSpec, ProviderTarget};
+
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("unscoped-agy-called");
+        let agy = fake_agy(
+            dir.path(),
+            "1.5.28",
+            &format!("echo \"$*\" > '{}'; echo '{{}}'", marker.display()),
+        );
+        let base_flavor = std::sync::Arc::new(Antigravity {
+            auth: AntigravityAuthConfig {
+                credential_storage: AntigravityCredentialStorage::SystemCli,
+                ..Default::default()
+            },
+            launch: None,
+            auth_resolver: Some(std::sync::Arc::new(|_| {
+                Some(AntigravityAuthConfig {
+                    credential_storage: AntigravityCredentialStorage::IsolatedProfile,
+                    ..Default::default()
+                })
+            })),
+            ..Antigravity::default()
+        });
+        let base_factory = AcpEngineFactory::new(base_flavor);
+        let target = ProviderTarget {
+            instance_id: ProviderInstanceId::new("antigravity-2"),
+            launch: Some(LaunchSpec {
+                binary: Some(agy.clone()),
+                ..LaunchSpec::default()
+            }),
+            home: Some(dir.path().join("secondary-home")),
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        };
+        let instance_factory = crate::probe::instance_factory(&base_factory, &target).unwrap();
+        let config = instance_factory.probe_config().clone();
+        let ready_probe = ProviderProbeResult {
+            installed: true,
+            status: ServerProviderState::Ready,
+            auth: ServerProviderAuth {
+                auth_type: Some("oauth-personal".into()),
+                label: Some("Google account".into()),
+                can_logout: Some(true),
+                ..crate::probe::support::auth_status(ServerProviderAuthStatus::Authenticated)
+            },
+            models: Vec::new(),
+            slash_commands: None,
+            skills: None,
+            version: Some("1.5.28".into()),
+            installed_version: None,
+            cli: None,
+            binary_path: Some(agy.display().to_string()),
+            checked_at: "2026-12-13T00:00:00Z".into(),
+            message: None,
+            catalog_freshness: None,
+            catalog_fetched_at: None,
+        };
+
+        let update = probe_antigravity_usage(
+            &instance_factory,
+            &config,
+            &target.instance_id,
+            &ready_probe,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert!(
+            !marker.exists(),
+            "launchless isolated secondary instance must fail closed without spawning unscoped agy"
+        );
+        assert!(
+            matches!(
+                update,
+                ProbeUsageUpdate::Snapshot(ref s)
+                    if s.provider_instance_id == target.instance_id
+                        && s.status == Some(ProviderUsageStatus::Unavailable)
+                        && s.windows.is_empty()
+            ),
+            "expected Unavailable snapshot for launchless isolated instance, got {update:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_antigravity_usage_enforces_isolated_storage_env_over_launch_overrides() {
+        use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
+        use crate::agents::antigravity_auth::{
+            AntigravityAuthConfig, AntigravityCredentialStorage, AntigravityProfile,
+        };
+        use goat2_contracts::{
+            ProviderInstanceId, ServerProviderAuth, ServerProviderAuthStatus, ServerProviderState,
+        };
+        use goat2_engine_api::LaunchSpec;
+
+        let dir = tempfile::tempdir().unwrap();
+        let json_path = dir.path().join("usage.json");
+        std::fs::write(&json_path, recorded().to_string()).unwrap();
+        let env_log = dir.path().join("env.log");
+        let agy = fake_agy(
+            dir.path(),
+            "1.5.28",
+            &format!(
+                "echo \"CLI=${{AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}} ACP=${{AGY_ACP_FORCE_FILE_STORAGE:-}} GEMINI_HOME=${{GEMINI_HOME:-}}\" > '{}'; cat '{}'",
+                env_log.display(),
+                json_path.display()
+            ),
+        );
+        let profile_dir = dir.path().join("secondary");
+        let profile = AntigravityProfile::new(&profile_dir, String::new());
+        let auth = AntigravityAuthConfig {
+            credential_storage: AntigravityCredentialStorage::IsolatedProfile,
+            ..Default::default()
+        };
+        profile.prepare(&auth).unwrap();
+        let flavor = std::sync::Arc::new(Antigravity {
+            auth,
+            launch: Some(AntigravityLaunch {
+                installation: AntigravityInstallation::external(agy.clone()),
+                profile,
+                runtime_temp_directory: None,
+                base_env: Some(std::collections::HashMap::new()),
+            }),
+            extra_instance: true,
+            ..Antigravity::default()
+        });
+        let factory = AcpEngineFactory::new(flavor).with_probe_config(ProbeConfig {
+            launch: Some(LaunchSpec {
+                env: BTreeMap::from([
+                    ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "0".into()),
+                    ("AGY_ACP_FORCE_FILE_STORAGE".into(), "0".into()),
+                    ("GEMINI_HOME".into(), "/wrong/home".into()),
+                ]),
+                ..LaunchSpec::default()
+            }),
+            ..ProbeConfig::default()
+        });
+        let config = factory.probe_config().clone();
+        let ready_probe = ProviderProbeResult {
+            installed: true,
+            status: ServerProviderState::Ready,
+            auth: ServerProviderAuth {
+                auth_type: Some("oauth-personal".into()),
+                label: Some("Google account".into()),
+                can_logout: Some(true),
+                ..crate::probe::support::auth_status(ServerProviderAuthStatus::Authenticated)
+            },
+            models: Vec::new(),
+            slash_commands: None,
+            skills: None,
+            version: Some("1.5.28".into()),
+            installed_version: None,
+            cli: None,
+            binary_path: Some(agy.display().to_string()),
+            checked_at: "2026-12-13T00:00:00Z".into(),
+            message: None,
+            catalog_freshness: None,
+            catalog_fetched_at: None,
+        };
+        let update = probe_antigravity_usage(
+            &factory,
+            &config,
+            &ProviderInstanceId::new("antigravity-2"),
+            &ready_probe,
+            Duration::from_secs(10),
+        )
+        .await;
+        assert!(matches!(update, ProbeUsageUpdate::Snapshot(ref s) if s.windows.len() == 4));
+        let recorded_env = std::fs::read_to_string(&env_log).unwrap();
+        assert_eq!(
+            recorded_env.trim(),
+            format!("CLI=1 ACP=1 GEMINI_HOME={}", profile_dir.display())
         );
     }
 }

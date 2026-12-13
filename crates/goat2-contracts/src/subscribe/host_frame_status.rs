@@ -441,6 +441,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 thread_groups: bool,
+                /// This host serves `codex_hooks` (`list` and `update`) for Codex hook approval and management.
+                /// Omitted when false, which is also what a host before this field sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                codex_hooks: bool,
                 /// Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
                 /// switch, as a host before this field sends; the UI shows the switch only when present.
                 #[serde(default, skip_serializing_if = "Option::is_none")]

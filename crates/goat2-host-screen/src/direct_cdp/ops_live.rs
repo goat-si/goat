@@ -274,6 +274,14 @@ async fn human_input(handle: &TabHandle, request: &Map<String, Value>) -> Value 
     {
         return refused("params_not_allowed");
     }
+    // Part 4-2 2.9: IME pre-edit placeholders (Process, Dead, keyCode 229) never reach the page as
+    // key presses; the committed text arrives as one Text event. Down and Up are both dropped so no
+    // pressed key is left behind.
+    if let LiveViewInputEvent::Key { key, key_code, .. } = &event
+        && is_ime_placeholder_key(key, *key_code)
+    {
+        return ok_value(json!({ "ignored": "ime_preedit" }), false);
+    }
     match dispatch_input(handle, event).await {
         Ok(value) => ok_value(value, false),
         Err(()) => refused("unavailable"),
@@ -462,6 +470,11 @@ pub(crate) fn editing_command(key: &str, modifiers: u8) -> Option<&'static str> 
 
 /// Host, window and DevTools shortcuts a person may not send to the page, matched on key, code and
 /// key code (liveControl.ts isForbiddenLiveKey).
+/// Whether a live key event is an IME composition placeholder rather than a real key press.
+pub(crate) fn is_ime_placeholder_key(key: &str, key_code: Option<u32>) -> bool {
+    key == "Process" || key == "Dead" || key_code == Some(229)
+}
+
 pub(crate) fn is_forbidden_live_key(
     key: &str,
     modifiers: u8,

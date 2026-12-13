@@ -218,9 +218,40 @@ pub struct ScheduleCreateArgs {
     pub fresh_session: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+    /// Optional 0-token shell pre-check command (requires full-access runtime mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_script: Option<String>,
+    /// Optional timeout (ms) for `gate_script` (`100..=120_000`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_timeout_ms: Option<u64>,
     /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+}
+
+impl ScheduleCreateArgs {
+    /// Returns an error message if `gate_script` is set while `mode` is not `FullAccess`.
+    pub fn check_gate_script_mode(
+        &self,
+        mode: &goat2_contracts::RuntimeMode,
+    ) -> Result<(), &'static str> {
+        if self.gate_script.is_some() && !matches!(mode, goat2_contracts::RuntimeMode::FullAccess) {
+            return Err("gateScript requires full-access runtime mode");
+        }
+        Ok(())
+    }
+
+    /// [Self::check_gate_script_mode] for the creator's mode (none = approval-required), as a
+    /// schedule write refusal.
+    pub fn require_gate_script_mode(
+        &self,
+        creator_mode: Option<&goat2_contracts::RuntimeMode>,
+    ) -> Result<(), crate::scheduled_tasks::ScheduleError> {
+        self.check_gate_script_mode(
+            creator_mode.unwrap_or(&goat2_contracts::RuntimeMode::ApprovalRequired),
+        )
+        .map_err(|msg| crate::scheduled_tasks::ScheduleError::PermissionDenied(msg.to_owned()))
+    }
 }
 
 /// `schedule.list` (`goat_schedule_list`) MCP arguments.
@@ -259,9 +290,49 @@ pub struct ScheduleUpdateArgs {
     pub fresh_session: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+    /// Optional 0-token pre-check command (`null` clears; requires full-access when set).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub gate_script: Option<Option<String>>,
+    /// Optional timeout (ms) for `gate_script` (`null` resets to default).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub gate_timeout_ms: Option<Option<u64>>,
     /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+}
+
+impl ScheduleUpdateArgs {
+    /// Whether this update changes what, when, or how the task executes (centralized across
+    /// MCP pipeline, dispatch, and host-core privilege-ceiling gates).
+    pub fn mutates_execution(&self) -> bool {
+        self.prompt.is_some()
+            || self.schedule.is_some()
+            || self.bind_to_current_thread.is_some()
+            || self.enabled == Some(true)
+            || self.gate_script.is_some()
+            || self.gate_timeout_ms.is_some()
+    }
+
+    /// Returns an error message if setting/modifying a non-null `gate_script` outside `FullAccess`.
+    pub fn check_gate_script_mode(
+        &self,
+        mode: &goat2_contracts::RuntimeMode,
+    ) -> Result<(), &'static str> {
+        if matches!(self.gate_script, Some(Some(_)))
+            && !matches!(mode, goat2_contracts::RuntimeMode::FullAccess)
+        {
+            return Err("gateScript requires full-access runtime mode");
+        }
+        Ok(())
+    }
 }
 
 /// `schedule.delete` (`goat_schedule_delete`) MCP arguments.
@@ -607,6 +678,14 @@ pub fn validate_create(args: &ScheduleCreateArgs) -> Result<(), String> {
     if let Some(client_request_id) = args.client_request_id.as_deref() {
         validate_client_request_id(client_request_id)?;
     }
+    if let Some(script) = args.gate_script.as_deref() {
+        crate::scheduled_tasks::edit::normalize_gate_script(Some(script.to_owned()))
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(timeout) = args.gate_timeout_ms {
+        crate::scheduled_tasks::edit::normalize_gate_timeout_ms(Some(timeout))
+            .map_err(|e| e.to_string())?;
+    }
     if args.notification_policy == Some(NotificationPolicy::ImportantUpdates)
         && args.bind_to_current_thread == Some(false)
     {
@@ -640,6 +719,14 @@ pub fn validate_update(args: &ScheduleUpdateArgs) -> Result<(), String> {
     }
     if let Some(client_request_id) = args.client_request_id.as_deref() {
         validate_client_request_id(client_request_id)?;
+    }
+    if let Some(script) = args.gate_script.as_ref().and_then(|s| s.as_deref()) {
+        crate::scheduled_tasks::edit::normalize_gate_script(Some(script.to_owned()))
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(Some(timeout)) = args.gate_timeout_ms {
+        crate::scheduled_tasks::edit::normalize_gate_timeout_ms(Some(timeout))
+            .map_err(|e| e.to_string())?;
     }
     if args.notification_policy == Some(NotificationPolicy::ImportantUpdates)
         && args.bind_to_current_thread == Some(false)

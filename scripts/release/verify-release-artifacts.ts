@@ -8,7 +8,7 @@ import * as rt from "./release-types.ts";
 import type {
   AssetDigest, CommandRunner, CrossArch, CrossPlatform, HostReleaseFeed, HostReleaseFeedArchive,
   MacVerifyInput, MacVerifyReport, PlatformVerifyReport, ReleaseChannel, ReleaseManifest,
-  UpdateFeedArtifact, UpdateFeedManifest,
+  UpdateFeedArtifact,
 } from "./release-types.ts";
 import {
   assertCommonReportMatch, checkBundledPenVersion, checkEntitlementsProblems, checkExpectedBundledKey,
@@ -23,7 +23,7 @@ import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
 import { resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
 import { writeReleaseChecksums } from "./release-checksums.ts";
-import { desktopFeedExpiresAt, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs } from "./desktop-feed.ts";
+import { desktopFeedExpiresAt, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs, type SignableDesktopFeedManifest } from "./desktop-feed.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
 import { type SignedCtx, findAppleDoubleEntries, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
 import { type AuthenticodeExpectation, checkAuthenticodeScope, parseAuthenticodeScopes, parseTrust } from "./windows-signing.ts";
@@ -229,6 +229,7 @@ export interface VerifyMacOptions {
   readonly dir: string;
   readonly version: string;
   readonly channel: ReleaseChannel;
+  readonly stage?: "rc" | "stable";
   readonly sha: string;
   readonly team: string;
   readonly requireSigning: boolean;
@@ -425,6 +426,7 @@ export interface VerifyPlatformOptions {
   readonly dir: string;
   readonly version: string;
   readonly channel: ReleaseChannel;
+  readonly stage?: "rc" | "stable";
   readonly sha: string;
   readonly reportPath: string;
   readonly expectPublicKeyFile?: string;
@@ -632,6 +634,7 @@ export interface AssembleReleaseOptions {
   readonly reportsDir: string;
   readonly version: string;
   readonly channel: ReleaseChannel;
+  readonly stage?: "rc" | "stable";
   readonly sha: string;
   readonly tag: string;
   readonly repo: string;
@@ -657,7 +660,7 @@ export interface AssembleReleaseResult {
   readonly sha256SumsMldsa65SigPath?: string;
   readonly signedFeed: boolean;
   readonly manifest: ReleaseManifest;
-  readonly feed: UpdateFeedManifest;
+  readonly feed: SignableDesktopFeedManifest;
   readonly hostFeed: HostReleaseFeed;
 }
 
@@ -821,9 +824,12 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
       ...(platformMinOs !== undefined ? { minOs: validateDesktopFeedMinOs(platformMinOs) } : {}),
     };
   }
-  const unsignedFeed: UpdateFeedManifest = {
+  if (options.stage !== undefined && options.stage !== "stable" && options.stage !== "rc") throw new Error(`Invalid assemble --stage: ${String(options.stage)}`);
+  if (options.stage === "rc" && options.channel !== "stable") throw new Error("assemble --stage rc is only valid with --channel stable.");
+  const feedChannel = options.channel === "stable" && options.stage === "rc" ? "rc" : rt.feedChannelForReleaseChannel(options.channel);
+  const unsignedFeed: SignableDesktopFeedManifest = {
     version, releaseDate: builtAt, releaseName, releaseNotes: `${releaseName} (${options.tag})`, platforms,
-    channel: rt.feedChannelForReleaseChannel(options.channel), serial: desktopFeedSerial(builtAt), expiresAt: desktopFeedExpiresAt(builtAt),
+    channel: feedChannel, serial: desktopFeedSerial(builtAt), expiresAt: desktopFeedExpiresAt(builtAt),
   };
   // Packaged Desktop builds take only a signed feed (issue #4762): every field is signed, expiry and channel included.
   const feed = hasPrivateKey && derivedPubPem !== undefined
@@ -853,15 +859,9 @@ export async function assembleReleaseArtifacts(options: AssembleReleaseOptions):
     const sigBase64 = rt.signEd25519Base64(sumsBytes, rawPrivateKey);
     await writeFile(sha256SumsSigPath, `${sigBase64}\n`, "utf8");
     const sigReadBack = (await readFile(sha256SumsSigPath, "utf8")).trim();
-    if (!rt.verifyEd25519Base64(sumsBytes, sigReadBack, derivedPubPem)) {
-      throw new Error("Ed25519 signature self-verification failed for SHA256SUMS.sig.");
-    }
-    if (bundledPubPem !== undefined && !rt.verifyEd25519Base64(sumsBytes, sigReadBack, bundledPubPem)) {
-      throw new Error("Ed25519 signature verification against bundled public key failed for SHA256SUMS.sig.");
-    }
-  } else {
-    await rm(sha256SumsSigPath, { force: true });
-  }
+    if (!rt.verifyEd25519Base64(sumsBytes, sigReadBack, derivedPubPem)) throw new Error("Ed25519 signature self-verification failed for SHA256SUMS.sig.");
+    if (bundledPubPem !== undefined && !rt.verifyEd25519Base64(sumsBytes, sigReadBack, bundledPubPem)) throw new Error("Ed25519 signature verification against bundled public key failed for SHA256SUMS.sig.");
+  } else { await rm(sha256SumsSigPath, { force: true }); }
   const sha256SumsMldsa65SigPath = await writeMldsa65SumsSignature(dir, sha256SumsContent, mldsaSigning);
 
   return {
@@ -894,7 +894,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
     "--dir", "--reports", "--version", "--channel", "--sha", "--team", "--platform", "--arch",
     "--report", "--tag", "--repo", "--signing-key-env", "--public-key-file", "--promoted-from-tag",
     "--expect-public-key-file", "--expect-host-version", "--staged-app-dir", "--mldsa65-public-key-file",
-    "--expect-authenticode", "--authenticode-scopes",
+    "--expect-authenticode", "--authenticode-scopes", "--stage",
   ]);
   const boolFlags = new Set(["--require-signing", "--require-feed-signature", "--allow-partial-platforms", "--host-only"]);
   for (let i = 1; i < argv.length; i += 1) {
@@ -904,11 +904,7 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
     else throw new Error(`Unknown option: ${arg}`);
   }
 
-  const req = (flag: string): string => {
-    const val = values[flag];
-    if (!val) throw new Error(`Missing required flag: ${flag}`);
-    return val;
-  };
+  const req = (flag: string): string => { const val = values[flag]; if (!val) throw new Error(`Missing required flag: ${flag}`); return val; };
   const dir = req("--dir");
   const version = req("--version");
   const rawCh = req("--channel");
@@ -952,10 +948,13 @@ export function parseVerifyArgs(argv: readonly string[]): ParsedVerifyCommand {
   }
   const publicKeyFile = values["--public-key-file"];
   const promotedFromTag = values["--promoted-from-tag"];
+  const rawStage = values["--stage"];
+  if (rawStage !== undefined && rawStage !== "rc" && rawStage !== "stable") throw new Error(`--stage must be stable or rc, got: ${rawStage}`);
   return {
     subcommand: "assemble",
     options: {
       dir, reportsDir: req("--reports"), version, channel, sha, tag: req("--tag"),
+      ...(rawStage !== undefined ? { stage: rawStage } : {}),
       repo: values["--repo"] ?? rt.GOAT2_RELEASES_REPO,
       signingKeyEnv: values["--signing-key-env"] ?? rt.DEFAULT_ED25519_SIGNING_KEY_ENV,
       ...(publicKeyFile !== undefined ? { publicKeyFile } : {}),

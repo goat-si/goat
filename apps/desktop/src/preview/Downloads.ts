@@ -16,11 +16,63 @@ export const DEFAULT_RATE_WINDOW_MS = 60_000;
 export const DEFAULT_PROGRESS_THROTTLE_MS = 250;
 export const MAX_DOWNLOAD_URL_LENGTH = 2_048;
 export const AGENT_DOWNLOADS_DIR_NAME = "agent-downloads";
+/** The largest decoded `data:` URI payload any download may write (Part 4-2 2.9d). */
+export const MAX_DATA_URI_DOWNLOAD_BYTES = 25 * 1024 * 1024;
 const DEFAULT_MAX_AUTO_SAVE_BYTES = 100 * 1024 * 1024;
 const MAX_FILENAME_UTF8_BYTES = 200;
 const MAX_PRESERVED_EXT_UTF8_BYTES = 24;
 const MAX_COLLISION_ATTEMPTS = 1_000;
 const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+/** The `data:` header (media type and parameters) must end with its comma within this many characters. */
+const MAX_DATA_URI_HEADER_CHARS = 512;
+const MIME_TOKEN_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
+const BASE64_PAYLOAD_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+/** Media types a page could use to drop an active document or a program through a `data:` download. */
+const DANGEROUS_DATA_URI_MIME_TYPES: ReadonlySet<string> = new Set([
+  "text/html", "application/xhtml+xml", "image/svg+xml", "application/x-msdownload", "application/x-msdos-program",
+  "application/x-executable", "application/x-mach-binary", "application/x-elf", "application/x-sh", "application/x-shellscript",
+  "application/x-csh", "application/x-bat", "application/x-apple-diskimage", "application/vnd.microsoft.portable-executable",
+  "application/java-archive", "application/vnd.android.package-archive", "application/x-msi", "application/x-hta", "application/hta",
+]);
+/** Program and active web document extensions a `data:` download never gets. */
+const DANGEROUS_DATA_URI_EXTENSIONS: ReadonlySet<string> = new Set([
+  ".exe", ".msi", ".dmg", ".pkg", ".app", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".mjs", ".cjs",
+  ".jse", ".scr", ".jar", ".apk", ".hta", ".com", ".pif", ".cpl", ".reg", ".lnk", ".command", ".tool", ".workflow", ".desktop", ".appimage",
+  ".html", ".htm", ".xhtml", ".svg", ".svgz", ".mhtml", ".mht",
+]);
+/**
+ * Program extensions an agent/background auto-save never writes: every program entry of the data: list above (the
+ * active web documents stay allowed) plus Linux launchers. `.bin` is data and stays allowed.
+ */
+const BLOCKED_AUTO_SAVE_EXTENSIONS: ReadonlySet<string> = new Set([
+  ".exe", ".msi", ".dmg", ".pkg", ".app", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".mjs", ".cjs",
+  ".jse", ".scr", ".jar", ".apk", ".hta", ".com", ".pif", ".cpl", ".reg", ".lnk", ".command", ".tool", ".workflow", ".desktop", ".appimage",
+]);
+
+const isHexDigit = (code: number): boolean =>
+  (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
+
+/**
+ * Bytes of a percent-encoded data: payload once decoded, in one pass that stops once it passes limit: each %XX is one
+ * byte, every other character its UTF-8 length (a surrogate pair 4, a lone surrogate 3 as U+FFFD).
+ */
+const percentDecodedUtf8Bytes = (text: string, start: number, limit: number): number => {
+  let bytes = 0;
+  for (let i = start; i < text.length && bytes <= limit; ) {
+    const code = text.charCodeAt(i);
+    if (code === 0x25 && i + 2 < text.length && isHexDigit(text.charCodeAt(i + 1)) && isHexDigit(text.charCodeAt(i + 2))) {
+      bytes += 1;
+      i += 3;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      i += 2;
+    } else {
+      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : 3;
+      i += 1;
+    }
+  }
+  return bytes;
+};
 
 /**
  * Deterministic, traversal-safe directory path under `<dataDir>/agent-downloads/` for a thread's
@@ -106,6 +158,8 @@ export interface BrowserDownloadManagerDeps {
   readonly realpath?: (filePath: string) => string;
   readonly removeFile?: (filePath: string) => void;
   readonly maxAutoSaveBytes?: number;
+  /** Cap on a `data:` download's decoded size (default MAX_DATA_URI_DOWNLOAD_BYTES). */
+  readonly maxDataUriBytes?: number;
   readonly now?: () => number;
   readonly maxCompletedHistory?: number;
   readonly maxConcurrentPerWebContents?: number;
@@ -228,6 +282,63 @@ export const resolveUniqueSavePath = (
   return join(dir, `${stem}-${randomUUID().slice(0, 8)}${suffix}`);
 };
 
+/** The lowercased extension of the name a download would be saved under (after sanitizing: trailing dots, ADS colons). */
+const savedExtension = (rawFilename: string): string => extname(sanitizeDownloadFilename(rawFilename)).toLowerCase();
+
+/** Whether an agent/background auto-save would write a program (`Payload.EXE` included); `.bin` is data. */
+export const isBlockedAutoSaveExecutable = (filename: string): boolean =>
+  BLOCKED_AUTO_SAVE_EXTENSIONS.has(savedExtension(filename));
+
+const baseMimeType = (raw: string): string => (raw.split(";")[0] ?? "").trim().toLowerCase();
+
+const isDangerousMimeType = (mime: string): boolean =>
+  DANGEROUS_DATA_URI_MIME_TYPES.has(mime) || mime.includes("javascript") || mime.includes("ecmascript");
+
+export type DataUriDownloadVerdict =
+  | { readonly ok: true; readonly mimeType: string; readonly base64: boolean; readonly decodedBytes: number }
+  | { readonly ok: false; readonly reason: "malformed_data_uri" | "dangerous_data_uri" | "data_uri_too_large" };
+
+/**
+ * Fail-closed check of a `data:` download (RFC 2397) on its raw URL, before sanitizeDownloadUrl shortens it to "data:".
+ * Refuses a header without a comma in its first 512 characters, with control characters or a malformed media type; a
+ * base64 payload whose length is not a multiple of 4 or that holds other characters; a decoded size over maxBytes; and
+ * an active document or program by its header media type, the browser-reported type or the saved file's extension.
+ */
+export const validateDataUriDownload = (
+  rawUrl: string,
+  rawFilename: string,
+  reportedMime: string,
+  maxBytes: number,
+): DataUriDownloadVerdict => {
+  if (!/^data:/i.test(rawUrl)) return { ok: false, reason: "malformed_data_uri" };
+  const comma = rawUrl.indexOf(",", 5);
+  if (comma < 0 || comma - 5 > MAX_DATA_URI_HEADER_CHARS) return { ok: false, reason: "malformed_data_uri" };
+  const header = rawUrl.slice(5, comma);
+  if (/[\u0000-\u001f\u007f]/.test(header)) return { ok: false, reason: "malformed_data_uri" };
+  const params = header.split(";").map((part) => part.trim());
+  const base64 = params.length > 1 && params[params.length - 1]?.toLowerCase() === "base64";
+  const declared = (params[0] ?? "").toLowerCase();
+  if (declared.length > 0 && !MIME_TOKEN_RE.test(declared)) return { ok: false, reason: "malformed_data_uri" };
+  const mimeType = declared.length > 0 ? declared : "text/plain";
+  const payloadLength = rawUrl.length - comma - 1;
+  let decodedBytes: number;
+  if (base64) {
+    if (payloadLength % 4 !== 0) return { ok: false, reason: "malformed_data_uri" };
+    const pad = rawUrl.endsWith("==") ? 2 : rawUrl.endsWith("=") ? 1 : 0;
+    decodedBytes = (payloadLength / 4) * 3 - pad;
+  } else {
+    decodedBytes = percentDecodedUtf8Bytes(rawUrl, comma + 1, maxBytes);
+  }
+  // Size before the base64 alphabet scan, so an oversized payload is refused without scanning it.
+  if (decodedBytes > maxBytes) return { ok: false, reason: "data_uri_too_large" };
+  if (base64 && !BASE64_PAYLOAD_RE.test(rawUrl.slice(comma + 1))) return { ok: false, reason: "malformed_data_uri" };
+  if (isDangerousMimeType(mimeType) || isDangerousMimeType(baseMimeType(reportedMime))) {
+    return { ok: false, reason: "dangerous_data_uri" };
+  }
+  if (DANGEROUS_DATA_URI_EXTENSIONS.has(savedExtension(rawFilename))) return { ok: false, reason: "dangerous_data_uri" };
+  return { ok: true, mimeType, base64, decodedBytes };
+};
+
 interface ActiveDownloadEntry {
   readonly item: DownloadItemLike;
   readonly savePath: string;
@@ -273,6 +384,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
         }
       : undefined);
   const maxAutoSaveBytes = Math.max(1, deps.maxAutoSaveBytes ?? DEFAULT_MAX_AUTO_SAVE_BYTES);
+  const maxDataUriBytes = Math.max(1, deps.maxDataUriBytes ?? MAX_DATA_URI_DOWNLOAD_BYTES);
   const now = deps.now ?? (() => Date.now());
   const maxCompletedHistory = Math.max(1, deps.maxCompletedHistory ?? DEFAULT_MAX_COMPLETED_DOWNLOADS);
   const maxConcurrentPerWebContents = Math.max(
@@ -468,9 +580,31 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
 
       const id = randomUUID();
       const filename = sanitizeDownloadFilename(item.getFilename());
-      const url = sanitizeDownloadUrl(item.getURL());
+      const rawUrl = item.getURL();
+      const url = sanitizeDownloadUrl(rawUrl);
+      // Part 4-2 2.9d: a data: download is checked on its raw URL, also when Electron already has a save path.
+      let dataUriBytes = 0;
+      if (url === "data:") {
+        const verdict = validateDataUriDownload(rawUrl.replace(/^[\u0000-\u0020]+/, ""), item.getFilename(), item.getMimeType(), maxDataUriBytes);
+        if (!verdict.ok) {
+          deps.log?.(`download cancelled (${verdict.reason}): ${filename}`);
+          item.cancel();
+          return;
+        }
+        dataUriBytes = verdict.decodedBytes;
+      }
       let savePath = item.getSavePath();
       let isAutoSave = false;
+      // An agent/background download Electron already has a save path for is still an auto-save: no program, ever.
+      if (
+        savePath.length > 0 &&
+        deps.isAgentOrBackground?.(webContents) === true &&
+        (isBlockedAutoSaveExecutable(filename) || isBlockedAutoSaveExecutable(savePath))
+      ) {
+        deps.log?.(`download cancelled: auto-save never writes a program (${filename})`);
+        item.cancel();
+        return;
+      }
       if (savePath.length === 0) {
         const decision = resolveSaveTarget({ webContents, filename, url });
         if (decision.mode === "cancel") {
@@ -480,8 +614,14 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
         }
         if (decision.mode === "auto") {
           isAutoSave = true;
-          if (item.getTotalBytes() > maxAutoSaveBytes) {
-            deps.log?.(`download cancelled: size (${item.getTotalBytes()}) exceeds auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
+          if (isBlockedAutoSaveExecutable(filename)) {
+            deps.log?.(`download cancelled: auto-save never writes a program (${filename})`);
+            item.cancel();
+            return;
+          }
+          const expectedBytes = Math.max(item.getTotalBytes(), dataUriBytes);
+          if (expectedBytes > maxAutoSaveBytes) {
+            deps.log?.(`download cancelled: size (${expectedBytes}) exceeds auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
             item.cancel();
             return;
           }

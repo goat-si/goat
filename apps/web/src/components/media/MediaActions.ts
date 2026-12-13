@@ -1,6 +1,6 @@
 // Seam (lane F): replaces v1 apps/web/src/components/media/MediaActions.tsx @916b5cc. Only the MediaActionSource type is needed (by the ExpandedImagePreview and ChatMarkdownMedia seams); copied verbatim.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { MediaReference } from "../../../../../packages/client-runtime/src/mediaReference.ts";
+import type { MediaReference } from "@goat2/client/runtime/mediaReference";
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 
 export interface MediaActionSource {

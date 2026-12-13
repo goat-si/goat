@@ -111,7 +111,11 @@ pub fn deadline_for(method: &str) -> Option<Duration> {
         | "thread/goal/set"
         | "thread/goal/clear"
         | "thread/settings/update"
-        | "thread/compact/start" => Some(Duration::from_secs(30)),
+        | "thread/compact/start"
+        | "thread/realtime/start"
+        | "thread/realtime/stop"
+        | "thread/realtime/listVoices"
+        | "thread/realtime/appendText" => Some(Duration::from_secs(30)),
         _ => None,
     }
 }

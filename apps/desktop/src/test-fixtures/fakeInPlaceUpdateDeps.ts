@@ -1,4 +1,4 @@
-import { chmod, cp, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type { ExecFileResult, InPlaceUpdateDeps } from "../updates/applyVerifiedUpdate.ts";
 
@@ -240,9 +240,24 @@ export function makeFakeInPlaceDeps(options: FakeInPlaceOptions = {}): FakeInPla
       spawns.push({ file, args: [...args], env });
       const readyIndex = args.indexOf("-ReadyPath");
       if (readyIndex >= 0) {
-        // The Windows helper proves it runs by writing its pid to the ready marker.
+        // The Windows helper reports its job (here: none) and, once GOAT wrote "go <pid>", proves it runs by writing
+        // its pid to the ready marker (#5892).
         const pid = options.windowsHelperPid ?? FAKE_WINDOWS_HELPER_PID;
-        if (options.windowsHelper !== "silent") await writeFile(args[readyIndex + 1] as string, String(pid));
+        if (options.windowsHelper === "silent") return pid;
+        const readyPath = args[readyIndex + 1] as string;
+        const goPath = args[args.indexOf("-GoPath") + 1] as string;
+        await writeFile(readyPath, "job " + String(pid) + " none");
+        void (async () => {
+          const until = Date.now() + 5_000;
+          while (Date.now() < until) {
+            const go = await readFile(goPath, "utf8").catch(() => "");
+            if (go === "go " + String(pid)) {
+              await writeFile(readyPath, String(pid)).catch(() => undefined);
+              return;
+            }
+            await new Promise((resolveDelay) => setTimeout(resolveDelay, 10));
+          }
+        })();
         return pid;
       }
       return undefined;

@@ -267,9 +267,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(goat-mob
     linear-gradient(var(--chat-composer-attached-tint), var(--chat-composer-attached-tint)),
     linear-gradient(
       to top,
-      transparent 0 var(--chat-composer-attachment-overlap),
-      rgb(0 0 0 / 18%) var(--chat-composer-attachment-overlap),
-      transparent calc(var(--chat-composer-attachment-overlap) + 10px)
+      transparent 0 max(0px, calc(var(--chat-composer-attachment-overlap) - 1rem)),
+      rgb(0 0 0 / 18%) max(0px, calc(var(--chat-composer-attachment-overlap) - 1rem)),
+      transparent calc(max(0px, calc(var(--chat-composer-attachment-overlap) - 1rem)) + 10px)
     );
   --color-zinc-25: oklch(99.2% 0 0);
   --animate-skeleton: skeleton 2.4s infinite;
@@ -991,9 +991,7 @@ html[data-published-background] [data-workspace-area="conversation"] {
 html[data-glass-solid] {
   [data-slot="composer-shell"]::before,
   [data-slot="composer-context-strip"]::before,
-  [data-composer-banner-surface]::before,
-  [data-chat-composer-main-surface],
-  [data-slot="composer-banner-peek"] {
+  [data-chat-composer-main-surface] {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
@@ -1003,9 +1001,7 @@ html[data-glass-solid] {
   :is(.surface-glass, .alert-glass, .dialog-glass, .dialog-backdrop, .dropdown-glass),
   [data-slot="composer-shell"]::before,
   [data-slot="composer-context-strip"]::before,
-  [data-composer-banner-surface]::before,
-  [data-chat-composer-main-surface],
-  [data-slot="composer-banner-peek"] {
+  [data-chat-composer-main-surface] {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }

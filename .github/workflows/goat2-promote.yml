@@ -1,0 +1,296 @@
+name: GOAT 2 No-Rebuild Promotion Ladder
+
+# Deterministic no-rebuild promotion across Nightly -> RC -> Canary -> Stable (PRD Part 10-03).
+#
+# Security & environment boundaries:
+# - Strictly GitHub-hosted ubuntu-24.04 runners (zero binary rebuilds).
+# - Checks out promotion policy scripts and trusted public keys from ${{ github.workflow_sha }}
+#   (never trusting release-public-key.pem downloaded from the mutable release).
+# - Production promotions (dry_run == false) must be dispatched on a protected `goat2-v*` tag so
+#   GitHub Environment tag policies (`goat2-release-assemble` & `goat2-release-publish`) remain
+#   restricted to admin-protected release tags.
+# - Shares concurrency group `goat2-release-publish` with `goat2-release.yml` and `goat2-rollback.yml`
+#   so feed serials and `goat-si/goat2-releases` mutations can never race.
+on:
+  workflow_dispatch:
+    inputs:
+      from_stage:
+        description: Source promotion ladder stage
+        required: true
+        type: choice
+        options:
+          - nightly
+          - rc
+          - canary
+      to_stage:
+        description: Target promotion ladder stage
+        required: true
+        type: choice
+        options:
+          - rc
+          - canary
+          - stable
+      source_tag:
+        description: Exact published source release tag on goat-si/goat2-releases (e.g. goat2-v1.0.0)
+        required: true
+        type: string
+      hotfix_override:
+        description: Optional incident ID and reason (>=8 chars) to waive 24h soak; never bypasses GOAT2_STABLE_HOLD or release-blocker issues
+        required: false
+        type: string
+      dry_run:
+        description: Validate all gates and print promotion plan without mutating GitHub Releases or feeds
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify_gates:
+    name: Verify promotion gates (no rebuild)
+    if: github.repository == 'goat-si/goat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    steps:
+      - name: Checkout trusted promotion policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            apps/desktop/resources
+            crates/goat2-host-service/src/update
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Validate promotion ladder, soak, hold, blockers, checksums, and serial
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_STAGE: ${{ inputs.from_stage }}
+          TO_STAGE: ${{ inputs.to_stage }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF" != "refs/tags/${SOURCE_TAG}" ]; then
+            echo "::error::Production promotion (dry_run=false) must be dispatched on the exact protected tag ref refs/tags/${SOURCE_TAG} (got '$GITHUB_REF')."
+            exit 1
+          fi
+          pub_key_file="apps/desktop/resources/release-public-key.pem"
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_key_file="$RUNNER_TEMP/trusted-release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_key_file"
+          fi
+          args=(
+            scripts/release/promotion-ladder.ts
+            --from "$FROM_STAGE"
+            --to "$TO_STAGE"
+            --source-tag "$SOURCE_TAG"
+            --trusted-public-key-file "$pub_key_file"
+            --dry-run
+          )
+          mldsa_pub="crates/goat2-host-service/src/update/release-mldsa65-public-key.pem"
+          if [ -f "$mldsa_pub" ]; then
+            args+=(--trusted-mldsa65-public-key-file "$mldsa_pub")
+          fi
+          if [ -n "$(printf '%s' "${HOTFIX_OVERRIDE:-}" | tr -d '[:space:]')" ]; then
+            args+=(--hotfix-override "$HOTFIX_OVERRIDE")
+          fi
+          node "${args[@]}"
+
+  prepare_bundle:
+    name: Sign promoted feed (no rebuild)
+    needs: [verify_gates]
+    if: >-
+      !cancelled() && needs.verify_gates.result == 'success' &&
+      inputs.dry_run == false &&
+      inputs.from_stage != 'nightly' &&
+      vars.GOAT2_RELEASES_PUBLISH == 'true'
+    environment: goat2-release-assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    steps:
+      - name: Checkout trusted promotion policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            apps/desktop/resources
+            crates/goat2-host-service/src/update
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Re-verify artifacts and sign monotonic desktop feed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_STAGE: ${{ inputs.from_stage }}
+          TO_STAGE: ${{ inputs.to_stage }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+          GOAT2_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_ED25519_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p promoted
+          pub_key_file="apps/desktop/resources/release-public-key.pem"
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_key_file="$RUNNER_TEMP/trusted-release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_key_file"
+          fi
+          args=(
+            scripts/release/promotion-ladder.ts
+            --from "$FROM_STAGE"
+            --to "$TO_STAGE"
+            --source-tag "$SOURCE_TAG"
+            --trusted-public-key-file "$pub_key_file"
+            --signing-key-env GOAT2_RELEASE_ED25519_PRIVATE_KEY
+            --out-feed promoted/desktop-feed.json
+            --dry-run
+          )
+          mldsa_pub="crates/goat2-host-service/src/update/release-mldsa65-public-key.pem"
+          if [ -f "$mldsa_pub" ]; then
+            args+=(--trusted-mldsa65-public-key-file "$mldsa_pub")
+          fi
+          if [ -n "$(printf '%s' "${HOTFIX_OVERRIDE:-}" | tr -d '[:space:]')" ]; then
+            args+=(--hotfix-override "$HOTFIX_OVERRIDE")
+          fi
+          node "${args[@]}"
+
+      - name: Upload signed promotion feed bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goat2-promotion-bundle
+          path: promoted/desktop-feed.json
+          retention-days: 1
+          if-no-files-found: error
+
+  publish_promotion:
+    name: Publish promoted channel feeds
+    needs: [verify_gates, prepare_bundle]
+    if: >-
+      !cancelled() && needs.verify_gates.result == 'success' &&
+      needs.prepare_bundle.result == 'success' &&
+      inputs.dry_run == false &&
+      inputs.from_stage != 'nightly' &&
+      vars.GOAT2_RELEASES_PUBLISH == 'true'
+    environment: goat2-release-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    concurrency:
+      group: goat2-release-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted promotion policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            apps/desktop/resources
+            crates/goat2-host-service/src/update
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Download signed promotion feed bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: goat2-promotion-bundle
+          path: promoted
+
+      - name: Recheck GOAT2_STABLE_HOLD and release-blocker issues before minting App token
+        if: inputs.to_stage == 'stable'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+        run: |
+          set -euo pipefail
+          hold_norm="$(printf '%s' "${GOAT2_STABLE_HOLD:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          if [ -n "$hold_norm" ] && [ "$hold_norm" != "false" ] && [ "$hold_norm" != "0" ] && [ "$hold_norm" != "off" ]; then
+            echo "::error::Stable promotion blocked at publish: GOAT2_STABLE_HOLD is active ('$GOAT2_STABLE_HOLD')"
+            exit 1
+          fi
+          blockers="$(gh api --paginate 'repos/goat-si/goat/issues?labels=release-blocker&state=open&per_page=100' \
+            --jq '[.[] | select(.pull_request | not)] | length' | awk '{s+=$1} END {print s+0}')"
+          if [ "$blockers" -gt 0 ]; then
+            echo "::error::Stable promotion blocked at publish: $blockers open release-blocker issue(s)"
+            exit 1
+          fi
+
+      - name: Create goat2-releases App token
+        id: app_token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.GOAT_RELEASES_APP_ID }}
+          private-key: ${{ secrets.GOAT_RELEASES_APP_PRIVATE_KEY }}
+          owner: goat-si
+          repositories: goat2-releases
+
+      - name: Execute no-rebuild promotion
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOAT_RELEASES_TOKEN: ${{ steps.app_token.outputs.token }}
+          FROM_STAGE: ${{ inputs.from_stage }}
+          TO_STAGE: ${{ inputs.to_stage }}
+          SOURCE_TAG: ${{ inputs.source_tag }}
+          HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          pub_key_file="apps/desktop/resources/release-public-key.pem"
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_key_file="$RUNNER_TEMP/trusted-release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_key_file"
+          fi
+          args=(
+            scripts/release/promotion-ladder.ts
+            --from "$FROM_STAGE"
+            --to "$TO_STAGE"
+            --source-tag "$SOURCE_TAG"
+            --trusted-public-key-file "$pub_key_file"
+            --signed-feed-file promoted/desktop-feed.json
+            --execute
+          )
+          mldsa_pub="crates/goat2-host-service/src/update/release-mldsa65-public-key.pem"
+          if [ -f "$mldsa_pub" ]; then
+            args+=(--trusted-mldsa65-public-key-file "$mldsa_pub")
+          fi
+          if [ -n "$(printf '%s' "${HOTFIX_OVERRIDE:-}" | tr -d '[:space:]')" ]; then
+            args+=(--hotfix-override "$HOTFIX_OVERRIDE")
+          fi
+          node "${args[@]}"

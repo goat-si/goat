@@ -7,8 +7,10 @@ pub use server_archive::{required_entries, required_entries_here, write_test_ser
 mod publish;
 mod release;
 mod run;
+mod serial;
 mod signature;
 mod stage;
+mod volume_guard;
 pub use publish::*;
 pub use release::*;
 pub use run::*;

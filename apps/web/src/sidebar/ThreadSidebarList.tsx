@@ -506,6 +506,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       if (picked === "open") props.onOpenThread(childOpenKey);
       else if (picked === "stop") stopDelegatedChild(threadRef);
       else if (picked === "archive") props.onArchive(childOpenKey);
+      else if (picked === "delete") props.onDelete(childOpenKey);
     });
   };
   const delegatedHandlersRef = useLatestRef({ stop: stopDelegatedChild, contextMenu: openDelegatedChildMenu });

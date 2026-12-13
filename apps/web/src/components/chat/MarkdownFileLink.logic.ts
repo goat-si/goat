@@ -18,30 +18,3 @@ export function canUseMarkdownFileShellActions(
 ): boolean {
   return environmentId !== null && isRemoteOpenResolved && remoteOpenMode === "local-exec";
 }
-
-export function hasMarkdownFilePrimaryAction(input: {
-  readonly canOpenInEditor: boolean;
-  readonly canOpenInBrowser: boolean;
-  readonly canOpenInPanel: boolean;
-  readonly canOpenMedia?: boolean;
-}): boolean {
-  return (
-    input.canOpenInEditor ||
-    input.canOpenInBrowser ||
-    input.canOpenInPanel ||
-    input.canOpenMedia === true
-  );
-}
-
-export function shouldUseMarkdownFileBrowserPrimaryAction(input: {
-  readonly iconPath: string;
-  readonly canOpenInEditor: boolean;
-  readonly canOpenInBrowser: boolean;
-  readonly canOpenInPanel: boolean;
-}): boolean {
-  return (
-    input.canOpenInBrowser &&
-    (shouldOpenMarkdownFileLinkInBrowserByDefault(input.iconPath) ||
-      (!input.canOpenInEditor && !input.canOpenInPanel))
-  );
-}

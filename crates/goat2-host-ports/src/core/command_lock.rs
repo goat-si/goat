@@ -95,6 +95,7 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::QueryUsage { .. } => "QueryUsage",
         crate::api::Command::SubscribeThreadGroups { .. } => "SubscribeThreadGroups",
         crate::api::Command::OrchestrationChange { .. } => "OrchestrationChange",
+        crate::api::Command::CodexHooks { .. } => "CodexHooks",
         crate::api::Command::ClientSettingsGet { .. } => "ClientSettingsGet",
         crate::api::Command::ClientSettingsUpdate { .. } => "ClientSettingsUpdate",
         crate::api::Command::KeybindingsGet { .. } => "KeybindingsGet",

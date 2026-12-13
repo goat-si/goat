@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { RuntimeRequestId } from "@goat2/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -74,7 +76,10 @@ describe("PendingApprovalCard parity (B-F10)", () => {
     container.remove();
   });
 
-  const renderCard = async (approval: PendingApproval, onRespond = vi.fn(async () => {})) => {
+  const renderCard = async (
+    approval: PendingApproval,
+    onRespond = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => {}),
+  ) => {
     await act(async () => {
       root.render(
         <PendingApprovalCard
@@ -100,6 +105,29 @@ describe("PendingApprovalCard parity (B-F10)", () => {
       target?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
   };
+
+  it("turns into a closed notice without buttons when another reply won (first reply wins, Part 7-02)", async () => {
+    const closed = AsyncResult.failure(
+      Cause.fail({ _tag: "Goat2CommandError", code: "not_found", reason: "request_not_found", message: "request is not open" }),
+    );
+    const onRespond = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => closed);
+    await renderCard(baseApproval({ requestKind: "command", detail: "rm -rf build" }), onRespond);
+    await clickButton("Allow once");
+    expect(onRespond).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain("This request is no longer open");
+    expect(container.textContent).toContain("Another device may have answered it");
+    expect(buttonLabels()).toEqual([]);
+  });
+
+  it("keeps its buttons after any other failure", async () => {
+    const onRespond = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () =>
+      AsyncResult.failure(Cause.fail(new Error("offline"))),
+    );
+    await renderCard(baseApproval({ requestKind: "command" }), onRespond);
+    await clickButton("Allow once");
+    expect(container.textContent).not.toContain("no longer open");
+    expect(buttonLabels()).toContain("Allow once");
+  });
 
   it("renders RequestKind::Signin with Continue / Cancel even when options are omitted", async () => {
     const onRespond = await renderCard(

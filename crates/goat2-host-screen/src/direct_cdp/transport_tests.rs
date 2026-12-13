@@ -6,6 +6,28 @@ fn soon() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 
+/// Part 4-2 2.7: Accessibility answers are masked at the transport; other domains pass through.
+#[test]
+fn accessibility_answers_are_masked_at_the_transport() {
+    let answer = || {
+        json!({"nodes": [{
+            "value": {"type": "string", "value": "hunter2"},
+            "name": {"type": "string", "value": "PIN \u{2022}\u{2022}\u{2022}\u{2022}"},
+            "properties": [{"name": "protected", "value": {"type": "boolean", "value": true}}]
+        }]})
+    };
+    let masked = redact_accessibility_answer("Accessibility.getFullAXTree", answer());
+    let node = &masked["nodes"][0];
+    assert_ne!(node["value"]["value"], "hunter2");
+    let fixed = super::super::redact::FIXED_PASSWORD_MASK;
+    assert_eq!(node["value"]["value"], fixed);
+    assert_eq!(node["name"]["value"], format!("PIN {fixed}"));
+    assert_eq!(
+        redact_accessibility_answer("DOM.getDocument", answer()),
+        answer()
+    );
+}
+
 /// A one-connection mock browser: answers every call with its method name echoed, emits one event
 /// first, and closes the socket when asked for "Test.hangUp".
 async fn mock_browser() -> String {

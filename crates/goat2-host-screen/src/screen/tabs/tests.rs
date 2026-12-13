@@ -5227,6 +5227,18 @@ fn render_element_body_places_state_tokens_before_element_label_for_truncation_s
         rendered_box.starts_with("checkbox [checked, disabled, required] \"A very long label"),
         "state tokens must precede the label so truncation never hides control state; got: {rendered_box}"
     );
+
+    // Part 4-2 2.7 compact prefix: one fixed order and no repeats, whatever order the source gave.
+    let messy = json!({
+        "role": "checkbox",
+        "name": "Terms",
+        "states": ["focused", "required", "disabled", "checked", "disabled", "busy"],
+        "field": {"required": true}
+    });
+    assert_eq!(
+        super::render_element_body(&messy),
+        "checkbox [checked, disabled, required, focused, busy] \"Terms\""
+    );
 }
 
 /// Part 4-2 2.1-2.3 through a cell: an obfuscated, foreign-scheme or tier A address and page input on a sign-in page

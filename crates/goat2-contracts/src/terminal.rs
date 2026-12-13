@@ -62,3 +62,37 @@ crate::open_enum! {
     NotOwned => "not_owned",
     }
 }
+
+/// Lifecycle of one terminal, as the host tells a subscriber. Distinct from the output stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalWireStatus {
+    Starting,
+    Running,
+    Exited,
+    Error,
+}
+
+/// `terminal_status`: the terminal's lifecycle, including while its output is still readable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalStatusEvent {
+    pub terminal_id: String,
+    pub status: TerminalWireStatus,
+    pub live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub signal: Option<i32>,
+}
+
+/// `terminal_resume`: this subscription continued an attach (`resumed`) or started one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalResumeEvent {
+    pub terminal_id: String,
+    pub cursor: TerminalCursor,
+    pub resumed: bool,
+}

@@ -25,6 +25,44 @@ async fn core_listing_lists_only_core_and_gated_tools() {
     }
 }
 
+/// Part 90 G-02: with every screen surface off, goat_screen_run leaves tools/list and goat_describe
+/// shows screen.run nowhere (entries, search, full listing), so the agent pays 0 bytes for it.
+#[tokio::test]
+async fn screen_tools_leave_listing_and_describe_when_every_screen_surface_is_off() {
+    let (url, host) = serve().await;
+    // A screen.run entry (other entries' prose and the caller's own query may name it).
+    let searched = |v: &Value| v.to_string().contains(r#""path":"screen.run""#);
+    let on = call(
+        &url,
+        "good",
+        "goat_describe",
+        json!({"query": "screen run cell"}),
+    )
+    .await;
+    assert!(
+        searched(&on),
+        "screen.run is searchable while a surface is on: {on}"
+    );
+    host.screen_surfaces_off.store(true, Ordering::SeqCst);
+    for token in ["good", "listing-full"] {
+        let listed = names(&rpc(&url, token, "tools/list", json!({})).await);
+        assert!(
+            !listed.iter().any(|n| n == "goat_screen_run"),
+            "{token}: {listed:?}"
+        );
+        assert!(listed.iter().any(|n| n == "goat_describe"), "{token}");
+    }
+    for args in [
+        json!({"query": "screen run cell"}),
+        json!({"path": "screen.run"}),
+        json!({"resource": "screen"}),
+        json!({}),
+    ] {
+        let described = call(&url, "good", "goat_describe", args.clone()).await;
+        assert!(!searched(&described), "{args}: {described}");
+    }
+}
+
 /// Clients that defer MCP tool schemas behind a search read their own `_meta` key for "load this
 /// tool up front"; every eager tool carries each known key and deferred tools carry none.
 #[tokio::test]
@@ -140,6 +178,7 @@ fn full_listing_leaves_out_what_the_caller_cannot_use() {
         media: Default::default(),
         proposals: false,
         artifacts: false,
+        screen_tools: true,
     };
     let all = super::describe::Switches::all_for_tests();
     let user = caller(ThreadKind::User);
