@@ -24,6 +24,11 @@ import { useEnvironmentQuery } from "../../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsSection } from "./components/SettingsSection";
+import {
+  MobileProjectTaskFolderSecretsCard,
+  type MobileProjectSecretCheck,
+  type MobileTaskFolderProject,
+} from "./MobileProjectTaskFolderSecretsCard";
 import type { SettingsTarget } from "./settings-environment-filter";
 import {
   planMobileScopedSettingsClear,
@@ -79,6 +84,8 @@ function useGoatProjectFile(member: EnvironmentProject, enabled: boolean) {
 export function ProjectActionsSettings(props: {
   readonly members: readonly EnvironmentProject[];
   readonly environments: readonly SettingsTarget[];
+  readonly taskFolderProject?: MobileTaskFolderProject;
+  readonly onCheckProjectSecrets?: (projectId: string) => Promise<readonly MobileProjectSecretCheck[]>;
 }) {
   return (
     <SettingsSection title="Actions">
@@ -94,6 +101,10 @@ export function ProjectActionsSettings(props: {
                 environment={environment}
                 showCheckout={props.members.length > 1}
                 divided={index > 0}
+                {...(props.taskFolderProject ? { taskFolderProject: props.taskFolderProject } : {})}
+                {...(props.onCheckProjectSecrets
+                  ? { onCheckProjectSecrets: props.onCheckProjectSecrets }
+                  : {})}
               />,
             ]
           : [];
@@ -107,6 +118,8 @@ function CheckoutActions(props: {
   readonly environment: SettingsTarget;
   readonly showCheckout: boolean;
   readonly divided: boolean;
+  readonly taskFolderProject?: MobileTaskFolderProject;
+  readonly onCheckProjectSecrets?: (projectId: string) => Promise<readonly MobileProjectSecretCheck[]>;
 }) {
   const { member, environment } = props;
   const settings = environment.serverConfig.settings;
@@ -224,6 +237,16 @@ function CheckoutActions(props: {
           />
         ) : null}
       </View>
+      {props.taskFolderProject ? (
+        <View className="px-4 pt-3">
+          <MobileProjectTaskFolderSecretsCard
+            project={props.taskFolderProject}
+            {...(props.onCheckProjectSecrets
+              ? { onCheckSecrets: props.onCheckProjectSecrets }
+              : {})}
+          />
+        </View>
+      ) : null}
     </View>
   );
 }

@@ -721,6 +721,13 @@ pub trait WsHost: Send + Sync + 'static {
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         None
     }
+    /// Whether the thread still works in its folder: a run, a run start, an open ask or resend, a
+    /// worktree being prepared, or live subagents after its run ended (host-core `card_is_busy`).
+    /// A host without that runtime state answers true, so a checkpoint file restore refuses.
+    fn card_runtime_busy(&self, card: &goat2_contracts::ThreadCard) -> bool {
+        let _ = card;
+        true
+    }
     /// Forge, PR, and local Git actions coordinator (lane P3-G); `None` = this host serves no
     /// forge or Git action frames.
     fn forge(&self) -> Option<Arc<crate::forge::host::ForgeHost>> {

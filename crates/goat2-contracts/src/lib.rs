@@ -24,12 +24,14 @@ pub mod bot_channels;
 pub mod browse;
 pub mod capabilities;
 pub mod card;
+pub mod checkpoint_restore;
 pub mod client_ws_dict;
 pub mod code_join;
 pub mod codegen;
 pub mod computer_use_permissions;
 pub mod connect;
 pub mod context;
+pub mod cua_snapshot;
 pub mod cursor;
 pub mod decision;
 pub mod desktop_apps;
@@ -100,6 +102,7 @@ pub mod push;
 pub mod settings;
 mod settings_read_issue;
 pub mod sidecar;
+pub mod skill_approval;
 pub mod skills_mcp;
 pub mod slack;
 pub mod slack_tools;
@@ -142,6 +145,7 @@ pub use bot_channels::*;
 pub use browse::*;
 pub use capabilities::*;
 pub use card::*;
+pub use checkpoint_restore::*;
 pub use client_ws_dict::{
     CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT, CLIENT_WS_ZSTD_DICT_CAP, CLIENT_WS_ZSTD_DICT_ID,
     CLIENT_WS_ZSTD_DICT_MAX_BYTES, CLIENT_WS_ZSTD_DICT_PREFIX, CLIENT_WS_ZSTD_DICT_SHA256_16,
@@ -159,6 +163,7 @@ pub use computer_use_permissions::{
 };
 pub use connect::*;
 pub use context::*;
+pub use cua_snapshot::*;
 pub use cursor::*;
 pub use decision::*;
 pub use desktop_apps::{
@@ -230,6 +235,7 @@ pub use secret_tool::*;
 pub use settings::*;
 pub use settings_read_issue::*;
 pub use sidecar::*;
+pub use skill_approval::*;
 pub use skills_mcp::*;
 pub use slack::*;
 pub use slack_tools::*;

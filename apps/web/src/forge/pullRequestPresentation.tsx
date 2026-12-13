@@ -40,13 +40,6 @@ import { cn } from "../lib/utils";
 
 export type PullRequestMergeMethod = "merge" | "squash" | "rebase" | "fast-forward";
 
-export const PULL_REQUEST_MERGE_METHOD_LABELS: Readonly<Record<PullRequestMergeMethod, string>> = {
-  get merge() { return webT("pullRequest.merge"); },
-  get squash() { return webT("pullRequest.squashMerge"); },
-  get rebase() { return webT("pullRequest.rebaseMerge"); },
-  get "fast-forward"() { return webT("pullRequest.fastForwardMerge"); },
-};
-
 export function allowedMergeMethods(capabilities?: MergeCapabilities): PullRequestMergeMethod[] {
   if (!capabilities) return ["squash", "merge", "rebase"];
   const methods: PullRequestMergeMethod[] = [];

@@ -14,17 +14,18 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+use goat2_sandbox::{EnvPolicy, NetworkPolicy, ResourceLimits, SandboxError, SandboxPolicy};
 #[cfg(unix)]
-use goat2_sandbox::MAX_POLICY_BYTES;
-use goat2_sandbox::{
-    EnvPolicy, NetworkPolicy, ResourceLimits, SandboxError, SandboxPolicy, is_dangerous_env_key,
-};
+use goat2_sandbox::{MAX_POLICY_BYTES, is_dangerous_env_key};
 
 /// Re-export H-28 dynamic workflow sandbox engine under `sandbox::workflow_sandbox`.
 pub use crate::workflow_sandbox;
 
 /// Environment variable controlling host command sandboxing mode.
 pub const SANDBOX_MODE_ENV: &str = "GOAT2_SANDBOX_MODE";
+
+/// Optional proxy port used when `GOAT2_SANDBOX_MODE=proxy_only`.
+pub const SANDBOX_PROXY_PORT_ENV: &str = "GOAT2_SANDBOX_PROXY_PORT";
 
 /// Optional explicit path override for the `goat2-sandbox-exec` launcher binary.
 pub const SANDBOX_EXEC_BIN_ENV: &str = "GOAT2_SANDBOX_EXEC_BIN";
@@ -72,24 +73,55 @@ pub enum SandboxExecutionMode {
     Enforce,
     /// Enforce OS sandbox allowing loopback networking only.
     EnforceLoopback,
+    /// Enforce OS sandbox permitting outbound connections only through a local proxy port.
+    EnforceProxyOnly { proxy_port: u16 },
+    /// Windows-only process/resource/environment isolation (JobObject + scrubbed environment,
+    /// without AppContainer filesystem/network confinement).
+    WindowsJobEnv,
 }
 
 impl SandboxExecutionMode {
     /// Parse a raw `GOAT2_SANDBOX_MODE` value fail-closed.
     pub fn parse(raw: &str) -> Result<Self, HostSandboxError> {
-        let normalized = raw.trim().to_ascii_lowercase();
+        let trimmed = raw.trim();
+        let normalized = trimmed.to_ascii_lowercase();
+        if let Some(port_raw) = normalized.strip_prefix("proxy_only:") {
+            let port = port_raw
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p > 0)
+                .ok_or_else(|| HostSandboxError::InvalidMode(trimmed.to_owned()))?;
+            return Ok(Self::EnforceProxyOnly { proxy_port: port });
+        }
         match normalized.as_str() {
             "" | "off" | "disabled" | "0" | "false" => Ok(Self::Off),
             "enforce" | "strict" | "on" | "1" | "true" => Ok(Self::Enforce),
             "loopback" | "loopback_only" => Ok(Self::EnforceLoopback),
-            _ => Err(HostSandboxError::InvalidMode(raw.trim().to_owned())),
+            "job_env" | "windows_job_env" => Ok(Self::WindowsJobEnv),
+            _ => Err(HostSandboxError::InvalidMode(trimmed.to_owned())),
         }
     }
 
-    /// Read [`SANDBOX_MODE_ENV`] from the current process environment.
+    /// Read [`SANDBOX_MODE_ENV`] (and optional [`SANDBOX_PROXY_PORT_ENV`]) from the environment.
     pub fn from_env() -> Result<Self, HostSandboxError> {
         match std::env::var(SANDBOX_MODE_ENV) {
-            Ok(raw) => Self::parse(&raw),
+            Ok(raw) => {
+                if raw.trim().eq_ignore_ascii_case("proxy_only") {
+                    let port_raw = std::env::var(SANDBOX_PROXY_PORT_ENV).map_err(|_| {
+                        HostSandboxError::InvalidMode(
+                            "proxy_only requires GOAT2_SANDBOX_PROXY_PORT".to_owned(),
+                        )
+                    })?;
+                    let port = port_raw
+                        .trim()
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|&p| p > 0)
+                        .ok_or_else(|| HostSandboxError::InvalidMode(raw.trim().to_owned()))?;
+                    return Ok(Self::EnforceProxyOnly { proxy_port: port });
+                }
+                Self::parse(&raw)
+            }
             Err(std::env::VarError::NotPresent) => Ok(Self::Off),
             Err(std::env::VarError::NotUnicode(_)) => {
                 Err(HostSandboxError::InvalidMode("<non-utf8 value>".to_owned()))
@@ -97,7 +129,7 @@ impl SandboxExecutionMode {
         }
     }
 
-    /// Returns `true` when OS sandbox enforcement is enabled.
+    /// Returns `true` when OS sandbox or Windows Job+Env isolation is enabled.
     pub const fn is_enabled(self) -> bool {
         !matches!(self, Self::Off)
     }
@@ -105,8 +137,12 @@ impl SandboxExecutionMode {
     /// Network policy corresponding to this enforcement mode.
     pub const fn network_policy(self) -> NetworkPolicy {
         match self {
-            Self::Off | Self::Enforce => NetworkPolicy::Deny,
+            Self::Off | Self::Enforce | Self::WindowsJobEnv => NetworkPolicy::Deny,
             Self::EnforceLoopback => NetworkPolicy::LoopbackOnly,
+            Self::EnforceProxyOnly { proxy_port } => NetworkPolicy::ProxyOnly {
+                proxy_port: Some(proxy_port),
+                proxy_socket: None,
+            },
         }
     }
 }
@@ -407,9 +443,15 @@ pub fn build_workspace_policy(
     config: &HostSandboxConfig,
 ) -> Result<SandboxPolicy, HostSandboxError> {
     #[cfg(windows)]
-    if config.mode.is_enabled() {
+    if config.mode.is_enabled() && !matches!(config.mode, SandboxExecutionMode::WindowsJobEnv) {
         return Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
-            "Windows filesystem/network sandbox enforcement is not yet implemented; leave GOAT2_SANDBOX_MODE=off",
+            "Windows filesystem/network sandbox enforcement is not yet implemented; use GOAT2_SANDBOX_MODE=job_env for JobObject+env isolation or leave GOAT2_SANDBOX_MODE=off",
+        )));
+    }
+    #[cfg(not(windows))]
+    if matches!(config.mode, SandboxExecutionMode::WindowsJobEnv) {
+        return Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+            "GOAT2_SANDBOX_MODE=job_env is Windows-only; use enforce, loopback, or proxy_only on Unix",
         )));
     }
 
@@ -495,9 +537,17 @@ pub fn build_workspace_policy(
         allow_exec: true,
         allow_fork: config.allow_fork,
         working_dir: Some(workspace_root.to_path_buf()),
+        mask_credentials: true,
+        masked_paths: Vec::new(),
+        block_exec_hijacking: true,
     };
 
     policy.validate()?;
+    #[cfg(windows)]
+    if matches!(config.mode, SandboxExecutionMode::WindowsJobEnv) {
+        let _ = goat2_sandbox::build_windows_plan(&policy)?;
+        return Ok(policy);
+    }
     validate_platform_plan(&policy)?;
     Ok(policy)
 }
@@ -664,6 +714,32 @@ impl<C> PreparedSandboxedCommand<C> {
             process_handle,
         )?)
     }
+
+    /// On Windows, attach a fail-closed Job Object to a `CREATE_SUSPENDED` child process and then
+    /// resume its primary thread so zero instructions run outside the Job Object (eliminates TOCTOU).
+    #[cfg(windows)]
+    #[allow(clippy::not_unsafe_ptr_arg_deref)] // reason: goat2_sandbox only passes the raw child HANDLE to the Job Object API
+    pub fn attach_windows_job_and_resume(
+        &self,
+        process_handle: *mut std::ffi::c_void,
+        pid: u32,
+    ) -> Result<goat2_sandbox::WindowsJobGuard, HostSandboxError> {
+        let guard = goat2_sandbox::apply_windows_job_to_process(&self.policy, process_handle)?;
+        goat2_sandbox::resume_windows_process_threads(pid)?;
+        Ok(guard)
+    }
+}
+
+#[cfg(windows)]
+impl PreparedSandboxedCommand<tokio::process::Command> {
+    /// Configure `CREATE_NO_WINDOW | CREATE_SUSPENDED` so the caller can attach the Windows Job
+    /// Object via [`Self::attach_windows_job_and_resume`] before the child executes any code.
+    pub fn prepare_windows_suspended_launch(&mut self) {
+        const CREATE_SUSPENDED: u32 = 0x0000_0004;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        self.command
+            .creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    }
 }
 
 /// After spawning a sandboxed command (its `into_launch_status`): the launcher's answer
@@ -709,10 +785,35 @@ where
     S: AsRef<OsStr>,
     I: IntoIterator<Item = S>,
 {
+    #[cfg(not(windows))]
     validate_platform_plan(policy)?;
+    #[cfg(windows)]
+    {
+        policy.validate()?;
+        if policy.network != NetworkPolicy::Deny {
+            return Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+                "Windows job/env isolation only accepts NetworkPolicy::Deny",
+            )));
+        }
+        let _ = goat2_sandbox::build_windows_plan(policy)?;
+    }
 
     #[cfg(unix)]
     {
+        if policy.block_exec_hijacking {
+            let mut check_env: BTreeMap<String, String> = policy.env.set.clone();
+            for (k, v) in env_overrides {
+                if !is_dangerous_env_key(k) {
+                    check_env.insert(k.clone(), v.clone());
+                }
+            }
+            if !check_env.contains_key("PATH")
+                && let Ok(host_path) = std::env::var("PATH")
+            {
+                check_env.insert("PATH".to_owned(), host_path);
+            }
+            goat2_sandbox::validate_posix_exec_target(program, &check_env)?;
+        }
         let launcher = resolve_launcher_binary(launcher_bin)?;
         let payload = serde_json::to_vec(policy)
             .map_err(|err| HostSandboxError::SerializePolicy(err.to_string()))?;
@@ -751,17 +852,44 @@ where
     {
         let _ = launcher_bin;
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        let mut effective_policy = policy.clone();
+        // Preserve essential Windows runtime keys when scrubbing so cmd.exe/PowerShell start cleanly.
+        for req in [
+            "SystemRoot",
+            "WINDIR",
+            "COMSPEC",
+            "PATHEXT",
+            "SystemDrive",
+            "OS",
+            "PROCESSOR_ARCHITECTURE",
+            "NUMBER_OF_PROCESSORS",
+        ] {
+            if !effective_policy
+                .env
+                .allow_keys
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(req))
+            {
+                effective_policy.env.allow_keys.push(req.to_owned());
+            }
+        }
+        for (k, v) in env_overrides {
+            if !goat2_sandbox::is_dangerous_windows_env_key(k) {
+                effective_policy.env.set.insert(k.clone(), v.clone());
+            }
+        }
+        let inherited: Vec<(String, String)> = std::env::vars().collect();
+        let env_plan = goat2_sandbox::scrub_windows_environment(&effective_policy, &inherited)?;
+
         let mut cmd = std::process::Command::new(program);
         cmd.no_console_window();
-        cmd.args(args).current_dir(cwd);
-        for (k, v) in env_overrides {
-            if !is_dangerous_env_key(k) {
-                cmd.env(k, v);
-            }
+        cmd.args(args).current_dir(cwd).env_clear();
+        for (k, v) in &env_plan.effective_env {
+            cmd.env(k, v);
         }
         Ok(PreparedSandboxedCommand {
             command: cmd,
-            policy: policy.clone(),
+            policy: effective_policy,
         })
     }
 }

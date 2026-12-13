@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addComposerFolders, droppedFolderChip } from "./folderDrop.ts";
+import {
+  addComposerFolders,
+  droppedFolderChip,
+  notifyDirectPathPassthrough,
+  splitDroppedComposerFiles,
+} from "./folderDrop.ts";
 import { toastManager } from "../components/ui/toast";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -63,4 +68,80 @@ it("explains why a temporary folder cannot be added", () => {
   expect(editor.insertChips).not.toHaveBeenCalled();
   expect(toast).toHaveBeenCalledWith(expect.objectContaining({ description: "This temporary folder will disappear. Choose a permanent folder instead." }));
   toast.mockRestore();
+});
+
+function fakeSizedFile(name: string, type: string, sizeBytes: number): File {
+  const file = new File(["x"], name, { type });
+  Object.defineProperty(file, "size", { value: sizeBytes });
+  return file;
+}
+
+describe("splitDroppedComposerFiles direct-path passthrough", () => {
+  const FIFTY_ONE_MIB = 51 * 1024 * 1024;
+
+  it("routes oversized local non-image files to passthroughChips in both drop and picker modes", () => {
+    const bigArchive = fakeSizedFile("dataset.tar.gz", "application/gzip", FIFTY_ONE_MIB);
+    const smallInWs = fakeSizedFile("notes.md", "text/markdown", 1024);
+
+    const dropped = splitDroppedComposerFiles({
+      files: [bigArchive, smallInWs],
+      workspaceCwd: "/work/repo",
+      remote: false,
+      mode: "drop",
+      resolveFilePath: (f) => (f === bigArchive ? "/Volumes/data/dataset.tar.gz" : "/work/repo/notes.md"),
+    });
+    expect(dropped.passthroughChips).toHaveLength(1);
+    const ptChip = dropped.passthroughChips[0];
+    expect(ptChip?.type === "composer-mention" ? ptChip.attrs.path : null).toBe("/Volumes/data/dataset.tar.gz");
+    expect(dropped.workspaceChips).toHaveLength(1);
+    const wsChip = dropped.workspaceChips[0];
+    expect(wsChip?.type === "composer-mention" ? wsChip.attrs.path : null).toBe("notes.md");
+    expect(dropped.uploadFiles).toEqual([]);
+
+    const picked = splitDroppedComposerFiles({
+      files: [bigArchive, smallInWs],
+      workspaceCwd: "/work/repo",
+      remote: false,
+      mode: "picker",
+      resolveFilePath: (f) => (f === bigArchive ? "/Volumes/data/dataset.tar.gz" : "/work/repo/notes.md"),
+    });
+    expect(picked.passthroughChips).toHaveLength(1);
+    expect(picked.workspaceChips).toEqual([]);
+    expect(picked.uploadFiles).toEqual([smallInWs]);
+  });
+
+  it("keeps compressible raster images, remote threads, and sensitive oversized paths off passthrough", () => {
+    const bigPng = fakeSizedFile("photo.png", "image/png", FIFTY_ONE_MIB);
+    const bigSecret = fakeSizedFile("id_rsa", "application/octet-stream", FIFTY_ONE_MIB);
+    const bigData = fakeSizedFile("dump.parquet", "application/octet-stream", FIFTY_ONE_MIB);
+
+    const local = splitDroppedComposerFiles({
+      files: [bigPng, bigSecret],
+      workspaceCwd: "/work/repo",
+      remote: false,
+      mode: "drop",
+      resolveFilePath: (f) => (f === bigPng ? "/Users/alice/photo.png" : "/Users/alice/.ssh/id_rsa"),
+    });
+    expect(local.passthroughChips).toEqual([]);
+    expect(local.uploadFiles).toEqual([bigPng, bigSecret]);
+
+    const remote = splitDroppedComposerFiles({
+      files: [bigData],
+      workspaceCwd: "/work/repo",
+      remote: true,
+      mode: "drop",
+      resolveFilePath: () => "/Volumes/data/dump.parquet",
+    });
+    expect(remote.passthroughChips).toEqual([]);
+    expect(remote.uploadFiles).toEqual([bigData]);
+  });
+
+  it("emits an informational toast when large files use direct-path passthrough", () => {
+    const toast = vi.spyOn(toastManager, "add").mockImplementation(() => "test");
+    notifyDirectPathPassthrough(1);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "info" }));
+    notifyDirectPathPassthrough(3);
+    expect(toast).toHaveBeenCalledTimes(2);
+    toast.mockRestore();
+  });
 });

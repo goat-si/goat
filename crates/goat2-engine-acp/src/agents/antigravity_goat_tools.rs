@@ -265,6 +265,7 @@ pub const GOAT_MCP_TOOL_NAMES: &[&str] = &[
     "goat_project_delete",
     "goat_project_list",
     "goat_project_read",
+    "goat_project_secrets_check",
     "goat_project_update",
     "goat_provider_add",
     "goat_provider_addable_list",

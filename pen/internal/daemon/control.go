@@ -91,6 +91,8 @@ type Request struct {
 	SessionID string `json:"sessionId,omitempty"`
 	GrantID   string `json:"grantId,omitempty"`
 	All       bool   `json:"all,omitempty"`
+	// Caller is "local" or "remote". A remote caller cannot log this node out, unbind it, or switch its account.
+	Caller string `json:"caller,omitempty"`
 }
 
 // LsMember is a member as ls reports it.
@@ -361,6 +363,7 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		s.Version = Version
 		s.Features = statusFeatures()
 		s.Owner = d.ownerStatus()
+		s.Sessions = d.sessionMeters()
 		return s, nil
 	case "ls":
 		return d.ls(), nil
@@ -434,6 +437,9 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "stop":
 		return map[string]bool{"ok": true}, nil
 	case "login-bind", "account-unbind":
+		if err := rejectRemoteSelfLockout(req); err != nil {
+			return nil, err
+		}
 		acct := req.Account
 		if req.Op == "account-unbind" {
 			acct = nil
@@ -516,11 +522,17 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 	case "account.status":
 		return d.AccountStatus(), nil
 	case "account.login":
+		if err := rejectRemoteSelfLockout(req); err != nil {
+			return nil, err
+		}
 		if req.Wait {
 			return d.AccountLoginComplete(ctx, req.Provider, req.LoginURL)
 		}
 		return d.AccountLogin(ctx, req.Provider, req.LoginURL)
 	case "account.login.complete":
+		if err := rejectRemoteSelfLockout(req); err != nil {
+			return nil, err
+		}
 		return d.AccountLoginCompleteDeviceWithOptions(ctx, req.Provider, req.LoginURL, login.Start{
 			DeviceCode:      req.DeviceCode,
 			UserCode:        req.UserCode,
@@ -530,6 +542,9 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 			ExpiresIn:       req.ExpiresIn,
 		}, req.HasHostPhones)
 	case "account.logout":
+		if err := rejectRemoteSelfLockout(req); err != nil {
+			return nil, err
+		}
 		return d.AccountLogoutContext(ctx)
 	case "entitlement.set":
 		d.SetEntitlementToken(req.Token)
@@ -606,6 +621,8 @@ type Status struct {
 	// Owner is the mesh's owner metadata (Pen 2 meshes, once an owner record exists). Only the status and owner
 	// ops carry it.
 	Owner *OwnerStatus `json:"owner,omitempty"`
+	// Sessions is this node's live and recently closed Pen sessions. Only the status op fills it.
+	Sessions []SessionMeter `json:"sessions,omitempty"`
 }
 
 // OwnerStatus is the winning owner record as the status and owner ops show it.

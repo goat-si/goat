@@ -22,8 +22,8 @@
 //   exit. =prepare (packaged app only): the same into <resources>/node-compile-cache, then lay it out as a prepared
 //   cache. Capped at 60 s. No window, tray or host starts.
 import * as nodeModule from "node:module";
-import { constants as fsConstants, copyFileSync, existsSync, linkSync, lstatSync, readFileSync, symlinkSync } from "node:fs";
-import { copyFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { constants as fsConstants, copyFileSync, existsSync, linkSync, lstatSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { chmod, copyFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import * as nodePath from "node:path";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -103,7 +103,7 @@ const APPIMAGE_ENV = "APPIMAGE";
 const PREPARE_NEEDS_PACKAGED_APP = "a prepare run needs a packaged app";
 /** desktop.log details of the prepare refusals below. */
 const PREPARE_ALREADY_PREPARED = "the app already has a prepared cache (packaging removes it first)";
-const PREPARE_NOT_ON_MACOS = "a macOS app is not prepared yet (its signature covers Resources)";
+const PREPARE_STAPLED_APP = "the app carries a notarization ticket (cannot prepare an already-shipped bundle)";
 /** Seed skip reason: the per-user cache and the app are on different drives. */
 export const PREPARED_OTHER_VOLUME = "the cache and the app are on different drives";
 
@@ -190,19 +190,19 @@ export function enableMainCompileCache(input: {
 }
 
 /**
- * A packaging run (GOAT2_WARM_COMPILE_CACHE=prepare): the cache goes to <resources>/node-compile-cache. Refused outside
- * a packaged app, on macOS (writing into a signed bundle breaks it) and when that folder exists: the packager removes
- * it first, so an existing one means an installed app, whose shipped entries users' caches link to.
+ * A packaging run (GOAT2_WARM_COMPILE_CACHE=prepare): the cache goes to <resources>/node-compile-cache (on macOS,
+ * packaging runs this between Stage 1 pre-sign and Stage 3 final re-sign). Refused outside a packaged app, when a
+ * notarization ticket (Contents/CodeResources) is stapled, and when the prepared folder already exists: the packager
+ * removes it first, so an existing one means an installed app whose shipped entries users' caches link to.
  */
 export function enablePreparingCompileCache(input: {
   readonly api: CompileCacheApi;
   readonly resourcesDir: string | null;
-  readonly platform: NodeJS.Platform;
   readonly exists: (path: string) => boolean;
 }): CompileCacheOutcome {
   const refuse = (message: string): CompileCacheOutcome => ({ source: "prepare", status: "failed", directory: null, versionDir: null, message });
   if (input.resourcesDir === null) return refuse(PREPARE_NEEDS_PACKAGED_APP);
-  if (input.platform === "darwin") return refuse(PREPARE_NOT_ON_MACOS);
+  if (input.exists(join(dirname(input.resourcesDir), "CodeResources"))) return refuse(PREPARE_STAPLED_APP);
   if (input.exists(join(input.resourcesDir, COMPILE_CACHE_DIR_NAME))) return refuse(PREPARE_ALREADY_PREPARED);
   return enableAt(input.api, { directory: join(input.resourcesDir, COMPILE_CACHE_DIR_NAME), portable: true }, "prepare", null);
 }
@@ -541,8 +541,17 @@ export const nodeSeedFs = (platform: NodeJS.Platform): SeedFs => ({
 /** The real file system for finishPreparedCompileCache. */
 export const nodePreparedFs: PreparedFs = {
   exists: (path) => stat(path).then(() => true, () => false),
-  copyFile: (source, destination) => copyFile(source, destination),
-  writeFile: (path, text) => writeFile(path, text),
+  copyFile: async (source, destination) => {
+    await copyFile(source, destination);
+    // Node creates its entries 0600; shipped app resources must be readable by every account (0644).
+    await chmod(destination, 0o644);
+  },
+  writeFile: async (path, text) => {
+    await writeFile(path, text);
+    // The manifest goes last, into the prepared folder: neither may follow a strict packager umask.
+    await chmod(path, 0o644);
+    await chmod(dirname(path), 0o755);
+  },
   removeTree: (path) => rm(path, { recursive: true, force: true }),
 };
 
@@ -572,9 +581,19 @@ export function startMainCompileCache(input: {
   const root = compileCacheRoot(input);
   const versionKey = compileCacheVersionKey(input.version, input.commit);
   const warmMode = compileCacheWarmMode(input.env);
+  // Canonicalize resourcesDir in prepare mode (as GOAT 1 server-compile-cache.ts): on macOS /var -> /private/var
+  // would otherwise disagree with the realpath Electron gives distDir (HERE) and Node gives getCompileCacheDir().
+  let prepareResourcesDir = input.resourcesDir;
+  if (warmMode === "prepare" && prepareResourcesDir !== null) {
+    try {
+      prepareResourcesDir = realpathSync(prepareResourcesDir);
+    } catch {
+      // Leave unresolved so enablePreparingCompileCache or finishPreparedCompileCache reports the path error cleanly.
+    }
+  }
   const outcome =
     warmMode === "prepare"
-      ? enablePreparingCompileCache({ api: nodeModule, resourcesDir: input.resourcesDir, platform: input.platform, exists: existsSync })
+      ? enablePreparingCompileCache({ api: nodeModule, resourcesDir: prepareResourcesDir, exists: existsSync })
       : enableMainCompileCache({ api: nodeModule, env: input.env, root, versionKey });
   const activeDir = nodeModule.getCompileCacheDir();
   const seed =
@@ -627,10 +646,10 @@ export function startMainCompileCache(input: {
       );
       if (!result.ready) return 1;
       if (warmMode !== "prepare") return 0;
-      if (input.resourcesDir === null || result.directory === null) return 1;
+      if (prepareResourcesDir === null || result.directory === null) return 1;
       const prepared = await finishPreparedCompileCache({
         activeDir: result.directory,
-        resourcesDir: input.resourcesDir,
+        resourcesDir: prepareResourcesDir,
         distDir,
         chunks: result.loaded,
         runtime: currentPreparedRuntime(),

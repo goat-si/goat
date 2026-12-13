@@ -30,6 +30,7 @@ export { createBrowserPermissionDockBridge, installBrowserPermissions } from "./
 export { createBrowserPromptBridge } from "./preview/BrowserPromptBridge.ts";
 export { applyGlobalBrowserUserAgent, installBrowserClientHints } from "./preview/BrowserClientHints.ts";
 export { createBrowserSessionManager } from "./preview/BrowserSession.ts";
+export { createDocViewerIsolation, installDocViewerIpc } from "./security/docViewerIsolation.ts";
 export {
   AGENT_DOWNLOADS_DIR_NAME,
   createBrowserDownloadManager,

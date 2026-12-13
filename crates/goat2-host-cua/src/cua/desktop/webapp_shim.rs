@@ -31,7 +31,12 @@ pub fn is_shim(bundle: &str) -> bool {
         })
         .collect::<String>()
         .to_ascii_lowercase();
-    SHIM_PREFIXES.iter().any(|prefix| id.starts_with(prefix))
+    let parts: Vec<&str> = id.split('.').collect();
+    let webapp_segment = parts
+        .iter()
+        .enumerate()
+        .any(|(index, part)| *part == "webapp" && index + 1 < parts.len());
+    SHIM_PREFIXES.iter().any(|prefix| id.starts_with(prefix)) || webapp_segment
 }
 
 pub fn refusal(bundle: Option<&str>) -> Option<ScreenRunError> {

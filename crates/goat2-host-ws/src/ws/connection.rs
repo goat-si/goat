@@ -371,6 +371,8 @@ pub(super) async fn connection(
         | ClientFrame::VcsDiff { .. }
                                 | ClientFrame::VcsPatch { .. }
                                 | ClientFrame::VcsDiffFileContents { .. }
+                                | ClientFrame::CheckpointRestore { .. }
+                                | ClientFrame::CheckpointRedo { .. }
                                 | ClientFrame::GitStatus { .. }
                                 | ClientFrame::VcsRefreshUpstream { .. }
                                 | ClientFrame::ThreadPullRequest { .. }
@@ -482,6 +484,8 @@ pub(super) async fn connection(
                                     | ClientFrame::VcsDiff { .. }
                                     | ClientFrame::VcsPatch { .. }
                                     | ClientFrame::VcsDiffFileContents { .. }
+                                    | ClientFrame::CheckpointRestore { .. }
+                                    | ClientFrame::CheckpointRedo { .. }
                             ) {
                                 error(&tx, None, req_id, &refusal.reason, &refusal.message);
                             } else if let ClientFrame::SubscribePullRequest { sub_id, .. }

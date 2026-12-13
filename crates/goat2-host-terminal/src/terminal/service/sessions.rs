@@ -270,14 +270,19 @@ impl TerminalService {
                 "terminal daemon timed out while reaping orphan terminals".into(),
             )));
         }
-        let forgotten = self
-            .registry
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .forget_where(|attached| {
+        let persisted_live = self.persisted_session_addresses();
+        let forgotten = {
+            let mut registry = self
+                .registry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let forgotten = registry.forget_where(|attached| {
                 !is_live_thread(&attached.thread_id)
                     || is_missing_managed_worktree(&attached.cwd, &managed_worktrees_root)
             });
+            registry.prune_controls_outside(&persisted_live);
+            forgotten
+        };
         if !forgotten.is_empty() {
             let mut gens = self
                 .generations

@@ -1,0 +1,13 @@
+/* A11 transcript row skipping (rowVisibility.ts). The rule sits on each row's full-width frame, the direct child of
+   LegendList's container (which already contains paint), so it clips nothing a row draws into the gutter (wide tables).
+   Every frame records its rendered height from its first layout, also while skipping is off (thread find, citation
+   positioning), so a frame that later skips keeps its real height in the virtualized list; a frame skips only after it
+   was laid out, while it is at rest. */
+.messages-timeline-row-frame {
+  contain-intrinsic-block-size: auto 90px;
+}
+
+[data-timeline-row-skip]
+  .messages-timeline-row-frame[data-row-laid-out]:not([data-row-live], :has(:fullscreen, [data-fullscreen="true"])) {
+  content-visibility: auto;
+}

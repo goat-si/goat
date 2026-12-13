@@ -25,7 +25,7 @@ import { resolveMldsa65Signing, writeMldsa65SumsSignature } from "./mldsa65.ts";
 import { writeReleaseChecksums } from "./release-checksums.ts";
 import { desktopFeedExpiresAt, desktopFeedSerial, signDesktopFeed, validateDesktopFeedMinOs } from "./desktop-feed.ts";
 import { checkRegularFile, verifyCuaDriverFiles } from "./cua-artifacts.ts";
-import { type SignedCtx, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
+import { type SignedCtx, findAppleDoubleEntries, readXmlDict, runSignedCheck, verifyHostLauncherBundle, verifyTeamCodeSign } from "./verify-mac-signing.ts";
 import { type AuthenticodeExpectation, checkAuthenticodeScope, parseAuthenticodeScopes, parseTrust } from "./windows-signing.ts";
 
 export { parseXmlPlist } from "./release-types.ts";
@@ -166,6 +166,10 @@ async function verifyAppBundle(
   const dsyms = await rt.findDsymEntries(appPath);
   if (dsyms.length > 0) ctx.problems.push(`${label}: contains forbidden .dSYM entries: ${dsyms.join(", ")}`);
   else ctx.checks.push(`${label}: zero .dSYM`);
+  const appleDoubles = await findAppleDoubleEntries(appPath);
+  if (appleDoubles.length > 0) ctx.problems.push(`${label}: contains forbidden AppleDouble ._ entries: ${appleDoubles.join(", ")}`);
+  else ctx.checks.push(`${label}: zero AppleDouble ._`);
+  await (await import("../../apps/desktop/scripts/prepare-compile-cache.ts")).checkPreparedCompileCache({ platform: "darwin", arch: "arm64", appPath, version: ctx.version, shortSha: rt.shortShaOf(ctx.sha), label, problems: ctx.problems, checks: ctx.checks });
   await auditMacTreeMachOFloors({ rootDir: appPath, label, problems: ctx.problems, checks: ctx.checks });
   return { spctlOk, staplerOk, bundledKeySha256 };
 }

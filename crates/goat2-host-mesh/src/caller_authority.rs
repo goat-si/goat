@@ -9,6 +9,25 @@ use std::sync::Arc;
 
 tokio::task_local! { static ACTIVE: CallerAuthority; }
 
+/// Where the call was made. Remote callers cannot log this machine out, unbind it, or switch its account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallerOrigin {
+    Local,
+    Remote,
+}
+
+tokio::task_local! { static ORIGIN: CallerOrigin; }
+
+/// The caller's origin. Outside a scope this is local, which is the desktop UI.
+pub fn origin() -> CallerOrigin {
+    ORIGIN.try_with(|o| *o).unwrap_or(CallerOrigin::Local)
+}
+
+/// Runs `fut` as a caller of `origin`.
+pub async fn with_origin<F: Future>(origin: CallerOrigin, fut: F) -> F::Output {
+    ORIGIN.scope(origin, fut).await
+}
+
 /// A live check of the caller's authority (a phone still listed and its Pen session still up).
 #[derive(Clone)]
 pub struct CallerAuthority(Arc<dyn Fn() -> bool + Send + Sync>);

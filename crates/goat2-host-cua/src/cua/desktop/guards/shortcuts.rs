@@ -100,6 +100,13 @@ pub(super) fn destructive_action_on(os: HostOs, args: &Map<String, Value>) -> Op
         "delete" | "forward_delete" | "del" | "kpdelete" if has("ctrl") && has("option") => {
             Some("open system security controls")
         }
+        "backspace" | "delete" | "forward_delete" | "del" | "kpdelete"
+            if os == HostOs::MacOs && has("cmd") && has("shift") =>
+        {
+            Some("delete selected items")
+        }
+        "q" if linux && has("ctrl") && !has("cmd") => Some("quit the app"),
+        "l" if linux && has("ctrl") && has("option") => Some("lock the screen"),
         _ => None,
     }
 }

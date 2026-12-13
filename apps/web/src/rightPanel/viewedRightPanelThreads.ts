@@ -13,7 +13,3 @@ export function retainViewedRightPanelThread(threadKey: string): () => void {
     else viewedCounts.set(threadKey, next);
   };
 }
-
-export function isViewedRightPanelThread(threadKey: string): boolean {
-  return (viewedCounts.get(threadKey) ?? 0) > 0;
-}

@@ -21,6 +21,7 @@ interface LoadedAttachMainWindow {
         setMainWindow(win: unknown): void;
         prepareWebview(contents: unknown): void | Promise<void>;
       };
+      readonly docViewer?: () => unknown;
     },
   ) => void;
 }
@@ -117,6 +118,63 @@ describe("attachPreviewWebviews", () => {
     didAttach?.({}, guestContents);
     assert.deepEqual(contextMenuCalls, [{ win, contents: guestContents }]);
     assert.deepEqual(prepared, [guestContents]);
+  });
+
+  it("routes the document viewer partition through its own gate, never the browser preload or tab hooks", () => {
+    const { attachPreviewWebviews } = loadAttachMainWindow();
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const win = { webContents: { id: 1, on: (event: string, listener: (...args: unknown[]) => void) => void listeners.set(event, listener) } };
+    const admitted: Array<{ readonly ownerId: number; readonly params: Record<string, unknown> }> = [];
+    const claimed: unknown[] = [];
+    const contextMenus: unknown[] = [];
+    const prepared: unknown[] = [];
+    let gate: { admit: (...args: never[]) => boolean; claim: (...args: never[]) => boolean } | undefined;
+    attachPreviewWebviews(win, {
+      guestPreload: "/app/guest-preload.cjs",
+      log: () => undefined,
+      browserSessions: { isPartition: () => true, getSessionByPartition: () => ({}) },
+      installGuestContextMenu: (_owner, contents) => void contextMenus.push(contents),
+      previewManager: { setMainWindow: () => undefined, prepareWebview: (contents) => void prepared.push(contents) },
+      docViewer: () => gate,
+    } as Parameters<LoadedAttachMainWindow["attachPreviewWebviews"]>[1]);
+    const willAttach = listeners.get("will-attach-webview");
+    const didAttach = listeners.get("did-attach-webview");
+
+    // Before the subsystems exist there is no gate: the viewer webview is refused.
+    let refused = false;
+    willAttach?.({ preventDefault: () => (refused = true) }, {}, { partition: "goat2-doc-viewer-isolated", src: "goat2-doc-viewer://doc/x" });
+    assert.equal(refused, true);
+
+    let admit = true;
+    gate = {
+      admit: ((ownerId: number, _prefs: Record<string, unknown>, params: Record<string, unknown>) => {
+        admitted.push({ ownerId, params });
+        return admit;
+      }) as never,
+      claim: ((_ownerId: number, guest: { readonly viewer?: boolean }) => {
+        claimed.push(guest);
+        return guest.viewer === true;
+      }) as never,
+    };
+    const prefs: Record<string, unknown> = {};
+    let denied = false;
+    willAttach?.({ preventDefault: () => (denied = true) }, prefs, { partition: "goat2-doc-viewer-isolated", src: "goat2-doc-viewer://doc/x" });
+    assert.equal(denied, false);
+    assert.equal(prefs.preload, undefined, "the browser guest preload never reaches a document viewer");
+    assert.deepEqual(admitted, [{ ownerId: 1, params: { partition: "goat2-doc-viewer-isolated", src: "goat2-doc-viewer://doc/x" } }]);
+    admit = false;
+    willAttach?.({ preventDefault: () => (denied = true) }, {}, { partition: "goat2-doc-viewer-isolated", src: "goat2-doc-viewer://doc/y" });
+    assert.equal(denied, true);
+
+    const viewerGuest = { id: 5, viewer: true };
+    didAttach?.({}, viewerGuest);
+    assert.deepEqual(contextMenus, []);
+    assert.deepEqual(prepared, []);
+    const tabGuest = { id: 6 };
+    didAttach?.({}, tabGuest);
+    assert.deepEqual(contextMenus, [tabGuest]);
+    assert.deepEqual(prepared, [tabGuest]);
+    assert.deepEqual(claimed, [viewerGuest, tabGuest]);
   });
 
   it("wires previewManager into attachPreviewWebviews from main.ts createWindow", () => {

@@ -347,6 +347,46 @@ pub async fn handle_remote_projects(
                 }
             }
         }
+        "project.secrets_check" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct RemoteSecretsCheck {
+                project_id: ProjectId,
+                #[serde(default)]
+                member_id: Option<String>,
+                #[serde(default)]
+                host: Option<String>,
+            }
+            let input = match serde_json::from_value::<RemoteSecretsCheck>(args) {
+                Ok(i) if i.host.is_none() => i,
+                Ok(_) => {
+                    return invalid_params("a peer's secrets check cannot target another host");
+                }
+                Err(e) => return invalid_params(e.to_string()),
+            };
+            let Some(project) = projects.get(&input.project_id, false) else {
+                return SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "not_found",
+                    "Project not found",
+                    false,
+                );
+            };
+            let reader =
+                goat2_host_secrets::HostReferenceReader::from_data_dir(&host.inner.opts.data_dir);
+            match goat2_host_ports::check_project_secrets(
+                &project,
+                input.member_id.as_deref(),
+                &reader,
+            )
+            .await
+            {
+                Ok(checks) => {
+                    json!({ "projectId": input.project_id, "memberId": input.member_id, "checks": checks })
+                }
+                Err(e) => return invalid_params(e.to_string()),
+            }
+        }
         other => return invalid_params(format!("{other} is not a remote project path")),
     };
     crate::control::redact_host_value(host, &mut value);

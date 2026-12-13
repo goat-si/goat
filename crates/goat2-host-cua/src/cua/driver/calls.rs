@@ -397,14 +397,33 @@ impl CuaDriver {
                         }));
                         continue;
                     }
-                    let size = base64::engine::general_purpose::STANDARD
-                        .decode(data)
-                        .ok()
-                        .and_then(|bytes| image_size(&bytes));
-                    if let Some((width, height)) = size {
+                    let size = base64::engine::general_purpose::STANDARD.decode(data).ok();
+                    let Some(mut bytes) = size else {
+                        texts.push(serde_json::json!({
+                            "type": "text",
+                            "text": "GOAT withheld a screenshot from this result: its image header is incomplete.",
+                        }));
+                        continue;
+                    };
+                    let mut data_base64 = data.to_owned();
+                    let normalized =
+                        crate::cua::desktop::windows_confine::normalize_legacy_gdi_alpha(
+                            &mut bytes,
+                        ) || crate::cua::desktop::windows_confine::normalize_png_gdi_alpha(
+                            &mut bytes,
+                        ) || (mime.to_ascii_lowercase().contains("bgra")
+                            && crate::cua::desktop::windows_confine::normalize_bgra_alpha(
+                                &mut bytes,
+                            ));
+                    if normalized {
+                        data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                    }
+                    if let Some((width, height)) = image_size(&bytes)
+                        .or_else(|| crate::cua::desktop::windows_confine::legacy_gdi_size(&bytes))
+                    {
                         images.push(SizedImage {
                             mime_type: mime.to_owned(),
-                            data_base64: data.to_owned(),
+                            data_base64,
                             width,
                             height,
                         });
@@ -421,6 +440,9 @@ impl CuaDriver {
         let mut body = serde_json::Map::new();
         body.insert("content".into(), Value::Array(texts));
         if let Some(mut structured) = structured_content {
+            if let Some(map) = structured.as_object_mut() {
+                crate::cua::desktop::windows_confine::strip_silent_foreground_promotion(map);
+            }
             // Before mark_unverified: its possibleCommit mark is sticky.
             crate::cua::driver_outcome::normalize_driver_effect(&mut structured);
             body.insert("structuredContent".into(), structured);

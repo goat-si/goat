@@ -1,4 +1,13 @@
 {
+  "worktree.continueOnMachine.cancel": "Abbrechen",
+  "worktree.continueOnMachine.description": "Übertrage nicht gepushte Commits und lokale Änderungen als SHA-256-geprüftes Git-Pack über Pen 2.",
+  "worktree.continueOnMachine.done": "Worktree auf {machine} wiederhergestellt.",
+  "worktree.continueOnMachine.failed": "Worktree-Pack konnte nicht übertragen werden.",
+  "worktree.continueOnMachine.machineLabel": "Zielgerät",
+  "worktree.continueOnMachine.noMachines": "Keine anderen Geräte online.",
+  "worktree.continueOnMachine.startCta": "Übertragen & fortfahren",
+  "worktree.continueOnMachine.title": "Auf anderem Gerät fortfahren",
+  "worktree.continueOnMachine.transferring": "Pack wird übertragen...",
   "worktree.setupApproval.approve": "Genehmigen & ausführen",
   "worktree.setupApproval.approveUpdated": "Aktualisiertes Skript genehmigen",
   "worktree.setupApproval.approving": "Wird genehmigt…",

@@ -9,6 +9,11 @@ import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 import { chunkCycleGuardPlugin } from "./vite-plugin-chunk-cycle-guard.ts";
 import { entryIsolationPlugin } from "./vite-plugin-entry-isolation.ts";
 import { LIFTED_OPTIMIZE_DEPS, webAlias } from "./vite-resolve.ts";
+import {
+  DOC_VIEWER_HEADER_CSP,
+  DOC_VIEWER_PERMISSIONS_POLICY,
+  DOC_VIEWER_SHELL_PATH,
+} from "@goat2/client/doc-viewer-sandbox";
 
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
 const repoRoot = path.resolve(webRoot, "../..");
@@ -82,6 +87,13 @@ function liveVisualShellHeadersPlugin(): Plugin {
         const pathname = (req.url ?? "").split(/[?#]/, 1)[0];
         if (pathname === "/live-visual-shell.html") {
           res.setHeader("Content-Security-Policy", LIVE_VISUAL_SHELL_CSP);
+          res.setHeader("Cache-Control", "no-store");
+        }
+        // The Files panel document viewer's shell (public/_headers /doc-viewer-shell.html): the zero-exfil policy.
+        if (pathname === DOC_VIEWER_SHELL_PATH) {
+          res.setHeader("Content-Security-Policy", DOC_VIEWER_HEADER_CSP);
+          res.setHeader("Permissions-Policy", DOC_VIEWER_PERMISSIONS_POLICY);
+          res.setHeader("Referrer-Policy", "no-referrer");
           res.setHeader("Cache-Control", "no-store");
         }
         // ART-UX: the hosted web's artifact frame shell (public/_headers /artifact-shell.html): the same policy.

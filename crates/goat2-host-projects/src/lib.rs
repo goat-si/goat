@@ -7,6 +7,7 @@
 
 mod projects;
 
+pub use projects::task_folder::check_secrets;
 pub use projects::*;
 
 // The host-side OS sandbox hook the project scripts run under (Wave B, out of goat2-host-core,

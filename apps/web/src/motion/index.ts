@@ -9,6 +9,7 @@ export {
   createMotionController,
   installMotionController,
   isDocumentReducedMotion,
+  markMotionDelta,
   type MotionController,
   type MotionControllerOptions,
 } from "./motionClock.ts";

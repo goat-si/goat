@@ -145,6 +145,7 @@ pub(super) fn handle_remote_status(
 /// calling peer) stops it as before; with `callerRuntimeMode` (a [goat2_host_peer::peer::MESH_CAP_REMOTE_STOP_ANY]
 /// sender) a full peer stops any thread here not above that mode, checked in the thread's actor.
 /// The stop is the local `thread.stop` (queue not held, no input sent).
+#[allow(clippy::too_many_arguments)] // reason: optional force-stop payload shares stop authorization
 pub async fn handle_remote_stop(
     host: &Host,
     peer: &Peer,
@@ -152,6 +153,7 @@ pub async fn handle_remote_stop(
     thread_id: ThreadId,
     caller_runtime_mode: Option<RuntimeMode>,
     access: Option<&PeerAccess>,
+    force: Option<(Option<goat2_contracts::RunId>, Option<String>)>,
 ) -> SurfaceResult {
     let (card, ceiling) = match peer_control_target(
         host,
@@ -166,6 +168,90 @@ pub async fn handle_remote_stop(
     };
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
+    }
+    if let Some((run_id, reason)) = force {
+        if let Some(ref c) = ceiling
+            && crate::bot::routing::exceeds(c, &card.engine.runtime_mode)
+        {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_ceiling",
+                format!(
+                    "Thread {} runs in {} mode, above caller ceiling {}.",
+                    card.id,
+                    card.engine.runtime_mode.as_str(),
+                    c.as_str()
+                ),
+                false,
+            );
+        }
+        let clamped = reason
+            .map(|r| clamp_chars(r.trim(), 300))
+            .filter(|r| !r.is_empty());
+        let why = clamped.as_deref().map_or_else(
+            || "remote force stopped".to_owned(),
+            |r| format!("force stopped: {r}"),
+        );
+        let live = host
+            .sessions_table()
+            .lock()
+            .ok()
+            .and_then(|s| s.get(&card.id).map(|(_, sess)| sess.clone()));
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let msg = crate::core::actor::Msg::ForceStop(why.clone(), run_id.clone(), tx);
+        let msg = match ceiling {
+            Some(c) => crate::core::actor::Msg::Ceiling(c, Box::new(msg)),
+            None => msg,
+        };
+        if !host.send(&card.id, msg) {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                format!("thread {} not found", card.id),
+                false,
+            );
+        }
+        let mut torn_down = false;
+        let answer = match tokio::time::timeout(Duration::from_millis(500), &mut rx).await {
+            Ok(ans) => Some(ans),
+            Err(_) => {
+                if let Some(sess) = live.as_ref() {
+                    let _ = tokio::time::timeout(Duration::from_secs(2), sess.force_shutdown(&why))
+                        .await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), sess.shutdown()).await;
+                    torn_down = true;
+                }
+                tokio::time::timeout(Duration::from_secs(5), &mut rx)
+                    .await
+                    .ok()
+            }
+        };
+        let status = match answer {
+            Some(Ok(stopped)) if stopped || torn_down => {
+                goat2_contracts::ThreadForceStopStatus::Stopped
+            }
+            Some(Ok(false)) => goat2_contracts::ThreadForceStopStatus::AlreadyStopped,
+            _ => goat2_contracts::ThreadForceStopStatus::Pending,
+        };
+        let audit = goat2_contracts::ThreadForceStopAudit {
+            audit_id: new_id("fs"),
+            at: now_rfc3339(),
+            thread_id: card.id.clone(),
+            by: format!("peer:{}:{}", peer.node_id, caller_thread_id),
+            reason: clamped,
+            status: status.clone(),
+            had_run: card.active_run_id.is_some(),
+            had_session: live.is_some() || card.active_run_id.is_some(),
+            stopped_run_id: (status == goat2_contracts::ThreadForceStopStatus::Stopped)
+                .then_some(card.active_run_id)
+                .flatten(),
+        };
+        if let Ok(store) =
+            goat2_host_store::thread_groups::ThreadGroupStore::open(&host.inner.opts.data_dir)
+        {
+            let _ = store.append_force_stop_audit(&audit);
+        }
+        return SurfaceResult::ok(json!({ "threadId": card.id, "status": status, "audit": audit }));
     }
     // Never queued behind a start in flight (Host::stop_thread), except under a caller's ceiling,
     // which only the thread's actor can check.

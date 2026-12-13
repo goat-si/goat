@@ -393,13 +393,15 @@ impl Shared {
                     if let Some(msg) = sign_in_message.clone() {
                         shared.auth_required(None, Some(msg));
                     }
-                    let formatted = sign_in_message.unwrap_or_else(|| {
-                        format_prompt_rpc_error(
-                            &error.message,
-                            error.data.as_ref(),
-                            &shared.extra_secrets,
-                        )
-                    });
+                    let formatted = sign_in_message
+                        .or_else(|| shared.flavor.format_prompt_error_override(&prompt_error))
+                        .unwrap_or_else(|| {
+                            format_prompt_rpc_error(
+                                &error.message,
+                                error.data.as_ref(),
+                                &shared.extra_secrets,
+                            )
+                        });
                     // v1 `restartRuntimeAfterPromptError` (adapter.ts:6982-6989).
                     let restart = shared.flavor.restart_after_prompt_error(&prompt_error);
                     if shared.settle_with_closing(
