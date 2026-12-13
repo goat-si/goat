@@ -87,6 +87,7 @@ export const FEATURE_PUBLIC_FILES: readonly string[] = [
   WEB + "uiHelpersEntry.ts",
   // ui-state
   WEB + "ui-state/ime.ts",
+  WEB + "ui-state/imeForm.ts",
   WEB + "ui-state/shortcuts.ts",
 ];
 

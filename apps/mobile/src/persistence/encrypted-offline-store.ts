@@ -146,9 +146,9 @@ const publicTombstone = ({ reason, atMs, active }: TombstoneRecord): OfflineTomb
 });
 
 function toHex(bytes: Uint8Array): string {
-  let out = "";
-  for (const b of bytes) out += b.toString(16).padStart(2, "0");
-  return out;
+  const parts: string[] = [];
+  for (const b of bytes) parts.push(b.toString(16).padStart(2, "0"));
+  return parts.join("");
 }
 
 export interface EncryptedOfflineStore {

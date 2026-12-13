@@ -26,29 +26,31 @@ const BASE64URL_LOOKUP = (() => {
 })();
 
 export function encodeBase64Url(bytes: Uint8Array): string {
-  let out = "";
+  const out: string[] = [];
   let i = 0;
   while (i + 2 < bytes.length) {
     const n = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
-    out +=
-      (BASE64URL_ALPHABET[(n >>> 18) & 63] ?? "") +
-      (BASE64URL_ALPHABET[(n >>> 12) & 63] ?? "") +
-      (BASE64URL_ALPHABET[(n >>> 6) & 63] ?? "") +
-      (BASE64URL_ALPHABET[n & 63] ?? "");
+    out.push(
+      BASE64URL_ALPHABET.charAt((n >>> 18) & 63),
+      BASE64URL_ALPHABET.charAt((n >>> 12) & 63),
+      BASE64URL_ALPHABET.charAt((n >>> 6) & 63),
+      BASE64URL_ALPHABET.charAt(n & 63),
+    );
     i += 3;
   }
   const remaining = bytes.length - i;
   if (remaining === 1) {
     const b0 = bytes[i] ?? 0;
-    out += (BASE64URL_ALPHABET[(b0 >>> 2) & 63] ?? "") + (BASE64URL_ALPHABET[(b0 << 4) & 63] ?? "");
+    out.push(BASE64URL_ALPHABET.charAt((b0 >>> 2) & 63), BASE64URL_ALPHABET.charAt((b0 << 4) & 63));
   } else if (remaining === 2) {
     const n = ((bytes[i] ?? 0) << 8) | (bytes[i + 1] ?? 0);
-    out +=
-      (BASE64URL_ALPHABET[(n >>> 10) & 63] ?? "") +
-      (BASE64URL_ALPHABET[(n >>> 4) & 63] ?? "") +
-      (BASE64URL_ALPHABET[(n << 2) & 63] ?? "");
+    out.push(
+      BASE64URL_ALPHABET.charAt((n >>> 10) & 63),
+      BASE64URL_ALPHABET.charAt((n >>> 4) & 63),
+      BASE64URL_ALPHABET.charAt((n << 2) & 63),
+    );
   }
-  return out;
+  return out.join("");
 }
 
 export function decodeBase64Url(raw: string): Uint8Array {

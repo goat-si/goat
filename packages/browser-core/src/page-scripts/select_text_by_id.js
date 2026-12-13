@@ -70,14 +70,17 @@
 
   var walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   var segments = [];
-  var full = "";
+  var fullParts = [];
+  var fullLen = 0;
   var current = walker.nextNode();
   while (current) {
     var val = current.nodeValue || "";
-    segments.push({ node: current, start: full.length, end: full.length + val.length });
-    full += val;
+    segments.push({ node: current, start: fullLen, end: fullLen + val.length });
+    fullParts.push(val);
+    fullLen += val.length;
     current = walker.nextNode();
   }
+  var full = fullParts.join("");
   var match = findMatch(full);
   if (!match) return "not_found";
   function locate(offset) {

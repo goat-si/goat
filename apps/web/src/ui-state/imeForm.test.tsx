@@ -111,4 +111,41 @@ describe("useImeSafeFormProps (#5660)", () => {
     f.pressEnter({ keyCode: 13 }, 10);
     expect(f.submitted).toHaveBeenCalledTimes(1);
   });
+
+  it("composes caller onKeyDown and onBlur without losing IME submit protection", () => {
+    const submitted = vi.fn();
+    const onKeyDown = vi.fn();
+    const onBlur = vi.fn();
+    function ComposedForm() {
+      const ime = useImeSafeFormProps({ onKeyDown, onBlur });
+      return createElement(
+        "form",
+        { ...ime, onSubmit: (event: { preventDefault(): void }) => { event.preventDefault(); submitted(); } },
+        createElement("input", { "aria-label": "Branch" }),
+      );
+    }
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    act(() => root.render(createElement(ComposedForm)));
+    cleanup = () => { act(() => root.unmount()); host.remove(); };
+    const input = host.querySelector("input")!;
+    const key = (type: "keydown" | "keyup", init: { key: string; keyCode?: number; isComposing?: boolean }, timeStamp: number) => {
+      const event = new KeyboardEvent(type, { key: init.key, isComposing: init.isComposing ?? false, bubbles: true, cancelable: true });
+      Object.defineProperty(event, "timeStamp", { value: timeStamp });
+      if (init.keyCode !== undefined) Object.defineProperty(event, "keyCode", { value: init.keyCode });
+      act(() => { input.dispatchEvent(event); });
+      return event;
+    };
+
+    const composingEnter = key("keydown", { key: "Enter", keyCode: 229, isComposing: true }, 1_000);
+    expect(composingEnter.defaultPrevented).toBe(true);
+    expect(onKeyDown).toHaveBeenCalledTimes(1);
+    const esc = key("keydown", { key: "Escape" }, 1_100);
+    expect(esc.defaultPrevented).toBe(false);
+    expect(onKeyDown).toHaveBeenCalledTimes(2);
+    act(() => { input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    expect(onBlur).toHaveBeenCalledTimes(1);
+    expect(submitted).not.toHaveBeenCalled();
+  });
 });

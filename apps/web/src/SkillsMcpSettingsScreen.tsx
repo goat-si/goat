@@ -66,6 +66,7 @@ import {
   toggleConfigToInput,
   type McpDraft,
 } from "./skillsMcpLogic";
+import { useImeSafeFormProps } from "./ui-state/imeForm.ts";
 
 const AGENT_TOOL_LISTING_KEYS = Object.keys(
   AGENT_TOOL_LISTING_LABEL_KEYS,
@@ -552,6 +553,7 @@ function McpServerDialog({
   readonly onClose: () => void;
   readonly onSave: (name: string, input: McpServerInput) => Promise<void>;
 }) {
+  const imeForm = useImeSafeFormProps();
   const t = useWebT();
   const locale = useWebLocale();
   const [draft, setDraft] = useState<McpDraft>(() => draftFor(originalName ?? "", initialConfig));
@@ -596,7 +598,7 @@ function McpServerDialog({
           ) : null}
         </DialogHeader>
         <DialogPanel>
-          <form id="mcp-server-form" className="grid gap-4" onSubmit={handleSubmit}>
+          <form {...imeForm} id="mcp-server-form" className="grid gap-4" onSubmit={handleSubmit}>
             <div className="grid gap-1">
               <Label htmlFor="mcp-name">{t("settings.skillsMcp.dialog.nameLabel")}</Label>
               <Input

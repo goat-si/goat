@@ -68,39 +68,39 @@ function parsePluralBranches(body: string): Map<string, string> {
 }
 
 function replaceIcuPound(template: string, countText: string): string {
-  let out = "";
+  const out: string[] = [];
   let depth = 0;
   for (let index = 0; index < template.length; index += 1) {
     const ch = template.charAt(index);
     if (ch === "'") {
       const next = template.charAt(index + 1);
       if (next === "'") {
-        out += "''";
+        out.push("''");
         index += 1;
         continue;
       }
       if (isIcuSyntaxChar(next)) {
         const closeQuote = template.indexOf("'", index + 1);
         if (closeQuote === -1) {
-          out += template.slice(index);
+          out.push(template.slice(index));
           break;
         }
-        out += template.slice(index, closeQuote + 1);
+        out.push(template.slice(index, closeQuote + 1));
         index = closeQuote;
         continue;
       }
-      out += ch;
+      out.push(ch);
       continue;
     }
     if (ch === "{") depth += 1;
     else if (ch === "}") depth = Math.max(0, depth - 1);
     else if (ch === "#" && depth === 0) {
-      out += countText;
+      out.push(countText);
       continue;
     }
-    out += ch;
+    out.push(ch);
   }
-  return out;
+  return out.join("");
 }
 
 function parsePluralCount(rawValue: unknown): number | null {
@@ -119,45 +119,46 @@ export function fallbackTranslate(
   options?: Readonly<Record<string, unknown>>,
 ): string {
   if (!options) return source;
-  let out = "";
+  const out: string[] = [];
   let index = 0;
   while (index < source.length) {
     const ch = source.charAt(index);
     if (ch === "'") {
       const next = source.charAt(index + 1);
       if (next === "'") {
-        out += "'";
+        out.push("'");
         index += 2;
         continue;
       }
       if (isIcuSyntaxChar(next)) {
         const closeQuote = source.indexOf("'", index + 1);
         if (closeQuote !== -1) {
-          out += source.slice(index + 1, closeQuote);
+          out.push(source.slice(index + 1, closeQuote));
           index = closeQuote + 1;
           continue;
         }
       }
-      out += ch;
+      out.push(ch);
       index += 1;
       continue;
     }
     if (ch !== "{") {
-      out += ch;
+      out.push(ch);
       index += 1;
       continue;
     }
     const closeIndex = findMatchingBrace(source, index);
     if (closeIndex === -1) {
-      out += source.slice(index);
+      out.push(source.slice(index));
       break;
     }
     const inner = source.slice(index + 1, closeIndex);
     const simpleMatch = /^([a-zA-Z0-9_]+)$/.exec(inner);
     if (simpleMatch?.[1] !== undefined) {
       const value = options[simpleMatch[1]];
-      out +=
-        value === undefined || value === null ? source.slice(index, closeIndex + 1) : String(value);
+      out.push(
+        value === undefined || value === null ? source.slice(index, closeIndex + 1) : String(value),
+      );
       index = closeIndex + 1;
       continue;
     }
@@ -170,16 +171,16 @@ export function fallbackTranslate(
         const branch =
           branches.get(`=${numeric}`) ?? branches.get(category) ?? branches.get("other");
         if (branch !== undefined) {
-          out += fallbackTranslate(replaceIcuPound(branch, String(numeric)), options);
+          out.push(fallbackTranslate(replaceIcuPound(branch, String(numeric)), options));
           index = closeIndex + 1;
           continue;
         }
       }
     }
-    out += source.slice(index, closeIndex + 1);
+    out.push(source.slice(index, closeIndex + 1));
     index = closeIndex + 1;
   }
-  return out;
+  return out.join("");
 }
 
 export const SafeGTContext = createContext<SafeGTFn>(fallbackTranslate);

@@ -12,6 +12,7 @@ import { currentPalettePort } from "../palette/palettePort.ts";
 import { sendAppearanceThemeAction, useAppearancePaletteState } from "../appearanceHostSync.ts";
 import { resetAppearanceToDefault } from "./appearanceRecovery.ts";
 import { STARTER_MOODS, MAX_APPEARANCE_REQUEST_CHARS, buildAppearancePrompt, type StarterMoodId } from "./appearancePrompt.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 const MOOD_LABEL_KEYS = {
   warmPaper: "settings.appearance.prompt.chip.warmPaper",
@@ -38,6 +39,7 @@ export function AppearancePromptRow(props: {
   /** Turns on Agent theme changes; resolves to an error message, or null when it is on. */
   readonly enableAgentThemes: () => Promise<string | null>;
 }) {
+  const imeForm = useImeSafeFormProps();
   const webT = useWebT();
   const [request, setRequest] = useState("");
   const [busy, setBusy] = useState(false);
@@ -68,7 +70,7 @@ export function AppearancePromptRow(props: {
       description={webT("settings.appearance.prompt.description")}
       status={props.agentThemesEnabled ? null : webT("settings.appearance.prompt.consentNote")}
     >
-      <form
+      <form {...imeForm}
         className="mt-2 flex flex-col gap-2"
         onSubmit={(event) => {
           event.preventDefault();

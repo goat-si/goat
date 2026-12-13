@@ -7,8 +7,10 @@ import { artifactFilename } from "./artifactDownload.ts";
 import { openInArtifacts } from "./navigation.ts";
 import { ArtifactMoreIcon } from "./ArtifactIcons.tsx";
 import "./artifacts.css";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export function ArtifactQuickActions({ client, artifact, machine, confirmDelete }: { readonly client: HostClient; readonly artifact: ArtifactRecord; readonly machine: MachineRef | null; readonly confirmDelete: (message: string, options: { variant: "destructive"; initialFocus: "cancel" }) => Promise<boolean> }) {
+  const imeForm = useImeSafeFormProps();
   const t = useWebT();
   const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +83,7 @@ export function ArtifactQuickActions({ client, artifact, machine, confirmDelete 
         <button className="artifact-action" type="button" onClick={() => { setOpenMenu(false); openInArtifacts({ artifactId: artifact.artifactId, title: artifact.title, machine }); }}>{t("artifacts.actions.openStudio")}</button>
         <div className="artifact-menu-separator" role="separator" />
         <button className="artifact-action" type="button" disabled={busy} onClick={() => { setOpenMenu(false); void prepareDelete(); }}>{t("artifacts.actions.delete")}</button>
-        {draft !== null ? <form onSubmit={(event) => { event.preventDefault(); void run("rename"); }}>
+        {draft !== null ? <form {...imeForm} onSubmit={(event) => { event.preventDefault(); void run("rename"); }}>
           <input autoFocus aria-label={t("artifacts.actions.rename")} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setDraft(null); }} />
           <button type="submit" disabled={busy}>{t("artifacts.actions.save")}</button>
           <button type="button" onClick={() => setDraft(null)}>{t("artifacts.actions.cancel")}</button>

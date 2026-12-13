@@ -128,19 +128,19 @@ function utf8Bytes(value: string): number {
 /** Splits on code point boundaries so every part stays valid UTF-8 within `maxBytes`. */
 function splitUtf8(value: string, maxBytes: number): string[] {
   const parts: string[] = [];
-  let current = "";
+  let current: string[] = [];
   let currentBytes = 0;
   for (const ch of value) {
     const chBytes = utf8Bytes(ch);
     if (currentBytes + chBytes > maxBytes) {
-      parts.push(current);
-      current = "";
+      parts.push(current.join(""));
+      current = [];
       currentBytes = 0;
     }
-    current += ch;
+    current.push(ch);
     currentBytes += chBytes;
   }
-  if (current) parts.push(current);
+  if (current.length > 0) parts.push(current.join(""));
   return parts;
 }
 
@@ -448,13 +448,13 @@ export function createMobileCloudSessionController(deps?: {
       const raw = await readMetaItem(MOBILE_CLOUD_META_KEY);
       const header = parseMetaHeader(raw);
       if (!header) return raw;
-      let joined = "";
+      const parts: string[] = [];
       for (let index = 0; index < header.parts; index++) {
         const part = await readMetaItem(metaPartKey(header.slot, index));
         if (part === null) throw new Error("Account metadata is incomplete.");
-        joined += part;
+        parts.push(part);
       }
-      return joined;
+      return parts.join("");
     });
 
   /** Deletes the header and every part of both slots; attempts all of them and throws the first failure. */

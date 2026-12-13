@@ -78,6 +78,7 @@ import {
 } from "./remoteBrowserTabs";
 import { resolveSearchUrlTemplate } from "./searchUrlTemplate";
 import { latestThreadBrowserEngine } from "./ThreadBrowserEnginePill";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 /** A thread on another machine: its id there and the machine. */
 export interface RemoteBrowserThread {
@@ -195,6 +196,8 @@ interface RemoteBrowserLiveViewProps {
 }
 
 export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: RemoteBrowserLiveViewProps) {
+  const imeForm1 = useImeSafeFormProps();
+  const imeForm2 = useImeSafeFormProps();
   const t = useWebT();
   const client = useOptionalHostClient();
   const documentVisible = useDocumentVisible();
@@ -771,7 +774,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
           isRemote={isRemote}
         />
 
-        <form onSubmit={handleAddressFormSubmit} className="flex min-w-0 flex-1 items-center gap-1">
+        <form {...imeForm1} onSubmit={handleAddressFormSubmit} className="flex min-w-0 flex-1 items-center gap-1">
           <div className="relative flex min-w-0 flex-1 items-center">
             <GlobeIcon className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground/70" />
             <input
@@ -921,7 +924,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread }: Rem
               {t(MESSAGE[state as NoPictureState], { machine: machineName })}
             </p>
             {showEmptyOpenForm ? (
-              <form
+              <form {...imeForm2}
                 data-remote-browser-empty-open-form=""
                 onSubmit={(ev) => {
                   ev.preventDefault();

@@ -42,6 +42,7 @@ import { Label } from "./ui/label";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
 import { Switch } from "./ui/switch";
 import { Textarea } from "./ui/textarea";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 const SCRIPT_ICONS: Array<{ id: ProjectScriptIcon; label: string }> = [
   { id: "play", label: msg("Play") },
@@ -191,6 +192,7 @@ function ProjectScriptEditorForm({
   onRequestDelete: (name: string) => void;
   onClose: () => void;
 }) {
+  const imeForm = useImeSafeFormProps();
   const gt = useGT();
   const m = useMessages();
   const canEditActions = useEnvironmentScope(environmentId, editScope);
@@ -357,7 +359,7 @@ function ProjectScriptEditorForm({
         </DialogDescription>
       </DialogHeader>
       <DialogPanel>
-        <form id={formId} onSubmit={submit}>
+        <form {...imeForm} id={formId} onSubmit={submit}>
           <fieldset className="space-y-4" disabled={isSaving || !canEditActions}>
             <div className="space-y-1.5">
               <Label htmlFor="script-name">{gt("Name")}</Label>

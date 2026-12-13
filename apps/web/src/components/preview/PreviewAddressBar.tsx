@@ -22,6 +22,7 @@ import {
   type BrowserAddressTab,
 } from "./browserAddressSuggestions";
 import { PreviewFaviconIcon } from "./PreviewFaviconIcon";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 export interface PreviewAddressBarProps {
   addressKey: string;
@@ -41,6 +42,7 @@ export interface PreviewAddressBarProps {
 
 /** Mount keyed by addressKey so tab switches dismiss the old tab's popup. */
 export function PreviewAddressBar(props: PreviewAddressBarProps) {
+  const imeForm = useImeSafeFormProps();
   const gt = useGT();
   const localInputRef = useRef<HTMLInputElement | null>(null);
   const inputRef = props.inputRef ?? localInputRef;
@@ -87,7 +89,7 @@ export function PreviewAddressBar(props: PreviewAddressBarProps) {
   };
 
   return (
-    <form
+    <form {...imeForm}
       className="group/address min-w-0 flex-1"
       onSubmit={(event) => {
         event.preventDefault();

@@ -29,6 +29,7 @@ import { cn } from "~/lib/utils";
 
 import { BROWSER_DEVICE_TOOLBAR_HEIGHT, resizeFreeformViewport } from "./browserViewportLayout";
 import { commitViewportAndAspectRatio } from "./browserDeviceToolbarState";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 const RESPONSIVE_VALUE = "responsive";
 const SELECT_ITEMS = [
@@ -51,6 +52,7 @@ export function BrowserDeviceToolbar({
   onAspectRatioChange,
   onChange,
 }: Props) {
+  const imeForm = useImeSafeFormProps();
   const [pending, setPending] = useState(false);
   const [customSize, setCustomSize] = useState<{
     readonly width: string;
@@ -230,7 +232,7 @@ export function BrowserDeviceToolbar({
         </SelectPopup>
       </Select>
 
-      <form
+      <form {...imeForm}
         className="m-0 flex min-w-0 shrink-0 items-center gap-0.5 border-0 p-0"
         aria-label="Viewport dimensions"
         onSubmit={(event) => {

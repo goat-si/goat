@@ -14,6 +14,7 @@ import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import type { PdfZoom } from "./pdfLayout";
+import { useImeSafeFormProps } from "../../../ui-state/imeForm.ts";
 
 export function PdfIconButton(props: {
   label: string;
@@ -46,6 +47,7 @@ export function PdfPageInput(props: {
   count: number;
   navigate: (page: number) => void;
 }) {
+  const imeForm = useImeSafeFormProps();
   const [draft, setDraft] = useState(String(props.page));
   const commit = () => {
     const value = Number(draft);
@@ -53,7 +55,7 @@ export function PdfPageInput(props: {
     else setDraft(String(props.page));
   };
   return (
-    <form
+    <form {...imeForm}
       onSubmit={(event) => {
         event.preventDefault();
         commit();

@@ -183,19 +183,20 @@ export function encodeBytesToBase64(bytes: Uint8Array): string {
   const chunks: string[] = [];
   for (let start = 0; start < bytes.length; start += BASE64_CHUNK_BYTES) {
     const end = Math.min(bytes.length, start + BASE64_CHUNK_BYTES);
-    let out = "";
+    const out: string[] = [];
     for (let i = start; i < end; i += 3) {
       const a = bytes[i] ?? 0;
       const b = i + 1 < end ? (bytes[i + 1] ?? 0) : 0;
       const c = i + 2 < end ? (bytes[i + 2] ?? 0) : 0;
       const triplet = (a << 16) | (b << 8) | c;
-      out +=
-        (BASE64_ALPHABET[(triplet >> 18) & 63] ?? "") +
-        (BASE64_ALPHABET[(triplet >> 12) & 63] ?? "") +
-        (i + 1 < end ? (BASE64_ALPHABET[(triplet >> 6) & 63] ?? "") : "=") +
-        (i + 2 < end ? (BASE64_ALPHABET[triplet & 63] ?? "") : "=");
+      out.push(
+        BASE64_ALPHABET.charAt((triplet >> 18) & 63),
+        BASE64_ALPHABET.charAt((triplet >> 12) & 63),
+        i + 1 < end ? BASE64_ALPHABET.charAt((triplet >> 6) & 63) : "=",
+        i + 2 < end ? BASE64_ALPHABET.charAt(triplet & 63) : "=",
+      );
     }
-    chunks.push(out);
+    chunks.push(out.join(""));
   }
   return chunks.join("");
 }

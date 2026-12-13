@@ -21,6 +21,7 @@ import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { cn } from "~/lib/utils";
 import type { DeviceControls } from "./useDeviceControls";
 import { deviceEventLogAtom } from "./deviceHubAtoms";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 export function DeviceToolsPanel(props: {
   readonly controls: DeviceControls;
@@ -412,6 +413,7 @@ function SubmitRow(props: {
   readonly disabled: boolean;
   readonly onSubmit: (value: string) => Promise<boolean>;
 }) {
+  const imeForm = useImeSafeFormProps();
   const [value, setValue] = useState("");
   const submit = () => {
     const trimmed = value.trim();
@@ -421,7 +423,7 @@ function SubmitRow(props: {
     });
   };
   return (
-    <form
+    <form {...imeForm}
       className="flex gap-1.5"
       onSubmit={(event) => {
         event.preventDefault();
