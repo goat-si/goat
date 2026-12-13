@@ -109,7 +109,7 @@ fn link_name(target: &Path) -> String {
     format!("cwd-{hash:016x}")
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 fn same_target(link: &Path, target: &Path) -> bool {
     let Ok(through_link) = std::fs::canonicalize(link) else {
         return false;

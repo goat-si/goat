@@ -96,15 +96,24 @@ function findInput(): HTMLInputElement | null {
   return document.querySelector<HTMLInputElement>('[data-thread-find-bar] input[type="search"]');
 }
 
+async function waitForFindInput(): Promise<HTMLInputElement> {
+  for (let i = 0; i < 50; i += 1) {
+    const input = findInput();
+    if (input) return input;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+  throw new Error("timed out waiting for lazy ThreadFindBar input");
+}
+
 describe("Cmd+F in the GOAT Bot chat", () => {
   it("opens the inline find bar on the bot conversation with Cmd+F on macOS, counts matches and closes on Escape", async () => {
     const host = await openChat("MacIntel");
     expect(findInput()).toBeNull();
     const event = press(host, { metaKey: true });
-    await flush();
     expect(event.defaultPrevented).toBe(true);
-    const input = findInput();
-    expect(input).not.toBeNull();
+    const input = await waitForFindInput();
     expect(document.activeElement).toBe(input);
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
@@ -128,8 +137,7 @@ describe("Cmd+F in the GOAT Bot chat", () => {
     expect(findInput()).toBeNull();
     vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
     press(host, { ctrlKey: true });
-    await flush();
-    expect(findInput()).not.toBeNull();
+    expect(await waitForFindInput()).not.toBeNull();
   });
 
   it("leaves Cmd+F to a focused terminal and to an open dialog", async () => {

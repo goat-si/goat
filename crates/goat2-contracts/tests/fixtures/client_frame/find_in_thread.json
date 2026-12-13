@@ -1,0 +1,7 @@
+{
+  "type": "find_in_thread",
+  "reqId": "r1",
+  "threadId": "t1",
+  "query": "needle",
+  "includeInherited": true
+}
