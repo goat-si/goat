@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { QueuedInput } from "@goat2/contracts-rs";
 import { QueuedMessages } from "./QueuedMessages.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
@@ -12,17 +12,25 @@ const human: QueuedInput = { inputId: "human", text: "Human message", mode: "fol
 const container = document.createElement("div");
 const root = createRoot(container);
 afterEach(() => { act(() => root.render(null)); setWebLocaleForTest(null); });
+beforeAll(async () => {
+  await import("../composer/ComposerQueuedMessages.tsx");
+  await act(async () => {
+    root.render(<QueuedMessages queued={[human]} threadId="t" running run={vi.fn()} edit={() => {}} />);
+    await Promise.resolve();
+  });
+  act(() => root.render(null));
+});
 
-it("protects child rows and shows the waiting hint when a child wake is queued", () => {
+it("protects child rows and shows the waiting hint when a child wake is queued", async () => {
   const run = vi.fn();
-  act(() => root.render(<QueuedMessages queued={[human]} threadId="t" running run={run} edit={() => {}} />));
+  await act(async () => { root.render(<QueuedMessages queued={[human]} threadId="t" running run={run} edit={() => {}} />); });
   expect(container.textContent).not.toContain("Runs after child task results");
-  act(() => root.render(<QueuedMessages queued={[human, child, { ...human, inputId: "later" }]} threadId="t" running run={run} edit={() => {}} />));
+  await act(async () => { root.render(<QueuedMessages queued={[human, child, { ...human, inputId: "later" }]} threadId="t" running run={run} edit={() => {}} />); });
   expect(container.textContent?.match(/Runs after child task results/g)).toHaveLength(2);
   const childRow = [...container.querySelectorAll("div")].find((node) => node.textContent === "Child result");
   expect(childRow?.querySelector('[role="button"], button')).toBeNull();
   expect(container.querySelectorAll('[aria-label="Delete queued message"]')).toHaveLength(2);
-  act(() => {
+  await act(async () => {
     setWebLocaleForTest("ko");
     root.render(<QueuedMessages queued={[human, child]} threadId="t" running run={run} edit={() => {}} />);
   });
@@ -31,7 +39,7 @@ it("protects child rows and shows the waiting hint when a child wake is queued",
 
 it("leaves a refused steer queued until the user clicks next turn", async () => {
   const run = vi.fn().mockResolvedValueOnce({ ok: false, error: { reason: "steer_refused" } }).mockResolvedValueOnce({ ok: true });
-  act(() => root.render(<QueuedMessages queued={[human]} threadId="t" running run={run} edit={() => {}} />));
+  await act(async () => { root.render(<QueuedMessages queued={[human]} threadId="t" running run={run} edit={() => {}} />); });
   await act(async () => { (container.querySelector('[aria-label="Steer now"]') as HTMLElement).click(); });
   expect(container.textContent).toContain("The active run may be stopping; this message stays queued.");
   expect(run).toHaveBeenCalledTimes(1);
@@ -43,7 +51,7 @@ it("leaves a refused steer queued until the user clicks next turn", async () => 
 
 it("offers Send now on the first human row when a child wake leads a stopped queue", async () => {
   const run = vi.fn().mockResolvedValue({ ok: true });
-  act(() => root.render(<QueuedMessages queued={[child, human]} threadId="t" running={false} run={run} edit={() => {}} />));
+  await act(async () => { root.render(<QueuedMessages queued={[child, human]} threadId="t" running={false} run={run} edit={() => {}} />); });
   const sendNow = container.querySelector('[aria-label="Send now (the queue resumes from the first message)"]') as HTMLElement | null;
   expect(sendNow).not.toBeNull();
   await act(async () => { sendNow!.click(); });
@@ -54,7 +62,7 @@ it("allows human-only arrow reorder [h1,h2,c]->[h2,h1,c] while blocking crossing
   const run = vi.fn().mockResolvedValue({ ok: true });
   const h1: QueuedInput = { ...human, inputId: "h1", text: "First" };
   const h2: QueuedInput = { ...human, inputId: "h2", text: "Second" };
-  act(() => root.render(<QueuedMessages queued={[h1, h2, child]} threadId="t" running run={run} edit={() => {}} />));
+  await act(async () => { root.render(<QueuedMessages queued={[h1, h2, child]} threadId="t" running run={run} edit={() => {}} />); });
   const grips = [...container.querySelectorAll('[aria-label="Reorder queued message (arrow keys)"]')] as HTMLElement[];
   expect(grips).toHaveLength(2);
   // h2 ArrowDown toward child is blocked (no command sent).
@@ -70,7 +78,7 @@ it("renders as an attached ComposerBanner surface with collapse toggle and editi
   const onCancelEdit = vi.fn();
   const h1: QueuedInput = { ...human, inputId: "h1", text: "First" };
   const h2: QueuedInput = { ...human, inputId: "h2", text: "Second" };
-  act(() =>
+  await act(async () => {
     root.render(
       <QueuedMessages
         queued={[h1, h2]}
@@ -81,8 +89,8 @@ it("renders as an attached ComposerBanner surface with collapse toggle and editi
         editingInputId="h2"
         onCancelEdit={onCancelEdit}
       />,
-    ),
-  );
+    );
+  });
   const surface = container.querySelector<HTMLElement>('[data-composer-banner-surface="attached"]');
   expect(surface).not.toBeNull();
   expect(surface?.getAttribute("data-composer-queued-messages")).toBe("true");
@@ -105,7 +113,7 @@ it("shows a host wake as a compact notice with Steer now and Remove, and keeps a
   const run = vi.fn().mockResolvedValue({ ok: true });
   const wake: QueuedInput = { inputId: "wake", text: "Updates on 3 pull requests GOAT is watching for you, oldest first:", mode: "followup", source: { kind: "system" } };
   const agent: QueuedInput = { inputId: "agent", text: "Agent instruction", mode: "followup", source: { kind: "system" }, createdBy: "agent", senderThreadId: "parent" };
-  act(() => root.render(<QueuedMessages queued={[wake, agent]} threadId="t" running run={run} edit={() => {}} />));
+  await act(async () => { root.render(<QueuedMessages queued={[wake, agent]} threadId="t" running run={run} edit={() => {}} />); });
   const notice = container.querySelector('[data-queued-row-kind="system"]') as HTMLElement;
   expect(notice.textContent).toContain("Updates on 3 pull requests");
   expect(notice.querySelector('[aria-label="Edit queued message"], [aria-label="Reorder queued message (arrow keys)"]')).toBeNull();
@@ -118,10 +126,10 @@ it("shows a host wake as a compact notice with Steer now and Remove, and keeps a
 
 it("hides Steer now on a host wake when the running turn cannot take a steer, and shows the host's refusal", async () => {
   const wake: QueuedInput = { inputId: "wake", text: "Check goat-si/goat Full CI run", mode: "followup", source: { kind: "system" } };
-  act(() => root.render(<QueuedMessages queued={[wake]} threadId="t" running canPromoteToSteer={false} run={vi.fn()} edit={() => {}} />));
+  await act(async () => { root.render(<QueuedMessages queued={[wake]} threadId="t" running canPromoteToSteer={false} run={vi.fn()} edit={() => {}} />); });
   expect(container.querySelector('[aria-label="Steer now"]')).toBeNull();
   const run = vi.fn().mockResolvedValue({ ok: false, error: { reason: "steer_refused", message: "the active run is stopping; the message stays queued" } });
-  act(() => root.render(<QueuedMessages queued={[wake]} threadId="t" running run={run} edit={() => {}} />));
+  await act(async () => { root.render(<QueuedMessages queued={[wake]} threadId="t" running run={run} edit={() => {}} />); });
   await act(async () => { (container.querySelector('[aria-label="Steer now"]') as HTMLElement).click(); });
   expect(container.querySelector('[data-queued-row-kind="system"] [role="status"]')?.textContent).toContain("the active run is stopping");
 });
@@ -148,7 +156,7 @@ it("toggles Hold/Resume with expectedQueueRevision CAS, shows Held badge, avoids
       value: { threadId: "t", queueState: { threadId: "t", queueRevision: 8, held: false, items: [human] } },
     });
 
-  act(() =>
+  await act(async () => {
     root.render(
       <QueuedMessages
         queued={[human]}
@@ -159,8 +167,8 @@ it("toggles Hold/Resume with expectedQueueRevision CAS, shows Held badge, avoids
         run={run}
         edit={() => {}}
       />,
-    ),
-  );
+    );
+  });
 
   // Header must never nest interactive <button> inside <button>.
   for (const btn of container.querySelectorAll("button")) {
