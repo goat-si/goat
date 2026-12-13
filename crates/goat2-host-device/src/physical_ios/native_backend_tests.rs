@@ -169,6 +169,8 @@ impl PhoneDriver for ContractPhoneDriver {
             secure_screen_detected: self.secure_screen_detected.load(Ordering::SeqCst),
             has_password_field: false,
             masked_regions: Vec::new(),
+            viewport_width: Some(390.0),
+            viewport_height: Some(844.0),
             elements: vec![ObservedElement {
                 element_ref: ElementRef::new(snapshot_id.clone(), "@e1").unwrap(),
                 role: "button".to_owned(),

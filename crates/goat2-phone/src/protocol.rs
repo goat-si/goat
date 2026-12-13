@@ -145,6 +145,10 @@ pub struct Observation {
     pub has_password_field: bool,
     #[serde(default)]
     pub masked_regions: Vec<BoundingBox>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_height: Option<f64>,
     pub elements: Vec<ObservedElement>,
 }
 

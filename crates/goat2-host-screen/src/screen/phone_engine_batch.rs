@@ -50,6 +50,21 @@ impl PhoneBatchStep {
         }
     }
 
+    fn args_value(&self) -> &Value {
+        match self {
+            Self::Tap { args, .. }
+            | Self::Type { args }
+            | Self::Swipe { args }
+            | Self::Press { args }
+            | Self::PressKey { args }
+            | Self::OpenApp { args, .. }
+            | Self::WaitFor { args }
+            | Self::WaitGone { args }
+            | Self::WaitStable { args }
+            | Self::Observe { args } => args,
+        }
+    }
+
     fn is_mutating(&self) -> bool {
         !matches!(
             self,
@@ -326,7 +341,11 @@ impl Goat2PhoneEngine {
                 });
             }
 
-            // 2. Dispatch step `idx`.
+            // 2. Dispatch step `idx` (cursor step hook runs strictly after preflight succeeds).
+            let _step_cursor_guard = ctx
+                .cursor_batch_hook
+                .as_ref()
+                .and_then(|hook| hook.on_step_start(idx, method, step.args_value()));
             let step_result = match step {
                 PhoneBatchStep::Tap { args, .. } => self.handle_tap(binding, args).await,
                 PhoneBatchStep::Type { args } => self.handle_type(binding, args).await,
@@ -345,8 +364,11 @@ impl Goat2PhoneEngine {
                 }
                 PhoneBatchStep::Observe { args } => {
                     let res = self.handle_observe(ctx, binding, args).await;
-                    if res.is_ok() {
+                    if let Ok(ref obs_reply) = res {
                         self.collab_observed(&binding.device_id);
+                        if let Some(ref hook) = ctx.cursor_batch_hook {
+                            hook.on_observe_reply(&obs_reply.value, obs_reply.image.as_ref());
+                        }
                     }
                     res
                 }

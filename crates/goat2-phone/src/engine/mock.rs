@@ -272,6 +272,10 @@ impl PhoneDriver for MockPhoneDriver {
             .lock()
             .map(|g| *g)
             .unwrap_or(Orientation::Portrait);
+        let (viewport_width, viewport_height) = match orientation {
+            Orientation::LandscapeLeft | Orientation::LandscapeRight => (Some(844.0), Some(390.0)),
+            Orientation::Portrait | Orientation::PortraitUpsideDown => (Some(390.0), Some(844.0)),
+        };
         Ok(Observation {
             device_id: self.device_id.clone(),
             snapshot_id,
@@ -288,6 +292,8 @@ impl PhoneDriver for MockPhoneDriver {
             secure_screen_detected: false,
             has_password_field: false,
             masked_regions: Vec::new(),
+            viewport_width,
+            viewport_height,
             elements,
         })
     }

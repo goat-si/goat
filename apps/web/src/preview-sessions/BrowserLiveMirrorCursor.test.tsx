@@ -14,6 +14,7 @@ import {
   isDesktopAppCursorTargetId,
   resetAgentCursorStoreForTests,
   selectBrowserCardAgentCursor,
+  selectDeviceAgentCursor,
   useAgentCursorStore,
 } from "../browser/agentCursorStore.ts";
 import {
@@ -24,6 +25,7 @@ import { resetAgentCursorSettingsForTests } from "../browser/agentCursorSettings
 import { hasActiveDesktopControl } from "./useComputerUseSessions.ts";
 import {
   BrowserLiveMirrorCursor,
+  PhoneLiveMirrorCursor,
   resolveContainedImageBox,
 } from "./BrowserLiveMirrorCursor.tsx";
 
@@ -291,5 +293,97 @@ describe("BrowserLiveMirrorCursor", () => {
     expect(selectBrowserCardAgentCursor(byThreadId, "t-1", chromeExternal, null).snapshot?.identity.targetId).toBe(
       chromeExternal,
     );
+  });
+
+  it("selects phone cursors case-insensitively by deviceId, isolates from browser/desktop targets, and renders PhoneLiveMirrorCursor with swipe trail", () => {
+    const phoneSnapshot: AgentCursorSnapshot = {
+      identity: {
+        environmentId: "t-phone",
+        runId: "r-phone",
+        turnId: "turn-1",
+        targetId: "phone:00008130-ABCD",
+        generation: 2,
+        sequence: 4,
+      },
+      phase: "acting",
+      point: { fx: 0.5, fy: 0.25 },
+      action: "swiping",
+      swipeTrail: { from: { fx: 0.5, fy: 0.75 }, to: { fx: 0.5, fy: 0.25 } },
+    };
+    const byThreadId: Record<string, Record<string, AgentCursorSnapshot>> = {
+      "t-phone": {
+        "phone:00008130-ABCD": phoneSnapshot,
+        "tab:browser-1": {
+          identity: {
+            environmentId: "t-phone",
+            runId: "r-phone",
+            turnId: "turn-1",
+            targetId: "tab:browser-1",
+            generation: 9,
+            sequence: 9,
+          },
+          phase: "acting",
+          point: { fx: 0.2, fy: 0.2 },
+          action: "clicking",
+        },
+        "app-win-1": {
+          identity: {
+            environmentId: "t-phone",
+            runId: "r-phone",
+            turnId: "turn-1",
+            targetId: "app-win-1",
+            generation: 9,
+            sequence: 9,
+          },
+          phase: "acting",
+          point: { fx: 0.8, fy: 0.8 },
+          action: "clicking",
+        },
+      },
+    };
+
+    // Case-insensitive UDID match.
+    expect(selectDeviceAgentCursor(byThreadId, "t-phone", "00008130-abcd").snapshot?.identity.targetId).toBe(
+      "phone:00008130-ABCD",
+    );
+    // Never matches another device or browser/desktop targets.
+    expect(selectDeviceAgentCursor(byThreadId, "t-phone", "browser-1").snapshot).toBeNull();
+    expect(selectDeviceAgentCursor(byThreadId, "t-phone", "app-win-1").snapshot).toBeNull();
+
+    // Render PhoneLiveMirrorCursor with real swipe trail & Swiping badge.
+    const host = new FakeHost(demoWorld(), { connect: "open" });
+    const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "test" });
+    applyAgentCursorFrame("t-phone", phoneSnapshot);
+
+    const container = document.createElement("div");
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 390,
+      bottom: 844,
+      width: 390,
+      height: 844,
+      toJSON: () => ({}),
+    });
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, demo: "test" } as never}>
+          <PhoneLiveMirrorCursor threadId="t-phone" deviceId="00008130-abcd" />
+        </HostProvider>,
+      );
+    });
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+      client.close();
+    });
+
+    expect(container.querySelector("[data-phone-live-mirror-cursor]")).not.toBeNull();
+    expect(container.querySelector("[data-agent-cursor-swipe-trail]")).not.toBeNull();
+    expect(container.querySelector("[data-agent-cursor-action-badge]")?.textContent).toContain("Swiping");
   });
 });

@@ -26,7 +26,7 @@ import { useAssetUrls } from "../assets/assetUrls.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { sanitizeMediaUrl } from "../timeline/assetUrl.ts";
 import { AppPictureAgentCursor } from "./AppPictureAgentCursor.tsx";
-import { BrowserLiveMirrorCursor } from "./BrowserLiveMirrorCursor.tsx";
+import { BrowserLiveMirrorCursor, PhoneLiveMirrorCursor } from "./BrowserLiveMirrorCursor.tsx";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { RemoteBrowserImeSink } from "../browser/RemoteBrowserImeSink.tsx";
 import { createLiveImeGuard, liveKeyTypesText, resetLiveImeGuard, suppressLiveImeKey } from "../browser/remoteBrowserInput.ts";
@@ -684,20 +684,33 @@ export function PreviewSessionPicture({
     return (
       <div className="relative size-full">
         <FittedScreen aspect={retainedDevice?.aspect ?? 9 / 16}>
-          <img
-            src={shownDevice.src}
-            alt={card.target}
-            data-live-frame="true"
-            data-device-live-frame="true"
-            draggable={false}
-            onLoad={(event) => {
-              const image = event.currentTarget;
-              if (image.naturalWidth > 0 && image.naturalHeight > 0) {
-                setDeviceMemory({ cardId: card.id, aspect: image.naturalWidth / image.naturalHeight });
-              }
-            }}
-            className={`size-full select-none object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
-          />
+          <div className="relative size-full">
+            <img
+              src={shownDevice.src}
+              alt={card.target}
+              data-live-frame="true"
+              data-device-live-frame="true"
+              draggable={false}
+              onLoad={(event) => {
+                const image = event.currentTarget;
+                if (image.naturalWidth > 0 && image.naturalHeight > 0) {
+                  setDeviceMemory({ cardId: card.id, aspect: image.naturalWidth / image.naturalHeight });
+                }
+              }}
+              className={`size-full select-none object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
+            />
+            {agentCursor && !isStopped && !nextHadPrivate && card.threadId && card.deviceId ? (
+              <PhoneLiveMirrorCursor
+                threadId={
+                  card.machine && !threadKeyParts(card.threadId)
+                    ? threadKey(card.threadId, card.machine)
+                    : card.threadId
+                }
+                deviceId={card.deviceId}
+                humanInput={card.status === "paused"}
+              />
+            ) : null}
+          </div>
         </FittedScreen>
         {Math.max(deviceClock, Date.now()) - shownDevice.capturedAt > PREVIEW_FRAME_STALE_MS ? (
           <span data-live-frame-stale="true" className="pointer-events-none absolute top-1.5 right-1.5 rounded bg-background/85 px-2 py-0.5 text-muted-foreground text-xs">{t("previewSessions.notUpdating")}</span>

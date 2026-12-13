@@ -163,6 +163,46 @@ pub struct PhoneBinding {
     pub host: Option<String>,
 }
 
+/// Per-step cursor observer invoked by `phone_batch` after each step passes preflight checks.
+pub trait PhoneBatchCursorObserver: Send + Sync {
+    fn on_step_start(
+        &self,
+        step_index: usize,
+        method_wire: &str,
+        args: &Value,
+    ) -> Option<crate::cursor::HostCallGuard>;
+    fn on_observe_reply(&self, reply_value: &Value, image: Option<&AppImage>);
+}
+
+/// Cloneable, `Debug`-safe handle wrapping [`PhoneBatchCursorObserver`] for [`PhoneCallCtx`].
+#[derive(Clone)]
+pub struct PhoneCursorBatchHook(std::sync::Arc<dyn PhoneBatchCursorObserver>);
+
+impl PhoneCursorBatchHook {
+    pub fn new(observer: std::sync::Arc<dyn PhoneBatchCursorObserver>) -> Self {
+        Self(observer)
+    }
+
+    pub fn on_step_start(
+        &self,
+        step_index: usize,
+        method_wire: &str,
+        args: &Value,
+    ) -> Option<crate::cursor::HostCallGuard> {
+        self.0.on_step_start(step_index, method_wire, args)
+    }
+
+    pub fn on_observe_reply(&self, reply_value: &Value, image: Option<&AppImage>) {
+        self.0.on_observe_reply(reply_value, image);
+    }
+}
+
+impl std::fmt::Debug for PhoneCursorBatchHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PhoneCursorBatchHook(..)")
+    }
+}
+
 /// Per-call context passed from the screen-cell dispatcher to a [`PhoneEngine`].
 #[derive(Debug, Clone)]
 pub struct PhoneCallCtx {
@@ -178,6 +218,8 @@ pub struct PhoneCallCtx {
     /// This cell's host secret store for `phone.fillSecret` with a host secret ref; `None` when the
     /// host has none or the run's vault policy keeps secrets out.
     pub secret_requests: Option<std::sync::Arc<crate::secrets::SecretRequests>>,
+    /// Optional per-step cursor hook for local `phone_batch` live mirroring (`None` on remote phones).
+    pub cursor_batch_hook: Option<PhoneCursorBatchHook>,
 }
 
 /// Successful reply returned by a [`PhoneEngine`].
