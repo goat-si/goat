@@ -38,6 +38,12 @@ describe("motion.css compositor & reduced-motion invariants", () => {
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
     expect(css).toContain('html[data-reduced-motion="true"]');
   });
+
+  it("pauses and disables motion-safe:animate-status-pulse under 20s idle rest and reduced motion", () => {
+    const css = readFileSync(cssPath, "utf8");
+    expect(css).toContain('html[data-motion-rest="true"] [class*="animate-status-pulse"]');
+    expect(css).toContain('html[data-reduced-motion="true"] [class*="animate-status-pulse"]');
+  });
 });
 
 describe("microMotion.css view, hover card and placeholder invariants", () => {

@@ -22,6 +22,51 @@ describe("hostStore apply", () => {
     expect(s.cards).toEqual({});
   });
 
+  it("preserves state.cards identity on identical same-cardSeq card_changed refreshes while clearing ended transient state and applying real changes", () => {
+    const waitingCard = (): ThreadCard =>
+      ({
+        ...card("t", 5, "Async wait"),
+        status: "idle",
+        activeBackgroundProcesses: [
+          {
+            processId: "proc-1",
+            label: "Watch ci:full 49099445368 (6deac2c68d7d) to completion",
+            mode: "command",
+            startedAt: "2026-12-13T10:00:00.000Z",
+          },
+        ],
+      }) as unknown as ThreadCard;
+
+    let s = run(withSub(), { type: "card_changed", subId: "c1", card: waitingCard() });
+    const cardsBefore = s.cards;
+
+    // Leftover ended-run transient state must still clear even when the equal same-cardSeq card keeps state.cards identical.
+    const withStaleRunning: HostState = {
+      ...s,
+      threads: {
+        ...s.threads,
+        t: {
+          ...s.threads.t!,
+          running: { i1: { type: "command", id: "i1", command: "echo hi" } as never },
+        },
+      },
+    };
+    const cleared = apply(withStaleRunning, { type: "card_changed", subId: "c1", card: waitingCard() }).state;
+    expect(cleared.cards).toBe(cardsBefore);
+    expect(cleared.threads.t?.running).toEqual({});
+
+    // Once transient state is clean, an identical same-cardSeq refresh returns the exact state reference.
+    const unchanged = apply(cleared, { type: "card_changed", subId: "c1", card: waitingCard() }).state;
+    expect(unchanged).toBe(cleared);
+    expect(unchanged.cards).toBe(cardsBefore);
+
+    // A genuine field change at the same cardSeq (e.g. background process cleared) must publish a new card map.
+    const finishedCard = { ...waitingCard(), activeBackgroundProcesses: [] } as unknown as ThreadCard;
+    const updated = apply(unchanged, { type: "card_changed", subId: "c1", card: finishedCard }).state;
+    expect(updated.cards).not.toBe(cardsBefore);
+    expect(updated.cards.t?.activeBackgroundProcesses).toEqual([]);
+  });
+
   it("drops frames from a stale card or thread subscription", () => {
     const s = run(withSub(),
       { type: "card_changed", subId: "old", card: card("a", 1) },
