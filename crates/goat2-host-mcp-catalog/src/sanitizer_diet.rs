@@ -96,22 +96,36 @@ fn is_redundant_boolean_enum(values: &[Value]) -> bool {
         && values.iter().any(|v| v == &Value::Bool(false))
 }
 
+/// Moves the one branch left in a union onto its parent. The branch's keywords win, except that
+/// `properties` and `required` are merged with the parent's own (the parent's definitions stay).
 fn unwrap_single_branch(parent: &mut Map<String, Value>, branch: Value) {
-    let saved_desc = parent.remove("description");
-    let saved_title = parent.remove("title");
-    if let Value::Object(mut b_obj) = branch {
-        if !b_obj.contains_key("description")
-            && let Some(desc) = saved_desc
-        {
-            b_obj.insert("description".to_owned(), desc);
+    let Value::Object(b_obj) = branch else {
+        return;
+    };
+    for (key, value) in b_obj {
+        let mergeable = matches!(
+            (key.as_str(), parent.get(&key), &value),
+            ("properties", Some(Value::Object(_)), Value::Object(_))
+                | ("required", Some(Value::Array(_)), Value::Array(_))
+        );
+        if !mergeable {
+            parent.insert(key, value);
+            continue;
         }
-        if !b_obj.contains_key("title")
-            && let Some(title) = saved_title
-        {
-            b_obj.insert("title".to_owned(), title);
-        }
-        for (k, v) in b_obj {
-            parent.insert(k, v);
+        match (parent.get_mut(&key), value) {
+            (Some(Value::Object(own)), Value::Object(theirs)) => {
+                for (name, prop) in theirs {
+                    own.entry(name).or_insert(prop);
+                }
+            }
+            (Some(Value::Array(own)), Value::Array(theirs)) => {
+                for name in theirs {
+                    if !own.contains(&name) {
+                        own.push(name);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -430,6 +444,9 @@ fn fold_all_of_into_wrapper(obj: &mut Map<String, Value>, branches: &[Value]) {
 /// is rejected; combinators left on an object wrapper after the diet are folded into it, and an
 /// untyped root such as `{}` becomes an empty object schema.
 pub(super) fn finalize_root(obj: &mut Map<String, Value>) -> Result<(), SchemaSanitizeError> {
+    if obj.get("type") == Some(&json!(["object"])) {
+        obj.insert("type".to_owned(), json!("object"));
+    }
     let declared = obj.get("type");
     let is_wrapper = match declared {
         Some(kind) => kind.as_str() == Some("object"),

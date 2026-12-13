@@ -147,17 +147,22 @@ fn pack_section(
             omitted += 1;
         }
     }
-    if lines.is_empty() {
+    let mut rendered = if lines.is_empty() {
+        header.to_owned()
+    } else {
+        format!("{header}\n{}", lines.join("\n"))
+    };
+    if omitted > 0 {
+        rendered.push_str(&omission_line(omitted, label));
+    }
+    // Nothing fit and not even the header with its omission line does: leave the section out.
+    if lines.is_empty() && (omitted == 0 || utf16_len(&rendered) > max_units) {
         return PackedSection {
             rendered: String::new(),
             included: 0,
             omitted,
             units: 0,
         };
-    }
-    let mut rendered = format!("{header}\n{}", lines.join("\n"));
-    if omitted > 0 {
-        rendered.push_str(&omission_line(omitted, label));
     }
     let units = utf16_len(&rendered);
     PackedSection {

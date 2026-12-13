@@ -110,6 +110,18 @@ pub(crate) fn resolve_confined_workspace_path(
     Ok((canon_root, canon_target))
 }
 
+/// Flags for opening a folder only to walk through it: search (`x`) permission is enough, so a
+/// traverse-only ancestor (mode 0311) does not block the walk.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const WALK_DIR_FLAGS: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+#[cfg(target_vendor = "apple")]
+const WALK_DIR_FLAGS: libc::c_int = libc::O_SEARCH;
+#[cfg(all(
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_vendor = "apple"))
+))]
+const WALK_DIR_FLAGS: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY;
+
 #[cfg(unix)]
 fn open_confined_regular_file(
     canon_root: &Path,
@@ -135,12 +147,7 @@ fn open_confined_regular_file(
         return Err(InstructionLoadError::NotAFile);
     };
 
-    let root_raw = unsafe {
-        libc::open(
-            c"/".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
+    let root_raw = unsafe { libc::open(c"/".as_ptr(), WALK_DIR_FLAGS | libc::O_CLOEXEC) };
     if root_raw < 0 {
         return Err(InstructionLoadError::InvalidWorkspaceRoot);
     }
@@ -153,7 +160,7 @@ fn open_confined_regular_file(
             libc::openat(
                 dir_fd.as_raw_fd(),
                 c_comp.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                WALK_DIR_FLAGS | libc::O_NOFOLLOW | libc::O_CLOEXEC,
             )
         };
         if next_raw < 0 {

@@ -12,8 +12,6 @@
 //!   sorting for KV-cache prefix stability.
 //! - Re-exports depth-32 nested image stripping and 200-key object capping (`payload_guard.rs`).
 
-use std::collections::HashSet;
-
 use serde_json::{Map, Value, json};
 
 #[path = "payload_guard.rs"]
@@ -218,15 +216,6 @@ impl SchemaBudget {
         self.charge_bytes(key.len().saturating_add(4))
     }
 
-    /// A fresh budget with the same limits, for checking one `$ref` target on its own.
-    fn fresh(&self) -> Self {
-        Self {
-            nodes: 0,
-            bytes: 0,
-            ..*self
-        }
-    }
-
     fn charge_data_value(
         &mut self,
         value: &Value,
@@ -335,8 +324,8 @@ pub(crate) fn normalize_bounded_schema_for_hint(
     validate_schema_node(schema, 0, &mut validation_budget)?;
 
     let mut expand_budget = SchemaBudget::new(opts);
-    let mut refs = RefState::default();
-    let mut expanded = expand_schema_node(schema, schema, 0, &mut refs, &mut expand_budget)?;
+    let mut active = Vec::new();
+    let mut expanded = expand_schema_node(schema, schema, 0, &mut active, &mut expand_budget)?;
     if let Some(obj) = expanded.as_object_mut() {
         obj.remove("$defs");
         obj.remove("definitions");
@@ -534,19 +523,19 @@ fn percent_decode_fragment(fragment: &str) -> Option<String> {
 }
 
 fn lookup_local_pointer<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
-    let pointer = percent_decode_fragment(reference.strip_prefix('#')?)?;
+    let pointer = percent_decode_fragment(reference.trim().strip_prefix('#')?)?;
     if pointer.is_empty() {
         return Some(root);
     }
     root.pointer(&pointer)
 }
 
-/// `$ref` bookkeeping during expansion: the chain being inlined (cycle detection) and the
-/// targets already checked as schemas.
-#[derive(Default)]
-struct RefState {
-    active: Vec<String>,
-    validated_targets: HashSet<String>,
+/// The `$ref` targets being inlined, by identity, so every spelling of one pointer is the same
+/// target for cycle detection.
+type ActiveTargets = Vec<usize>;
+
+fn target_identity(target: &Value) -> usize {
+    std::ptr::from_ref(target) as usize
 }
 
 /// Keys a schema node never carries into the output: definitions (inlined), references (resolved
@@ -577,29 +566,56 @@ fn collapsed_type(target: &Value, ref_str: &str) -> Option<Value> {
     (ref_str == "#" || target.get("properties").is_some()).then(|| json!("object"))
 }
 
-/// True when literal data still names a `$ref`. Such data would dangle once definitions are
-/// inlined, so expansion leaves it out.
-fn data_names_ref(value: &Value, depth: usize, max_depth: usize) -> bool {
-    if depth > max_depth {
-        return true;
-    }
+/// Walks literal data once under the shared expansion budget and reports whether it names any
+/// ref keyword (`$ref`, `$dynamicRef`, `$recursiveRef`). Charging every visited node and scalar
+/// keeps repeated refs to a target with a dropped data blob bounded by the same budget.
+fn charge_data_and_names_ref(
+    value: &Value,
+    depth: usize,
+    budget: &mut SchemaBudget,
+) -> Result<bool, SchemaSanitizeError> {
+    budget.check_depth(depth)?;
     match value {
-        Value::Object(map) => map.iter().any(|(k, v)| {
-            (ref_field(k).is_some() && v.is_string()) || data_names_ref(v, depth + 1, max_depth)
-        }),
-        Value::Array(items) => items
-            .iter()
-            .any(|item| data_names_ref(item, depth + 1, max_depth)),
-        _ => false,
+        Value::Object(map) => {
+            budget.charge_node(2)?;
+            for (k, v) in map {
+                budget.charge_key(k)?;
+                if ref_field(k).is_some() && v.is_string() {
+                    return Ok(true);
+                }
+                if charge_data_and_names_ref(v, depth + 1, budget)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        Value::Array(items) => {
+            budget.charge_node(2)?;
+            for item in items {
+                if charge_data_and_names_ref(item, depth + 1, budget)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        scalar => {
+            budget.charge_data_value(scalar, depth)?;
+            Ok(false)
+        }
     }
 }
 
 /// Keyword-aware, budget-bounded internal `$ref` expansion.
+///
+/// Every expanded object has its own ref keywords and `$schema` checked before inlining or
+/// dropping, so targets reached via a `$ref` into literal data still fail closed with
+/// `ExternalRefRejected` on non-local refs or external meta-schemas, without a separate
+/// per-target validation pass.
 fn expand_schema_node(
     root: &Value,
     node: &Value,
     depth: usize,
-    refs: &mut RefState,
+    active: &mut ActiveTargets,
     budget: &mut SchemaBudget,
 ) -> Result<Value, SchemaSanitizeError> {
     budget.check_depth(depth)?;
@@ -608,9 +624,16 @@ fn expand_schema_node(
         return Ok(node.clone());
     };
     budget.charge_node(2)?;
+    for (k, v) in obj {
+        if let Some(field) = ref_field(k) {
+            validate_local_ref(field, v)?;
+        } else if k == "$schema" {
+            validate_schema_meta(v)?;
+        }
+    }
     let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) else {
         let mut out = Map::with_capacity(obj.len());
-        expand_siblings_into(root, obj, &mut out, depth, refs, budget)?;
+        expand_siblings_into(root, obj, &mut out, depth, active, budget)?;
         return Ok(Value::Object(out));
     };
 
@@ -622,33 +645,33 @@ fn expand_schema_node(
     if !target.is_object() && !target.is_boolean() {
         return Err(unresolved());
     }
-    // A pointer may land inside literal data the schema walk never checked; check it as a schema.
-    if refs.validated_targets.insert(ref_str.to_owned()) {
-        validate_schema_node(target, 0, &mut budget.fresh())?;
-    }
 
-    let is_cycle = refs.active.iter().any(|r| r == ref_str) || refs.active.len() >= MAX_REF_HOPS;
+    let identity = target_identity(target);
+    let is_cycle = active.contains(&identity) || active.len() >= MAX_REF_HOPS;
     if is_cycle {
         let mut collapsed = Map::new();
         if let Some(kind) = collapsed_type(target, ref_str) {
             budget.charge_data_value(&kind, depth + 1)?;
             collapsed.insert("type".to_owned(), kind);
         }
-        expand_siblings_into(root, obj, &mut collapsed, depth, refs, budget)?;
+        expand_siblings_into(root, obj, &mut collapsed, depth, active, budget)?;
         return Ok(Value::Object(collapsed));
     }
 
-    refs.active.push(ref_str.to_owned());
-    let resolved = expand_schema_node(root, target, depth + 1, refs, budget);
-    refs.active.pop();
-    match resolved? {
+    active.push(identity);
+    let resolved = expand_schema_node(root, target, depth + 1, active, budget);
+    active.pop();
+    let resolved = resolved?;
+    // Keywords written next to `$ref` win over the target's own.
+    let mut siblings = Map::new();
+    expand_siblings_into(root, obj, &mut siblings, depth, active, budget)?;
+    match resolved {
         Value::Object(mut merged) => {
-            // Keywords written next to `$ref` win over the target's own.
-            let mut siblings = Map::new();
-            expand_siblings_into(root, obj, &mut siblings, depth, refs, budget)?;
             merged.extend(siblings);
             Ok(Value::Object(merged))
         }
+        // `true` accepts anything, so the sibling keywords are the whole constraint.
+        Value::Bool(true) if !siblings.is_empty() => Ok(Value::Object(siblings)),
         other => Ok(other),
     }
 }
@@ -660,14 +683,14 @@ fn expand_siblings_into(
     obj: &Map<String, Value>,
     out: &mut Map<String, Value>,
     depth: usize,
-    refs: &mut RefState,
+    active: &mut ActiveTargets,
     budget: &mut SchemaBudget,
 ) -> Result<(), SchemaSanitizeError> {
     for (k, v) in obj {
         if is_dropped_schema_key(k, v) || out.contains_key(k) {
             continue;
         }
-        if let Some(expanded) = expand_schema_field(root, k, v, depth + 1, refs, budget)? {
+        if let Some(expanded) = expand_schema_field(root, k, v, depth + 1, active, budget)? {
             out.insert(k.clone(), expanded);
         }
     }
@@ -679,13 +702,17 @@ fn expand_schema_field(
     key: &str,
     val: &Value,
     depth: usize,
-    refs: &mut RefState,
+    active: &mut ActiveTargets,
     budget: &mut SchemaBudget,
 ) -> Result<Option<Value>, SchemaSanitizeError> {
     budget.check_depth(depth)?;
     budget.charge_key(key)?;
+    // Literal data is kept as written unless it names a `$ref`: generic resolvers follow a
+    // `$ref` in any object, and once definitions are inlined it would dangle anyway.
     if DATA_KEYWORDS.contains(&key) {
-        budget.charge_data_value(val, depth)?;
+        if charge_data_and_names_ref(val, depth, budget)? {
+            return Ok(None);
+        }
         return Ok(Some(val.clone()));
     }
     if SCHEMA_MAP_KEYWORDS.contains(&key)
@@ -697,7 +724,7 @@ fn expand_schema_field(
             budget.charge_key(prop_name)?;
             out.insert(
                 prop_name.clone(),
-                expand_schema_node(root, child, depth + 1, refs, budget)?,
+                expand_schema_node(root, child, depth + 1, active, budget)?,
             );
         }
         return Ok(Some(Value::Object(out)));
@@ -711,7 +738,7 @@ fn expand_schema_field(
             if dep_val.is_object() || dep_val.is_boolean() {
                 out.insert(
                     dep_name.clone(),
-                    expand_schema_node(root, dep_val, depth + 1, refs, budget)?,
+                    expand_schema_node(root, dep_val, depth + 1, active, budget)?,
                 );
             } else {
                 budget.charge_data_value(dep_val, depth + 1)?;
@@ -726,19 +753,18 @@ fn expand_schema_field(
         budget.charge_node(2)?;
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            out.push(expand_schema_node(root, item, depth + 1, refs, budget)?);
+            out.push(expand_schema_node(root, item, depth + 1, active, budget)?);
         }
         return Ok(Some(Value::Array(out)));
     }
     if SINGLE_SCHEMA_KEYWORDS.contains(&key) {
-        return expand_schema_node(root, val, depth, refs, budget).map(Some);
+        return expand_schema_node(root, val, depth, active, budget).map(Some);
     }
     // An unknown keyword, or a known one holding a non-schema value: literal data. Data that still
     // names a `$ref` would dangle once definitions are inlined, so it is left out.
-    if data_names_ref(val, depth, budget.max_depth) {
+    if charge_data_and_names_ref(val, depth, budget)? {
         return Ok(None);
     }
-    budget.charge_data_value(val, depth)?;
     Ok(Some(val.clone()))
 }
 

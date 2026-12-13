@@ -169,3 +169,31 @@ fn index_pools_count_utf16_units_including_header_and_omission_line() {
     );
     assert_eq!(index.custom_chars, section_units);
 }
+
+#[test]
+fn a_pool_with_no_room_for_any_line_still_says_what_it_left_out() {
+    let entries = vec![make_entry(
+        "only-skill",
+        "/ws/.agents/skills/only-skill",
+        SkillSource::Workspace,
+        Some(&"long trigger ".repeat(20)),
+        true,
+        None,
+    )];
+    let budgets = SkillIndexBudgets {
+        builtin_max_chars: 20_000,
+        custom_max_chars: 90,
+        trigger_max_chars: 120,
+    };
+    let index = format_first_turn_skill_index_with_budgets(&entries, None, budgets);
+    assert_eq!(index.custom_included, 0);
+    assert_eq!(index.custom_omitted, 1);
+    assert!(
+        index
+            .rendered
+            .contains("1 additional custom skills omitted"),
+        "{}",
+        index.rendered
+    );
+    assert!(index.rendered.encode_utf16().count() <= 90);
+}

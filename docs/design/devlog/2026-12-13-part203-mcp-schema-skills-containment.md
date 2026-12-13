@@ -18,11 +18,13 @@ repeated unchanged `@file` mentions can be deduplicated.
 
 Live in this PR: `crates/goat2-host-skills/src/skills/turn.rs` (`read_for_turn_with_policy`, reached from
 the turn start path). Every mentioned skill block is rendered first (body capped at `MAX_SKILL` UTF-16
-units after closing-tag escaping), then placed in mention order within `MAX_TOTAL` (48,000). Built-in
-blocks share a pool of `max(20_000, MAX_TOTAL - custom demand)`: built-ins alone always load in full,
-and custom skills keep at least 28,000 units however many built-ins are mentioned. A block that does
-not fit is left out whole and named in the "read in full" notice, as on the baseline; it is never cut
-to fill the remaining space. `MAX_BUILTIN_SKILLS_PER_TURN = 3` matches the three named built-ins.
+units after closing-tag escaping), then placed in mention order within `MAX_TOTAL` (48,000) using a
+two-pass budget: pass 1 enforces the 20,000-unit built-in pool floor so custom skills keep at least
+`MAX_TOTAL - BUILTIN_SKILL_TURN_BUDGET_CHARS`, and pass 2 expands the built-in cap using only the custom
+blocks that actually placed in pass 1 (charging each placed block its `\n\n` separator to match
+`joined_utf16_len`). Built-ins alone always load in full, custom skills that cannot fit never starve a
+built-in, and a block that does not fit is left out whole and named in the "read in full" notice, as on
+the baseline. `MAX_BUILTIN_SKILLS_PER_TURN = 3` matches the three named built-ins.
 
 Pure-logic helpers, not called yet (call sites follow in `goat2-host-mcp` / `goat2-host-core`):
 
@@ -30,10 +32,13 @@ Pure-logic helpers, not called yet (call sites follow in `goat2-host-mcp` / `goa
   `sanitize_mcp_payload`, `sort_json_keys`, `canonical_json_string`.
   - Keyword-aware walk: tuple `items`/`additionalItems` arrays and `contentSchema` are schemas; literal data
     (`const`, `enum`, `default`, `examples`) is never read as schema.
-  - References: only local JSON pointers (percent-decoded) are accepted, also under unknown or vendor
-    keywords; a target is checked as a schema and expanded through the same walk, so chains resolve;
-    an unresolved pointer fails closed. Data that still names a `$ref` after inlining is left out.
-    `$id`, `$anchor`, `$dynamicAnchor`, `$recursiveAnchor`, `$vocabulary`, `$comment` and string `id` are dropped.
+  - References: only local JSON pointers (trimmed and percent-decoded) are accepted, also under unknown
+    or vendor keywords; targets are tracked by pointer identity for cycle detection and expanded through
+    the same budget-bounded walk (checking each expanded object's own ref keywords and `$schema` so
+    targets inside literal data fail closed without per-target revalidation). Literal data under
+    `const`/`enum`/`default`/`examples` or vendor keywords that names a `$ref` is dropped under the
+    shared expansion budget. `$id`, `$anchor`, `$dynamicAnchor`, `$recursiveAnchor`, `$vocabulary`,
+    `$comment` and string `id` are dropped. `true` targets preserve sibling keywords.
   - Budgets: depth 64, 4,096 structural nodes, 256 KiB; literal scalars cost bytes only (a 4,200-value
     string enum fits). A collapsed cyclic `$ref` copies `type` only when it is a valid type name.
   - Diet: redundant `additionalProperties: true`, safe-integer bounds, non-string enum noise,
@@ -54,8 +59,10 @@ Pure-logic helpers, not called yet (call sites follow in `goat2-host-mcp` / `goa
 - `goat2-host-skills` `budget.rs`: `format_first_turn_skill_index` with separate 20,000-unit built-in and
   custom pools counted in UTF-16 units, section header and omission line included.
 - `instructions.rs`: `read_workspace_instruction_file` / `discover_workspace_instruction_files`. On
-  Unix the checked canonical path is opened by walking it from `/` with `O_NOFOLLOW` on every component,
-  so a root, ancestor or parent swapped for a symlink after the check is not followed. On Windows the
+  Unix the checked canonical path is opened by walking it from `/` with `O_NOFOLLOW` on every component
+  and search-only directory flags (`O_SEARCH` on Apple, `O_PATH | O_DIRECTORY` on Linux/Android) so a
+  traverse-only (0311) ancestor works while a root, ancestor or parent swapped for a symlink after the
+  check is not followed. On Windows the
   final component is opened without following a reparse point and the path is resolved again after
   the open; a junction swapped into a parent folder in between is still followed (Unix-only
   guarantee). GOAT 1 `GitManager.readRepositoryInstructions` (`916b5ccc1b2`) realpath-checks without
@@ -81,18 +88,32 @@ Pure-logic helpers, not called yet (call sites follow in `goat2-host-mcp` / `goa
   fallback, GOAT 1 closure and tag rules, UTF-16 index pools, percent-encoded pointers, `{}` roots,
   bounded `canonical_json_string`, RE2 pattern escapes, devlog verification.
 
+- C-Gate round 2 on `f2d0ec39ba` (codex `anthropic/claude-opus-5-5` and codex `xai/grok-4.7`, xhigh):
+  all 6 round-1 P1s confirmed fixed; 2 new P1s found and fixed:
+  1. Per-target `validate_schema_node` revalidation keyed on raw `$ref` string caused quadratic CPU
+     (4.8–7.4s on ~460 KB schema reached via 1,300 percent-encoded spellings). Fixed by removing
+     per-target revalidation, tracking active cycle targets by pointer identity, checking each expanded
+     object's own ref keywords and `$schema`, and charging dropped literal-data ref scans to the shared
+     expansion budget.
+  2. `custom_demand` summed custom blocks that could not fit, shrinking the built-in pool to 20k and
+     dropping `goat-docs` when 3 built-ins preceded 2 over-long (or 3 medium) custom skills. Fixed with
+     two-pass placement (pass 1 at 20k floor; pass 2 expands `builtin_cap` from pass 1's placed customs
+     with exact `\n\n` separator accounting).
+  P2/P3 fixed in the same commit: drop literal data under `const`/`enum`/`default`/`examples` naming a
+  `$ref`, `O_SEARCH`/`O_PATH` directory walk for 0311 traverse-only ancestors, preserve sibling keywords
+  next to a `true` `$ref` target, trim refs in lookup, merge `properties`/`required` in
+  `unwrap_single_branch`, render omission line when no index entry fits, accept root `type: ["object"]`.
+
 ## Verification
 
-Observed on the fix commit (see the PR for the head SHA), base `ab4dc06082`:
+Observed on the rebased head (see PR for final head SHA):
 
 - `cargo fmt --check`; `cargo clippy -p goat2-host-mcp-catalog -p goat2-host-skills --all-targets -- -D warnings`: clean.
-- `cargo test -p goat2-host-mcp-catalog -p goat2-host-skills`: 32/32 and 74/74. The 12 new regression
-  tests fail on the `a41d565167` implementation (8 in the catalog, 4 in skills) and pass on the fix.
+- `cargo test -p goat2-host-mcp-catalog -p goat2-host-skills`: 35/35 and 77/77 passing.
 - `cargo test -p goat2-host-core --lib prompt_budget`, `listed_contract_schemas_match_the_checked_in_schema_files`,
-  `cargo test -p goat2-host-mcp --lib tool_listing`, `registry_contract`: see the PR body for the run on the head.
+  `cargo test -p goat2-host-mcp --lib tool_listing`, `registry_contract`: passing.
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
-- `pnpm check:ratchets`: every ratchet this change touches passes; `host-core-src-lines` is red on the
-  base itself (110332/110330 at `ab4dc06082`, from #5833's `core/actor/finish.rs`), with 0 lines changed here.
+- `pnpm check:ratchets`: all ratchets passing after rebasing past #5846 (`host-core-src-lines` 0 lines changed here).
 
 NOT RUN: a Windows build of `instructions.rs` (no Windows target on the build Mac; CI's Windows
 cross-check covers it). NOT RUN: workspace-wide `cargo test` and the `ci:*` opt-in jobs (fast CI only, per the

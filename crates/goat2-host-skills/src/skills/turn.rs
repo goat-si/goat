@@ -336,43 +336,56 @@ impl GlobalSkills {
             })
             .collect();
 
-        // Built-in skills get BUILTIN_SKILL_TURN_BUDGET_CHARS plus any room the custom skills leave
-        // free: built-ins alone always load in full, and custom skills keep at least
-        // MAX_TOTAL - BUILTIN_SKILL_TURN_BUDGET_CHARS however many built-ins are mentioned.
-        let custom_demand: usize = prepared
-            .iter()
-            .filter(|p| !p.builtin)
-            .filter_map(|p| p.block.as_ref())
-            .map(|b| b.units + 2)
-            .sum();
-        let builtin_cap = BUILTIN_SKILL_TURN_BUDGET_CHARS
-            .max(MAX_TOTAL.saturating_sub(custom_demand + worst_notice.encode_utf16().count()));
+        // Two-pass placement: pass 1 enforces the 20k built-in floor so custom skills always keep
+        // at least MAX_TOTAL - BUILTIN_SKILL_TURN_BUDGET_CHARS. Pass 2 expands the built-in cap
+        // using only the custom blocks that actually placed in pass 1, so unplaced custom blocks
+        // never starve a built-in that still fits (including built-ins alone loading in full).
+        let notice_units = worst_notice.encode_utf16().count();
+        let place = |builtin_cap: usize| {
+            let mut blocks: Vec<String> = Vec::new();
+            let mut unread: Vec<(String, Option<PathBuf>)> = Vec::new();
+            let mut builtin_used = 0usize;
+            let mut custom_used = 0usize;
+            for item in &prepared {
+                let Some(bounded) = item.block.as_ref() else {
+                    unread.push((item.name.clone(), item.dir.clone()));
+                    continue;
+                };
+                // A block that does not fit is left out whole and named in the notice, as before
+                // the built-in pool existed; it is never cut to fill the remaining space.
+                // Each placed block costs its length plus the "\n\n" separator, matching
+                // `joined_utf16_len` when the notice follows.
+                let cost = bounded.units + 2;
+                let over_builtin_pool = item.builtin && builtin_used + cost > builtin_cap;
+                if over_builtin_pool
+                    || joined_utf16_len(&blocks, Some(&bounded.block), Some(&worst_notice))
+                        > MAX_TOTAL
+                {
+                    unread.push((item.name.clone(), item.dir.clone()));
+                    continue;
+                }
+                if item.builtin {
+                    builtin_used += cost;
+                } else {
+                    custom_used += cost;
+                }
+                blocks.push(bounded.block.clone());
+                if bounded.truncated {
+                    unread.push((item.name.clone(), item.dir.clone()));
+                }
+            }
+            (blocks, unread, custom_used)
+        };
 
-        let mut blocks: Vec<String> = Vec::new();
-        let mut unread: Vec<(String, Option<PathBuf>)> = Vec::new();
-        let mut builtin_used = 0usize;
-        for item in prepared {
-            let Some(bounded) = item.block else {
-                unread.push((item.name, item.dir));
-                continue;
-            };
-            // A block that does not fit is left out whole and named in the notice, as before the
-            // built-in pool existed; it is never cut to fill the remaining space.
-            let over_builtin_pool = item.builtin && builtin_used + bounded.units > builtin_cap;
-            if over_builtin_pool
-                || joined_utf16_len(&blocks, Some(&bounded.block), Some(&worst_notice)) > MAX_TOTAL
-            {
-                unread.push((item.name, item.dir));
-                continue;
-            }
-            if item.builtin {
-                builtin_used += bounded.units;
-            }
-            blocks.push(bounded.block);
-            if bounded.truncated {
-                unread.push((item.name, item.dir));
-            }
-        }
+        let (pass1_blocks, pass1_unread, placed_custom) = place(BUILTIN_SKILL_TURN_BUDGET_CHARS);
+        let expanded_cap = BUILTIN_SKILL_TURN_BUDGET_CHARS
+            .max(MAX_TOTAL.saturating_sub(placed_custom + notice_units));
+        let (mut blocks, unread) = if expanded_cap > BUILTIN_SKILL_TURN_BUDGET_CHARS {
+            let (b, u, _) = place(expanded_cap);
+            (b, u)
+        } else {
+            (pass1_blocks, pass1_unread)
+        };
 
         if !unread.is_empty() {
             let notice = read_in_full_paths_notice(&unread);

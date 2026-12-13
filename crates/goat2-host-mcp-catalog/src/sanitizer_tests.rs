@@ -75,12 +75,17 @@ fn keyword_aware_walk_preserves_properties_named_after_keywords_and_literal_data
     assert_eq!(out["properties"]["$ref"]["type"], "string");
     assert_eq!(out["properties"]["additionalProperties"], json!(true));
     assert_eq!(
-        out["properties"]["exampleData"]["default"]["$ref"],
-        "https://example.com/data-not-schema"
+        out["properties"]["exampleData"]["examples"][0]["$schema"],
+        "file:///literal-example"
     );
-    assert_eq!(
-        out["properties"]["literalConst"]["const"]["$ref"],
-        "http://example.com/literal"
+    // Literal data that names a `$ref` is left out: generic resolvers follow a `$ref` anywhere.
+    assert!(
+        out["properties"]["exampleData"].get("default").is_none(),
+        "{out}"
+    );
+    assert!(
+        out["properties"]["literalConst"].get("const").is_none(),
+        "{out}"
     );
 }
 
@@ -505,7 +510,7 @@ fn rejects_external_refs_in_tuple_items_content_schema_vendor_keywords_and_data_
         "x-defs": {"A": {"$ref": "http://169.254.169.254/latest/meta-data"}},
         "properties": {"p": {"$ref": "#/x-defs/A"}}
     }));
-    // A pointer into literal data is checked as a schema before it is inlined.
+    // A pointer into literal data is expanded as a schema, so its external `$ref` cannot resolve.
     assert_rejected(json!({
         "type": "object",
         "properties": {
@@ -782,4 +787,201 @@ fn payload_guard_keeps_top_level_image_resources_and_strips_images_nested_in_the
     assert_eq!(report.value["content"][1]["data"], "TOPDATA");
     assert!(!report.value.to_string().contains("NESTED"));
     assert_eq!(report.stripped_images, 1);
+}
+
+#[test]
+fn ref_targets_by_identity_bool_targets_trimmed_refs_unwrap_merge_and_array_object_root() {
+    // Two spellings of one pointer are one target: the cycle collapses on the first revisit.
+    let spelled = json!({
+        "type": "object",
+        "$defs": {"N": {"type": "object", "properties": {"next": {"$ref": "#/$defs/%4E"}}}},
+        "properties": {"p": {"$ref": "#/$defs/N"}}
+    });
+    let out = sanitize_mcp_schema(spelled).unwrap();
+    assert_eq!(
+        out["properties"]["p"]["properties"]["next"],
+        json!({"type": "object"})
+    );
+
+    // A `true` target keeps the keywords written next to the reference; refs are trimmed.
+    let bool_target = json!({
+        "type": "object",
+        "$defs": {"Any": true, "S": {"type": "string"}},
+        "properties": {
+            "free": {"$ref": "#/$defs/Any", "description": "free-form"},
+            "padded": {"$ref": " #/$defs/S"}
+        }
+    });
+    let out = sanitize_mcp_schema(bool_target).unwrap();
+    assert_eq!(
+        out["properties"]["free"],
+        json!({"description": "free-form"})
+    );
+    assert_eq!(out["properties"]["padded"]["type"], "string");
+
+    // The last branch of a union merges into the parent's own properties and required keys.
+    let unwrap = json!({"type": "object", "properties": {"opts": {
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "required": ["a"],
+        "anyOf": [
+            {"type": "object", "properties": {"b": {"type": "integer"}}, "required": ["b"]},
+            {"type": "string", "contentMediaType": "application/json"}
+        ]
+    }}});
+    let out = sanitize_mcp_schema(unwrap).unwrap();
+    let opts = &out["properties"]["opts"];
+    assert!(opts.get("anyOf").is_none(), "{opts}");
+    assert_eq!(opts["properties"]["a"]["type"], "string");
+    assert_eq!(opts["properties"]["b"]["type"], "integer");
+    assert_eq!(opts["required"], json!(["a", "b"]));
+
+    let array_root = json!({"type": ["object"], "properties": {"a": {"type": "string"}}});
+    assert_eq!(sanitize_mcp_schema(array_root).unwrap()["type"], "object");
+}
+
+#[test]
+fn many_percent_encoded_spellings_of_one_large_target_stay_bounded_and_fast() {
+    // Literal enum values cost bytes (not nodes), so a large `$defs/pad` enum inside the target
+    // fits the document budget once, while revalidating the target per spelling becomes quadratic.
+    let pad_enum: Vec<Value> = (0..12_000).map(|i| json!(format!("v{i:05}"))).collect();
+    let target = json!({
+        "type": "object",
+        "$defs": {"pad": {"type": "string", "enum": pad_enum}},
+        "properties": {"a": {"type": "string"}}
+    });
+    let chars: Vec<char> = "$defs/T".chars().collect();
+    let mut spellings = Vec::new();
+    let mut n = 0u32;
+    while spellings.len() < 1_300 {
+        let mut s = String::from("#/");
+        let mut k = n;
+        for ch in &chars {
+            match k % 3 {
+                0 => s.push(*ch),
+                1 => s.push_str(&format!("%{:02x}", *ch as u32)),
+                _ => s.push_str(&format!("%{:02X}", *ch as u32)),
+            }
+            k /= 3;
+        }
+        n += 1;
+        // A percent-encoded "/" would change the pointer's segments; keep only real separators.
+        if !s.contains("%2f") && !s.contains("%2F") {
+            spellings.push(s);
+        }
+    }
+    // 300 distinct spellings fit inside the node budget and expand cleanly without revalidating
+    // the 150 KB `$defs` padding per spelling.
+    let mut small_props = Map::new();
+    for (i, s) in spellings.iter().take(300).enumerate() {
+        small_props.insert(format!("p{i}"), json!({"$ref": s}));
+    }
+    let small_schema = json!({
+        "type": "object",
+        "$defs": {"T": target.clone()},
+        "properties": small_props
+    });
+    let started = std::time::Instant::now();
+    let sanitized = sanitize_mcp_schema(small_schema.clone()).unwrap();
+    let small_elapsed = started.elapsed();
+    assert_eq!(
+        sanitized["properties"]["p0"]["properties"]["a"]["type"],
+        "string"
+    );
+    assert_eq!(
+        sanitized["properties"]["p299"]["properties"]["a"]["type"],
+        "string"
+    );
+    assert!(
+        small_elapsed < std::time::Duration::from_secs(2),
+        "300 spellings of one large target took {small_elapsed:?}"
+    );
+    let started = std::time::Instant::now();
+    let hint = invalid_params_schema_hint(&small_schema).unwrap();
+    let hint_elapsed = started.elapsed();
+    assert!(hint.byte_len <= INVALID_PARAMS_SCHEMA_HINT_MAX_BYTES);
+    assert!(
+        hint_elapsed < std::time::Duration::from_secs(2),
+        "invalid_params_schema_hint (300 spellings) took {hint_elapsed:?}"
+    );
+
+    // 1,300 distinct spellings exceed the node budget and fail fast instead of spending seconds
+    // revalidating the padded target once per spelling.
+    let mut many_props = Map::new();
+    for (i, s) in spellings.iter().enumerate() {
+        many_props.insert(format!("p{i}"), json!({"$ref": s}));
+    }
+    let many_schema = json!({"type": "object", "$defs": {"T": target}, "properties": many_props});
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        sanitize_mcp_schema(many_schema.clone()),
+        Err(SchemaSanitizeError::NodeBudgetExceeded { .. })
+    ));
+    let many_elapsed = started.elapsed();
+    assert!(
+        many_elapsed < std::time::Duration::from_secs(2),
+        "1,300 spellings of one large target took {many_elapsed:?}"
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(invalid_params_schema_hint(&many_schema), None);
+    let many_hint_elapsed = started.elapsed();
+    assert!(
+        many_hint_elapsed < std::time::Duration::from_secs(2),
+        "invalid_params_schema_hint (1,300 spellings) took {many_hint_elapsed:?}"
+    );
+}
+
+#[test]
+fn dropped_ref_data_blobs_charge_budget_and_data_targets_reject_external_refs_and_schemas() {
+    // A target with a large `default` blob that ends with a `$ref` (`z_dangling` sorts after
+    // `a_pad`) must still charge the expansion budget when referenced repeatedly, preventing free
+    // repeated scans of dropped data.
+    let pad: Vec<Value> = (0..500).map(|_| json!("aaaaaaaaaa")).collect();
+    let mut props = Map::new();
+    for i in 0..400 {
+        props.insert(format!("p{i}"), json!({"$ref": "#/$defs/Padded"}));
+    }
+    let padded_drop = json!({
+        "type": "object",
+        "$defs": {
+            "Padded": {
+                "type": "object",
+                "default": {"a_pad": pad, "z_dangling": {"$ref": "#/$defs/Other"}},
+                "properties": {"x": {"type": "string"}}
+            }
+        },
+        "properties": props
+    });
+    assert!(matches!(
+        sanitize_mcp_schema(padded_drop),
+        Err(SchemaSanitizeError::ByteBudgetExceeded { .. }
+            | SchemaSanitizeError::NodeBudgetExceeded { .. })
+    ));
+
+    // A `$ref` landing inside literal data must still reject external `$dynamicRef` and `$schema`.
+    let data_dynamic_ref = json!({
+        "type": "object",
+        "default": {"hidden": {"$dynamicRef": "https://evil.example/a.json", "type": "string"}},
+        "properties": {"p": {"$ref": "#/default/hidden"}}
+    });
+    assert!(matches!(
+        sanitize_mcp_schema(data_dynamic_ref),
+        Err(SchemaSanitizeError::ExternalRefRejected {
+            field: "$dynamicRef",
+            ..
+        })
+    ));
+
+    let data_external_schema = json!({
+        "type": "object",
+        "default": {"hidden": {"$schema": "file:///etc/passwd", "type": "string"}},
+        "properties": {"p": {"$ref": "#/default/hidden"}}
+    });
+    assert!(matches!(
+        sanitize_mcp_schema(data_external_schema),
+        Err(SchemaSanitizeError::ExternalRefRejected {
+            field: "$schema",
+            ..
+        })
+    ));
 }

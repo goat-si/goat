@@ -773,3 +773,85 @@ fn a_skill_that_does_not_fit_is_left_out_whole_so_later_skills_still_load() {
         "{notice}"
     );
 }
+
+#[test]
+fn a_custom_skill_that_cannot_load_takes_no_room_from_builtins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let ws = tmp.path().join("ws");
+    let skills = GlobalSkills::for_data_dir(&data_dir);
+    for (name, marker) in [("long-a", "LONG_A_START"), ("long-b", "LONG_B_START")] {
+        write_skill(
+            &ws.join(".agents/skills"),
+            name,
+            &format!("{marker}\n{}", "x".repeat(30_000)),
+        );
+    }
+    let search_roots = discover_skill_roots(&data_dir, Some(&ws), None, true);
+    let ctx = TurnSkillContext {
+        disabled_global_skills: &[],
+        disabled_built_in_skills: &[],
+        search_roots: &search_roots,
+        discovered_roots: &[],
+        workspace_boundary: Some(&ws),
+    };
+    // Only one of the two over-long custom skills can ever fit, so the other must not shrink the
+    // built-in pool: all three built-ins and the first custom load, as on the baseline.
+    let rendered = skills.read_for_turn_with_roots(
+        &[
+            "phone-use".into(),
+            "goat-discipline".into(),
+            "goat-docs".into(),
+            "long-a".into(),
+            "long-b".into(),
+        ],
+        &ctx,
+        |_| true,
+    );
+    for name in ["phone-use", "goat-discipline", "goat-docs"] {
+        assert!(
+            builtin_block(&rendered, name).is_some(),
+            "{name} was dropped"
+        );
+    }
+    assert!(rendered.contains("LONG_A_START"));
+    assert!(!rendered.contains("LONG_B_START"));
+    assert!(rendered.encode_utf16().count() <= MAX_TOTAL);
+
+    // Three medium (15k) custom skills after the three built-ins: alone they would total ~45k,
+    // but after the 20k built-in floor only the first fits, so the unplaced second and third must
+    // not shrink the built-in pool and drop `goat-docs`.
+    for (name, marker) in [
+        ("med-a", "MED_A_START"),
+        ("med-b", "MED_B_START"),
+        ("med-c", "MED_C_START"),
+    ] {
+        write_skill(
+            &ws.join(".agents/skills"),
+            name,
+            &format!("{marker}\n{}", "y".repeat(15_000)),
+        );
+    }
+    let rendered_med = skills.read_for_turn_with_roots(
+        &[
+            "phone-use".into(),
+            "goat-discipline".into(),
+            "goat-docs".into(),
+            "med-a".into(),
+            "med-b".into(),
+            "med-c".into(),
+        ],
+        &ctx,
+        |_| true,
+    );
+    for name in ["phone-use", "goat-discipline", "goat-docs"] {
+        assert!(
+            builtin_block(&rendered_med, name).is_some(),
+            "{name} was dropped with three 15k custom skills"
+        );
+    }
+    assert!(rendered_med.contains("MED_A_START"));
+    assert!(!rendered_med.contains("MED_B_START"));
+    assert!(!rendered_med.contains("MED_C_START"));
+    assert!(rendered_med.encode_utf16().count() <= MAX_TOTAL);
+}

@@ -172,3 +172,24 @@ fn a_root_or_ancestor_swapped_for_a_symlink_after_the_check_is_not_followed() {
     // The real, symlink-free path still opens.
     assert!(open_confined_regular_file(&real_ws, &real_ws.join("AGENTS.md")).is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_traverse_only_ancestor_does_not_block_the_walk() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let gate = base.join("gate");
+    let ws = gate.join("ws");
+    fs::create_dir_all(&ws).unwrap();
+    fs::write(ws.join("AGENTS.md"), "behind a traverse-only folder\n").unwrap();
+    fs::set_permissions(&gate, fs::Permissions::from_mode(0o311)).unwrap();
+    let loaded = read_workspace_instruction_file(
+        &ws,
+        Path::new("AGENTS.md"),
+        WORKSPACE_INSTRUCTION_MAX_BYTES,
+    );
+    fs::set_permissions(&gate, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(loaded.unwrap().content, "behind a traverse-only folder\n");
+}
