@@ -187,6 +187,11 @@ pub struct DiffList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub restore_safety: Option<CheckpointRestoreSafety>,
+    /// The thread's latest `checkpoint_restore` / `checkpoint_redo` record: send it as
+    /// `checkpoint_redo`'s `redoId` to bring back the files from before (survives a reload).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub redo_id: Option<String>,
 }
 
 /// Answer to `vcs_patch`: the unified patch of the asked paths, cut at 10,000,000 bytes with v1's

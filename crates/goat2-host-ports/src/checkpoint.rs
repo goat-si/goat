@@ -93,6 +93,7 @@ pub async fn serve_diff(
                 message: Some(err.to_string()),
                 has_undo: None,
                 restore_safety: None,
+                redo_id: None,
             });
         }
     };
@@ -160,7 +161,9 @@ pub async fn serve_patch(
 }
 
 /// The `error` frame code for a thread folder that did not resolve.
-fn cwd_error_code(err: crate::worktree::wiring::WorktreeCwdError) -> (&'static str, String) {
+pub(crate) fn cwd_error_code(
+    err: crate::worktree::wiring::WorktreeCwdError,
+) -> (&'static str, String) {
     let code = match err {
         crate::worktree::wiring::WorktreeCwdError::NotResponding(_) => "workspace_not_responding",
         _ => "worktree_missing",

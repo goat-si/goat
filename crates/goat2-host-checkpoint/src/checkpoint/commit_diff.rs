@@ -79,6 +79,7 @@ impl CheckpointService {
             message: None,
             has_undo: None,
             restore_safety: None,
+            redo_id: None,
         };
         self.issue_range(thread, &list, true, root);
         Ok(list)

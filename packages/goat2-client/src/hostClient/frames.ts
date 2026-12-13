@@ -183,6 +183,8 @@ export abstract class HostClientFrames extends HostClientConnection {
       frame.type === "vcs_diff" ||
       frame.type === "vcs_patch" ||
       frame.type === "vcs_diff_file_contents" ||
+      frame.type === "checkpoint_restore" ||
+      frame.type === "checkpoint_redo" ||
       (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))
     ) {
       const reqId = frame.reqId;

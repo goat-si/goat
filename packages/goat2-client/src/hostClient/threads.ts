@@ -3,10 +3,10 @@
 import { acquireThreadWatch, attachmentUploadUrlAnswer, attachmentUploadUrlCommand, clearAllAgentCursors, clearBrowserOwners, clearThreadAgentCursors, closeThreadView, notifyThreadAgentCursor, planReadOlder, releaseThreadWatch, requestHistoryPage, requestVcs, subscribeAgentCursor, subscribeAgentCursorReset, subscribeBrowserOwners, subscribeThreadAgentCursor, threadAgentCursor, threadAgentCursors, uploadHttpBase, vcsAnswerValue, vcsRequestFrame, withThreadTarget, type AgentCursorRegistry, type BrowserOwnerRegistry, type ThreadTarget, type VcsAnswerValue, type VcsRequestInput, type VcsRequestType } from "../threadCommands.ts";
 import { dropToolOutput, emptyThread, expandFoldedTurn, foldedTurnsToLoad } from "../hostStore.ts";
 import type { CommandBody, FrameOf } from "../wire.ts";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, DiffFileContents, DiffList, DiffPatch, HostFrame, MachineRef, ThreadId } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, CheckpointRestoreAnswer, DiffFileContents, DiffList, DiffPatch, HostFrame, MachineRef, ThreadId } from "@goat2/contracts-rs";
 import { selectPrimaryDesktopAgentCursor } from "../agentCursor.ts";
 import { isRecoverableThreadViewError } from "../remoteThreadRecovery.ts";
-import { type AttachmentUploadUrlAnswer, type BrowserOwnerEvent } from "../threadCommands.ts";
+import { CHECKPOINT_RESTORE_REMOTE_MESSAGE, type AttachmentUploadUrlAnswer, type BrowserOwnerEvent } from "../threadCommands.ts";
 import { type AgentCursorFrameEvent, newId, CLOSED_THREADS_KEPT } from "../clientSharedTypes.ts";
 import { HostClientCommands } from "./commands.ts";
 import { readWithBusyRetry } from "../vcsReadGate.ts";
@@ -181,6 +181,21 @@ export abstract class HostClientThreads extends HostClientCommands {
 
   /** Full old/new text blobs of one file between two commits a `vcs_diff` answer named (`vcs_diff_file_contents`). */
   vcsDiffFileContents(input: VcsRequestInput<"vcs_diff_file_contents">): Promise<DiffFileContents> { return this.vcsRead("vcs_diff_file_contents", input); }
+
+  /** Plans (`dryRun: true`, writes nothing) or applies restoring a thread's files to a checkpoint (`checkpoint_restore`,
+   * part 2-02 §3.1). Served for this machine's threads; a thread on another machine is refused before anything is sent. */
+  checkpointRestore(input: VcsRequestInput<"checkpoint_restore">): Promise<CheckpointRestoreAnswer> { return this.checkpointRequest("checkpoint_restore", input); }
+
+  /** Brings back the files a checkpoint restore replaced (`checkpoint_redo`, part 2-02 §3.2); answers a new redoId. */
+  checkpointRedo(input: VcsRequestInput<"checkpoint_redo">): Promise<CheckpointRestoreAnswer> { return this.checkpointRequest("checkpoint_redo", input); }
+
+  /** host_status checkpointRestorePlan: this host answers checkpoint_restore and checkpoint_redo. */
+  checkpointRestorePlan(): boolean | null { return this.hostFlags.checkpointRestorePlanSupported; }
+
+  private checkpointRequest<T extends "checkpoint_restore" | "checkpoint_redo">(type: T, input: VcsRequestInput<T>): Promise<VcsAnswerValue<T>> {
+    if (this.resolveThreadTarget(input.threadId, undefined).machine) return Promise.reject(new Error(CHECKPOINT_RESTORE_REMOTE_MESSAGE));
+    return this.vcsRead(type, input);
+  }
 
   /** Every diff read waits its turn in the gate of the machine that serves it and is asked again while that machine
    * answers busy (#5672); each attempt is a new request, sent only if the connection is open then. */

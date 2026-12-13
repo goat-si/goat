@@ -9,6 +9,7 @@ import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { BrowserTabOwner } from "./BrowserTabOwner.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { ChannelAttentionEvent } from "./ChannelAttentionEvent.ts";
+import type { CheckpointRestoreAnswer } from "./CheckpointRestoreAnswer.ts";
 import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
 import type { CodeJoinRequest } from "./CodeJoinRequest.ts";
 import type { CommandError } from "./CommandError.ts";
@@ -165,6 +166,11 @@ remoteDeleteArchive?: boolean,
  * chat or fork there. A host before this field refuses both. Omitted when false.
  */
 remoteSideChatFork?: boolean,
+/**
+ * This host answers `checkpoint_restore` (dry-run plan and apply) and `checkpoint_redo`
+ * for its own threads (part 2-02 §3.1-3.2). Omitted when false.
+ */
+checkpointRestorePlan?: boolean,
 /**
  * This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to
  * that machine (a host before this field refuses the `machine` field). Omitted when false.
@@ -772,7 +778,7 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | {
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileContents, } | { "type": "git_action_progress",
+machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileContents, } | { "type": "checkpoint_restore", reqId: string, threadId: ThreadId, answer: CheckpointRestoreAnswer, } | { "type": "checkpoint_redo", reqId: string, threadId: ThreadId, answer: CheckpointRestoreAnswer, } | { "type": "git_action_progress",
 /**
  * Forwarded origin; absent for this host.
  */

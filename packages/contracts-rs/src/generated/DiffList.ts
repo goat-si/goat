@@ -40,4 +40,9 @@ hasUndo?: boolean,
 /**
  * External-edit safety summary for checkpoint restore on this thread's folder.
  */
-restoreSafety?: CheckpointRestoreSafety, };
+restoreSafety?: CheckpointRestoreSafety,
+/**
+ * The thread's latest `checkpoint_restore` / `checkpoint_redo` record: send it as
+ * `checkpoint_redo`'s `redoId` to bring back the files from before (survives a reload).
+ */
+redoId?: string, };

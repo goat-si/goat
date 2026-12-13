@@ -1,0 +1,47 @@
+{
+  "answer": {
+    "plan": {
+      "checkpointId": "turn:1",
+      "created": [
+        {
+          "path": "src/new.rs"
+        }
+      ],
+      "deleted": [
+        {
+          "path": "notes.md"
+        }
+      ],
+      "dirtyConflicts": [
+        "notes.md"
+      ],
+      "modified": [
+        {
+          "path": "src/a.rs"
+        },
+        {
+          "isBinary": true,
+          "path": "logo.png"
+        }
+      ],
+      "planHash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "restoreBlocked": {
+        "alternatives": [
+          "transcriptOnlyRewind",
+          "isolatedWorktreeFork"
+        ],
+        "conflictingThreadIds": [
+          "example"
+        ],
+        "message": "File restore needs an isolated worktree.",
+        "reason": "sharedWorkspace"
+      },
+      "targetCommit": "3333333333333333333333333333333333333333",
+      "unifiedDiff": "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-now\n+then\n"
+    },
+    "status": "planned"
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "checkpoint_restore"
+}

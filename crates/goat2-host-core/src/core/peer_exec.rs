@@ -10,10 +10,9 @@ use goat2_contracts::{LogEvent, ThreadCard, ThreadId};
 use serde_json::json;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult, ThreadWaitArgs};
-use crate::core::ChildOutcome;
-use crate::core::Host;
 use crate::core::actor::Msg;
 use crate::core::commands::ask;
+use crate::core::{ChildOutcome, Host};
 use goat2_host_ports::core::mcp_ops::{card_json, outside_client_for_caller};
 
 impl Host {

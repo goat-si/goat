@@ -325,6 +325,8 @@ pub(super) async fn host_status(
                         remote_thread_commands: true,
                         remote_delete_archive: true,
                         remote_side_chat_fork: true,
+                        // Part 2-02 §3.1-3.2: checkpoint_restore (dry-run plan, apply) and checkpoint_redo.
+                        checkpoint_restore_plan: host.checkpoints().is_some(),
                         remote_more_thread_commands: true,
                         remote_thread_workspace: true,
                         remote_remove_worktree: true,

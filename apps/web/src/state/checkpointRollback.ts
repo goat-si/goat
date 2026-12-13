@@ -60,6 +60,10 @@ export interface ThreadUndoState {
   readonly runMarker: string;
   /** Completed run count at rollback time when known by the caller. */
   readonly completedRunCount?: number;
+  /** checkpoint_restore record (part 2-02 §3.2): the strip's Undo and Redo send it as checkpoint_redo's redoId. */
+  readonly redoId?: string;
+  /** "restored": the strip offers Undo; "undone": the files from before the restore are back and it offers Redo. */
+  readonly redoPhase?: "restored" | "undone";
 }
 
 /**
@@ -580,6 +584,7 @@ function applyDiffListCheckpoints(
   }
   const hasUndo = readDiffListHasUndo(list);
   const restoreSafety = readDiffListRestoreSafety(list);
+  const redoId = typeof list.redoId === "string" && list.redoId.length > 0 ? list.redoId : null;
   store.setThreadCheckpoints(threadId, {
     turns: list.state === "not_repository" ? EMPTY_TURNS : (list.turns ?? EMPTY_TURNS),
     isGitRepo: list.state !== "not_repository",
@@ -588,7 +593,19 @@ function applyDiffListCheckpoints(
     hasUndo: hasUndo === true,
     restoreSafety,
   });
-  if (hasUndo === true) {
+  if (redoId !== null) {
+    // A checkpoint_restore record outlives a reload; the one this browser already shows keeps its label and phase.
+    const existing = store.undoByThread[threadId] ?? null;
+    if (existing?.redoId !== redoId && !store.dismissedUndoByThread[threadId]) {
+      store.setUndoAvailable(threadId, {
+        label: "",
+        durable: true,
+        runMarker: readClientThreadRunMarker(client, threadId),
+        redoId,
+        ...(completedRunCount !== undefined ? { completedRunCount } : {}),
+      });
+    }
+  } else if (hasUndo === true) {
     const existing = store.undoByThread[threadId] ?? null;
     const marker = readClientThreadRunMarker(client, threadId);
     const alreadyValid = isUndoStateValidForThread(existing, marker, completedRunCount);

@@ -2982,6 +2982,259 @@
       "description": "A turn checkpoint (v1 `CheckpointId`).",
       "type": "string"
     },
+    "CheckpointRestoreAlternative": {
+      "anyOf": [
+        {
+          "enum": [
+            "transcriptOnlyRewind",
+            "isolatedWorktreeFork"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CheckpointRestoreAnswer": {
+      "description": "Answer to [crate::ClientFrame::CheckpointRestore] and [crate::ClientFrame::CheckpointRedo].",
+      "oneOf": [
+        {
+          "description": "`dryRun: true`: the plan; nothing was written.",
+          "properties": {
+            "plan": {
+              "$ref": "#/$defs/CheckpointRestorePlan"
+            },
+            "status": {
+              "const": "planned",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "plan"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The files were restored. `redoId` brings back the state from before; `planHash` is the\napplied plan's (absent for a redo).",
+          "properties": {
+            "created": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "deleted": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modified": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "planHash": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "redoId": {
+              "type": "string"
+            },
+            "status": {
+              "const": "restored",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "redoId",
+            "created",
+            "modified",
+            "deleted"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Refused before any workspace file changed.",
+          "properties": {
+            "refusal": {
+              "$ref": "#/$defs/CheckpointRestoreRefusal"
+            },
+            "status": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "refusal"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CheckpointRestorePlan": {
+      "description": "What restoring a checkpoint would do to the working tree, computed without writing anything.",
+      "properties": {
+        "checkpointId": {
+          "description": "`turn:<n>` (`turn:0` is the thread start).",
+          "type": "string"
+        },
+        "created": {
+          "items": {
+            "$ref": "#/$defs/CheckpointRestorePlanFile"
+          },
+          "type": "array"
+        },
+        "deleted": {
+          "items": {
+            "$ref": "#/$defs/CheckpointRestorePlanFile"
+          },
+          "type": "array"
+        },
+        "dirtyConflicts": {
+          "description": "Plan paths edited outside GOAT since the thread's latest checkpoint or restore.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modified": {
+          "items": {
+            "$ref": "#/$defs/CheckpointRestorePlanFile"
+          },
+          "type": "array"
+        },
+        "planHash": {
+          "description": "SHA-256 (lower hex) of the plan and the working-tree state it was computed from; send it\nback as `expectedPlanHash` to apply exactly this plan.",
+          "type": "string"
+        },
+        "restoreBlocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointRestoreRefusal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The restore safety gate refuses applying this plan (shown as a warning on a dry run)."
+        },
+        "targetCommit": {
+          "description": "The checkpoint commit the files come from.",
+          "type": "string"
+        },
+        "unifiedDiff": {
+          "description": "Unified diff from the current files to the checkpoint's, text files only.",
+          "type": "string"
+        },
+        "unifiedDiffTruncated": {
+          "description": "`unifiedDiff` was cut (1 MiB in all, 256 KiB per file side).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "checkpointId",
+        "targetCommit",
+        "created",
+        "modified",
+        "deleted",
+        "unifiedDiff",
+        "planHash"
+      ],
+      "type": "object"
+    },
+    "CheckpointRestorePlanFile": {
+      "description": "One file of a restore plan, repository-relative.",
+      "properties": {
+        "isBinary": {
+          "description": "Either side holds a NUL byte in its first 8000 bytes: listed, never diffed.",
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "CheckpointRestoreRefusal": {
+      "description": "A structured refusal: the reason, a sentence for the person and what to do instead.",
+      "properties": {
+        "actualPlanHash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "alternatives": {
+          "items": {
+            "$ref": "#/$defs/CheckpointRestoreAlternative"
+          },
+          "type": "array"
+        },
+        "conflictingPaths": {
+          "description": "Repository-relative paths (`redoConflict`), at most 50.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "conflictingThreadIds": {
+          "description": "Threads whose folders overlap this thread's worktree (`sharedWorkspace`), at most 20.",
+          "items": {
+            "$ref": "#/$defs/ThreadId"
+          },
+          "type": "array"
+        },
+        "expectedPlanHash": {
+          "description": "`stalePlan`: the hash the caller sent and the fresh plan's hash.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/CheckpointRestoreRefusalReason"
+        }
+      },
+      "required": [
+        "reason",
+        "message"
+      ],
+      "type": "object"
+    },
+    "CheckpointRestoreRefusalReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "notIsolatedWorktree",
+            "sharedWorkspace",
+            "busy",
+            "stalePlan",
+            "planTooLarge",
+            "redoUnavailable",
+            "redoConflict",
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "CheckpointRestoreSafety": {
       "description": "Shared-folder external edit conflict summary for checkpoint rollback.",
       "properties": {
@@ -6470,6 +6723,13 @@
           ]
         },
         "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "redoId": {
+          "description": "The thread's latest `checkpoint_restore` / `checkpoint_redo` record: send it as\n`checkpoint_redo`'s `redoId` to bring back the files from before (survives a reload).",
           "type": [
             "string",
             "null"
@@ -35591,6 +35851,10 @@
           "description": "True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows\n(`list_bot_work`, `bot_work_changed`). Omitted when false.",
           "type": "boolean"
         },
+        "checkpointRestorePlan": {
+          "description": "This host answers `checkpoint_restore` (dry-run plan and apply) and `checkpoint_redo`\nfor its own threads (part 2-02 §3.1-3.2). Omitted when false.",
+          "type": "boolean"
+        },
         "checkpointRevertMarkers": {
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
@@ -37217,6 +37481,56 @@
         "reqId",
         "threadId",
         "contents"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::CheckpointRestore].",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/CheckpointRestoreAnswer"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "checkpoint_restore",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "answer"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::CheckpointRedo].",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/CheckpointRestoreAnswer"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "checkpoint_redo",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "answer"
       ],
       "type": "object"
     },

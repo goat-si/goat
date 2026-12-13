@@ -131,6 +131,8 @@ impl CheckpointService {
             let path = Path::new(cwd);
             restore::archive_and_delete_undo_ref(path, &undo_ref(thread.as_str())).await;
             restore::delete_undo_ref(path, &restored_ref(thread.as_str())).await;
+            // A checkpoint restore's redo record cannot bring back files over the new turn's edits.
+            restore::delete_undo_ref(path, &redo_ref(thread.as_str())).await;
         }
         let start = self.settle_and_baseline(thread, cwd, &previous).await;
         // The run's turn is reserved as it starts (a file write, no git): a run that never reaches
@@ -271,6 +273,7 @@ impl CheckpointService {
         // cannot silently overwrite the new turn's edits, while keeping the commit in a rescue ref.
         restore::archive_and_delete_undo_ref(cwd, &undo_ref(thread.as_str())).await;
         restore::delete_undo_ref(cwd, &restored_ref(thread.as_str())).await;
+        restore::delete_undo_ref(cwd, &redo_ref(thread.as_str())).await;
         self.live_snapshots
             .lock()
             .unwrap_or_else(|e| e.into_inner())

@@ -1192,6 +1192,22 @@ export const client_frame__change_thread_workspace = {
   }
 } satisfies ClientFrame;
 
+export const client_frame__checkpoint_redo = {
+  "redoId": "2222222222222222222222222222222222222222",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "checkpoint_redo"
+} satisfies ClientFrame;
+
+export const client_frame__checkpoint_restore = {
+  "checkpointId": "turn:1",
+  "dryRun": false,
+  "expectedPlanHash": "1111111111111111111111111111111111111111111111111111111111111111",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "checkpoint_restore"
+} satisfies ClientFrame;
+
 export const client_frame__clear_session = {
   "clientRequestId": "cli-clear-1",
   "reason": "user_clear",
@@ -5998,6 +6014,67 @@ export const host_frame__cards_reset_machine = {
   "reason": "epoch_changed",
   "subId": "example",
   "type": "cards_reset"
+} satisfies HostFrame;
+
+export const host_frame__checkpoint_redo = {
+  "answer": {
+    "created": 1,
+    "deleted": 0,
+    "modified": 2,
+    "redoId": "4444444444444444444444444444444444444444",
+    "status": "restored"
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "checkpoint_redo"
+} satisfies HostFrame;
+
+export const host_frame__checkpoint_restore = {
+  "answer": {
+    "plan": {
+      "checkpointId": "turn:1",
+      "created": [
+        {
+          "path": "src/new.rs"
+        }
+      ],
+      "deleted": [
+        {
+          "path": "notes.md"
+        }
+      ],
+      "dirtyConflicts": [
+        "notes.md"
+      ],
+      "modified": [
+        {
+          "path": "src/a.rs"
+        },
+        {
+          "isBinary": true,
+          "path": "logo.png"
+        }
+      ],
+      "planHash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "restoreBlocked": {
+        "alternatives": [
+          "transcriptOnlyRewind",
+          "isolatedWorktreeFork"
+        ],
+        "conflictingThreadIds": [
+          "example"
+        ],
+        "message": "File restore needs an isolated worktree.",
+        "reason": "sharedWorkspace"
+      },
+      "targetCommit": "3333333333333333333333333333333333333333",
+      "unifiedDiff": "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-now\n+then\n"
+    },
+    "status": "planned"
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "checkpoint_restore"
 } satisfies HostFrame;
 
 export const host_frame__close_permission_guide = {
