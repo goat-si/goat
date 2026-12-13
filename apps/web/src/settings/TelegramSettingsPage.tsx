@@ -9,6 +9,7 @@ import { Button, ErrorLine, FAINT, INK, MUTED, text } from "../providers/ui.tsx"
 import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import {
   CHANNEL_PAGE_SCOPED_STYLES,
+  ChannelByobConnectionsList,
   ChannelCapabilityNote,
   ChannelConnectionCard,
   ChannelDisclosure,
@@ -56,7 +57,14 @@ export function TelegramSettingsPage({
 }: TelegramSettingsPageProps): ReactNode {
   const t = useWebT();
   const idPrefix = useId();
-  const byobConnection = connections.find((c) => c.mode === "byob") ?? null;
+  const byobConnections = connections.filter((c) => c.mode === "byob");
+  const [editingByobId, setEditingByobId] = useState<string | null>(
+    () => byobConnections[0]?.connectionId ?? null,
+  );
+  const byobConnection =
+    editingByobId !== null
+      ? byobConnections.find((c) => c.connectionId === editingByobId) ?? null
+      : null;
 
   const [startingLink, setStartingLink] = useState(false);
   const [pendingLink, setPendingLink] = useState<ChannelOAuthStartResult | null>(null);
@@ -64,7 +72,11 @@ export function TelegramSettingsPage({
   const [linkError, setLinkError] = useState<string | null>(null);
   const [pageStatus, setPageStatus] = useState<string | null>(null);
 
-  const [byobOpen, setByobOpen] = useState<boolean>(() => byobConnection !== null);
+  const [managedBotOpen, setManagedBotOpen] = useState(false);
+  const [managedBotName, setManagedBotName] = useState("");
+  const [managedBotUsername, setManagedBotUsername] = useState("");
+
+  const [byobOpen, setByobOpen] = useState<boolean>(() => byobConnections.length > 0);
   const [botToken, setBotToken] = useState("");
   const [revealToken, setRevealToken] = useState(false);
   const [savingByob, setSavingByob] = useState(false);
@@ -144,6 +156,7 @@ export function TelegramSettingsPage({
         },
       });
       onUpsertConnection(snapshot.connection);
+      setEditingByobId(snapshot.connection.connectionId);
       setBotToken("");
       setRevealToken(false);
       setByobFeedback(t("settings.channels.credentials.saved"));
@@ -286,12 +299,123 @@ export function TelegramSettingsPage({
             </section>
 
             <ChannelDisclosure
+              title={t("settings.channels.telegram.managedBotTitle")}
+              hint={t("settings.channels.telegram.managedBotHint")}
+              open={managedBotOpen}
+              onToggle={() => setManagedBotOpen((o) => !o)}
+              dataAttr="telegram-managed-bot"
+            >
+              <p style={{ ...text(12, MUTED), margin: 0 }}>
+                {t("settings.channels.telegram.managedBotDescription", { handle: activeHandle })}
+              </p>
+              <div style={colGap(6)}>
+                <label htmlFor={`${idPrefix}-telegram-managed-name`} style={text(13, INK, 500)}>
+                  {t("settings.channels.telegram.managedBotNameLabel")}
+                </label>
+                <input
+                  id={`${idPrefix}-telegram-managed-name`}
+                  data-telegram-managed-bot-name=""
+                  type="text"
+                  autoComplete="off"
+                  disabled={startingLink || completingLink}
+                  value={managedBotName}
+                  placeholder={t("settings.channels.telegram.managedBotNamePlaceholder")}
+                  onChange={(e) => setManagedBotName(e.target.value)}
+                  style={inputStyle(startingLink || completingLink)}
+                />
+              </div>
+              <div style={colGap(6)}>
+                <label htmlFor={`${idPrefix}-telegram-managed-username`} style={text(13, INK, 500)}>
+                  {t("settings.channels.telegram.managedBotUsernameLabel")}
+                </label>
+                <input
+                  id={`${idPrefix}-telegram-managed-username`}
+                  data-telegram-managed-bot-username=""
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={startingLink || completingLink}
+                  value={managedBotUsername}
+                  placeholder={t("settings.channels.telegram.managedBotUsernamePlaceholder")}
+                  onChange={(e) => setManagedBotUsername(e.target.value)}
+                  style={{ ...inputStyle(startingLink || completingLink), fontFamily: MONO }}
+                />
+              </div>
+              <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                <ChannelPrimaryButton
+                  disabled={startingLink || completingLink}
+                  onClick={() => void startDeepLink()}
+                  dataAttr={{ "data-telegram-managed-bot-launch": "" }}
+                >
+                  {startingLink
+                    ? t("settings.channels.telegram.connectingCta")
+                    : t("settings.channels.telegram.managedBotCta")}
+                </ChannelPrimaryButton>
+              </div>
+            </ChannelDisclosure>
+
+            <ChannelDisclosure
               title={t("settings.channels.telegram.byobTitle")}
               hint={t("settings.channels.telegram.byobHint")}
               open={byobOpen}
               onToggle={() => setByobOpen((o) => !o)}
               dataAttr="telegram-byob"
             >
+              <ChannelByobConnectionsList
+                platform="telegram"
+                connections={byobConnections}
+                selectedConnectionId={byobConnection?.connectionId ?? null}
+                disabled={savingByob}
+                onSelectEdit={(connectionId) => {
+                  setEditingByobId(connectionId);
+                  setBotToken("");
+                  setRevealToken(false);
+                  setByobError(null);
+                  setByobFeedback(null);
+                  setConfirmClearByob(false);
+                }}
+                onAddAnother={() => {
+                  setEditingByobId(null);
+                  setBotToken("");
+                  setRevealToken(false);
+                  setByobError(null);
+                  setByobFeedback(null);
+                  setConfirmClearByob(false);
+                }}
+                onRemove={async (connectionId) => {
+                  const res = await port.removeConnection("telegram", connectionId);
+                  onRemoveConnection(connectionId);
+                  if (editingByobId === connectionId) setEditingByobId(null);
+                  setByobFeedback(res.remoteRevokeWarning || t("settings.channels.actions.removed"));
+                }}
+              />
+
+              {byobConnections.length > 0 ? (
+                <div data-telegram-byob-mode={byobConnection ? "edit" : "add"} style={rowBetween}>
+                  <span style={text(12, INK, 500)}>
+                    {byobConnection
+                      ? t("settings.channels.byob.editingBanner", {
+                          name: byobConnection.displayName || byobConnection.botHandle || byobConnection.connectionId,
+                        })
+                      : t("settings.channels.byob.addingBanner")}
+                  </span>
+                  {byobConnection ? (
+                    <button
+                      type="button"
+                      disabled={savingByob}
+                      onClick={() => {
+                        setEditingByobId(null);
+                        setBotToken("");
+                        setRevealToken(false);
+                        setConfirmClearByob(false);
+                      }}
+                      style={SECONDARY_BUTTON}
+                    >
+                      {t("settings.channels.byob.cancelEdit")}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
               <ol
                 data-telegram-botfather-steps=""
                 style={{

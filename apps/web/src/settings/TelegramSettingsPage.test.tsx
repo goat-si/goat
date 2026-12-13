@@ -174,4 +174,51 @@ describe("TelegramSettingsPage", () => {
     );
     expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "tg-byob-1", mode: "byob" }));
   });
+
+  it("supports multiple BYOB Telegram bots via Add another bot and renders Bot API 9.6 Managed Bots section", async () => {
+    setWebLocaleForTest("en");
+    const port = makePort({
+      configureByob: vi.fn(async (input) => ({
+        connection: telegramConn({
+          connectionId: input.connectionId ?? "tg-byob-2",
+          mode: "byob",
+          displayName: "@second_goat_bot",
+          botHandle: "@second_goat_bot",
+        }),
+        linkedUsers: [],
+      })),
+    });
+    const onUpsert = vi.fn();
+    const host = await mount(
+      createElement(TelegramSettingsPage, {
+        port,
+        connections: [
+          telegramConn({ connectionId: "tg-byob-1", mode: "byob", displayName: "@first_goat_bot" }),
+        ],
+        onUpsertConnection: onUpsert,
+        onRemoveConnection: vi.fn(),
+      }),
+    );
+
+    // Managed Bots (Bot API 9.6) disclosure
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('[data-channel-disclosure-toggle="telegram-managed-bot"]')?.click(),
+    );
+    expect(host.querySelector('[data-telegram-managed-bot-name]')).not.toBeNull();
+    expect(host.querySelector('[data-telegram-managed-bot-username]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-telegram-managed-bot-launch]')?.click());
+    expect(port.startOAuth).toHaveBeenCalledWith(expect.objectContaining({ platform: "telegram", clientSurface: "web" }));
+
+    // Add another BYOB bot omits connectionId
+    expect(host.querySelector('[data-byob-connection-row="tg-byob-1"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-byob-add-another="telegram"]')?.click());
+    const tokenInput = host.querySelector<HTMLInputElement>('[data-telegram-byob-token]');
+    if (tokenInput) await act(async () => setInputValue(tokenInput, "987654321:SECOND_fake_token"));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-telegram-byob-save]')?.click());
+
+    const callArg = (port.configureByob as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(callArg.platform).toBe("telegram");
+    expect(callArg.connectionId).toBeUndefined();
+    expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "tg-byob-2" }));
+  });
 });

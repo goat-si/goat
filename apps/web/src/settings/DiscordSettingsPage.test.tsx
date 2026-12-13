@@ -254,4 +254,44 @@ describe("DiscordSettingsPage", () => {
       Object.defineProperty(window, "location", { configurable: true, value: origLocation });
     }
   });
+
+  it("supports adding multiple BYOB Discord bots by omitting connectionId via Add another bot", async () => {
+    setWebLocaleForTest("en");
+    const port = makePort({
+      configureByob: vi.fn(async (input) => ({
+        connection: discordConn({
+          connectionId: input.connectionId ?? "discord-byob-2",
+          mode: "byob",
+          displayName: "Second Discord Bot",
+          botHandle: "SecondBot#0002",
+        }),
+        linkedUsers: [],
+      })),
+    });
+    const onUpsert = vi.fn();
+    const host = await mount(
+      createElement(DiscordSettingsPage, {
+        port,
+        connections: [
+          discordConn({ connectionId: "discord-byob-1", mode: "byob", displayName: "First Discord Bot" }),
+        ],
+        onUpsertConnection: onUpsert,
+        onRemoveConnection: vi.fn(),
+      }),
+    );
+
+    // Existing BYOB bot is listed; click "Add another bot" to omit connectionId
+    expect(host.querySelector('[data-byob-connection-row="discord-byob-1"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-byob-add-another="discord"]')?.click());
+    expect(host.querySelector('[data-discord-byob-mode]')?.getAttribute("data-discord-byob-mode")).toBe("add");
+
+    const tokenInput = host.querySelector<HTMLInputElement>('[data-discord-byob-token]');
+    if (tokenInput) await act(async () => setInputValue(tokenInput, "second_discord_bot_token_123456"));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-discord-byob-save]')?.click());
+
+    const callArg = (port.configureByob as ReturnType<typeof vi.fn>).mock.calls[0]?.[0];
+    expect(callArg.platform).toBe("discord");
+    expect(callArg.connectionId).toBeUndefined();
+    expect(onUpsert).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "discord-byob-2" }));
+  });
 });

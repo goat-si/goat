@@ -869,4 +869,110 @@ describe("Pre-parse webhook cryptographic verification & 0 B egress outbound rel
       expect(ctx.db.pendingWebhookDeliveries.size).toBe(0);
     }
   });
+
+  it("supports Telegram Bot API 9.6 Managed Bots: KeyboardButtonRequestManagedBot, managed_bot webhook, and getManagedBotToken", async () => {
+    const ctx = await createBridgeTestContext();
+
+    await claimChannelBinding(ctx.db, "telegram", "778899", "acct_mb", "node_mb", "conn_mb", ctx.nowSec);
+
+    const tok = await ctx.mintHostToken({ accountId: "acct_mb", sub: "acct_mb", nodeId: "node_mb" });
+    expect((await connectHostWs(ctx, tok)).status).toBe(200);
+
+    // 1. Outbound sendMessage with KeyboardButtonRequestManagedBot markup via managed_bot_request
+    let seenSendBody: Record<string, unknown> | null = null;
+    let seenGetTokenBody: Record<string, unknown> | null = null;
+    ctx.setFetchMock(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (url.endsWith("/sendMessage")) {
+        seenSendBody = body;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 901 } }), { status: 200 });
+      }
+      if (url.endsWith("/getManagedBotToken")) {
+        seenGetTokenBody = body;
+        if (body["user_id"] === 987654) {
+          return new Response(JSON.stringify({ ok: true, result: "987654:MANAGED_SECRET_TOKEN" }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            description: `Bad Request: invalid managed bot for ${ctx.env.TELEGRAM_BOT_TOKEN}`,
+          }),
+          { status: 400 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+
+    const sendRes = await postAuthedJson(ctx, "/v1/channels/telegram/send", tok, {
+      chatId: "778899",
+      method: "sendMessage",
+      payload: {
+        text: "Create your bot:",
+        managed_bot_request: {
+          request_id: 17,
+          button_text: "Create My GOAT Bot",
+          suggested_name: "My GOAT Bot",
+          suggested_username: "my_goat_managed_bot",
+        },
+      },
+    });
+    expect(sendRes.status).toBe(200);
+    expect(seenSendBody).toMatchObject({
+      chat_id: "778899",
+      reply_markup: {
+        keyboard: [
+          [
+            {
+              text: "Create My GOAT Bot",
+              request_managed_bot: {
+                request_id: 17,
+                suggested_name: "My GOAT Bot",
+                suggested_username: "my_goat_managed_bot",
+              },
+            },
+          ],
+        ],
+      },
+    });
+
+    // 2. Inbound Telegram `managed_bot` update delivers normalized `managed_bot_created` event to host
+    const mbWebhookRes = await postTelegramWebhook(ctx, {
+      update_id: 8801,
+      managed_bot: {
+        user: { id: 778899, is_bot: false, first_name: "Jun", username: "jun" },
+        bot: { id: 987654, is_bot: true, first_name: "My GOAT Bot", username: "my_goat_managed_bot" },
+      },
+    });
+    expect(mbWebhookRes.status).toBe(200);
+    const ws = ctx.hubs.clientSockets.get("node_mb")?.[0];
+    const createdFrame = ws?.receivedFrames.find(
+      (f) => f.type === "inbound_event" && f.event.kind === "managed_bot_created",
+    );
+    expect(createdFrame).toBeDefined();
+    if (createdFrame?.type === "inbound_event") {
+      expect(createdFrame.event.managedBotId).toBe("987654");
+      expect(createdFrame.event.managedBotUsername).toBe("my_goat_managed_bot");
+    }
+
+    // 3. Outbound getManagedBotToken retrieves token without leaking manager token on error
+    const tokRes = await postAuthedJson(ctx, "/v1/channels/telegram/send", tok, {
+      chatId: "778899",
+      method: "getManagedBotToken",
+      payload: { user_id: 987654 },
+    });
+    expect(tokRes.status).toBe(200);
+    expect(seenGetTokenBody).toEqual({ user_id: 987654 });
+    expect(await tokRes.json()).toEqual({ ok: true, botToken: "987654:MANAGED_SECRET_TOKEN" });
+
+    const errRes = await postAuthedJson(ctx, "/v1/channels/telegram/send", tok, {
+      chatId: "778899",
+      method: "getManagedBotToken",
+      payload: { user_id: 111111 },
+    });
+    expect(errRes.status).toBe(400);
+    const errJson = (await errRes.json()) as { detail: string };
+    expect(errJson.detail).not.toContain(ctx.env.TELEGRAM_BOT_TOKEN ?? "NEVER");
+    expect(errJson.detail).toContain("[REDACTED]");
+  });
 });

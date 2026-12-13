@@ -22,7 +22,7 @@ const DISABLED: Goat2BotChannelOpResult = {
 const LOCAL_UI_ONLY: Goat2BotChannelOpResult = {
   ok: false,
   reason: "local_ui_only",
-  message: "BYOB credentials, Disconnect, and Remove stay in the GOAT desktop app: Settings › Channels.",
+  message: "Disconnect and Remove stay in the GOAT desktop app: Settings › Channels.",
 };
 
 const UNKNOWN: Goat2BotChannelOpResult = {

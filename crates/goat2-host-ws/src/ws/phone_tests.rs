@@ -229,6 +229,15 @@ fn phone_bot_channel_ops_enforce_read_write_and_local_ui_only() {
             json!({ "op": "update_routing", "platform": "slack", "connectionId": "s1", "enabled": true }),
             "settings:write",
         ),
+        (
+            json!({
+                "op": "configure_byob",
+                "platform": "discord",
+                "enabled": true,
+                "credentials": { "botToken": "secret-bot-token" }
+            }),
+            "settings:write",
+        ),
     ];
     let every_scope: Vec<&str> = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.to_vec();
     for (request, scope) in scoped {
@@ -253,12 +262,6 @@ fn phone_bot_channel_ops_enforce_read_write_and_local_ui_only() {
     }
 
     for local_only in [
-        json!({
-            "op": "configure_byob",
-            "platform": "discord",
-            "enabled": true,
-            "credentials": { "botToken": "secret-bot-token" }
-        }),
         json!({ "op": "disconnect", "platform": "telegram", "connectionId": "t1" }),
         json!({ "op": "remove_connection", "platform": "slack", "connectionId": "s1" }),
     ] {

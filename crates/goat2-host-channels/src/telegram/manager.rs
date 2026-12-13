@@ -382,6 +382,45 @@ impl TelegramChannelManager {
         self.build_public_config(&stored)
     }
 
+    /// Bot API 9.6 Managed Bots flow: retrieves the newly created managed bot's token via
+    /// `getManagedBotToken` using the manager bot token, validates it with `getMe`, and persists
+    /// it as an independent BYOB connection (never logging or exposing either token on error).
+    pub async fn provision_managed_bot(
+        &self,
+        manager_bot_token: &str,
+        managed_bot_user_id: i64,
+        connection_id: Option<String>,
+    ) -> Result<ChannelConnectionConfig, TelegramManagerError> {
+        let managed_token = self
+            .api
+            .get_managed_bot_token(manager_bot_token, managed_bot_user_id)
+            .await
+            .map_err(|err| {
+                TelegramManagerError::InvalidToken(redact_telegram_error(
+                    &err.to_string(),
+                    &[manager_bot_token],
+                ))
+            })?;
+        self.configure_byob(TelegramConfigureByobRequest {
+            connection_id,
+            enabled: true,
+            auth_mode: None,
+            unlinked_runtime_mode_ceiling: None,
+            channel_scope: None,
+            allowed_scope_ids: None,
+            bot_bindings: None,
+            credentials: Some(goat2_contracts::ChannelCredentialsInput {
+                app_token: None,
+                bot_token: Some(goat2_contracts::SecretPlaintext::new(managed_token)),
+                signing_secret: None,
+                user_token: None,
+                public_key: None,
+                clear_credentials: false,
+            }),
+        })
+        .await
+    }
+
     /// Completes 1-Click Deep-Link Managed onboarding (`mode = OAuthManaged`, 0 local bot token).
     pub fn complete_deeplink_managed(
         &self,

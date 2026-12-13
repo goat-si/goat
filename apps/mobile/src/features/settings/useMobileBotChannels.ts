@@ -65,7 +65,7 @@ const UNREACHABLE: Goat2BotChannelOpResult = {
 const LOCAL_UI_ONLY_OP: Goat2BotChannelOpResult = {
   ok: false,
   reason: "local_ui_only",
-  message: "BYOB credentials, Disconnect, and Remove stay in the GOAT desktop app: Settings › Channels.",
+  message: "Disconnect and Remove stay in the GOAT desktop app: Settings › Channels.",
 };
 
 function asBotChannelOpResult(value: unknown): Goat2BotChannelOpResult {
