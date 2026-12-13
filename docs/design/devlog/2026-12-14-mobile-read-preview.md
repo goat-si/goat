@@ -70,3 +70,34 @@ the failure. Restoring just the three old thread runtime files from the base
 with that stronger test reproduced both missing buttons (2 failed, 2 passed).
 With the change all four render tests passed. Targeted file, stream isolation,
 mapper, compiler and locale tests passed (8 files, 2,061 tests).
+
+## Independent checks and follow-up
+
+Both C reviewers passed `3c7f637ef89abfaf5f7bb20830408d86cf53dce8`
+with no blockers. Astra identified two P2 cases. A ZIP document with an
+omitted closing head tag returned “No preview for this file” instead of
+its body. The new regression failed before the fix and passed afterwards.
+The direct streaming-to-completed test also confirms that Read follows
+each platform's existing Copy footer timing. RN has a settling guard,
+the native-backed footer appears on completion. Neither loads the reader
+until a tap. No timing change or new timer was added to the runtime.
+
+On `d94f83a3f3bf903fcb7ce4f39498afb50ba40e43`:
+
+- `pnpm --filter @goat/mobile test --maxWorkers=2 ZipArchiveView.test.tsx ThreadFeed.render-isolation.test.tsx` passed 13 tests. Mobile typecheck passed.
+- `pnpm --filter @goat/mobile test --maxWorkers=6` ran 1,097 files.
+  10,205 tests passed, one skipped and two failed. The full run was red.
+- `pnpm --filter @goat/mobile test --maxWorkers=2 freezeGuard.test.ts withAndroidReleasePerf.test.mjs`
+  ran on identical working files to the pinned baseline and again after
+  restoring the implementation (verified clean). Both runs passed 12 and
+  failed one. Expo image decoding failed only in the full run. The Android
+  release plugin passed both isolated runs. The failure at
+  `apps/mobile/src/freezeGuard.test.ts:282` reproduced on both revisions
+  for six GoatLiveAudioModule entries (capture, speak and stop on iOS and
+  Android). The voice lane owns that code and its review inventory.
+- `git merge-tree --write-tree HEAD 4cf4c2637212b712666f0bd21b5f79699e23c8aa`
+  returned a clean tree, `88cb2d338ac1da47eecf834518b8533b736cd5ad`.
+  No files in the native feed module changed.
+
+NOT RUN: Device frame-rate profiling. The tests verify mount timing and
+row isolation. The coordinator owns paired Release Hermes screenshots.
