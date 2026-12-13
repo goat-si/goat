@@ -881,6 +881,9 @@ pub struct DeviceDescriptor {
     pub locked: Option<bool>,
     pub orientation: Orientation,
     pub scale_factor: f64,
+    /// True when `scale_factor` was estimated by a bridge/driver fallback rather than measured.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scale_factor_estimated: bool,
 }
 
 /// Authoritative device lock-state report (`Unknown` is explicit, never faked).

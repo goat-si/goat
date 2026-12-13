@@ -443,24 +443,39 @@ async fn phone_batch_emits_per_step_cursor_updates_after_preflight() {
         7,
     );
 
-    {
-        let _outer = phases.track_with_action(&target_ref, CallKey::Num(7), None);
-        let reply = engine
-            .call(
-                test_ctx(Some(binding.clone()), Some(hook)),
-                PhoneMethod::PhoneBatch,
-                json!({
-                    "steps": [
-                        { "method": "observe", "args": {} },
-                        { "method": "tap", "args": { "ref": "@e1" } },
-                        { "method": "swipe", "args": { "startX": 195.0, "startY": 600.0, "endX": 195.0, "endY": 200.0 } }
-                    ]
-                }),
-            )
-            .await
-            .expect("batch");
-        assert_eq!(reply.value["completedSteps"], json!(3));
-    }
+    // A batch that fails preflight (`stopOnFailure: false`) must emit ZERO cursor events.
+    let preflight_err = engine
+        .call(
+            test_ctx(Some(binding.clone()), Some(hook.clone())),
+            PhoneMethod::PhoneBatch,
+            json!({
+                "stopOnFailure": false,
+                "steps": [{ "method": "observe", "args": {} }]
+            }),
+        )
+        .await
+        .expect_err("stopOnFailure: false rejected");
+    assert_eq!(preflight_err.code(), "invalid_argument");
+    assert!(
+        drain_events(&log).is_empty(),
+        "failed batch preflight must not emit any cursor events"
+    );
+
+    let reply = engine
+        .call(
+            test_ctx(Some(binding.clone()), Some(hook)),
+            PhoneMethod::PhoneBatch,
+            json!({
+                "steps": [
+                    { "method": "observe", "args": {} },
+                    { "method": "tap", "args": { "ref": "@e1" } },
+                    { "method": "swipe", "args": { "startX": 195.0, "startY": 600.0, "endX": 195.0, "endY": 200.0 } }
+                ]
+            }),
+        )
+        .await
+        .expect("batch");
+    assert_eq!(reply.value["completedSteps"], json!(3));
 
     let events = drain_events(&log);
     assert!(
@@ -539,5 +554,145 @@ fn targetless_emergency_stop_pauses_all_phone_targets_and_turn_change_clears_cac
         hide_events
             .iter()
             .all(|e| e.snapshot.phase == AgentCursorPhase::Yielded)
+    );
+}
+
+#[tokio::test]
+async fn real_bind_with_estimated_scale_rejects_png_ihdr_fallback() {
+    let driver = Arc::new(MockPhoneDriver::new("IOS-EST-REAL"));
+    driver.set_locked(false);
+    driver.set_scale_factor_estimated(true);
+    let adapter = Arc::new(Goat2PhoneAdapter::with_mock(driver));
+    let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
+
+    let bind_reply = engine
+        .call(test_ctx(None, None), PhoneMethod::PhoneBind, json!({}))
+        .await
+        .expect("bind");
+    assert_eq!(
+        bind_reply.value["device"]["scaleFactorEstimated"],
+        json!(true)
+    );
+
+    let mut cache = PhoneCursorCache::default();
+    cache.record_bind("IOS-EST-REAL", &bind_reply.value);
+    let png = AppImage {
+        image_ref: "img-est".to_owned(),
+        mime_type: "image/png",
+        bytes: make_png_bytes(1179, 2556),
+    };
+    let obs_without_viewport = json!({
+        "snapshotId": "s-est",
+        "platform": "physical_ios",
+        "orientation": "portrait",
+        "locked": false,
+        "secureScreenDetected": false,
+        "privacyCurtainActive": false,
+        "elements": []
+    });
+    assert_eq!(
+        cache.ingest_observe("IOS-EST-REAL", &obs_without_viewport, Some(&png)),
+        ObservePrivacyOutcome::Clean
+    );
+    assert_eq!(
+        cache.viewport("IOS-EST-REAL"),
+        None,
+        "estimated scaleFactor from DeviceDescriptor must keep PNG IHDR fallback positionless"
+    );
+}
+
+#[test]
+fn secure_screen_refusals_unclean_observe_and_batch_privacy_latch_fail_closed() {
+    for code in [
+        "secure_screen_detected",
+        "secure_screen_active",
+        "secure_element_blocked",
+        "secure_field_requires_fill_secret",
+        "wait_inconclusive",
+    ] {
+        assert_eq!(
+            hide_reason_for_error_code(code),
+            Some((CursorHideReason::Private, true)),
+            "expected Private+purge for {code}"
+        );
+    }
+
+    // Non-action calls (PhoneBatch, PhoneDescribe, PhoneClaimControl, PhoneBind) never take
+    // pre-dispatch track_with_action guards, so they cannot revive a hidden cursor.
+    for method in [
+        PhoneMethod::PhoneBatch,
+        PhoneMethod::PhoneDescribe,
+        PhoneMethod::PhoneClaimControl,
+        PhoneMethod::PhoneBind,
+    ] {
+        assert_eq!(phone_call_action(method), None);
+    }
+
+    // In-batch Unclean observe (locked: null) pauses with Private AND latches privacy_hidden
+    // so a subsequent non-observe batch step does NOT revive the cursor until a clean observe.
+    let (phases, log) = test_phases();
+    let bindings = Arc::new(Mutex::new(Bindings::default()));
+    let target_ref = phone_cursor_ref(&ThreadId::new("thr-priv"), "run-1", "turn-1", "DEV-PRIV");
+    let hook = make_batch_cursor_hook(
+        phases.clone(),
+        Arc::clone(&bindings),
+        target_ref.clone(),
+        "DEV-PRIV".to_owned(),
+        "cell-priv".to_owned(),
+        9,
+    );
+
+    {
+        let _g0 = hook.on_step_start(0, "observe", &json!({}));
+    }
+    drain_events(&log);
+
+    // Unclean observe (locked: null) must pause with Private.
+    hook.on_observe_reply(
+        &json!({
+            "snapshotId": "s-unclean",
+            "locked": null,
+            "secureScreenDetected": false,
+            "privacyCurtainActive": false,
+            "elements": []
+        }),
+        None,
+    );
+    let pause_events = drain_events(&log);
+    assert!(
+        pause_events
+            .iter()
+            .any(|e| e.snapshot.phase == AgentCursorPhase::Hidden)
+    );
+
+    // Next step (`tap`) while latched must emit ZERO cursor events and return None.
+    assert!(
+        hook.on_step_start(1, "tap", &json!({"x": 100.0, "y": 200.0}))
+            .is_none()
+    );
+    assert!(drain_events(&log).is_empty());
+
+    // A subsequent clean observe clears the latch so later steps resume.
+    hook.on_observe_reply(
+        &json!({
+            "snapshotId": "s-clean",
+            "viewportWidth": 390.0,
+            "viewportHeight": 844.0,
+            "locked": false,
+            "secureScreenDetected": false,
+            "privacyCurtainActive": false,
+            "elements": []
+        }),
+        None,
+    );
+    assert!(
+        hook.on_step_start(2, "tap", &json!({"x": 195.0, "y": 422.0}))
+            .is_some()
+    );
+    let resumed_events = drain_events(&log);
+    assert!(
+        resumed_events
+            .iter()
+            .any(|e| e.snapshot.phase == AgentCursorPhase::Acting)
     );
 }

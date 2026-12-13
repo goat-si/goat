@@ -22,6 +22,7 @@ pub struct MockPhoneDriver {
     custom_foreground: StdMutex<Option<String>>,
     orientation: StdMutex<Orientation>,
     echo_secret_in_fill_error: AtomicBool,
+    scale_factor_estimated: AtomicBool,
 }
 
 impl Default for MockPhoneDriver {
@@ -50,11 +51,18 @@ impl MockPhoneDriver {
             custom_foreground: StdMutex::new(None),
             orientation: StdMutex::new(Orientation::Portrait),
             echo_secret_in_fill_error: AtomicBool::new(false),
+            scale_factor_estimated: AtomicBool::new(false),
         }
     }
 
     pub fn set_locked(&self, locked: bool) {
         self.locked.store(locked, Ordering::SeqCst);
+    }
+
+    /// Marks the descriptor's `scale_factor` as estimated rather than measured.
+    pub fn set_scale_factor_estimated(&self, estimated: bool) {
+        self.scale_factor_estimated
+            .store(estimated, Ordering::SeqCst);
     }
 
     /// Makes the next HID release fail with a transport error after it was dispatched.
@@ -141,6 +149,7 @@ impl MockPhoneDriver {
             locked: Some(self.locked.load(Ordering::SeqCst)),
             orientation: Orientation::Portrait,
             scale_factor: 3.0,
+            scale_factor_estimated: self.scale_factor_estimated.load(Ordering::SeqCst),
         }
     }
 

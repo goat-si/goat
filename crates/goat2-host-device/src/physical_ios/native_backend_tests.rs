@@ -53,6 +53,7 @@ impl ContractPhoneDriver {
                 locked: Some(false),
                 orientation: PhoneOrientation::Portrait,
                 scale_factor: 3.0,
+                scale_factor_estimated: false,
             },
             locked: AtomicBool::new(false),
             lock_unknown: AtomicBool::new(false),

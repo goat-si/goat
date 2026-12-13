@@ -13,6 +13,7 @@
 //!   pills (`Looking`, `Clicking`, `Typing`, `Swiping`, `Navigating`) still stream honestly.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
@@ -99,9 +100,14 @@ pub(crate) fn is_privacy_or_control_excluded(method: PhoneMethod) -> bool {
 /// Maps a phone refusal/error code to `(CursorHideReason, purge_cached_geometry)`.
 pub(crate) fn hide_reason_for_error_code(code: &str) -> Option<(CursorHideReason, bool)> {
     match code {
-        "privacy_curtain_active" | "secure_target_required" | "wait_auth_pending" => {
-            Some((CursorHideReason::Private, true))
-        }
+        "privacy_curtain_active"
+        | "secure_target_required"
+        | "secure_screen_detected"
+        | "secure_screen_active"
+        | "secure_element_blocked"
+        | "secure_field_requires_fill_secret"
+        | "wait_auth_pending"
+        | "wait_inconclusive" => Some((CursorHideReason::Private, true)),
         "device_locked" => Some((CursorHideReason::ScreenLocked, true)),
         "human_input_active"
         | "control_paused"
@@ -656,6 +662,7 @@ struct LiveBatchCursorObserver {
     device_id: String,
     cell_id: String,
     call_id: u64,
+    privacy_hidden: AtomicBool,
 }
 
 impl PhoneBatchCursorObserver for LiveBatchCursorObserver {
@@ -666,7 +673,17 @@ impl PhoneBatchCursorObserver for LiveBatchCursorObserver {
         args: &Value,
     ) -> Option<HostCallGuard> {
         let method = batch_step_wire_to_phone_method(method_wire)?;
+        if self.privacy_hidden.load(Ordering::Acquire) && method != PhoneMethod::PhoneObserve {
+            return None;
+        }
         let action = phone_call_action(method);
+        {
+            let mut table = self
+                .bindings
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            table.record_cursor_target(self.target_ref.clone());
+        }
         let step_key = CallKey::Text(format!("{}\0{}\0{step_index}", self.cell_id, self.call_id));
         let guard = self
             .phases
@@ -696,8 +713,19 @@ impl PhoneBatchCursorObserver for LiveBatchCursorObserver {
                 .phone_cursor_cache
                 .ingest_observe(&self.device_id, reply_value, image)
         };
-        if let ObservePrivacyOutcome::Hide(reason) = outcome {
-            self.phases.paused(&self.target_ref, reason);
+        match outcome {
+            ObservePrivacyOutcome::Clean => {
+                self.privacy_hidden.store(false, Ordering::Release);
+            }
+            ObservePrivacyOutcome::Unclean => {
+                self.privacy_hidden.store(true, Ordering::Release);
+                self.phases
+                    .paused(&self.target_ref, CursorHideReason::Private);
+            }
+            ObservePrivacyOutcome::Hide(reason) => {
+                self.privacy_hidden.store(true, Ordering::Release);
+                self.phases.paused(&self.target_ref, reason);
+            }
         }
     }
 }
@@ -718,6 +746,7 @@ pub(in crate::screen) fn make_batch_cursor_hook(
         device_id,
         cell_id,
         call_id,
+        privacy_hidden: AtomicBool::new(false),
     }))
 }
 

@@ -317,6 +317,7 @@ async fn swipe_with_options_enforces_policy_guard_wait_auth_secure_screen_and_ta
         locked: Some(false),
         orientation: Orientation::Portrait,
         scale_factor: 3.0,
+        scale_factor_estimated: false,
     };
 
     // 1) PolicyGuard denial blocks edge/place swipe BEFORE TouchBegin (nothing_sent = true).
