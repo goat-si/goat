@@ -128,17 +128,26 @@ export function GoatBotComposer(props: {
   // The text this box last emitted, for a selection event that arrives before it has rendered.
   const latestText = useRef<string | null>(null);
   const renderedText = useRef({ text: props.text, revision: props.replaceRevision });
+  const [focused, setFocused] = useState(false);
+  const [dismissedTrigger, setDismissedTrigger] = useState<{
+    readonly key: string;
+    readonly revision: number;
+    readonly minLength: number;
+  } | null>(null);
   useLayoutEffect(() => {
     const rendered = renderedText.current;
-    // A replacement (Send) may leave the text unchanged, as when the keystroke and Send arrived
-    // together; the emitted text is stale either way.
+    // A replacement (Send, chat tab switch, dictation) may leave the text unchanged, as when the
+    // keystroke and Send arrived together; the emitted text is stale either way.
     if (rendered.text !== props.text || rendered.revision !== props.replaceRevision) {
+      const externalChange =
+        latestText.current !== props.text || rendered.revision !== props.replaceRevision;
       renderedText.current = { text: props.text, revision: props.replaceRevision };
       latestText.current = null;
+      if (externalChange) {
+        setDismissedTrigger(null);
+      }
     }
   }, [props.text, props.replaceRevision]);
-  const [focused, setFocused] = useState(false);
-  const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
   const selection =
     caret !== null && caret.text === props.text
       ? caret
@@ -155,19 +164,25 @@ export function GoatBotComposer(props: {
       : null;
   const triggerKey =
     trigger === null ? null : `${trigger.kind}:${trigger.rangeStart}`;
+  const replaceRevision = props.replaceRevision ?? 0;
+  const triggerDismissed =
+    dismissedTrigger !== null &&
+    triggerKey === dismissedTrigger.key &&
+    replaceRevision === dismissedTrigger.revision &&
+    props.text.length >= dismissedTrigger.minLength;
   const suggestions =
-    trigger && props.triggerSources && triggerKey !== dismissedTriggerKey
+    trigger && props.triggerSources && !triggerDismissed
       ? goatBotSuggestions(trigger, props.triggerSources, {
           canOpenModel: props.modelMenu !== null && props.onOpenModelSettings !== undefined,
           canClear: props.onClearSession !== undefined,
         })
       : [];
   const syncDismissedTrigger = (nextText: string, nextCursor: number) => {
-    if (dismissedTriggerKey === null) return;
+    if (dismissedTrigger === null) return;
     const nextTrigger = detectGoatBotTrigger(nextText, nextCursor);
     const nextKey = nextTrigger === null ? null : `${nextTrigger.kind}:${nextTrigger.rangeStart}`;
-    if (nextKey !== dismissedTriggerKey) {
-      setDismissedTriggerKey(null);
+    if (nextKey !== dismissedTrigger.key || nextText.length < dismissedTrigger.minLength) {
+      setDismissedTrigger(null);
     }
   };
   const changeText = (next: string) => {
@@ -191,10 +206,24 @@ export function GoatBotComposer(props: {
     const placed = { start: result.cursor, end: result.cursor };
     latestText.current = result.text === props.text ? null : result.text;
     setCaret({ text: result.text, ...placed });
-    // Dismiss any residual multi-token `@` trigger on the just-inserted `@handle ` so the tray closes cleanly.
+    // Dismiss any residual multi-token `@` trigger (e.g. a multi-word machine name) only if it would
+    // still produce suggestions, and release it automatically if the user backspaces into the mention.
     const residual = detectGoatBotTrigger(result.text, result.cursor);
-    setDismissedTriggerKey(
-      residual === null ? null : `${residual.kind}:${residual.rangeStart}`,
+    const residualSuggestions =
+      residual !== null && props.triggerSources
+        ? goatBotSuggestions(residual, props.triggerSources, {
+            canOpenModel: props.modelMenu !== null && props.onOpenModelSettings !== undefined,
+            canClear: props.onClearSession !== undefined,
+          })
+        : [];
+    setDismissedTrigger(
+      residual !== null && residualSuggestions.length > 0
+        ? {
+            key: `${residual.kind}:${residual.rangeStart}`,
+            revision: replaceRevision,
+            minLength: result.text.length,
+          }
+        : null,
     );
     onChangeText(result.text);
     dictation.onSelectionChange(placed);
@@ -238,7 +267,16 @@ export function GoatBotComposer(props: {
         items={suggestions}
         environmentId={props.environmentId}
         onSelect={pickSuggestion}
-        onDismiss={triggerKey !== null ? () => setDismissedTriggerKey(triggerKey) : undefined}
+        onDismiss={
+          triggerKey !== null
+            ? () =>
+                setDismissedTrigger({
+                  key: triggerKey,
+                  revision: replaceRevision,
+                  minLength: props.text.length,
+                })
+            : undefined
+        }
       />
       <ComposerSurface
         animateLayout={false}
@@ -297,11 +335,11 @@ export function GoatBotComposer(props: {
                 onSelectionChange={changeSelection}
                 onFocus={() => {
                   setFocused(true);
-                  setDismissedTriggerKey(null);
+                  setDismissedTrigger(null);
                 }}
                 onBlur={() => {
                   setFocused(false);
-                  setDismissedTriggerKey(null);
+                  setDismissedTrigger(null);
                 }}
                 // Pasted images join the message as a pick's files do, while the box takes input;
                 // the native editor has already copied them, so a refused paste deletes the copies.

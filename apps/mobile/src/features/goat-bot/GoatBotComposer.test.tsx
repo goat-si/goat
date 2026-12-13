@@ -797,3 +797,35 @@ it("keeps Stop reachable during voice dictation and blocks Return submit during 
   expect(guarded.button("Send message")?.disabled).toBe(true);
   expect(editor.props?.onSubmit).toBeUndefined();
 });
+
+it("reopens the @ bot tray after picking a bot and then clearing externally or backspacing to @", async () => {
+  const botSources: GoatBotTriggerSources = {
+    ...triggerSources,
+    bots: [
+      { botId: "b-shuffle", name: "셔플", role: "member", avatar: "squircle", color: "wheat", purpose: "Briefings" },
+      { botId: "b-new", name: "New-bot", role: "member", avatar: "cloud", color: "ember", purpose: "Reviews" },
+    ],
+  };
+  const chat = await draw({ triggerSources: botSources });
+  await typeIntoBox("@");
+  expect(trayRows(chat.container)).toContain("Tag bot @셔플");
+
+  // Pick @셔플 -> tray closes cleanly.
+  await act(async () => chat.button("Tag bot @셔플")?.click());
+  expect(chat.box()?.value).toBe("@셔플 ");
+  expect(tray(chat.container)).toBeNull();
+
+  // Backspace back to "@" -> tray must reopen.
+  await act(async () => editor.props?.onChangeText("@"));
+  expect(trayRows(chat.container)).toContain("Tag bot @셔플");
+
+  // Pick again, then clear draft externally (e.g. switching chat tab or sending) while staying focused.
+  await act(async () => chat.button("Tag bot @셔플")?.click());
+  expect(tray(chat.container)).toBeNull();
+  await act(async () => voice.input?.onChangeDraftMessage(""));
+  expect(chat.box()?.value).toBe("");
+
+  // Typing "@" again at index 0 must reopen the bot tray.
+  await act(async () => editor.props?.onChangeText("@"));
+  expect(trayRows(chat.container)).toContain("Tag bot @셔플");
+});

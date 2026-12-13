@@ -37,6 +37,36 @@ Do NOT edit `GoatBotMarkdown.tsx` or `GoatBotTimelineRow.tsx` (in-flight lane fo
   - **P0-4 (zero raw hex literals)**: Keep `apps/mobile/src/lib/composerBotMentions.ts` strictly free of hex/rgba literals (`FE-COLOR-TOKEN-01`); derive all colors from `@goat2/bot-face/shapes`, `@goat2/client-runtime/goatBot`, and mobile theme variables.
   - **P0-5 (arc-free vector primitives)**: Emit `botAvatar` with `M/L/C/Z`-only `bodyPaths`, `bodyEllipses` (for GOAT head oval `{ cx: 12, cy: 13, rx: 6.5, ry: 7.1 }`), and capsule `eyes` `{ cx, cy, rx, ry, rotateDeg }` so Swift/Kotlin draw exact faces with zero SVG arc parsing.
   - **P1-1..P1-5**: Always render `<NativeStackScreenOptions>` in iOS `BotFindHeaderButton` (including empty `[]`); gate `showChatSwitcher` on `chatTabs.chats.length > 1` so `hasIosTopChrome` stays `false` for 1-chat bots; reserve native icon slot for `botAvatar != null` and use Kotlin `data class` + `List` for `ComposerToken` equality; support synchronous `file://` and `data:image/` custom avatar URIs with vector/glyph fallback; update all 3 `GoatComposerEditor` wrappers; normalize `@handle` with `.normalize("NFC").toLowerCase()` without `basename`; add `numberOfLines={1}` + width bounds + `optionsVersion` fields to iOS/Android headers.
+- **2026-12-13 (C-Gate & Simulator E2E)**:
+  - Independent read-only C-Gate diff review ran 2 rounds: Round 1 surfaced 3 P1s (residual multi-token `@` trigger keeping `GoatBotSuggestTray` open after picking a bot; `GoatBotSuggestTray` passing color names directly instead of `resolveFaceColorHex`; Android `setSelection` re-entering edit listener without `applyingNativeValue` guard) and 3 P2/P3 polish items — all fixed; Round 2 returned `APPROVE`.
+  - Live iOS Simulator E2E caught a real UX bug: `dismissedTriggerKey` stayed pinned to `"@:0"` when the draft cleared externally (chat tab switch or send) without blur, preventing the next `@` at index 0 from opening the tray. Fixed in `GoatBotComposer.tsx` (keyed `dismissedTrigger` on `{ key, revision, minLength }`, cleared on external change / backspace below `minLength` / residual-empty bot pick) with a red -> green regression test in `GoatBotComposer.test.tsx`, then rebuilt Release Hermes and verified live on `GOAT Dev iPhone`.
 
 ## Verification Proofs
-(Pending Build & Check phases.)
+- **Baseline & merge**: branched from `origin/goat2` (`40f22ea4d87`), merged `origin/goat2` (`9385f919b0d`).
+- **Disk preflight**: `scripts/disk-preflight.sh` -> PASS (`322 GB free`, `dev-machine-check: ok`).
+- **Red -> Green regression proofs**:
+  - `apps/mobile/src/lib/composerBotMentions.test.ts`: failed RED before implementation -> 6/6 GREEN after.
+  - `apps/mobile/src/features/goat-bot/GoatBotComposer.test.tsx` (`reopens the @ bot tray after picking a bot and then clearing externally or backspacing to @`): failed RED before `dismissedTrigger` fix -> 18/18 GREEN after.
+- **Focused mobile unit + React + invariant suites**:
+  - `pnpm --dir apps/mobile exec vitest run src/lib/composerBotMentions.test.ts src/features/goat-bot/goatBotAtTag.test.ts src/features/goat-bot/goatBotComposerTriggers.test.ts src/features/goat-bot/GoatBotComposer.test.tsx src/features/goat-bot/GoatBotScreen.atTag.test.tsx src/features/goat-bot/MobileBotChatSwitcher.test.tsx src/features/goat-bot/GoatBotFace.motion.test.tsx src/native/GoatComposerEditor.ios.test.tsx src/features/goat-bot/MobileNeedsYouStrip.test.tsx src/colorClassCoverage.test.ts src/hermesRuntimeSafety.test.ts src/i18n/catalogs.test.ts` -> **12/12 files, 124/124 tests PASS**.
+  - `pnpm --dir apps/mobile run typecheck` -> **PASS (0 errors)**.
+  - `pnpm check:ratchets` -> **PASS (`frontend-layer-violations: 0 / 0`, 7 ratchets improved)**.
+  - `pnpm check:i18n` -> **PASS (9 languages, 10,465 keys, 0 missing keys, 0 problems)**.
+  - `apps/mobile/src/reactCompilerCoverage.test.ts` -> all touched files 0 bailouts (1 pre-existing bailout on untouched `MobileBotChannelsByobParts.tsx:253` from `origin/goat2`).
+- **Release Hermes iOS Simulator E2E (`GOAT Dev iPhone`, paired via `scripts/mobile-paired-e2e.ts --platform ios --name bot-hdr --open-bot`)**:
+  - `xcodebuild -scheme GOAT2Dev -configuration Release -sdk iphonesimulator ... build` -> **BUILD SUCCEEDED** (dev-channel `GoatPen.xcframework`, Release Hermes bundle).
+  - App launched past splash screen into live UI with 0 JS errors.
+  - Driven via GOAT Phone Use (`screen.phone()`) and visually verified:
+    - One-line header (`<`, `[🐐 GOAT v]`, `[+]`, `[🔍]`) with zero bot chip row and zero divider.
+    - `+` New chat opens a second tab; closing it exposes compact `↺` (`Reopen closed chat`) grouped beside `🔍` on the same top header line (61 pt clear gap, zero overlap).
+    - `@` autocomplete tray shows real bot avatars (`@New-bot` orange cloud, `@셔플` yellow squircle, `@GOAT` white goat head).
+    - Picking `@셔플` renders `[yellow squircle] @셔플` inline in neutral monochrome ink (no generic file icon); switching to `셔플` via Back and picking `@GOAT` renders `[white goat head] @GOAT` inline.
+    - Light mode verified with one-line header (`<`, `[🐐 GOAT v]`, `[+]`, `[🔍 ↺]`) and inline `[yellow squircle] @셔플` chip.
+  - Simulators shut down (`xcrun simctl shutdown all`) and scratch host stopped cleanly after capture.
+- **Zero-overlap boundary**: `GoatBotMarkdown.tsx` and `GoatBotTimelineRow.tsx` untouched (`git diff --name-only origin/goat2`).
+
+## NOT RUN
+- `NOT RUN:` Android emulator & Gradle Kotlin compile/runtime build for `apps/mobile/modules/goat-composer-editor/android/...` (Android builds run on `lidge` via `ci:mobile` / `scripts/android-build.sh`; Swift + Kotlin share the same `botAvatar` contract, covered by TypeScript contract tests and `ci:mobile` on PR).
+- `NOT RUN:` Separate narrow-width `iPhone 17e` simulator screenshot (`iPhone 17e` refused `phone.claimControl()` with `control_lock_denied` in Phone Use; `GOAT Dev iPhone` `402pt` verified with 61 pt gap between `+` and `[🔍 ↺]`, and `GoatBotHeaderFace` dynamically clamps `titleMaxWidth = Math.max(120, Math.floor(windowWidth - (trailingCount >= 2 ? 204 : 144)))` with `numberOfLines={1}`).
+- `NOT RUN:` Full Rust workspace test suite (zero Rust files touched; `ci:mobile` covers mobile PR gates).
+- `NOT RUN:` Live LLM multi-bot delegation turn (scratch host uses deterministic `Replay (dev)` provider; host `@bot` routing verified by source inspection of `useMobileGoatBotSession.ts` and `crates/goat2-host-core/src/core/commands/execute_2_3.rs`).
