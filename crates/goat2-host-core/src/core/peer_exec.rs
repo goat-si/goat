@@ -5,8 +5,7 @@
 
 use std::time::Duration;
 
-use goat2_contracts::text::clamp_chars;
-use goat2_contracts::{LogEvent, ThreadCard, ThreadId};
+use goat2_contracts::{LogEvent, ThreadCard, ThreadId, text::clamp_chars};
 use serde_json::json;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult, ThreadWaitArgs};
