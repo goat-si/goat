@@ -446,18 +446,23 @@ export interface NativeFeedSender {
 /** Rejections a fresh `resetWindow` from the native revision repairs (the two sides disagree on what is held). */
 const RECOVERABLE = new Set(["revision_gap", "offset_mismatch", "unknown_id"]);
 
+/** How long one batch may go unanswered before the screen gives up on the native feed (GOAT Bot uses the same). */
+export const NATIVE_BATCH_TIMEOUT_MS = 5_000;
+
 /**
  * Sends row batches to one native view, one at a time. Held rows and the revision move only on an accepted batch.
  * A recoverable rejection is answered with one `resetWindow` from the revision the native view reports; a second
- * rejection in a row, an `invalid` / `duplicate_id` batch (a mapper bug) or a native error calls `onFallback` once and
- * stops.
+ * rejection in a row, an `invalid` / `duplicate_id` batch (a mapper bug), a native error or a batch the view does not
+ * answer within `timeoutMs` calls `onFallback` once and stops, so the screen shows the RN list instead of a blank feed.
  */
 export function createNativeFeedSender(input: {
   readonly apply: (batch: RowBatch) => Promise<NativeBatchResult>;
   readonly onFallback: (reason: string) => void;
   /** The rows the native view now holds, after each accepted batch. */
   readonly onAccepted?: (rows: ReadonlyArray<FeedRow>) => void;
+  readonly timeoutMs?: number;
 }): NativeFeedSender {
+  const timeoutMs = input.timeoutMs ?? NATIVE_BATCH_TIMEOUT_MS;
   let held: ReadonlyArray<FeedRow> = [];
   let revision = 0;
   let target: ReadonlyArray<FeedRow> = [];
@@ -465,10 +470,17 @@ export function createNativeFeedSender(input: {
   let mustReset = false;
   let rejections = 0;
   let stopped = false;
+  let watchdog: ReturnType<typeof setTimeout> | null = null;
+
+  const clearWatchdog = () => {
+    if (watchdog !== null) clearTimeout(watchdog);
+    watchdog = null;
+  };
 
   const stop = (reason: string) => {
     if (stopped) return;
     stopped = true;
+    clearWatchdog();
     input.onFallback(reason);
   };
 
@@ -478,8 +490,13 @@ export function createNativeFeedSender(input: {
     const batch = mustReset ? resetBatch(revision, sent) : planRowBatch(held, sent, revision);
     if (batch === null) return;
     inFlight = true;
+    watchdog = setTimeout(() => {
+      watchdog = null;
+      stop("native-timeout");
+    }, timeoutMs);
     input.apply(batch).then(
       (result) => {
+        clearWatchdog();
         if (stopped) return;
         inFlight = false;
         if (result.accepted) {
@@ -499,7 +516,10 @@ export function createNativeFeedSender(input: {
         }
         pump();
       },
-      () => stop("native-error"),
+      () => {
+        clearWatchdog();
+        stop("native-error");
+      },
     );
   };
 
@@ -510,6 +530,7 @@ export function createNativeFeedSender(input: {
     },
     dispose() {
       stopped = true;
+      clearWatchdog();
     },
   };
 }

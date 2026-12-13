@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
@@ -21,11 +22,18 @@ import java.util.concurrent.Executors
 /** Payload for an in-place streaming rebind: the holder keeps its views and takes the new text. */
 private data class TailPayload(val lane: FeedLane)
 
+private const val LOG_TAG = "GoatThreadFeed"
+
 /**
  * The native thread / GOAT Bot feed: every row is a native view; React Native only sends row batches and
  * receives typed events.
  */
 class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(context, appContext), FeedHolderHost {
+  // React Native drops requestLayout() from views it manages, so without this the RecyclerView never runs the layout
+  // pass that binds rows after a batch: the list keeps its size but shows nothing (#5914). ExpoView measures and lays
+  // itself out again, inside the size Yoga gave it, whenever a child asks.
+  override val shouldUseAndroidLayout = true
+
   private val onApprovalDecision by EventDispatcher()
   private val onSteer by EventDispatcher()
   private val onOpenThread by EventDispatcher()
@@ -179,12 +187,17 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 
   // Batches
 
-  /** Parses off the main thread, then applies on main; the callback gets the native result. */
-  fun applyRowBatch(json: String, completion: (Map<String, Any>) -> Unit) {
-    decoder.execute {
-      val decoded = JsonValue.parse(json)
-      main.post { completion(apply(decoded)) }
-    }
+  /** Parses off the main thread, then applies on main; exactly one of resolve or reject is called, always. */
+  fun applyRowBatch(json: String, resolve: (Map<String, Any>) -> Unit, reject: (code: String, message: String) -> Unit) {
+    runRowBatch(
+      json,
+      decoder = decoder::execute,
+      main = main::post,
+      parse = { text -> JsonValue.parse(text) },
+      apply = { decoded -> apply(decoded) },
+      settlement = BatchSettlement(resolve, reject),
+      log = { message -> Log.w(LOG_TAG, message) },
+    )
   }
 
   fun apply(decoded: JsonValue?): Map<String, Any> {
