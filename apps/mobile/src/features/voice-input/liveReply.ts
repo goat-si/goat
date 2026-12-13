@@ -1,12 +1,12 @@
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { goatBotIngestInput } from "@goat2/client-runtime/state/channels";
 import { runAtomCommand } from "@goat2/client-runtime/state/runtime";
-import { observePenInput } from "../../connection/penSocket";
+import { startThreadTurnWithReceipt } from "../../state/startThreadTurnWithReceipt";
 import { CommandId, MessageId } from "@goat2/contracts";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { channelEnvironment } from "../../state/channels";
-import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
+import { environmentThreadDetails } from "../../state/threads";
 import type { LiveTarget } from "../../state/liveCall";
 import { checkCall, type SpeechIO } from "./liveSpeech";
 
@@ -51,43 +51,16 @@ export async function sendUtterance(io: SpeechIO, text: string, nodeId: string) 
       throw new Error("Bot refused voice");
     inputId = result.value.inputId;
   } else {
-    // The mobile startTurn adapter drops the host input id. Register before
-    // dispatch so a fast echo cannot race the RPC receipt.
-    let accepted: ((value: string | null) => void) | undefined;
-    const echo = new Promise<string | null>((resolve) => {
-      accepted = resolve;
+    inputId = await startThreadTurnWithReceipt(environmentId, nodeId, io.signal, {
+      commandId: CommandId.make(key),
+      threadId,
+      creationSource: "mobile",
+      message: { messageId: MessageId.make(key), role: "user", text, attachments: [] },
+      runtimeMode: before.thread.runtimeMode,
+      interactionMode: before.thread.interactionMode,
+      dispatchMode: "queue",
+      resendAfterSocketLoss: false,
     });
-    const unwatch = observePenInput(nodeId, threadId, key, (id) => accepted?.(id));
-    const cancel = () => {
-      clearTimeout(deadline);
-      unwatch();
-      accepted?.(null);
-    };
-    const deadline = setTimeout(cancel, 30_000);
-    io.signal.addEventListener("abort", cancel, { once: true });
-    try {
-      const result = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
-        environmentId,
-        input: {
-          commandId: CommandId.make(key),
-          threadId,
-          creationSource: "mobile",
-          message: { messageId: MessageId.make(key), role: "user", text, attachments: [] },
-          runtimeMode: before.thread.runtimeMode,
-          interactionMode: before.thread.interactionMode,
-          dispatchMode: "queue",
-          resendAfterSocketLoss: false,
-        },
-      });
-      if (result._tag === "Failure") throw new Error("Thread refused voice");
-      const id = await echo;
-      if (!id) throw new Error("Voice input not confirmed");
-      inputId = id;
-    } finally {
-      clearTimeout(deadline);
-      io.signal.removeEventListener("abort", cancel);
-      unwatch();
-    }
   }
   checkCall(io);
   return new Promise<string>((resolve, reject) => {
