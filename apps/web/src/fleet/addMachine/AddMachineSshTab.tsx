@@ -108,6 +108,11 @@ export function AddMachineSshTab(props: AddMachineSshTabProps) {
               .join(" · ")}
           </div>
         ) : null}
+        {result.prepare?.serviceMode === "keepalive" ? (
+          <div role="note" data-add-machine-keepalive="" style={text(12, MUTED)}>
+            {webT("fleet.add.keepaliveNotice")}
+          </div>
+        ) : null}
       </div>
     );
   }

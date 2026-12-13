@@ -154,7 +154,13 @@ impl CheckpointService {
     /// Git's answer to whether the folder is a work tree, remembered; 'None' when git did not
     /// answer (nothing is remembered then).
     pub(super) async fn work_tree_answer(&self, cwd: &Path) -> Option<bool> {
-        let repo = capture::work_tree_answer(cwd).await?;
+        let mut repo = capture::work_tree_answer(cwd).await?;
+        if repo {
+            // A folder that became a repository is checkpointed in it from now on.
+            shadow::detach(cwd);
+        } else {
+            repo = shadow::ensure(&self.data_dir, cwd).await;
+        }
         let mut set = self
             .not_repositories
             .lock()

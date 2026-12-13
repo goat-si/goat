@@ -589,6 +589,8 @@ KEEP
   [ "$(date +%s)" -lt "$deadline" ] || fail "the keepalive runs but no host answered within $budget seconds ($why); see $prefix/host.log, or pass a larger --start-timeout"
   sleep 1
  done
+ # SSH Add a machine reads this line as a running host (goat2-host-service host_prepare KEEPALIVE_RUNNING_CONFIRMATION).
+ say 'Keepalive status confirms a running host.'
  say "No systemd user manager here; $keep keeps the host running (stop it: $stop_hint)."
  say "Nothing starts the keepalive again after a reboot or VM rebuild: run setsid $(squote "$keep") </dev/null >/dev/null 2>&1 & (or this installer again); see docs/RELEASE.md."
 }

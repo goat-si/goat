@@ -55,6 +55,8 @@ import { pushSidebarUndo } from "../surfaces.ts";
 import { notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "../surfaces.ts";
 import { EMPTY_CARDS } from "./thread-mode/constants.ts";
 import { RemoteThreadPending } from "./thread-mode/remotePending.tsx";
+import { ThreadNotFound } from "./thread-mode/threadNotFound.tsx";
+import { forgetLinkedThreadKey, isLinkedThreadKey } from "./linkedThreadKeys.ts";
 
 const LazyAgentsPanel = lazy(() =>
   import("./thread-mode/agentsPanel.tsx").then((m) => ({ default: m.AgentsPanel })),
@@ -715,6 +717,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         {mux.stage(!opening && selected === null && pendingRemote !== null
           ? <RemoteThreadPending key={ui.threadId} machine={pendingRemote.machine} threadId={pendingRemote.threadId} settled={snap.cardsCaughtUp} inferred={isInferredThreadKey(ui.threadId)}
               onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }} />
+          : selected === null && pendingRemote === null && ui.threadId !== null && isLinkedThreadKey(ui.threadId)
+          ? <ThreadNotFound key={ui.threadId} threadId={ui.threadId}
+              onRedirect={(key) => { replaceNextThreadRedirect(); setUi({ threadId: key, nativeAgent: null }); }}
+              onNewThread={() => { forgetLinkedThreadKey(ui.threadId); setUi({ threadId: null, nativeAgent: null }); }} />
           : canvasKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={canvasKey} threadId={canvasKey} card={selected} cards={threadCards} stamp={stamp}

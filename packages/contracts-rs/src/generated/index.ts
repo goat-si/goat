@@ -1258,6 +1258,7 @@ export type * from "./SshHostList.ts";
 export type * from "./SshHostPrepareResult.ts";
 export type * from "./SshHostPrepareStage.ts";
 export type * from "./SshHostPrepareStatus.ts";
+export type * from "./SshHostServiceMode.ts";
 export type * from "./SshHostSource.ts";
 export type * from "./StartMode.ts";
 export type * from "./StopAgentResult.ts";

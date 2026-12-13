@@ -125,32 +125,58 @@ export function Disconnected() {
   const connection = useHostSelector((s) => s.connection, Object.is);
   // P1-01.5: a host that refused this device shows nothing it sent and says why (v1 availability.ts:89).
   const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
-  const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
-  const busyPort = useSyncExternalStore(subscribeDesktopDownReason, readDesktopBusyPort, () => null);
-  const showDown = !refused && connection !== "open" && downReason !== null;
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, padding: 24, textAlign: "center", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
       <div>{refused ? webT("app.deviceRefused") : connection === "open" ? webT("app.loadingBots") : webT("app.disconnectedBots")}</div>
-      {showDown && busyPort !== null ? (
-        <>
-          <div role="alert" data-host-port-busy="" style={{ display: "flex", flexDirection: "column", gap: 4, maxWidth: 480 }}>
-            <div style={{ color: "var(--goat2-ink, #111215)", fontWeight: 600 }}>{webT("app.hostPortBusy.title", { port: busyPort })}</div>
-            <div style={{ fontSize: 12, lineHeight: "17px" }}>{webT("app.hostPortBusy.guidance")}</div>
-          </div>
-          <details data-host-down-reason="" style={{ maxWidth: 480, fontSize: 12, lineHeight: "17px" }}>
-            <summary style={{ cursor: "pointer" }}>{webT("onboardingDiag.technicalDetails")}</summary>
-            <div style={{ ...DOWN_REASON_STYLE, marginTop: 6, textAlign: "start" }}>{downReason}</div>
-          </details>
-        </>
-      ) : null}
-      {showDown && busyPort === null ? (
-        <>
-          <div role="alert" data-host-down-reason="" style={DOWN_REASON_STYLE}>
-            {downReason}
-          </div>
-          <div style={DOWN_HINT_STYLE}>{hostStartRetryHint(webT)}</div>
-        </>
-      ) : null}
+      <HostDownDiagnostic />
+    </div>
+  );
+}
+
+/** Why the desktop's host stopped for good and how to retry, while the page is not connected: a port another app holds
+ * (#5624) named in the person's language with the raw line under Technical details, else the raw reason. Either way
+ * the retry names a control the platform has (#5725, #5906: Windows and Linux hide the File menu). */
+function HostDownDiagnostic() {
+  const webT = useWebT();
+  const connection = useHostSelector((s) => s.connection, Object.is);
+  const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
+  const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
+  const busyPort = useSyncExternalStore(subscribeDesktopDownReason, readDesktopBusyPort, () => null);
+  if (refused || connection === "open" || downReason === null) return null;
+  if (busyPort === null) {
+    return (
+      <>
+        <div role="alert" data-host-down-reason="" style={DOWN_REASON_STYLE}>
+          {downReason}
+        </div>
+        <div style={DOWN_HINT_STYLE}>{hostStartRetryHint(webT)}</div>
+      </>
+    );
+  }
+  return (
+    <>
+      <div role="alert" data-host-port-busy="" style={{ display: "flex", flexDirection: "column", gap: 4, maxWidth: 480 }}>
+        <div style={{ color: "var(--goat2-ink, #111215)", fontWeight: 600 }}>{webT("app.hostPortBusy.title", { port: busyPort })}</div>
+        <div style={{ fontSize: 12, lineHeight: "17px" }}>{webT("app.hostPortBusy.guidance")}</div>
+        <div style={{ fontSize: 12, lineHeight: "17px" }}>{hostStartRetryHint(webT)}</div>
+      </div>
+      <details data-host-down-reason="" style={{ maxWidth: 480, fontSize: 12, lineHeight: "17px" }}>
+        <summary style={{ cursor: "pointer" }}>{webT("onboardingDiag.technicalDetails")}</summary>
+        <div style={{ ...DOWN_REASON_STYLE, marginTop: 6, textAlign: "start" }}>{downReason}</div>
+      </details>
+    </>
+  );
+}
+
+/** #5906: a workspace that already has a bot or threads shows its chat while the host is down, which only said
+ * "offline" and hid the cause the desktop had classified. This strip carries the same diagnostic above it. */
+export function DesktopHostDownBanner() {
+  const connection = useHostSelector((s) => s.connection, Object.is);
+  const downReason = useSyncExternalStore(subscribeDesktopDownReason, readDesktopDownReason, () => null);
+  if (connection === "open" || downReason === null) return null;
+  return (
+    <div data-desktop-host-down-banner="" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, padding: "10px 20px", borderBottom: "1px solid var(--goat2-border)", background: "var(--goat2-surface-subtle)", color: "var(--goat2-muted)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, textAlign: "center" }}>
+      <HostDownDiagnostic />
     </div>
   );
 }

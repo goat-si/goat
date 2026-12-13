@@ -87,6 +87,7 @@ fn command_value_payloads_have_exact_wire_shapes() {
             detail: None,
         }],
         error: None,
+        service_mode: None,
     };
     let check = FleetUpdateCheckResult {
         checked_at: "2026-12-02T13:00:00Z".into(),

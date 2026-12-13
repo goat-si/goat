@@ -1345,3 +1345,63 @@ fn exec_failure_leaves_out_the_ssh_clients_own_warnings() {
         "remote installer failed (exit 1): goat2 install: archive download failed"
     );
 }
+
+// #5900: on a Linux host without a systemd user manager (a container) the installer starts its keepalive, waits for the
+// host to answer and says so. Add a machine took that for a missing service, ran goat2-host service install (which
+// cannot reach a user manager) and reported a failure for a host that was installed, joined and online.
+#[tokio::test]
+async fn a_keepalive_started_host_is_ready_without_a_service_install() {
+    let transport = MockTransport::new();
+    transport.push_exec_ok("OS=Linux\nARCH=x86_64\nBIN=\nVERSION=\nHEALTHY=no\nWRITABLE=yes\n");
+    transport.push_exec_ok("/tmp/goat2-prepare.keep\n");
+    transport.push_exec_ok(format!(
+        "Installed goat2-v0.1.0-nightly.20261213.3\n{KEEPALIVE_RUNNING_CONFIRMATION}\nNo systemd user manager here; /home/u/.local/share/goat2-host/keepalive.sh keeps the host running (stop it: kill 1).\n"
+    ));
+    transport.push_exec_ok(""); // cleanup
+    transport.push_exec_ok(
+        "HTTP_STATUS=200\nVERSION={\"version\":\"goat2-v0.1.0-nightly.20261213.3\"}\n",
+    );
+    transport.push_exec_ok(sample_provider_diag_stdout());
+    let req = SshHostPrepareRequest {
+        host: "tsrepro2".into(),
+        base_url: Some("https://releases.example.com/goat2".into()),
+        ..Default::default()
+    };
+    let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+    let cmds = transport.exec_commands();
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    assert_eq!(res.stage, SshHostPrepareStage::Complete);
+    assert!(res.server_healthy);
+    assert_eq!(res.service_mode, Some(SshHostServiceMode::Keepalive));
+    assert!(
+        !cmds.iter().any(|c| c.contains("service install")),
+        "no service install on a keepalive host: {cmds:#?}"
+    );
+    // The installer Add a machine uploads prints the line this run reads, after the host answered.
+    let keepalive = DEFAULT_INSTALL_SCRIPT
+        .split("start_keepalive() {")
+        .nth(1)
+        .expect("installer has start_keepalive");
+    let answered = keepalive
+        .find("until \"$host\" status --data-dir")
+        .expect("keepalive waits for status");
+    let said = keepalive
+        .find(&format!("say '{KEEPALIVE_RUNNING_CONFIRMATION}'"))
+        .expect("installer prints the keepalive confirmation");
+    assert!(answered < said);
+}
+
+// A systemd host keeps no keepalive notice (#5900 control).
+#[tokio::test]
+async fn a_service_host_reports_no_keepalive_mode() {
+    let transport = fresh_install_transport();
+    let req = SshHostPrepareRequest {
+        host: "devbox".into(),
+        base_url: Some("https://releases.example.com/goat2".into()),
+        version: Some("0.5.0".into()),
+        ..Default::default()
+    };
+    let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+    assert_eq!(res.status, SshHostPrepareStatus::Ready, "{res:?}");
+    assert_eq!(res.service_mode, None);
+}

@@ -36,6 +36,7 @@ mod restore_plan;
 mod restore_plan_checks;
 mod restore_plan_ops;
 mod reverts;
+mod shadow;
 pub mod turn_start;
 
 pub use patches::{serve_diff_file_contents_in_cwd, serve_patch_in_cwd};

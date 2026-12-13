@@ -276,6 +276,7 @@ impl FleetJoin for FakeJoin {
                 error: Some(
                     "this node is already in a mesh with 2 members; goat2-pen leave first".into(),
                 ),
+                service_mode: None,
             };
         }
         if self.joins_fleet {
@@ -298,6 +299,7 @@ impl FleetJoin for FakeJoin {
                 server_healthy: false,
                 providers_diagnosed: vec![],
                 error: Some(error),
+                service_mode: None,
             };
         }
         SshHostPrepareResult {
@@ -310,6 +312,7 @@ impl FleetJoin for FakeJoin {
             server_healthy: true,
             providers_diagnosed: vec![],
             error: None,
+            service_mode: None,
         }
     }
     fn members(&self) -> Vec<(String, MachineRef)> {

@@ -19,7 +19,7 @@
   "app.errorBoundary.reload": "アプリを再読み込み",
   "app.errorBoundary.title": "問題が発生しました",
   "app.errorBoundary.tryAgain": "もう一度試す",
-  "app.hostPortBusy.guidance": "別の GOAT または別のアプリが使用しています。そのアプリを終了してから、ファイル › ホストを起動 を選んでください。両方を動かすには、GOAT2_HOST_PORT に空いているポートを指定して GOAT を起動してください。",
+  "app.hostPortBusy.guidance": "別の GOAT または別のアプリが使用しています。まずそのアプリを終了してください。両方を動かすには、GOAT2_HOST_PORT に空いているポートを指定して GOAT を起動してください。",
   "app.hostPortBusy.title": "GOAT のポート {port} はすでに使用されています",
   "app.hostRefused": "ホストがこれを受け付けませんでした。",
   "app.hostStartMenuHint": "問題を解決した後、メニューバーの {menu} から再試行してください。",

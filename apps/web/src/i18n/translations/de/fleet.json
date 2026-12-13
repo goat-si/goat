@@ -24,6 +24,7 @@
   "fleet.add.hostLabel": "SSH-Host oder Alias",
   "fleet.add.hostPlaceholder": "Hosts suchen oder jun@devbox eingeben",
   "fleet.add.joined": "{name} ist deiner Geräteflotte beigetreten.",
+  "fleet.add.keepaliveNotice": "Diese Maschine hat keinen systemd-Benutzerdienst, daher hält ein GOAT-Keepalive ihren Host am Laufen. Nach einem Neustart startet ihn nichts erneut: Füge die Maschine dann noch einmal hinzu.",
   "fleet.add.keysOnly": "GOAT meldet sich nur mit deinen SSH-Schlüsseln oder ssh-agent an.",
   "fleet.add.lanLease": "Solange dieses Fenster offen ist, kann eine neue Maschine in diesem Netzwerk dieser mit einem Code beitreten.",
   "fleet.add.lanLeaseRelayOnly": "Solange dieses Fenster geöffnet ist, kann ein anderer Computer über Pen 2-Relay oder Einladungscode beitreten.",

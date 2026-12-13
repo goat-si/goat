@@ -288,8 +288,16 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         }
 
         // Stage 5b: ServiceStart
-        let installer_confirmed_running = install_out.stdout.contains(SERVICE_RUNNING_CONFIRMATION)
-            || install_out.stderr.contains(SERVICE_RUNNING_CONFIRMATION);
+        let printed =
+            |line: &str| install_out.stdout.contains(line) || install_out.stderr.contains(line);
+        // #5900: a Linux host without a systemd user manager runs under the installer's keepalive, which the
+        // installer saw answer; a service install there can only fail, so the health wait decides instead.
+        let keepalive_running = !is_upgrade && printed(KEEPALIVE_RUNNING_CONFIRMATION);
+        if keepalive_running {
+            state.service_mode = Some(SshHostServiceMode::Keepalive);
+        }
+        let installer_confirmed_running =
+            printed(SERVICE_RUNNING_CONFIRMATION) || keepalive_running;
         // Set when the SSH session closed while the activation ran (its Pen 2 route ends with the
         // host): the activation's run id and the transport error.
         let mut detached: Option<(String, String)> = None;
@@ -501,5 +509,6 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
         server_healthy: true,
         providers_diagnosed,
         error: None,
+        service_mode: state.service_mode,
     }
 }

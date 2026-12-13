@@ -6,6 +6,7 @@ import type { DesktopSnapShotEvent, DesktopSnapShotState } from "../env.d.ts";
 import { getSnapShotUiState, resetSnapShotStoreForTest } from "./snapShot.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { forgetLinkedThreadKey, isLinkedThreadKey } from "../threads/linkedThreadKeys.ts";
 import {
   ACTIVE_LOCAL_RUNS_POWER_KEY,
   acquirePowerSaveHold,
@@ -136,6 +137,35 @@ describe("useDesktopBridges", () => {
 
     mounted.unmount();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  // #5910: a link to an id this app holds no card for is recorded, so thread mode shows not-found for it instead of the
+  // new-thread composer; a link to a thread it holds is not.
+  it("records deep-linked thread ids that have no card", () => {
+    let deepLinkListener: ((event: DesktopThreadDeepLink) => void) | null = null;
+    (window as { goat2Desktop?: Goat2DesktopBridge }).goat2Desktop = {
+      onDeepLink: (listener) => {
+        deepLinkListener = listener;
+        return () => {};
+      },
+    };
+    const setUi = vi.fn();
+    const mounted = mountHook({
+      cards: { "t-known": makeCard({ id: "t-known" }) },
+      rows: [],
+      activeThreadId: null,
+      setUi,
+      ready: true,
+    });
+    act(() => {
+      deepLinkListener!({ kind: "thread", threadId: "thr_00000000000000000000000000000000", url: "goat2://threads/env/thr_00000000000000000000000000000000" });
+      deepLinkListener!({ kind: "thread", threadId: "t-known", url: "goat2://threads/env/t-known" });
+    });
+    expect(setUi).toHaveBeenCalledWith({ mode: "threads", threadId: "thr_00000000000000000000000000000000" });
+    expect(isLinkedThreadKey("thr_00000000000000000000000000000000")).toBe(true);
+    expect(isLinkedThreadKey("t-known")).toBe(false);
+    forgetLinkedThreadKey("thr_00000000000000000000000000000000");
+    mounted.unmount();
   });
 
   // #5665: a remote thread's link carries its machine as its own field; the renderer builds the cards key, so two ids at

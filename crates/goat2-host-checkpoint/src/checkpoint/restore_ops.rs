@@ -60,6 +60,10 @@ impl CheckpointService {
         thread: &ThreadId,
         cwd: &Path,
     ) -> Result<CheckpointRestoreSafety, RestoreCheckpointError> {
+        // A folder with a private checkpoint git folder shows its diffs but is never restored (shadow.rs).
+        if shadow::is_shadowed(cwd) {
+            return Err(RestoreCheckpointError::NotRepository);
+        }
         if self.pending_run(thread).is_some() {
             return Err(RestoreCheckpointError::Busy(
                 "Checkpoint capture is still in progress.".into(),
@@ -284,7 +288,7 @@ impl CheckpointService {
             return Err(RestoreCheckpointError::ThreadGone);
         }
 
-        if !capture::is_work_tree(&cwd).await {
+        if shadow::is_shadowed(&cwd) || !capture::is_work_tree(&cwd).await {
             return Err(RestoreCheckpointError::NotRepository);
         }
 

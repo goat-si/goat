@@ -24,6 +24,7 @@
   "fleet.add.hostLabel": "SSH ホストまたはエイリアス",
   "fleet.add.hostPlaceholder": "ホストを検索、または jun@devbox を入力",
   "fleet.add.joined": "{name} がフリートに参加しました。",
+  "fleet.add.keepaliveNotice": "このマシンには systemd ユーザーサービスがないため、GOAT の keepalive がホストを動かし続けます。再起動後は何も起動し直さないので、その場合はもう一度マシンを追加してください。",
   "fleet.add.keysOnly": "GOAT は SSH キーまたは ssh-agent でのみログインします。",
   "fleet.add.lanLease": "このウィンドウが開いている間、このネットワーク上の新しいマシンがコードでこのマシンに参加できます。",
   "fleet.add.lanLeaseRelayOnly": "このウィンドウが開いている間、別のコンピューターが Pen 2 リレーまたは招待コードで参加できます。",

@@ -823,6 +823,11 @@ async fn rebuilt_turn_index_caches_binary_and_empty_file_stats() {
 async fn folders_outside_git_and_threads_without_turns() {
     let fx = Fixture::new();
     let plain = tempfile::tempdir().unwrap();
+    // Too big for a private checkpoint git folder (shadow.rs MAX_BYTES; a sparse file).
+    std::fs::File::create(plain.path().join("big.bin"))
+        .unwrap()
+        .set_len(200 * 1024 * 1024 + 1)
+        .unwrap();
     let list = fx
         .svc
         .diff_list(
@@ -835,7 +840,7 @@ async fn folders_outside_git_and_threads_without_turns() {
         )
         .await;
     assert_eq!(list.state, DiffListState::NotRepository);
-    // No checkpoint is attempted outside git.
+    // No checkpoint is attempted outside git in a folder too big for a private git folder.
     fx.svc
         .before_run(
             &fx.thread,
@@ -3803,4 +3808,55 @@ async fn an_unindexed_latest_run_whose_seal_is_pending_reads_as_waiting() {
         )
         .await;
     assert_eq!(gone.state, DiffListState::Unavailable, "{gone:?}");
+}
+
+// #5909: the golden first thread runs in a plain folder (no git). An agent that appended to README.md there with a
+// shell command left no reviewable diff: checkpoints were git-only. A small plain folder is now checkpointed through a
+// private git folder under the host's data folder, so the turn lists the file with its change, also after a host
+// restart, while the folder itself gains no .git and is never restored.
+#[tokio::test]
+async fn a_small_folder_outside_git_gets_a_reviewable_turn_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("goat-first-project");
+    write(&project, "README.md", "# goat-first-project\n");
+    let data = dir.path().join("data");
+    let thread = ThreadId::new("t");
+    std::fs::create_dir_all(data.join("threads/t")).unwrap();
+    let svc = CheckpointService::new(&data);
+    let cwd = project.to_str().unwrap();
+    svc.before_run(&thread, cwd, &RunId::new("r1")).await;
+    // What Claude ran: echo 'hello from Claude' >> README.md
+    let mut readme = std::fs::OpenOptions::new()
+        .append(true)
+        .open(project.join("README.md"))
+        .unwrap();
+    std::io::Write::write_all(&mut readme, b"hello from Claude\n").unwrap();
+    drop(readme);
+    svc.after_run(&thread, cwd, &RunId::new("r1"));
+    svc.settled(&thread).await;
+
+    let list = svc
+        .diff_list(&thread, cwd, &DiffScope::Turn, None, false, None)
+        .await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(paths(&list), vec![("README.md".into(), "change".into())]);
+    assert_eq!(list.files[0].additions, 1);
+    assert!(
+        !project.join(".git").exists(),
+        "the project folder gains no .git"
+    );
+    assert!(shadow::exists(&data, &project));
+    assert!(
+        list.restore_safety.is_none(),
+        "a folder without git history is never restored"
+    );
+
+    // A restarted host attaches the private git folder again from disk.
+    shadow::detach(&project);
+    let restarted = CheckpointService::new(&data);
+    let list = restarted
+        .diff_list(&thread, cwd, &DiffScope::Turn, None, false, None)
+        .await;
+    assert_eq!(paths(&list), vec![("README.md".into(), "change".into())]);
+    shadow::detach(&project);
 }

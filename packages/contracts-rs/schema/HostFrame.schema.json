@@ -28836,6 +28836,17 @@
         "serverHealthy": {
           "type": "boolean"
         },
+        "serviceMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SshHostServiceMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set when the host runs under the installer's keepalive instead of a platform service (#5900)."
+        },
         "stage": {
           "$ref": "#/$defs/SshHostPrepareStage"
         },
@@ -28881,6 +28892,16 @@
         "installing"
       ],
       "type": "string"
+    },
+    "SshHostServiceMode": {
+      "description": "How a prepared host is kept running when it is not the platform service (#5900).",
+      "oneOf": [
+        {
+          "const": "keepalive",
+          "description": "No systemd user manager on the Linux host: the installer's keepalive loop started the host and restarts it\nwhile the machine runs, but nothing starts it again after a reboot.",
+          "type": "string"
+        }
+      ]
     },
     "SshHostSource": {
       "description": "Where an SSH host name came from.",

@@ -150,11 +150,12 @@ pub async fn resolve_commit(cwd: &Path, rev: &str) -> Result<Option<String>, Git
         .filter(|s| !s.is_empty()))
 }
 
-/// Git's answer to whether `cwd` is inside a work tree; `None` when git did not answer (it could not
-/// run, timed out, or failed for another reason than the folder).
+/// Git's answer to whether `cwd` is inside a work tree of its own (a private checkpoint git folder does not count);
+/// `None` when git did not answer (it could not run, timed out, or failed for another reason than the folder).
 pub async fn work_tree_answer(cwd: &Path) -> Option<bool> {
     match Git::new(cwd, ["rev-parse", "--is-inside-work-tree"])
         .allow_nonzero()
+        .real_only()
         .run()
         .await
     {

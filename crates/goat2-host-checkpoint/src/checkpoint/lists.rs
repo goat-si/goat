@@ -149,6 +149,13 @@ impl CheckpointService {
             redo_id: None,
             redo_phase: None,
         };
+        // A folder that is no repository answers through the private git folder an earlier run made (#5909).
+        if !shadow::is_shadowed(&cwd)
+            && shadow::exists(&self.data_dir, &cwd)
+            && capture::work_tree_answer(&cwd).await == Some(false)
+        {
+            shadow::attach_existing(&self.data_dir, &cwd);
+        }
         if !capture::is_work_tree(&cwd).await {
             list.state = DiffListState::NotRepository;
             list.message = Some("This thread's folder is not a git repository.".into());

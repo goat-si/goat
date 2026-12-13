@@ -20,6 +20,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_contracts::{
     ProviderCliDiagnosis, SshHostPrepareResult, SshHostPrepareStage, SshHostPrepareStatus,
+    SshHostServiceMode,
 };
 use goat2_secret_redaction::{redact_exact_needles, redact_text};
 use regex::Regex;
@@ -53,6 +54,9 @@ pub(crate) const MAX_COMMAND_OUTPUT_DETAIL_BYTES: usize = 2048;
 const MAX_ERROR_BYTES: usize = MAX_COMMAND_OUTPUT_DETAIL_BYTES + 256;
 const JOIN_REDACT_REPLACEMENT: &str = "$1[REDACTED]";
 const SERVICE_RUNNING_CONFIRMATION: &str = "Service status confirms a running service-owned host.";
+/// What install-goat2-server.sh prints once the host its keepalive started answers status, on a Linux host without a
+/// systemd user manager (a container): the host runs, so no service install follows (#5900).
+const KEEPALIVE_RUNNING_CONFIRMATION: &str = "Keepalive status confirms a running host.";
 
 static PEM_PRIVATE_KEY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -433,6 +437,7 @@ struct RunState {
     server_healthy: bool,
     providers_diagnosed: Vec<ProviderCliDiagnosis>,
     join_code: Option<String>,
+    service_mode: Option<SshHostServiceMode>,
 }
 
 impl RunState {
@@ -445,6 +450,7 @@ impl RunState {
             server_healthy: false,
             providers_diagnosed: Vec::new(),
             join_code,
+            service_mode: None,
         }
     }
 
@@ -462,6 +468,7 @@ impl RunState {
                 &redact_sensitive(message.as_ref(), self.join_code.as_deref()),
                 MAX_ERROR_BYTES,
             )),
+            service_mode: self.service_mode,
         }
     }
 }
