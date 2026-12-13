@@ -27,6 +27,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::pin::{self, ArchiveDescriptor};
 use crate::protocol::PhoneError;
+use crate::sidecar_failure::{self, SidecarFailure, SidecarFailureKind};
 
 /// Environment variable enabling opt-in atomic HTTPS sidecar auto-install.
 pub const AUTO_INSTALL_ENV: &str = "GOAT2_PHONE_AUTO_INSTALL";
@@ -172,6 +173,31 @@ pub enum ProvisionError {
     LockFailed(String),
     #[error("I/O error during sidecar provisioning: {0}")]
     Io(String),
+    /// The sidecar binary could not run on this host (loader/ABI failure, bad exit, spawn
+    /// error). Carries only safe tokens, never raw stderr (#5820).
+    #[error("agent-iphone sidecar cannot run on this host: {} ({})", .0.kind.code(), .0.detail())]
+    Unrunnable(SidecarFailure),
+}
+
+impl ProvisionError {
+    /// The pre-dispatch sidecar failure this provisioning error stands for.
+    pub fn sidecar_failure(&self) -> SidecarFailure {
+        use SidecarFailureKind::{Launch, Provision};
+        match self {
+            Self::Unrunnable(failure) => failure.clone(),
+            Self::VersionMismatch { .. } => SidecarFailure::new(Launch, "version_mismatch"),
+            Self::UnpinnedRelease { .. } => SidecarFailure::new(Provision, "unpinned_release"),
+            Self::NotProvisioned(_) => SidecarFailure::new(Provision, "not_provisioned"),
+            Self::InvalidUrl(_) => SidecarFailure::new(Provision, "invalid_url"),
+            Self::DownloadFailed(_) => SidecarFailure::new(Provision, "download_failed"),
+            Self::DownloadTooLarge { .. } => SidecarFailure::new(Provision, "download_too_large"),
+            Self::Sha256Mismatch { .. } => SidecarFailure::new(Provision, "sha256_mismatch"),
+            Self::UnsafeArchiveEntry(_) => SidecarFailure::new(Provision, "unsafe_archive_entry"),
+            Self::ExtractFailed(_) => SidecarFailure::new(Provision, "extract_failed"),
+            Self::LockFailed(_) => SidecarFailure::new(Provision, "install_lock_failed"),
+            Self::Io(_) => SidecarFailure::new(Provision, "io_error"),
+        }
+    }
 }
 
 impl From<ProvisionError> for PhoneError {
@@ -180,7 +206,12 @@ impl From<ProvisionError> for PhoneError {
             ProvisionError::UnpinnedRelease { .. } | ProvisionError::NotProvisioned(_) => {
                 PhoneError::Unimplemented(err.to_string())
             }
-            other => PhoneError::Transport(other.to_string()),
+            // Provisioning runs before any request reaches a device: mark it so a bind can
+            // refuse with "nothing was sent" and a specific reason (#5820). The human text
+            // follows the marker for logs.
+            other => {
+                PhoneError::Transport(format!("{}: {other}", other.sidecar_failure().to_message()))
+            }
         }
     }
 }
@@ -451,32 +482,39 @@ impl ProvisionOps for SystemProvisionOps {
         #[cfg(unix)]
         cmd.process_group(0);
 
-        let mut child = spawn_locked(|| cmd.spawn()).map_err(|e| {
-            ProvisionError::Io(format!(
-                "failed to start {} --version: {e}",
-                sidecar_exe.display()
-            ))
-        })?;
+        let mut child = spawn_locked(|| cmd.spawn())
+            .map_err(|e| ProvisionError::Unrunnable(sidecar_failure::classify_spawn_error(&e)))?;
         let mut stdout = child
             .stdout
             .take()
             .ok_or_else(|| ProvisionError::Io("sidecar stdout unavailable".into()))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| ProvisionError::Io("sidecar stderr unavailable".into()))?;
         let out = tokio::time::timeout(TOOL_TIMEOUT, async {
             let mut buf = Vec::new();
-            (&mut stdout)
-                .take(4096)
-                .read_to_end(&mut buf)
-                .await
-                .map_err(|e| ProvisionError::Io(e.to_string()))?;
+            let mut err_buf = Vec::new();
+            // Drain both pipes together so a chatty loader cannot block on a full stderr pipe.
+            let mut out_pipe = (&mut stdout).take(4096);
+            let mut err_pipe = (&mut stderr).take(4096);
+            let (out_read, err_read) = tokio::join!(
+                out_pipe.read_to_end(&mut buf),
+                err_pipe.read_to_end(&mut err_buf),
+            );
+            out_read.map_err(|e| ProvisionError::Io(e.to_string()))?;
+            err_read.map_err(|e| ProvisionError::Io(e.to_string()))?;
             let status = child
                 .wait()
                 .await
                 .map_err(|e| ProvisionError::Io(e.to_string()))?;
             if !status.success() {
-                return Err(ProvisionError::VersionMismatch {
-                    expected: expected_version_line(),
-                    actual: format!("exited with {status}"),
-                });
+                // A binary that cannot even print its version (an old glibc on Ubuntu 22.04,
+                // a missing shared library) is classified from the loader's stderr (#5820).
+                return Err(ProvisionError::Unrunnable(sidecar_failure::classify_exit(
+                    &String::from_utf8_lossy(&err_buf),
+                    status.code(),
+                )));
             }
             Ok(String::from_utf8_lossy(&buf).trim().to_owned())
         })
@@ -487,10 +525,10 @@ impl ProvisionOps for SystemProvisionOps {
             Err(_) => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
-                Err(ProvisionError::VersionMismatch {
-                    expected: expected_version_line(),
-                    actual: "timed out".into(),
-                })
+                Err(ProvisionError::Unrunnable(SidecarFailure::new(
+                    SidecarFailureKind::Launch,
+                    "version_timed_out",
+                )))
             }
         }
     }

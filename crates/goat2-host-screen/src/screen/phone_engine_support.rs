@@ -309,6 +309,21 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "Phone automation sidecar is not provisioned or unavailable on this host.",
             "Install or bundle the agent-iphone sidecar (or enable GOAT2_PHONE_AUTO_INSTALL=1) and retry screen.phone().",
         ),
+        "sidecar_abi_unsupported" => (
+            "phone_unavailable",
+            "The phone automation sidecar (agent-iphone) cannot start on this host: this OS's system libraries are older than the sidecar build requires (detail names the missing version). Nothing was sent to the phone.",
+            "Retrying will fail the same way. Update GOAT to a build whose agent-iphone sidecar supports this OS, or use a phone attached to another machine with screen.phone({ host }).",
+        ),
+        "sidecar_launch_failed" => (
+            "phone_unavailable",
+            "The phone automation sidecar (agent-iphone) failed to start on this host (detail names the failure). Nothing was sent to the phone.",
+            "Reinstall or update GOAT so the agent-iphone sidecar is replaced, then retry screen.phone().",
+        ),
+        "sidecar_provision_failed" => (
+            "phone_unavailable",
+            "The phone automation sidecar (agent-iphone) could not be downloaded, verified or installed on this host (detail names the step). Nothing was sent to the phone.",
+            "Check network access to github.com and free disk space, then retry screen.phone().",
+        ),
         "device_not_found" => (
             "device_not_found",
             "Phone device was not found.",
@@ -515,7 +530,10 @@ pub(super) fn find_device_match<'a>(
         })
 }
 
-pub(super) fn map_discovery_error(_err: &str) -> PhoneError {
+pub(super) fn map_discovery_error(err: &str) -> PhoneError {
+    if let Some(failure) = goat2_phone::SidecarFailure::parse(err) {
+        return sidecar_failure_refusal(&failure);
+    }
     let (code, message, next_step) = static_refusal_info("phone_unavailable");
     let token = SafeRefusalCode::parse_or_unknown("phone_unavailable");
     PhoneError::new(code, message, Effect::NotSent)
@@ -524,10 +542,23 @@ pub(super) fn map_discovery_error(_err: &str) -> PhoneError {
         .with_detail(token)
 }
 
+/// A sidecar that could not be provisioned or started (#5820): nothing reached the phone, so
+/// the refusal is `NotSent`; the raw code names the failure class and the detail its reason
+/// (for example `sidecar_abi_unsupported` / `glibc_2_39_required`).
+pub(super) fn sidecar_failure_refusal(failure: &goat2_phone::SidecarFailure) -> PhoneError {
+    let raw = failure.kind.code();
+    let (code, message, next_step) = static_refusal_info(raw);
+    PhoneError::new(code, message, Effect::NotSent)
+        .with_next_step(next_step)
+        .with_raw_code(SafeRefusalCode::parse_or_unknown(raw))
+        .with_detail(SafeRefusalCode::parse_or_unknown(failure.detail()))
+}
+
 /// Maps a pre-dispatch `handle_bind` adapter failure (#5820). Unlike post-bind input calls
 /// (`map_adapter_error`), a transport failure during bind/discovery cannot have committed a
 /// device action, so it reports `Effect::NotSent` with `phone_unavailable` instead of
-/// `unknown_outcome` (`possibleCommit: true`).
+/// `unknown_outcome` (`possibleCommit: true`). A sidecar provisioning or launch failure keeps
+/// its specific reason.
 pub(super) fn map_bind_adapter_error(err: &AdapterError) -> PhoneError {
     match err {
         AdapterError::Transport(detail) => map_discovery_error(detail),
@@ -577,5 +608,79 @@ mod bind_error_tests {
         let post_bind = map_adapter_error(&err, Effect::NotSent);
         assert_eq!(post_bind.code(), "unknown_outcome");
         assert_eq!(post_bind.effect(), Effect::Unknown);
+    }
+
+    /// #5820: the Ubuntu 22.04 loader failure reached bind as `unknown_outcome` /
+    /// `possibleCommit: true` with "observe again". Bind now refuses unsent with the reason,
+    /// while an input call that hits a transport error stays uncertain.
+    #[test]
+    fn bind_sidecar_abi_failure_is_a_specific_unsent_refusal_and_inputs_stay_uncertain() {
+        let failure = goat2_phone::SidecarFailure::new(
+            goat2_phone::SidecarFailureKind::HostAbi,
+            "glibc_2_39_required",
+        );
+        let err = failure.into_phone_error();
+
+        let bind = map_bind_adapter_error(&err);
+        assert_eq!(bind.code(), "phone_unavailable");
+        assert_eq!(bind.effect(), Effect::NotSent);
+        assert!(bind.nothing_sent());
+        assert_eq!(
+            bind.raw_code().map(SafeRefusalCode::as_str),
+            Some("sidecar_abi_unsupported")
+        );
+        assert_eq!(
+            bind.detail().map(SafeRefusalCode::as_str),
+            Some("glibc_2_39_required")
+        );
+        assert!(bind.message().contains("system libraries"));
+        assert!(
+            !bind.next_step().unwrap_or_default().contains("bserve"),
+            "must not send the agent back into the same failing bind"
+        );
+
+        // The discovery path receives the adapter error as a string.
+        let discovered = map_discovery_error(&err.to_string());
+        assert_eq!(
+            discovered.detail().map(SafeRefusalCode::as_str),
+            Some("glibc_2_39_required")
+        );
+        assert_eq!(discovered.effect(), Effect::NotSent);
+
+        for effect in [Effect::NotSent, Effect::Started, Effect::Unknown] {
+            let input = map_adapter_error(&err, effect);
+            assert_eq!(input.code(), "unknown_outcome");
+            assert_eq!(input.effect(), Effect::Unknown);
+            assert!(input.may_have_landed());
+        }
+    }
+
+    #[test]
+    fn bind_provision_and_launch_failures_name_their_step() {
+        use goat2_phone::{ProvisionError, SidecarFailureKind::Launch};
+        let download: AdapterError =
+            ProvisionError::DownloadFailed("curl: (6) Could not resolve host".into()).into();
+        let bind = map_bind_adapter_error(&download);
+        assert_eq!(bind.effect(), Effect::NotSent);
+        assert_eq!(
+            bind.raw_code().map(SafeRefusalCode::as_str),
+            Some("sidecar_provision_failed")
+        );
+        assert_eq!(
+            bind.detail().map(SafeRefusalCode::as_str),
+            Some("download_failed")
+        );
+        assert!(!bind.message().contains("curl"));
+
+        let launch = goat2_phone::SidecarFailure::new(Launch, "exit_status_101").into_phone_error();
+        let bind = map_bind_adapter_error(&launch);
+        assert_eq!(
+            bind.raw_code().map(SafeRefusalCode::as_str),
+            Some("sidecar_launch_failed")
+        );
+        assert_eq!(
+            bind.detail().map(SafeRefusalCode::as_str),
+            Some("exit_status_101")
+        );
     }
 }

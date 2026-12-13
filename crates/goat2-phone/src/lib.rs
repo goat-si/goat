@@ -16,12 +16,15 @@ mod guards;
 pub mod pin;
 mod protocol;
 pub mod provision;
+#[cfg(all(test, unix))]
+mod provision_failure_tests;
 mod refusal;
 #[cfg(all(test, unix))]
 mod secret_fill_refusal_tests;
 #[cfg(all(test, unix))]
 mod secret_fill_tests;
 pub mod sidecar;
+pub mod sidecar_failure;
 #[cfg(test)]
 mod sidecar_tests;
 mod swipe;
@@ -76,4 +79,5 @@ pub use sidecar::{
     MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarCapabilities, SidecarConfig,
     SidecarDaemonProvider, SidecarTransport, UdsError, UdsRequest, UdsResponse,
 };
+pub use sidecar_failure::{SidecarFailure, SidecarFailureKind};
 pub use wait::{wait_stable_receipt_is_clear, wait_stable_receipt_is_curtained};

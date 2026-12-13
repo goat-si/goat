@@ -1,0 +1,53 @@
+# Phone Use on Ubuntu 22.04: pre-dispatch sidecar refusal and ABI guard (#5820)
+
+Issue: [#5820](https://github.com/goat-si/goat/issues/5820). Base: `origin/goat2` at `7412d7243c3542e0cbb831676d739504baa765d2`.
+
+## Problem
+
+On Ubuntu 22.04 (glibc 2.35) `screen.phone()` bind of a booted Android emulator stopped at `phone_bind` with
+`unknown_outcome` / `transport_error` / `possibleCommit: true` and "observe again". The pinned sidecar
+`agent-iphone v0.1.0-alpha.14` (Linux x86_64 and arm64) needs `GLIBC_2.38`/`GLIBC_2.39`, so its `--version` check
+fails during auto-install. `bc6654c385` (#5826) already made bind transport errors `NotSent`, but every cause still
+read as a generic "not provisioned" refusal.
+
+## Change
+
+- `crates/goat2-phone/src/sidecar_failure.rs`: classifies a sidecar that cannot run into a kind
+  (`sidecar_abi_unsupported`, `sidecar_launch_failed`, `sidecar_provision_failed`) and one `[a-z0-9_]` detail
+  token (`glibc_2_39_required`, `exit_status_3`, `download_failed`, ...). It never keeps raw stderr or paths. The
+  diagnostic travels inside `PhoneError::Transport` behind a fixed marker, so the shared serde enum and its exhaustive
+  matches in other crates stay unchanged.
+- `provision.rs`: `--version` drains stdout and stderr together and maps a failed exit, spawn error or timeout to
+  `ProvisionError::Unrunnable`. Every provisioning error converted to `PhoneError` carries the marker.
+  `sidecar.rs` / `sidecar/uds.rs`: spawn and readiness failures carry it too. All of these run before the first
+  request is written.
+- `crates/goat2-host-screen/src/screen/phone_engine_support.rs`: bind and discovery errors with the marker become
+  `phone_unavailable`, `Effect::NotSent`, raw code = kind, detail = token, with a static message per kind. The ABI
+  case says a retry will not help. `map_adapter_error` (input calls) is unchanged: transport errors stay
+  `unknown_outcome`.
+- Install lock: `InstallLockGuard` already unlocked on drop. A new test proves that two failed installs in a row
+  neither wedge nor leave `.part-*` dirs or a cached binary, and that the lock can be taken afterwards.
+- `scripts/release/verify-phone-sidecar-abi.ts` (+ `.test.ts`): reads the Linux pins from `pin.rs`, downloads them
+  (or `--assets-dir`), verifies SHA-256 and audits the ELF with `verify-abi-floor.ts` against the release floor
+  (glibc 2.28).
+
+## Sidecar pin audit
+
+`gh release list -R goat-si/agent-iphone-releases`: `v0.1.0-alpha.14` is the newest tag. `readelf --version-info` on
+both Linux binaries of it: highest `GLIBC_2.39`. No compatible release exists, so the pin is unchanged.
+`node scripts/release/verify-phone-sidecar-abi.ts` exits 1 for both Linux assets.
+
+Follow-up (not in this change): rebuild `agent-iphone` for Linux x86_64 and arm64 on the glibc 2.28 floor (for example
+a manylinux_2_28 / AlmaLinux 8 builder), publish a new immutable tag with the Android DEX, repin `pin.rs` and its pin
+test, and run the script (exit 0) plus a booted-AVD bind/observe smoke test on Ubuntu 22.04. Until then Linux Phone
+Use on glibc < 2.39 refuses bind with `sidecar_abi_unsupported` / `glibc_2_39_required`.
+
+## Verification
+
+- `cargo test -p goat2-phone`: 129 passed. `cargo test -p goat2-host-screen -- --skip direct_cdp`: 553 passed.
+- `cargo clippy -p goat2-phone -p goat2-host-screen --all-targets -- -D warnings`: clean. `cargo fmt --check`: clean.
+- `node --test scripts/release/verify-phone-sidecar-abi.test.ts`: 4 passed.
+- NOT RUN: the 30 `direct_cdp` real-browser tests of `goat2-host-screen` on this Linux machine. The browser exits
+  before it is ready here, and it does the same on the unmodified base (`direct_cdp::process::tests::real_browser_launches_answers_and_leaves_no_orphans` fails identically).
+- NOT RUN: an Ubuntu 22.04 VM bind/observe smoke test (no Jammy VM in this lane). The loader output is reproduced by a
+  fake sidecar in `provision_failure_tests.rs`.

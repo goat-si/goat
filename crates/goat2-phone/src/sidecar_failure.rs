@@ -1,0 +1,280 @@
+//! Diagnostics for an `agent-iphone` sidecar that cannot be provisioned or started (#5820).
+//!
+//! These failures happen before any request reaches a device, so the host can refuse a bind
+//! with "nothing was sent" instead of an uncertain outcome. The diagnostic travels inside
+//! [`PhoneError::Transport`] behind a fixed marker, so the shared error enum (and every match
+//! on it) stays unchanged and input calls keep treating transport errors as uncertain. Only
+//! safe `[a-z0-9_]` tokens are recorded: never raw loader output, paths or environment values.
+
+use crate::PhoneError;
+
+/// Prefix that marks a [`PhoneError::Transport`] message as a pre-dispatch sidecar failure.
+const MARKER: &str = "agent-iphone sidecar unavailable [";
+/// Longest detail token kept; longer input is cut at this length.
+const MAX_DETAIL_LEN: usize = 48;
+
+/// Why the sidecar could not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidecarFailureKind {
+    /// The binary cannot load on this OS: C library or shared library too old or missing,
+    /// or the wrong executable format.
+    HostAbi,
+    /// The binary started but failed (bad exit, wrong version, no readiness), or could not
+    /// be spawned for another reason.
+    Launch,
+    /// Download, verification, extraction or install of the pinned release failed.
+    Provision,
+}
+
+impl SidecarFailureKind {
+    /// Stable refusal token for this kind.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::HostAbi => "sidecar_abi_unsupported",
+            Self::Launch => "sidecar_launch_failed",
+            Self::Provision => "sidecar_provision_failed",
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "sidecar_abi_unsupported" => Some(Self::HostAbi),
+            "sidecar_launch_failed" => Some(Self::Launch),
+            "sidecar_provision_failed" => Some(Self::Provision),
+            _ => None,
+        }
+    }
+}
+
+/// A classified pre-dispatch sidecar failure with one safe detail token
+/// (for example `glibc_2_39_required`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidecarFailure {
+    pub kind: SidecarFailureKind,
+    detail: String,
+}
+
+impl SidecarFailure {
+    /// Builds a failure; `detail` is reduced to a `[a-z0-9_]` token.
+    pub fn new(kind: SidecarFailureKind, detail: &str) -> Self {
+        Self {
+            kind,
+            detail: safe_token(detail),
+        }
+    }
+
+    /// The safe detail token.
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+
+    /// Encodes the failure as a transport error message that [`Self::parse`] reads back.
+    pub fn to_message(&self) -> String {
+        format!(
+            "{MARKER}{}:{}] the sidecar could not start before any request was sent",
+            self.kind.code(),
+            self.detail
+        )
+    }
+
+    /// Wraps the failure in [`PhoneError::Transport`].
+    pub fn into_phone_error(self) -> PhoneError {
+        PhoneError::Transport(self.to_message())
+    }
+
+    /// Finds an encoded failure anywhere in `text` (a transport message or a discovery error
+    /// string such as `"transport error: agent-iphone sidecar unavailable [...]"`).
+    pub fn parse(text: &str) -> Option<Self> {
+        let start = text.find(MARKER)? + MARKER.len();
+        let rest = &text[start..];
+        let body = &rest[..rest.find(']')?];
+        let (code, detail) = body.split_once(':')?;
+        let kind = SidecarFailureKind::from_code(code)?;
+        let valid = !detail.is_empty()
+            && detail.len() <= MAX_DETAIL_LEN
+            && detail
+                .bytes()
+                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+        valid.then(|| Self {
+            kind,
+            detail: detail.to_owned(),
+        })
+    }
+
+    /// Reads an encoded failure from a [`PhoneError::Transport`].
+    pub fn from_phone_error(err: &PhoneError) -> Option<Self> {
+        match err {
+            PhoneError::Transport(message) => Self::parse(message),
+            _ => None,
+        }
+    }
+}
+
+/// Classifies a sidecar process that exited unsuccessfully from its stderr and exit code.
+///
+/// The dynamic loader's messages are recognised so an old C library reports the exact
+/// version needed (`glibc_2_39_required`); anything else reports the exit code.
+pub fn classify_exit(stderr: &str, exit_code: Option<i32>) -> SidecarFailure {
+    let mut glibc: Option<Vec<u32>> = None;
+    let mut cxx = false;
+    let mut other_version = false;
+    for line in stderr.lines().filter(|l| l.contains("not found")) {
+        let mut saw_glibc = false;
+        for (idx, _) in line.match_indices("GLIBC_") {
+            let digits: String = line[idx + "GLIBC_".len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            let parts: Vec<u32> = digits.split('.').map_while(|p| p.parse().ok()).collect();
+            if parts.len() >= 2 {
+                saw_glibc = true;
+                if glibc.as_ref().is_none_or(|cur| parts > *cur) {
+                    glibc = Some(parts);
+                }
+            }
+        }
+        if line.contains("GLIBCXX_") || line.contains("CXXABI_") {
+            cxx = true;
+        } else if !saw_glibc && line.contains("version `") {
+            other_version = true;
+        }
+    }
+    if let Some(parts) = glibc {
+        let version = parts
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join("_");
+        return SidecarFailure::new(
+            SidecarFailureKind::HostAbi,
+            &format!("glibc_{version}_required"),
+        );
+    }
+    if cxx {
+        return SidecarFailure::new(SidecarFailureKind::HostAbi, "libstdcxx_too_old");
+    }
+    if other_version {
+        return SidecarFailure::new(SidecarFailureKind::HostAbi, "library_version_missing");
+    }
+    if stderr.contains("error while loading shared libraries") {
+        return SidecarFailure::new(SidecarFailureKind::HostAbi, "shared_library_missing");
+    }
+    if stderr.contains("cannot execute binary file") || stderr.contains("Exec format error") {
+        return SidecarFailure::new(SidecarFailureKind::HostAbi, "exec_format_error");
+    }
+    match exit_code {
+        Some(code) => SidecarFailure::new(
+            SidecarFailureKind::Launch,
+            &format!("exit_status_{}", code.unsigned_abs()),
+        ),
+        None => SidecarFailure::new(SidecarFailureKind::Launch, "killed_by_signal"),
+    }
+}
+
+/// Classifies an error from spawning the sidecar executable.
+pub fn classify_spawn_error(err: &std::io::Error) -> SidecarFailure {
+    // ENOEXEC: the kernel cannot run this executable format (wrong architecture or OS).
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(8) {
+        return SidecarFailure::new(SidecarFailureKind::HostAbi, "exec_format_error");
+    }
+    let detail = match err.kind() {
+        // An existing binary whose ELF interpreter is missing also reports "not found".
+        std::io::ErrorKind::NotFound => "executable_or_loader_not_found",
+        std::io::ErrorKind::PermissionDenied => "permission_denied",
+        _ => "spawn_failed",
+    };
+    SidecarFailure::new(SidecarFailureKind::Launch, detail)
+}
+
+fn safe_token(raw: &str) -> String {
+    let out: String = raw
+        .chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            c @ ('a'..='z' | '0'..='9') => c,
+            _ => '_',
+        })
+        .take(MAX_DETAIL_LEN)
+        .collect();
+    if out.is_empty() {
+        "unknown".to_owned()
+    } else {
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Loader output of the pinned v0.1.0-alpha.14 Linux binary on Ubuntu 22.04 (glibc 2.35).
+    const JAMMY_STDERR: &str = "/data/tools/agent-iphone: /lib/x86_64-linux-gnu/libc.so.6: \
+version `GLIBC_2.38' not found (required by /data/tools/agent-iphone)
+/data/tools/agent-iphone: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.39' not found \
+(required by /data/tools/agent-iphone)
+";
+
+    #[test]
+    fn glibc_loader_failure_names_the_highest_missing_version_without_paths() {
+        let failure = classify_exit(JAMMY_STDERR, Some(1));
+        assert_eq!(failure.kind, SidecarFailureKind::HostAbi);
+        assert_eq!(failure.detail(), "glibc_2_39_required");
+        let message = failure.to_message();
+        assert!(!message.contains("/data"), "paths must not leak: {message}");
+        assert_eq!(SidecarFailure::parse(&message), Some(failure));
+    }
+
+    #[test]
+    fn other_loader_and_exit_failures_are_classified() {
+        let cxx = "x: /lib/libstdc++.so.6: version `GLIBCXX_3.4.32' not found (required by x)";
+        assert_eq!(classify_exit(cxx, Some(1)).detail(), "libstdcxx_too_old");
+        let missing = "x: error while loading shared libraries: libudev.so.1: cannot open";
+        assert_eq!(
+            classify_exit(missing, Some(127)).detail(),
+            "shared_library_missing"
+        );
+        let plain = classify_exit("panicked at main.rs", Some(101));
+        assert_eq!(plain.kind, SidecarFailureKind::Launch);
+        assert_eq!(plain.detail(), "exit_status_101");
+        assert_eq!(classify_exit("", None).detail(), "killed_by_signal");
+    }
+
+    #[test]
+    fn parse_finds_the_marker_inside_wrapped_errors_and_rejects_tampered_tokens() {
+        let failure = SidecarFailure::new(SidecarFailureKind::Provision, "Sha256 Mismatch");
+        assert_eq!(failure.detail(), "sha256_mismatch");
+        let wrapped = failure.clone().into_phone_error().to_string();
+        assert!(wrapped.starts_with("transport error: "));
+        assert_eq!(SidecarFailure::parse(&wrapped), Some(failure));
+
+        assert_eq!(SidecarFailure::parse("transport error: broken pipe"), None);
+        assert_eq!(
+            SidecarFailure::parse(&format!("{MARKER}sidecar_launch_failed:Bad/Token]")),
+            None
+        );
+        assert_eq!(
+            SidecarFailure::parse(&format!("{MARKER}not_a_kind:exit_status_1]")),
+            None
+        );
+        let not_transport = PhoneError::DeviceNotFound(
+            SidecarFailure::new(SidecarFailureKind::Launch, "x").to_message(),
+        );
+        assert_eq!(
+            SidecarFailure::from_phone_error(&not_transport),
+            None,
+            "only transport errors carry the diagnostic"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_errors_map_exec_format_to_host_abi() {
+        let enoexec = std::io::Error::from_raw_os_error(8);
+        assert_eq!(
+            classify_spawn_error(&enoexec).kind,
+            SidecarFailureKind::HostAbi
+        );
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(classify_spawn_error(&denied).detail(), "permission_denied");
+    }
+}

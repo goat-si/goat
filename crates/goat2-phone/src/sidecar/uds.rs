@@ -393,6 +393,7 @@ pub(super) async fn wait_for_sidecar_ready(
     child: &mut tokio::process::Child,
     socket_path: &Path,
 ) -> Result<(), PhoneError> {
+    use crate::sidecar_failure::{SidecarFailure, SidecarFailureKind::Launch};
     use tokio::io::{AsyncBufReadExt, BufReader};
     let Some(stdout) = child.stdout.take() else {
         return Err(PhoneError::Transport(
@@ -401,24 +402,27 @@ pub(super) async fn wait_for_sidecar_ready(
     };
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
+    // Every failure here happens before the first request is written, so it carries the
+    // pre-dispatch sidecar marker (#5820).
     match tokio::time::timeout(super::SIDECAR_START_TIMEOUT, reader.read_line(&mut line)).await {
-        Ok(Ok(0)) => Err(PhoneError::Transport(
-            "agent-iphone sidecar exited before reporting ready".to_owned(),
-        )),
+        Ok(Ok(0)) => {
+            let detail = match child.try_wait() {
+                Ok(Some(status)) => match status.code() {
+                    Some(code) => format!("exited_before_ready_{}", code.unsigned_abs()),
+                    None => "killed_before_ready".to_owned(),
+                },
+                _ => "exited_before_ready".to_owned(),
+            };
+            Err(SidecarFailure::new(Launch, &detail).into_phone_error())
+        }
         Ok(Ok(_)) => {
             if std::fs::symlink_metadata(socket_path).is_ok() {
                 Ok(())
             } else {
-                Err(PhoneError::Transport(
-                    "agent-iphone sidecar reported ready without binding UDS socket".to_owned(),
-                ))
+                Err(SidecarFailure::new(Launch, "ready_without_socket").into_phone_error())
             }
         }
-        Ok(Err(e)) => Err(PhoneError::Transport(format!(
-            "failed reading sidecar readiness line: {e}"
-        ))),
-        Err(_) => Err(PhoneError::Transport(
-            "timed out waiting for agent-iphone sidecar readiness".to_owned(),
-        )),
+        Ok(Err(_)) => Err(SidecarFailure::new(Launch, "readiness_read_failed").into_phone_error()),
+        Err(_) => Err(SidecarFailure::new(Launch, "readiness_timed_out").into_phone_error()),
     }
 }
