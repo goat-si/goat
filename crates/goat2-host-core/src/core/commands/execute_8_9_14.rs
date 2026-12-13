@@ -225,6 +225,7 @@ pub(super) async fn execute_9(
             allowed_model_providers,
             ..
         } => {
+            let cleanup_settings_changed = storage_cleanup.is_some() || worktree_cleanup.is_some();
             if github_account_choices.is_some() && github_account_choice_patch.is_some() {
                 return Err(command_error(
                     Reason::InvalidRequest,
@@ -468,6 +469,16 @@ pub(super) async fn execute_9(
                     ));
                 })
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            if cleanup_settings_changed
+                && crate::worktree::cleanup_run::rules(&host.inner.settings.get()).is_none()
+            {
+                let storage = host.inner.forge.storage_cleanup();
+                crate::worktree::cleanup_core::clear_preview_async(
+                    &host.inner.opts.data_dir,
+                    storage,
+                )
+                .await;
+            }
             if !prev_auto_settle_on_merge && sidebar_auto_settle_on_merge == Some(true) {
                 let sweep_host = host.clone();
                 let task = tokio::spawn(async move {

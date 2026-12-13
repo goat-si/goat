@@ -376,3 +376,62 @@ it("fails only the messages for a bot that cannot take them; others still send (
     ],
   );
 });
+
+it("records deliverableProblem as a permanent rejectionReason and refuses retry (#5823)", async () => {
+  let attempts = 0;
+  const failed = deferred<void>();
+  const queue = createGoatBotSendQueue({
+    send: async () => {
+      attempts += 1;
+      throw {
+        _tag: "ChannelGatewayError",
+        reason: "delivery_failed",
+        deliveryOutcome: "not_sent",
+        deliverableProblem: "message is larger than 64 KB",
+      };
+    },
+    canDispatch: () => true,
+    onChange: () => {
+      if (queue.pendingInputs()[0]?.state === "failed") failed.resolve();
+    },
+    makeKey: () => "too-large",
+  });
+  queue.submit("x".repeat(70_000), bot);
+  await failed.promise;
+  expect(queue.pendingInputs()[0]).toMatchObject({
+    state: "failed",
+    rejectionReason: "message is larger than 64 KB",
+  });
+  queue.retry("too-large");
+  expect(attempts).toBe(1);
+  expect(queue.pendingInputs()[0]?.state).toBe("failed");
+});
+
+it("keeps unknown-outcome delivery_failed retryable when no deliverableProblem is present (#5823)", async () => {
+  let attempts = 0;
+  const failed = deferred<void>();
+  const queue = createGoatBotSendQueue({
+    send: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw {
+          _tag: "ChannelGatewayError",
+          reason: "delivery_failed",
+          deliveryOutcome: "unknown",
+        };
+      }
+      return { requestKey: "in-retry-ok" };
+    },
+    canDispatch: () => true,
+    onChange: () => {
+      if (queue.pendingInputs()[0]?.state === "failed") failed.resolve();
+    },
+    makeKey: () => "unknown-key",
+  });
+  queue.submit("hello", bot);
+  await failed.promise;
+  expect(queue.pendingInputs()[0]?.rejectionReason).toBeUndefined();
+  queue.retry("unknown-key");
+  await vi.waitFor(() => expect(queue.pendingInputs()[0]?.state).toBe("accepted"));
+  expect(attempts).toBe(2);
+});

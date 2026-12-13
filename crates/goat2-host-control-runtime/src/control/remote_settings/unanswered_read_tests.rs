@@ -2,8 +2,18 @@
 //! `peer_unreachable`, "<name> is offline or unreachable", when the machine took its request and did not answer in
 //! time. A read that reached the machine and timed out says so.
 
-use super::*;
-use crate::core::HostOptions;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::{SinkExt, StreamExt};
+use goat2_contracts::MachineRef;
+use goat2_host_peer::peer::{MESH_CAP_REMOTE_DISPATCH, MESH_CAP_UI_REMOTE_SETTINGS, peer_io};
+use goat2_host_peer::rpc::{OpenedPeerStream, PeerDialer, RemoteDialError};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::api::{ErrorCode, SurfaceResult};
+use crate::core::{Host, HostOptions};
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use crate::store::LaneAStore;
@@ -54,7 +64,7 @@ impl PeerDialer for SilentPeer {
             std::future::pending::<()>().await;
         });
         Ok(OpenedPeerStream {
-            stream: crate::ws::peer::peer_io(Vec::new(), client),
+            stream: peer_io(Vec::new(), client),
             peer_node_id: REMOTE.into(),
             peer_name: "macmini".into(),
             expect_device: Some(REMOTE.into()),
@@ -86,17 +96,14 @@ async fn a_connected_machine_that_does_not_answer_a_read_in_time_is_not_called_o
     let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     host.set_peer_dialer(Arc::new(SilentPeer(requests.clone())));
     // Long enough for the in-memory handshake on a loaded machine; the request must reach the peer.
-    host.inner
-        .mesh
-        .remote_dispatch()
+    host.remote_dispatch()
         .set_rpc_timeout(Duration::from_secs(2));
     let machine = MachineRef {
         node_id: REMOTE.into(),
         name: "macmini".into(),
     };
 
-    let read =
-        crate::control::remote_settings::fetch_remote_providers_with_drivers(&host, &machine).await;
+    let read = super::fetch_remote_providers_with_drivers(&host, &machine).await;
 
     let Err(SurfaceResult::Error { error }) = read else {
         panic!("expected an error, got {read:?}");

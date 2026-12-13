@@ -317,3 +317,70 @@ it("suggests skills on $ in the bot chat, and sends $skill, a thread link and an
     await chat.view.unmount();
   }
 });
+
+it("explains the 64 KB UTF-8 limit and disables Send for oversized drafts including multi-byte Korean (#5823)", async () => {
+  const chat = await open(<GoatBotScreen visible />);
+  try {
+    // 22,000 Hangul chars = 66,000 UTF-8 bytes (> 65,536), even though UTF-16 length is 22,000.
+    const oversizedKorean = "가".repeat(22_000);
+    await typeInto(chat.view.container, oversizedKorean);
+    expect(chat.send()?.disabled).toBe(true);
+    expect(chat.view.container.textContent).toContain("64 KB");
+    await act(async () => chat.send()?.click());
+    expect(screenSession.send).not.toHaveBeenCalled();
+
+    // Trimming within 64 KiB clears the alert and re-enables Send.
+    await typeInto(chat.view.container, "가".repeat(100));
+    expect(chat.send()?.disabled).toBe(false);
+    expect(chat.view.container.textContent).not.toContain("64 KB max");
+    await act(async () => chat.send()?.click());
+    expect(screenSession.send).toHaveBeenCalledWith("가".repeat(100), []);
+  } finally {
+    await chat.view.unmount();
+  }
+});
+
+it("Edit on a failed 64 KB message moves it into the composer and discards the failed row only when accepted (#5823)", async () => {
+  screenSession.discardInput.mockClear();
+  const oversized = "a".repeat(66_000);
+  const failedRow: GoatBotRow = {
+    kind: "user",
+    id: "failed-1",
+    sendKey: "k-big",
+    requestKey: null,
+    text: oversized,
+    createdAt: "2026-12-13T01:00:00Z",
+    delivery: {
+      state: "failed",
+      clientKey: "k-big",
+      rejectionReason: "message is larger than 64 KB",
+    },
+    firstInGroup: true,
+    groupPosition: "single",
+    showReceipt: false,
+  };
+  const chat = await open(<GoatBotScreen visible />, [failedRow]);
+  try {
+    const editButton = () =>
+      [...chat.view.container.querySelectorAll("button")].find((b) => b.textContent === "Edit");
+    expect(editButton()).toBeDefined();
+    expect(
+      [...chat.view.container.querySelectorAll("button")].find((b) => b.textContent === "Retry"),
+    ).toBeUndefined();
+
+    // When composer already has text, draft() refuses and does not discard the failed row.
+    await typeInto(chat.view.container, "existing draft");
+    await act(async () => editButton()?.click());
+    expect(screenSession.discardInput).not.toHaveBeenCalled();
+    expect(chat.box()?.value).toBe("existing draft");
+
+    // Once composer is cleared, Edit loads the oversized text into the box and discards the failed row.
+    await typeInto(chat.view.container, "");
+    await act(async () => editButton()?.click());
+    expect(screenSession.discardInput).toHaveBeenCalledWith("k-big");
+    expect(chat.box()?.value).toBe(oversized);
+    expect(chat.send()?.disabled).toBe(true);
+  } finally {
+    await chat.view.unmount();
+  }
+});

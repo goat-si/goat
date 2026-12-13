@@ -90,7 +90,7 @@ pub struct SystemDecommissionHooks;
 impl DecommissionHooks for SystemDecommissionHooks {
     async fn pen_leave(&self, host: &Host) -> Result<(), String> {
         crate::identity::pen_request_within(
-            &host.inner.opts.data_dir,
+            &host.options().data_dir,
             json!({"op": "leave"}),
             Duration::from_secs(60),
         )
@@ -104,14 +104,14 @@ impl DecommissionHooks for SystemDecommissionHooks {
     }
 
     async fn pen_member_present(&self, host: &Host, pen_node_id: &str) -> Result<bool, String> {
-        let ls = crate::identity::pen_ls(&host.inner.opts.data_dir)
+        let ls = crate::identity::pen_ls(&host.options().data_dir)
             .await
             .map_err(|e| format!("{e:?}"))?;
         Ok(pen_member(&ls, pen_node_id).is_some())
     }
 
     async fn pen_revoke(&self, host: &Host, pen_node_id: &str) -> Result<(), String> {
-        let ls = crate::identity::pen_ls(&host.inner.opts.data_dir)
+        let ls = crate::identity::pen_ls(&host.options().data_dir)
             .await
             .map_err(|e| format!("{e:?}"))?;
         let Some(subject) = pen_member(&ls, pen_node_id)
@@ -123,7 +123,7 @@ impl DecommissionHooks for SystemDecommissionHooks {
             return Ok(());
         };
         crate::identity::pen_request_within(
-            &host.inner.opts.data_dir,
+            &host.options().data_dir,
             json!({"op": "revoke", "subject": subject}),
             Duration::from_secs(30),
         )
@@ -149,7 +149,7 @@ fn hooks_for(host: &Host) -> Arc<dyn DecommissionHooks> {
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .get(&host.inner.opts.data_dir)
+        .get(&host.options().data_dir)
         .cloned()
         .unwrap_or_else(|| Arc::new(SystemDecommissionHooks))
 }
@@ -163,11 +163,11 @@ pub fn store_for_host(host: &Host) -> Arc<DecommissionStore> {
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if let Some(store) = map.get(&host.inner.opts.data_dir) {
+    if let Some(store) = map.get(&host.options().data_dir) {
         return store.clone();
     }
-    let store = Arc::new(DecommissionStore::load(&host.inner.opts.data_dir));
-    map.insert(host.inner.opts.data_dir.clone(), store.clone());
+    let store = Arc::new(DecommissionStore::load(&host.options().data_dir));
+    map.insert(host.options().data_dir.clone(), store.clone());
     drop(map);
     if tokio::runtime::Handle::try_current().is_ok() {
         for r in store.list() {
@@ -180,7 +180,7 @@ pub fn store_for_host(host: &Host) -> Arc<DecommissionStore> {
 }
 
 fn bound_member(host: &Host, node_id: &str) -> Option<(String, String)> {
-    let links = host.inner.mesh.pen_links()?;
+    let links = host.mesh_state().pen_links()?;
     links
         .bound_members()
         .into_iter()
@@ -265,7 +265,7 @@ pub async fn run_decommission(host: &Host, req: DecommissionRequest) -> SurfaceR
     }
     if req.options.power_off == MachineDecommissionPowerOff::ProviderHook
         && let Err((reason, message)) = poweroff_command(
-            &host.inner.opts.data_dir,
+            &host.options().data_dir,
             &req.node_id,
             member.as_ref().map(|m| m.1.as_str()),
             member.as_ref().map(|m| m.0.as_str()),
@@ -474,7 +474,7 @@ async fn preview(
     );
     if plan::stage_enabled(&req.options, Stage::PoweroffHook) {
         let update = match poweroff_command(
-            &host.inner.opts.data_dir,
+            &host.options().data_dir,
             &req.node_id,
             member.as_ref().map(|m| m.1.as_str()),
             member.as_ref().map(|m| m.0.as_str()),
@@ -495,7 +495,7 @@ async fn preview(
 }
 
 fn other_hubs(host: &Host, node_id: &str) -> Vec<String> {
-    let links = host.inner.mesh.pen_links();
+    let links = host.mesh_state().pen_links();
     links
         .map(|l| {
             l.bound_members()
@@ -634,7 +634,7 @@ fn store_for_host_no_resume(host: &Host) -> Option<Arc<DecommissionStore>> {
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .get(&host.inner.opts.data_dir)
+        .get(&host.options().data_dir)
         .cloned()
 }
 

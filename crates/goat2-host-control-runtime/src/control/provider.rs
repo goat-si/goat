@@ -54,7 +54,7 @@ fn find_provider_entry(
 /// Callers wait for the first list with providers_ready BEFORE taking the write fence (the
 /// thread's actor takes the same fence to end a run or stop a screen cell), then look up here.
 fn lookup_provider(host: &Host, instance_id: &str) -> Result<ServerProviderEntry, SurfaceResult> {
-    let Some(entries) = host.inner.providers.current() else {
+    let Some(entries) = host.provider_registry().current() else {
         return Err(SurfaceResult::err(
             ErrorCode::Unavailable,
             "providers_unavailable",
@@ -701,8 +701,7 @@ pub async fn check(host: &Host, caller: &Caller, args: ProviderCheckArgs) -> Sur
     }
 
     let providers: Vec<Value> = host
-        .inner
-        .providers
+        .provider_registry()
         .current()
         .unwrap_or_default()
         .iter()

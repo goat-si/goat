@@ -1,7 +1,7 @@
 // Host adapter for Settings > Channels (unified Slack, Discord, and Telegram): drives the
 // `bot_channel` command (one tagged `BotChannelOp` per call) behind `host_status.botChannels`.
 // Write-only credentials go out only on `configure_byob` / `complete_oauth` and never come back.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
   BotChannelOp,
   BotChannelResult,
@@ -329,6 +329,15 @@ export interface UseBotChannelsHostResult {
   readonly retry: () => void;
 }
 
+const TRANSITIONAL_REFRESH_MS = 2_000;
+
+function hasTransitionalConnection(state: BotChannelHostState): boolean {
+  return (
+    state.kind === "ready" &&
+    state.connections.some((c) => c.status === "connecting" || c.status === "reconnecting")
+  );
+}
+
 /**
  * Shared hook loading unified bot channel connections (`slack`, `discord`, `telegram`) from the host.
  * A single effect serves both the overview and the per-platform detail pages.
@@ -339,8 +348,9 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
   const port = override !== undefined ? override : client ? createBotChannelHostPort(client) : null;
   const [state, setState] = useState<BotChannelHostState | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const mutationEpochRef = useRef(0);
 
-  // ratchet-allow react-effect-hooks -- loads unified bot channel connections when the host client, connection or retry changes
+  // ratchet-allow react-effect-hooks -- loads unified bot channel connections when the host client, connection or retry changes, and refreshes while any connection is connecting/reconnecting
   useEffect(() => {
     const loader = override !== undefined ? override : client ? createBotChannelHostPort(client) : null;
     if (!loader) {
@@ -352,11 +362,23 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
       return;
     }
     let live = true;
-    void loader.load().then((next) => {
-      if (live) setState(next);
-    });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const runLoad = async () => {
+      const epochAtStart = mutationEpochRef.current;
+      const next = await loader.load();
+      if (!live || mutationEpochRef.current !== epochAtStart) return;
+      setState(next);
+      if (hasTransitionalConnection(next)) {
+        timer = setTimeout(() => {
+          timer = null;
+          if (live) void runLoad();
+        }, TRANSITIONAL_REFRESH_MS);
+      }
+    };
+    void runLoad();
     return () => {
       live = false;
+      if (timer !== null) clearTimeout(timer);
     };
   }, [client, override, connection, attempt]);
 
@@ -364,6 +386,7 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
     state,
     port,
     upsertConnection: (updated) => {
+      mutationEpochRef.current += 1;
       setState((current) => {
         if (!current || current.kind !== "ready") {
           return { kind: "ready", connections: [updated] };
@@ -376,6 +399,7 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
       });
     },
     removeFromState: (connectionId) => {
+      mutationEpochRef.current += 1;
       setState((current) => {
         if (!current || current.kind !== "ready") return current;
         return {

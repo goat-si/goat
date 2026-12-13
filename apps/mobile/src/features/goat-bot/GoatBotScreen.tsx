@@ -550,6 +550,15 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const onSomethingElse = useCallback((target: GoatBotAnswerTarget | null) => {
     composerPaneRef.current?.startAnswering(target);
   }, []);
+  const { onDiscardInput } = session;
+  const onEditFailedInput = useCallback(
+    (key: string, failedText: string) => {
+      if (composerPaneRef.current?.draft(failedText)) {
+        onDiscardInput(key);
+      }
+    },
+    [onDiscardInput],
+  );
   const eventsKey = events.key;
   // Which replies are still arriving, as a value that changes when that does, never per token.
   const streamingKey = [...session.streamingReplyIds].join("\n");
@@ -572,6 +581,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onSend={onAnswer}
           onSomethingElse={onSomethingElse}
           onRetry={session.onRetryInput}
+          onEdit={onEditFailedInput}
           onDiscard={session.onDiscardInput}
           onSelectThread={onSelectThread}
           resolveProposal={session.resolveProposal}
@@ -596,6 +606,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       onAnswer,
       onSomethingElse,
       session.onRetryInput,
+      onEditFailedInput,
       session.onDiscardInput,
       onSelectThread,
       onOpenEvent,

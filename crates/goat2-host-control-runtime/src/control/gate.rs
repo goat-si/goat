@@ -567,7 +567,7 @@ fn check_preconditions(host: &Host, caller: &Caller) -> Result<RuntimeMode, Surf
     if !host.caller_live(caller) {
         return Err(no_active_run());
     }
-    let Some(card) = host.inner.store.card(&caller.thread_id) else {
+    let Some(card) = host.store().card(&caller.thread_id) else {
         return Err(SurfaceResult::err(
             ErrorCode::NotFound,
             "thread_not_found",
@@ -600,9 +600,8 @@ fn standing_or_open(
 ) -> Result<Standing, ()> {
     let cell_scope = active_code_cell.map(CodeCellGateScope::from_active);
     let (standing, person_run) = host
-        .inner
-        .gate_logs
-        .with_events(host.inner.store.as_ref(), thread, |events| {
+        .gate_logs()
+        .with_events(host.store().as_ref(), thread, |events| {
             (
                 standing_in(events, thread, run, policy, cell_scope.as_ref()),
                 person_runs(events.iter().copied()).contains(run),
@@ -748,35 +747,33 @@ pub async fn fence_and_authorize_write(
     }
 }
 
-impl Host {
-    /// Pre-key authorization check for control-plane mutations.
-    #[allow(clippy::result_large_err)]
-    pub async fn authorize_control_write(
-        &self,
-        caller: &Caller,
-        path: &str,
-        target: Option<&str>,
-    ) -> Result<(), SurfaceResult> {
-        use crate::control::remote_settings as rs;
-        use goat2_host_ports::mcp::provider_lifecycle::{ParsedGateTarget as P, parse_gate_target};
-        let resolved = match parse_gate_target(target) {
-            P::Plain(t) => t.map(str::to_owned),
-            P::McpHost(h) => rs::resolve_target(self, Some(h))?.map(|m| rs::gate_target(&m)),
-            P::RemoveMcpHost(h) => Some(rs::resolve_target(self, Some(h))?.map_or_else(
-                || "remove:local".to_owned(),
-                |m| format!("remove:{}", rs::gate_target(&m)),
-            )),
-            P::AsideMcpHost { instance, host } => {
-                Some(rs::resolve_target(self, Some(host))?.map_or_else(
-                    || format!("aside:local:{instance}"),
-                    |m| format!("aside:{}:{instance}", m.node_id),
-                ))
-            }
-        };
-        fence_and_authorize_write(self, caller, path, resolved.as_deref())
-            .await
-            .map(|_fenced| ())
-    }
+/// Pre-key authorization check for control-plane mutations.
+#[allow(clippy::result_large_err)] // reason: the SurfaceResult goes back to the MCP caller unchanged
+pub async fn authorize_control_write(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    target: Option<&str>,
+) -> Result<(), SurfaceResult> {
+    use crate::control::remote_settings as rs;
+    use goat2_host_ports::mcp::provider_lifecycle::{ParsedGateTarget as P, parse_gate_target};
+    let resolved = match parse_gate_target(target) {
+        P::Plain(t) => t.map(str::to_owned),
+        P::McpHost(h) => rs::resolve_target(host, Some(h))?.map(|m| rs::gate_target(&m)),
+        P::RemoveMcpHost(h) => Some(rs::resolve_target(host, Some(h))?.map_or_else(
+            || "remove:local".to_owned(),
+            |m| format!("remove:{}", rs::gate_target(&m)),
+        )),
+        P::AsideMcpHost { instance, host: h } => {
+            Some(rs::resolve_target(host, Some(h))?.map_or_else(
+                || format!("aside:local:{instance}"),
+                |m| format!("aside:{}:{instance}", m.node_id),
+            ))
+        }
+    };
+    fence_and_authorize_write(host, caller, path, resolved.as_deref())
+        .await
+        .map(|_fenced| ())
 }
 
 fn no_active_run() -> SurfaceResult {
@@ -832,7 +829,7 @@ fn unavailable() -> SurfaceResult {
 mod view_tests {
     use super::*;
     use crate::gate_log::GateEvents;
-    use crate::gate_log::fixture::{self, Always, Live};
+    use goat2_host_cua::gate_log::fixture::{self, Always, Live};
 
     fn policy(scope: &str, allow_session: bool) -> GatePolicy {
         GatePolicy {

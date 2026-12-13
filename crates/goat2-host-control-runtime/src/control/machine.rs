@@ -1,19 +1,11 @@
 //! Control-plane handlers for `machine.status`, `machine.connect`, `machine.trust`,
 //! `machine.forget`, host cordon/drain lifecycle management, and placement admission/ranking.
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-
 use goat2_contracts::{
     ClientFrame, MachinePath, MachineRef, ServerProviderState, ThreadStatus,
     is_ecmascript_whitespace,
 };
-use goat2_fleet::admission::{
-    AdmitContext, AdmitDecision, DrainState, DrainTransitionError, PlacementKey, Reservation,
-    admit_with_drain_state,
-};
+use goat2_fleet::admission::{DrainState, DrainTransitionError};
 use goat2_fleet::placement::{
     PlacementCandidate, PlacementProvider, PlacementRanking, PlacementRequirements,
     score_and_rank_candidates,
@@ -28,488 +20,26 @@ use crate::api::{
 };
 use crate::core::Host;
 use goat2_host_peer::rpc::MachineDrainAction;
-
-/// Error returned by [MachineDrainRegistry] operations.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DrainRegistryError {
-    InvalidNodeId,
-    Transition(DrainTransitionError),
-    StoreCorrupt(String),
-    PersistFailed(String),
-    /// A fenced change (#4438) named a fence the registry has moved past: nothing changed.
-    FenceMoved,
-}
-
-impl std::fmt::Display for DrainRegistryError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::InvalidNodeId => write!(
-                f,
-                "nodeId must start with a letter or digit and use only letters, digits, '.', '_' or '-' (1 to 256 characters)."
-            ),
-            Self::Transition(err) => err.fmt(f),
-            Self::StoreCorrupt(reason) => {
-                write!(f, "drain state store is corrupt (fail-closed): {reason}")
-            }
-            Self::PersistFailed(reason) => {
-                write!(f, "failed to persist drain state: {reason}")
-            }
-            Self::FenceMoved => write!(
-                f,
-                "this machine's drain state changed since the request was made; nothing was changed"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for DrainRegistryError {}
-
-/// Host-side registry tracking per-machine [DrainState] with optional JSON file persistence.
-pub struct MachineDrainRegistry {
-    states: Mutex<BTreeMap<String, DrainState>>,
-    path: Option<PathBuf>,
-    corrupt_error: Option<String>,
-    next_listener_id: AtomicU64,
-    listeners: Mutex<BTreeMap<u64, Arc<dyn Fn() + Send + Sync>>>,
-    /// This process's fence epoch and the count of drain changes since it started (#4438): a remote drain change
-    /// names the fence it read, and is refused once any change happened since, so a delayed request never undoes
-    /// a later one.
-    fence_epoch: String,
-    changes: AtomicU64,
-}
-
-impl std::fmt::Debug for MachineDrainRegistry {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MachineDrainRegistry")
-            .field("path", &self.path)
-            .field("corrupt_error", &self.corrupt_error)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The drain-state port [goat2_host_peer::access::PeerAccess] binds to (PART_HOT Wave 2 W2-boot).
-impl goat2_host_peer::access::DrainSource for MachineDrainRegistry {
-    fn state(&self, node_id: &str) -> DrainState {
-        MachineDrainRegistry::state(self, node_id)
-    }
-
-    fn add_change_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) -> u64 {
-        MachineDrainRegistry::add_change_listener(self, listener)
-    }
-
-    fn remove_change_listener(&self, id: u64) {
-        MachineDrainRegistry::remove_change_listener(self, id)
-    }
-}
-
-impl Default for MachineDrainRegistry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl MachineDrainRegistry {
-    /// Create an in-memory registry (used by isolated unit tests).
-    pub fn new() -> Self {
-        Self {
-            states: Mutex::new(BTreeMap::new()),
-            path: None,
-            corrupt_error: None,
-            next_listener_id: AtomicU64::new(1),
-            listeners: Mutex::new(BTreeMap::new()),
-            fence_epoch: uuid::Uuid::new_v4().simple().to_string(),
-            changes: AtomicU64::new(0),
-        }
-    }
-
-    /// Load or initialize a registry persisted at `<data_dir>/mesh/drain-state.json`.
-    pub fn load(data_dir: &Path) -> Self {
-        Self::open(data_dir.join("mesh").join("drain-state.json"))
-    }
-
-    /// Open a registry backed by a specific `drain-state.json` path.
-    ///
-    /// A missing file (`NotFound`) initializes a healthy empty registry. Any read or parse
-    /// error records `corrupt_error` without overwriting the file on disk, forcing reads and
-    /// admission to fail closed to [DrainState::Cordoned] and mutations to return
-    /// [DrainRegistryError::StoreCorrupt].
-    pub fn open(path: PathBuf) -> Self {
-        let mut states = BTreeMap::new();
-        let mut corrupt_error = None;
-        match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
-                Ok(raw) => {
-                    let mut parsed = BTreeMap::new();
-                    let mut invalid_entry: Option<String> = None;
-                    for (node_id, state_str) in raw {
-                        if !validate_device_id(&node_id) {
-                            invalid_entry =
-                                Some(format!("invalid nodeId entry in drain store: '{node_id}'"));
-                            break;
-                        }
-                        let Some(state) = DrainState::parse(&state_str) else {
-                            invalid_entry = Some(format!(
-                                "invalid drain state '{state_str}' for node '{node_id}'"
-                            ));
-                            break;
-                        };
-                        if state != DrainState::Active {
-                            parsed.insert(node_id, state);
-                        }
-                    }
-                    if let Some(reason) = invalid_entry {
-                        tracing::warn!(
-                            path = %path.display(),
-                            %reason,
-                            "drain state store contains invalid entries; failing closed"
-                        );
-                        corrupt_error = Some(reason);
-                    } else {
-                        states = parsed;
-                    }
-                }
-                Err(err) => {
-                    let reason = format!("failed to parse drain state store: {err}");
-                    tracing::warn!(
-                        path = %path.display(),
-                        %reason,
-                        "drain state store is corrupt; failing closed"
-                    );
-                    corrupt_error = Some(reason);
-                }
-            },
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                let reason = format!("failed to read drain state store: {err}");
-                tracing::warn!(
-                    path = %path.display(),
-                    %reason,
-                    "drain state store could not be read; failing closed"
-                );
-                corrupt_error = Some(reason);
-            }
-        }
-        Self {
-            states: Mutex::new(states),
-            path: Some(path),
-            corrupt_error,
-            next_listener_id: AtomicU64::new(1),
-            listeners: Mutex::new(BTreeMap::new()),
-            fence_epoch: uuid::Uuid::new_v4().simple().to_string(),
-            changes: AtomicU64::new(0),
-        }
-    }
-
-    /// The current drain fence (#4438): it changes with every drain change on this registry and with every process
-    /// start, so a fence read earlier names exactly the state it was read in.
-    pub fn fence(&self) -> String {
-        let _map = self.states.lock().unwrap_or_else(|p| p.into_inner());
-        self.fence_locked()
-    }
-
-    /// The fence, read while the caller holds the states lock: every advance happens under it.
-    fn fence_locked(&self) -> String {
-        format!(
-            "{}.{}",
-            self.fence_epoch,
-            self.changes.load(Ordering::SeqCst)
-        )
-    }
-
-    /// Apply a requested drain `action` to `node_id` (#4438). With `fence` the action applies only while the
-    /// registry's fence still equals it ([DrainRegistryError::FenceMoved] otherwise); the check, the change, its
-    /// persistence and the fence advance all happen under the one states lock that every other change takes too.
-    /// Every accepted request advances the fence, a no-op included, so an older request can never pass after it.
-    /// `active_runs` is the machine's run count for drain and complete drain. A read changes nothing.
-    pub fn apply_action(
-        &self,
-        node_id: &str,
-        action: MachineDrainAction,
-        active_runs: u32,
-        fence: Option<&str>,
-    ) -> Result<DrainState, DrainRegistryError> {
-        match action {
-            MachineDrainAction::Read => Ok(self.state(node_id)),
-            MachineDrainAction::Cordon => {
-                self.apply_transition(node_id, fence, true, |current| Ok(current.cordon()))
-            }
-            MachineDrainAction::Uncordon => {
-                self.apply_transition(node_id, fence, true, |current| Ok(current.uncordon()))
-            }
-            MachineDrainAction::Drain => self.apply_transition(node_id, fence, true, |current| {
-                Ok(current.begin_drain(active_runs))
-            }),
-            MachineDrainAction::CompleteDrain => {
-                self.apply_transition(node_id, fence, true, |current| {
-                    current
-                        .complete_drain(active_runs)
-                        .map_err(DrainRegistryError::Transition)
-                })
-            }
-        }
-    }
-
-    /// True if the backing drain-state file failed to read or parse on open (fail-closed mode).
-    pub fn is_corrupt(&self) -> bool {
-        self.corrupt_error.is_some()
-    }
-
-    /// Human-readable reason why this registry is in fail-closed corrupt mode, if any.
-    pub fn corrupt_reason(&self) -> Option<&str> {
-        self.corrupt_error.as_deref()
-    }
-
-    /// Register a callback invoked immediately after any persisted drain-state change.
-    /// Returns a listener token that can be passed to [Self::remove_change_listener].
-    pub fn add_change_listener(&self, listener: Arc<dyn Fn() + Send + Sync>) -> u64 {
-        let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
-        self.listeners
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(id, listener);
-        id
-    }
-
-    /// Remove a previously registered change listener.
-    pub fn remove_change_listener(&self, id: u64) {
-        self.listeners
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(&id);
-    }
-
-    fn notify_listeners(&self) {
-        let callbacks: Vec<Arc<dyn Fn() + Send + Sync>> = self
-            .listeners
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .cloned()
-            .collect();
-        for cb in callbacks {
-            cb();
-        }
-    }
-
-    /// Read the current [DrainState] for `node_id` (fails closed to [DrainState::Cordoned] when
-    /// the store is corrupt; otherwise defaults to [DrainState::Active]).
-    pub fn state(&self, node_id: &str) -> DrainState {
-        if self.corrupt_error.is_some() {
-            return DrainState::Cordoned;
-        }
-        self.states
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(node_id)
-            .copied()
-            .unwrap_or(DrainState::Active)
-    }
-
-    /// Snapshot all non-active drain states.
-    pub fn snapshot(&self) -> BTreeMap<String, DrainState> {
-        self.states
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
-    }
-
-    fn apply_transition(
-        &self,
-        node_id: &str,
-        fence: Option<&str>,
-        advance_always: bool,
-        transition: impl FnOnce(DrainState) -> Result<DrainState, DrainRegistryError>,
-    ) -> Result<DrainState, DrainRegistryError> {
-        if !validate_device_id(node_id) {
-            return Err(DrainRegistryError::InvalidNodeId);
-        }
-        if let Some(ref reason) = self.corrupt_error {
-            return Err(DrainRegistryError::StoreCorrupt(reason.clone()));
-        }
-        let (next, changed) = {
-            let mut map = self.states.lock().unwrap_or_else(|p| p.into_inner());
-            if fence.is_some_and(|expected| expected != self.fence_locked()) {
-                return Err(DrainRegistryError::FenceMoved);
-            }
-            let prev = map.get(node_id).copied();
-            let current = prev.unwrap_or(DrainState::Active);
-            let next = transition(current)?;
-            let changed = next != current;
-            if changed {
-                Self::write_entry(&mut map, node_id, next);
-                if let Err(err) = self.persist_locked(&map) {
-                    match prev {
-                        Some(old) => {
-                            map.insert(node_id.to_owned(), old);
-                        }
-                        None => {
-                            map.remove(node_id);
-                        }
-                    }
-                    return Err(err);
-                }
-            }
-            // Advanced under the states lock, so a fence read or check never falls between the change and it.
-            if changed || advance_always {
-                self.changes.fetch_add(1, Ordering::SeqCst);
-            }
-            (next, changed)
-        };
-        if changed {
-            self.notify_listeners();
-        }
-        Ok(next)
-    }
-
-    /// Transition `node_id` via [DrainState::cordon].
-    pub fn cordon(&self, node_id: &str) -> Result<DrainState, DrainRegistryError> {
-        self.apply_transition(node_id, None, true, |current| Ok(current.cordon()))
-    }
-
-    /// Transition `node_id` via [DrainState::uncordon] back to [DrainState::Active].
-    pub fn uncordon(&self, node_id: &str) -> Result<DrainState, DrainRegistryError> {
-        self.apply_transition(node_id, None, true, |current| Ok(current.uncordon()))
-    }
-
-    /// Begin draining `node_id` given its current `active_runs` count.
-    pub fn begin_drain(
-        &self,
-        node_id: &str,
-        active_runs: u32,
-    ) -> Result<DrainState, DrainRegistryError> {
-        self.apply_transition(node_id, None, true, |current| {
-            Ok(current.begin_drain(active_runs))
-        })
-    }
-
-    /// Advance a `Draining` node to `Drained` if `active_runs == 0`.
-    pub fn observe_active_runs(
-        &self,
-        node_id: &str,
-        active_runs: u32,
-    ) -> Result<DrainState, DrainRegistryError> {
-        // A background observation, not a request: it advances the fence only when it changes something.
-        self.apply_transition(node_id, None, false, |current| {
-            Ok(current.observe_active_runs(active_runs))
-        })
-    }
-
-    /// Complete draining `node_id`; fails closed unless currently `Draining` with zero active runs.
-    pub fn complete_drain(
-        &self,
-        node_id: &str,
-        active_runs: u32,
-    ) -> Result<DrainState, DrainRegistryError> {
-        self.apply_transition(node_id, None, true, |current| {
-            current
-                .complete_drain(active_runs)
-                .map_err(DrainRegistryError::Transition)
-        })
-    }
-
-    /// Evaluate target placement admission while enforcing `node_id`'s current [DrainState].
-    pub fn admit_placement(
-        &self,
-        node_id: &str,
-        existing: Option<&Reservation>,
-        key: PlacementKey,
-        placer: &str,
-        digest: &str,
-        ctx: &AdmitContext,
-    ) -> AdmitDecision {
-        admit_with_drain_state(existing, key, placer, digest, ctx, self.state(node_id))
-    }
-
-    fn write_entry(map: &mut BTreeMap<String, DrainState>, node_id: &str, state: DrainState) {
-        if state == DrainState::Active {
-            map.remove(node_id);
-        } else {
-            map.insert(node_id.to_owned(), state);
-        }
-    }
-
-    fn persist_locked(&self, map: &BTreeMap<String, DrainState>) -> Result<(), DrainRegistryError> {
-        let Some(ref path) = self.path else {
-            return Ok(());
-        };
-        let encoded: BTreeMap<&str, &str> =
-            map.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-        let bytes = serde_json::to_vec_pretty(&encoded)
-            .map_err(|err| DrainRegistryError::PersistFailed(err.to_string()))?;
-        let parent = path.parent().ok_or_else(|| {
-            DrainRegistryError::PersistFailed("drain state path has no parent directory".into())
-        })?;
-        std::fs::create_dir_all(parent)
-            .map_err(|err| DrainRegistryError::PersistFailed(err.to_string()))?;
-        let tmp = parent.join(format!(
-            ".drain-state.json.tmp-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4().simple()
-        ));
-        let staged = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp, path)?;
-            Ok(())
-        })();
-        if let Err(err) = staged {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(DrainRegistryError::PersistFailed(err.to_string()));
-        }
-        Ok(())
-    }
-}
-
-/// Per-data-dir host drain registries so concurrent test hosts stay isolated and production hosts
-/// persist cordon/drain state cleanly.
-static HOST_DRAIN_REGISTRIES: OnceLock<Mutex<HashMap<PathBuf, Arc<MachineDrainRegistry>>>> =
-    OnceLock::new();
-
-/// Obtain the [MachineDrainRegistry] associated with `host`.
-pub fn drain_registry_for_host(host: &Host) -> Arc<MachineDrainRegistry> {
-    let registries = HOST_DRAIN_REGISTRIES.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = registries.lock().unwrap_or_else(|p| p.into_inner());
-    map.entry(host.inner.opts.data_dir.clone())
-        .or_insert_with(|| Arc::new(MachineDrainRegistry::load(&host.inner.opts.data_dir)))
-        .clone()
-}
-
-/// Effective [DrainState] for `node_id` on `host` (local control registry overrides remote reports).
-pub fn machine_drain_state(host: &Host, node_id: &str) -> DrainState {
-    let local_state = drain_registry_for_host(host).state(node_id);
-    if local_state != DrainState::Active {
-        return local_state;
-    }
-    if let Some(state) = host
-        .inner
-        .mesh
-        .with_pen_links(|links| links.map(|links| links.machine_drain_state(node_id)))
-    {
-        return state;
-    }
-    DrainState::Active
-}
+// The per-data-dir registry cache and the drain lookups stay in goat2-host-core, which admits
+// placements and answers peer drain reads without this crate; this crate reuses that one copy.
+pub use goat2_host_core::control::machine::{
+    DrainRegistryError, MachineDrainRegistry, admit_placement_for_host, drain_registry_for_host,
+    machine_drain_state,
+};
 
 fn mirror_drain_state_to_links(host: &Host, node_id: &str, state: DrainState) {
-    host.inner.mesh.with_pen_links(|links| {
+    host.mesh_state().with_pen_links(|links| {
         if let Some(links) = links {
             links.set_machine_drain_state(node_id, state);
         }
     });
-    host.inner.sched.touch();
+    host.scheduler().touch();
 }
 
 pub(crate) fn active_runs_for_machine(host: &Host, node_id: &str) -> Option<u32> {
     if WsHost::this_machine(host).is_some_and(|m| m.node_id == node_id) {
         let cards_running = host
-            .inner
-            .store
+            .store()
             .cards()
             .into_iter()
             .filter(|c| {
@@ -522,7 +52,7 @@ pub(crate) fn active_runs_for_machine(host: &Host, node_id: &str) -> Option<u32>
             .unwrap_or(0);
         return Some(admission_running.max(cards_running));
     }
-    if let Some(running) = host.inner.mesh.with_pen_links(|links| {
+    if let Some(running) = host.mesh_state().with_pen_links(|links| {
         let cached = links?.cached_host_status(node_id)?;
         if let Some(admission) = cached.admission.as_ref() {
             return Some(admission.running.max(cached.threads.running));
@@ -776,7 +306,7 @@ pub async fn set_machine_drain(
         return drain_registry_error_to_surface(DrainRegistryError::InvalidNodeId);
     }
     let is_local = WsHost::this_machine(host).is_some_and(|m| m.node_id == node_id);
-    let links = host.inner.mesh.pen_links();
+    let links = host.mesh_state().pen_links();
     let bound = links.as_ref().is_some_and(|l| l.is_bound_device(node_id));
     if is_local || !bound {
         return apply_local_drain_action(host, node_id, action);
@@ -880,7 +410,7 @@ fn record_fleet_drain(
     if let Some(links) = links {
         links.record_target_drain_state(node_id, state);
     }
-    host.inner.sched.touch();
+    host.scheduler().touch();
     let kept_note = kept.map(|err| {
         tracing::warn!(node = %node_id, %err, "could not drop this hub's outbound drain entry");
         err
@@ -994,20 +524,6 @@ async fn drain_call(
         crate::control::redact_host_value(host, value);
     }
     res
-}
-
-/// Admit a placement key for `node_id` on `host`, enforcing its current [DrainState].
-pub fn admit_placement_for_host(
-    host: &Host,
-    node_id: &str,
-    existing: Option<&Reservation>,
-    key: PlacementKey,
-    placer: &str,
-    digest: &str,
-    ctx: &AdmitContext,
-) -> AdmitDecision {
-    let drain_state = machine_drain_state(host, node_id);
-    admit_with_drain_state(existing, key, placer, digest, ctx, drain_state)
 }
 
 /// Rank placement candidates via [score_and_rank_candidates].
@@ -1174,7 +690,7 @@ pub async fn status(host: &Host, _caller: &Caller, args: MachineStatusArgs) -> S
                 true,
             );
         }
-        None => (Vec::new(), host.inner.mesh.identity_alerts().list()),
+        None => (Vec::new(), host.mesh_state().identity_alerts().list()),
     };
 
     if let Some(ref target) = args.node_id {
@@ -1192,7 +708,7 @@ pub async fn status(host: &Host, _caller: &Caller, args: MachineStatusArgs) -> S
         }
     }
 
-    let pen_links = host.inner.mesh.pen_links();
+    let pen_links = host.mesh_state().pen_links();
     let local_node_id = this_machine.as_ref().map(|m| m.node_id.clone());
 
     let projected_machines: Vec<Value> = machines
@@ -1499,7 +1015,7 @@ pub fn set_machine_hidden(host: &Host, node_id: &str, hidden: bool) -> SurfaceRe
     if !validate_device_id(node_id) {
         return drain_registry_error_to_surface(DrainRegistryError::InvalidNodeId);
     }
-    let links = host.inner.mesh.pen_links();
+    let links = host.mesh_state().pen_links();
     let Some(links) = links else {
         return SurfaceResult::err(
             ErrorCode::Unavailable,
@@ -1510,7 +1026,7 @@ pub fn set_machine_hidden(host: &Host, node_id: &str, hidden: bool) -> SurfaceRe
     };
     match links.set_machine_hidden(node_id, hidden) {
         Ok(()) => {
-            host.inner.sched.touch();
+            host.scheduler().touch();
             SurfaceResult::ok(json!({ "nodeId": node_id, "hidden": hidden }))
         }
         Err(crate::pen_links::MachineEnableError::NotFound) => SurfaceResult::err(
@@ -1581,8 +1097,7 @@ pub async fn placement(host: &Host, _caller: &Caller, args: MachinePlacementArgs
         .map(|id| machine_drain_state(host, id))
         .unwrap_or(DrainState::Active);
     let local_providers: Vec<PlacementProvider> = host
-        .inner
-        .providers
+        .provider_registry()
         .current()
         .unwrap_or_default()
         .into_iter()
@@ -1638,7 +1153,7 @@ pub async fn placement(host: &Host, _caller: &Caller, args: MachinePlacementArgs
         relayed: false,
     });
 
-    let pen_links = host.inner.mesh.pen_links();
+    let pen_links = host.mesh_state().pen_links();
     if let Some(links) = pen_links {
         // Reachable means online in the fleet snapshot (as host.status ranks): a machine that went
         // away keeps its last status cached, but it is no longer offered.

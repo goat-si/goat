@@ -105,7 +105,9 @@ async fn setup_harness_with_phones(
     std::fs::create_dir_all(&fake_home).unwrap();
     seed_phones(&data_dir, initial_phones);
 
-    let mut opts = HostOptions::new(data_dir.clone(), 1, "ui-token".into(), "/tmp".into());
+    let mut opts = HostOptions::new(data_dir.clone(), 1, "ui-token".into(), "/tmp".into())
+        .with_scheduler_runner(Arc::new(goat2_host_scheduler::SchedulerDispatch))
+        .with_slack_runtime(Arc::new(goat2_host_slack::SlackDispatch));
     opts.memory_sample = Duration::from_secs(3600);
     opts.usage_ledger_config = Some(goat2_host::providers::usage_ledger::UsageLedgerConfig::new(
         &fake_home,

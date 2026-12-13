@@ -201,6 +201,7 @@ export interface NormalizedInboundEvent {
   readonly kind:
     | "message"
     | "interaction"
+    | "slash_command"
     | "app_uninstalled"
     | "tokens_revoked"
     | "telegram_bound"
@@ -208,9 +209,12 @@ export interface NormalizedInboundEvent {
   readonly externalScopeId: string;
   readonly connectionId: string;
   readonly dedupKey: string;
+  readonly eventType?: string;
+  readonly channelType?: string;
   readonly channelId?: string;
   readonly threadId?: string;
   readonly messageId?: string;
+  readonly clientMsgId?: string;
   readonly senderId?: string;
   readonly senderName?: string;
   readonly text?: string;
@@ -219,6 +223,7 @@ export interface NormalizedInboundEvent {
   readonly applicationId?: string;
   readonly callbackQueryId?: string;
   readonly botId?: string;
+  readonly appId?: string;
   readonly managedBotId?: string;
   readonly managedBotUsername?: string;
   readonly managedBotName?: string;

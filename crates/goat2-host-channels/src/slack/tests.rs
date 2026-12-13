@@ -1739,6 +1739,119 @@ fn connection_config_persists_across_reopen_with_live_secret_flags() {
     assert!(!disabled.has_bot_token);
 }
 
+#[test]
+fn managed_transport_status_transitions_only_enabled_managed_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    let secrets_dir = dir.path().join("secrets");
+    let mgr = SlackChannelManager::open_at(
+        &state_dir,
+        &secrets_dir,
+        Arc::new(InMemoryControlLeaseBackend::new()),
+    )
+    .unwrap();
+
+    // 1. Managed OAuth row (no app_token) enabled -> reloads as Reconnecting after restart.
+    mgr.upsert_oauth_connection("slack-managed", "T_MANAGED", Some("U_BOT_M"), None, T0)
+        .unwrap();
+    // 2. Disabled managed row.
+    mgr.upsert_oauth_connection("slack-managed-disabled", "T_DIS", Some("U_BOT_D"), None, T0)
+        .unwrap();
+    mgr.update_routing(
+        "slack-managed-disabled",
+        Some(false),
+        None,
+        None,
+        None,
+        None,
+        None,
+        T0 + 1,
+    )
+    .unwrap();
+    // 3. Managed row with explicit Error.
+    mgr.upsert_oauth_connection("slack-managed-err", "T_ERR", Some("U_BOT_E"), None, T0)
+        .unwrap();
+    // 4. BYOB Socket Mode row (has app_token).
+    configure_ready_connection(&mgr, "slack-byob", None);
+
+    // Simulate host restart.
+    drop(mgr);
+    let mgr2 = SlackChannelManager::open_at(
+        &state_dir,
+        &secrets_dir,
+        Arc::new(InMemoryControlLeaseBackend::new()),
+    )
+    .unwrap();
+    mgr2.record_error_status(
+        "slack-managed-err",
+        SlackConnectionStatus::Error,
+        "bad token",
+    )
+    .unwrap();
+
+    // Before bridge connects: managed row reloaded as Reconnecting.
+    assert_eq!(
+        mgr2.get_connection("slack-managed", T0 + 10)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Reconnecting
+    );
+    // Bridge connects -> Reconnecting -> Connected.
+    assert!(mgr2.set_managed_transport_status("slack-managed", true));
+    assert_eq!(
+        mgr2.get_connection("slack-managed", T0 + 11)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Connected
+    );
+    // Bridge drops -> Connected -> Reconnecting.
+    assert!(mgr2.set_managed_transport_status("slack-managed", false));
+    assert_eq!(
+        mgr2.get_connection("slack-managed", T0 + 12)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Reconnecting
+    );
+    // Bridge recovers -> Reconnecting -> Connected.
+    assert!(mgr2.set_managed_transport_status("slack-managed", true));
+    assert_eq!(
+        mgr2.get_connection("slack-managed", T0 + 13)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Connected
+    );
+
+    // Disabled, Error, and BYOB Socket Mode rows MUST NOT be modified.
+    assert!(!mgr2.set_managed_transport_status("slack-managed-disabled", true));
+    assert_eq!(
+        mgr2.get_connection("slack-managed-disabled", T0 + 14)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Disabled
+    );
+    assert!(!mgr2.set_managed_transport_status("slack-managed-err", true));
+    assert_eq!(
+        mgr2.get_connection("slack-managed-err", T0 + 15)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Error
+    );
+    assert!(!mgr2.set_managed_transport_status("slack-byob", true));
+    assert_eq!(
+        mgr2.get_connection("slack-byob", T0 + 16)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Reconnecting
+    );
+}
+
 // --- P2-9: One-time link code issuance & DM `link <CODE>` redemption ---
 
 #[test]

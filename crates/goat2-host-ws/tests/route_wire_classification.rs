@@ -170,7 +170,7 @@ const ROUTES: &[(&str, Wire)] = &[
 const WIRE_LAYERED: &[(&str, &str)] = &[
     (
         "fleet_control_router(",
-        "crates/goat2-host-core/src/control/fleet_http.rs",
+        "crates/goat2-host-control-runtime/src/control/fleet_http.rs",
     ),
     (
         "crate::remote_links::debug_router(",
@@ -1089,7 +1089,7 @@ fn a_snapshot_or_no_store_class_without_evidence_fails() {
     let server =
         "fleet_control_router(host).layer(wire())\n.merge(crate::remote_links::debug_router(l))";
     let read = |file: &str| match file {
-        "crates/goat2-host-core/src/control/fleet_http.rs" => {
+        "crates/goat2-host-control-runtime/src/control/fleet_http.rs" => {
             "pub fn fleet_control_router(".to_owned()
         }
         "crates/goat2-host-mesh/src/remote_links.rs" => "pub fn debug_router(".to_owned(),

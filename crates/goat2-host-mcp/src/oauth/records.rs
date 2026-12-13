@@ -62,6 +62,7 @@ impl McpOAuthBroker {
         // A sign-in started for another URL ends with the record; one started at the current URL goes on.
         self.drop_pending_not_at(server, Self::http_url(&settings, server).as_deref());
         self.drop_server_grants(server);
+        let pending = self.enqueue_pending_revocation(&rec)?;
         self.store
             .remove(server)
             .map_err(|_| McpOAuthErrorCode::Store)?;
@@ -69,7 +70,9 @@ impl McpOAuthBroker {
             server,
             "MCP OAuth record of a removed or retargeted server signed out"
         );
-        self.revoke_upstream(&rec).await;
+        if let Some(mut pending) = pending {
+            self.attempt_pending_revocation(&mut pending).await;
+        }
         // Announced once the revocation was sent, as a sign-out announces once it is done.
         self.note_change();
         Ok(true)
@@ -90,7 +93,7 @@ impl McpOAuthBroker {
     pub async fn reconcile_records(&self) -> usize {
         let Some(unknown) = self.settings.unknown_mcp_servers() else {
             tracing::warn!("MCP OAuth records not reconciled: the settings file cannot be read");
-            return 0;
+            return self.drain_pending_revocations(false).await;
         };
         let settings = self.settings.get();
         // An entry the settings cannot read counts as configured: its record is neither signed out nor swept.
@@ -141,23 +144,95 @@ impl McpOAuthBroker {
                 tracing::warn!(kind = error.kind(), "unindexed MCP OAuth records not swept")
             }
         }
+        done += self.drain_pending_revocations(false).await;
         done
     }
 
-    /// Reconciles the records now and after every settings change (state based, so changes that arrive together are
-    /// one pass), until this broker or the settings store is gone. The host tracks the task ([Self::reconcile_records]).
+    /// Retries due sealed pending revocations (#5822). When `force_all` is true, retries all
+    /// pending entries immediately regardless of `next_retry_at_ms` (used on host startup after
+    /// restart and in tests).
+    pub async fn drain_pending_revocations(&self, force_all: bool) -> usize {
+        let entries = match self.store.list_pending_revocations() {
+            Ok(list) => list,
+            Err(error) => {
+                tracing::warn!(
+                    kind = error.kind(),
+                    "pending MCP OAuth revocations could not be listed"
+                );
+                return 0;
+            }
+        };
+        let now = super::now_ms();
+        let mut completed = 0;
+        for mut pending in entries {
+            // Ensure any crash-leftover matching live record is purged under the server lock.
+            let lock = self.refresh_lock(&pending.server);
+            let _flight = lock.lock().await;
+            let _ = self.store.load(&pending.server);
+            if !force_all && pending.next_retry_at_ms > now {
+                continue;
+            }
+            if self.attempt_pending_revocation(&mut pending).await {
+                completed += 1;
+            }
+        }
+        if completed > 0 {
+            self.note_change();
+        }
+        completed
+    }
+
+    fn next_pending_revocation_delay(&self) -> Option<std::time::Duration> {
+        let entries = self.store.list_pending_revocations().ok()?;
+        let earliest = entries.iter().map(|e| e.next_retry_at_ms).min()?;
+        let wait_ms = earliest.saturating_sub(super::now_ms()).max(100) as u64;
+        Some(std::time::Duration::from_millis(wait_ms))
+    }
+
+    /// Reconciles the records now and after every settings change or pending-revocation retry
+    /// deadline, until this broker or the settings store is gone. The host tracks the task
+    /// ([Self::reconcile_records]).
     pub fn spawn_record_reconcile(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let broker = Arc::downgrade(self);
         let mut settings = self.settings.watch();
+        let wake = Arc::clone(&self.revoke_wake);
         tokio::spawn(async move {
+            let mut first_pass = true;
             loop {
                 // Marked seen before the pass, so a change made during it starts another one.
                 settings.borrow_and_update();
                 let Some(live) = broker.upgrade() else { return };
                 live.reconcile_records().await;
+                if first_pass {
+                    // On host startup, retry any pending revocations immediately even if a prior
+                    // backoff timestamp had not elapsed before restart.
+                    live.drain_pending_revocations(true).await;
+                    first_pass = false;
+                }
+                let next_delay = live.next_pending_revocation_delay();
                 drop(live);
-                if settings.changed().await.is_err() {
-                    return;
+                match next_delay {
+                    Some(delay) => {
+                        tokio::select! {
+                            res = settings.changed() => {
+                                if res.is_err() {
+                                    return;
+                                }
+                            }
+                            _ = wake.notified() => {}
+                            _ = tokio::time::sleep(delay) => {}
+                        }
+                    }
+                    None => {
+                        tokio::select! {
+                            res = settings.changed() => {
+                                if res.is_err() {
+                                    return;
+                                }
+                            }
+                            _ = wake.notified() => {}
+                        }
+                    }
                 }
             }
         })
