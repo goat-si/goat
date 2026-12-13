@@ -38,6 +38,31 @@ enum FeedInteractionTests {
     feed.apply(batch(3, 4, #"{"op":"insert","afterId":null,"rows":[\#(rows("d"))]}"#))
     check(atBottom(feed), "pinned prepend follows tail")
 
+    feed.setHistoryMode("earlier")
+    feed.scrollToRow("d0", position: "top", animated: false)
+    func earlierCount() -> Int { feed.onHistoryEdge.sent.filter { $0["action"] as? String == "earlier" }.count }
+    check(earlierCount() == 0, "programmatic jump does not load earlier")
+    for _ in 0..<2 {
+      feed.scrollViewWillBeginDragging(list)
+      feed.scrollViewDidEndDragging(list, willDecelerate: false)
+    }
+    check(earlierCount() == 1, "one request per top dwell")
+    let short = makeFeed()
+    short.apply(batch(0, 1, #"{"op":"resetWindow","rows":[{"id":"short","kind":"user","text":{"base":0,"value":"Hello"}}]}"#))
+    short.setHistoryMode("earlier")
+    check(short.collectionView.refreshControl == nil, "paging owns the top")
+    check(short.anchor.pinned, "short feed starts pinned")
+    check(short.prepareForHistory()["rowId"] as? String == "short" && !short.anchor.pinned, "manual paging releases pin")
+    short.setHistoryMode("refresh")
+    short.collectionView.refreshControl?.sendActions(for: .valueChanged)
+    check(short.onHistoryEdge.sent.last?["action"] as? String == "refresh", "last page enables pull to refresh")
+    let selection = FeedSelectionController()
+    selection.message = "Select this text"
+    selection.loadViewIfNeeded()
+    let editor = selection.view.subviews.compactMap { $0 as? UITextView }.first
+    check(editor?.text == selection.message && editor?.isSelectable == true && editor?.isEditable == false,
+          "selection sheet uses a read-only, selectable snapshot")
+
     let labels = makeFeed(height: 1000)
     let title = String(repeating: "Long title 긴 제목 ", count: 6)
     labels.apply(batch(0, 1, #"{"op":"resetWindow","rows":[{"kind":"reasoning","id":"r","label":"\#(title)","collapsed":true}]}"#))

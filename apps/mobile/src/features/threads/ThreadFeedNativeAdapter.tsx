@@ -4,10 +4,13 @@ import type { ThreadCheckpointSummary } from "@goat2/client-runtime/state/thread
 import type { MessageId, OrchestrationV2ProjectedTurnItem, RunId, ScopedThreadRef } from "@goat2/contracts";
 import { decodeRemoteMachineThreadId } from "@goat2/client";
 import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
+import { requireOptionalNativeModule } from "expo";
+import { HeaderHeightContext } from "@react-navigation/elements";
 import { useNavigation } from "@react-navigation/native";
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -30,6 +33,8 @@ import {
   type GoatThreadFeedHandle,
 } from "../../../modules/goat-thread-feed";
 import { FilePreviewModal } from "../../components/FilePreviewModal";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { ThreadFeedLoadEarlierControl } from "./ThreadFeedLoadEarlierControl";
 import { PresentationSource } from "../../components/ui/NativePresentation";
 import { VideoPreviewModal } from "../../components/VideoPreviewModal";
 import { localizeThreadStatus } from "../../components/ui/statusLabels";
@@ -70,6 +75,20 @@ import {
 import { useWorkflowOpening } from "./thread-workflow-opening";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
+
+export interface NativeReadingAnchor {
+  readonly rowId: string;
+  readonly top: number;
+}
+
+export function nativeLandingIndex(rows: ReadonlyArray<ThreadFeedRow>, rowId: string): number {
+  const exact = rows.findIndex((entry) => entry.id === rowId);
+  if (exact >= 0) return exact;
+  return rows.findIndex((entry) =>
+    (entry.type === "activity-group" && entry.activities.some((item) => item.id === rowId)) ||
+    ("checkpointSummary" in entry && entry.checkpointSummary && entry.id + ":diff" === rowId),
+  );
+}
 
 type MessageEntry = Extract<ThreadFeedRow, { type: "message" }>;
 
@@ -192,7 +211,7 @@ const PendingProbe = memo(function PendingProbe(props: {
 /**
  * The thread timeline on the native feed: the same presented rows as the RN list, sent as row batches, with the RN
  * rows' footers (time, copy, edit, fork). Anything the native feed cannot show with the RN feed's actions
- * (nativeThreadFeedBlocker, earlier history to load, worktree setup, a pending handoff, status lines, turn cards,
+ * (nativeThreadFeedBlocker, older native builds without history support, worktree setup, a pending handoff, status lines, turn cards,
  * delivery banners, an unresolvable theme, a rejected batch) calls onFallback once, and the parent shows the RN list
  * for the rest of the mount. Loading and empty states use the RN list's placeholders.
  */
@@ -203,7 +222,7 @@ export function ThreadFeedNativeAdapter({
   ...props
 }: ThreadFeedProps & {
   readonly ref?: Ref<ThreadFeedHandle>;
-  readonly onFallback: (reason: string) => void;
+  readonly onFallback: (reason: string, anchor?: NativeReadingAnchor) => void;
   /** The RN list, shown while the thread loads or has no rows (it owns those placeholders). */
   readonly rnFeed: ReactNode;
 }) {
@@ -283,6 +302,19 @@ export function ThreadFeedNativeAdapter({
   const [pendingProblem, setPendingProblem] = useState(false);
   const notePendingProblem = useCallback(() => setPendingProblem(true), []);
   const history = props.historyControls;
+  const [canPage] = useState(() =>
+    requireOptionalNativeModule<{ historyRevision?: number }>("GoatThreadFeed")?.historyRevision === 1,
+  );
+  const navigationHeader = useContext(HeaderHeightContext);
+  const top = props.usesAutomaticContentInsets && Platform.OS === "ios"
+    ? (navigationHeader ?? insets.top + IOS_NAV_BAR_HEIGHT)
+    : (props.contentTopInset ?? insets.top + IOS_NAV_BAR_HEIGHT);
+  const [atStart, setAtStart] = useState(false);
+  const [controlHeight, setControlHeight] = useState(0);
+  const readingAnchor = useRef<NativeReadingAnchor | undefined>(undefined);
+  const preparing = useRef(false);
+  const paging = history && (history.hasMoreHistory || history.loading || history.error !== null);
+  const refresh = paging ? null : props.pullRefresh;
 
   const blocker =
     props.worktreeSetup || props.worktreeSetupDetails || props.preparingWorktree
@@ -291,7 +323,7 @@ export function ThreadFeedNativeAdapter({
         ? "pending-handoff"
         : (props.statusLines?.length ?? 0) > 0
           ? "status-lines"
-          : history !== undefined && (history.hasMoreHistory || history.loading || history.error)
+          : !canPage && paging
             ? "history"
             : !themeResult.ok
               ? "theme"
@@ -303,8 +335,8 @@ export function ThreadFeedNativeAdapter({
                       workflowOpeningMessageId: workflowOpening?.messageId ?? null,
                     });
   useLayoutEffect(() => {
-    if (blocker !== null) onFallback(blocker);
-  }, [blocker, onFallback]);
+    if (blocker !== null) onFallback(blocker, props.jumpToMessageId ? undefined : readingAnchor.current);
+  }, [blocker, onFallback, props.jumpToMessageId]);
 
   // Live text of streaming replies, kept apart so a token rebuilds one row (the presented rows hold still).
   const [liveTexts, setLiveTexts] = useState<ReadonlyMap<string, string>>(new Map());
@@ -423,6 +455,24 @@ export function ThreadFeedNativeAdapter({
   }, [showNative, rows]);
 
   const atEnd = useRef(true);
+  const requestEarlier = (manual: boolean) => {
+    const current = view.current;
+    if (!current || preparing.current || !history?.hasMoreHistory || history.loading || history.cursor === null ||
+        (!manual && history.error !== null) || props.jumpToMessageId) return;
+    preparing.current = true;
+    void current.prepareForHistory().then(
+      (held) => {
+        preparing.current = false;
+        if (current !== view.current || !held) return;
+        readingAnchor.current = held;
+        history.onLoadEarlier();
+      },
+      () => {
+        preparing.current = false;
+        if (current === view.current) onFallback("history-anchor", readingAnchor.current);
+      },
+    );
+  };
   const { listRef } = props;
   useLayoutEffect(() => {
     if (!showNative) return;
@@ -564,7 +614,18 @@ export function ThreadFeedNativeAdapter({
           ref={view}
           style={{ flex: 1 }}
           theme={themeResult.theme}
-          contentInsetTop={props.contentTopInset ?? insets.top + IOS_NAV_BAR_HEIGHT}
+          contentInsetTop={top + (paging ? controlHeight : 0)}
+          {...(canPage ? {
+            historyMode: paging ? "earlier" : refresh ? (refresh.refreshing ? "refreshing" : "refresh") : "none",
+            onHistoryEdge: ({ nativeEvent }) => {
+              setAtStart(nativeEvent.atStart);
+              if (readingAnchor.current) {
+                readingAnchor.current = { rowId: nativeEvent.rowId, top: nativeEvent.top };
+              }
+              if (nativeEvent.action === "earlier") void requestEarlier(false);
+              if (nativeEvent.action === "refresh" && refresh && !refresh.refreshing) refresh.onRefresh();
+            },
+          } : {})}
           contentInsetBottom={
             (props.contentBottomInset ?? 18) + Math.max(0, keyboardHeight - props.keyboardOffset)
           }
@@ -583,9 +644,26 @@ export function ThreadFeedNativeAdapter({
           }
           onScrollPositionChange={({ nativeEvent }) => {
             atEnd.current = nativeEvent.nearBottom;
+            if (nativeEvent.pinned) readingAnchor.current = undefined;
             props.onEndFollowEnabledChange?.(nativeEvent.pinned);
           }}
         />
+        {paging && history ? (
+          <View
+            style={{ position: "absolute", top, left: sideLeft, right: sideRight, opacity: atStart ? 1 : 0 }}
+            onLayout={(event: LayoutChangeEvent) => setControlHeight(event.nativeEvent.layout.height)}
+            pointerEvents={atStart ? "box-none" : "none"}
+            accessibilityElementsHidden={!atStart}
+            importantForAccessibility={atStart ? "auto" : "no-hide-descendants"}
+          >
+            <ThreadFeedLoadEarlierControl {...history} onLoadEarlier={() => void requestEarlier(true)} />
+          </View>
+        ) : null}
+        {Platform.OS === "android" && refresh?.refreshing ? (
+          <View pointerEvents="none" style={{ position: "absolute", top, alignSelf: "center" }}>
+            <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+          </View>
+        ) : null}
         <VideoPreviewModal source={markdown.expandedVideo} onRequestClose={markdown.closeVideoPreview} />
         <FilePreviewModal source={markdown.expandedFile} onRequestClose={markdown.closeFilePreview} />
       </View>

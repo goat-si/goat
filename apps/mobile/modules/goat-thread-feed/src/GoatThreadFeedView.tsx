@@ -22,7 +22,14 @@ export type NativeRowBatchResult =
       readonly opIndex: number;
     };
 
+interface HistoryAnchor {
+  readonly rowId: string;
+  /** Signed offset from the top of the native viewport in points. */
+  readonly top: number;
+}
+
 export interface GoatThreadFeedHandle {
+  prepareForHistory(): Promise<HistoryAnchor | null>;
   /** Applies one batch; a rejection leaves the feed unchanged and the caller resends a `resetWindow`. */
   applyRowBatch(batch: RowBatch): Promise<NativeRowBatchResult>;
   /** Re-pins the tail (following streamed rows again) and scrolls to it. */
@@ -38,6 +45,11 @@ type EventProps = {
 };
 
 export interface GoatThreadFeedViewProps extends EventProps {
+  readonly historyMode?: "earlier" | "refresh" | "refreshing" | "none";
+  readonly onHistoryEdge?: (event: NativeSyntheticEvent<HistoryAnchor & {
+    readonly atStart: boolean;
+    readonly action: "position" | "earlier" | "refresh";
+  }>) => void;
   readonly theme: GoatThreadFeedTheme;
   readonly contentInsetTop?: number;
   /** Composer plus keyboard height; the feed keeps the tail visible while pinned. */
@@ -51,6 +63,7 @@ export interface GoatThreadFeedViewProps extends EventProps {
 }
 
 interface NativeHandle {
+  prepareForHistory(): Promise<Partial<HistoryAnchor>>;
   applyRowBatch(batchJson: string): Promise<NativeRowBatchResult>;
   scrollToBottom(animated: boolean): Promise<void>;
   scrollToRow(rowId: string, position: string, animated: boolean): Promise<boolean>;
@@ -75,6 +88,10 @@ export const GoatThreadFeedView = forwardRef<GoatThreadFeedHandle, GoatThreadFee
     useImperativeHandle(
       ref,
       () => ({
+        prepareForHistory: async () => {
+          const held = await native.current?.prepareForHistory();
+          return held?.rowId && typeof held.top === "number" ? { rowId: held.rowId, top: held.top } : null;
+        },
         applyRowBatch: async (batch) => {
           // Large payloads go through an async call, never a Fabric prop (props are diffed on the main thread).
           const view = native.current;

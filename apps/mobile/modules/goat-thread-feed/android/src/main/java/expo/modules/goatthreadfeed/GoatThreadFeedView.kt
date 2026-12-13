@@ -34,6 +34,19 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   // itself out again, inside the size Yoga gave it, whenever a child asks.
   override val shouldUseAndroidLayout = true
 
+  private val onHistoryEdge by EventDispatcher()
+  private var earlierArmed = true
+  private var historyDrag = false
+  private var reportedHistory: Triple<String, Int, Boolean>? = null
+  private var refreshStart: Pair<Float, Float>? = null
+  var historyMode = "none"
+    set(value) {
+      if (field == value) return
+      field = value
+      reportedHistory = null
+      refreshStart = null
+      list.post { reportHistory() }
+    }
   private val onApprovalDecision by EventDispatcher()
   private val onSteer by EventDispatcher()
   private val onOpenThread by EventDispatcher()
@@ -99,14 +112,18 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
         if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
           userScrolling = true
+          historyDrag = true
           if (keyboardDismissMode != "none") hideKeyboard()
         } else if (newState == RecyclerView.SCROLL_STATE_IDLE) {
           userScrolling = false
+          if (historyDrag) finishHistoryDrag()
+          historyDrag = false
           emitVisibleRange()
         }
       }
 
       override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+        if (historyMode == "earlier" && !earlierArmed && distanceFromStart() > context.dp(160f)) earlierArmed = true
         val event = anchor.scrolled(
           recyclerView.computeVerticalScrollOffset().toDouble(),
           recyclerView.computeVerticalScrollRange().toDouble(),
@@ -128,6 +145,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     list.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
       override fun onInterceptTouchEvent(recyclerView: RecyclerView, event: MotionEvent): Boolean {
         taps.onTouchEvent(event)
+        if (historyMode == "refresh") trackRefresh(event)
         return false
       }
     })
@@ -342,6 +360,59 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     return id to child.top
   }
 
+  fun prepareForHistory(): Map<String, Any> {
+    val held = visibleAnchor() ?: return emptyMap()
+    earlierArmed = false
+    anchor.unpin()?.let { onScrollPositionChange(mapOf("pinned" to it.pinned, "nearBottom" to it.nearBottom)) }
+    return mapOf("rowId" to held.first, "top" to held.second / resources.displayMetrics.density)
+  }
+
+  private fun distanceFromStart(): Int {
+    if (layout.findFirstVisibleItemPosition() != 0) return Int.MAX_VALUE
+    return list.paddingTop - (layout.findViewByPosition(0)?.top ?: 0)
+  }
+
+  private fun reportHistory(action: String = "position") {
+    if (historyMode == "none") return
+    val held = visibleAnchor() ?: return
+    val distance = distanceFromStart()
+    if (distance > context.dp(160f)) earlierArmed = true
+    val position = Triple(held.first, held.second, distance <= context.dp(1f))
+    if (action == "position" && position == reportedHistory) return
+    reportedHistory = position
+    onHistoryEdge(mapOf(
+      "rowId" to held.first, "top" to held.second / resources.displayMetrics.density,
+      "atStart" to position.third, "action" to action,
+    ))
+  }
+
+  private fun finishHistoryDrag() {
+    if (historyMode != "earlier" || !earlierArmed || anchor.pinned || distanceFromStart() > context.dp(80f)) return
+    if (list.computeVerticalScrollRange() - list.computeVerticalScrollExtent() <= context.dp(40f)) return
+    earlierArmed = false
+    reportHistory("earlier")
+  }
+
+  // Observe without intercepting RecyclerView scrolling, selection or horizontal code drags.
+  private fun trackRefresh(event: MotionEvent) {
+    when (event.actionMasked) {
+      MotionEvent.ACTION_DOWN -> refreshStart = if (!list.canScrollVertically(-1)) event.x to event.y else null
+      MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> refreshStart = null
+      MotionEvent.ACTION_MOVE -> refreshStart?.let { (x, y) ->
+        val dx = kotlin.math.abs(event.x - x)
+        if (dx > android.view.ViewConfiguration.get(context).scaledTouchSlop && dx > event.y - y) refreshStart = null
+      }
+      MotionEvent.ACTION_UP -> {
+        val start = refreshStart ?: return
+        refreshStart = null
+        val dy = event.y - start.second
+        if (dy >= context.dp(72f) && dy > kotlin.math.abs(event.x - start.first) && !list.canScrollVertically(-1)) {
+          reportHistory("refresh")
+        }
+      }
+    }
+  }
+
   private fun followTailIfPinned() {
     if (!anchor.pinned || model.rows.isEmpty()) return
     val target = anchor.contentChanged(list.computeVerticalScrollRange().toDouble(), list.computeVerticalScrollExtent().toDouble())
@@ -363,6 +434,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   /** Jump to a row: the pin releases so streaming leaves the reader there. False for an unknown row. */
   fun scrollToRow(rowId: String, position: String): Boolean {
     val index = model.position(rowId) ?: return false
+    historyDrag = false
     anchor.unpin()?.let { onScrollPositionChange(mapOf("pinned" to it.pinned, "nearBottom" to it.nearBottom)) }
     val visible = list.height - list.paddingTop - list.paddingBottom
     val offset = when (position) {
@@ -377,6 +449,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 
   /** First and last rows at least partly visible; sent only when they change. */
   private fun emitVisibleRange() {
+    reportHistory()
     val first = layout.findFirstVisibleItemPosition()
     val last = layout.findLastVisibleItemPosition()
     val range = Pair(model.rows.getOrNull(first)?.id, model.rows.getOrNull(last)?.id)

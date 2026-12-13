@@ -106,7 +106,7 @@ import { useThreadFeedReflow } from "./thread-feed/useThreadFeedReflow";
 import { resolveThreadFeedRowFixedSize } from "./thread-feed/threadFeedRowFixedSize";
 import { useThreadFeedListData } from "./thread-feed/useThreadFeedListData";
 import { useThreadFeedPresentation } from "./thread-feed/useThreadFeedPresentation";
-import { ThreadFeedNativeAdapter } from "./ThreadFeedNativeAdapter";
+import { ThreadFeedNativeAdapter, nativeLandingIndex, type NativeReadingAnchor } from "./ThreadFeedNativeAdapter";
 import { nativeThreadFeedEnabled } from "./threadFeedNativeGate";
 import { deriveThreadFeedSetupRows } from "./thread-feed/threadFeedSetupRows";
 import { useThreadFeedScrollSession } from "./thread-feed/useThreadFeedScrollSession";
@@ -133,18 +133,19 @@ export { quantizeMobileWidgetVisibilityBucket };
 export const ThreadFeed = memo(function ThreadFeed(
   props: ThreadFeedProps & { readonly ref?: Ref<ThreadFeedHandle> },
 ) {
-  const [nativeFallback, setNativeFallback] = useState(false);
-  const fallBack = useCallback(() => setNativeFallback(true), []);
+  const [nativeFallback, setNativeFallback] = useState<NativeReadingAnchor | true | null>(null);
+  const fallBack = useCallback((_reason: string, held?: NativeReadingAnchor) => setNativeFallback(held ?? true), []);
   if (!nativeFallback && nativeThreadFeedEnabled()) {
     return <ThreadFeedNativeAdapter {...props} onFallback={fallBack} rnFeed={<ThreadFeedRn {...props} />} />;
   }
-  return <ThreadFeedRn {...props} />;
+  return <ThreadFeedRn {...props} nativeAnchor={nativeFallback === true ? null : nativeFallback} />;
 });
 
 const ThreadFeedRn = memo(function ThreadFeedRn({
   ref,
+  nativeAnchor,
   ...props
-}: ThreadFeedProps & { readonly ref?: Ref<ThreadFeedHandle> }) {
+}: ThreadFeedProps & { readonly ref?: Ref<ThreadFeedHandle>; readonly nativeAnchor?: NativeReadingAnchor | null }) {
   const formatMessageTime = useMessageTimeFormatter();
   const { listRef, onEndFollowEnabledChange, onHeaderMaterialVisibilityChange } = props;
   const workflowOpening = useWorkflowOpening(props.detailRef);
@@ -200,8 +201,8 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
   } | null>(null);
   const disclosureTopSpace = disclosureGap?.tail === lastFeedId ? (disclosureGap?.space ?? 0) : 0;
   // LegendList's geometric follow threshold can reclaim users reading history when streamed rows grow.
-  const [endFollowEnabled, setEndFollowEnabled] = useState(true);
-  const endFollowEnabledRef = useRef(true);
+  const [endFollowEnabled, setEndFollowEnabled] = useState(!nativeAnchor);
+  const endFollowEnabledRef = useRef(!nativeAnchor);
   // A return landing lets go of the sent message's anchor, which otherwise holds the end until
   // every row below it is measured; the next send anchors its own message again.
   const [releasedAnchorId, setReleasedAnchorId] = useState<MessageId | null>(null);
@@ -326,6 +327,11 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
     }),
     guestShare,
   );
+  const [nativeLanding] = useState(() => {
+    if (!nativeAnchor) return undefined;
+    const index = nativeLandingIndex(presentedFeed, nativeAnchor.rowId);
+    return index < 0 ? undefined : { index, viewOffset: nativeAnchor.top };
+  });
   const hasStreamingRow = hasActiveStreamingFeedRow(presentedFeed);
   const streamSettlingGuard = useStreamingSettlingGuard(hasStreamingRow);
   const rawUnsettledTurnId = threadFeedRunIsUnsettled(props.latestRun)
@@ -844,7 +850,8 @@ const ThreadFeedRn = memo(function ThreadFeedRn({
             scrollToOverflowEnabled
             estimatedItemSize={180}
             alignItemsAtEnd
-            initialScrollAtEnd
+            initialScrollAtEnd={nativeLanding === undefined}
+            initialScrollIndex={nativeLanding}
             onLoad={() => {
               loadedListKeyRef.current = listMountKey;
               setLoadedListKey(listMountKey);

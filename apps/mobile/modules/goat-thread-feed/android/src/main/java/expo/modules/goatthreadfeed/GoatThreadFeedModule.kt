@@ -5,6 +5,7 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 private val THREAD_FEED_EVENTS = arrayOf(
+  "onHistoryEdge",
   "onApprovalDecision",
   "onSteer",
   "onOpenThread",
@@ -26,6 +27,7 @@ private val THREAD_FEED_EVENTS = arrayOf(
 class GoatThreadFeedModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("GoatThreadFeed")
+    Constants("historyRevision" to 1)
 
     View(GoatThreadFeedView::class) {
       Prop("themeJson") { view: GoatThreadFeedView, json: String -> view.setThemeJson(json) }
@@ -44,6 +46,8 @@ class GoatThreadFeedModule : Module() {
       Prop("keyboardDismissMode") { view: GoatThreadFeedView, mode: String -> view.setKeyboardDismissMode(mode) }
       Prop("keyboardLiftMode") { view: GoatThreadFeedView, mode: String -> view.setKeyboardLiftMode(mode) }
 
+      Prop("historyMode") { view: GoatThreadFeedView, mode: String -> view.historyMode = mode }
+      AsyncFunction("prepareForHistory") { view: GoatThreadFeedView -> view.prepareForHistory() }
       Events(*THREAD_FEED_EVENTS)
 
       // Batches are JSON strings through an async call (not a prop) and are parsed off the main thread.

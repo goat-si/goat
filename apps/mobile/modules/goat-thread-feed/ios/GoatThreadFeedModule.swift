@@ -3,6 +3,7 @@ import ExpoModulesCore
 public class GoatThreadFeedModule: Module {
   public func definition() -> ModuleDefinition {
     Name("GoatThreadFeed")
+    Constants(["historyRevision": 1])
 
     View(GoatThreadFeedView.self) {
       Prop("themeJson") { (view: GoatThreadFeedView, json: String) in
@@ -33,7 +34,15 @@ public class GoatThreadFeedModule: Module {
         view.setKeyboardLiftMode(mode)
       }
 
+      Prop("historyMode") { (view: GoatThreadFeedView, mode: String) in
+        view.setHistoryMode(mode)
+      }
+      AsyncFunction("prepareForHistory") { (view: GoatThreadFeedView) -> [String: Any] in
+        view.prepareForHistory()
+      }
+
       Events(
+        "onHistoryEdge",
         "onApprovalDecision",
         "onSteer",
         "onOpenThread",
