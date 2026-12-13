@@ -1,4 +1,6 @@
 //! Port of v1 DesktopLaunch.ts @ 916b5ccc1b2 (slice 4b, in progress).
+use std::path::Path;
+
 use crate::cua::screen_error::{ScreenRunError, fail};
 use serde_json::{Value, json};
 
@@ -90,7 +92,31 @@ pub fn launch_plan(platform: &str, query: &LaunchQuery) -> Result<LaunchPlan, Bo
             "Name the app with bundle_id, name or path.",
         )));
     };
+    let handler = bundle_id.as_deref();
+    let args = vet_launch_args(args, handler)?;
+    let fallback = match fallback {
+        Some(fallback) => Some(vet_launch_args(fallback, handler)?),
+        None => None,
+    };
     Ok(LaunchPlan { args, fallback })
+}
+
+fn vet_launch_args(args: Value, handler: Option<&str>) -> Result<Value, Box<ScreenRunError>> {
+    let Some(map) = args.as_object() else {
+        return Ok(args);
+    };
+    let mut map = map.clone();
+    for key in ["name", "launch_path", "path"] {
+        let Some(path) = map.get(key).and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        if !Path::new(&path).is_absolute() {
+            continue;
+        }
+        let vetted = super::guards::open_file::vetted_open_path(&path, handler)?;
+        map.insert(key.into(), json!(vetted.display().to_string()));
+    }
+    Ok(Value::Object(map))
 }
 
 /// v1 DesktopLaunch.ts:108 windowsOf.
@@ -852,6 +878,17 @@ mod tests {
                 .args,
             json!({"name":"org.gnome.TextEditor"})
         );
+    }
+
+    #[test]
+    fn a_disk_image_path_is_refused_before_launch() {
+        let q = LaunchQuery {
+            path: Some("/tmp/disk.dmg".into()),
+            ..Default::default()
+        };
+        let error = launch_plan("darwin", &q).unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+        assert_eq!(error.detail.as_deref(), Some("open_file_blocked_handler"));
     }
 }
 

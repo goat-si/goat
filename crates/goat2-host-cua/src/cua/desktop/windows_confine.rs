@@ -132,168 +132,40 @@ pub fn normalize_bgra_alpha(bytes: &mut [u8]) -> bool {
     true
 }
 
-#[cfg(windows)]
-pub fn require_user_only_dacl(dir: &std::path::Path) -> std::io::Result<()> {
-    let sids = read_dacl_sids(dir)?;
-    let user = current_user_sid()?;
-    let refs: Vec<&[u8]> = sids.iter().map(Vec::as_slice).collect();
-    if aces_are_user_only(&refs, &user) {
-        Ok(())
-    } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "interaction lease directory DACL is not limited to the current user",
-        ))
+/// A PNG whose every pixel has alpha 0 but some color is the legacy GDI capture written out as PNG.
+/// Those pixels become opaque. A genuinely blank image is left alone.
+pub fn normalize_png_gdi_alpha(bytes: &mut Vec<u8>) -> bool {
+    let Ok(image) = image::load_from_memory(bytes) else {
+        return false;
+    };
+    let Some(rgba) = image.as_rgba8() else {
+        return false;
+    };
+    if !rgba.pixels().all(|pixel| pixel[3] == 0) {
+        return false;
     }
-}
-
-#[cfg(windows)]
-fn read_dacl_sids(dir: &std::path::Path) -> std::io::Result<Vec<Vec<u8>>> {
-    use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn GetNamedSecurityInfoW(
-            name: *const u16,
-            object_type: u32,
-            info: u32,
-            owner: *mut *mut c_void,
-            group: *mut *mut c_void,
-            dacl: *mut *mut c_void,
-            sacl: *mut *mut c_void,
-            sd: *mut *mut c_void,
-        ) -> u32;
-        fn GetAclInformation(acl: *mut c_void, info: *mut c_void, len: u32, class: u32) -> i32;
-        fn GetAce(acl: *mut c_void, index: u32, ace: *mut *mut c_void) -> i32;
-        fn LocalFree(mem: *mut c_void) -> *mut c_void;
+    if rgba
+        .pixels()
+        .all(|pixel| pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0)
+    {
+        return false;
     }
-
-    #[repr(C)]
-    struct AclSize {
-        ace_count: u32,
-        bytes_in_use: u32,
-        bytes_free: u32,
+    let mut opaque = rgba.clone();
+    for pixel in opaque.pixels_mut() {
+        pixel[3] = 0xFF;
     }
-
-    const SE_FILE_OBJECT: u32 = 1;
-    const DACL_SECURITY_INFORMATION: u32 = 4;
-    const ACL_SIZE_INFORMATION: u32 = 2;
-
-    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut dacl: *mut c_void = std::ptr::null_mut();
-    let mut sd: *mut c_void = std::ptr::null_mut();
-    // SAFETY: wide is a NUL-terminated path; the API writes the DACL pointer into sd's allocation.
-    let rc = unsafe {
-        GetNamedSecurityInfoW(
-            wide.as_ptr(),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut dacl,
-            std::ptr::null_mut(),
-            &mut sd,
+    let mut encoded = Vec::new();
+    if image::DynamicImage::ImageRgba8(opaque)
+        .write_to(
+            &mut std::io::Cursor::new(&mut encoded),
+            image::ImageFormat::Png,
         )
-    };
-    if rc != 0 || sd.is_null() {
-        return Err(std::io::Error::other("could not read the directory DACL"));
+        .is_err()
+    {
+        return false;
     }
-    if dacl.is_null() {
-        // SAFETY: sd came from GetNamedSecurityInfoW.
-        unsafe { LocalFree(sd) };
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "interaction lease directory has a null DACL",
-        ));
-    }
-    let mut size = AclSize {
-        ace_count: 0,
-        bytes_in_use: 0,
-        bytes_free: 0,
-    };
-    // SAFETY: dacl is the DACL inside sd.
-    let ok = unsafe {
-        GetAclInformation(
-            dacl,
-            (&mut size as *mut AclSize).cast(),
-            std::mem::size_of::<AclSize>() as u32,
-            ACL_SIZE_INFORMATION,
-        )
-    };
-    if ok == 0 {
-        unsafe { LocalFree(sd) };
-        return Err(std::io::Error::other("could not read DACL size"));
-    }
-    let mut sids = Vec::new();
-    for index in 0..size.ace_count {
-        let mut ace: *mut c_void = std::ptr::null_mut();
-        // SAFETY: index is in range of the ACL.
-        let got = unsafe { GetAce(dacl, index, &mut ace) };
-        if got == 0 || ace.is_null() {
-            unsafe { LocalFree(sd) };
-            return Err(std::io::Error::other("could not read a DACL ACE"));
-        }
-        // ACCESS_ALLOWED_ACE / ACCESS_DENIED_ACE: header (4) + mask (4), then the SID.
-        // SAFETY: GetAce returns an ACE inside the ACL allocation.
-        let header = unsafe { std::slice::from_raw_parts(ace.cast::<u8>(), 8) };
-        let ace_size = u16::from_le_bytes([header[2], header[3]]) as usize;
-        if ace_size <= 8 {
-            unsafe { LocalFree(sd) };
-            return Err(std::io::Error::other("DACL ACE is too small"));
-        }
-        let sid = unsafe { std::slice::from_raw_parts(ace.cast::<u8>().add(8), ace_size - 8) };
-        sids.push(sid.to_vec());
-    }
-    unsafe { LocalFree(sd) };
-    Ok(sids)
-}
-
-#[cfg(windows)]
-fn current_user_sid() -> std::io::Result<Vec<u8>> {
-    use std::ffi::c_void;
-
-    #[link(name = "advapi32")]
-    unsafe extern "system" {
-        fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
-        fn GetTokenInformation(
-            token: *mut c_void,
-            class: u32,
-            info: *mut c_void,
-            len: u32,
-            ret: *mut u32,
-        ) -> i32;
-        fn GetLengthSid(sid: *mut c_void) -> u32;
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentProcess() -> *mut c_void;
-        fn CloseHandle(handle: *mut c_void) -> i32;
-    }
-
-    const TOKEN_QUERY: u32 = 0x0008;
-    const TOKEN_USER: u32 = 1;
-    let mut token: *mut c_void = std::ptr::null_mut();
-    // SAFETY: GetCurrentProcess is the pseudo-handle; OpenProcessToken writes a real token.
-    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
-    if opened == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let mut need = 0_u32;
-    unsafe { GetTokenInformation(token, TOKEN_USER, std::ptr::null_mut(), 0, &mut need) };
-    let mut buf = vec![0_u8; need as usize];
-    let ok =
-        unsafe { GetTokenInformation(token, TOKEN_USER, buf.as_mut_ptr().cast(), need, &mut need) };
-    if ok == 0 {
-        unsafe { CloseHandle(token) };
-        return Err(std::io::Error::last_os_error());
-    }
-    // TOKEN_USER starts with a pointer-sized SID pointer.
-    let sid_ptr = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<*mut c_void>()) };
-    let len = unsafe { GetLengthSid(sid_ptr) } as usize;
-    let sid = unsafe { std::slice::from_raw_parts(sid_ptr.cast::<u8>(), len) }.to_vec();
-    unsafe { CloseHandle(token) };
-    Ok(sid)
+    *bytes = encoded;
+    true
 }
 
 #[cfg(test)]
@@ -335,5 +207,21 @@ mod tests {
         assert_eq!(bmp[57], 0xFF);
         assert_eq!(legacy_gdi_size(&bmp), Some((1, 1)));
         assert_eq!(&bmp[54..57], &[1, 2, 3]);
+    }
+
+    #[test]
+    fn a_png_export_of_a_zero_alpha_gdi_bitmap_becomes_opaque() {
+        let mut image = image::RgbaImage::new(1, 1);
+        image.put_pixel(0, 0, image::Rgba([9, 8, 7, 0]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        assert!(normalize_png_gdi_alpha(&mut bytes));
+        let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(decoded.get_pixel(0, 0).0, [9, 8, 7, 255]);
     }
 }

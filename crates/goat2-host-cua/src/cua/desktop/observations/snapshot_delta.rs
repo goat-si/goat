@@ -257,15 +257,12 @@ fn node_of(entry: &Map<String, Value>, index: usize) -> Option<Node> {
 }
 
 fn is_secure(role: &str, subrole: &str, entry: &Map<String, Value>) -> bool {
-    if entry.get("is_password") == Some(&Value::Bool(true)) {
+    if crate::cua::private_mode::is_secure_role_or_subrole(role, subrole) {
         return true;
     }
-    let role_l = role.to_ascii_lowercase();
-    let sub_l = subrole.to_ascii_lowercase();
-    role_l.contains("securetext")
-        || role_l.contains("password")
-        || sub_l.contains("securetext")
-        || sub_l.contains("password")
+    ["is_password", "isPassword", "secure"]
+        .iter()
+        .any(|key| entry.get(*key).and_then(Value::as_bool) == Some(true))
 }
 
 fn text(entry: &Map<String, Value>, key: &str) -> String {
@@ -366,6 +363,10 @@ mod tests {
             el("AXStaticText", "b", "Hi"),
             el("AXSecureTextField", "pw", "new"),
         ];
+        assert!(node_of(&el("secure_text_field", "pw2", "hunter2"), 0).is_none());
+        let mut flagged = el("AXTextField", "pw3", "secret");
+        flagged.insert("isPassword".into(), Value::Bool(true));
+        assert!(node_of(&flagged, 0).is_none());
         let delta = store.diff("snap-1", "snap-2", &next, false, now).unwrap();
         assert_eq!(delta["unchanged"], false);
         assert_eq!(delta["added"][0]["ref"], "b");

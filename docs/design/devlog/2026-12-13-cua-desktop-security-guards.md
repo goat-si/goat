@@ -18,3 +18,6 @@ Branch goat2-cua-desktop-security-guards from origin/goat2 at 6b22610466. Observ
 Observed: cargo clippy -p goat2-host-cua --all-targets -- -D warnings exited 0. cargo test -p goat2-host-cua --lib filters open_file, snapshot_delta, windows_confine, and desktop_ports_match_v1_golden passed after the final edit.
 
 NOT RUN: full cargo test -p goat2-host-cua, cargo test -p goat2-contracts, hosted CI, a Windows DACL probe on a Windows machine.
+
+## Review fold-back
+The first dual review failed with no P0 and several P1s. The follow-up stops trusting caller-supplied home and roots, matches secret directories case-insensitively, treats Windows reparse points as links, refuses document extensions the OS would hand to a blocked handler, and runs that check from launch_plan. Snapshot baselines use the same secure-field test as private mode and do not hash those values. Windows lease directories are narrowed with private_fs before the owner-only check. PNG captures whose alpha is entirely zero but whose color is not are rewritten opaque, which is the path a delivered screenshot actually takes.

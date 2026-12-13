@@ -115,7 +115,15 @@ pub(super) fn write_private(dir: &Path, name: &str, text: &str) -> std::io::Resu
                 format!("{} is a symlink or reparse point", dir.display()),
             ));
         }
-        crate::cua::desktop::windows_confine::require_user_only_dacl(dir)?;
+        // Inherited profile ACEs include SYSTEM and Administrators. Narrow to this user first,
+        // then refuse if that descriptor did not stick.
+        goat2_engine_api::private_fs::restrict_dir(dir)?;
+        if !goat2_engine_api::private_fs::is_private(dir)? {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is not limited to this user", dir.display()),
+            ));
+        }
     }
     #[cfg(not(any(unix, windows)))]
     builder.create(dir)?;

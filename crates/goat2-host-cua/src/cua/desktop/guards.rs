@@ -10,7 +10,7 @@ use super::tree_text::{Listed, parse_tree, titled_indexes};
 use crate::cua::js::js_trim;
 
 mod keys;
-mod open_file;
+pub(crate) mod open_file;
 mod shortcuts;
 
 pub use keys::resolve_key_press;

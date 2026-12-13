@@ -409,6 +409,8 @@ impl CuaDriver {
                     let normalized =
                         crate::cua::desktop::windows_confine::normalize_legacy_gdi_alpha(
                             &mut bytes,
+                        ) || crate::cua::desktop::windows_confine::normalize_png_gdi_alpha(
+                            &mut bytes,
                         ) || (mime.to_ascii_lowercase().contains("bgra")
                             && crate::cua::desktop::windows_confine::normalize_bgra_alpha(
                                 &mut bytes,

@@ -18,6 +18,7 @@ const SNIFF_BYTES: usize = 256;
 const SECRET_EXTENSIONS: &[&str] = &[
     "pem", "key", "p12", "pfx", "kdbx", "jks", "keystore", "age", "gpg",
 ];
+const BLOCKED_DOCUMENT_EXTENSIONS: &[&str] = &["command", "dmg", "iso", "pkg", "scpt", "terminal"];
 
 const BLOCKED_HANDLER_IDS: &[&str] = &[
     "com.apple.archiveutility",
@@ -163,6 +164,9 @@ pub fn guard_open_file(request: &OpenFileRequest<'_>) -> Result<PathBuf, OpenFil
     if handler_blocked(request.handler) {
         return Err(OpenFileDeny::BlockedHandler);
     }
+    if blocked_document(path) {
+        return Err(OpenFileDeny::BlockedHandler);
+    }
     if secret_extension(path) {
         return Err(OpenFileDeny::SecretExtension);
     }
@@ -191,49 +195,49 @@ pub(super) fn admission(
         Some(path) => path,
         None => return Some(OpenFileDeny::MissingPath.error()),
     };
-    let roots = roots_of(args.get("allowedRoots"));
-    let home = home_of(args.get("home"));
     let handler = args
         .get("handler")
         .and_then(Value::as_str)
         .or_else(|| args.get("bundleId").and_then(Value::as_str))
         .or_else(|| args.get("bundle_id").and_then(Value::as_str))
         .or(bundle_id);
+    vetted_open_path(path, handler).err().map(|error| *error)
+}
+
+/// A path a launch would hand to the operating system. Caller-supplied home and roots are ignored.
+pub(crate) fn vetted_open_path(
+    path: &str,
+    handler: Option<&str>,
+) -> Result<PathBuf, Box<ScreenRunError>> {
+    let home = user_home();
+    let roots = if home.as_os_str().is_empty() {
+        Vec::new()
+    } else {
+        vec![home.clone()]
+    };
     guard_open_file(&OpenFileRequest {
         path,
         allowed_roots: &roots,
         handler,
         home: &home,
     })
-    .err()
-    .map(OpenFileDeny::error)
+    .map_err(|deny| Box::new(deny.error()))
+}
+
+fn user_home() -> PathBuf {
+    for key in ["HOME", "USERPROFILE"] {
+        if let Some(value) = std::env::var_os(key)
+            && !value.is_empty()
+        {
+            return PathBuf::from(value);
+        }
+    }
+    PathBuf::new()
 }
 
 fn is_forbidden_path_char(c: char) -> bool {
     let raw = c as u32;
     (raw <= 0x1F) || raw == 0x7F
-}
-
-fn roots_of(value: Option<&Value>) -> Vec<PathBuf> {
-    value
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(PathBuf::from)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn home_of(value: Option<&Value>) -> PathBuf {
-    value
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .unwrap_or_default()
 }
 
 fn clean_id(raw: &str) -> String {
@@ -268,25 +272,59 @@ pub fn handler_blocked(handler: Option<&str>) -> bool {
 }
 
 fn secret_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| SECRET_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+    file_extension(path).is_some_and(|ext| SECRET_EXTENSIONS.contains(&ext.as_str()))
+}
+
+fn blocked_document(path: &Path) -> bool {
+    file_extension(path).is_some_and(|ext| BLOCKED_DOCUMENT_EXTENSIONS.contains(&ext.as_str()))
+}
+
+fn file_extension(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let name = name.split("::").next().unwrap_or(name);
+    let name = name.trim_end_matches([' ', '.']);
+    let (_, ext) = name.rsplit_once('.')?;
+    let ext = ext.to_ascii_lowercase();
+    (!ext.is_empty() && !ext.contains('.')).then_some(ext)
 }
 
 fn secret_location(path: &Path, home: &Path) -> bool {
     if home.as_os_str().is_empty() {
         return false;
     }
-    let gpg = home.join(".gnupg");
-    if path.starts_with(&gpg) {
+    let parts = |path: &Path| {
+        path.components()
+            .filter_map(|component| match component {
+                Component::Normal(name) => Some(name.to_string_lossy().to_ascii_lowercase()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let path = parts(path);
+    let home = parts(home);
+    let Some(rest) = path.strip_prefix(home.as_slice()) else {
+        return false;
+    };
+    match rest {
+        [dir, ..] if dir == ".gnupg" => true,
+        [dir, name] if dir == ".ssh" && name.starts_with("id_") => true,
+        _ => false,
+    }
+}
+
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
         return true;
     }
-    let ssh = home.join(".ssh");
-    path.starts_with(&ssh)
-        && path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("id_"))
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 fn roots_cover(path: &Path, roots: &[PathBuf]) -> bool {
@@ -316,7 +354,7 @@ fn resolve_existing_links(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, Ope
                 }
                 acc.push(name);
                 match std::fs::symlink_metadata(&acc) {
-                    Ok(meta) if meta.file_type().is_symlink() => {
+                    Ok(meta) if is_link(&meta) => {
                         saw_link = true;
                         let target =
                             std::fs::read_link(&acc).map_err(|_| OpenFileDeny::Unreadable)?;
@@ -379,6 +417,7 @@ fn contains_slice(hay: &[u8], needle: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn root() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("temp");
@@ -508,5 +547,44 @@ mod tests {
             OpenFileDeny::BlockedHandler
         );
         assert!(handler_blocked(Some("com.1password.1password")));
+    }
+
+    #[test]
+    fn extensions_and_secret_directories_are_matched_without_the_callers_home() {
+        let home = PathBuf::from("/Users/me");
+        assert_eq!(
+            check(
+                "/Users/me/.GNUPG/pubring.kbx",
+                std::slice::from_ref(&home),
+                None,
+                &home
+            )
+            .unwrap_err(),
+            OpenFileDeny::SecretLocation
+        );
+        assert_eq!(
+            check("/tmp/file.pem.", &[], None, &home).unwrap_err(),
+            OpenFileDeny::SecretExtension
+        );
+        assert_eq!(
+            check("/tmp/file.pem::$DATA", &[], None, &home).unwrap_err(),
+            OpenFileDeny::SecretExtension
+        );
+        assert_eq!(
+            check("/tmp/run.command", &[], None, &home).unwrap_err(),
+            OpenFileDeny::BlockedHandler
+        );
+        let args = json!({
+            "path": "/Users/me/.GNUPG/pubring.kbx",
+            "home": "/no-such",
+            "allowedRoots": ["/"]
+        });
+        // This assertion uses the process home only when it is /Users/me. The direct check above
+        // is the case-fold proof; admission must ignore the supplied home whenever the path is
+        // under the real home.
+        if std::env::var_os("HOME").is_some_and(|value| value == home.as_os_str()) {
+            let error = admission(args.as_object().unwrap(), None).unwrap();
+            assert_eq!(error.detail.as_deref(), Some("open_file_secret_location"));
+        }
     }
 }
