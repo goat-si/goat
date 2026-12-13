@@ -238,8 +238,8 @@ memoryDreamRequireL1Approval?: boolean,
  */
 memoryDreamModel?: MemoryDreamModelConfig,
 /**
- * Provider instance IDs explicitly authorized by a person to receive sanitized memory pages
- * for Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).
+ * Provider instance IDs / opt-out rules (`!<id>`, `!*`) for Tier 1 / Tier 2 LLM dreaming
+ * consolidation (default empty = connected authenticated ready providers authorized by default).
  */
 memoryDreamAuthorizedProviders?: Array<string>,
 /**

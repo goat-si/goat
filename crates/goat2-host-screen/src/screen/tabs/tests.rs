@@ -1743,6 +1743,7 @@ async fn browser_cursor_high_dpi_normalizes_point_by_screenshot_and_ref_by_css_a
         viewport: Some((1280.0, 800.0)),
         screenshot_viewport: Some((1, 2560.0, 1600.0)),
         element_centers: std::collections::HashMap::new(),
+        element_bounds: std::collections::HashMap::new(),
         last_point: None,
         last_observation: None,
         staged_uploads: Vec::new(),

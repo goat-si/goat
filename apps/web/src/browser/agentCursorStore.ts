@@ -6,7 +6,11 @@ import { acceptsCursorState, sameOwner } from "@goat2/agent-cursor";
 import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { isBrowserTabCursorTargetId } from "../host/agentCursor";
+import {
+  extractBrowserTabIdFromCursorTargetId,
+  isBrowserTabCursorTargetId,
+  isPhoneCursorTargetId,
+} from "../host/agentCursor";
 import type { HostClient } from "../host/client";
 
 const hostCursorSubscriptions = new WeakMap<
@@ -251,9 +255,77 @@ export function useAgentCursorForTab(
   );
 }
 
-/** An app window's cursor target: anything but a browser tab (a runtime tab id is a JSON array, previewRuntimeTabId.ts). */
+/** An app window's cursor target: neither a browser tab nor a phone/device target. */
 export function isDesktopAppCursorTargetId(targetId: string): boolean {
-  return !targetId.trimStart().startsWith("[") && !isBrowserTabCursorTargetId(targetId);
+  return (
+    !targetId.trimStart().startsWith("[") &&
+    !isBrowserTabCursorTargetId(targetId) &&
+    !isPhoneCursorTargetId(targetId)
+  );
+}
+
+/**
+ * Selects the single authoritative visible cursor snapshot for a live browser mirroring view
+ * (`PreviewSessionPicture` browser live frames or `RemoteBrowserLiveView`).
+ * Matches exact `runtimeTabId` first, then any browser target whose extracted tab id equals `tabId`,
+ * or when `tabId` is null (watching the thread's active tab) chooses the primary visible browser
+ * target by `needsYou`, then highest `(generation, sequence)`.
+ */
+export function selectBrowserCardAgentCursor(
+  byThreadId: Readonly<Record<string, Readonly<Record<string, AgentCursorSnapshot>>>>,
+  threadId: string,
+  tabId: string | null,
+  runtimeTabId: string | null = null,
+): TabAgentCursorSelection {
+  const targets = byThreadId[threadId];
+  if (!targets) return { snapshot: null, activeAgentCount: 0 };
+
+  const activeOwners = new Set<string>();
+  let best: AgentCursorSnapshot | null = null;
+  const pickBetter = (candidate: AgentCursorSnapshot) => {
+    const waiting = candidate.needsYou === true;
+    const bestWaiting = best?.needsYou === true;
+    if (
+      best === null ||
+      (waiting && !bestWaiting) ||
+      (waiting === bestWaiting &&
+        (candidate.identity.generation > best.identity.generation ||
+          (candidate.identity.generation === best.identity.generation &&
+            candidate.identity.sequence > best.identity.sequence)))
+    ) {
+      best = candidate;
+    }
+  };
+
+  for (const entry of Object.values(targets)) {
+    if (isGone(entry)) continue;
+    activeOwners.add(ownerKey(entry));
+    const targetId = entry.identity.targetId;
+    if (!isBrowserTabCursorTargetId(targetId)) continue;
+    if (runtimeTabId !== null && targetId === runtimeTabId) {
+      pickBetter(entry);
+      continue;
+    }
+    if (tabId !== null) {
+      if (targetId === tabId || extractBrowserTabIdFromCursorTargetId(targetId) === tabId) {
+        pickBetter(entry);
+      }
+      continue;
+    }
+    pickBetter(entry);
+  }
+
+  return { snapshot: best, activeAgentCount: activeOwners.size };
+}
+
+export function useBrowserCardAgentCursor(
+  threadId: string,
+  tabId: string | null,
+  runtimeTabId: string | null = null,
+): TabAgentCursorSelection {
+  return useAgentCursorStore(
+    useShallow((state) => selectBrowserCardAgentCursor(state.byThreadId, threadId, tabId, runtimeTabId)),
+  );
 }
 
 /**

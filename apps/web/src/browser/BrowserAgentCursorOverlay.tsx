@@ -8,12 +8,14 @@ import { AgentCursor } from "@goat2/agent-cursor/dom";
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useOptionalHostClient } from "../host/HostProvider";
+import { useWebT } from "../i18n/index.ts";
 import {
   type BrowserSurfaceContentPresentation,
   type BrowserSurfaceRect,
   useBrowserSurfaceStore,
 } from "./browserSurfaceStore";
 import { observeResize } from "../lib/observeResize";
+import { agentCursorActionKey, useAgentCursorModelLabel } from "./agentCursorActionLabel.ts";
 import { useAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursors, useAgentCursorForTab } from "./agentCursorStore";
 
@@ -68,9 +70,11 @@ export function resolveBrowserCursorViewportBox(input: {
 
 export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps) {
   const { threadId, tabId, runtimeTabId, controller } = props;
+  const t = useWebT();
   const client = useOptionalHostClient();
   const settings = useAgentCursorSettings(client);
   const { snapshot, activeAgentCount } = useAgentCursorForTab(threadId, tabId, runtimeTabId);
+  const modelLabel = useAgentCursorModelLabel(client, threadId, snapshot?.identity.runId);
   const { surfaceRect, surfaceContent } = useBrowserSurfaceStore(
     useShallow((state) => {
       const entry = state.byTabId[runtimeTabId];
@@ -121,6 +125,8 @@ export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps)
   // The helper's window glow (GOAT 1 Overlay.swift:28-31, GOAT 2 native OverlayBorderStyle): 4 px at 0.9 while the
   // agent moves or clicks, 2 px at 0.45 otherwise, the waiting blue while it needs you.
   const border = snapshot ? windowBorderLook(snapshot.phase, snapshot.needsYou === true) : null;
+  const actionKey = agentCursorActionKey(snapshot?.action);
+  const actionLabel = actionKey ? t(actionKey) : null;
 
   return (
     <div
@@ -155,6 +161,8 @@ export function BrowserAgentCursorOverlay(props: BrowserAgentCursorOverlayProps)
           surface="browser"
           humanInput={controller === "human"}
           showLabel={showLabel}
+          actionLabel={actionLabel}
+          modelLabel={modelLabel}
           {...(reducedMotionOverride === undefined ? {} : { reducedMotion: reducedMotionOverride })}
         />
       </div>

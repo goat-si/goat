@@ -189,6 +189,9 @@ mod tests {
             point: Some(AgentCursorPoint { fx, fy: 0.5 }),
             label: None,
             needs_you: None,
+            action: None,
+            target_bounds: None,
+            swipe_trail: None,
         }
     }
 
