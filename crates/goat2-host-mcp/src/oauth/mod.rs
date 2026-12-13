@@ -74,6 +74,9 @@ pub struct McpOAuthBroker {
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
     /// Bumped on every sign-in state change ([McpOAuthBroker::watch_changes]).
     changes: tokio::sync::watch::Sender<u64>,
+    /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
+    /// timed retries run even without a settings change (#5822).
+    revoke_wake: Arc<tokio::sync::Notify>,
 }
 
 impl std::fmt::Debug for McpOAuthBroker {
@@ -96,6 +99,7 @@ impl McpOAuthBroker {
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
             changes: tokio::sync::watch::channel(0).0,
+            revoke_wake: Arc::new(tokio::sync::Notify::new()),
         }
     }
 

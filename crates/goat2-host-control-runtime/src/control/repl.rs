@@ -300,7 +300,7 @@ async fn post_run(
     }
 
     let (session_id, lease_key, upload_card) = if let Some(tid) = req.thread_id {
-        let Some(card) = state.host.inner.store.card(&ThreadId::from(tid.as_str())) else {
+        let Some(card) = state.host.store().card(&ThreadId::from(tid.as_str())) else {
             return bad(
                 StatusCode::NOT_FOUND,
                 "thread_not_found",
@@ -335,7 +335,7 @@ async fn post_run(
         );
     }
 
-    let ticket = match state.host.inner.screen.supervisor().admit(&lease_key) {
+    let ticket = match state.host.screen_state().supervisor().admit(&lease_key) {
         Ok(ticket) => ticket,
         Err(err) => {
             return error_response(
@@ -361,7 +361,7 @@ async fn post_run(
         );
     }
 
-    let opts = &state.host.inner.opts;
+    let opts = state.host.options();
     let home = crate::screen::upload_guard::resolve_host_home(opts.skills_home_dir.as_deref());
     let (cwd, scratch) = match upload_card.as_ref() {
         Some(card) => (
@@ -400,8 +400,7 @@ async fn post_run(
     // refused regardless of global `secret_requests` state or guest property obfuscation.
     let outcome = state
         .host
-        .inner
-        .screen
+        .screen_state()
         .supervisor()
         .run_with_secret_policy(
             ticket,
@@ -536,8 +535,8 @@ async fn post_run(
     });
     crate::cua::desktop_apps::enrich_screen_target_app_icons(
         &mut scrubbed_targets,
-        state.host.inner.files.assets(),
-        state.host.inner.opts.skills_home_dir.as_deref(),
+        state.host.files_state().assets(),
+        state.host.options().skills_home_dir.as_deref(),
     );
 
     let scrubbed_calls =
@@ -671,8 +670,7 @@ mod tests {
         // Arm the global ScreenSupervisor with live SecretRequests (matching Host::start)
         // so tests prove per-run `SecretVaultPolicy::Disabled` overrides global vault state.
         if let Some(secrets) = host.secret_requests() {
-            host.inner
-                .screen
+            host.screen_state()
                 .supervisor()
                 .set_secret_requests(secrets.clone());
         }
@@ -693,8 +691,7 @@ mod tests {
     }
 
     fn seed_thread(host: &Host, id: &str, kind: ThreadKind, cwd: &str) {
-        host.inner
-            .store
+        host.store()
             .create(
                 &ThreadId::from(id),
                 ThreadCreated {

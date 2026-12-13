@@ -27,6 +27,7 @@ import {
   type Env,
   type ExecutionContextLike,
 } from "./types.ts";
+import { handleSlackCommandsWebhook } from "./slackCommands.ts";
 import {
   handleDiscordInteractionsWebhook,
   handleSlackEventsWebhook,
@@ -50,6 +51,7 @@ export async function handleFetch(
   request: Request,
   env: Env,
   runtimeOverride?: AuthRuntime,
+  ctx?: ExecutionContextLike,
 ): Promise<Response> {
   const runtime = runtimeOverride ?? defaultRuntime();
   const url = new URL(request.url);
@@ -114,8 +116,11 @@ export async function handleFetch(
     if (path === "/v1/channels/slack/events" && method === "POST") {
       return await handleSlackEventsWebhook(request, env, runtime);
     }
+    if (path === "/v1/channels/slack/commands" && method === "POST") {
+      return await handleSlackCommandsWebhook(request, env, runtime, ctx);
+    }
     if (path === "/v1/channels/slack/interactions" && method === "POST") {
-      return await handleSlackInteractionsWebhook(request, env, runtime);
+      return await handleSlackInteractionsWebhook(request, env, runtime, ctx);
     }
     if (path === "/v1/channels/discord/interactions" && method === "POST") {
       return await handleDiscordInteractionsWebhook(request, env, runtime);
@@ -187,9 +192,9 @@ const worker = {
   async fetch(
     request: Request,
     env: Env,
-    _ctx?: ExecutionContextLike,
+    ctx?: ExecutionContextLike,
   ): Promise<Response> {
-    return handleFetch(request, env);
+    return handleFetch(request, env, undefined, ctx);
   },
 
   async scheduled(

@@ -30,7 +30,7 @@ import {
   pushFrameToHostHub,
   type DeliverableBridgeHostFrame,
   type WebhookRuntime,
-} from "./webhooks.ts";
+} from "./webhookDelivery.ts";
 
 const TELEGRAM_HANDOFF_TTL_SECS = 300;
 

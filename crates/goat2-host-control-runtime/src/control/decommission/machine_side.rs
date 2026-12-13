@@ -7,7 +7,7 @@ use super::*;
 
 pub(super) fn wipe_roots(host: &Host) -> Option<WipeRoots> {
     let home = goat2_host_service::config::home_dir()?;
-    let data_dir = std::path::absolute(&host.inner.opts.data_dir).ok()?;
+    let data_dir = std::path::absolute(&host.options().data_dir).ok()?;
     Some(WipeRoots { home, data_dir })
 }
 
@@ -53,7 +53,7 @@ pub async fn handle_peer_decommission(
     let active_runs =
         crate::control::machine::active_runs_for_machine(host, &me.node_id).unwrap_or(0);
     let drain = crate::control::machine::machine_drain_state(host, &me.node_id);
-    let marker = host.inner.opts.data_dir.join(FINALIZE_MARKER);
+    let marker = host.options().data_dir.join(FINALIZE_MARKER);
     let earlier = std::fs::read(&marker)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
@@ -317,7 +317,7 @@ pub(super) async fn run_teardown(
 /// Interrupts every active run on this machine (`interrupt_and_stop`); answers how many were asked to stop.
 pub(super) async fn interrupt_local_runs(host: &Host) -> u32 {
     let mut n = 0;
-    for card in host.inner.store.cards() {
+    for card in host.store().cards() {
         if card.archived_at.is_some() || card.active_run_id.is_none() {
             continue;
         }

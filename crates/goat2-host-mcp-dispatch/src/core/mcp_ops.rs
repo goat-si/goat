@@ -1690,7 +1690,7 @@ impl McpHost for McpSurface {
         path: &str,
         target: Option<&str>,
     ) -> Result<(), SurfaceResult> {
-        Host::authorize_control_write(self, caller, path, target).await
+        crate::control::gate::authorize_control_write(self, caller, path, target).await
     }
 
     #[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
