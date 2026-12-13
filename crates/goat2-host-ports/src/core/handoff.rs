@@ -292,6 +292,7 @@ pub fn prepare_provider_handoff_with_secrets(
         let summary = super::pre_compaction::build_structured_checkpoint_summary(
             store,
             thread_id,
+            Some(current_run_id),
             values,
             provider_secrets,
         )?;
@@ -341,6 +342,7 @@ fn prepare_provider_handoff_with_budget(
         let summary = super::pre_compaction::build_structured_checkpoint_summary(
             store,
             thread_id,
+            Some(current_run_id),
             values,
             &[],
         )?;

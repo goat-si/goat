@@ -196,4 +196,30 @@ it("toggles Hold/Resume with expectedQueueRevision CAS, shows Held badge, avoids
   expect(container.querySelector("[data-queue-cas-conflict]")?.textContent).toContain(
     "Queue changed elsewhere; refreshed to the latest order.",
   );
+
+  // Clicking the right-hand count/chevron toggle collapses and re-expands the queue.
+  const expandToggle = container.querySelector<HTMLButtonElement>("[data-queue-expand-toggle]");
+  expect(expandToggle).not.toBeNull();
+  expect(expandToggle?.getAttribute("aria-expanded")).toBe("true");
+  await act(async () => { expandToggle!.click(); });
+  expect(expandToggle?.getAttribute("aria-expanded")).toBe("false");
+  await act(async () => { expandToggle!.click(); });
+  expect(expandToggle?.getAttribute("aria-expanded")).toBe("true");
+
+  // A newer host card revision (9 > 8) with queueHeld=true overrides stale local resyncedHeld (false).
+  act(() =>
+    root.render(
+      <QueuedMessages
+        queued={[human]}
+        threadId="t"
+        running
+        queueHeld={true}
+        queueRevision={9}
+        run={run}
+        edit={() => {}}
+      />,
+    ),
+  );
+  expect(container.querySelector("[data-queue-held-badge]")?.textContent).toBe("Held");
+  expect(container.querySelector<HTMLButtonElement>("[data-queue-hold-toggle]")?.textContent).toContain("Resume");
 });

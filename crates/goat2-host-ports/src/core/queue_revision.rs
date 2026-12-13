@@ -39,29 +39,34 @@ impl QueueHoldStore {
         self.held.contains(id)
     }
 
-    /// Current monotonic queue revision for `id`, floored at `applied_seq`.
-    pub fn current_revision(&self, id: &ThreadId, applied_seq: u64) -> u64 {
-        self.revisions
-            .get(id)
-            .copied()
-            .unwrap_or(0)
-            .max(applied_seq)
+    /// Current monotonic queue revision for `id`.
+    ///
+    /// Purely driven by persisted queue/hold mutations (never floored by unrelated `applied_seq`
+    /// log appends such as `ItemCompleted` or `GoalUpdated`, so active turns never cause spurious
+    /// CAS conflicts).
+    pub fn current_revision(&self, id: &ThreadId, _applied_seq: u64) -> u64 {
+        self.revisions.get(id).copied().unwrap_or(0)
     }
 
-    /// Advance the monotonic queue revision for `id` (strictly greater than both prior stored
-    /// revision and `applied_seq`) and persist atomically.
+    /// Advance the monotonic queue revision for `id` and persist atomically before updating
+    /// in-memory state so disk and memory never diverge on write failure.
     pub fn bump_revision(
         &mut self,
         data_dir: &Path,
         id: &ThreadId,
-        applied_seq: u64,
+        _applied_seq: u64,
     ) -> std::io::Result<u64> {
         let next = self
-            .current_revision(id, applied_seq)
+            .revisions
+            .get(id)
+            .copied()
+            .unwrap_or(0)
             .saturating_add(1)
             .min(goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER);
-        self.revisions.insert(id.clone(), next);
-        write_json_atomic(&data_dir.join(QUEUE_REVISIONS_FILE), &self.revisions)?;
+        let mut next_map = self.revisions.clone();
+        next_map.insert(id.clone(), next);
+        write_json_atomic(&data_dir.join(QUEUE_REVISIONS_FILE), &next_map)?;
+        self.revisions = next_map;
         Ok(next)
     }
 
@@ -74,17 +79,20 @@ impl QueueHoldStore {
         held: bool,
         applied_seq: u64,
     ) -> std::io::Result<(bool, u64)> {
-        let changed = if held {
-            self.held.insert(id.clone())
-        } else {
-            self.held.remove(id)
-        };
-        if !changed {
+        let currently_held = self.held.contains(id);
+        if currently_held == held {
             return Ok((false, self.current_revision(id, applied_seq)));
         }
-        let ids: Vec<&ThreadId> = self.held.iter().collect();
+        let mut next_held = self.held.clone();
+        if held {
+            next_held.insert(id.clone());
+        } else {
+            next_held.remove(id);
+        }
+        let ids: Vec<&ThreadId> = next_held.iter().collect();
         write_json_atomic(&data_dir.join(HELD_QUEUES_FILE), &ids)?;
         let rev = self.bump_revision(data_dir, id, applied_seq)?;
+        self.held = next_held;
         Ok((true, rev))
     }
 
@@ -176,31 +184,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn revisions_survive_restart_and_never_regress_after_hold_toggles() {
+    fn revisions_survive_restart_ignore_unrelated_applied_seq_and_never_regress() {
         let dir = tempfile::tempdir().unwrap();
         let tid = ThreadId::new("thr_cas_1");
         let mut store = QueueHoldStore::load(dir.path());
-        assert_eq!(store.current_revision(&tid, 4), 4);
+        assert_eq!(store.current_revision(&tid, 4), 0);
         let (changed, r1) = store.set_held(dir.path(), &tid, true, 4).unwrap();
         assert!(changed);
-        assert_eq!(r1, 5);
-        let (changed_again, r1_same) = store.set_held(dir.path(), &tid, true, 4).unwrap();
+        assert_eq!(r1, 1);
+        // Unrelated non-queue log appends (applied_seq advancing to 99) must NOT change queueRevision.
+        assert_eq!(store.current_revision(&tid, 99), 1);
+        let (changed_again, r1_same) = store.set_held(dir.path(), &tid, true, 99).unwrap();
         assert!(!changed_again);
-        assert_eq!(r1_same, 5);
-        let (released, r2) = store.set_held(dir.path(), &tid, false, 4).unwrap();
+        assert_eq!(r1_same, 1);
+        let (released, r2) = store.set_held(dir.path(), &tid, false, 99).unwrap();
         assert!(released);
-        assert_eq!(r2, 6);
+        assert_eq!(r2, 2);
 
         let reloaded = QueueHoldStore::load(dir.path());
         assert!(!reloaded.is_held(&tid));
-        assert_eq!(reloaded.current_revision(&tid, 4), 6);
-        assert!(check_queue_revision_cas(6, Some(6)).is_ok());
-        let mismatch = check_queue_revision_cas(6, Some(5)).unwrap_err();
+        assert_eq!(reloaded.current_revision(&tid, 99), 2);
+        assert!(check_queue_revision_cas(2, Some(2)).is_ok());
+        let mismatch = check_queue_revision_cas(2, Some(1)).unwrap_err();
         assert_eq!(mismatch.reason, "queue_revision_mismatch");
         assert!(mismatch.retryable);
         assert_eq!(
             mismatch.details,
-            Some(json!({ "expectedQueueRevision": 5, "currentQueueRevision": 6 }))
+            Some(json!({ "expectedQueueRevision": 1, "currentQueueRevision": 2 }))
         );
     }
 }

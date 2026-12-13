@@ -589,26 +589,30 @@ pub(crate) async fn authorize_extra_write(
         "goal.pause" => {
             let decoded: GoalPauseArgs = serde_json::from_value(args.clone())
                 .map_err(|err| invalid_params(err.to_string()))?;
-            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+            let card = resolve_thread_target(host, caller, decoded.thread_id.as_ref())
                 .map_err(|err| SurfaceResult::from(*err))?;
+            check_caller_ceiling(host, caller, &card).map_err(|err| *err)?;
         }
         "goal.resume" => {
             let decoded: GoalResumeArgs = serde_json::from_value(args.clone())
                 .map_err(|err| invalid_params(err.to_string()))?;
-            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+            let card = resolve_thread_target(host, caller, decoded.thread_id.as_ref())
                 .map_err(|err| SurfaceResult::from(*err))?;
+            check_caller_ceiling(host, caller, &card).map_err(|err| *err)?;
         }
         "thread.side_chat.create" => {
             let decoded: ThreadSideChatCreateArgs = serde_json::from_value(args.clone())
                 .map_err(|err| invalid_params(err.to_string()))?;
-            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+            let card = resolve_thread_target(host, caller, decoded.thread_id.as_ref())
                 .map_err(|err| SurfaceResult::from(*err))?;
+            check_caller_ceiling(host, caller, &card).map_err(|err| *err)?;
         }
         "thread.pre_compact_fork" => {
             let decoded: ThreadPreCompactForkArgs = serde_json::from_value(args.clone())
                 .map_err(|err| invalid_params(err.to_string()))?;
-            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+            let card = resolve_thread_target(host, caller, decoded.thread_id.as_ref())
                 .map_err(|err| SurfaceResult::from(*err))?;
+            check_caller_ceiling(host, caller, &card).map_err(|err| *err)?;
         }
         "queue.edit" => {
             let decoded: QueueEditArgs = serde_json::from_value(args.clone())

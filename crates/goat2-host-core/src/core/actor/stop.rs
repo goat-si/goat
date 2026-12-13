@@ -252,8 +252,11 @@ impl Actor {
         if initial_paused.is_none() {
             return;
         }
-        if !matches!(self.phase, Phase::Running(_))
-            && let Some(session) = self.session.as_ref().map(|s| s.session.clone())
+        if let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|s| !s.session.is_exited())
+            .map(|s| s.session.clone())
         {
             let _ = tokio::time::timeout(
                 std::time::Duration::from_secs(2),

@@ -61,8 +61,8 @@ import { useMainComposerBridge } from "./useMainComposerBridge.tsx";
 import { insertDroppedThreadContext, summarizeContext } from "./threadColumnHelpers.ts";
 import { NewChatOpenTerminal } from "../../mux/NewChatOpenTerminal.tsx";
 import { useComposerPromptSuggestion } from "../../composer/useComposerPromptSuggestion.ts";
-import { usePreCompactForkControl } from "../../composer/useQueueControl.ts";
-import { buildListQueuedCommand, isQueueRevisionMismatch, withExpectedQueueRevision } from "@goat2/client/queue-rpc";
+import { usePreCompactForkControl, useQueueCasControl } from "../../composer/useQueueControl.ts";
+import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
@@ -223,6 +223,12 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       : await client.command(body, clientRequestId);
     if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
     return r;
+  });
+  const editCas = useQueueCasControl({
+    run,
+    threadId: card?.id ?? null,
+    machine: card?.machine,
+    cardQueueRevision: card?.queueRevision,
   });
   // P5-W Retry: one retry_thread per failed preparation run until the host answers (v1 retryingWorkspacePreparationRunIds,
   // useWorktreeSetup.ts:142-148); a second click while it is in flight sends nothing.
@@ -426,15 +432,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   ) => {
     if (editing && card) {
       // P3-D: a queued message's line comments stay with it (they were set aside while its text was edited).
-      const editFrame = withExpectedQueueRevision(
-        { type: "edit_queued" as const, threadId: card.id, ...threadMachine, inputId: editing, text: lineComments.join(text, editingBlocks) },
-        card.queueRevision,
-      );
-      const r = await run(editFrame);
+      const r = await editCas.runWithCas({
+        type: "edit_queued" as const,
+        threadId: card.id,
+        ...threadMachine,
+        inputId: editing,
+        text: lineComments.join(text, editingBlocks),
+      });
       if (r.ok && mounted.current) { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }
-      else if (isQueueRevisionMismatch(r.error)) {
-        void run(buildListQueuedCommand({ threadId: card.id, machine: card.machine }));
-        if (mounted.current) setError(webT("composer.queued.revisionConflict", undefined, locale));
+      else if (isQueueRevisionMismatch(r.error) && mounted.current) {
+        setError(webT("composer.queued.revisionConflict", undefined, locale));
       }
       return;
     }

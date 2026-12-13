@@ -610,6 +610,16 @@ async fn side_chat_create_and_pre_compact_fork_with_redacted_9_section_summary()
         fork_turn_texts[0]
     );
     assert!(
+        fork_turn_texts[0].contains("Fix auth"),
+        "missing source-thread content in delivered checkpoint summary: {}",
+        fork_turn_texts[0]
+    );
+    assert!(
+        fork_turn_texts[0].contains("[redacted-blob]/internal.txt"),
+        "missing redacted blob marker from source thread in delivered checkpoint summary: {}",
+        fork_turn_texts[0]
+    );
+    assert!(
         fork_turn_texts[0].contains("Continue from checkpoint"),
         "missing user prompt in delivered turn"
     );

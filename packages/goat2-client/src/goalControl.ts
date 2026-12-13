@@ -9,7 +9,7 @@ export function canResumeGoal(
   isWorking: boolean,
 ): boolean {
   if (!goal || isWorking) return false;
-  return goal.status === "paused" || goal.status === "blocked";
+  return goal.status !== "active" && goal.status !== "complete";
 }
 
 export function buildGoalControlCommand(params: {

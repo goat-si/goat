@@ -7,7 +7,7 @@ use super::*;
 use crate::api::Command;
 use crate::core::queue_ops::command_surface;
 
-fn check_caller_ceiling(
+pub(super) fn check_caller_ceiling(
     host: &Host,
     caller: &Caller,
     target: &ThreadCard,
@@ -15,12 +15,21 @@ fn check_caller_ceiling(
     if target.id == caller.thread_id {
         return Ok(());
     }
-    if let Some(caller_card) = host.store().card(&caller.thread_id)
-        && crate::bot::routing::exceeds(
-            &caller_card.engine.runtime_mode,
-            &target.engine.runtime_mode,
-        )
-    {
+    let Some(caller_card) = host.store().card(&caller.thread_id) else {
+        return Err(Box::new(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "runtime_mode_escalation_denied",
+            format!(
+                "Caller thread '{}' metadata is unavailable to verify runtime mode ceiling.",
+                caller.thread_id
+            ),
+            false,
+        )));
+    };
+    if crate::bot::routing::exceeds(
+        &caller_card.engine.runtime_mode,
+        &target.engine.runtime_mode,
+    ) {
         return Err(Box::new(SurfaceResult::err(
             ErrorCode::PermissionDenied,
             "runtime_mode_escalation_denied",

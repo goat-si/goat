@@ -454,9 +454,7 @@ export abstract class FakeHostState {
 
   // ------------------------------------------------------------ log helpers
   protected currentQueueRevision(t: FakeThread): number {
-    const applied = t.lines.at(-1)?.seq ?? 0;
-    const stored = this.queueRevisionByThread.get(t.card.id) ?? 0;
-    return Math.max(applied, stored);
+    return this.queueRevisionByThread.get(t.card.id) ?? 0;
   }
   protected bumpQueueRevision(t: FakeThread): number {
     const next = this.currentQueueRevision(t) + 1;
@@ -467,6 +465,7 @@ export abstract class FakeHostState {
     return this.queueHeldByThread.get(threadId) === true;
   }
   protected setQueueHeld(t: FakeThread, held: boolean): number {
+    if (this.isQueueHeld(t.card.id) === held) return this.currentQueueRevision(t);
     this.queueHeldByThread.set(t.card.id, held);
     const rev = this.bumpQueueRevision(t);
     this.touch(t, { queueHeld: held, queueRevision: rev });
@@ -526,6 +525,9 @@ export abstract class FakeHostState {
       } else if (l.type === "input.delivered" && l.outcome === "accepted") {
         byId.delete(l.inputId);
         order = order.filter((id) => id !== l.inputId);
+      } else if (l.type === "run.started") {
+        for (const id of l.inputIds) byId.delete(id);
+        order = order.filter((id) => !l.inputIds.includes(id));
       }
     }
     return order.map((id) => byId.get(id)).filter((x): x is import("@goat2/contracts-rs").QueuedInput => x !== undefined);
@@ -534,7 +536,10 @@ export abstract class FakeHostState {
     const l = line((t.lines.at(-1)?.seq ?? 0) + 1, this.opts.now(), ev);
     t.lines.push(l);
     const touchesQueue =
-      ev.type === "input.accepted" || ev.type === "input.changed" || ev.type === "input.delivered";
+      ev.type === "input.accepted" ||
+      ev.type === "input.changed" ||
+      ev.type === "input.delivered" ||
+      (ev.type === "run.started" && ev.inputIds.length > 0);
     if (touchesQueue) {
       const rev = this.bumpQueueRevision(t);
       t.card = { ...t.card, queueRevision: rev, appliedSeq: l.seq, cardSeq: ++fakeHostCounters.cardSeq };
@@ -653,7 +658,7 @@ export abstract class FakeHostState {
       this.append(t, { type: "run.finished", runId, outcome: "completed" });
       const oldest = this.queued(t)[0];
       this.touch(t, { status: "idle", latestAnswerExcerpt: "Demo host: no engine is connected here, so nothing ran.", latestRunCompletedAt: at, latestRunOutcome: "completed" });
-      if (oldest !== undefined) this.startDemoRun(t, [oldest]);
+      if (oldest !== undefined && !this.isQueueHeld(t.card.id)) this.startDemoRun(t, [oldest]);
     }, this.opts.runStepMs);
   }
   protected proactiveSettings(): ProactiveBotSettings {

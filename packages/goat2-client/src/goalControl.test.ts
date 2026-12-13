@@ -9,6 +9,9 @@ describe("goalControl", () => {
 
     expect(canResumeGoal({ status: "paused" }, false)).toBe(true);
     expect(canResumeGoal({ status: "blocked" }, false)).toBe(true);
+    expect(canResumeGoal({ status: "usage_limited" }, false)).toBe(true);
+    expect(canResumeGoal({ status: "budget_limited" }, false)).toBe(true);
+    expect(canResumeGoal({ status: "complete" }, false)).toBe(false);
     expect(canResumeGoal({ status: "paused" }, true)).toBe(false);
     expect(canResumeGoal({ status: "active" }, false)).toBe(false);
   });

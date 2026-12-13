@@ -268,11 +268,20 @@ impl Host {
                     | LogEvent::InputChanged(_)
                     | LogEvent::InputDelivered(_)
                     | LogEvent::InputSteering(_)
-            )
+                    | LogEvent::RunFinished(_)
+            ) || matches!(e, LogEvent::RunStarted(s) if !s.input_ids.is_empty())
+                || matches!(
+                    e,
+                    LogEvent::RequestResolved(r)
+                        if r.outcome == goat2_contracts::RequestOutcome::Resend
+                )
         });
         let appended = self.inner.store.append(id, events)?;
-        if touches_queue && let Ok(mut qs) = self.inner.held_queues.lock() {
-            let _ = qs.bump_revision(&self.inner.opts.data_dir, id, appended.card.applied_seq);
+        if touches_queue {
+            if let Ok(mut qs) = self.inner.held_queues.lock() {
+                let _ = qs.bump_revision(&self.inner.opts.data_dir, id, appended.card.applied_seq);
+            }
+            self.refresh_overlay_card(id);
         }
         self.publish_inner(id, &appended, ring);
         Ok(appended)

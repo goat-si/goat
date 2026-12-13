@@ -107,8 +107,13 @@ pub fn build_and_render_checkpoint_summary(
     approval_values: &ApprovalValues,
     provider_secrets: &[String],
 ) -> Result<(StructuredCheckpointSummary, String), String> {
-    let summary =
-        build_structured_checkpoint_summary(store, source_id, approval_values, provider_secrets)?;
+    let summary = build_structured_checkpoint_summary(
+        store,
+        source_id,
+        None,
+        approval_values,
+        provider_secrets,
+    )?;
     let markdown = render_structured_checkpoint_markdown(
         &summary,
         approval_values,
@@ -130,8 +135,10 @@ fn sorted_secret_slices(secrets: &[String]) -> Vec<&str> {
 
 fn scrub(text: &str, approval_values: &ApprovalValues, sorted_secrets: &[&str]) -> String {
     let redacted = redact_text_with_sorted(text, Some(approval_values), sorted_secrets);
-    // Strip any internal blob path fragment defensively.
-    let collapsed = redacted.replace("blobs/", "[redacted-blob]/");
+    // Strip any internal blob path fragment defensively (POSIX and Windows separators).
+    let collapsed = redacted
+        .replace("blobs/", "[redacted-blob]/")
+        .replace("blobs\\", "[redacted-blob]/");
     collapsed.trim().to_owned()
 }
 
@@ -191,11 +198,13 @@ fn read_item_text(
 
 /// Build a deterministic, redacted 9-section structured checkpoint summary for `thread_id`.
 ///
-/// If `thread_id` is a fresh pre-compaction fork with no runs of its own yet, reads its immediate
-/// `forked_from` source thread up to the fork boundary sequence.
+/// If `thread_id` is a pre-compaction fork with no prior delivered conversation of its own
+/// (including during its first turn, after `RunStarted` has already incremented `fold.counters.runs`),
+/// reads its immediate `forked_from` source thread up to the fork boundary sequence.
 pub fn build_structured_checkpoint_summary(
     store: &dyn ThreadStore,
     thread_id: &ThreadId,
+    current_run_id: Option<&goat2_contracts::RunId>,
     approval_values: &ApprovalValues,
     provider_secrets: &[String],
 ) -> Result<StructuredCheckpointSummary, String> {
@@ -205,7 +214,9 @@ pub fn build_structured_checkpoint_summary(
         .ok_or_else(|| format!("thread {thread_id} not found"))?;
     let fold = store.fold(thread_id).unwrap_or_default();
 
-    let (source_id, through_seq, source_card, source_fold) = if fold.counters.runs == 0
+    let use_fork_parent = card.has_delivered_conversation != Some(true)
+        && (fold.counters.runs == 0 || current_run_id.is_some());
+    let (source_id, through_seq, source_card, source_fold) = if use_fork_parent
         && let Some(link) = &card.forked_from
         && let Some(parent_card) = store.card(&link.thread_id)
     {
@@ -220,9 +231,17 @@ pub fn build_structured_checkpoint_summary(
         (thread_id.clone(), card.applied_seq, card, fold)
     };
 
-    let lines = read_recent_lines(store, &source_id, through_seq)?;
+    let raw_lines = read_recent_lines(store, &source_id, through_seq)?;
+    let lines = match raw_lines
+        .iter()
+        .rposition(|line| matches!(line.event, LogEvent::SessionCleared(_)))
+    {
+        Some(idx) => &raw_lines[idx + 1..],
+        None => &raw_lines[..],
+    };
 
     let mut edits: HashMap<InputId, String> = HashMap::new();
+    let mut cancelled_inputs: HashSet<InputId> = HashSet::new();
     let mut accepted_users: Vec<(InputId, String)> = Vec::new();
     let mut delivered_inputs: HashSet<InputId> = HashSet::new();
 
@@ -264,13 +283,15 @@ pub fn build_structured_checkpoint_summary(
         ),
     );
 
-    for line in &lines {
+    for line in lines {
         match &line.event {
             LogEvent::InputAccepted(input) if input.from == InputSource::User => {
                 accepted_users.push((input.input_id.clone(), input.text.clone()));
             }
             LogEvent::InputChanged(change) => {
-                if let Some(text) = &change.text {
+                if change.cancelled == Some(true) {
+                    cancelled_inputs.insert(change.input_id.clone());
+                } else if let Some(text) = &change.text {
                     edits.insert(change.input_id.clone(), text.clone());
                 }
             }
@@ -402,6 +423,9 @@ pub fn build_structured_checkpoint_summary(
     // Backfill user messages from delivered `input.accepted` (+ edits) when provider does not emit
     // `TurnItemBody::UserMessage`.
     for (id, original) in accepted_users {
+        if cancelled_inputs.contains(&id) {
+            continue;
+        }
         if delivered_inputs.is_empty() || delivered_inputs.contains(&id) {
             let text = edits.get(&id).cloned().unwrap_or(original);
             push_unique(

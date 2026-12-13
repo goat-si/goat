@@ -38,7 +38,8 @@ import { executeReturnToBotAction, sendComputerUseControl } from "../threads/thr
 import { clearThreadManualUnread, isThreadManuallyUnread } from "../threads/useReadBaselines.ts";
 import { QueuedMessages } from "../threads/QueuedMessages.tsx";
 import { buildGoalControlCommand } from "@goat2/client/goal-control";
-import { buildListQueuedCommand, isQueueRevisionMismatch, withExpectedQueueRevision } from "@goat2/client/queue-rpc";
+import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
+import { useQueueCasControl } from "../composer/useQueueControl.ts";
 import { botChatOwnsFind, useThreadFindShortcut } from "../threads/threadFindShortcut.ts";
 import { PressureHoldBanner } from "../threads/PressureHoldBanner.tsx";
 import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, hasActiveComputerUseStrip, WorkspaceRestoreBanner, stopParentBackgroundWork, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1BotMarkdown, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "../surfaces.ts";
@@ -448,15 +449,16 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
     return r;
   };
+  const editCas = useQueueCasControl({ run: runCommand, threadId: bot.threadId, machine: bot.card?.machine, cardQueueRevision: bot.card?.queueRevision });
   const send = async (options?: { readonly alternateModifier?: boolean; readonly confirmedPreference?: boolean }) => {
     if (fenced) return;
     if (editing && bot.threadId) {
       const rawText = trimComposerMessage(inputRef.current?.getValue() ?? editingDraft);
       if (!rawText) return;
       const text = expandV1CapabilityChipsForSend(rawText);
-      const r = await runCommand(withExpectedQueueRevision({ type: "edit_queued" as const, threadId: bot.threadId, inputId: editing, text }, bot.card?.queueRevision));
+      const r = await editCas.runWithCas({ type: "edit_queued" as const, threadId: bot.threadId, ...(bot.card?.machine ? { machine: bot.card.machine } : {}), inputId: editing, text });
       if (r.ok) { setEditing(null); setEditingDraft(""); }
-      else if (isQueueRevisionMismatch(r.error)) { void runCommand(buildListQueuedCommand({ threadId: bot.threadId, machine: bot.card?.machine })); setError(webTForLocale("composer.queued.revisionConflict", undefined, locale)); }
+      else if (isQueueRevisionMismatch(r.error)) { setError(webTForLocale("composer.queued.revisionConflict", undefined, locale)); }
       return;
     }
     if (welcome.isBlocked() && dock.active !== "question") {

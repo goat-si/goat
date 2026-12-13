@@ -267,8 +267,19 @@ export function ComposerQueuedMessages({
                     : webT("composer.queued.holdQueueTooltip"))}
               </TooltipPopup>
             </Tooltip>
-            <ComposerBanner.Count>{queued.length}</ComposerBanner.Count>
-            <ComposerBanner.ToggleIcon expanded={expanded} />
+            <button
+              type="button"
+              data-queue-expand-toggle=""
+              aria-label={expanded ? webT("composer.queued.collapseAria") : webT("composer.queued.expandAria")}
+              aria-expanded={expanded}
+              aria-controls={queueListId}
+              className="inline-flex cursor-pointer items-center gap-1 rounded bg-transparent px-1 py-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={toggleExpanded}
+            >
+              <ComposerBanner.Count>{queued.length}</ComposerBanner.Count>
+              <ComposerBanner.ToggleIcon expanded={expanded} />
+            </button>
           </ComposerBanner.Actions>
         </ComposerBanner.Row>
         {cas.conflictRevision !== null ? (
@@ -361,7 +372,7 @@ export function ComposerQueuedMessages({
                             size="xs"
                             variant="ghost-muted"
                             aria-label={webT("composer.queued.sendNowAria")}
-                            onClick={() => void run({ type: "resume_queue", threadId, ...scope })}
+                            onClick={() => void runQueue({ type: "resume_queue", threadId, ...scope })}
                           >
                             <CornerUpRightIcon />
                             {webT("composer.queued.sendNow")}
@@ -373,7 +384,7 @@ export function ComposerQueuedMessages({
                               <ComposerBanner.Dismiss
                                 aria-label={webT("composer.queued.deleteAria")}
                                 onClick={() => {
-                                  void run({ type: "cancel_queued", threadId, ...scope, inputId: q.inputId });
+                                  void runQueue({ type: "cancel_queued", threadId, ...scope, inputId: q.inputId });
                                 }}
                               />
                             }

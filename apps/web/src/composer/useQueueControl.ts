@@ -41,11 +41,12 @@ export function useQueueCasControl(params: {
   } | null>(null);
   const [holdingBusy, setHoldingBusy] = useState(false);
 
-  const effectiveRevision =
-    threadId !== null && resynced?.threadId === threadId &&
-    (cardQueueRevision === undefined || resynced.revision > cardQueueRevision)
-      ? resynced.revision
-      : cardQueueRevision;
+  const useResynced =
+    threadId !== null &&
+    resynced?.threadId === threadId &&
+    (cardQueueRevision === undefined || resynced.revision > cardQueueRevision);
+
+  const effectiveRevision = useResynced ? resynced.revision : cardQueueRevision;
 
   const activeConflict =
     threadId !== null && conflictNotice?.threadId === threadId ? conflictNotice : null;
@@ -76,7 +77,16 @@ export function useQueueCasControl(params: {
     if (mismatch) {
       setConflictNotice({ threadId, currentRevision: mismatch.currentQueueRevision });
       const refreshed = await run(buildListQueuedCommand({ threadId, machine }));
-      syncFromResult(threadId, refreshed);
+      const snap = refreshed.ok ? refreshed.value?.queueState : undefined;
+      if (snap) {
+        setResynced({ threadId, revision: snap.queueRevision, held: snap.held });
+      } else {
+        setResynced((prev) => ({
+          threadId,
+          revision: mismatch.currentQueueRevision,
+          held: prev?.threadId === threadId ? prev.held : false,
+        }));
+      }
     }
     return result;
   };
@@ -96,8 +106,7 @@ export function useQueueCasControl(params: {
 
   return {
     effectiveRevision,
-    resyncedHeld:
-      threadId !== null && resynced?.threadId === threadId ? resynced.held : undefined,
+    resyncedHeld: useResynced ? resynced.held : undefined,
     conflictRevision: activeConflict?.currentRevision ?? null,
     clearConflict: () => setConflictNotice(null),
     holdingBusy,
