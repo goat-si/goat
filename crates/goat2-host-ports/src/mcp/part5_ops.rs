@@ -71,6 +71,15 @@ pub struct ProjectDeleteArgs {
     pub client_request_id: String,
 }
 
+/// `thread.delete` arguments (local owned threads only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadDeleteArgs {
+    pub thread_id: ThreadId,
+    pub confirm: bool,
+    pub client_request_id: String,
+}
+
 /// `thread.diff` arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

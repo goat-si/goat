@@ -1467,6 +1467,7 @@ impl McpHost for Fake {
             "worktree.restore" => "worktree.restore",
             "project.clone" => "project.clone",
             "project.delete" => "project.delete",
+            "thread.delete" => "thread.delete",
             "thread.diff" => "thread.diff",
             "queue.promote_to_steer" => "queue.promote_to_steer",
             _ => return None,
@@ -2551,6 +2552,9 @@ fn registry_examples_decode() {
                 "project.delete" => {
                     serde_json::from_value::<part5_ops::ProjectDeleteArgs>(a).map(|_| ())
                 }
+                "thread.delete" => {
+                    serde_json::from_value::<part5_ops::ThreadDeleteArgs>(a).map(|_| ())
+                }
                 "thread.diff" => serde_json::from_value::<part5_ops::ThreadDiffArgs>(a).map(|_| ()),
                 "queue.promote_to_steer" => {
                     serde_json::from_value::<part5_ops::QueuePromoteToSteerArgs>(a).map(|_| ())
@@ -3352,6 +3356,7 @@ fn registry_schema_fields_match_structs() {
             "worktree.restore" => fields::<part5_ops::WorktreeRestoreArgs>(e),
             "project.clone" => fields::<part5_ops::ProjectCloneArgs>(e),
             "project.delete" => fields::<part5_ops::ProjectDeleteArgs>(e),
+            "thread.delete" => fields::<part5_ops::ThreadDeleteArgs>(e),
             "thread.diff" => fields_host::<part5_ops::ThreadDiffArgs>(e),
             "queue.promote_to_steer" => fields_host::<part5_ops::QueuePromoteToSteerArgs>(e),
             "device.list" => fields::<device_dispatch::DeviceListArgs>(e),
@@ -3816,6 +3821,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "worktree.restore"
                 | "project.clone"
                 | "project.delete"
+                | "thread.delete"
                 | "thread.diff"
                 | "thread.set_model"
                 | "queue.promote_to_steer" => {

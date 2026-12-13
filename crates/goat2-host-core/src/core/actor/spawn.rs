@@ -10,6 +10,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         Msg::Fenced(..)
         | Msg::Ceiling(..)
         | Msg::Delete(..)
+        | Msg::DeleteIdle(..)
         | Msg::Forget
         | Msg::AcquireForkHead { .. }
         | Msg::ReleaseForkHead { .. }

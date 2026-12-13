@@ -20,6 +20,7 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "thread.status",
             "thread.read",
             "thread.diff",
+            "thread.delete",
             "thread.turn_diff",
             "thread.list",
             "thread.search",

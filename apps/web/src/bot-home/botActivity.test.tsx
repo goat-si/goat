@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { BotActivityBuckets } from "../slot-features/bot-inspector/BotActivityBuckets.tsx";
-import { botActivityCounts, isSlackConversation, splitBotActivity } from "./botActivity.ts";
+import { botActivityCounts, filterArchivedLedgerRows, isSlackConversation, liveBotWorkRows, splitBotActivity } from "./botActivity.ts";
 import { makeBotCard } from "./botChatTestHarness.tsx";
 
 const card = (id: string, patch: Record<string, unknown> = {}): ThreadCard =>
@@ -15,6 +15,20 @@ const card = (id: string, patch: Record<string, unknown> = {}): ThreadCard =>
 const slack = (id: string, patch: Record<string, unknown> = {}) => card("thr_slack_" + id, { kind: "bot", ...patch });
 
 describe("botActivity", () => {
+  it("hides local archived ledger twins even when named, but retains missing remote work and the queue", () => {
+    const since = "2026-12-10T00:00:00Z";
+    const rows = [
+      { workKey: "local", threadId: "t-1", title: "local", state: "working" as const, machine: "Local", since },
+      { workKey: "remote", threadId: "t-1", title: "remote", state: "working" as const, machine: "Remote", since },
+      { workKey: "queued", title: "queued", state: "queued" as const, since },
+    ];
+    const visible = filterArchivedLedgerRows(rows, [card("t-1", { archivedAt: since })], "Local");
+    expect(visible.map((row) => row.workKey)).toEqual(["remote", "queued"]);
+    expect(botActivityCounts([], visible).running).toBe(2);
+    const cards = { "t-1": card("t-1", { archivedAt: since }) };
+    expect(liveBotWorkRows(rows, cards, "Local")?.map((row) => row.workKey)).toEqual(["remote", "queued"]);
+    expect(liveBotWorkRows(rows, cards)?.map((row) => row.workKey)).toEqual(["local", "remote", "queued"]);
+  });
   it("knows a Slack conversation by the host's thread id and kind, never by its title", () => {
     expect(isSlackConversation(slack("ab12"))).toBe(true);
     expect(isSlackConversation(slack("unlinked_ab12"))).toBe(true);

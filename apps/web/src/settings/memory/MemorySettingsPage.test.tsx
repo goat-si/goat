@@ -603,7 +603,7 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
 
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
     expect(container.textContent ?? "").not.toContain("—");
-  });
+  }, 15_000); // This journey covers three tabs, multiple host operations, and two editor saves.
 
   it("exercises full Memory v2 commands end-to-end: History diff/revert, Remove vs Permanent Forget (.git warning), Dream banner & controls, Semantic & Bot isolation", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);

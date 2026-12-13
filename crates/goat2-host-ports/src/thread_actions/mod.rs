@@ -1,6 +1,11 @@
 //! Pure thread-action rules, promotion validation, soft-delete receipts, and timer state
 //! (moved down from `goat2-host-core/src/thread_actions`, P16-1 C2.2b).
 
+mod receipt_persistence;
+pub use receipt_persistence::{
+    list_delete_receipts_locked, persist_delete_snapshot, purge_delete_receipt_locked,
+    read_recovery_bundle,
+};
 pub mod timers_state;
 
 use std::collections::{HashMap, HashSet};

@@ -63,6 +63,8 @@ use goat2_contracts::BotWorkKindKnown;
 // a key; they live in goat2-host-ports (PART_HOT Wave 2 W2-ports) and this path keeps resolving them.
 pub use goat2_host_ports::mcp::remote_dispatch::*;
 
+pub use goat2_host_ports::core::worktree_folder::worktree_repository_refusal;
+
 /// Default RPC round-trip timeout over Pen 2.
 pub const DEFAULT_PEER_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 

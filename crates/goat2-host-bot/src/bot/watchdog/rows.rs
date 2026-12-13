@@ -22,6 +22,15 @@ pub fn work_rows(host: &Host, bot_id: &BotId) -> Vec<goat2_contracts::BotWorkRow
     let here = crate::api::WsHost::this_machine(host).map(|m| m.name);
     entries
         .into_iter()
+        .filter(|e| {
+            if e.remote.is_some() || e.thread_id.is_none() {
+                return true;
+            }
+            e.thread_id
+                .as_ref()
+                .and_then(|t| host.store().card(t))
+                .is_some_and(|card| card.archived_at.is_none())
+        })
         .map(|e| {
             let card = e.thread_id.as_ref().and_then(|t| host.store().card(t));
             let (state, since_ms, since_text, resume_at) = match e.state {

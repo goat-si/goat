@@ -286,6 +286,62 @@ fn settle_start(host: &Host, child: &ThreadId, admitted: bool, free: impl FnOnce
         book.write(host);
     }
     book.unmark(child);
+    let last = !book.starting.contains_key(child);
+    drop(book);
+    if last {
+        release_terminal_preparation(host, child);
+    }
+}
+
+/// A terminal failure observed while a start held the lane must be reconsidered once the
+/// last start settles. Scan without the ledger lock, then revalidate the card under it.
+fn release_terminal_preparation(host: &Host, child: &ThreadId) {
+    let Some(card) = host.store().card(child) else {
+        return;
+    };
+    if dismiss_card(host, &card, super::watchdog::now_ms()).is_some() {
+        super::watchdog::publish_rows(host);
+    }
+}
+
+/// Dismiss only the exact local live entry and card inspected before reading the log.
+pub(crate) fn dismiss_card(
+    host: &Host,
+    card: &goat2_contracts::ThreadCard,
+    now: i64,
+) -> Option<bool> {
+    let entry = {
+        let book = book(host);
+        book.ledger
+            .entry_for_thread(&card.id)
+            .filter(|e| {
+                e.remote.is_none() && matches!(e.state, WorkState::Running | WorkState::Queued)
+            })
+            .cloned()?
+    };
+    if !super::watchdog::work_dismissed(host, card) {
+        return None;
+    }
+    let mut book = book(host);
+    if book.starting.contains_key(&card.id)
+        || book.ledger.entry_for_thread(&card.id) != Some(&entry)
+        || host
+            .store()
+            .card(&card.id)
+            .is_none_or(|current| current.applied_seq != card.applied_seq)
+    {
+        return None;
+    }
+    let promotion = dismiss_entry(&mut book.ledger, &card.id, now);
+    let queued = promotion.is_some();
+    book.write(host);
+    Some(queued)
+}
+
+fn dismiss_entry(ledger: &mut WorkLedger, thread: &ThreadId, now: i64) -> Option<()> {
+    let promotion = ledger.dismissed(thread, now)?;
+    super::watchdog::enqueue_promotion(ledger, promotion, now);
+    Some(())
 }
 
 /// A start dropped while its task was under way: once `child` answered a later message every
@@ -294,7 +350,13 @@ fn settle_start(host: &Host, child: &ThreadId, admitted: bool, free: impl FnOnce
 /// worker runs and its run's end frees the lane. Either way the start is settled.
 fn drain_then_settle(host: &Host, child: ThreadId, admitted: bool) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        book(host).unmark(&child);
+        let mut book = book(host);
+        book.unmark(&child);
+        let last = !book.starting.contains_key(&child);
+        drop(book);
+        if last {
+            release_terminal_preparation(host, &child);
+        }
         return;
     };
     let host2 = host.clone();
@@ -429,10 +491,32 @@ fn decide(
     };
     let now = super::watchdog::now_ms();
     let remote = remote_host.is_some();
-    // Work on this key that can never go on here (archived, preparation failed for good) is
-    // settled first, so this request, for this machine or another, starts afresh instead of
-    // joining it (#5893). Only local workers are checked: a remote one has no card here.
-    let over = super::watchdog::dismissed_workers(host, bot, title);
+    let key = normalize_work_key(title);
+    // Snapshot entries first; potentially paged log reads happen without the ledger lock.
+    let candidates: Vec<WorkEntry> = {
+        let book = book(host);
+        book.ledger
+            .entries
+            .iter()
+            .filter(|e| {
+                &e.bot_id == bot
+                    && e.work_key == key
+                    && e.request_id.as_deref() != Some(request_id)
+                    && matches!(e.state, WorkState::Running | WorkState::Queued)
+                    && e.remote.is_none()
+                    && e.thread_id.is_some()
+            })
+            .cloned()
+            .collect()
+    };
+    let over: Vec<(WorkEntry, u64)> = candidates
+        .into_iter()
+        .filter_map(|entry| {
+            let card = host.store().card(entry.thread_id.as_ref()?)?;
+            super::watchdog::work_dismissed(host, &card).then_some((entry, card.applied_seq))
+        })
+        .collect();
+    let mut dismissed = false;
     let (admission, existing_host) = {
         let mut book = book(host);
         if remote
@@ -449,9 +533,19 @@ fn decide(
         let flying: std::collections::BTreeSet<String> =
             book.remote_starting.keys().cloned().collect();
         let mut next = book.ledger.clone();
-        for thread in &over {
-            if let Some(p) = next.dismissed(thread, now) {
-                super::watchdog::enqueue_promotion(&mut next, p, now);
+        for (entry, seq) in over {
+            let Some(thread) = entry.thread_id.as_ref() else {
+                continue;
+            };
+            if !book.starting.contains_key(thread)
+                && next.entry_for_thread(thread) == Some(&entry)
+                && host
+                    .store()
+                    .card(thread)
+                    .is_some_and(|card| card.applied_seq == seq)
+            {
+                dismiss_entry(&mut next, thread, now);
+                dismissed = true;
             }
         }
         let admission = next.request_with(req, now, |id| flying.contains(id));
@@ -479,10 +573,9 @@ fn decide(
         };
         (admission, existing_host)
     };
-    if !over.is_empty() {
+    if dismissed {
         super::watchdog::publish_rows(host);
     }
-    let key = normalize_work_key(title);
     let quoted = serde_json::to_string(&key).unwrap_or_default();
     let again = match remote_host {
         Some(machine) => format!(

@@ -136,13 +136,15 @@ async fn has_ref_named(git: &Git, cwd: &Path, name: &str) -> bool {
     .is_ok_and(|s| !s.is_empty())
 }
 
-pub async fn check_worktree_base(
+/// Check repository membership without requiring a commit or validating the base ref.
+pub async fn check_repository(
     git: &Git,
-    launch: &WorktreeLaunch<'_>,
+    workspace_root: &Path,
+    project_title: &str,
 ) -> Result<(), PreflightError> {
-    let cwd = launch.workspace_root;
+    let cwd = workspace_root;
     let root_str = cwd.to_string_lossy().into_owned();
-    let title = launch.project_title.to_string();
+    let title = project_title.to_string();
     let unavailable = |problem| PreflightError::FolderUnavailable {
         project_title: title.clone(),
         workspace_root: root_str.clone(),
@@ -203,6 +205,17 @@ pub async fn check_worktree_base(
             });
         }
     }
+    Ok(())
+}
+
+pub async fn check_worktree_base(
+    git: &Git,
+    launch: &WorktreeLaunch<'_>,
+) -> Result<(), PreflightError> {
+    check_repository(git, launch.workspace_root, launch.project_title).await?;
+    let cwd = launch.workspace_root;
+    let root_str = cwd.to_string_lossy().into_owned();
+    let title = launch.project_title.to_string();
     if let Some(branch) = launch.branch {
         let names = git
             .lenient(

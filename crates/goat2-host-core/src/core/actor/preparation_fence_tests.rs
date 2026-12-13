@@ -98,6 +98,22 @@ fn card_workspace(actor: &Actor) -> ThreadWorkspace {
         .unwrap()
 }
 
+#[tokio::test]
+async fn idle_delete_refuses_inflight_preparation() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = ThreadId::new("delete-preparing");
+    let host = host_with_thread(dir.path(), &id).await;
+    let actor = host.actor(&id).unwrap();
+    begin_attempt(&actor, preparing_workspace(dir.path())).await;
+    let refusal = host
+        .delete_idle_thread_maybe_receipt(&id)
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.code, Reason::NotAllowed);
+    assert!(host.store().card(&id).is_some());
+    host.shutdown().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn cancelled_attempt_cannot_overwrite_retry() {
     let dir = tempfile::tempdir().unwrap();

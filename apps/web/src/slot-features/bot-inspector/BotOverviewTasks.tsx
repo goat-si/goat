@@ -4,7 +4,11 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { botTaskPullRequestsSpokenLabel, V1BotTaskPullRequestChips } from "../../surfaces.ts";
 import { HintTooltip } from "../../HintTooltip.tsx";
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from "../../components/ui/menu.tsx";
+import { EllipsisIcon } from "../../components/solar/index.tsx";
+import { botTaskCanDelete, deleteBotTask } from "../../host/botTaskDelete.ts";
 import { botTaskBucket, sortBotTasks, type BotTaskBucket } from "../../host/cardSelectors.ts";
+import type { HostClient } from "../../host/client.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
 import type { BotWorkRow } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
@@ -113,6 +117,8 @@ export function BotOverviewTasks({
   childTimes,
   now,
   onOpenTask,
+  client,
+  recoveryEnabled = false,
   listState = "ready",
   heading,
   headingIcon,
@@ -126,6 +132,11 @@ export function BotOverviewTasks({
   readonly now: Date;
   /** Gets the store key of the task (threadKey: machine-scoped for a remote card), never the bare card.id. */
   readonly onOpenTask: (threadId: string) => void;
+  /** Archived cards still held by the host. A ledger row for one of them is not another Running task. */
+  /** Set on the bot's own Tasks. Failed and finished rows can be deleted; running rows say to stop first. */
+  readonly client?: Pick<HostClient, "deleteThread" | "command" | "softDeleteReceipts"> | undefined;
+  /** True when this host keeps a deleted thread for 7 days, so a local task can also be removed for good. */
+  readonly recoveryEnabled?: boolean | undefined;
   /** loading: cards not caught up yet; offline: the host is out of reach, the cards are the saved ones. */
   readonly listState?: TaskListState;
   /** The section's name when it lists something other than the bot's tasks (Slack & channels); default Tasks. */
@@ -139,6 +150,7 @@ export function BotOverviewTasks({
   const copy = useBotHomeCopy();
   const titleId = useId();
   const [showAllDone, setShowAllDone] = useState(false);
+  const [deleteFeedback, setDeleteFeedback] = useState<string | null>(null);
 
   const sorted = sortBotTasks(tasks);
   // A ledger row belongs to the card with its thread id on its machine: a remote card (machine set) takes only a row naming
@@ -252,6 +264,7 @@ export function BotOverviewTasks({
         </div>
         {!loadingEmpty && total > 0 ? <span className="bh-section-count">{total}</span> : null}
       </div>
+      {deleteFeedback ? <div role="alert" className="bh-group-status-bar">{deleteFeedback}</div> : null}
       {loadingEmpty ? (
         <TasksSkeleton label={copy.tasksLoading} />
       ) : listState === "offline" && total === 0 ? (
@@ -301,11 +314,11 @@ export function BotOverviewTasks({
                   ? "var(--goat2-danger, #D83A3A)"
                   : "var(--goat2-muted, #5D5D5D)";
             return (
-              <HintTooltip key={key} label={card.title}>
+              <div key={key} className="bh-task-action-row" data-divider={ledgerOnly.length > 0 || idx > 0 ? "true" : undefined}>
+              <HintTooltip label={card.title}>
                 <button
                   type="button"
                   className="bh-group-row"
-                  data-divider={ledgerOnly.length > 0 || idx > 0 ? "true" : undefined}
                   data-task={key}
                   data-task-status={bucket}
                   aria-label={[card.title, label, peerName, botTaskPullRequestsSpokenLabel((card as TaskCardWithPullRequests).pullRequests)].filter(Boolean).join(", ")}
@@ -395,6 +408,24 @@ export function BotOverviewTasks({
                   </span>
                 </button>
               </HintTooltip>
+              {client ? <DropdownMenu>
+                <DropdownMenuTrigger className="bh-task-actions" aria-label={webT("botHome.tasks.actions", { title: card.title })} data-task-actions={key}><EllipsisIcon aria-hidden="true" /></DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem data-task-delete={key} onClick={() => {
+                    setDeleteFeedback(null);
+                    void deleteBotTask({ client, card, mode: "recover" }).then((result) => {
+                      if (result.status === "error" || result.status === "stop") setDeleteFeedback(result.message);
+                    });
+                  }}>{webT("botHome.tasks.delete")}</DropdownMenuItem>
+                  {recoveryEnabled && !card.machine && botTaskCanDelete(card) ? <DropdownMenuItem data-task-delete-permanent={key} onClick={() => {
+                    setDeleteFeedback(null);
+                    void deleteBotTask({ client, card, mode: "permanent" }).then((result) => {
+                      if (result.status === "error" || result.status === "stop") setDeleteFeedback(result.message);
+                    });
+                  }}>{webT("botHome.tasks.deletePermanent")}</DropdownMenuItem> : null}
+                </DropdownMenuContent>
+              </DropdownMenu> : null}
+              </div>
             );
           })}
           {hiddenDoneCount > 0 ? (

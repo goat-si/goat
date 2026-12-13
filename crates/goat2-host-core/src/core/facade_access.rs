@@ -292,10 +292,14 @@ impl Host {
         &self.inner.engine_lifecycle.starting
     }
 
+    pub(crate) fn child_reservations(&self) -> &Mutex<HashMap<ThreadId, usize>> {
+        &self.inner.child_waits.child_reservations
+    }
+
     /// The child slots reserved by in-flight starts, per parent.
     #[cfg(any(test, feature = "test-support"))]
     pub fn child_reservations_table(&self) -> &Mutex<HashMap<ThreadId, usize>> {
-        &self.inner.child_waits.child_reservations
+        self.child_reservations()
     }
 
     /// The card broadcast, for tests that send a card update themselves.

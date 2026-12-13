@@ -443,11 +443,13 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
       });
     };
     pasteText("/");
-    await act(async () => {
-      await Promise.resolve();
-    });
-    const menuText = document.body.querySelector('[data-composer-trigger-menu], [role="listbox"]')?.textContent ?? "";
-    expect(menuText).toContain("/model");
+    await vi.waitFor(async () => {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(document.body.querySelector('[data-composer-trigger-menu="true"]')?.textContent).toContain("/model");
+    }, { timeout: 3000 });
+    const menuText = document.body.querySelector('[data-composer-trigger-menu="true"]')!.textContent ?? "";
     for (const codingOnly of ["/plan", "/default", "/side", "/fork"]) expect(menuText).not.toContain(codingOnly);
     pasteText("foo");
     expect(textbox!.textContent).toBe("/foo");

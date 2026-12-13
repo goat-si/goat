@@ -266,13 +266,14 @@ describe("remote @thread mention wire flow through ThreadColumn", () => {
     expect(textbox).not.toBeNull();
     appendTextToEditor(textbox!, "@Probe");
 
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 30));
-    });
-
-    const remoteOption = document.querySelector<HTMLButtonElement>(
-      `[data-composer-item-id="thread:${remoteMachine.nodeId}:thr-shared-1"]`,
-    );
+    const remoteOption = await vi.waitFor(async () => {
+      await act(async () => {});
+      const option = document.querySelector<HTMLButtonElement>(
+        `[data-composer-item-id="thread:${remoteMachine.nodeId}:thr-shared-1"]`,
+      );
+      expect(option).not.toBeNull();
+      return option;
+    }, { timeout: 2_000 });
     expect(remoteOption).not.toBeNull();
     expect(remoteOption!.textContent).toContain("Probe Air Code Word Recall");
     expect(remoteOption!.textContent).toContain("macbookair");
