@@ -79,6 +79,8 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::GetThreadWorkspaceStatus { .. } => "GetThreadWorkspaceStatus",
         crate::api::Command::RestoreThreadWorkspace { .. } => "RestoreThreadWorkspace",
         crate::api::Command::RevertCheckpoint { .. } => "RevertCheckpoint",
+        crate::api::Command::CheckpointRestore { .. } => "CheckpointRestore",
+        crate::api::Command::CheckpointRedo { .. } => "CheckpointRedo",
         crate::api::Command::SubscribeProviders { .. } => "SubscribeProviders",
         crate::api::Command::SubscribeInbox { .. } => "SubscribeInbox",
         crate::api::Command::SubscribeAttention { .. } => "SubscribeAttention",
@@ -384,6 +386,10 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ClearSession { .. } => "ClearSession",
         crate::api::Command::ResetBotMemory { .. } => "ResetBotMemory",
         crate::api::Command::ProactiveAction { .. } => "ProactiveAction",
+        crate::api::Command::HoldQueue { .. } => "HoldQueue",
+        crate::api::Command::ListQueued { .. } => "ListQueued",
+        crate::api::Command::CreateSideChat { .. } => "CreateSideChat",
+        crate::api::Command::PreCompactFork { .. } => "PreCompactFork",
     }
 }
 

@@ -53,6 +53,12 @@ pub fn is_local_only_control_plane(path: &str, effect: Option<&str>) -> bool {
     {
         return true;
     }
+    if path.starts_with("mcp.") && (effect != Some("read") || path != "mcp.events") {
+        return true;
+    }
+    if path.starts_with("workflow.") {
+        return true;
+    }
 
     matches!(
         path,
@@ -200,6 +206,7 @@ impl RemoteMcpDispatcher {
             operations: operations::OperationRegistry::new(host.data_dir()),
             history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
             listen_sessions: Arc::new(ListenSessionTracker::default()),
+            event_bus: crate::mcp::events::global_mcp_event_bus().clone(),
             #[cfg(test)]
             producer_entry: None,
         };

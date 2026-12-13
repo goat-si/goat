@@ -1,0 +1,61 @@
+[package]
+name = "goat2-host-control-runtime"
+version = "0.0.0"
+description = "GOAT 2 host: control-plane runtime (approval gate, machine drain/placement, decommission, provider/settings control handlers, fleet HTTP, REPL), moved up out of goat2-host-core (P16-1 Wave C2.1)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py). Above goat2-host-core:
+# host-core reaches this crate only through ControlRuntimePort installed by goat2-host.
+[package.metadata.goat2]
+layer = 6
+
+[features]
+test-support = ["goat2-host-core/test-support"]
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-control.workspace = true
+goat2-engine-api.workspace = true
+goat2-fleet.workspace = true
+goat2-host-core.workspace = true
+goat2-host-diagnostics.workspace = true
+goat2-host-engines.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-mesh.workspace = true
+goat2-host-peer.workspace = true
+goat2-host-ports.workspace = true
+goat2-host-secrets.workspace = true
+goat2-host-service.workspace = true
+goat2-host-store.workspace = true
+goat2-mesh.workspace = true
+goat2-secret-redaction.workspace = true
+goat2-thread-store.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+goat2-host-core = { workspace = true, features = ["test-support"] }
+# gate_log::fixture for control/gate.rs view_tests.
+goat2-host-cua = { workspace = true, features = ["test-support"] }
+goat2-host-ports = { workspace = true, features = ["test-support"] }
+goat2-host-store = { workspace = true, features = ["test-support"] }
+goat2-host-testkit.workspace = true
+reqwest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+# The silent Pen peer of control/remote_settings/unanswered_read_tests.rs.
+tokio-tungstenite.workspace = true

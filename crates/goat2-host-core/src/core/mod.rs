@@ -8,18 +8,16 @@
 pub mod actor;
 pub mod card_forward;
 pub(crate) mod child_preparation;
-pub(crate) use goat2_host_ports::core::command_lock;
-pub mod presence;
-pub(crate) use goat2_host_ports::core::command_receipts;
+pub(crate) use goat2_host_ports::core::{command_lock, command_receipts};
 pub mod commands;
+pub mod presence;
 pub use disk_reader::DiskReader;
-use goat2_host_ports::core::disk_reader;
+use goat2_host_ports::core::{disk_reader, disk_schedule, pressure_schedule};
 mod card_overlay;
 mod child_plan;
 #[cfg(test)]
 mod command_tail_tests;
 pub use goat2_host_mcp::external_mailbox;
-use goat2_host_ports::core::disk_schedule;
 mod facade_access;
 mod folder_status;
 pub(crate) mod fork;
@@ -62,7 +60,6 @@ pub use goat2_host_ports::phone_policy;
 pub(crate) mod phone_wait_auth;
 pub(crate) mod pr_sync;
 pub mod pr_watch;
-use goat2_host_ports::core::pressure_schedule;
 pub mod production;
 pub use goat2_host_ports::core::provider_wait;
 mod providers_host;
@@ -94,12 +91,12 @@ pub use child_plan::{
     check_child_plan_support, check_child_plan_support_now, child_interaction_mode,
 };
 pub(crate) use folder_status::folders_not_responding;
+use goat2_host_ports::core::queue_revision::QueueHoldStore;
 use goat2_host_service::host_process::group_rss_snapshot as read_os_group_rss_snapshot;
 use host_adapters::{HostMemoryLabels, RegistryUsage, SignInValues};
 use host_options::platform_sandbox_probe;
 pub use host_options::{HostOptions, SandboxProbeRunner, StartDispatchHook, StopRequestHook};
 pub use queued_start::QueuedStart;
-use queued_start::{load_held_queues, save_held_queues};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -781,7 +778,7 @@ pub struct Inner {
     pub(crate) dedupe: Mutex<commands::DedupeCache>,
     /// Threads whose queued messages are held by a Stop (persisted to `<dataDir>/held-queues.json`
     /// so queued work does not auto-execute across a host restart).
-    held_queues: Mutex<HashSet<ThreadId>>,
+    held_queues: Mutex<QueueHoldStore>,
     /// Commands that run without the command lock and have not answered yet, by
     /// clientRequestId: a repeat waits for the running one's reply.
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,

@@ -19,6 +19,7 @@ pub mod cursor;
 mod cursor_tools;
 mod desktop;
 mod inputs;
+pub mod isolated_session;
 mod outputs;
 mod session;
 mod verification;
@@ -64,6 +65,18 @@ pub use inputs::{
     ScrollInput, SetAgentCursorBadgeInput, SetAgentCursorEnabledInput, SetAgentCursorMotionInput,
     SetAgentCursorThemeInput, SetWindowFrameInput, StartSessionInput, ToolInput, TypeTextInput,
     MULTI_CALL_SESSION_DESCRIPTION,
+};
+pub use isolated_session::{
+    IsolatedSessionBackendKind, IsolatedSessionCapability, IsolatedSessionDiskMode,
+    IsolatedSessionEndpoint, IsolatedSessionError, IsolatedSessionErrorCode, IsolatedSessionHealth,
+    IsolatedSessionIsolationLevel, IsolatedSessionReapReport, IsolatedSessionRecord,
+    IsolatedSessionSpec, IsolatedSessionStatus, DEFAULT_ISOLATED_DISPLAY_DEPTH,
+    DEFAULT_ISOLATED_DISPLAY_HEIGHT, DEFAULT_ISOLATED_DISPLAY_WIDTH,
+    DEFAULT_ISOLATED_SESSION_MIN_DISK_MIB, DEFAULT_ISOLATED_SESSION_MIN_MEMORY_MIB,
+    DEFAULT_LINUX_MAX_CONCURRENT_SESSIONS, DEFAULT_READINESS_TIMEOUT_MS,
+    DEFAULT_WINDOWS_MAX_CONCURRENT_SESSIONS, ISOLATED_SESSION_ENABLE_ENV,
+    MACOS_MAX_CONCURRENT_VM_GUESTS, MACOS_VM_DEFAULT_MIN_DISK_MIB, MACOS_VM_DEFAULT_MIN_MEMORY_MIB,
+    MAX_READINESS_TIMEOUT_MS,
 };
 pub use outputs::{
     advertised_output_schema, conforming_error_envelope, derive_error_disposition,

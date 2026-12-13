@@ -707,7 +707,7 @@ function markdownWithImageParagraphs(markdown: string): string {
 }
 
 // HTML wrappers can expose Markdown that wasn't in the first AST, so normalize them first.
-function normalizedMarkdown(markdown: string): string {
+export function normalizedMarkdown(markdown: string): string {
   for (let i = normalizeCache.length - 1; i >= 0; i -= 1) {
     const entry = normalizeCache[i]!;
     if (entry.raw === markdown) {
@@ -1243,7 +1243,7 @@ function mergeUniqueStrings(
  * caching when no CR/CRLF or reference definitions are present.
  */
 export function markdownDocumentImageSources(markdown: string): string[] {
-  if (!markdown.includes("![") && !/<img[\s>]/i.test(markdown)) return [];
+  if (!markdown.includes("![") && !/<(?:img|video)\b/i.test(markdown)) return [];
 
   for (let i = streamImageCache.length - 1; i >= 0; i -= 1) {
     const entry = streamImageCache[i];

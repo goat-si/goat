@@ -29,11 +29,16 @@ function controls(overrides: Partial<ThreadFeedHistoryControls> = {}): ThreadFee
   };
 }
 
-function render(initial: ThreadFeedHistoryControls) {
+function render(initial: ThreadFeedHistoryControls, options: { readonly topInset?: number } = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   let api: Api | null = null;
   function Harness(props: { readonly controls: ThreadFeedHistoryControls }) {
-    api = useGoatBotEarlierHistory({ controls: props.controls, threadKey: "studio/bot", itemCount: 40 });
+    api = useGoatBotEarlierHistory({
+      controls: props.controls,
+      threadKey: "studio/bot",
+      itemCount: 40,
+      ...(options.topInset !== undefined ? { topInset: options.topInset } : {}),
+    });
     return null;
   }
   const container = document.createElement("div");
@@ -142,5 +147,93 @@ describe("useGoatBotEarlierHistory", () => {
     expect(view.api().maintainVisibleContentPosition).toEqual({ data: true, size: true });
     view.scroll(5_200);
     expect(view.api().maintainVisibleContentPosition).toBeUndefined();
+  });
+
+  it("loads when an upward flick crosses the top threshold between drag-end and momentum-begin", () => {
+    const history = controls();
+    const view = opened(history);
+    act(() => view.api().onScrollBeginDrag());
+    view.scroll(1_000);
+    // Finger lifts before reaching the top; iOS emits scroll ticks before onMomentumScrollBegin.
+    act(() => view.api().onScrollEndDrag());
+    for (const y of [400, 180, 60]) view.scroll(y);
+    expect(history.onLoadEarlier).toHaveBeenCalledTimes(1);
+    act(() => view.api().onMomentumScrollBegin());
+    view.scroll(0);
+    act(() => view.api().onMomentumScrollEnd());
+    expect(history.onLoadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads on intentional top overscroll in a short chat whose content fits in the viewport", () => {
+    const history = controls();
+    const view = render(history);
+    view.scroll(0, 420, 800);
+    act(() => view.api().onLoad());
+    // Tiny 2pt jitter does not trigger.
+    act(() => view.api().onScrollBeginDrag());
+    view.scroll(-2, 420, 800);
+    expect(history.onLoadEarlier).not.toHaveBeenCalled();
+    // Intentional upward overscroll past the top edge loads and holds visible rows while loading.
+    view.scroll(-20, 420, 800);
+    expect(history.onLoadEarlier).toHaveBeenCalledTimes(1);
+    expect(view.api().readingAboveEnd).toBe(true);
+    expect(view.api().maintainVisibleContentPosition).toEqual({ data: true, size: true });
+    // Springing back to y=0 while the page is loading must not drop MVCP back to end-follow.
+    view.rerender({ ...history, loading: true });
+    act(() => view.api().onScrollEndDrag());
+    view.scroll(0, 420, 800);
+    expect(view.api().readingAboveEnd).toBe(true);
+    expect(view.api().maintainVisibleContentPosition).toEqual({ data: true, size: true });
+  });
+
+  it("loads when dragging to the top of a near-viewport chat whose top still falls inside at-end fraction", () => {
+    const history = controls();
+    const view = render(history);
+    // 840px content in an 800px viewport: max offset is 40px (< 0.1 * 800 = 80px), so atEnd is true even at y=0.
+    view.scroll(40, 840, 800);
+    act(() => view.api().onLoad());
+    act(() => view.api().onScrollBeginDrag());
+    for (const y of [20, 0]) view.scroll(y, 840, 800);
+    expect(history.onLoadEarlier).toHaveBeenCalledTimes(1);
+    expect(view.api().readingAboveEnd).toBe(true);
+  });
+
+  it("accounts for topInset when detecting top overscroll under a transparent iOS header", () => {
+    const history = controls();
+    const view = render(history, { topInset: 100 });
+    view.scroll(-100, 420, 800);
+    act(() => view.api().onLoad());
+    act(() => view.api().onScrollBeginDrag());
+    // Resting at -100; 4pt pull (-104) is below threshold, 20pt pull (-120) triggers.
+    view.scroll(-104, 420, 800);
+    expect(history.onLoadEarlier).not.toHaveBeenCalled();
+    view.scroll(-120, 420, 800);
+    expect(history.onLoadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-arms after a completed load whose cursor did not advance so re-dragging at the top retries", () => {
+    const history = controls();
+    const view = opened(history);
+    act(() => view.api().onScrollBeginDrag());
+    for (const y of [1_000, 120, 0]) view.scroll(y);
+    expect(history.onLoadEarlier).toHaveBeenCalledTimes(1);
+    act(() => view.api().onScrollEndDrag());
+    // Request started loading and finished without error, but cursor did not advance (e.g. interrupted/busy).
+    view.rerender({ ...history, loading: true });
+    view.rerender({ ...history, loading: false, error: null });
+    // User overscrolls/re-drags upward at the top edge again: must load again instead of locking out.
+    act(() => view.api().onScrollBeginDrag());
+    for (const y of [-10, -24]) view.scroll(y);
+    expect(history.onLoadEarlier).toHaveBeenCalledTimes(2);
+  });
+
+  it("switches out of end-follow before invoking manual loadEarlier so prepended rows keep position", () => {
+    const history = controls();
+    const view = opened(history);
+    expect(view.api().readingAboveEnd).toBe(false);
+    act(() => view.api().loadEarlier());
+    expect(history.onLoadEarlier).toHaveBeenCalledTimes(1);
+    expect(view.api().readingAboveEnd).toBe(true);
+    expect(view.api().maintainVisibleContentPosition).toEqual({ data: true, size: true });
   });
 });

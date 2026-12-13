@@ -328,3 +328,62 @@ it("exits back to the standard view", async () => {
   await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
   expect(usePreviewSessionStack.getState().stage.t1).toBeUndefined();
 });
+
+it("wires Electron OS tiling buttons and restores bounds on exit", async () => {
+  const calls: string[] = [];
+  (window as unknown as Record<string, unknown>).goat2Desktop = {
+    setStageModeTiling: async (preset: string) => {
+      calls.push(preset);
+      return { active: preset !== "restore", preset: preset === "restore" ? null : preset, applied: true };
+    },
+  };
+  try {
+    s.client = makeClient(() => Promise.resolve({ ok: true }));
+    s.cards = [desktopCard];
+    await render();
+    const tileLeftBtn = q<HTMLButtonElement>('[data-stage-tile="split-left"]');
+    expect(tileLeftBtn).not.toBeNull();
+    await act(async () => {
+      tileLeftBtn!.click();
+      await Promise.resolve();
+    });
+    expect(calls).toEqual(["split-left"]);
+    const restoreBtn = q<HTMLButtonElement>('[data-stage-tile="restore"]');
+    expect(restoreBtn).not.toBeNull();
+    await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
+    expect(calls).toEqual(["split-left", "restore"]);
+  } finally {
+    delete (window as unknown as Record<string, unknown>).goat2Desktop;
+  }
+});
+
+it("hydrates initial tiling state via getStageModeTilingState and never double-restores on unmount", async () => {
+  const calls: string[] = [];
+  const getCalls = { count: 0 };
+  (window as unknown as Record<string, unknown>).goat2Desktop = {
+    getStageModeTilingState: async () => {
+      getCalls.count += 1;
+      return { active: true, preset: "split-right", applied: true };
+    },
+    setStageModeTiling: async (preset: string) => {
+      calls.push(preset);
+      return { active: preset !== "restore", preset: preset === "restore" ? null : preset, applied: true };
+    },
+  };
+  try {
+    s.client = makeClient(() => Promise.resolve({ ok: true }));
+    s.cards = [desktopCard];
+    await render();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getCalls.count).toBe(1);
+    expect(q<HTMLButtonElement>('[data-stage-tile="restore"]')).not.toBeNull();
+    // Exiting a pane that did not initiate tiling itself does not clobber tiling.
+    await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
+    expect(calls).toEqual([]);
+  } finally {
+    delete (window as unknown as Record<string, unknown>).goat2Desktop;
+  }
+});

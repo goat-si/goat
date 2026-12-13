@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
-import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
+import { hasGoatBotInlineMedia, hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
 
 export const GOAT_BOT_COLLAPSE_MAX_CHARS = 500;
 export const GOAT_BOT_COLLAPSE_MAX_LINES = 12;
@@ -22,7 +22,7 @@ export function shouldCollapseGoatBotBubble(input: {
   const long =
     trimmed.length > GOAT_BOT_COLLAPSE_MAX_CHARS ||
     trimmed.split("\n").length > GOAT_BOT_COLLAPSE_MAX_LINES;
-  return long && !hasGoatBotLiveVisual(trimmed);
+  return long && !hasGoatBotLiveVisual(trimmed) && !hasGoatBotInlineMedia(trimmed);
 }
 
 export function GoatBotCollapsibleBubble(props: {

@@ -46,6 +46,15 @@ impl Actor {
         if run.stopping || self.resend_blocked() || run.turn_id.is_empty() || waits {
             return Ok(None);
         }
+        if let Some(c) = &card
+            && let Err(v) = self
+                .host
+                .inner
+                .providers
+                .check_model_provider_allowed(c.engine.provider_instance_id.as_str())
+        {
+            return Err(Refusal::new(Reason::SteerRefused, v.to_string()));
+        }
         let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
         let Some(session) = self.session.as_ref().map(|s| s.session.clone()) else {
             return Ok(None);

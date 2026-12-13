@@ -356,6 +356,7 @@ async fn a_stop_before_the_start_mark_keeps_a_later_reverts_undo() {
         thread_id: tid.clone(),
         machine: None,
         input_id: held,
+        expected_queue_revision: None,
     })
     .await
     .expect("drop the stopped input");

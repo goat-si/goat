@@ -51,7 +51,7 @@ use goat2_engine_acp::registry::coordinator::RuntimeCoordinator;
 use goat2_engine_acp::registry::index::cache::{HttpsFetch, RegistryFetch};
 use goat2_engine_acp::registry::local_presets::LocalPreset;
 use goat2_engine_acp::registry::runtime_temp::RuntimeTempLease;
-use goat2_engine_acp::registry::session_list::{self, ListSessionsError};
+use goat2_engine_acp::registry::session_list;
 use goat2_engine_acp::registry::session_pages::SessionPageStore;
 use goat2_engine_acp::registry::settings::{DistributionPreference, Source};
 use goat2_engine_acp::registry::{
@@ -81,9 +81,17 @@ mod session;
 mod tests;
 
 pub use builtin::*;
+pub use goat2_engine_acp::registry::contracts::AcpRegistryOperationErrorReason;
+pub use goat2_engine_acp::registry::session_list::ListSessionsError;
+pub use goat2_engine_acp::registry::session_pages::SessionPageError;
 pub use registry::*;
 pub use registry_engine::*;
 use session::*;
+
+/// Locate the bundled `goat2-acp-mcp-bridge` executable for lazy stdio MCP wrapping.
+pub fn locate_mcp_bridge() -> Option<PathBuf> {
+    goat2_engine_acp::McpBridgeCommand::locate().map(|b| b.program)
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

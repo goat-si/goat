@@ -331,4 +331,51 @@ describe("preview ipc", () => {
     ]);
     assert.deepEqual(states.slice(-3), ["dark", "light", "system"]);
   });
+
+  it("handles certTrust list, revoke, and revokeAll IPC channels with payload validation", async () => {
+    const approvals = [
+      {
+        partition: "persist:goat2-browser",
+        origin: "https://localhost:5173",
+        fingerprint: "sha256/TESTCERT",
+        error: "net::ERR_CERT_AUTHORITY_INVALID",
+      },
+    ];
+    const revoked: Array<{ partition: string; origin: string; fingerprint: string }> = [];
+    let revokeAllCalls = 0;
+    const { invoke } = setup({
+      sessions: {
+        getSession: async () => ({}),
+        clearCookies: async () => undefined,
+        clearCache: async () => undefined,
+        listCertificateApprovals: async () => approvals,
+        revokeCertificateApproval: async (input) => {
+          revoked.push(input);
+          return true;
+        },
+        revokeAllCertificateApprovals: async () => {
+          revokeAllCalls += 1;
+        },
+      },
+    });
+    const payloadError = { _tag: "PreviewIpcPayloadError" };
+
+    await assert.rejects(invoke("desktop:preview-cert-trust-list", { extra: 1 }), payloadError);
+    assert.deepEqual(await invoke("desktop:preview-cert-trust-list", undefined), approvals);
+
+    await assert.rejects(invoke("desktop:preview-cert-trust-revoke", { partition: "" }), payloadError);
+    assert.equal(
+      await invoke("desktop:preview-cert-trust-revoke", {
+        partition: "persist:goat2-browser",
+        origin: "https://localhost:5173",
+        fingerprint: "sha256/TESTCERT",
+      }),
+      true,
+    );
+    assert.equal(revoked.length, 1);
+
+    await assert.rejects(invoke("desktop:preview-cert-trust-revoke-all", { extra: 1 }), payloadError);
+    await invoke("desktop:preview-cert-trust-revoke-all", undefined);
+    assert.equal(revokeAllCalls, 1);
+  });
 });

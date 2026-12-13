@@ -68,7 +68,7 @@ pub(crate) mod bot {
 }
 
 pub(crate) mod control {
-    pub use goat2_host_core::control::*;
+    pub use goat2_host_control_runtime::control::*;
 
     #[cfg(test)]
     mod tests;

@@ -276,6 +276,56 @@ pub fn prepare_provider_handoff(
     )
 }
 
+/// Prepare a provider handoff, using the 9-section structured checkpoint summary when
+/// `pending.strategy == HandoffStrategy::CheckpointSummary`.
+pub fn prepare_provider_handoff_with_secrets(
+    store: &dyn ThreadStore,
+    card: &ThreadCard,
+    pending: &PendingHandoff,
+    current_run_id: &RunId,
+    current_input_ids: &[InputId],
+    values: &ApprovalValues,
+    provider_secrets: &[String],
+) -> Result<PreparedHandoff, String> {
+    let thread_id = &card.id;
+    if pending.strategy == goat2_contracts::HandoffStrategy::CheckpointSummary {
+        let summary = super::pre_compaction::build_structured_checkpoint_summary(
+            store,
+            thread_id,
+            Some(current_run_id),
+            values,
+            provider_secrets,
+        )?;
+        let prompt_context = super::pre_compaction::render_structured_checkpoint_markdown(
+            &summary,
+            values,
+            provider_secrets,
+            HANDOFF_PROMPT_MAX_BYTES,
+        );
+        let compact_summary = super::pre_compaction::render_structured_checkpoint_markdown(
+            &summary,
+            values,
+            provider_secrets,
+            HANDOFF_SUMMARY_MAX_BYTES,
+        );
+        return Ok(PreparedHandoff {
+            prompt_context: Some(prompt_context),
+            summary: Some(compact_summary),
+            covered_run_ordinals: None,
+        });
+    }
+    prepare_provider_handoff_with_budget(
+        store,
+        thread_id,
+        card,
+        pending,
+        current_run_id,
+        current_input_ids,
+        values,
+        HANDOFF_PROMPT_MAX_BYTES,
+    )
+}
+
 // discipline-allow: suppression-reason lifted unchanged from goat2-host-core/src/core/handoff.rs
 #[allow(clippy::too_many_arguments)]
 fn prepare_provider_handoff_with_budget(
@@ -288,6 +338,32 @@ fn prepare_provider_handoff_with_budget(
     values: &ApprovalValues,
     prompt_budget: usize,
 ) -> Result<PreparedHandoff, String> {
+    if pending.strategy == goat2_contracts::HandoffStrategy::CheckpointSummary {
+        let summary = super::pre_compaction::build_structured_checkpoint_summary(
+            store,
+            thread_id,
+            Some(current_run_id),
+            values,
+            &[],
+        )?;
+        let prompt_context = super::pre_compaction::render_structured_checkpoint_markdown(
+            &summary,
+            values,
+            &[],
+            prompt_budget,
+        );
+        let compact_summary = super::pre_compaction::render_structured_checkpoint_markdown(
+            &summary,
+            values,
+            &[],
+            HANDOFF_SUMMARY_MAX_BYTES.min(prompt_budget),
+        );
+        return Ok(PreparedHandoff {
+            prompt_context: Some(prompt_context),
+            summary: Some(compact_summary),
+            covered_run_ordinals: None,
+        });
+    }
     let lines = super::fork::source::read_source_lines(store, thread_id)
         .map_err(|err| err.message.clone())?;
     let current_inputs: HashSet<&InputId> = current_input_ids.iter().collect();

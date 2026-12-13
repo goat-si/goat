@@ -10,6 +10,9 @@
   "stageMode.railLabel": "계획과 작업",
   "stageMode.region": "스테이지",
   "stageMode.surfaces": "라이브 화면",
+  "stageMode.tileLeft": "왼쪽 분할",
+  "stageMode.tileRestore": "복원",
+  "stageMode.tileRight": "오른쪽 분할",
   "stageMode.yielding": "에이전트 일시 중지 중…",
   "stageMode.yourDevice": "내 기기 — GOAT가 끄지 않음"
 }

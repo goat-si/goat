@@ -101,6 +101,7 @@ pub fn router_with_circuit_breaker(
         operations: operations::OperationRegistry::new(host.data_dir()),
         history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
         listen_sessions: Arc::new(ListenSessionTracker::default()),
+        event_bus: Arc::clone(events::global_mcp_event_bus()),
         #[cfg(test)]
         producer_entry: None,
     };
@@ -130,6 +131,7 @@ pub fn router_with_challenge_store(
         operations: operations::OperationRegistry::new(host.data_dir()),
         history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
         listen_sessions: Arc::new(ListenSessionTracker::default()),
+        event_bus: Arc::clone(events::global_mcp_event_bus()),
         #[cfg(test)]
         producer_entry: None,
     };

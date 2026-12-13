@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fs,
-    io::{Cursor, Write},
+    io::Cursor,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
@@ -37,21 +37,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), MediaGenError> {
             "Library directory is not confined to the data directory.".into(),
         ));
     }
-    let tmp = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-    let result = (|| {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)?;
-        Ok::<_, std::io::Error>(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result.map_err(storage)
+    goat2_host_kit::durable_fs::write_file_atomic(path, bytes).map_err(storage)
 }
 
 #[derive(Serialize, Deserialize)]

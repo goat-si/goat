@@ -13,7 +13,10 @@ use goat2_contracts::GitBranchChanges;
 
 use crate::worktree::git::{Git, GitOptions, QUICK_TIMEOUT};
 
-use super::{is_unborn_head_stderr, non_interactive_env, parse_numstat_z, upstream};
+use super::{
+    GitActionError, ensure_repo_root, is_unborn_head_stderr, map_git_error, non_interactive_env,
+    parse_numstat_z, partial_commit, upstream, validate_file_path,
+};
 
 /// Maximum number of untracked files scanned for branch-change line totals.
 const MAX_UNTRACKED_FILES: usize = 128;
@@ -257,6 +260,135 @@ pub(super) fn has_untracked_entries(
     status_paths.len() > tracked_paths.len()
 }
 
+/// Per-file diff tier summary read without ever writing to or locking `.git/index`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDiffTierSummary {
+    pub path: String,
+    pub staged_hunks: u32,
+    pub unstaged_hunks: u32,
+    pub untracked: bool,
+    pub index_locked: bool,
+}
+
+fn count_diff_hunks(diff_stdout: &str) -> u32 {
+    let count = diff_stdout
+        .lines()
+        .filter(|line| line.starts_with("@@ "))
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// Reads per-file staged/unstaged hunk counts, untracked status, and passive `.git/index.lock`
+/// presence using the shared index-path resolver without ever locking or mutating `.git/index`.
+pub async fn read_file_diff_tier_summary(
+    git: &Git,
+    cwd: &Path,
+    path: &str,
+) -> Result<FileDiffTierSummary, GitActionError> {
+    validate_file_path(path)?;
+    let root = ensure_repo_root(git, cwd).await?;
+    let index_locked = match partial_commit::resolve_repo_index_path(git, &root).await {
+        Ok(index_path) => {
+            let mut lock_os = index_path.into_os_string();
+            lock_os.push(".lock");
+            std::path::PathBuf::from(lock_os).exists()
+        }
+        Err(_) => false,
+    };
+
+    let staged_out = git
+        .run(
+            "git_actions.branch_changes.staged_hunks",
+            &root,
+            &[
+                "-c",
+                "diff.relative=false",
+                "--literal-pathspecs",
+                "diff",
+                "--cached",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-U3",
+                "--",
+                path,
+            ],
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: non_interactive_env(),
+                timeout: Some(QUICK_TIMEOUT),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(map_git_error)?;
+    // Plumbing `diff-files`: porcelain `git diff` may refresh and rewrite the index when it finds
+    // stat-dirty entries; `diff-files` only reads it.
+    let unstaged_out = git
+        .run(
+            "git_actions.branch_changes.unstaged_hunks",
+            &root,
+            &[
+                "-c",
+                "diff.relative=false",
+                "--literal-pathspecs",
+                "diff-files",
+                "-p",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-U3",
+                "--",
+                path,
+            ],
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: non_interactive_env(),
+                timeout: Some(QUICK_TIMEOUT),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(map_git_error)?;
+    let untracked_out = git
+        .run(
+            "git_actions.branch_changes.file_untracked",
+            &root,
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--others",
+                "--exclude-standard",
+                "--",
+                path,
+            ],
+            GitOptions {
+                allow_non_zero_exit: true,
+                env: non_interactive_env(),
+                timeout: Some(QUICK_TIMEOUT),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(map_git_error)?;
+
+    Ok(FileDiffTierSummary {
+        path: path.to_owned(),
+        staged_hunks: if staged_out.success() {
+            count_diff_hunks(&staged_out.stdout)
+        } else {
+            0
+        },
+        unstaged_hunks: if unstaged_out.success() {
+            count_diff_hunks(&unstaged_out.stdout)
+        } else {
+            0
+        },
+        untracked: untracked_out.success() && !untracked_out.stdout.trim().is_empty(),
+        index_locked,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +464,56 @@ mod tests {
         .await
         .expect("git status");
         assert!(status.branch_changes.is_none());
+    }
+
+    #[tokio::test]
+    async fn read_file_diff_tier_summary_counts_hunks_and_detects_lock_without_locking_index() {
+        let (_dir, _bare, work) = repo();
+        let mut base = String::new();
+        for i in 1..=20 {
+            base.push_str(&format!("line{i}\n"));
+        }
+        std::fs::write(work.join("tiered.txt"), &base).unwrap();
+        run(&work, &["add", "tiered.txt"]);
+        run(&work, &["commit", "-q", "-m", "add tiered"]);
+
+        // Stage 1 hunk (line 2), leave 2nd hunk unstaged (line 18).
+        std::fs::write(
+            work.join("tiered.txt"),
+            base.replace("line2\n", "STAGED2\n"),
+        )
+        .unwrap();
+        run(&work, &["add", "tiered.txt"]);
+        std::fs::write(
+            work.join("tiered.txt"),
+            base.replace("line2\n", "STAGED2\n")
+                .replace("line18\n", "UNSTAGED18\n"),
+        )
+        .unwrap();
+
+        let summary = read_file_diff_tier_summary(&Git::default(), &work, "tiered.txt")
+            .await
+            .expect("tier summary");
+        assert_eq!(summary.staged_hunks, 1);
+        assert_eq!(summary.unstaged_hunks, 1);
+        assert!(!summary.untracked);
+        assert!(!summary.index_locked);
+
+        // Passive lock detection sees index.lock without removing or creating locks itself.
+        let lock_file = work.join(".git/index.lock");
+        std::fs::write(&lock_file, b"").unwrap();
+        let locked_summary = read_file_diff_tier_summary(&Git::default(), &work, "tiered.txt")
+            .await
+            .expect("locked tier summary");
+        assert!(locked_summary.index_locked);
+        std::fs::remove_file(&lock_file).unwrap();
+
+        // color.diff=always must not hide hunk headers from the passive count.
+        run(&work, &["config", "color.diff", "always"]);
+        let colored_summary = read_file_diff_tier_summary(&Git::default(), &work, "tiered.txt")
+            .await
+            .expect("colored tier summary");
+        assert_eq!(colored_summary.staged_hunks, 1);
+        assert_eq!(colored_summary.unstaged_hunks, 1);
     }
 }

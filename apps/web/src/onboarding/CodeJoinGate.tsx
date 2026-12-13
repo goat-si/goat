@@ -16,10 +16,20 @@ import { useOptionalHostClient } from "../host/HostProvider";
 import { useWebT } from "../i18n/index.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
 import { readWelcomeOpen, subscribeEditor } from "./identityEditorStore.ts";
-import { OnboardingJoinPeer, type DiscoveredPeer, type UnreachablePeer } from "./OnboardingJoinPeer.tsx";
-import { OnboardingSasVerify } from "./OnboardingSasVerify.tsx";
+import { deferredSurface } from "../deferredSurface.ts";
+import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
+import type { DiscoveredPeer, UnreachablePeer } from "./OnboardingJoinPeer.tsx";
 import { cardSurfaceStyle, eyebrowStyle, headingStyle, headerStackStyle, primaryButtonStyle, secondaryButtonStyle, subtitleStyle } from "./onboardingStyles.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+
+const DeferredOnboardingJoinPeer = deferredSurface(
+  () => import("./OnboardingJoinPeer.tsx").then((m) => m.OnboardingJoinPeer),
+  { failed: ({ retry, onBack }) => <DeferredLoadFailedToast retry={retry} onCancel={onBack} /> },
+);
+const DeferredOnboardingSasVerify = deferredSurface(
+  () => import("./OnboardingSasVerify.tsx").then((m) => m.OnboardingSasVerify),
+  { failed: ({ retry, onMismatch }) => <DeferredLoadFailedToast retry={retry} onCancel={onMismatch} /> },
+);
 
 export const CODE_JOIN_DISMISSED_KEY = "goat2.codeJoin.dismissed";
 
@@ -77,7 +87,7 @@ type Phase =
   | { readonly kind: "waiting"; readonly joinId: string; readonly code: string; readonly peerName: string; readonly peerNodeId: string }
   | { readonly kind: "joined"; readonly peerName: string; readonly peerNodeId: string };
 
-export function CodeJoinGate() {
+function CodeJoinGateImpl() {
   const webT = useWebT();
   const client = useOptionalHostClient();
   const fleetFeed = useOptionalFleetFeed();
@@ -109,6 +119,8 @@ export function CodeJoinGate() {
   useEffect(() => {
     if (!eligible || client === null) return;
     let live = true;
+    void DeferredOnboardingJoinPeer.preload().catch(() => undefined);
+    void DeferredOnboardingSasVerify.preload().catch(() => undefined);
     setScanning(true);
     void client.tailnetPeersList().then((answer) => {
       if (!live) return;
@@ -238,7 +250,7 @@ export function CodeJoinGate() {
     >
       <div style={{ margin: "auto", width: "100%", maxWidth: 480 }}>
       {phase.kind === "list" ? (
-        <OnboardingJoinPeer
+        <DeferredOnboardingJoinPeer
           peers={discovered}
           unreachable={unreachable}
           scanning={scanning}
@@ -296,7 +308,7 @@ export function CodeJoinGate() {
           </section>
         );
       })() : (
-        <OnboardingSasVerify
+        <DeferredOnboardingSasVerify
           peerName={phase.peerName}
           sasCode={phase.code}
           busy={phase.kind === "waiting"}
@@ -312,3 +324,8 @@ export function CodeJoinGate() {
     </>
   );
 }
+
+export const CodeJoinGate = Object.assign(CodeJoinGateImpl, {
+  preload: (): Promise<void> =>
+    Promise.all([DeferredOnboardingJoinPeer.preload(), DeferredOnboardingSasVerify.preload()]).then(() => undefined, () => undefined),
+});

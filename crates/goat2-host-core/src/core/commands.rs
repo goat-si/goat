@@ -46,6 +46,7 @@ mod execute_6_7;
 pub use execute_6_7::STALL_STOP_HOOK;
 mod execute_8_9_14;
 mod merge_back;
+mod part2_ops;
 mod providers;
 mod refresh;
 pub(super) mod reset_bot_memory;
@@ -70,6 +71,7 @@ use self::execute_8_9_14::*;
 use self::execute_10_16::*;
 use self::execute_11_13::*;
 use self::merge_back::*;
+use self::part2_ops::*;
 pub use self::providers::patch_existing_provider_instance_idempotent;
 pub(crate) use self::providers::*;
 #[cfg(not(any(test, feature = "test-support")))]

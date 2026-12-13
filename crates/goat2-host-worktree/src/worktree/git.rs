@@ -307,6 +307,8 @@ impl Git {
         mut opts: GitOptions<'_>,
     ) -> Result<GitOutput, GitCommandError> {
         let mut args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
+        let repack_args = args.clone();
+        let _repack_flight = super::repack::Flight::enter();
         let command = format!("git {}", args.join(" "));
         if let Some(hardening) = &self.hardening {
             args.splice(0..0, hardening.config_args.iter().cloned());
@@ -576,6 +578,7 @@ impl Git {
                 output.exit_code,
             ));
         }
+        super::repack::note(&self.program, cwd, &repack_args);
         Ok(output)
     }
 

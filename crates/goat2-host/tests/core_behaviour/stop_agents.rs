@@ -159,6 +159,7 @@ async fn stop_agents_interrupts_the_fenced_child_run_and_holds_its_queue() {
             req_id: "r".into(),
             client_request_id: "resume-1".into(),
             thread_id: child.clone(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap();
@@ -350,6 +351,7 @@ async fn an_interrupt_never_stops_wait_mode_children() {
             req_id: "r".into(),
             client_request_id: "resume-1".into(),
             thread_id: bot.clone(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap();

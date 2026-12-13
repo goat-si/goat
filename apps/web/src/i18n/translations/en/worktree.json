@@ -1,4 +1,13 @@
 {
+  "worktree.continueOnMachine.cancel": "Cancel",
+  "worktree.continueOnMachine.description": "Carry unpushed commits and uncommitted edits as a SHA-256 verified git pack over Pen 2.",
+  "worktree.continueOnMachine.done": "Worktree restored on {machine}.",
+  "worktree.continueOnMachine.failed": "Could not transfer worktree pack.",
+  "worktree.continueOnMachine.machineLabel": "Target machine",
+  "worktree.continueOnMachine.noMachines": "No online peer machines available.",
+  "worktree.continueOnMachine.startCta": "Transfer & continue",
+  "worktree.continueOnMachine.title": "Continue on another machine",
+  "worktree.continueOnMachine.transferring": "Transferring pack...",
   "worktree.setupApproval.approve": "Approve & run",
   "worktree.setupApproval.approveUpdated": "Approve updated script",
   "worktree.setupApproval.approving": "Approving…",

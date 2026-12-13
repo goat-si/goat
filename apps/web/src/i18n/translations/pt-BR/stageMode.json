@@ -10,6 +10,9 @@
   "stageMode.railLabel": "Plano e ações",
   "stageMode.region": "Palco",
   "stageMode.surfaces": "Superfícies ao vivo",
+  "stageMode.tileLeft": "Fixar à esquerda",
+  "stageMode.tileRestore": "Restaurar",
+  "stageMode.tileRight": "Fixar à direita",
   "stageMode.yielding": "Pausando o agente…",
   "stageMode.yourDevice": "Seu dispositivo — o GOAT não vai desligar"
 }

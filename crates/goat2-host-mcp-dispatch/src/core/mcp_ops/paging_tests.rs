@@ -8,6 +8,9 @@ fn card(id: &str, updated_at: &str) -> ThreadCard {
     ThreadCard {
         has_delivered_conversation: None,
         goal: None,
+        queue_held: false,
+        queue_revision: None,
+        pre_compaction_recommended: false,
         interaction_mode: Default::default(),
         id: ThreadId::from(id),
         kind: ThreadKind::Worker,

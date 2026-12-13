@@ -222,40 +222,40 @@ fn result_json(
 }
 
 fn map_terminal_error(error: TerminalError) -> SurfaceResult {
+    use TerminalError as E;
     match error {
-        TerminalError::BrainDeadline => crate::bot::pool_brain::deadline_refusal(),
-        TerminalError::Core(HcError::BrainDeadline) => crate::bot::pool_brain::deadline_refusal(),
-        TerminalError::Core(HcError::LateWrite) => SurfaceResult::err(
+        E::BrainDeadline => crate::bot::pool_brain::deadline_refusal(),
+        E::Core(HcError::BrainDeadline) => crate::bot::pool_brain::deadline_refusal(),
+        E::Core(HcError::LateWrite) => SurfaceResult::err(
             ErrorCode::UnknownOutcome,
             "unknown_outcome",
             "The terminal operation may have taken effect after this machine's Pool brain permit ran out; read the terminal before retrying.",
             false,
         ),
-        TerminalError::NotOwned(_) | TerminalError::NotRestartable(_) => {
-            denied("Only the terminal opener may mutate it.")
-        }
-        TerminalError::Ended(_) => err(ErrorCode::Conflict, "conflict", "Terminal has exited."),
-        TerminalError::Cwd(msg) => invalid(msg),
-        TerminalError::BadAddress(_) | TerminalError::NotAttached(_) => invalid(
+        E::NotOwned(_) | E::NotRestartable(_) => denied("Only the terminal opener may mutate it."),
+        E::NotLeaseHolder { .. } => err(ErrorCode::Conflict, "not_lease_holder", "Lease held."),
+        E::Ended(_) => err(ErrorCode::Conflict, "conflict", "Terminal has exited."),
+        E::Cwd(msg) => invalid(msg),
+        E::BadAddress(_) | E::NotAttached(_) => invalid(
             "The terminal handle or cursor is invalid or expired. Obtain a fresh handle with terminal.list.",
         ),
-        TerminalError::IdempotencyConflict => err(
+        E::IdempotencyConflict => err(
             ErrorCode::Conflict,
             "idempotency_mismatch",
             "Key already used with different arguments",
         ),
-        TerminalError::Core(HcError::Rpc { kind, .. }) if kind == "not_found" => err(
+        E::Core(HcError::Rpc { kind, .. }) if kind == "not_found" => err(
             ErrorCode::NotFound,
             "not_found",
             "Terminal is no longer retained.",
         ),
-        TerminalError::Core(HcError::Unavailable(_) | HcError::Closed) => SurfaceResult::err(
+        E::Core(HcError::Unavailable(_) | HcError::Closed) => SurfaceResult::err(
             ErrorCode::Unavailable,
             "not_available",
             "Terminal service is unavailable.",
             true,
         ),
-        TerminalError::RestartFailed(_, _) | TerminalError::Core(_) | TerminalError::Tui(_) => err(
+        E::RestartFailed(_, _) | E::Core(_) | E::Tui(_) => err(
             ErrorCode::Internal,
             "orchestration_error",
             "The terminal operation failed. Read its status before retrying.",
@@ -263,10 +263,8 @@ fn map_terminal_error(error: TerminalError) -> SurfaceResult {
     }
 }
 
-/// Convert raw terminal bytes to UTF-8 (lossy on invalid sequences) while strictly capping the
-/// resulting UTF-8 string to at most `max_utf8_bytes` bytes (never splitting a code point and
-/// returning the exact number of consumed raw bytes so cursors advance cleanly without skipping
-/// or exceeding the byte budget).
+/// Lossy UTF-8 of `raw` capped at `max_utf8_bytes` without splitting a code point, plus the raw
+/// bytes consumed, so cursors advance without skipping or exceeding the byte budget.
 fn bounded_lossy_utf8(raw: &[u8], max_utf8_bytes: usize) -> (String, usize) {
     const REPLACEMENT: &str = "\u{FFFD}";
     let mut out = String::with_capacity(raw.len().min(max_utf8_bytes));

@@ -492,3 +492,129 @@ async fn gateway_loop_connects_identifies_and_filters_self_echo_over_websocket()
     let _ = stop_tx.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(5), handle).await;
 }
+
+#[tokio::test]
+async fn gateway_parses_recursive_interaction_options_and_rest_interaction_webhooks_omit_bot_header()
+ {
+    let raw = json!({
+        "op": 0,
+        "s": 7,
+        "t": "INTERACTION_CREATE",
+        "d": {
+            "id": "int-99",
+            "application_id": "app-77",
+            "token": "tok-inter-0123456789",
+            "type": 2,
+            "channel": { "id": "dm-ch-9" },
+            "user": { "id": "u-1", "username": "jun" },
+            "data": {
+                "name": "link",
+                "options": [
+                    { "type": 3, "name": "code", "value": "CODE12345678" }
+                ],
+                "resolved": {
+                    "attachments": {
+                        "att-1": {
+                            "id": "att-1",
+                            "filename": "notes.txt",
+                            "url": "https://cdn.discordapp.com/attachments/1/2/notes.txt",
+                            "content_type": "text/plain",
+                            "size": 12
+                        }
+                    }
+                }
+            }
+        }
+    })
+    .to_string();
+    let frame = parse_gateway_frame(&raw).unwrap();
+    let GatewayFrame::Dispatch { event, .. } = frame else {
+        panic!("expected dispatch frame");
+    };
+    let GatewayDispatch::InteractionCreate(inter) = *event else {
+        panic!("expected InteractionCreate");
+    };
+    assert_eq!(inter.channel_id.as_deref(), Some("dm-ch-9"));
+    assert_eq!(inter.text.as_deref(), Some("/link CODE12345678"));
+    assert_eq!(inter.attachments.len(), 1);
+    assert_eq!(inter.attachments[0].filename, "notes.txt");
+
+    let seen_auth = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+    let s1 = seen_auth.clone();
+    let s2 = seen_auth.clone();
+    let s3 = seen_auth.clone();
+    let app = Router::new()
+        .route(
+            "/interactions/{id}/{tok}/callback",
+            post(move |headers: axum::http::HeaderMap| {
+                let s = s1.clone();
+                async move {
+                    s.lock().unwrap().push(
+                        headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned),
+                    );
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/webhooks/{app}/{tok}/messages/@original",
+            axum::routing::patch(move |headers: axum::http::HeaderMap| {
+                let s = s2.clone();
+                async move {
+                    s.lock().unwrap().push(
+                        headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned),
+                    );
+                    (StatusCode::OK, axum::Json(json!({ "id": "orig-1" })))
+                }
+            }),
+        )
+        .route(
+            "/webhooks/{app}/{tok}",
+            post(move |headers: axum::http::HeaderMap| {
+                let s = s3.clone();
+                async move {
+                    s.lock().unwrap().push(
+                        headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned),
+                    );
+                    (StatusCode::OK, axum::Json(json!({ "id": "follow-1" })))
+                }
+            }),
+        );
+
+    let base = spawn_axum(app).await;
+    let client = DiscordRestClient::with_base_url(base).unwrap();
+    client
+        .ack_interaction_deferred("int-99", "tok-inter-0123456789", true)
+        .await
+        .unwrap();
+    assert!(matches!(
+        client
+            .edit_interaction_original("app-77", "tok-inter-0123456789", "hello")
+            .await,
+        SendOutcome::Delivered { ref message_id } if message_id == "orig-1"
+    ));
+    assert!(matches!(
+        client
+            .send_interaction_followup("app-77", "tok-inter-0123456789", "more", true)
+            .await,
+        SendOutcome::Delivered { ref message_id } if message_id == "follow-1"
+    ));
+    assert_eq!(*seen_auth.lock().unwrap(), vec![None, None, None]);
+
+    // Path segment rejects query/fragment/percent smuggling
+    assert!(matches!(
+        client
+            .edit_interaction_original("app-77", "bad?tok=1", "nope")
+            .await,
+        SendOutcome::Permanent { status: 400, .. }
+    ));
+}

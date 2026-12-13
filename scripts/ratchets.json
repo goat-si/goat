@@ -70,7 +70,7 @@
       "description": "Raw engine.cwd reads in goat2-host/web outside the resolver and explicit allowlist"
     },
     "goat2-host-src-lines": {
-      "max": 14355,
+      "max": 14340,
       "description": "Lines in crates/goat2-host/src: the facade only shrinks while it is split (PART_HOT)"
     },
     "crates-without-layer": {
@@ -134,15 +134,15 @@
       "description": "Fields of struct Inner declared pub (not pub(crate)): the facade reads Host methods (PART_HOT_W4.md A0)"
     },
     "host-core-internal-deps": {
-      "max": 35,
+      "max": 34,
       "description": "goat2-* keys under [dependencies] of crates/goat2-host-core/Cargo.toml (PART_HOT_W4.md \u00a73)"
     },
     "host-core-src-lines": {
-      "max": 110330,
+      "max": 103482,
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
     },
     "v1-seam-pkg-v1-imports": {
-      "max": 105,
+      "max": 101,
       "description": "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime by name or by a relative path into packages/ (lifted v1 package debt; D-2026-12-10-B freeze)"
     },
     "host-client-lines": {
@@ -158,7 +158,7 @@
       "description": "@goat2/client Zone B (runtime/) imports beyond effect, @goat2/contracts, @goat2/contracts-rs, @goat2/client/<subpath> and its own runtime/ files (vitest and node: in tests), barrels, lib/types references, globals off its allowlist, a runtime/tsconfig.json lib or types beyond ESNext, or exports into runtime/ other than ./runtime/* (scripts/lib/ratchet-client-core.ts)"
     },
     "react-effect-hooks-justified": {
-      "max": 397,
+      "max": 395,
       "description": "React effect hooks in apps/web a reason comment takes out of react-effect-hooks: frozen, so comments cannot grow the effect count (Part 13 P13-0)"
     },
     "hot-map-subscriptions": {
@@ -186,7 +186,7 @@
       "description": "Frontend layer violations not in scripts/frontend-layer-allowlist.json (or past its import sites), stale allowlist entries and workspace packages without a layer (scripts/check-frontend-layers.py)"
     },
     "frontend-layer-allowlist": {
-      "max": 1935,
+      "max": 1934,
       "description": "Import sites behind the frozen frontend layer violations of scripts/frontend-layer-allowlist.json: the countdown only goes down"
     },
     "web-runtime-overrides": {
@@ -194,7 +194,7 @@
       "description": "Production files in apps/web/src/runtime-overrides (tests, .d.ts and generated files excluded): Part 13 countdown"
     },
     "web-components-dir-files": {
-      "max": 712,
+      "max": 711,
       "description": "Production files in apps/web/src/components (tests, .d.ts and generated files excluded): Part 13 countdown"
     },
     "client-runtime-nonshim-prod-files": {
@@ -202,7 +202,7 @@
       "description": "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown"
     },
     "deep-relative-package": {
-      "max": 46,
+      "max": 16,
       "description": "Relative import sites in production app and package code whose path lands in another package or app (use the package name): Part 13 countdown"
     },
     "lifted-v1-package-stale-files": {

@@ -3,22 +3,40 @@
  * so password length never leaks through AX snapshots (parity with Rust `direct_cdp/redact.rs`).
  */
 
-export const FIXED_PASSWORD_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
+/** What every run of password mask glyphs becomes, whatever its length (Part 4-2 2.7). */
+export const PASSWORD_VALUE_MASK = "\u2022".repeat(8);
+export const FIXED_PASSWORD_MASK = PASSWORD_VALUE_MASK;
 
 /**
  * Chromium masks a hidden password with one glyph per character: U+2022 on macOS and Linux, U+25CF on Windows,
- * and the -webkit-text-security shapes (U+25E6, U+25A0); U+2219 as the desktop observation's MASK_GLYPH_RUN.
+ * and the -webkit-text-security shapes (U+25E6, U+25A0); U+2219 as the desktop observation's mask glyph.
  */
-const PASSWORD_BULLET_RUN_RE = /[\u2022\u2219\u25A0\u25CF\u25E6]{2,}/g;
-/** Any run, a single glyph too: on a protected (password) node every glyph stands for a hidden character. */
-const PROTECTED_BULLET_RUN_RE = /[\u2022\u2219\u25A0\u25CF\u25E6]+/g;
+const isMaskGlyph = (code: number): boolean =>
+  code === 0x2022 || code === 0x2219 || code === 0x25a0 || code === 0x25cf || code === 0x25e6;
+
+/** One left-to-right pass: every run of at least minRun mask glyphs becomes PASSWORD_VALUE_MASK. */
+function maskGlyphRuns(text: string, minRun: number): string {
+  const parts: string[] = [];
+  let copied = 0;
+  for (let i = 0; i < text.length; ) {
+    if (!isMaskGlyph(text.charCodeAt(i))) {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < text.length && isMaskGlyph(text.charCodeAt(i))) i += 1;
+    if (i - start >= minRun) {
+      parts.push(text.slice(copied, start), PASSWORD_VALUE_MASK);
+      copied = i;
+    }
+  }
+  if (parts.length === 0) return text;
+  parts.push(text.slice(copied));
+  return parts.join("");
+}
 
 export function maskPasswordBullets(text: string): string {
-  if (!PASSWORD_BULLET_RUN_RE.test(text)) {
-    return text;
-  }
-  PASSWORD_BULLET_RUN_RE.lastIndex = 0;
-  return text.replace(PASSWORD_BULLET_RUN_RE, FIXED_PASSWORD_MASK);
+  return maskGlyphRuns(text, 2);
 }
 
 interface AxValueHolder {
@@ -71,11 +89,11 @@ export function redactAxTreePasswords<T>(axTree: T): T {
 
     // On a protected node a single glyph is a one-character password too; elsewhere a lone bullet is
     // page punctuation ("Home • Docs").
-    const mask = (text: string): string =>
-      isProtected ? text.replace(PROTECTED_BULLET_RUN_RE, FIXED_PASSWORD_MASK) : maskPasswordBullets(text);
+    const minRun = isProtected ? 1 : 2;
+    const mask = (text: string): string => maskGlyphRuns(text, minRun);
     if (node.value && typeof node.value.value === "string") {
       node.value.value =
-        isProtected && node.value.value.length > 0 ? FIXED_PASSWORD_MASK : mask(node.value.value);
+        isProtected && node.value.value.length > 0 ? PASSWORD_VALUE_MASK : mask(node.value.value);
     }
     if (node.name && typeof node.name.value === "string") {
       node.name.value = mask(node.name.value);

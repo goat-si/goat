@@ -193,6 +193,11 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_side_chat_fork: bool,
+                /// This host answers `checkpoint_restore` (dry-run plan and apply) and `checkpoint_redo`
+                /// for its own threads (part 2-02 §3.1-3.2). Omitted when false.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                checkpoint_restore_plan: bool,
                 /// This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to
                 /// that machine (a host before this field refuses the `machine` field). Omitted when false.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]

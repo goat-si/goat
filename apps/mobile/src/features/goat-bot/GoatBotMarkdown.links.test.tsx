@@ -14,6 +14,13 @@ vi.mock("react-native", () => ({
   View: (props: { readonly children?: ReactNode }) => <div>{props.children}</div>,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/markdown/markdownMediaRenderer", () => ({
+  createMarkdownMediaRenderer: () => () => null,
+}));
+vi.mock("../../lib/environmentMediaUri", () => ({ readMobileMediaConnection: () => undefined }));
+vi.mock("../../native/useMarkdownImageSource", () => ({
+  useMarkdownImageSource: () => async () => null,
+}));
 vi.mock("../../lib/markdownLinkIcons", () => ({ markdownLinkIcon: () => null }));
 vi.mock("../../lib/openExternalUrl", () => ({ tryOpenExternalUrl: mocks.openExternal }));
 vi.mock("../../lib/useUniwindTheme", () => ({

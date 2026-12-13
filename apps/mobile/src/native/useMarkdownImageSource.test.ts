@@ -100,4 +100,17 @@ describe("useMarkdownImageSource over Pen", () => {
       relativeUrl: "/api/assets/tok-img/diagram.png",
     });
   });
+
+  it("rejects as offline when environmentId is null", async () => {
+    const resolve = useMarkdownImageSource({
+      environmentId: null,
+      threadId: null,
+      workspaceRoot: "/repo",
+    });
+
+    await expect(resolve({ href: "diagram.png", alt: "Diagram", title: null })).rejects.toThrow(
+      "Markdown image is unavailable while disconnected",
+    );
+    expect(mocks.createUrl).not.toHaveBeenCalled();
+  });
 });

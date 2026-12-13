@@ -1,10 +1,10 @@
 // GOAT 2 seam wrapper around the byte-frozen v1 `goalBannerItem`
 // (`apps/web/src/components/chat/ThreadActivityBanners.tsx`).
-// Provides ChatGPT.app-parity 1-click Pause / Resume / Clear controls wired to the non-chat
+// Provides 1-click Pause / Resume / Clear controls wired to the non-chat
 // `goal_control` ClientFrame without injecting chat messages or modifying byte-frozen v1 files.
 import type { GoalControlAction } from "@goat2/contracts-rs";
 import type { OrchestrationV2ProviderGoal, ThreadId } from "@goat2/contracts";
-import { presentProviderGoal } from "@goat2/client-runtime/state/thread-execution";
+import { canPauseGoal, canResumeGoal } from "@goat2/client/goal-control";
 import { webT } from "../i18n/index.ts";
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { goalBannerItem as v1GoalBannerItem } from "../components/chat/ThreadActivityBanners";
@@ -28,9 +28,8 @@ export function goalBannerItem(input: Goat2GoalBannerInput): ComposerBannerStack
     isWorking,
     onSendCommand: NOOP_SEND,
   });
-  const presentation = presentProviderGoal(goal, isWorking);
-  const canPause = goal.status === "active";
-  const canResume = presentation.canResume && !isWorking;
+  const canPause = canPauseGoal(goal);
+  const canResume = canResumeGoal(goal, isWorking);
   return {
     ...base,
     actions: (
@@ -40,7 +39,7 @@ export function goalBannerItem(input: Goat2GoalBannerInput): ComposerBannerStack
             size="xs"
             variant="ghost"
             disabled={disabled}
-            onClick={() => void onGoalControl("pause", "Failed to pause goal.")}
+            onClick={() => void onGoalControl("pause", webT("composer.goal.pauseFailed"))}
           >
             {webT("settings.routines.pauseButton")}
           </Button>
@@ -50,7 +49,7 @@ export function goalBannerItem(input: Goat2GoalBannerInput): ComposerBannerStack
             size="xs"
             variant="ghost"
             disabled={disabled}
-            onClick={() => void onGoalControl("resume", "Failed to resume goal.")}
+            onClick={() => void onGoalControl("resume", webT("composer.goal.resumeFailed"))}
           >
             {webT("settings.routines.resumeButton")}
           </Button>
@@ -59,7 +58,7 @@ export function goalBannerItem(input: Goat2GoalBannerInput): ComposerBannerStack
           size="xs"
           variant="ghost"
           disabled={disabled}
-          onClick={() => void onGoalControl("clear", "Failed to clear goal.")}
+          onClick={() => void onGoalControl("clear", webT("composer.goal.clearFailed"))}
         >
           {webT("agents.clear")}
         </Button>

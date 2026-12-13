@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use goat2_contracts::{
     BotChannelOp, BotChannelResult, BotId, ChannelConnectionConfig, ChannelConnectionMode,
     ChannelConnectionStatus, ChannelLinkCodeView, ChannelLinkedUserView, ChannelPingView,
-    ChannelPlatform, ChannelScopeOption, SlackConnectionConfig,
+    ChannelPlatform, ChannelScopeOption, RuntimeMode, SlackConnectionConfig,
 };
 use goat2_host_kit::http_guard::CHANNEL_OAUTH_CALLBACK_PATH;
 use goat2_host_kit::push::{credentials as push_creds, sign::PushSigner, sign::node_id};
@@ -30,6 +30,7 @@ use crate::slack::{
     to_slack_scope,
 };
 use crate::slack_bridge::rfc3339;
+use crate::slack_native::validate::is_slack_id;
 use crate::slack_native::web_api::SLACK_API_BASE_URL;
 use crate::slack_oauth::{
     DEFAULT_SLACK_CONNECTION_ID, SlackOAuthTokenBundle, SlackOAuthTokenStore,
@@ -622,6 +623,7 @@ impl UnifiedBotChannelsManager {
                     team_id,
                     team_name,
                     bot_user_id,
+                    authed_user_id,
                     bot_token,
                     refresh_token,
                     expires_at_ms,
@@ -650,13 +652,23 @@ impl UnifiedBotChannelsManager {
                     .map_err(|e| UnifiedChannelError::Internal(format!("seal slack oauth: {e}")))?;
                 let (slack, id, target) = (self.slack.clone(), cid.clone(), p.target_bot_id);
                 tokio::task::spawn_blocking(move || {
-                    slack.upsert_oauth_connection(
+                    let now = now_ms();
+                    let cfg = slack.upsert_oauth_connection(
                         &id,
                         &team_id,
                         bot_user_id.as_deref(),
                         target,
-                        now_ms(),
-                    )
+                        now,
+                    )?;
+                    auto_link_slack_oauth_installer(
+                        &slack,
+                        &id,
+                        &team_id,
+                        cfg.bot_user_id.as_deref().or(bot_user_id.as_deref()),
+                        authed_user_id.as_deref(),
+                        now,
+                    )?;
+                    Ok::<_, SlackManagerError>(())
                 })
                 .await
                 .map_err(|_| UnifiedChannelError::Internal("slack oauth task failed".into()))?
@@ -670,6 +682,8 @@ impl UnifiedBotChannelsManager {
                     guild_id,
                     guild_name,
                     bot_user_id,
+                    authed_user_id,
+                    authed_username,
                     ..
                 },
             ) => {
@@ -679,6 +693,9 @@ impl UnifiedBotChannelsManager {
                     "discord-oauth",
                     &format!("discord-{guild_id}"),
                 );
+                let linked_account = authed_user_id
+                    .as_ref()
+                    .map(|_| SLACK_OWNER_ACCOUNT_ID.to_owned());
                 self.discord
                     .complete_oauth_managed(DiscordCompleteOAuthRequest {
                         connection_id: cid.clone(),
@@ -687,6 +704,10 @@ impl UnifiedBotChannelsManager {
                         bot_user_id,
                         bot_handle: None,
                         target_bot_id: p.target_bot_id,
+                        linked_external_user_id: authed_user_id,
+                        linked_external_username: authed_username,
+                        linked_goat_account_id: linked_account,
+                        now_ms: now_ms(),
                     })
                     .map_err(map_discord_err)?;
                 self.discord
@@ -1564,6 +1585,53 @@ pub(super) fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+fn auto_link_slack_oauth_installer(
+    slack: &SlackChannelManager,
+    connection_id: &str,
+    team_id: &str,
+    bot_user_id: Option<&str>,
+    authed_user_id: Option<&str>,
+    now_ms: u64,
+) -> Result<(), SlackManagerError> {
+    let Some(raw_uid) = authed_user_id else {
+        return Ok(());
+    };
+    let uid = raw_uid.trim();
+    let bot_match = bot_user_id.map(str::trim) == Some(uid);
+    let valid_user = is_slack_id(uid) && uid.starts_with(['U', 'W']);
+    if !valid_user || bot_match {
+        tracing::warn!(
+            connection_id = %connection_id,
+            team_id = %team_id,
+            valid_user,
+            bot_match,
+            "skipping Slack OAuth installer auto-link: invalid or bot user ID"
+        );
+        return Ok(());
+    }
+    if slack
+        .auth()
+        .lookup_linked_account(connection_id, team_id, uid)?
+        .is_none()
+    {
+        slack.auth().link_user_with_ceiling(
+            connection_id,
+            team_id,
+            uid,
+            SLACK_OWNER_ACCOUNT_ID,
+            RuntimeMode::FullAccess,
+            now_ms,
+        )?;
+        tracing::info!(
+            connection_id = %connection_id,
+            team_id = %team_id,
+            slack_user_id = %uid,
+            "auto-linked installing Slack user on OAuth completion"
+        );
+    }
+    Ok(())
 }
 
 fn map_bridge_err(err: BridgeError) -> UnifiedChannelError {

@@ -1,0 +1,8 @@
+{
+  "clientRequestId": "example",
+  "expectedQueueRevision": 2,
+  "held": true,
+  "reqId": "example",
+  "threadId": "example",
+  "type": "hold_queue"
+}

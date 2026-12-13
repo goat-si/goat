@@ -56,10 +56,6 @@ export function cuaHistoryEntryAttachmentId(entryId: string): string {
   return full.length <= 256 ? full : full.slice(0, 256);
 }
 
-export function isComputerUseHistoryAttachmentId(attachmentId: string): boolean {
-  return attachmentId.startsWith(CUA_HISTORY_ATTACHMENT_PREFIX);
-}
-
 export function cuaHistoryEntryTitle(entry: ComputerUseHistoryEntry): string {
   if (entry.kind === "esc_stop") {
     return entry.targetSummary && entry.targetSummary.trim().length > 0

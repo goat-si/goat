@@ -43,12 +43,19 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "computer_use.request" => Some(check_decode::<ComputerUseRequestArgs>(args)),
         "computer_use.update" => Some(check_decode::<ComputerUseUpdateArgs>(args)),
         // Queue
-        "queue.list" => Some(check_decode::<QueueListArgs>(args)),
+        "queue.list" | "thread.queue.list" => Some(check_decode::<QueueListArgs>(args)),
         "queue.read" => Some(check_decode::<QueueReadArgs>(args)),
-        "queue.edit" => Some(check_decode::<QueueEditArgs>(args)),
-        "queue.cancel" => Some(check_decode::<QueueCancelArgs>(args)),
-        "queue.reorder" => Some(check_decode::<QueueReorderArgs>(args)),
+        "queue.edit" | "thread.queue.edit" => Some(check_decode::<QueueEditArgs>(args)),
+        "queue.cancel" | "thread.queue.cancel" => Some(check_decode::<QueueCancelArgs>(args)),
+        "queue.reorder" | "thread.queue.reorder" => Some(check_decode::<QueueReorderArgs>(args)),
         "queue.resume" => Some(check_decode::<QueueResumeArgs>(args)),
+        "queue.hold" | "thread.queue.hold" => Some(check_decode::<QueueHoldArgs>(args)),
+        // Goal control
+        "goal.pause" => Some(check_decode::<GoalPauseArgs>(args)),
+        "goal.resume" => Some(check_decode::<GoalResumeArgs>(args)),
+        // Side chat & 65% pre-compaction context fork
+        "thread.side_chat.create" => Some(check_decode::<ThreadSideChatCreateArgs>(args)),
+        "thread.pre_compact_fork" => Some(check_decode::<ThreadPreCompactForkArgs>(args)),
         // Background processes
         "process.run" => Some(check_decode::<ProcessRunArgs>(args)),
         "process.read" => Some(check_decode::<ProcessReadArgs>(args)),
@@ -148,10 +155,15 @@ pub async fn dispatch(
         | "computer_use.update"
         | "queue.list"
         | "queue.read"
+        | "queue.hold"
         | "queue.edit"
         | "queue.cancel"
         | "queue.reorder"
         | "queue.resume"
+        | "goal.pause"
+        | "goal.resume"
+        | "thread.side_chat.create"
+        | "thread.pre_compact_fork"
         | "process.run"
         | "process.read"
         | "process.list"

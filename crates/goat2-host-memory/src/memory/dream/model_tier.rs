@@ -990,12 +990,14 @@ pub(super) fn validate_semantic_file_proposal(
     if let Err(rules) = scan_for_secrets_and_pii(&proposal.proposed_content) {
         return Err(format!("proposal_secret_or_pii:{}", rules.join(",")));
     }
-    // Reject any attempt to forge `provenance:core` markers that were not in Tier 0 content.
-    if proposal.proposed_content.contains("provenance:core")
-        && !tier0_content.contains("provenance:core")
-    {
-        return Err("proposal_forged_core_provenance".to_owned());
-    }
+    // Layer 3: MemoryTrustGate (count-based provenance/pin/demotion forgery & instruction boundary).
+    MemoryTrustGate::validate_edit(
+        &proposal.path,
+        tier0_content,
+        &proposal.proposed_content,
+        TrustGateMode::UntrustedLlm,
+    )
+    .map_err(|e| format!("trust_gate_failed:{e:?}"))?;
     // Every SHA-256-verified `<!-- demoted:... -->` archive block staged by Tier 0 MUST survive
     // intact in the semantic proposal so L1 archive dependencies can never be silently dropped.
     let mut tier0_archived = BTreeSet::new();
@@ -1007,8 +1009,17 @@ pub(super) fn validate_semantic_file_proposal(
             return Err("proposal_dropped_demoted_archive".to_owned());
         }
     }
-    // Validate against `tier0_content` (with empty `archived_demoted_keys`) so the semantic pass
-    // cannot drop newly consolidated episodic facts or any surviving Tier 0 L1 claims/pins/history.
+    // Layer 2: AntiWipeoutGuard + Claim-level diff gate against `tier0_content`.
+    AntiWipeoutGuard::default()
+        .check_single_file(
+            &proposal.path,
+            tier0_content,
+            &proposal.proposed_content,
+            tombstones,
+            &BTreeSet::new(),
+            CleanupGateOptions::default(),
+        )
+        .map_err(|e| format!("anti_wipeout_failed:{e:?}"))?;
     validate_claim_level_diff_gate_with_archive(
         &proposal.path,
         tier0_content,

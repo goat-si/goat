@@ -79,6 +79,7 @@ pub struct DiscordGatewayInteraction {
     pub command_name: Option<String>,
     pub custom_id: Option<String>,
     pub text: Option<String>,
+    pub attachments: Vec<DiscordMessageAttachment>,
 }
 
 impl fmt::Debug for DiscordGatewayInteraction {
@@ -388,6 +389,11 @@ fn parse_interaction_create(d: &Value) -> Result<DiscordGatewayInteraction, Gate
     let channel_id = d
         .get("channel_id")
         .and_then(Value::as_str)
+        .or_else(|| {
+            d.get("channel")
+                .and_then(|c| c.get("id"))
+                .and_then(Value::as_str)
+        })
         .map(str::to_owned);
 
     let user = d
@@ -418,14 +424,38 @@ fn parse_interaction_create(d: &Value) -> Result<DiscordGatewayInteraction, Gate
         .and_then(|x| x.get("custom_id"))
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let text = data
-        .and_then(|x| x.get("options"))
-        .and_then(Value::as_array)
-        .and_then(|opts| {
-            opts.iter()
-                .find_map(|opt| opt.get("value").and_then(Value::as_str))
+    let text =
+        extract_gateway_interaction_text(kind, data, command_name.as_deref(), custom_id.as_deref());
+    let attachments = data
+        .and_then(|x| x.get("resolved"))
+        .and_then(|r| r.get("attachments"))
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.values()
+                .filter_map(|item| {
+                    let id = item.get("id")?.as_str()?.to_owned();
+                    let filename = item
+                        .get("filename")
+                        .and_then(Value::as_str)
+                        .unwrap_or("attachment")
+                        .to_owned();
+                    let url = item.get("url")?.as_str()?.to_owned();
+                    let content_type = item
+                        .get("content_type")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let size = item.get("size").and_then(Value::as_u64).unwrap_or(0);
+                    Some(DiscordMessageAttachment {
+                        id,
+                        filename,
+                        url,
+                        content_type,
+                        size,
+                    })
+                })
+                .collect()
         })
-        .map(str::to_owned);
+        .unwrap_or_default();
 
     Ok(DiscordGatewayInteraction {
         interaction_id,
@@ -440,7 +470,79 @@ fn parse_interaction_create(d: &Value) -> Result<DiscordGatewayInteraction, Gate
         command_name,
         custom_id,
         text,
+        attachments,
     })
+}
+
+fn collect_gateway_option_tokens(options: &[Value], depth: usize, out: &mut Vec<String>) {
+    if depth > 4 {
+        return;
+    }
+    for opt in options {
+        let opt_type = opt.get("type").and_then(Value::as_u64).unwrap_or(0);
+        if opt_type == 1 || opt_type == 2 {
+            if let Some(name) = opt
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.push(name.to_owned());
+            }
+            if let Some(sub) = opt.get("options").and_then(Value::as_array) {
+                collect_gateway_option_tokens(sub, depth + 1, out);
+            }
+            continue;
+        }
+        if opt_type == 11 {
+            continue;
+        }
+        if let Some(val) = opt.get("value") {
+            match val {
+                Value::String(s) if !s.trim().is_empty() => out.push(s.trim().to_owned()),
+                Value::Number(n) => out.push(n.to_string()),
+                Value::Bool(b) => out.push(if *b { "true" } else { "false" }.to_owned()),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn extract_gateway_interaction_text(
+    kind: u8,
+    data: Option<&Value>,
+    command_name: Option<&str>,
+    custom_id: Option<&str>,
+) -> Option<String> {
+    if kind == 2 {
+        let cmd = command_name.map(str::trim).filter(|s| !s.is_empty())?;
+        let mut tokens = vec![format!("/{cmd}")];
+        if let Some(opts) = data
+            .and_then(|x| x.get("options"))
+            .and_then(Value::as_array)
+        {
+            collect_gateway_option_tokens(opts, 0, &mut tokens);
+        }
+        return Some(tokens.join(" "));
+    }
+    if kind == 3 {
+        let mut parts = Vec::new();
+        if let Some(cid) = custom_id.map(str::trim).filter(|s| !s.is_empty()) {
+            parts.push(cid.to_owned());
+        }
+        if let Some(vals) = data.and_then(|x| x.get("values")).and_then(Value::as_array) {
+            for v in vals {
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    parts.push(s.to_owned());
+                }
+            }
+        }
+        return (!parts.is_empty()).then(|| parts.join(" "));
+    }
+    custom_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 /// Deterministic Discord Gateway v10 session state machine.

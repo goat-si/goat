@@ -710,7 +710,7 @@ impl Host {
     /// thread actor so it can open/resume a cold engine session when needed and adopt Codex's
     /// auto-resumed goal turn into a real run without injecting chat messages.
     /// Returns a boxed future so `execute_3`'s debug async state machine stays compact.
-    pub(crate) fn goal_control<'a>(
+    pub fn goal_control<'a>(
         &'a self,
         id: &'a ThreadId,
         action: goat2_contracts::GoalControlAction,

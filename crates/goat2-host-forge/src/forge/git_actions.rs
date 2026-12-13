@@ -26,7 +26,11 @@ pub use pull::pull_current_branch;
 mod apply_patch;
 #[cfg(test)]
 mod apply_patch_tests;
-pub use apply_patch::{ApplyPatchError, apply_patch, patch_paths};
+pub use apply_patch::{
+    ApplyPatchError, DiffTier, ParsedDiffHunk, ParsedFileDiff, apply_file_action,
+    apply_hunk_action, apply_patch, apply_section_action, build_hunk_patch, build_section_patch,
+    parse_file_diff, patch_paths,
+};
 
 use async_trait::async_trait;
 use goat2_contracts::{
@@ -44,6 +48,7 @@ pub(crate) use branches::ensure_repo_root;
 use branches::read_current_branch;
 pub use branches::{checkout_branch, create_branch, delete_branch, init_repository};
 mod branch_changes;
+pub use branch_changes::{FileDiffTierSummary, read_file_diff_tier_summary};
 mod stacked;
 pub use stacked::{
     run_stacked_action, run_stacked_action_with_text, run_stacked_action_with_text_options,
@@ -300,6 +305,8 @@ pub enum GitActionError {
     Unavailable(String),
     #[error("{0}")]
     GitFailed(String),
+    #[error("{0}")]
+    LockedFile(LockedFileError),
     #[error("{0}")]
     ForgeFailed(String),
 }
@@ -953,5 +960,6 @@ async fn validate_fork_destination(
 }
 
 mod partial_commit;
+pub use partial_commit::{LockedFileError, LockedFileErrorKind, classify_locked_file_error};
 #[cfg(test)]
 mod partial_commit_tests;

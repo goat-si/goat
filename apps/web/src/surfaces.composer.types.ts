@@ -200,6 +200,8 @@ export declare const V1QueuedMessagesBanner: ComponentType<{
   readonly expanded?: boolean | undefined;
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
   readonly remoteLockedReason?: string | null | undefined;
+  readonly queueHeld?: boolean | undefined;
+  readonly queueRevision?: number | undefined;
 }>;
 
 /** Collects active direct same-machine child thread targets for stopping pending background subagents. */

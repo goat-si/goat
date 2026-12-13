@@ -1,10 +1,12 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -96,6 +98,13 @@ func dialWSWithHeadersStatus(ctx context.Context, wsURL string, client *http.Cli
 		status = resp.StatusCode
 	}
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+			resp.Body.Close()
+			if bytes.Contains(bytes.ToLower(b), []byte("not-live-member")) {
+				return nil, status, ErrNotLiveMember
+			}
+		}
 		return nil, status, err
 	}
 	c.SetReadLimit(wire.MaxMessage + 64)

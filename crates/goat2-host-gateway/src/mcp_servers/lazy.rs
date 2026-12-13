@@ -57,7 +57,9 @@ pub fn wrap_lazy_stdio(
         };
         let digest = cache_digest(launch, &server.name, command, args, env.iter());
         let cache_file = launch.cache_dir.join(format!("{digest}.json"));
-        let Some(cache_file) = cache_file.to_str() else {
+        let spool_file = launch.cache_dir.join("mcp-events.jsonl");
+        let (Some(cache_file), Some(spool_file)) = (cache_file.to_str(), spool_file.to_str())
+        else {
             continue;
         };
         let mut new_args = vec![
@@ -66,6 +68,10 @@ pub fn wrap_lazy_stdio(
             launch.idle.as_secs().max(1).to_string(),
             "--cache".to_owned(),
             cache_file.to_owned(),
+            "--server-name".to_owned(),
+            server.name.clone(),
+            "--events-spool".to_owned(),
+            spool_file.to_owned(),
             "--".to_owned(),
             std::mem::replace(command, bridge.to_owned()),
         ];
@@ -237,7 +243,10 @@ mod tests {
         assert_eq!(&args[..3], ["lazy-stdio", "--idle-secs", "120"]);
         assert_eq!(args[3], "--cache");
         assert!(args[4].starts_with(dir.path().to_str().unwrap()) && args[4].ends_with(".json"));
-        assert_eq!(&args[5..], ["--", "node", "server.js", "--flag"]);
+        assert_eq!(&args[5..7], ["--server-name", "lazy"]);
+        assert_eq!(args[7], "--events-spool");
+        assert!(args[8].ends_with("mcp-events.jsonl"));
+        assert_eq!(&args[9..], ["--", "node", "server.js", "--flag"]);
         assert_eq!(env["API_TOKEN"], "token-value-1234");
         assert!(
             !args.iter().any(|a| a.contains("token-value")),

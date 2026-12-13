@@ -39,6 +39,35 @@ pub(super) fn refusal(
     Some(error)
 }
 
+/// Evaluates cached live AX menubar shortcuts for a bound window as an additive guard above
+/// [refusal] (which remains the mandatory static floor).
+pub(crate) fn menubar_refusal(
+    method: &str,
+    args: &Map<String, Value>,
+    cache: Option<&crate::cua::desktop::menubar_shortcuts::MenubarShortcutCache>,
+) -> Option<ScreenRunError> {
+    if !matches!(method, "press_key" | "hotkey")
+        || args.get("destructive") == Some(&Value::Bool(true))
+    {
+        return None;
+    }
+    let cache = cache?;
+    let (key, modifiers) = super::resolve_key_press(args);
+    let mods: Vec<String> = modifiers.into_iter().collect();
+    let matched = cache.matches_destructive(&key, &mods)?;
+    let mut error = fail(
+        "permission_denied",
+        format!(
+            "This shortcut triggers destructive menu item '{}' in the app menubar. Retry with {{ destructive: true }} only if the person asked for that action.",
+            matched.title
+        ),
+    );
+    error.detail = Some("destructive_menubar_shortcut_requires_flag".to_owned());
+    error.public_message =
+        Some("This shortcut triggers a destructive menu item in the target app; nothing was sent.");
+    Some(error)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HostOs {
     MacOs,
@@ -62,7 +91,7 @@ pub(super) fn destructive_action(args: &Map<String, Value>) -> Option<&'static s
     destructive_action_on(HostOs::current(), args)
 }
 
-pub(super) fn destructive_action_on(os: HostOs, args: &Map<String, Value>) -> Option<&'static str> {
+pub(crate) fn destructive_action_on(os: HostOs, args: &Map<String, Value>) -> Option<&'static str> {
     let (key, modifiers) = super::resolve_key_press(args);
     let has = |m: &str| modifiers.contains(m);
     let any_modifier = ["cmd", "ctrl", "option", "shift"].iter().any(|m| has(m));
@@ -100,6 +129,13 @@ pub(super) fn destructive_action_on(os: HostOs, args: &Map<String, Value>) -> Op
         "delete" | "forward_delete" | "del" | "kpdelete" if has("ctrl") && has("option") => {
             Some("open system security controls")
         }
+        "backspace" | "delete" | "forward_delete" | "del" | "kpdelete"
+            if os == HostOs::MacOs && has("cmd") && has("shift") =>
+        {
+            Some("delete selected items")
+        }
+        "q" if linux && has("ctrl") && !has("cmd") => Some("quit the app"),
+        "l" if linux && has("ctrl") && has("option") => Some("lock the screen"),
         _ => None,
     }
 }

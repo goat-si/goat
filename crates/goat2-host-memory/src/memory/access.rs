@@ -8,6 +8,82 @@ use goat2_contracts::{MemoryAccessCeiling, MemoryScope, ThreadId, ThreadKind};
 
 use crate::api::{Caller, ErrorCode, SurfaceError};
 
+/// Authoritative 3-state session memory policy derived from host settings, incognito status,
+/// thread kind, and launch ceiling.
+///
+/// Unifies L1 frozen prompt injection, per-turn recall, MCP tool authorization, and post-run
+/// episodic extraction under one explicit state machine:
+/// - [`Self::Disabled`]: zero L1 injection, zero per-turn recall, zero MCP access, zero extraction.
+/// - [`Self::ReadOnly`]: L1 injection + per-turn recall + MCP read/search allowed; writes and
+///   post-run episodic extraction blocked (e.g. `ThreadKind::Worker` or explicit `Read` ceiling).
+/// - [`Self::ReadWrite`]: full read/recall + MCP write/forget + post-run episodic extraction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SessionMemoryPolicy {
+    Disabled,
+    ReadOnly,
+    ReadWrite,
+}
+
+impl SessionMemoryPolicy {
+    /// Resolves the 3-state policy from host `memory_enabled`, `incognito`, [`ThreadKind`], and
+    /// [`LaunchMemoryCeiling`].
+    pub fn resolve(
+        memory_enabled: bool,
+        incognito: bool,
+        kind: &ThreadKind,
+        ceiling: LaunchMemoryCeiling,
+    ) -> Self {
+        if !memory_enabled || incognito {
+            return Self::Disabled;
+        }
+        Self::from_resolved_ceiling(ceiling.resolve(true, kind))
+    }
+
+    /// Resolves the 3-state policy from an already-resolved [`MemoryAccessCeiling`].
+    pub fn from_ceiling(
+        memory_enabled: bool,
+        incognito: bool,
+        ceiling: MemoryAccessCeiling,
+    ) -> Self {
+        if !memory_enabled || incognito {
+            return Self::Disabled;
+        }
+        Self::from_resolved_ceiling(ceiling)
+    }
+
+    pub fn from_resolved_ceiling(ceiling: MemoryAccessCeiling) -> Self {
+        match ceiling {
+            MemoryAccessCeiling::None => Self::Disabled,
+            MemoryAccessCeiling::Read => Self::ReadOnly,
+            MemoryAccessCeiling::ReadWrite => Self::ReadWrite,
+        }
+    }
+
+    /// Converts back to the wire/storage [`MemoryAccessCeiling`].
+    pub fn to_ceiling(self) -> MemoryAccessCeiling {
+        match self {
+            Self::Disabled => MemoryAccessCeiling::None,
+            Self::ReadOnly => MemoryAccessCeiling::Read,
+            Self::ReadWrite => MemoryAccessCeiling::ReadWrite,
+        }
+    }
+
+    /// True when L1 injection, per-turn recall, and read-only memory queries are permitted.
+    pub fn allows_read(self) -> bool {
+        matches!(self, Self::ReadOnly | Self::ReadWrite)
+    }
+
+    /// True when memory writes (`memory.remember`, `memory.forget`) are permitted.
+    pub fn allows_write(self) -> bool {
+        matches!(self, Self::ReadWrite)
+    }
+
+    /// True when post-run episodic extraction and completed-session dream counting are permitted.
+    pub fn allows_extraction(self) -> bool {
+        matches!(self, Self::ReadWrite)
+    }
+}
+
 /// Authoritative launch-time ceiling captured by the host for a thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchMemoryCeiling {

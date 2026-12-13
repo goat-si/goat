@@ -159,6 +159,13 @@ pub fn prepare_desktop_input(
     if let Some(refused) = admission.refused.clone() {
         return Err(Box::new(refused));
     }
+    if let Some(refused) = crate::cua::desktop::guards::shortcuts::menubar_refusal(
+        method,
+        args,
+        bound.menubar_shortcuts.as_ref(),
+    ) {
+        return Err(Box::new(refused));
+    }
     note_admitted_input(bound, method, args, tracker);
     Ok(PreparedInput {
         forwarded: build_forwarded_input(

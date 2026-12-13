@@ -15,7 +15,118 @@ use goat2_contracts::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::api::{ErrorCode, SurfaceError};
+use crate::api::{CommandError, ErrorCode, Reason, SurfaceError, SurfaceResult, command_error};
+
+/// Enforce `allowedModelProviders` and map policy violations to a [`CommandError`].
+#[allow(clippy::result_large_err)] // discipline-allow: suppression-reason matches host command CommandError boundary
+pub fn check_provider_allowed_cmd(
+    providers: &goat2_host_engines::providers::Providers,
+    instance_id: &str,
+) -> Result<(), CommandError> {
+    providers
+        .check_model_provider_allowed(instance_id)
+        .map_err(|v| command_error(Reason::NotAllowed, v.message))
+}
+
+/// Validate that `instance_id` exists, is enabled, and is allowed by `allowedModelProviders`.
+#[allow(clippy::result_large_err)] // discipline-allow: suppression-reason matches host command CommandError boundary
+pub fn validate_provider_enabled_and_allowed_cmd(
+    providers: &goat2_host_engines::providers::Providers,
+    instance_id: &str,
+) -> Result<(), CommandError> {
+    providers
+        .validate_instance_enabled_and_allowed(instance_id)
+        .map_err(|(denied, msg)| {
+            command_error(
+                if denied {
+                    Reason::NotAllowed
+                } else {
+                    Reason::InvalidRequest
+                },
+                msg,
+            )
+        })
+}
+
+/// Enforce `allowedModelProviders` and map policy violations to a typed MCP [`SurfaceResult`].
+pub fn check_provider_allowed_surface(
+    providers: &goat2_host_engines::providers::Providers,
+    instance_id: &str,
+) -> Result<(), Box<SurfaceResult>> {
+    providers
+        .check_model_provider_allowed(instance_id)
+        .map_err(|v| {
+            Box::new(SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                goat2_host_engines::providers::ERR_MODEL_PROVIDER_NOT_ALLOWED,
+                v.message,
+                false,
+            ))
+        })
+}
+
+/// Normalized `(github_account_choice_patch, github_account_choices)` validated for `UpdateSettings`.
+pub type NormalizedGithubAccountSettings = (
+    Option<(String, Option<String>)>,
+    Option<BTreeMap<String, String>>,
+);
+
+/// Validate and normalize `githubAccountChoicePatch` / `githubAccountChoices` and optional
+/// `proactiveBot` fields for `ClientFrame::UpdateSettings`.
+#[allow(clippy::result_large_err)] // discipline-allow: suppression-reason matches host command CommandError boundary
+pub fn validate_update_settings_extras(
+    github_account_choices: Option<BTreeMap<String, String>>,
+    github_account_choice_patch: Option<BTreeMap<String, Option<String>>>,
+    proactive_bot: Option<&goat2_contracts::ProactiveBotSettings>,
+    normalize_host: impl Fn(&str) -> Option<String>,
+) -> Result<NormalizedGithubAccountSettings, CommandError> {
+    if github_account_choices.is_some() && github_account_choice_patch.is_some() {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "Choose one GitHub account update form.",
+        ));
+    }
+    let patch = if let Some(patch) = github_account_choice_patch {
+        if patch.len() != 1 {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "Choose exactly one GitHub account host.",
+            ));
+        }
+        let Some((host, login)) = patch.into_iter().next() else {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "Choose exactly one GitHub account host.",
+            ));
+        };
+        let host = normalize_host(&host)
+            .ok_or_else(|| command_error(Reason::InvalidRequest, "Invalid GitHub account host."))?;
+        Some((host, login))
+    } else {
+        None
+    };
+    let choices = if let Some(choices) = github_account_choices {
+        let mut normalized = BTreeMap::new();
+        for (host, login) in choices {
+            let host = normalize_host(&host).ok_or_else(|| {
+                command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
+            })?;
+            if normalized.insert(host, login).is_some() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "Duplicate GitHub account host.",
+                ));
+            }
+        }
+        Some(normalized)
+    } else {
+        None
+    };
+    if let Some(err) = proactive_bot.and_then(|p| p.validate().err()) {
+        return Err(command_error(Reason::InvalidRequest, err));
+    }
+    Ok((patch, choices))
+}
 
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
@@ -44,13 +155,14 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 32] = [
+pub const PERSON_ONLY_KEYS: [&str; 33] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "mcpServers",
     "goatBotAlerts",
     "notifications",
     "proactiveBot",
+    "allowedModelProviders",
     "keepAwakeWhileAgentsWork",
     "lanConnections",
     "directMode",
@@ -79,7 +191,7 @@ pub const PERSON_ONLY_KEYS: [&str; 32] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 53] = [
+pub const ALL_KNOWN_KEYS: [&str; 54] = [
     "pullRequestWatchPolicy",
     "githubAccountChoices",
     "computerUseEnabled",
@@ -133,6 +245,7 @@ pub const ALL_KNOWN_KEYS: [&str; 53] = [
     "remoteLiveAccess",
     "notifications",
     "proactiveBot",
+    "allowedModelProviders",
 ];
 
 /// Metadata describing one `HostSettings` field for CLI discovery and documentation.
@@ -145,7 +258,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 53] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 54] = [
     SettingDescriptor {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -464,6 +577,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 53] = [
         agent_writable: false,
         description: "Proactive bot activity harvesting, channel opt-ins, quiet hours folding, and morning briefing schedule.",
     },
+    SettingDescriptor {
+        key: "allowedModelProviders",
+        value_type: "string[]",
+        agent_writable: false,
+        description: "Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this host (empty allows all configured providers).",
+    },
 ];
 
 /// Returns static descriptors for every field defined on `HostSettings`.
@@ -493,6 +612,7 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "proactiveBot" => {
             "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only."
         }
+        "allowedModelProviders" => "Model provider allowlist policy is person-only.",
         "keepAwakeWhileAgentsWork" => "Machine sleep policy is person-only.",
         "lanConnections" | "directMode" => "Connections on this network are person-only.",
         "automaticRuntimeUpdates" | "automaticServerUpdates" => {
@@ -1156,8 +1276,72 @@ pub fn build_update_frame(
         remote_live_access: None,
         notifications: None,
         proactive_bot: None,
+        allowed_model_providers: None,
         machine: None,
     })
+}
+
+/// Builds a `ClientFrame::UpdateSettings` frame that updates only `textGenerationModelSelection`.
+pub fn text_generation_update_frame(
+    client_request_id: String,
+    selection: ModelSelection,
+) -> ClientFrame {
+    ClientFrame::UpdateSettings {
+        req_id: "mcp".to_owned(),
+        client_request_id,
+        goat_bot_alerts: None,
+        storage_cleanup: None,
+        worktree_cleanup: None,
+        snooze_presets: None,
+        snooze_limited_threads: None,
+        auto_resume_limited_threads: None,
+        sidebar_auto_settle_on_merge: None,
+        sidebar_auto_settle_keep_pull_requests: None,
+        keep_awake_while_agents_work: None,
+        lan_connections: None,
+        direct_mode: None,
+        automatic_runtime_updates: None,
+        automatic_server_updates: None,
+        computer_use_enabled: None,
+        cua_strict_input_guards: None,
+        final_confirm: None,
+        prompt_suggestions: None,
+        enable_agent_browser_access: None,
+        blocked_browser_hosts: None,
+        show_agent_cursor: None,
+        cursor_name_label: None,
+        cursor_window_border: None,
+        new_worktrees_start_from_origin: None,
+        text_generation_model_selection: Some(selection),
+        source_control_writing_style: None,
+        github_account_choices: None,
+        github_account_choice_patch: None,
+        pull_request_watch_policy: None,
+        source_control_custom_instructions: None,
+        follow_change_request_templates: None,
+        thread_title_instructions: None,
+        disabled_global_skills: None,
+        agent_tool_listing: None,
+        enable_agent_theme_writes: None,
+        mcp_lazy_start_servers: None,
+        mcp_eager_servers: None,
+        disabled_built_in_skills: None,
+        memory_enabled: None,
+        memory_sync_enabled: None,
+        memory_episodic_retention: None,
+        memory_dream_enabled: None,
+        memory_dream_require_l1_approval: None,
+        memory_dream_model: None,
+        memory_dream_authorized_providers: None,
+        memory_semantic_enabled: None,
+        automatic_git_fetch_interval: None,
+        provider_order: None,
+        remote_live_access: None,
+        notifications: None,
+        proactive_bot: None,
+        allowed_model_providers: None,
+        machine: None,
+    }
 }
 
 /// Parses a CLI string value for an agent-writable setting `key` into a validated
@@ -1323,6 +1507,13 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parsed.validate().map_err(|_| invalid_value_error(key))?;
             Ok(())
         }
+        "allowedModelProviders" => {
+            let raw: Vec<String> =
+                serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+            goat2_contracts::allowed_model_providers::clean(raw)
+                .map_err(|_| invalid_value_error(key))?;
+            Ok(())
+        }
         "cursorNameLabel" => {
             parse_cursor_name_label(key, value)?;
             Ok(())
@@ -1457,6 +1648,7 @@ pub fn build_human_update_frame(
     let mut remote_live_access = None;
     let mut notifications = None;
     let mut proactive_bot = None;
+    let mut allowed_model_providers = None;
 
     for (key, value) in patch {
         match key.as_str() {
@@ -1629,6 +1821,13 @@ pub fn build_human_update_frame(
                 parsed.validate().map_err(|_| invalid_value_error(key))?;
                 proactive_bot = Some(Box::new(parsed.normalized()));
             }
+            "allowedModelProviders" => {
+                let raw: Vec<String> =
+                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?;
+                let cleaned = goat2_contracts::allowed_model_providers::clean(raw)
+                    .map_err(|_| invalid_value_error(key))?;
+                allowed_model_providers = Some(Box::new(cleaned));
+            }
             "providerOrder" => {
                 provider_order = Some(parse_provider_order(key, value)?);
             }
@@ -1694,6 +1893,7 @@ pub fn build_human_update_frame(
         remote_live_access,
         notifications,
         proactive_bot,
+        allowed_model_providers,
         machine: None,
     })
 }
@@ -1896,7 +2096,8 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "blockedBrowserHosts"
             | "mcpServers"
             | "notifications"
-            | "proactiveBot" => {
+            | "proactiveBot"
+            | "allowedModelProviders" => {
                 serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
             }
             _ => unreachable!("is_known_key checked above"),

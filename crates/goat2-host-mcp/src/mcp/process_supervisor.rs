@@ -455,6 +455,21 @@ impl ServerEntry {
     }
 }
 
+fn publish_supervisor_event(server_name: &str, state: SupervisorState, reason: Option<String>) {
+    let mut payload = json!({ "state": state.as_str() });
+    if let Some(r) = reason {
+        payload["reason"] = json!(r);
+    }
+    super::events::global_mcp_event_bus().publish(super::events::McpEventInput {
+        server_name: server_name.to_owned(),
+        kind: super::events::McpEventKind::ServerStateChanged,
+        method: None,
+        uri: None,
+        payload,
+        at_ms: None,
+    });
+}
+
 /// Process-wide shared [`McpProcessSupervisor`] used by `goat2-host-mcp` and
 /// `goat2-host-mcp-dispatch` (`mcp_server.status` and live spawn/crash reporting).
 pub fn global_process_supervisor() -> &'static McpProcessSupervisor {
@@ -608,6 +623,8 @@ impl McpProcessSupervisor {
         entry.pid = pid;
         entry.last_activity = now;
         entry.failed_closed_reason = None;
+        drop(map);
+        publish_supervisor_event(&name, SupervisorState::Running, None);
         true
     }
 
@@ -637,8 +654,11 @@ impl McpProcessSupervisor {
         entry.in_flight_calls = 0;
         entry.active_subscriptions = 0;
         entry.last_activity = now;
-        entry.failed_closed_reason = Some(reason);
-        Some(entry.failed_closed_error(&name))
+        entry.failed_closed_reason = Some(reason.clone());
+        let err = entry.failed_closed_error(&name);
+        drop(map);
+        publish_supervisor_event(&name, SupervisorState::FailedClosed, Some(reason));
+        Some(err)
     }
 
     pub fn record_sandbox_failure(
@@ -729,6 +749,8 @@ impl McpProcessSupervisor {
         entry.state = SupervisorState::Stopped;
         entry.pid = None;
         entry.last_activity = now;
+        drop(map);
+        publish_supervisor_event(&name, SupervisorState::Stopped, None);
         true
     }
 
@@ -791,7 +813,11 @@ impl McpProcessSupervisor {
         if crashes >= self.cfg.max_restarts {
             entry.state = SupervisorState::Quarantined;
             entry.retry_after = None;
-            return CrashOutcome::Quarantined(entry.quarantined_error(&name, &self.cfg));
+            let err = entry.quarantined_error(&name, &self.cfg);
+            let reason = entry.last_exit_reason.clone();
+            drop(map);
+            publish_supervisor_event(&name, SupervisorState::Quarantined, reason);
+            return CrashOutcome::Quarantined(err);
         }
 
         let shift = u32::try_from(crashes.saturating_sub(1))
@@ -805,6 +831,9 @@ impl McpProcessSupervisor {
             .min(self.cfg.backoff_max);
         entry.state = SupervisorState::Crashed;
         entry.retry_after = Some(now + backoff);
+        let reason = entry.last_exit_reason.clone();
+        drop(map);
+        publish_supervisor_event(&name, SupervisorState::Crashed, reason);
 
         CrashOutcome::RestartAllowed {
             crashes_in_window: crashes,

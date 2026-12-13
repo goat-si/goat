@@ -38,6 +38,8 @@ pub struct Refusal {
     /// request wrote or sent anything, that the command dedupe lets a repeat run again
     /// (`core::commands::Refused`). A refusal made with [Refusal::new] is replayed.
     pub passing: bool,
+    /// Optional structured wire details forwarded to `CommandError::details`.
+    pub details: Option<serde_json::Value>,
 }
 
 impl Refusal {
@@ -46,7 +48,13 @@ impl Refusal {
             code,
             message: message.into(),
             passing: false,
+            details: None,
         }
+    }
+
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
     /// A refusal of a passing condition (the terminal UI holds the thread, a service is
@@ -72,10 +80,22 @@ pub struct InputAck {
 /// Queue edits (`input.changed`).
 #[derive(Debug, Clone)]
 pub enum QueueEdit {
-    Edit { input_id: InputId, text: String },
-    Cancel { input_id: InputId },
-    Reorder { input_ids: Vec<InputId> },
-    PromoteToSteer { input_id: InputId },
+    Edit {
+        input_id: InputId,
+        text: String,
+        expected_queue_revision: Option<u64>,
+    },
+    Cancel {
+        input_id: InputId,
+        expected_queue_revision: Option<u64>,
+    },
+    Reorder {
+        input_ids: Vec<InputId>,
+        expected_queue_revision: Option<u64>,
+    },
+    PromoteToSteer {
+        input_id: InputId,
+    },
 }
 
 /// A person's answer to an open request.
@@ -239,6 +259,11 @@ pub enum Msg {
         reply: Reply<CancelTaskOutcome>,
     },
     ResumeQueue(Reply<()>),
+    HoldQueue {
+        held: bool,
+        expected_queue_revision: Option<u64>,
+        reply: Reply<()>,
+    },
     /// `queued_run.start`: start this queued input now, alone, while the thread is stopped.
     /// Answered with the run once its run.started is written, or with none when the start waits
     /// or does not happen ([Actor::answer_queued_start]).
@@ -418,6 +443,7 @@ impl std::fmt::Debug for Msg {
             Msg::CancelTask { .. } => "cancel_task",
             Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
+            Msg::HoldQueue { .. } => "hold_queue",
             Msg::StartQueued(..) => "start_queued",
             Msg::Resolve(..) | Msg::ResolveEscalation(..) => "resolve",
             Msg::ResolveWithCeiling(..) => "resolve",

@@ -868,6 +868,60 @@ impl SlackChannelManager {
         Ok(updated)
     }
 
+    /// Updates the in-memory status of an enabled managed OAuth Slack connection (no BYOB
+    /// `app_token`) to track the shared managed bridge websocket state (#5818).
+    ///
+    /// Never overwrites `Disabled` or explicit `Error` states and never modifies BYOB Socket Mode
+    /// connections. Returns `true` when the status changed.
+    pub fn set_managed_transport_status(&self, connection_id: &str, connected: bool) -> bool {
+        if self
+            .has_secret(&app_token_secret_name(connection_id))
+            .unwrap_or(true)
+        {
+            return false;
+        }
+        let mut map = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(conn) = map.get_mut(connection_id) else {
+            return false;
+        };
+        if !conn.enabled
+            || matches!(
+                conn.status,
+                SlackConnectionStatus::Disabled | SlackConnectionStatus::Error
+            )
+        {
+            return false;
+        }
+        let next = if connected {
+            if matches!(
+                conn.status,
+                SlackConnectionStatus::Connecting | SlackConnectionStatus::Reconnecting
+            ) {
+                Some(SlackConnectionStatus::Connected)
+            } else {
+                None
+            }
+        } else if matches!(
+            conn.status,
+            SlackConnectionStatus::Connected | SlackConnectionStatus::Connecting
+        ) {
+            Some(SlackConnectionStatus::Reconnecting)
+        } else {
+            None
+        };
+        let Some(next_status) = next else {
+            return false;
+        };
+        conn.status = next_status;
+        if next_status == SlackConnectionStatus::Connected {
+            conn.last_error = None;
+        }
+        true
+    }
+
     fn record_delivery_error(
         &self,
         connection_id: &str,

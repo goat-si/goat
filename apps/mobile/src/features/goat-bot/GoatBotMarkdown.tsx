@@ -1,18 +1,25 @@
 import type { GoatBotReplyRepository } from "@goat2/client-runtime/goatBot";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
-import type { EnvironmentId } from "@goat2/contracts";
+import { ThreadId, type EnvironmentId } from "@goat2/contracts";
 import { lazy, memo, Suspense, useCallback, useMemo } from "react";
 import { Platform, View } from "react-native";
 
+import { FilePreviewGallery } from "../../components/FilePreviewGallery";
+import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
+import { createMarkdownMediaRenderer } from "../../components/markdown/markdownMediaRenderer";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { readMobileMediaConnection } from "../../lib/environmentMediaUri";
 import { markdownLinkIcon } from "../../lib/markdownLinkIcons";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
+import { markdownFileEmbedLabel, resolveMarkdownMediaPreview } from "../../lib/markdownMedia";
+import { messageImageGallery } from "../../lib/messageImageGallery";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import {
   type MarkdownLinkCustomization,
   SelectableMarkdownText,
 } from "../../native/SelectableMarkdownText";
+import { useMarkdownImageSource } from "../../native/useMarkdownImageSource";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells } from "../../state/threads";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
@@ -20,6 +27,8 @@ import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { splitLiveVisualBlocks } from "../threads/liveVisualBlocks";
 import { showGoatBotLinkActions } from "./goatBotLinkActions";
 import { openGoatBotFileLink } from "./goatBotFileLinks";
+import { hasGoatBotInlineMedia } from "./goatBotLiveVisuals";
+import { splitGoatBotMediaSegments } from "./goatBotMediaSegments";
 import { goatBotMarkdownLinkTarget } from "./goatBotMarkdownLinks";
 import { goatBotChangeRequestLinks } from "./goatBotChangeRequestText";
 
@@ -40,7 +49,10 @@ interface GoatBotMarkdownProps {
   readonly environmentId: EnvironmentId | null;
   /** The shown conversation's thread: a file link opens in its machine's file viewer. */
   readonly threadId?: string | null | undefined;
+  /** The shown conversation's workspace root, for workspace-relative and `~/` inline media paths. */
+  readonly workspaceRoot?: string | null | undefined;
   readonly onSelectThread: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => void;
+  readonly onPressMediaPreview?: ((source: FilePreviewSource) => void) | undefined;
   /** The reply is still arriving: an unclosed visual keeps drawing as its fence fills. */
   readonly streaming?: boolean | undefined;
   /** Names this reply's visuals, so each keeps its web view and measured height while the chat scrolls. */
@@ -139,8 +151,15 @@ function GoatBotMarkdownProse(props: GoatBotMarkdownProps) {
     },
     [labels, linkColor],
   );
-  const { environmentId, onSelectThread } = props;
+  const { environmentId, onPressMediaPreview, onSelectThread } = props;
   const conversationThreadId = props.threadId ?? null;
+  const typedThreadId = conversationThreadId ? ThreadId.make(conversationThreadId) : null;
+  const workspaceRoot = props.workspaceRoot ?? null;
+  const resolveImageSource = useMarkdownImageSource({
+    environmentId,
+    threadId: typedThreadId,
+    workspaceRoot,
+  });
   const openLink = useCallback(
     (href: string) => {
       const target = goatBotMarkdownLinkTarget(
@@ -162,6 +181,86 @@ function GoatBotMarkdownProse(props: GoatBotMarkdownProps) {
     },
     [conversationThreadId, environmentId, onSelectThread],
   );
+  const handlePressPreview = useCallback(
+    (source: FilePreviewSource) => {
+      onPressMediaPreview?.(source);
+    },
+    [onPressMediaPreview],
+  );
+  const renderImage = useMemo(
+    () =>
+      createMarkdownMediaRenderer({
+        environmentId,
+        threadId: typedThreadId,
+        workspaceRoot,
+        linkTextStyle: {
+          color: linkColor,
+          fontSize: bodyText.fontSize,
+          lineHeight: bodyText.lineHeight,
+        },
+        onOpenFileLink: openLink,
+        onPressPreview: handlePressPreview,
+      }),
+    [
+      bodyText.fontSize,
+      bodyText.lineHeight,
+      environmentId,
+      handlePressPreview,
+      linkColor,
+      openLink,
+      typedThreadId,
+      workspaceRoot,
+    ],
+  );
+  const fileEmbedLabel = useCallback(
+    (href: string, standalone: boolean) =>
+      environmentId === null
+        ? null
+        : markdownFileEmbedLabel(
+            href,
+            {
+              environmentId,
+              threadId: typedThreadId ?? undefined,
+              workspaceRoot,
+            },
+            standalone,
+          ),
+    [environmentId, typedThreadId, workspaceRoot],
+  );
+  const onImagePress = useCallback(
+    (href: string) => {
+      if (environmentId !== null && onPressMediaPreview !== undefined) {
+        const media = resolveMarkdownMediaPreview(href, {
+          environmentId,
+          threadId: typedThreadId ?? undefined,
+          workspaceRoot,
+          imageEmbed: true,
+          environmentConnection: readMobileMediaConnection(environmentId),
+        });
+        if (media?.kind === "image") {
+          onPressMediaPreview(media.source);
+          return;
+        }
+      }
+      openLink(href);
+    },
+    [environmentId, onPressMediaPreview, openLink, typedThreadId, workspaceRoot],
+  );
+  const galleryItems = useMemo(
+    () =>
+      environmentId !== null && hasGoatBotInlineMedia(text)
+        ? messageImageGallery(
+            { text },
+            {
+              environmentId,
+              threadId: typedThreadId ?? undefined,
+              workspaceRoot,
+              environmentConnection: readMobileMediaConnection(environmentId),
+            },
+          )
+        : [],
+    [environmentId, text, typedThreadId, workspaceRoot],
+  );
   const onLinkLongPress = useCallback(
     (href: string) => showGoatBotLinkActions(href, () => openLink(href)),
     [openLink],
@@ -177,12 +276,20 @@ function GoatBotMarkdownProse(props: GoatBotMarkdownProps) {
     }),
     [bodyText.fontSize, bodyText.lineHeight, color, styles.nativeTextStyle],
   );
-  const markdown = (
+  const mediaSegments = useMemo(
+    () => splitGoatBotMediaSegments(text, workspaceRoot),
+    [text, workspaceRoot],
+  );
+  const renderMarkdownBlock = (blockMarkdown: string) => (
     <SelectableMarkdownText
-      markdown={text}
+      markdown={blockMarkdown}
       preserveSoftBreaks
       selectable={props.selectable ?? true}
       textStyle={textStyle}
+      fileEmbedLabel={fileEmbedLabel}
+      renderImage={renderImage}
+      resolveImageSource={resolveImageSource}
+      onImagePress={onImagePress}
       onLinkPress={openLink}
       linkCustomization={linkCustomization}
       // iOS draws its own link menu, titled with the link's words: its first row names the address.
@@ -190,6 +297,34 @@ function GoatBotMarkdownProse(props: GoatBotMarkdownProps) {
       onLinkLongPress={onLinkLongPress}
     />
   );
+  const selectableMarkdown =
+    mediaSegments.length === 1 && mediaSegments[0]?.kind === "markdown" ? (
+      renderMarkdownBlock(mediaSegments[0].markdown)
+    ) : (
+      <View className="gap-2 self-stretch">
+        {mediaSegments.map((segment) =>
+          segment.kind === "media" ? (
+            <View key={`media:${segment.sourceOffset}:${segment.href}`} className="self-stretch">
+              {renderImage({
+                href: segment.href,
+                alt: segment.alt,
+                title: segment.title,
+              })}
+            </View>
+          ) : (
+            <View key={`prose:${segment.sourceOffset}`} className="self-stretch">
+              {renderMarkdownBlock(segment.markdown)}
+            </View>
+          ),
+        )}
+      </View>
+    );
+  const markdown =
+    galleryItems.length > 0 ? (
+      <FilePreviewGallery value={galleryItems}>{selectableMarkdown}</FilePreviewGallery>
+    ) : (
+      selectableMarkdown
+    );
   if (!props.failed) return markdown;
   // The status sits beside the text, never around it, so its links stay reachable.
   return (

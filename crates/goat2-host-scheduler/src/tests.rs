@@ -1438,6 +1438,129 @@ async fn unbound_task_picks_enabled_non_codex_provider_and_refuses_zero_provider
 }
 
 #[tokio::test]
+async fn fresh_headless_unbound_task_waits_for_providers_and_picks_ready_claude_over_missing_codex()
+{
+    use std::collections::BTreeMap;
+
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    // 1. Fresh headless host: codex is missing/disabled, claudeAgent is installed & ready.
+    //    No RefreshProviders command is ever sent before the scheduled task runs.
+    let dir1 = tempfile::tempdir().unwrap();
+    let (store1, _) = LaneAStore::open(dir1.path()).unwrap();
+    let fake_codex = FakeEngine::new(FakeScript {
+        auto_finish: true,
+        ..FakeScript::default()
+    });
+    let missing_codex_probe: goat2_contracts::ProviderProbeResult =
+        serde_json::from_value(serde_json::json!({
+            "installed": false,
+            "status": "disabled",
+            "auth": { "status": "unknown" },
+            "models": [],
+            "checkedAt": "2026-12-13T00:00:00Z"
+        }))
+        .unwrap();
+    fake_codex.set_probe(Ok(missing_codex_probe.clone()));
+
+    let fake_claude = FakeEngine::new(FakeScript {
+        auto_finish: true,
+        ..FakeScript::default()
+    });
+    let ready_claude_probe: goat2_contracts::ProviderProbeResult =
+        serde_json::from_value(serde_json::json!({
+            "installed": true,
+            "version": "1.0",
+            "status": "ready",
+            "auth": { "status": "authenticated" },
+            "models": [{ "slug": "claude-sonnet-4-6", "name": "Sonnet 4.6", "isCustom": false, "isDefault": true }],
+            "checkedAt": "2026-12-13T00:00:00Z"
+        }))
+        .unwrap();
+    fake_claude.set_probe(Ok(ready_claude_probe));
+
+    let host1 = Host::open_with_factories(
+        HostOptions::new(
+            dir1.path().to_path_buf(),
+            1,
+            "tok".into(),
+            dir1.path().display().to_string(),
+        ),
+        Arc::new(store1),
+        BTreeMap::from([
+            ("codex".to_owned(), Arc::new(fake_codex) as _),
+            ("claudeAgent".to_owned(), Arc::new(fake_claude) as _),
+        ]),
+        StallRecorder::open(dir1.path()).unwrap(),
+    )
+    .unwrap();
+    host1.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host1.start(&[]).await.unwrap();
+
+    let task1 = host1
+        .scheduled_tasks()
+        .create_task(base_interval_request("default", "Headless server job"))
+        .unwrap();
+    let outcome = host1
+        .scheduled_tasks()
+        .run_now(&host1, &task1.scheduled_task_id, None)
+        .await
+        .unwrap();
+    let card = host1
+        .store()
+        .card(&goat2_contracts::ThreadId::new(outcome.thread_id.clone()))
+        .unwrap();
+    assert_eq!(card.engine.provider_instance_id.as_str(), "claudeAgent");
+    assert_eq!(card.engine.model_selection.model, "claude-sonnet-4-6");
+    host1.shutdown().await;
+
+    // 2. Fresh headless host where ONLY missing/disabled codex is registered -> fails cleanly
+    //    without creating a thread.
+    let dir2 = tempfile::tempdir().unwrap();
+    let (store2, _) = LaneAStore::open(dir2.path()).unwrap();
+    let fake_codex_only = FakeEngine::new(FakeScript {
+        auto_finish: true,
+        ..FakeScript::default()
+    });
+    fake_codex_only.set_probe(Ok(missing_codex_probe));
+    let host2 = Host::open_with_factories(
+        HostOptions::new(
+            dir2.path().to_path_buf(),
+            1,
+            "tok".into(),
+            dir2.path().display().to_string(),
+        ),
+        Arc::new(store2),
+        BTreeMap::from([("codex".to_owned(), Arc::new(fake_codex_only) as _)]),
+        StallRecorder::open(dir2.path()).unwrap(),
+    )
+    .unwrap();
+    host2.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host2.start(&[]).await.unwrap();
+    let cards_before = host2.store().card_count();
+
+    let task2 = host2
+        .scheduled_tasks()
+        .create_task(base_interval_request("default", "Missing codex only job"))
+        .unwrap();
+    let err = host2
+        .scheduled_tasks()
+        .run_now(&host2, &task2.scheduled_task_id, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ScheduleError::InvalidRequest(_)), "{err:?}");
+    assert_eq!(
+        host2.store().card_count(),
+        cards_before,
+        "failed provider resolution must not create a thread"
+    );
+    host2.shutdown().await;
+}
+
+#[tokio::test]
 async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
     use std::time::{Duration, Instant};
 
@@ -1591,6 +1714,7 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
         machine: None,
         thread_id: bound_tid.clone(),
         input_id: task_b_input_id,
+        expected_queue_revision: None,
     })
     .await
     .unwrap();
@@ -1879,6 +2003,7 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
         machine: None,
         thread_id: bound_tid.clone(),
         input_id: in1,
+        expected_queue_revision: None,
     })
     .await
     .unwrap();
@@ -1900,6 +2025,7 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
         thread_id: bound_tid.clone(),
         input_id: in2,
         text: "Edited queued text".into(),
+        expected_queue_revision: None,
     })
     .await
     .unwrap();

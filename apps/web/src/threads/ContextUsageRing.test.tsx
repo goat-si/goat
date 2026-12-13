@@ -568,5 +568,64 @@ describe("U-17 composer usage threshold & 1-click recovery", () => {
       }),
     );
     expect(document.querySelectorAll("[data-status-banner-action]")).toHaveLength(0);
+    clearRendered();
+
+    // H-41 Reconnect Banner & ENOSPC disk-full banner: render explicit action buttons only when handlers are provided
+    const onReconnect = vi.fn();
+    const onOpenStorage = vi.fn();
+    const h41Items = [
+      ...deriveStatusBanners({ connection: "closed", everConnected: true, disconnectCount: 3 }),
+      ...deriveStatusBanners({ connection: "open", diskFull: true }),
+    ];
+    expect(h41Items.map((b) => b.kind)).toEqual(["host-crash", "disk-full"]);
+    expect(h41Items[0]?.detail).toContain("3");
+    render(
+      createElement(StatusBanners, {
+        items: h41Items,
+        onReconnect,
+        onOpenStorage,
+      }),
+    );
+    const reconnectBtn = document.querySelector<HTMLButtonElement>('[data-status-banner-action="reconnect"]');
+    const storageBtn = document.querySelector<HTMLButtonElement>('[data-status-banner-action="open-storage"]');
+    expect(reconnectBtn).not.toBeNull();
+    expect(storageBtn).not.toBeNull();
+    act(() => reconnectBtn!.click());
+    act(() => storageBtn!.click());
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(onOpenStorage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("PRD Part 2: 65% context fork pre-compaction action", () => {
+  it("hides pre-compact fork below 65% and shows interactive dialog button at >= 65%", () => {
+    const onPreCompactFork = vi.fn();
+    render(
+      createElement(ContextUsageRing, {
+        usage: { usedTokens: 64_000, maxTokens: 100_000 },
+        onPreCompactFork,
+      }),
+    );
+    const triggerBelow = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
+    act(() => triggerBelow!.click());
+    expect(document.querySelector("[data-context-precompact-fork-button]")).toBeNull();
+    expect(document.querySelector("[data-context-usage-popover]")?.getAttribute("role")).toBe("tooltip");
+    clearRendered();
+
+    render(
+      createElement(ContextUsageRing, {
+        usage: { usedTokens: 65_000, maxTokens: 100_000 },
+        onPreCompactFork,
+      }),
+    );
+    const triggerAt = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
+    act(() => triggerAt!.click());
+    const popover = document.querySelector("[data-context-usage-popover]");
+    expect(popover?.getAttribute("role")).toBe("dialog");
+    const forkBtn = document.querySelector<HTMLButtonElement>("[data-context-precompact-fork-button]");
+    expect(forkBtn).not.toBeNull();
+    expect(forkBtn?.textContent).toContain("Fork with checkpoint summary");
+    act(() => forkBtn!.click());
+    expect(onPreCompactFork).toHaveBeenCalledTimes(1);
   });
 });

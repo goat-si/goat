@@ -1022,6 +1022,26 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(as = "Option<bool>", optional)]
     pub background_wake: bool,
+    /// Wire-only. True while the thread's input queue is held (paused). Projected by `serve_card`
+    /// from the host's durable queue hold store; omitted when false and stripped by the store.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub queue_held: bool,
+    /// Wire-only. Monotonic queue revision for optimistic CAS (`expectedQueueRevision`). Projected
+    /// by `serve_card`; omitted when None and stripped by the store.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "u64")]
+    pub queue_revision: Option<u64>,
+    /// Wire-only. True when context usage is at or above the 65% pre-compaction context fork
+    /// threshold. Projected by `serve_card`; omitted when false and stripped by the store.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(as = "Option<bool>", optional)]
+    pub pre_compaction_recommended: bool,
 }
 
 /// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically. `v` is

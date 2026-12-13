@@ -1,0 +1,212 @@
+{
+  "$defs": {
+    "GenUiComputedOp": {
+      "description": "Closed deterministic pure operations for `computed` state bindings (zero eval).",
+      "enum": [
+        "count",
+        "sum",
+        "join",
+        "not",
+        "equals",
+        "gt",
+        "lt"
+      ],
+      "type": "string"
+    },
+    "GenUiConditionOp": {
+      "description": "Closed predicate operators for conditional state bindings.",
+      "enum": [
+        "truthy",
+        "falsy",
+        "equals",
+        "not_equals"
+      ],
+      "type": "string"
+    },
+    "GenUiStateValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Scalar value stored in local GenUI card state."
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "All 5 declarative GenUI state binding kinds.",
+  "oneOf": [
+    {
+      "description": "1. Two-way value binding between a node and a state key.",
+      "properties": {
+        "defaultValue": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiStateValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "const": "value",
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "stateKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "nodeId",
+        "stateKey"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "2. Conditional node visibility driven by a state predicate.",
+      "properties": {
+        "compareTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiStateValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "const": "visibility",
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/GenUiConditionOp"
+        },
+        "stateKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "nodeId",
+        "stateKey",
+        "op"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "3. Conditional disabled state for an interactive control.",
+      "properties": {
+        "compareTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiStateValue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "const": "disabled",
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/GenUiConditionOp"
+        },
+        "stateKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "nodeId",
+        "stateKey",
+        "op"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "4. Safe plain-text template interpolation (`{{key}}`) into a display node.",
+      "properties": {
+        "kind": {
+          "const": "text_template",
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "template": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "nodeId",
+        "template"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "5. Pure deterministic derived state value computed from source state keys.",
+      "properties": {
+        "kind": {
+          "const": "computed",
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/GenUiComputedOp"
+        },
+        "separator": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceKeys": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "targetKey": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "targetKey",
+        "op",
+        "sourceKeys"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "GenUiStateBinding"
+}

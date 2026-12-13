@@ -9,6 +9,7 @@ use tokio::sync::{broadcast, mpsc};
 use super::super::client::{HcClient, HcError, StreamEvent};
 use super::super::frame;
 use super::super::history::BoundedHistory;
+use super::super::lease::LeaseClock;
 use super::{
     ATTACH_HISTORY_LINES, Attached, AttachedState, CREDIT_BATCH, LIVE_EVENTS, Owner, Registry,
     SuspendPolicy, TerminalError, TerminalEvent,
@@ -28,6 +29,8 @@ pub(super) struct AttachTask {
     pub(super) history_lines: usize,
     pub(super) history_bytes: usize,
     pub(super) suspend_policy: Arc<SuspendPolicy>,
+    pub(super) lease_clock: Arc<dyn LeaseClock>,
+    pub(super) lease_epoch_seed: u64,
 }
 
 pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
@@ -69,6 +72,20 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         .and_then(|c| u32::try_from(c).ok())
         .ok_or_else(|| HcError::Protocol(format!("attach reply without a channel: {reply}")))?;
     let stream = t.client.open_stream(channel);
+    let control = {
+        let mut registry = t
+            .registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let control = registry.control_for(&t.address, t.lease_epoch_seed);
+        // Reset streaming OSC parser state on a fresh attach while preserving monotonic lease epochs.
+        control
+            .program_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .reset_parser();
+        control
+    };
     let attached = Arc::new_cyclic(|me| Attached {
         id: t.epoch,
         me: me.clone(),
@@ -93,6 +110,8 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         }),
         events: broadcast::channel(LIVE_EVENTS).0,
         resize_order: tokio::sync::Mutex::new(()),
+        control,
+        lease_clock: t.lease_clock.clone(),
     });
     {
         let mut registry = t
@@ -157,12 +176,25 @@ async fn pump(
                     let start = state.history.position();
                     state.history.append(&bytes);
                     let end = state.history.position();
+                    let program_state_change = {
+                        let mut ps = attached
+                            .control
+                            .program_state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        ps.feed_bytes(&bytes).then(|| ps.effective_status())
+                    };
                     let _ = attached.events.send(TerminalEvent::Output {
                         epoch: state.epoch,
                         start,
                         end,
                         data: Arc::new(bytes),
                     });
+                    if let Some(effective) = program_state_change {
+                        let _ = attached
+                            .events
+                            .send(TerminalEvent::ProgramStateChanged { state: effective });
+                    }
                     // Output into a terminal nobody watches restarts its idle time.
                     attached.touch_and_arm(&mut state);
                 }
@@ -284,6 +316,32 @@ pub(super) async fn watch_labels(
                     if let Some(ended) = ended {
                         ended.restart_seen.store(true, Ordering::Release);
                         let _ = ended.events.send(TerminalEvent::Restarted);
+                    }
+                }
+                Some("event") if params["type"] == "status" => {
+                    let attached = params["terminal"].as_str().and_then(|address| {
+                        registry
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .attached
+                            .get(address)
+                            .cloned()
+                    });
+                    if let Some(attached) = attached {
+                        let changed = {
+                            let mut ps = attached
+                                .control
+                                .program_state
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            ps.apply_hc_status_event(&params["data"])
+                                .then(|| ps.effective_status())
+                        };
+                        if let Some(effective) = changed {
+                            let _ = attached
+                                .events
+                                .send(TerminalEvent::ProgramStateChanged { state: effective });
+                        }
                     }
                 }
                 Some("event") if params["type"] == "finished" => {

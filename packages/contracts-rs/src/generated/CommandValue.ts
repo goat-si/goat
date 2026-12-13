@@ -90,6 +90,7 @@ import type { ModelSelection } from "./ModelSelection.ts";
 import type { OpenCodexSyncResult } from "./OpenCodexSyncResult.ts";
 import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { PoolPrimaryResult } from "./PoolPrimaryResult.ts";
+import type { PreCompactForkResult } from "./PreCompactForkResult.ts";
 import type { ProactiveActionResult } from "./ProactiveActionResult.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCloneActionResult } from "./ProjectCloneActionResult.ts";
@@ -144,7 +145,9 @@ import type { ThreadGroupDeleteResult } from "./ThreadGroupDeleteResult.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadLocation } from "./ThreadLocation.ts";
 import type { ThreadPullRequestStatus } from "./ThreadPullRequestStatus.ts";
+import type { ThreadQueueSnapshot } from "./ThreadQueueSnapshot.ts";
 import type { ThreadSearchResults } from "./ThreadSearchResults.ts";
+import type { ThreadSideChatCreateResult } from "./ThreadSideChatCreateResult.ts";
 import type { ThreadWorkspaceRestoreResult } from "./ThreadWorkspaceRestoreResult.ts";
 import type { ThreadWorkspaceStatus } from "./ThreadWorkspaceStatus.ts";
 import type { TurnItem } from "./TurnItem.ts";
@@ -690,4 +693,18 @@ threadGroupDeleted?: ThreadGroupDeleteResult,
 /**
  * Result of `orchestration_change` force_stop.
  */
-forceStop?: ThreadForceStopResult, };
+forceStop?: ThreadForceStopResult,
+/**
+ * Result of queued-turn RPCs (`hold_queue`, `list_queued`, `edit_queued`,
+ * `cancel_queued`, `reorder_queued`, `resume_queue`): queue items, hold flag, and
+ * monotonic `queueRevision`.
+ */
+queueState?: ThreadQueueSnapshot,
+/**
+ * Result of `create_side_chat` / `thread.side_chat.create`.
+ */
+sideChat?: ThreadSideChatCreateResult,
+/**
+ * Result of `pre_compact_fork` / `thread.pre_compact_fork`.
+ */
+preCompactFork?: PreCompactForkResult, };

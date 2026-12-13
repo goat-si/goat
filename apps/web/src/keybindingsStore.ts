@@ -433,15 +433,6 @@ export function subscribeKeybindingsConfigPath(
   };
 }
 
-/** React hook returning the active host keybindings.json path when connected, or null when local-only. */
-export function useKeybindingsConfigPath(): string | null {
-  return useSyncExternalStore(
-    subscribeKeybindingsConfigPath,
-    getKeybindingsConfigPath,
-    getKeybindingsConfigPath,
-  );
-}
-
 /** True once this browser profile's rules were moved to (or found already kept by) a host. */
 export function isKeybindingsHostMoved(): boolean {
   if (typeof localStorage === "undefined") return true;

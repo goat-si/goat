@@ -53,7 +53,7 @@ import type { ProviderSkillSourceKind } from "../lib/providerSkills.ts";
 import type {
   ServerProviderSkill,
   ServerProviderSlashCommand,
-} from "../../../../packages/contracts/src/server.ts";
+} from "@goat2/contracts";
 import { useGoat2BrowserTabsStore, type Goat2BrowserTab } from "../previewStateStore.ts";
 import { useClientSettings } from "../hooks/useSettings.ts";
 import { __resetGlobalSkillsFeedForTests } from "../globalSkillsFeed.ts";

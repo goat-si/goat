@@ -7,7 +7,7 @@ import { View } from "react-native";
 
 import { goatBotChangeRequestContext } from "./goatBotChangeRequestText";
 import { GoatBotCollapsibleBubble } from "./GoatBotCollapsibleBubble";
-import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
+import { hasGoatBotInlineMedia, hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
 import { GoatBotCard } from "./GoatBotMessageParts";
 import { GoatBotTableCard } from "./GoatBotTableCard";
 import {
@@ -64,7 +64,7 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
     return (
       <GoatBotCard
         groupPosition={props.groupPosition}
-        wide={hasGoatBotLiveVisual(props.text)}
+        wide={hasGoatBotLiveVisual(props.text) || hasGoatBotInlineMedia(props.text)}
         actionsText={props.messageActions ? plainWords(props.text) : undefined}
       >
         {props.collapsible ? (
@@ -108,7 +108,10 @@ export const GoatBotReplyCards = memo(function GoatBotReplyCards(props: {
           <GoatBotCard
             key={keys[index]}
             groupPosition={props.groupPosition}
-            wide={hasGoatBotLiveVisual(goatBotReplyPartSource(part))}
+            wide={
+              hasGoatBotLiveVisual(goatBotReplyPartSource(part)) ||
+              hasGoatBotInlineMedia(goatBotReplyPartSource(part))
+            }
             actionsText={props.messageActions ? plainWords(goatBotReplyPartSource(part)) : undefined}
           >
             {prose}

@@ -4,7 +4,7 @@ import type { ThreadId } from "./ThreadId.ts";
 
 /**
  * `thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process, on this
- * machine (a thread on another machine: `thread.interrupt` with `stopCascade` and `host`). With `runId`
- * only that run is stopped: a thread already on another run answers `already_stopped`, untouched.
+ * machine or on a remote Pen-linked machine (`host`). With `runId` only that run is stopped: a thread
+ * already on another run answers `already_stopped`, untouched.
  */
-export type ThreadForceStopInput = { threadId: ThreadId, runId?: RunId, reason?: string, clientRequestId?: string, };
+export type ThreadForceStopInput = { threadId: ThreadId, host?: string, runId?: RunId, reason?: string, clientRequestId?: string, };

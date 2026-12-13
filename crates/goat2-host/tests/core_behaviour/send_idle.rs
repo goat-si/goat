@@ -273,6 +273,7 @@ async fn a_reorder_that_puts_another_input_first_withdraws_the_start() {
             client_request_id: "reorder-3".into(),
             thread_id: id.clone(),
             input_ids: vec![b.clone(), a.clone()],
+            expected_queue_revision: None,
         })
         .await
         .unwrap();
@@ -390,6 +391,7 @@ async fn reordering_the_waiting_rows_keeps_the_starting_input_first() {
             client_request_id: "rows-4".into(),
             thread_id: id.clone(),
             input_ids: vec![c.clone(), b.clone()],
+            expected_queue_revision: None,
         })
         .await
         .unwrap();

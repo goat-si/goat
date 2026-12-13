@@ -104,6 +104,23 @@ async fn queue_write(
     queue_effect(host, &card, call, &|k| mcp_command_key(caller, path, k)).await
 }
 
+pub(super) async fn handle_queue_hold(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    match serde_json::from_value::<QueueHoldArgs>(args) {
+        Ok(args) => {
+            let thread = args.thread_id.clone();
+            queue_write(
+                host,
+                caller,
+                "queue.hold",
+                thread,
+                RemoteQueueCall::Hold(args),
+            )
+            .await
+        }
+        Err(err) => invalid_params(err.to_string()),
+    }
+}
+
 pub(super) async fn handle_queue_edit(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     match serde_json::from_value::<QueueEditArgs>(args) {
         Ok(args) if args.text.trim().is_empty() => invalid_params("text must not be empty."),

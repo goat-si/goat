@@ -220,6 +220,42 @@ pub trait DiscordApiClient: Send + Sync {
         file: &DiscordOutboundFile,
     ) -> SendOutcome;
 
+    async fn ack_interaction_deferred(
+        &self,
+        _interaction_id: &str,
+        _interaction_token: &str,
+        _ephemeral: bool,
+    ) -> Result<(), DiscordRestError> {
+        Ok(())
+    }
+
+    async fn edit_interaction_original(
+        &self,
+        _application_id: &str,
+        _interaction_token: &str,
+        _content: &str,
+    ) -> SendOutcome {
+        SendOutcome::Permanent {
+            status: 501,
+            code: None,
+            message: "interaction edit unsupported".into(),
+        }
+    }
+
+    async fn send_interaction_followup(
+        &self,
+        _application_id: &str,
+        _interaction_token: &str,
+        _content: &str,
+        _ephemeral: bool,
+    ) -> SendOutcome {
+        SendOutcome::Permanent {
+            status: 501,
+            code: None,
+            message: "interaction followup unsupported".into(),
+        }
+    }
+
     async fn trigger_typing(
         &self,
         token: &SecretToken,
@@ -245,9 +281,9 @@ pub trait DiscordApiClient: Send + Sync {
 
 /// Native Discord REST v10 HTTP client.
 pub struct DiscordRestClient {
-    http: reqwest::Client,
-    base_url: String,
-    rate_limiter: Arc<DiscordRateLimiter>,
+    pub(super) http: reqwest::Client,
+    pub(super) base_url: String,
+    pub(super) rate_limiter: Arc<DiscordRateLimiter>,
 }
 
 impl DiscordRestClient {
@@ -348,7 +384,7 @@ impl DiscordRestClient {
         serde_json::from_str(&body).map_err(|err| DiscordRestError::Parse(err.to_string()))
     }
 
-    async fn classify_send_response(
+    pub(super) async fn classify_send_response(
         &self,
         route_key: &str,
         result: Result<reqwest::Response, reqwest::Error>,
@@ -656,6 +692,21 @@ impl DiscordApiClient for DiscordRestClient {
             };
         };
 
+        if let Err(err) =
+            goat2_host_secrets::check_outbound_upload_bytes(Some(&file.filename), &file.bytes)
+                .and_then(|()| {
+                    content
+                        .map(goat2_host_secrets::check_outbound_upload_text)
+                        .unwrap_or(Ok(()))
+                })
+        {
+            return SendOutcome::Permanent {
+                status: 400,
+                code: None,
+                message: err.to_string(),
+            };
+        }
+
         let payload_json = build_file_payload_json(content, reply_to_message_id, &file.filename);
         let multipart = build_multipart_form_data(
             &[MultipartField {
@@ -691,53 +742,39 @@ impl DiscordApiClient for DiscordRestClient {
         content: Option<&str>,
         file: &DiscordOutboundFile,
     ) -> SendOutcome {
-        let app_id = match validate_path_segment("application_id", application_id) {
-            Ok(id) => id,
-            Err(err) => {
-                return SendOutcome::Permanent {
-                    status: 400,
-                    code: None,
-                    message: err.to_string(),
-                };
-            }
-        };
-        let token = match validate_path_segment("interaction_token", interaction_token) {
-            Ok(tok) => tok,
-            Err(err) => {
-                return SendOutcome::Permanent {
-                    status: 400,
-                    code: None,
-                    message: err.to_string(),
-                };
-            }
-        };
+        self.send_interaction_file_impl(application_id, interaction_token, content, file)
+            .await
+    }
 
-        let payload_json = build_file_payload_json(content, None, &file.filename);
-        let multipart = build_multipart_form_data(
-            &[MultipartField {
-                name: "payload_json",
-                value: &payload_json,
-            }],
-            &[MultipartFile {
-                field_name: "files[0]",
-                filename: &file.filename,
-                content_type: &file.content_type,
-                bytes: &file.bytes,
-            }],
-        );
+    async fn ack_interaction_deferred(
+        &self,
+        interaction_id: &str,
+        interaction_token: &str,
+        ephemeral: bool,
+    ) -> Result<(), DiscordRestError> {
+        self.ack_interaction_deferred_impl(interaction_id, interaction_token, ephemeral)
+            .await
+    }
 
-        // Token-free direct upload to Discord's scoped interaction webhook endpoint (zero bot token).
-        let route_key = format!("POST /webhooks/{app_id}/interaction");
-        self.rate_limiter.acquire(&route_key).await;
-        let url = format!("{}/webhooks/{app_id}/{token}", self.base_url);
-        let result = self
-            .http
-            .post(&url)
-            .header(CONTENT_TYPE, multipart.content_type)
-            .body(multipart.bytes)
-            .send()
-            .await;
-        self.classify_send_response(&route_key, result).await
+    async fn edit_interaction_original(
+        &self,
+        application_id: &str,
+        interaction_token: &str,
+        content: &str,
+    ) -> SendOutcome {
+        self.edit_interaction_original_impl(application_id, interaction_token, content)
+            .await
+    }
+
+    async fn send_interaction_followup(
+        &self,
+        application_id: &str,
+        interaction_token: &str,
+        content: &str,
+        ephemeral: bool,
+    ) -> SendOutcome {
+        self.send_interaction_followup_impl(application_id, interaction_token, content, ephemeral)
+            .await
     }
 
     async fn trigger_typing(
@@ -823,7 +860,7 @@ impl DiscordApiClient for DiscordRestClient {
 }
 
 impl DiscordRestClient {
-    async fn handle_empty_response(
+    pub(super) async fn handle_empty_response(
         &self,
         route_key: &str,
         resp: reqwest::Response,
@@ -860,7 +897,7 @@ impl DiscordRestClient {
     }
 }
 
-fn build_file_payload_json(
+pub(super) fn build_file_payload_json(
     content: Option<&str>,
     reply_to_message_id: Option<&str>,
     filename: &str,
@@ -881,12 +918,18 @@ fn build_file_payload_json(
     obj.to_string()
 }
 
-fn validate_path_segment<'a>(label: &str, raw: &'a str) -> Result<&'a str, DiscordRestError> {
+pub(super) fn validate_path_segment<'a>(
+    label: &str,
+    raw: &'a str,
+) -> Result<&'a str, DiscordRestError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || trimmed.contains("..")
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains('%')
         || trimmed.chars().any(char::is_whitespace)
     {
         return Err(DiscordRestError::InvalidSegment(label.to_owned()));

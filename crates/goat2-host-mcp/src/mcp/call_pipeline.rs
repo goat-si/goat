@@ -70,6 +70,11 @@ impl Service {
         };
         if code_run::current_active_code_cell().is_some()
             && (path.ends_with(".wait")
+                || (path == "mcp.events"
+                    && args
+                        .get("waitMs")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|ms| ms > 0))
                 || (matches!(path, "task.create" | "thread.start")
                     && args
                         .get("mode")
@@ -108,10 +113,16 @@ impl Service {
             };
             return invalid(e, message);
         }
+        if let Some(error) = safety_gate::enforce_mcp_call_safety_gate(&args) {
+            return error;
+        }
         if let Some(error) = decode::validate_decoding(path, args.clone(), e) {
             return error;
         }
         if let Some(error) = validate::validate_args(path, args.clone(), e) {
+            return error;
+        }
+        if let Some(error) = outbound_upload_guard::check_mcp_call_outbound_upload(path, &args) {
             return error;
         }
         let caller = match resolved_caller {

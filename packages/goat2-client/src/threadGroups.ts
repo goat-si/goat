@@ -3,9 +3,19 @@ import type { ClientFrame, HostFrame, OrchestrationRequest, ThreadCard, ThreadCa
 export type ThreadGroupsFrame = Extract<HostFrame, { type: "thread_groups" }>;
 export type OrchestrationCommand = Omit<Extract<ClientFrame, { type: "orchestration_change" }>, "reqId" | "clientRequestId">;
 
-/** Ignore a snapshot from an old subscription after reconnecting. */
+/** Ignore a snapshot from an old subscription after reconnecting; merge paginated pages cleanly. */
 export function applyThreadGroupsFrame(groups: readonly ThreadGroup[], subId: string, frame: ThreadGroupsFrame): readonly ThreadGroup[] {
-  return frame.subId === subId ? frame.groups : groups;
+  if (frame.subId !== subId) return groups;
+  if (!frame.cursor) return frame.groups;
+  const seen = new Set(groups.map((g) => g.groupId));
+  const merged = [...groups];
+  for (const g of frame.groups) {
+    if (!seen.has(g.groupId)) {
+      seen.add(g.groupId);
+      merged.push(g);
+    }
+  }
+  return merged;
 }
 
 export function orchestrationChangeCommand(request: OrchestrationRequest): OrchestrationCommand {

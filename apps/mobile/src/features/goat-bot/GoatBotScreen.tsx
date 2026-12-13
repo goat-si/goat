@@ -43,6 +43,7 @@ import {
   Platform,
   Pressable,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import {
@@ -57,6 +58,10 @@ import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
+import {
+  MarkdownImageAvailableWidthContext,
+  ThreadMediaVisibleContext,
+} from "../../components/markdown/markdownMediaContext";
 import type { GoatThreadFeedHandle } from "../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx";
 import { part12Flags } from "../../perf/part12Flags";
 import { goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
@@ -127,7 +132,10 @@ import {
 import { useGoatBotNewBelow } from "./useGoatBotNewBelow";
 import { useGoatBotEarlierHistory } from "./useGoatBotEarlierHistory";
 import { useGoatBotHistoryControls } from "./useGoatBotHistoryControls";
-import { ThreadFeedLoadEarlierControl } from "../threads/ThreadFeedLoadEarlierControl";
+import {
+  conversationStartLoaded,
+  ThreadFeedLoadEarlierControl,
+} from "../threads/ThreadFeedLoadEarlierControl";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
 import { goatBotChatRows, goatBotRenderKey } from "./goatBotChatRows";
 import { useDuoBottomBarInset } from "../../native/native-layout-metrics";
@@ -484,8 +492,19 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     controls: historyControls,
     threadKey: sweepStatusKey,
     itemCount: unread.items.length,
+    topInset: feedTopOverlayOffset,
   });
   const earlierHistoryScroll = earlierHistory.onScroll;
+  // While earlier history remains, the top edge keeps loading it; a pull refreshes only once the
+  // conversation's start is loaded.
+  const effectivePullRefresh = conversationStartLoaded(historyControls) ? pullRefresh : null;
+  // Native thread feed lacks scrolling header/top-edge pagination: release to RN once earlier history exists.
+  const hasEarlierHistory =
+    historyControls !== undefined &&
+    (historyControls.hasMoreHistory || historyControls.loading || historyControls.error !== null);
+  if (feedBotNative && hasEarlierHistory && nativeFeedReleasedFor !== sweepStatusKey) {
+    setNativeFeedReleasedFor(sweepStatusKey);
+  }
   // Find in chat: the header button, Cmd+F while the chat is on screen, and the bar over the feed.
   const findKey =
     session.historyEnvironmentId && session.threadId
@@ -514,14 +533,35 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const onSomethingElse = useCallback((target: GoatBotAnswerTarget | null) => {
     composerPaneRef.current?.startAnswering(target);
   }, []);
+  const { onDiscardInput } = session;
+  const onEditFailedInput = useCallback(
+    (key: string, failedText: string) => {
+      if (composerPaneRef.current?.draft(failedText)) {
+        onDiscardInput(key);
+      }
+    },
+    [onDiscardInput],
+  );
   const eventsKey = events.key;
+  const workspaceRoot =
+    session.chatShell?.worktreePath?.trim() ||
+    session.chatShell?.source?.effectiveCwd?.trim() ||
+    (session.chatShell?.projectId?.startsWith("goat2-folder:")
+      ? session.chatShell.projectId.slice("goat2-folder:".length).trim() || null
+      : null);
+  const { width: windowWidth } = useWindowDimensions();
+  const [feedWidth, setFeedWidth] = useState(0);
+  const markdownImageAvailableWidth = Math.max(
+    0,
+    (feedWidth > 0 ? feedWidth : windowWidth) - GOAT_BOT_LIST_PADDING * 2 - 28,
+  );
   // Which replies are still arriving, as a value that changes when that does, never per token.
   const streamingKey = [...session.streamingReplyIds].join("\n");
   const streaming = useMemo(() => new Set(streamingKey.split("\n")), [streamingKey]);
   const focusDivider = unread.focusDivider;
   const listExtraData = useMemo(
-    () => ({ accent, eventsKey, focusDivider, streamingKey }),
-    [accent, eventsKey, focusDivider, streamingKey],
+    () => ({ accent, eventsKey, focusDivider, streamingKey, workspaceRoot }),
+    [accent, eventsKey, focusDivider, streamingKey, workspaceRoot],
   );
   const renderItem = useCallback(
     ({ item }: { item: GoatBotChatItem }) => {
@@ -536,12 +576,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onSend={onAnswer}
           onSomethingElse={onSomethingElse}
           onRetry={session.onRetryInput}
+          onEdit={onEditFailedInput}
           onDiscard={session.onDiscardInput}
           onSelectThread={onSelectThread}
           resolveProposal={session.resolveProposal}
           onOpenEvent={onOpenEvent}
           environmentId={session.historyEnvironmentId}
           threadId={session.threadId}
+          workspaceRoot={workspaceRoot}
           botName={title}
           botEmoji={botEmoji}
           accent={accent}
@@ -560,12 +602,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       onAnswer,
       onSomethingElse,
       session.onRetryInput,
+      onEditFailedInput,
       session.onDiscardInput,
       onSelectThread,
       onOpenEvent,
       session.resolveProposal,
       session.historyEnvironmentId,
       session.threadId,
+      workspaceRoot,
       title,
       botEmoji,
       accent,
@@ -696,7 +740,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     [measureList],
   );
   const handleFeedLayout = useCallback(
-    (event: LayoutChangeEvent) => measureList({ viewportHeight: event.nativeEvent.layout.height }),
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (width > 0) setFeedWidth(width);
+      measureList({ viewportHeight: height });
+    },
     [measureList],
   );
   const handleFooterLayout = useCallback(
@@ -755,7 +803,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // native feed, which shows it instead whenever the chat cannot use the native one (module not linked, rows only
   // the RN list draws).
   const nativeBotFeed = (rnFeed: ReactElement) =>
-    !feedBotNative || !goatBotNativeFeedViewAvailable() || alertOpened || props.attentionRequest !== undefined ? (
+    !feedBotNative ||
+    !goatBotNativeFeedViewAvailable() ||
+    alertOpened ||
+    props.attentionRequest !== undefined ||
+    nativeFeedReleasedFor === sweepStatusKey ||
+    hasEarlierHistory ? (
       rnFeed
     ) : (
       <Suspense fallback={null}>
@@ -993,14 +1046,16 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onTouchEnd={onFeedTouchEnd}
           onTouchCancel={onFeedTouchCancel}
         >
-          {nativeBotFeed(
-            <LegendList
+          <ThreadMediaVisibleContext value={props.visible && props.foreground !== false}>
+            <MarkdownImageAvailableWidthContext value={markdownImageAvailableWidth}>
+              {nativeBotFeed(
+                <LegendList
               renderScrollComponent={NativeScrollView}
-              {...(pullRefresh
+              alwaysBounceVertical
+              {...(effectivePullRefresh
                 ? {
-                    refreshing: pullRefresh.refreshing,
-                    onRefresh: pullRefresh.onRefresh,
-                    alwaysBounceVertical: true,
+                    refreshing: effectivePullRefresh.refreshing,
+                    onRefresh: effectivePullRefresh.onRefresh,
                   }
                 : {})}
               // Bot rows hold stateful disclosures, approvals, and media; keep remount-on-reuse explicit to silence LegendList's default warning.
@@ -1043,9 +1098,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               onLayout={handleFeedLayout}
               ListEmptyComponent={listEmptyComponent}
               ListHeaderComponent={listHeader}
-              ListFooterComponent={listFooterComponent}
-            />,
-          )}
+                  ListFooterComponent={listFooterComponent}
+                />,
+              )}
+            </MarkdownImageAvailableWidthContext>
+          </ThreadMediaVisibleContext>
           {unread.pill !== null ? (
             <View
               pointerEvents="box-none"
