@@ -12,7 +12,9 @@ pub mod history;
 pub mod lease;
 pub mod osc7501;
 pub mod paths;
+pub mod pty_handoff;
 pub mod service;
+pub mod ssh_master;
 pub mod tui;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

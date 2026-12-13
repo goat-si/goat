@@ -29948,6 +29948,16 @@
       ],
       "type": "object"
     },
+    "TerminalWireStatus": {
+      "description": "Lifecycle of one terminal, as the host tells a subscriber. Distinct from the output stream.",
+      "enum": [
+        "starting",
+        "running",
+        "exited",
+        "error"
+      ],
+      "type": "string"
+    },
     "ThreadCapabilities": {
       "description": "v1 `OrchestrationV2ThreadCapabilities`.",
       "properties": {
@@ -38111,6 +38121,78 @@
         "terminalId",
         "cols",
         "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The terminal's lifecycle (`terminal_status`). Sent when a subscription starts and again\nwhen that attach ends. Output frames stay `terminal_output`.",
+      "properties": {
+        "exitCode": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "live": {
+          "type": "boolean"
+        },
+        "signal": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/TerminalWireStatus"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "status",
+        "live"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The subscription continued an existing attach (`terminal_resume`). `resumed` is false\nwhen this view did not already hold that attach's cursor.",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/TerminalCursor"
+        },
+        "resumed": {
+          "type": "boolean"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_resume",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cursor",
+        "resumed"
       ],
       "type": "object"
     },

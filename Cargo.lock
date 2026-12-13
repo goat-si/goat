@@ -2752,6 +2752,7 @@ dependencies = [
  "goat2-engine-api",
  "goat2-host-engines",
  "goat2-host-kit",
+ "goat2-mesh",
  "goat2-secret-redaction",
  "libc",
  "serde",

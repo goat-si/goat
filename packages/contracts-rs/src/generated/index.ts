@@ -1297,6 +1297,7 @@ export type * from "./TerminalCursor.ts";
 export type * from "./TerminalExitReason.ts";
 export type * from "./TerminalStatusQuality.ts";
 export type * from "./TerminalSummary.ts";
+export type * from "./TerminalWireStatus.ts";
 export type * from "./ThreadCapabilities.ts";
 export type * from "./ThreadCard.ts";
 export type * from "./ThreadCardPullRequest.ts";
