@@ -249,9 +249,15 @@ impl McpHost for McpSurface {
     }
     async fn screen_tools_enabled(&self) -> bool {
         let settings = self.settings_store().get();
-        settings.computer_use_enabled
-            || settings.enable_agent_browser_access
-            || self.devices().any_agent_access_allowed().await
+        if settings.computer_use_enabled || settings.enable_agent_browser_access {
+            return true;
+        }
+        // screen.app/tab/phone({ host }) drive another machine under that machine's own switches,
+        // so a host with a bound peer keeps the cell runner listed whatever it allows itself.
+        let has_peer = <Host as crate::api::WsHost>::fleet(self)
+            .and_then(Result::ok)
+            .is_some_and(|fleet| fleet.machines.len() > 1);
+        has_peer || self.devices().any_agent_access_allowed().await
     }
     fn artifacts_enabled(&self) -> bool {
         self.artifact_store().is_some()

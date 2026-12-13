@@ -785,3 +785,43 @@ async fn phone_use_works_with_computer_use_off_and_no_desktop_driver() {
     assert_ne!(value["value"]["code"], "skill_disabled", "{value}");
     host.shutdown().await;
 }
+
+/// Part 90 G-02: the live host lists goat_screen_run only while some screen surface is reachable:
+/// computer use, agent browser access or agent device access here (globally or for one project),
+/// or a bound peer that screen.app/tab/phone({ host }) can drive. A host alone with all three off
+/// lists nothing for it.
+#[tokio::test]
+async fn screen_tools_follow_the_three_local_switches_on_a_host_without_peers() {
+    use crate::api::McpHost;
+    use crate::device::DeviceConfigureInput;
+    let dir = TempDir::new().unwrap();
+    let (host, _caller, _client) = headless_only_host(&dir, stand_in_browser(&dir)).await;
+    assert!(host.mcp().screen_tools_enabled().await, "defaults keep them listed");
+    host.settings_store()
+        .update(|s| {
+            s.computer_use_enabled = false;
+            s.enable_agent_browser_access = false;
+        })
+        .expect("settings update");
+    assert!(
+        host.mcp().screen_tools_enabled().await,
+        "agent device access (on for a fresh install) still lists them"
+    );
+    host.devices()
+        .configure(DeviceConfigureInput {
+            agent_access_enabled: Some(false),
+            ..DeviceConfigureInput::default()
+        })
+        .await
+        .expect("configure");
+    assert!(!host.devices().any_agent_access_allowed().await);
+    assert!(
+        !host.mcp().screen_tools_enabled().await,
+        "every surface off and no peer: 0 B"
+    );
+    host.settings_store()
+        .update(|s| s.enable_agent_browser_access = true)
+        .expect("settings update");
+    assert!(host.mcp().screen_tools_enabled().await, "browser access alone lists them");
+    host.shutdown().await;
+}

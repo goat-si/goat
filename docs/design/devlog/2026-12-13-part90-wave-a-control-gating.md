@@ -43,6 +43,19 @@ Base: `origin/goat2` @ `441baf2c35c3`. PRD: goat2-design `prd-src/part90/` (inde
   ResolverActivity code path exists in `goat2-phone` / `goat2-host-device` yet.
 - `ControlMediaStreamHub` binary media: Wave 90-B; without its route it would ship unwired.
 
+## Reviews (C-Gate, round 1 on `95ceb21ffb98`)
+
+- Security (claude-opus-5-5): FAIL on one P1. Local switches alone would hide goat_screen_run on a host
+  whose agent can still drive a bound peer through `screen.app/tab/phone({ host })`. Fixed: a fleet with
+  more than this machine keeps the tool listed. Pixel paths, person-only/phone boundaries and the
+  host-core rewrites checked clean.
+- Contracts (grok-4.7): FAIL on registry count tests (54/33 -> 55/34) and two HostSettings parity
+  fixtures that left the new field at its skipped default. Fixed.
+- Follow-ups (P2/P3, fix forward): tools/list is fixed per MCP session (no `tools/list_changed` when a
+  switch turns on mid-session); the screen-code guide in host-core turn prep still follows the static
+  registry, so with every surface off the guide text remains (changing it needs host-core lines);
+  person live preview frames still capture pixels for person-facing views (never the model).
+
 ## Verification
 
 Recorded in the PR description for the exact head.

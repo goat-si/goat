@@ -1986,7 +1986,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + promptSuggestions (composer next-prompt suggestions, agent writable).
     // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
     // + allowedModelProviders (PRD Part 2, person only).
-    assert_eq!(descriptors.len(), 54);
+    // + enableComputerScreenCapture (Part 90 G-01, person only).
+    assert_eq!(descriptors.len(), 55);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2019,6 +2020,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
         memory_dream_authorized_providers: vec!["codex".to_owned()],
         allowed_model_providers: vec!["codex".to_owned()],
+        // Left out of the JSON while true (its default).
+        enable_computer_screen_capture: false,
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -2060,8 +2063,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     }
     // promptSuggestions made 21 agent-writable.
     assert_eq!(agent_count, 21);
-    // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only.
-    assert_eq!(person_count, 33);
+    // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only;
+    // enableComputerScreenCapture (Part 90 G-01) made 34.
+    assert_eq!(person_count, 34);
 }
 
 #[test]
