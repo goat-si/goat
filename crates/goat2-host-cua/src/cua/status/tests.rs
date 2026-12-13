@@ -1653,7 +1653,10 @@ async fn helper_hello_reconciliation_preserves_revocation_unattributed_and_legac
         "macos",
     );
     assert_eq!(terminal_ans.state, ComputerUseReadiness::IdentityUnverified);
-    assert_eq!(terminal_ans.screen_recording, ComputerUseGrant::Undetermined);
+    assert_eq!(
+        terminal_ans.screen_recording,
+        ComputerUseGrant::Undetermined
+    );
 
     // 4. Older helper without hello grants keeps driver's false result untouched.
     let older = finalize_probe_status_in(

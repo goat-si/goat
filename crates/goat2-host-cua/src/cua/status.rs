@@ -542,7 +542,10 @@ fn reconcile_helper_grants(status: &mut PermissionStatus) {
     };
     let attributed_to_helper = source.get("embedded").and_then(serde_json::Value::as_bool)
         == Some(true)
-        && source.get("attribution").and_then(serde_json::Value::as_str) == Some("host")
+        && source
+            .get("attribution")
+            .and_then(serde_json::Value::as_str)
+            == Some("host")
         && matches!((pid, responsible), (Some(p), Some(r)) if r == u64::from(helper.pid) && r != p)
         && driver_bundle_agrees;
     tracing::debug!(
