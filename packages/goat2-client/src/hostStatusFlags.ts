@@ -67,6 +67,8 @@ export interface HostStatusFlags {
   readonly storageCleanupBackgroundSupported: boolean;
   /** The host marks checkpoint-reverted turns itself (host_status checkpointRevertMarkers). */
   readonly checkpointRevertMarkersSupported: boolean | null;
+  /** host_status.checkpointRestorePlan: checkpoint_restore (dry-run plan, apply) and checkpoint_redo (part 2-02). */
+  readonly checkpointRestorePlanSupported: boolean | null;
   readonly remotePreviewSupported: boolean | null;
   /** The host takes a typed answer to a durable decision (host_status decisionFreeText). */
   readonly decisionFreeTextSupported: boolean | null;
@@ -133,6 +135,7 @@ export function readHostStatusFlags(status: object | null | undefined, event: Ho
     remoteWorktreeScriptsSupported: nullable("remoteWorktreeScripts"),
     storageCleanupBackgroundSupported: known("storageCleanupBackground") === true,
     checkpointRevertMarkersSupported: known("checkpointRevertMarkers"),
+    checkpointRestorePlanSupported: known("checkpointRestorePlan"),
     remotePreviewSupported: nullable("remotePreview"),
     decisionFreeTextSupported: known("decisionFreeText"),
     threadPrTrackingSupported: known("threadPrTracking"),

@@ -114,6 +114,7 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "repo.map",
             "project.list",
             "project.read",
+            "project.secrets_check",
             "project.create",
             "project.update",
             "project.clone",

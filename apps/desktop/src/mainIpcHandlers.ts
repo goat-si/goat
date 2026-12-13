@@ -584,11 +584,15 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
     });
   };
 
+  const installWindowIpc = (ipcMain: Electron.IpcMain): void => {
+    installNotificationIpc(ipcMain);
+    installStageModeTilingIpc(ipcMain);
+    installThreadPopoutIpc(ipcMain);
+  };
+
   return {
     setSecretCapture,
-    installNotificationIpc,
-    installStageModeTilingIpc,
-    installThreadPopoutIpc,
+    installWindowIpc,
     openThreadPopout,
     closeThreadPopout,
     isThreadPopout: (win: Electron.BrowserWindow) => threadPopouts?.isPopout(win) ?? false,

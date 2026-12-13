@@ -583,7 +583,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         <P.SentMessage key={o.clientRequestId} text={label} status={status}
           face={o.status === "unconfirmed" || o.status === "failed" ? null : <Face bot={bot} size={12} live reading />}
           actions={o.status === "unconfirmed" || o.status === "failed" ? <>
-            <TextButton label={webTForLocale("outbox.retry", undefined, locale)} onClick={() => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(o.clientRequestId); }} />
+            {o.retryable === false ? null : (
+              <TextButton label={webTForLocale("outbox.retry", undefined, locale)} onClick={() => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(o.clientRequestId); }} />
+            )}
             <TextButton label={webTForLocale("outbox.copyToComposer", undefined, locale)} onClick={() => copyOutboxToComposer(o.text)} />
             <TextButton label={webTForLocale("outbox.delete", undefined, locale)} onClick={() => client.discard(o.clientRequestId)} />
           </> : null} />,

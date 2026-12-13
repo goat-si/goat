@@ -1,0 +1,11 @@
+{
+  "outcome": "apply_failed",
+  "tombstone": {
+    "proposalId": "skp_0123456789abcdef0123456789abcdef",
+    "baseContentSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "status": "apply_failed",
+    "winningActor": "user:owner",
+    "resolvedAt": "2026-12-13T00:00:00Z"
+  },
+  "reason": "Unsafe skill path: skills/later/scripts/run.sh: a folder on the path is a link"
+}

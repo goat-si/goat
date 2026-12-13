@@ -184,12 +184,7 @@ func printAccount(w io.Writer, ls daemon.LsReply) {
 
 // safe replaces control characters, so a record's text cannot redraw the terminal.
 func safe(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return '?'
-		}
-		return r
-	}, s)
+	return sanitizeQRLabel(s)
 }
 
 func orDash(s string) string {

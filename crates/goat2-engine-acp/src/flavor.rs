@@ -975,6 +975,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn restart_after_prompt_error(&self, _error: &PromptError) -> bool {
         false
     }
+    /// Optional flavor-specific user message override for classified mid-turn prompt failures
+    /// (such as structured quota reset timestamps or corrupted thinking signatures).
+    fn format_prompt_error_override(&self, _error: &PromptError) -> Option<String> {
+        None
+    }
     /// v1 `watchPromptOutcome`: runs before `session/prompt`; a failure the returned check reports
     /// fails the turn and restarts the agent before the next one.
     fn watch_prompt_outcome(

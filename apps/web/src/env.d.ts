@@ -370,12 +370,31 @@ export type DesktopTrayAction =
 /** Perf-R1: view changes reported to the desktop app's idle memory reclaim (apps/desktop/src/window/idleMemoryReclaim.ts). */
 export type DesktopRendererActivity = "thread-switch" | "panel-close" | "stream-busy" | "stream-idle";
 
+/** A desktop document viewer report: `message` is the viewer's own report, read with readDocViewerReport. */
+export interface DesktopDocViewerEvent {
+  readonly url: string;
+  readonly message: unknown;
+}
+
+/**
+ * The Files panel document viewer on the memory-only isolated session (apps/desktop/src/security/docViewerIsolation.ts).
+ * open() registers a prepared viewer document for this window and answers its goat2-doc-viewer:// URL, or null when this
+ * window cannot host the isolated <webview> (thread popouts); given only to a page main trusts.
+ */
+export interface DesktopDocViewerBridge {
+  open(document: string): Promise<string | null>;
+  close(url: string): Promise<void>;
+  onEvent(listener: (event: DesktopDocViewerEvent) => void): () => void;
+}
+
 export interface Goat2DesktopBridge {
   /** Perf-R1: tells main this page released a view or a stream changed state; given only to a page main trusts. */
   noteRendererActivity?(kind: DesktopRendererActivity): void;
   setSecretCapture?: (active: boolean, token: string) => Promise<{ applied: boolean }>;
   /** P15: thread popout windows; given only to a page main trusts. */
   readonly threadPopouts?: DesktopThreadPopoutsBridge;
+  /** The isolated Files panel document viewer; given only to a page main trusts. */
+  readonly docViewer?: DesktopDocViewerBridge;
   readonly platform: string;
   openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;
   openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation", target?: DesktopPermissionGuideTarget): Promise<boolean>;

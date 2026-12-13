@@ -8,11 +8,14 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, wri
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkPreparedCompileCache } from "../../apps/desktop/scripts/prepare-compile-cache.ts";
 import { copyLinkFreeHelperTree, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacySpeechHelperStandIns } from "./package-platform-release.ts";
+import { findAppleDoubleEntries } from "./verify-mac-signing.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARY,
+  findDsymEntries,
   serverHelpersForTarget,
   speechEngineEntries,
   SPEECH_ENGINE_DIR,
@@ -91,6 +94,8 @@ export interface PackageMacReleaseOptions {
   readonly repoRoot?: string;
   readonly serverRuntimeDir?: string;
   readonly requireNotarization: boolean;
+  /** Fail closed before notarization when Contents/Resources/node-compile-cache is absent. */
+  readonly requireCompileCache?: boolean;
 }
 
 export interface PackageMacReleaseResult {
@@ -487,6 +492,25 @@ export async function packageMacRelease(
   const appPen = join(appPath, "Contents", "Resources", "bin", GOAT2_PEN_BINARY);
   await assertRegularFile(appPen, `desktop app Contents/Resources/bin/${GOAT2_PEN_BINARY}`);
   await verifyCodeSignature(appPen, teamId, { deep: false, requireRuntime: true }, runner);
+  // Fail closed before notarization on a broken/missing prepared compile cache, .dSYM, or AppleDouble ._ entry.
+  const ccProblems: string[] = [];
+  const ccChecks: string[] = [];
+  await checkPreparedCompileCache({
+    platform: "darwin",
+    arch: "arm64",
+    appPath,
+    version,
+    shortSha,
+    label: basename(appPath),
+    problems: ccProblems,
+    checks: ccChecks,
+    ...(options.requireCompileCache === true ? { requirePresent: true } : {}),
+  });
+  if (ccProblems.length > 0) throw new Error(ccProblems.join("; "));
+  const dsyms = await findDsymEntries(appPath);
+  if (dsyms.length > 0) throw new Error(`${basename(appPath)}: contains forbidden .dSYM entries: ${dsyms.join(", ")}`);
+  const appleDoubles = await findAppleDoubleEntries(appPath);
+  if (appleDoubles.length > 0) throw new Error(`${basename(appPath)}: contains forbidden AppleDouble ._ entries: ${appleDoubles.join(", ")}`);
 
   await mkdir(outputDir, { recursive: true });
 
@@ -573,6 +597,7 @@ export function parsePackageArgs(argv: readonly string[]): PackageMacReleaseOpti
   let repoRoot: string | undefined;
   let serverRuntimeDir: string | undefined;
   let requireNotarization = true;
+  let requireCompileCache = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -604,6 +629,8 @@ export function parsePackageArgs(argv: readonly string[]): PackageMacReleaseOpti
       requireNotarization = true;
     } else if (arg === "--skip-notarization") {
       requireNotarization = false;
+    } else if (arg === "--require-compile-cache") {
+      requireCompileCache = true;
     } else {
       throw new Error(`Unknown option: ${String(arg)}`);
     }
@@ -628,6 +655,7 @@ export function parsePackageArgs(argv: readonly string[]): PackageMacReleaseOpti
     ...(repoRoot !== undefined ? { repoRoot } : {}),
     ...(serverRuntimeDir !== undefined ? { serverRuntimeDir } : {}),
     requireNotarization,
+    ...(requireCompileCache ? { requireCompileCache: true } : {}),
   };
 }
 

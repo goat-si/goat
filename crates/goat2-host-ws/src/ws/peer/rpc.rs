@@ -278,6 +278,8 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
         | PeerRpcBody::StatusThread { .. }
         | PeerRpcBody::WaitThread { .. }
         | PeerRpcBody::StopThread { .. }
+        | PeerRpcBody::ForceStopThread { .. }
+        | PeerRpcBody::PackHandoff { .. }
         | PeerRpcBody::CancelThread { .. }
         | PeerRpcBody::InterruptThread { .. }
         | PeerRpcBody::OrganizeThread { .. }

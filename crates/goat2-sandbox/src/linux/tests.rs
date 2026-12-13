@@ -2,12 +2,14 @@ use super::*;
 
 /// Minimal classic BPF evaluator for verifying seccomp filter jump offsets and decisions
 /// against synthetic `seccomp_data` structs on all target platforms.
-fn eval_seccomp_bpf_full(
+fn eval_seccomp_bpf_args(
     program: &[BpfInstruction],
     audit_arch: u32,
     nr: u32,
     arg0_low: u32,
     arg0_high: u32,
+    arg1_low: u32,
+    arg1_high: u32,
 ) -> u32 {
     let mut acc: u32 = 0;
     let mut pc: usize = 0;
@@ -23,8 +25,14 @@ fn eval_seccomp_bpf_full(
                     4 => audit_arch,
                     16 => arg0_low,
                     20 => arg0_high,
+                    24 => arg1_low,
+                    28 => arg1_high,
                     other => panic!("unexpected seccomp_data offset {other}"),
                 };
+                pc += 1;
+            }
+            BPF_ALU_AND_K => {
+                acc &= ins.k;
                 pc += 1;
             }
             BPF_JMP_JEQ_K => {
@@ -44,6 +52,97 @@ fn eval_seccomp_bpf_full(
         }
     }
     panic!("BPF program fell off the end without RET");
+}
+
+fn eval_seccomp_bpf_full(
+    program: &[BpfInstruction],
+    audit_arch: u32,
+    nr: u32,
+    arg0_low: u32,
+    arg0_high: u32,
+) -> u32 {
+    eval_seccomp_bpf_args(program, audit_arch, nr, arg0_low, arg0_high, 0, 0)
+}
+
+#[test]
+fn proxy_only_uds_seccomp_restricts_socket_to_af_unix_sock_stream_and_tcp_fails_closed() {
+    let tcp_proxy = SandboxPolicy {
+        network: NetworkPolicy::ProxyOnly {
+            proxy_port: Some(8080),
+            proxy_socket: None,
+        },
+        ..Default::default()
+    };
+    for arch in [SeccompArch::X86_64, SeccompArch::Aarch64] {
+        assert!(matches!(
+            build_linux_plan(&tcp_proxy, arch),
+            Err(SandboxError::EnforcementFailed {
+                stage: "linux_network",
+                ..
+            })
+        ));
+    }
+
+    let uds_proxy = SandboxPolicy {
+        network: NetworkPolicy::ProxyOnly {
+            proxy_port: None,
+            proxy_socket: Some(PathBuf::from("/run/goat2/proxy.sock")),
+        },
+        ..Default::default()
+    };
+    for arch in [SeccompArch::X86_64, SeccompArch::Aarch64] {
+        let plan = build_linux_plan_for_pid(&uds_proxy, arch, Some(4242)).unwrap();
+        let ins = &plan.seccomp.instructions;
+        let sock_nr = syscalls::socket_syscall(arch);
+
+        // AF_UNIX (1) + SOCK_STREAM (1) allowed (including with SOCK_CLOEXEC | SOCK_NONBLOCK).
+        assert_eq!(
+            eval_seccomp_bpf_args(ins, arch.audit_arch(), sock_nr, 1, 0, 1, 0),
+            SECCOMP_RET_ALLOW
+        );
+        assert_eq!(
+            eval_seccomp_bpf_args(
+                ins,
+                arch.audit_arch(),
+                sock_nr,
+                1,
+                0,
+                1 | 0o2000000 | 0o4000,
+                0
+            ),
+            SECCOMP_RET_ALLOW
+        );
+        // AF_UNIX + SOCK_DGRAM (2) denied; AF_INET (2) / AF_INET6 (10) denied; spoofed high bits denied.
+        assert_eq!(
+            eval_seccomp_bpf_args(ins, arch.audit_arch(), sock_nr, 1, 0, 2, 0),
+            SECCOMP_RET_ERRNO_EPERM
+        );
+        assert_eq!(
+            eval_seccomp_bpf_args(ins, arch.audit_arch(), sock_nr, 2, 0, 1, 0),
+            SECCOMP_RET_ERRNO_EPERM
+        );
+        assert_eq!(
+            eval_seccomp_bpf_args(ins, arch.audit_arch(), sock_nr, 10, 0, 1, 0),
+            SECCOMP_RET_ERRNO_EPERM
+        );
+        assert_eq!(
+            eval_seccomp_bpf_args(ins, arch.audit_arch(), sock_nr, 1, 1, 1, 0),
+            SECCOMP_RET_ERRNO_EPERM
+        );
+        assert_eq!(
+            eval_seccomp_bpf_args(ins, arch.audit_arch(), sock_nr, 1, 0, 1, 1),
+            SECCOMP_RET_ERRNO_EPERM
+        );
+
+        // bind/listen/accept/accept4/sendmsg/sendmmsg are all denied.
+        for &nr in syscalls::proxy_uds_denied_network_syscalls(arch) {
+            assert_eq!(
+                eval_seccomp_bpf(ins, arch.audit_arch(), nr, 0),
+                SECCOMP_RET_ERRNO_EPERM,
+                "expected EPERM for UDS-denied network syscall {nr} on {arch:?}"
+            );
+        }
+    }
 }
 
 fn eval_seccomp_bpf(program: &[BpfInstruction], audit_arch: u32, nr: u32, arg0_low: u32) -> u32 {

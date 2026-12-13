@@ -246,6 +246,27 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 drop(slot);
             });
         }
+        // Part 2-02 §3.1-3.2: checkpoint restore (dry-run plan or apply) and redo, this host's threads.
+        ClientFrame::CheckpointRestore { req_id, thread_id, checkpoint_id, dry_run, expected_plan_hash } => {
+            let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no checkpoints"); return; };
+            let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); return; };
+            let host=app.host.clone(); let tx=tx.clone(); tokio::spawn(async move {
+                let answer = goat2_host_ports::checkpoint_restore::serve_checkpoint_restore(host,&svc,&thread_id,&checkpoint_id,dry_run,expected_plan_hash.as_deref()).await;
+                tx.wait_drained().await;
+                match answer { Ok(answer) => send(&tx,HostFrame::CheckpointRestore { req_id,thread_id,answer }), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                drop(slot);
+            });
+        }
+        ClientFrame::CheckpointRedo { req_id, thread_id, redo_id } => {
+            let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no checkpoints"); return; };
+            let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); return; };
+            let host=app.host.clone(); let tx=tx.clone(); tokio::spawn(async move {
+                let answer = goat2_host_ports::checkpoint_restore::serve_checkpoint_redo(host,&svc,&thread_id,&redo_id).await;
+                tx.wait_drained().await;
+                match answer { Ok(answer) => send(&tx,HostFrame::CheckpointRedo { req_id,thread_id,answer }), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                drop(slot);
+            });
+        }
         ClientFrame::SubscribeProviders { sub_id, .. } => {
             subs.remove(&sub_id);
             let (flush_tx, flush_rx) = mpsc::unbounded_channel();

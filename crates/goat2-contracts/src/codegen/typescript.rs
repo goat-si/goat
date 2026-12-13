@@ -448,6 +448,17 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProactiveStatusSnapshot>(&cfg)?;
         export::<ProactiveAction>(&cfg)?;
         export::<ProactiveActionResult>(&cfg)?;
+        export::<SkillApprovalScope>(&cfg)?;
+        export::<SkillMutationOperation>(&cfg)?;
+        export::<SkillDiffLineKind>(&cfg)?;
+        export::<SkillDiffLine>(&cfg)?;
+        export::<SkillUnifiedHunk>(&cfg)?;
+        export::<SkillApprovalDecision>(&cfg)?;
+        export::<SkillModificationProposal>(&cfg)?;
+        export::<SkillApprovalReply>(&cfg)?;
+        export::<SkillApprovalResolutionStatus>(&cfg)?;
+        export::<SkillApprovalTombstone>(&cfg)?;
+        export::<SkillApprovalCommitOutcome>(&cfg)?;
         export_one::<GenUiStateValue>(&cfg)?;
         export_one::<GenUiSpacing>(&cfg)?;
         export_one::<GenUiDirection>(&cfg)?;

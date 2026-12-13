@@ -19,10 +19,7 @@ const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron") a
 import type { DesktopRendererDeepLink } from "./app/deepLinks.ts";
 import type { StageModeTilingPreset, StageModeTilingState } from "./window/stageModeTiling.ts";
 import type { PowerSaveBlockMode } from "./app/DesktopPowerGuard.ts";
-import type {
-  AvailableEditorsSnapshot,
-  OpenInEditorInput,
-} from "./shell/externalLauncher.ts";
+import type { AvailableEditorsSnapshot, OpenInEditorInput } from "./shell/externalLauncher.ts";
 import type {
   DesktopPreviewAnnotationCapturedEvent,
   DesktopPreviewAnnotationStartOptions,
@@ -945,6 +942,6 @@ contextBridge.exposeInMainWorld(
       return () => ipcRenderer.removeListener("goat2:notification-click", wrapped);
     },
     openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("goat2:open-external", url),
-    ...(info.build === null ? {} : trustedDesktopApi),
+    ...(info.build === null ? {} : { ...trustedDesktopApi, docViewer: (require("./security/docViewerPreload.ts") as typeof import("./security/docViewerPreload.ts")).docViewerBridge(ipcRenderer) }),
   }),
 );

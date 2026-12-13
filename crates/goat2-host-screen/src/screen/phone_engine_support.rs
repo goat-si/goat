@@ -524,6 +524,17 @@ pub(super) fn map_discovery_error(_err: &str) -> PhoneError {
         .with_detail(token)
 }
 
+/// Maps a pre-dispatch `handle_bind` adapter failure (#5820). Unlike post-bind input calls
+/// (`map_adapter_error`), a transport failure during bind/discovery cannot have committed a
+/// device action, so it reports `Effect::NotSent` with `phone_unavailable` instead of
+/// `unknown_outcome` (`possibleCommit: true`).
+pub(super) fn map_bind_adapter_error(err: &AdapterError) -> PhoneError {
+    match err {
+        AdapterError::Transport(detail) => map_discovery_error(detail),
+        other => map_adapter_error(other, Effect::NotSent),
+    }
+}
+
 pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> PhoneError {
     let raw = match err {
         AdapterError::StaleControlEpoch { .. } => "stale_control_epoch",
@@ -547,4 +558,24 @@ pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> P
         .with_next_step(next_step)
         .with_raw_code(token.clone())
         .with_detail(token)
+}
+
+#[cfg(test)]
+mod bind_error_tests {
+    use super::*;
+
+    #[test]
+    fn bind_transport_error_is_not_sent_while_shared_map_adapter_error_remains_unknown() {
+        let err = AdapterError::Transport("broken pipe".into());
+
+        let bind = map_bind_adapter_error(&err);
+        assert_eq!(bind.code(), "phone_unavailable");
+        assert_eq!(bind.effect(), Effect::NotSent);
+
+        // Post-bind input calls (including digitizer touch BEGIN which passes Effect::NotSent as
+        // default_effect) MUST still classify transport errors as Effect::Unknown.
+        let post_bind = map_adapter_error(&err, Effect::NotSent);
+        assert_eq!(post_bind.code(), "unknown_outcome");
+        assert_eq!(post_bind.effect(), Effect::Unknown);
+    }
 }

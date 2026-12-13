@@ -11,31 +11,40 @@ import { openUrlInPreview } from "./openFileInPreview";
 
 const NO_EVENT = { metaKey: false, ctrlKey: false } as const;
 
+interface OpenLinkOptions {
+  readonly event?: { readonly metaKey: boolean; readonly ctrlKey: boolean; readonly button?: number | undefined };
+  readonly threadRef?: ScopedThreadRef | undefined;
+}
+
 export function useOpenLink(threadRef: ScopedThreadRef | null | undefined): (
   url: string,
-  options?: {
-    readonly event?: { readonly metaKey: boolean; readonly ctrlKey: boolean; readonly button?: number | undefined };
-    readonly threadRef?: ScopedThreadRef | undefined;
-  },
+  options?: OpenLinkOptions,
 ) => Promise<void> {
-  return async (url, options) => {
-    const targetRef = options?.threadRef ?? threadRef;
-    const target = resolveLinkTarget({
-      url,
-      event: options?.event ?? NO_EVENT,
-      preference: getClientSettings().browserLinkTarget,
-      canOpenInApp: canOpenLinksInApp(targetRef),
-    });
-    if (target === "app" && targetRef) {
-      const result = await openUrlInPreview({ threadRef: targetRef, url });
-      if (AsyncResult.isSuccess(result)) return;
-    }
-    const localApi = readLocalApi();
-    if (localApi) {
-      await localApi.shell.openExternal(url);
-      return;
-    }
-    if (!isWebUrl(url)) return;
-    window.open(url, "_blank", "noopener,noreferrer");
-  };
+  return (url, options) => openLinkFor(threadRef, url, options);
+}
+
+/** useOpenLink's open, for code outside a component render (the document viewer's link reports). */
+export async function openLinkFor(
+  threadRef: ScopedThreadRef | null | undefined,
+  url: string,
+  options?: OpenLinkOptions,
+): Promise<void> {
+  const targetRef = options?.threadRef ?? threadRef;
+  const target = resolveLinkTarget({
+    url,
+    event: options?.event ?? NO_EVENT,
+    preference: getClientSettings().browserLinkTarget,
+    canOpenInApp: canOpenLinksInApp(targetRef),
+  });
+  if (target === "app" && targetRef) {
+    const result = await openUrlInPreview({ threadRef: targetRef, url });
+    if (AsyncResult.isSuccess(result)) return;
+  }
+  const localApi = readLocalApi();
+  if (localApi) {
+    await localApi.shell.openExternal(url);
+    return;
+  }
+  if (!isWebUrl(url)) return;
+  window.open(url, "_blank", "noopener,noreferrer");
 }

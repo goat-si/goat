@@ -15,6 +15,8 @@ import { threadKeyParts } from "./threadIdentity.ts";
 import type { FrameOf } from "./wire.ts";
 
 export const THREAD_WRONG_FRAME_MESSAGE = "The host answered with the wrong frame.";
+/** A checkpoint restore preview or redo asked for a thread that runs on another machine (not served yet). */
+export const CHECKPOINT_RESTORE_REMOTE_MESSAGE = "Checkpoint restore previews run on the machine that owns the thread.";
 const NOT_CONNECTED = "Not connected to the host.";
 const REMOTE_MACHINE_UNAVAILABLE = "Remote machine is unavailable.";
 
@@ -58,17 +60,21 @@ export function uploadHttpBase(pageBase: string | null, transportBase: string | 
 
 // ---- VCS reads: commits, Changes list, patches, file contents ----
 
-export type VcsRequestType = "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents";
+export type VcsRequestType = "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | CheckpointRequestType;
+/** Checkpoint restore requests (part 2-02 §3.1-3.2): answered like the diff reads, by their own frame or `error`. */
+export type CheckpointRequestType = "checkpoint_restore" | "checkpoint_redo";
 export type VcsRequestFrame<T extends VcsRequestType = VcsRequestType> = FrameOf<ClientFrame, T>;
 export type VcsRequestInput<T extends VcsRequestType> = Omit<VcsRequestFrame<T>, "type" | "reqId">;
 export type VcsAnswerFrame = FrameOf<HostFrame, VcsRequestType | "error">;
-export type VcsAnswerValue<T extends VcsRequestType> = T extends "vcs_commits"
-  ? FrameOf<HostFrame, "vcs_commits">["list"]
-  : T extends "vcs_diff"
-    ? FrameOf<HostFrame, "vcs_diff">["diff"]
-    : T extends "vcs_patch"
-      ? FrameOf<HostFrame, "vcs_patch">["patch"]
-      : FrameOf<HostFrame, "vcs_diff_file_contents">["contents"];
+export type VcsAnswerValue<T extends VcsRequestType> = T extends CheckpointRequestType
+  ? FrameOf<HostFrame, "checkpoint_restore">["answer"]
+  : T extends "vcs_commits"
+    ? FrameOf<HostFrame, "vcs_commits">["list"]
+    : T extends "vcs_diff"
+      ? FrameOf<HostFrame, "vcs_diff">["diff"]
+      : T extends "vcs_patch"
+        ? FrameOf<HostFrame, "vcs_patch">["patch"]
+        : FrameOf<HostFrame, "vcs_diff_file_contents">["contents"];
 
 export function vcsRequestFrame<T extends VcsRequestType>(type: T, input: VcsRequestInput<T>, target: ThreadTarget, reqId: string): VcsRequestFrame<T> {
   return withThreadTarget({ type, reqId, ...input } as unknown as VcsRequestFrame<T>, target);
@@ -82,6 +88,8 @@ export function vcsAnswerValue<T extends VcsRequestType>(type: T, frame: VcsAnsw
     case "vcs_diff": return frame.diff as VcsAnswerValue<T>;
     case "vcs_patch": return frame.patch as VcsAnswerValue<T>;
     case "vcs_diff_file_contents": return frame.contents as VcsAnswerValue<T>;
+    case "checkpoint_restore":
+    case "checkpoint_redo": return frame.answer as VcsAnswerValue<T>;
     default: throw new Error(THREAD_WRONG_FRAME_MESSAGE);
   }
 }
@@ -106,7 +114,8 @@ export interface VcsRequestPorts<Handle> {
 
 export function requestVcs<Handle>(ports: VcsRequestPorts<Handle>, frame: VcsRequestFrame): Promise<VcsAnswerFrame> {
   if (!ports.connected) return Promise.reject(new Error(NOT_CONNECTED));
-  if (frame.machine && !ports.remotePanels) return Promise.reject(new Error(ports.remotePanelsOutdatedMessage(frame.machine)));
+  const machine = "machine" in frame ? frame.machine : undefined;
+  if (machine && !ports.remotePanels) return Promise.reject(new Error(ports.remotePanelsOutdatedMessage(machine)));
   return new Promise((resolve, reject) => {
     const timer = ports.timers.setTimeout(() => {
       if (!ports.pending.delete(frame.reqId)) return;

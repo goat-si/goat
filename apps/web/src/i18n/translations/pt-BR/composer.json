@@ -39,6 +39,8 @@
   "composer.alsoIn": "também em {sources}",
   "composer.alwaysAllowed": "Sempre permitido",
   "composer.attachFiles": "Anexar arquivos",
+  "composer.attachmentDirectPathPassthroughOne": "1 arquivo local grande (>50 MB) referenciado diretamente pelo caminho.",
+  "composer.attachmentDirectPathPassthroughOther": "{count} arquivos locais grandes (>50 MB) referenciados diretamente pelo caminho.",
   "composer.attachmentDuplicate": "Já anexado: {name}",
   "composer.attachmentFailed": "Falha no anexo",
   "composer.attachmentsUnsupported": "Este servidor não suporta anexos de arquivos.",

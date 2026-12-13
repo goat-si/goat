@@ -2952,6 +2952,22 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::TerminalHandleKeyedArgs>(e)
             }
             "project.read" => fields_host::<goat2_contracts::ProjectReadInput>(e),
+            "project.secrets_check" => {
+                #[derive(serde::Serialize, serde::Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                #[allow(dead_code)] // reason: schema field parity test mirror of project_secrets::SecretsCheckArgs
+                struct ProjectSecretsCheckArgs {
+                    project_id: String,
+                    #[serde(default)]
+                    member_id: Option<String>,
+                    #[serde(default)]
+                    host: Option<String>,
+                }
+                fields_of::<ProjectSecretsCheckArgs>(
+                    e,
+                    json!({"projectId": "example", "memberId": "m1", "host": "peer-a"}),
+                );
+            }
             "project.create" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["defaultModelSelection"] =

@@ -270,6 +270,21 @@ pub(super) async fn handle_status_core(state: &AccountHttpState) -> Response {
 }
 
 /// Shared logout handler serialized with unbind and delete.
+pub(super) fn remote_self_lockout_response() -> Option<Response> {
+    if goat2_host_mesh::caller_authority::origin()
+        == goat2_host_mesh::caller_authority::CallerOrigin::Remote
+    {
+        return Some(json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": "REMOTE_SELF_LOCKOUT_BLOCKED",
+                "message": "A remote caller cannot log out, unbind, or switch the account on this machine."
+            }),
+        ));
+    }
+    None
+}
+
 pub(super) async fn handle_logout_core(
     state: &AccountHttpState,
     headers: &HeaderMap,
@@ -277,6 +292,9 @@ pub(super) async fn handle_logout_core(
 ) -> Response {
     if let Err(r) = read_bounded_body(headers, body, MAX_BODY_BYTES).await {
         return *r;
+    }
+    if let Some(resp) = remote_self_lockout_response() {
+        return resp;
     }
     let _guard = state.mutation_lock.lock().await;
     if let Some(resp) = reject_if_deleting(state).await {
@@ -330,6 +348,9 @@ pub(super) async fn handle_unbind_core(
         );
     }
 
+    if let Some(resp) = remote_self_lockout_response() {
+        return resp;
+    }
     let _guard = state.mutation_lock.lock().await;
     if let Some(resp) = reject_if_deleting(state).await {
         return resp;
@@ -658,7 +679,11 @@ async fn phone_post_logout(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    handle_logout_core(&state, &headers, body).await
+    goat2_host_mesh::caller_authority::with_origin(
+        goat2_host_mesh::caller_authority::CallerOrigin::Remote,
+        handle_logout_core(&state, &headers, body),
+    )
+    .await
 }
 
 async fn phone_post_unbind(
@@ -666,7 +691,11 @@ async fn phone_post_unbind(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    handle_unbind_core(&state, &headers, body).await
+    goat2_host_mesh::caller_authority::with_origin(
+        goat2_host_mesh::caller_authority::CallerOrigin::Remote,
+        handle_unbind_core(&state, &headers, body),
+    )
+    .await
 }
 
 async fn phone_post_delete(

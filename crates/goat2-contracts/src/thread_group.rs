@@ -178,6 +178,12 @@ pub struct ThreadGroupListInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub thread_id: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<u32>,
 }
 
 /// `thread_group.read`.
@@ -276,6 +282,12 @@ pub struct ThreadGroupDeleteResult {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadGroupListResult {
     pub groups: Vec<ThreadGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_more: Option<bool>,
 }
 
 /// `thread_group.spawn` (spawnGroup): start up to [THREAD_GROUP_SPAWN_MAX_TASKS] children in parallel, each
@@ -351,12 +363,15 @@ pub enum OrchestrationRequest {
 }
 
 /// `thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process, on this
-/// machine (a thread on another machine: `thread.interrupt` with `stopCascade` and `host`). With `runId`
-/// only that run is stopped: a thread already on another run answers `already_stopped`, untouched.
+/// machine or on a remote Pen-linked machine (`host`). With `runId` only that run is stopped: a thread
+/// already on another run answers `already_stopped`, untouched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadForceStopInput {
     pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub run_id: Option<crate::RunId>,

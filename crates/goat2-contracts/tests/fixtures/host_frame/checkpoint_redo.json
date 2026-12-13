@@ -1,0 +1,12 @@
+{
+  "answer": {
+    "created": 1,
+    "deleted": 0,
+    "modified": 2,
+    "redoId": "4444444444444444444444444444444444444444",
+    "status": "restored"
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "checkpoint_redo"
+}

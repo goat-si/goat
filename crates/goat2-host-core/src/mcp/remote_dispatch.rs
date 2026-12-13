@@ -63,9 +63,6 @@ use goat2_contracts::BotWorkKindKnown;
 // a key; they live in goat2-host-ports (PART_HOT Wave 2 W2-ports) and this path keeps resolving them.
 pub use goat2_host_ports::mcp::remote_dispatch::*;
 
-/// Maximum characters kept in a quoted remote report summary before truncating (v1 `reportFrame.ts`).
-const RELAYED_TEXT_MAX_CHARS: usize = 4_000;
-
 /// Default RPC round-trip timeout over Pen 2.
 pub const DEFAULT_PEER_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -458,6 +455,7 @@ mod peer_dispatch;
 
 mod peer_ui;
 pub(crate) use peer_ui::*;
+pub use peer_ui::{FleetPeerCap, MachineDrainAnswer, fleet_peer_call, machine_drain_rpc};
 
 mod pool_replica;
 pub(crate) use pool_replica::pool_replica_push_rpc;
@@ -476,9 +474,7 @@ pub(crate) use ui_control::*;
 
 mod ui_panel;
 pub(crate) use ui_panel::*;
-#[cfg(test)]
-#[path = "remote_dispatch/unanswered_read_tests.rs"]
-mod unanswered_read_tests;
+pub use ui_panel::{ui_remote_patch_provider_instance, ui_remote_settings};
 
 mod peer_launch;
 pub use peer_launch::*;

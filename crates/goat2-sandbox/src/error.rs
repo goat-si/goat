@@ -62,6 +62,17 @@ pub enum SandboxError {
     #[error("sandbox enforcement failed at `{stage}`: {detail}")]
     EnforcementFailed { stage: &'static str, detail: String },
 
+    /// POSIX exec hijacking check rejected an unsafe executable or `PATH`.
+    #[error("POSIX exec hijacking blocked: {detail}")]
+    ExecHijackBlocked { detail: String },
+
+    /// Immutable safety gate rejected an attempt to weaken or bypass security controls.
+    #[error("immutable safety gate denied ({invariant}): {detail}")]
+    SafetyGateDenied {
+        invariant: &'static str,
+        detail: String,
+    },
+
     /// Low-level I/O error during policy loading or sandbox setup.
     #[error("sandbox I/O error at `{stage}`: {source}")]
     Io {

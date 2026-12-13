@@ -5,11 +5,25 @@
 //! via `sandbox_init` is compiled on macOS only.
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
+use crate::credentials::{CredentialMaskKind, unix_credential_targets_for_home};
 use crate::error::SandboxError;
 use crate::policy::{NetworkPolicy, SandboxPolicy, is_unix_absolute};
-use crate::unix_paths::{canonicalize_unix_path, normalize_lexical_unix, validate_unix_write_path};
+use crate::safety_gate::ImmutableSafetyGate;
+use crate::unix_paths::{
+    candidate_home_dirs_with_policy, canonicalize_unix_path, normalize_lexical_unix,
+    validate_unix_write_path,
+};
+
+/// One resolved macOS Seatbelt credential-masking rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeatbeltCredentialRule {
+    /// Escaped SBPL path literal (safe inside double quotes).
+    pub escaped_path: String,
+    /// `true` for directories (`(subpath ...)`), `false` for files (`(literal ...)`).
+    pub is_dir: bool,
+}
 
 /// Escape a string for inclusion inside an SBPL double-quoted string literal.
 ///
@@ -37,6 +51,17 @@ fn push_with_macos_firmlinks(out: &mut Vec<String>, seen: &mut BTreeSet<String>,
     if seen.insert(path.to_string()) {
         out.push(path.to_string());
     }
+    if let Some(rest) = path.strip_prefix("/System/Volumes/Data") {
+        let stripped = if rest.is_empty() { "/" } else { rest };
+        if stripped.starts_with('/') && seen.insert(stripped.to_string()) {
+            out.push(stripped.to_string());
+        }
+    } else if path != "/" {
+        let data_vol = format!("/System/Volumes/Data{path}");
+        if seen.insert(data_vol.clone()) {
+            out.push(data_vol);
+        }
+    }
     for prefix in ["/var", "/tmp", "/etc"] {
         if path == prefix {
             let private = format!("/private{prefix}");
@@ -50,6 +75,81 @@ fn push_with_macos_firmlinks(out: &mut Vec<String>, seen: &mut BTreeSet<String>,
             }
         }
     }
+}
+
+/// Compile the explicit macOS Seatbelt credential-masking rules for `homes` plus any caller-supplied
+/// `extra_masked` paths.
+///
+/// Non-Unix-absolute `homes` (such as Windows drive paths when running cross-OS tests) are
+/// ignored. Every rule is expanded with canonical symlink targets, macOS `/private/*` firmlinks,
+/// and `/System/Volumes/Data` variants so Seatbelt cannot be bypassed via firmlink aliases.
+pub fn seatbelt_credential_files(
+    homes: &[String],
+    extra_masked: &[PathBuf],
+) -> Result<Vec<SeatbeltCredentialRule>, SandboxError> {
+    let mut rules = Vec::new();
+    let mut seen: BTreeSet<(String, bool)> = BTreeSet::new();
+
+    let mut add_target = |raw_path: &Path, is_dir: bool| -> Result<(), SandboxError> {
+        let Some(raw) = raw_path.to_str() else {
+            return Err(SandboxError::InvalidPath {
+                field: "masked_paths",
+                path: raw_path.to_string_lossy().into_owned(),
+                reason: "masked path must be valid UTF-8",
+            });
+        };
+        if !is_unix_absolute(raw) {
+            return Ok(());
+        }
+        let normalized = normalize_lexical_unix(raw);
+        let canonical = canonicalize_unix_path("masked_paths", raw, &normalized)?;
+        let mut expanded = Vec::new();
+        let mut exp_seen = BTreeSet::new();
+        push_with_macos_firmlinks(&mut expanded, &mut exp_seen, &normalized);
+        push_with_macos_firmlinks(&mut expanded, &mut exp_seen, &canonical);
+        for candidate in expanded {
+            let escaped = escape_sbpl_string(&candidate)?;
+            if seen.insert((escaped.clone(), is_dir)) {
+                rules.push(SeatbeltCredentialRule {
+                    escaped_path: escaped,
+                    is_dir,
+                });
+            }
+        }
+        Ok(())
+    };
+
+    for home in homes {
+        if !is_unix_absolute(home) {
+            continue;
+        }
+        let norm_home = normalize_lexical_unix(home);
+        for target in unix_credential_targets_for_home(&norm_home, true) {
+            let is_dir = matches!(target.kind, CredentialMaskKind::Directory);
+            add_target(&target.path, is_dir)?;
+        }
+    }
+
+    for extra in extra_masked {
+        let Some(raw) = extra.to_str() else {
+            return Err(SandboxError::InvalidPath {
+                field: "masked_paths",
+                path: extra.to_string_lossy().into_owned(),
+                reason: "masked path must be valid UTF-8",
+            });
+        };
+        if !is_unix_absolute(raw) {
+            return Err(SandboxError::InvalidPath {
+                field: "masked_paths",
+                path: raw.to_string(),
+                reason: "macOS Seatbelt masked_paths must be Unix absolute paths starting with '/'",
+            });
+        }
+        let is_dir = raw.ends_with('/') || extra.is_dir();
+        add_target(extra, is_dir)?;
+    }
+
+    Ok(rules)
 }
 
 /// Normalize a Unix path, resolve symlinks via `realpath` (`std::fs::canonicalize`
@@ -104,12 +204,23 @@ fn expand_macos_subpaths(field: &'static str, path: &Path) -> Result<Vec<String>
 }
 
 /// Compile a validated [`SandboxPolicy`] into a fail-closed macOS Seatbelt
-/// (SBPL) profile string.
+/// (SBPL) profile string using the current process's candidate home directories.
 ///
 /// The generated profile starts with `(version 1)` and `(deny default)` and
 /// only opens the minimal dyld/system baseline plus the paths, process
-/// operations, and network destinations explicitly authorized by `policy`.
+/// operations, and network destinations explicitly authorized by `policy`,
+/// followed by explicit credential-masking deny rules (last-match-wins).
 pub fn compile_seatbelt_profile(policy: &SandboxPolicy) -> Result<String, SandboxError> {
+    let homes = candidate_home_dirs_with_policy(policy);
+    compile_seatbelt_profile_for_homes(policy, &homes)
+}
+
+/// Compile a validated [`SandboxPolicy`] into a fail-closed macOS Seatbelt
+/// (SBPL) profile string with explicit `homes` for credential masking.
+pub fn compile_seatbelt_profile_for_homes(
+    policy: &SandboxPolicy,
+    homes: &[String],
+) -> Result<String, SandboxError> {
     policy.validate()?;
 
     let mut read_set: Vec<String> = Vec::new();
@@ -143,17 +254,38 @@ pub fn compile_seatbelt_profile(policy: &SandboxPolicy) -> Result<String, Sandbo
         }
     }
 
+    // Enforce immutable safety gate AFTER path validation so path errors keep their exact type.
+    ImmutableSafetyGate::global().enforce_sandbox_policy(policy)?;
+
     // Fail closed on network modes Seatbelt SBPL cannot strictly enforce.
     if let NetworkPolicy::Allowlist { .. } = &policy.network {
         return Err(SandboxError::EnforcementFailed {
             stage: "macos_seatbelt_network",
             detail: "macOS Seatbelt cannot enforce host-level egress allowlists; \
-                     use network mode `deny` or `loopback_only`, or route through an enforcing egress proxy"
+                     use network mode `deny`, `loopback_only`, or `proxy_only`"
                 .to_string(),
         });
     }
 
-    let mut out = String::with_capacity(1024);
+    // Pre-expand proxy Unix domain socket paths (if any) before emitting SBPL.
+    let mut proxy_socket_literals: Vec<String> = Vec::new();
+    if let NetworkPolicy::ProxyOnly {
+        proxy_socket: Some(sock),
+        ..
+    } = &policy.network
+    {
+        for candidate in expand_macos_subpaths("network.proxy_socket", sock)? {
+            proxy_socket_literals.push(escape_sbpl_string(&candidate)?);
+        }
+    }
+
+    let credential_rules = if policy.mask_credentials {
+        seatbelt_credential_files(homes, &policy.masked_paths)?
+    } else {
+        Vec::new()
+    };
+
+    let mut out = String::with_capacity(2048);
     out.push_str("(version 1)\n");
     out.push_str("(deny default)\n");
 
@@ -221,6 +353,25 @@ pub fn compile_seatbelt_profile(policy: &SandboxPolicy) -> Result<String, Sandbo
         out.push_str("(deny process-exec)\n");
     }
 
+    // Explicit credential-masking deny rules emitted AFTER all allow rules (Seatbelt
+    // last-match-wins) so credential stores remain inaccessible even when a parent read path
+    // covers `$HOME` or `/Users/...`.
+    for rule in &credential_rules {
+        let matcher = if rule.is_dir { "subpath" } else { "literal" };
+        out.push_str(&format!(
+            "(deny file-read* ({matcher} \"{}\"))\n",
+            rule.escaped_path
+        ));
+        out.push_str(&format!(
+            "(deny file-write* ({matcher} \"{}\"))\n",
+            rule.escaped_path
+        ));
+        out.push_str(&format!(
+            "(deny file-map-executable ({matcher} \"{}\"))\n",
+            rule.escaped_path
+        ));
+    }
+
     // Child process creation.
     if policy.allow_fork {
         out.push_str("(allow process-fork)\n");
@@ -228,7 +379,7 @@ pub fn compile_seatbelt_profile(policy: &SandboxPolicy) -> Result<String, Sandbo
         out.push_str("(deny process-fork)\n");
     }
 
-    // Network policy (fail-closed; directional loopback rules so public remotes stay blocked).
+    // Network policy (fail-closed; directional loopback or proxy-only rules).
     match &policy.network {
         NetworkPolicy::Deny => {
             out.push_str("(deny network*)\n");
@@ -237,6 +388,19 @@ pub fn compile_seatbelt_profile(policy: &SandboxPolicy) -> Result<String, Sandbo
             out.push_str("(allow network-outbound (remote ip \"localhost:*\"))\n");
             out.push_str("(allow network-bind (local ip \"localhost:*\"))\n");
             out.push_str("(allow network-inbound (local ip \"localhost:*\"))\n");
+        }
+        NetworkPolicy::ProxyOnly { proxy_port, .. } => {
+            out.push_str("(deny network*)\n");
+            if let Some(port) = proxy_port {
+                out.push_str(&format!(
+                    "(allow network-outbound (remote tcp \"localhost:{port}\"))\n"
+                ));
+            }
+            for escaped_sock in &proxy_socket_literals {
+                out.push_str(&format!(
+                    "(allow network-outbound (remote unix-socket (path-literal \"{escaped_sock}\")))\n"
+                ));
+            }
         }
         NetworkPolicy::Allowlist { .. } => unreachable!("rejected fail-closed above"),
     }
@@ -250,6 +414,17 @@ pub fn compile_seatbelt_profile(policy: &SandboxPolicy) -> Result<String, Sandbo
 /// error.
 #[cfg(target_os = "macos")]
 pub fn apply_seatbelt(policy: &SandboxPolicy) -> Result<(), SandboxError> {
+    let homes = candidate_home_dirs_with_policy(policy);
+    apply_seatbelt_for_homes(policy, &homes)
+}
+
+/// Apply the compiled Seatbelt profile using pre-captured `homes` (called by `goat2-sandbox-exec`
+/// after `clear_process_environment()` so `$HOME` captured pre-clear is still masked).
+#[cfg(target_os = "macos")]
+pub fn apply_seatbelt_for_homes(
+    policy: &SandboxPolicy,
+    homes: &[String],
+) -> Result<(), SandboxError> {
     use std::ffi::{CStr, CString};
 
     unsafe extern "C" {
@@ -261,7 +436,7 @@ pub fn apply_seatbelt(policy: &SandboxPolicy) -> Result<(), SandboxError> {
         fn sandbox_free_error(errorbuf: *mut libc::c_char);
     }
 
-    let profile = compile_seatbelt_profile(policy)?;
+    let profile = compile_seatbelt_profile_for_homes(policy, homes)?;
     let c_profile = CString::new(profile).map_err(|_| {
         SandboxError::SbplEscapeError("compiled SBPL profile contained an interior NUL".to_string())
     })?;
@@ -344,6 +519,78 @@ mod tests {
 
         assert!(profile.contains("(deny process-exec)\n"));
         assert!(profile.contains("(allow process-fork)\n"));
+    }
+
+    #[test]
+    fn seatbelt_credential_files_masks_secrets_after_allows_and_preserves_worktrees() {
+        let mut policy = SandboxPolicy::default();
+        policy.read_paths.push(PathBuf::from("/Users/alice"));
+        policy
+            .write_paths
+            .push(PathBuf::from("/Users/alice/.goat2/worktrees/proj/lane-1"));
+        policy
+            .masked_paths
+            .push(PathBuf::from("/etc/custom-secret.key"));
+
+        let homes = vec!["/Users/alice".to_string(), r"C:\Users\ignored".to_string()];
+        let profile = compile_seatbelt_profile_for_homes(&policy, &homes).unwrap();
+
+        let allow_pos = profile
+            .find("(allow file-read* (subpath \"/Users/alice\"))\n")
+            .expect("parent read allow rule");
+        let deny_ssh_pos = profile
+            .find("(deny file-read* (subpath \"/Users/alice/.ssh\"))\n")
+            .expect("ssh credential deny rule");
+        let deny_keychain_pos = profile
+            .find("(deny file-read* (subpath \"/Users/alice/Library/Keychains\"))\n")
+            .expect("keychain deny rule");
+        let deny_netrc_pos = profile
+            .find("(deny file-read* (literal \"/Users/alice/.netrc\"))\n")
+            .expect("netrc literal deny rule");
+        let deny_data_vol = profile
+            .find("(deny file-read* (subpath \"/System/Volumes/Data/Users/alice/.ssh\"))\n")
+            .expect("APFS Data volume firmlink deny rule");
+        let deny_extra = profile
+            .find("(deny file-read* (literal \"/etc/custom-secret.key\"))\n")
+            .expect("extra masked path deny rule");
+
+        assert!(deny_ssh_pos > allow_pos);
+        assert!(deny_keychain_pos > allow_pos);
+        assert!(deny_netrc_pos > allow_pos);
+        assert!(deny_data_vol > allow_pos);
+        assert!(deny_extra > allow_pos);
+
+        // Worktrees under `.goat2/worktrees` and `.cargo` root are NOT blanket-denied.
+        assert!(!profile.contains("(deny file-read* (subpath \"/Users/alice/.goat2\"))\n"));
+        assert!(!profile.contains("(deny file-read* (subpath \"/Users/alice/.cargo\"))\n"));
+        assert!(
+            profile
+                .contains("(deny file-read* (literal \"/Users/alice/.cargo/credentials.toml\"))\n")
+        );
+        assert!(profile.contains("(deny file-read* (subpath \"/Users/alice/.goat2/secrets\"))\n"));
+    }
+
+    #[test]
+    fn compile_proxy_only_emits_tcp_and_unix_socket_outbound_only() {
+        let proxy = SandboxPolicy {
+            network: NetworkPolicy::ProxyOnly {
+                proxy_port: Some(8899),
+                proxy_socket: Some(PathBuf::from("/var/run/goat2-proxy.sock")),
+            },
+            ..Default::default()
+        };
+        let profile = compile_seatbelt_profile_for_homes(&proxy, &[]).unwrap();
+        assert!(profile.contains("(deny network*)\n"));
+        assert!(profile.contains("(allow network-outbound (remote tcp \"localhost:8899\"))\n"));
+        assert!(profile.contains(
+            "(allow network-outbound (remote unix-socket (path-literal \"/var/run/goat2-proxy.sock\")))\n"
+        ));
+        assert!(profile.contains(
+            "(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/goat2-proxy.sock\")))\n"
+        ));
+        assert!(!profile.contains("network-bind"));
+        assert!(!profile.contains("network-inbound"));
+        assert!(!profile.contains("localhost:*"));
     }
 
     #[test]

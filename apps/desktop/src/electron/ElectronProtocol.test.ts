@@ -4,9 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
+  DOC_VIEWER_HEADER_CSP,
+  DOC_VIEWER_PERMISSIONS_POLICY,
+} from "@goat2/client/doc-viewer-sandbox";
+import { isSameOriginRendererNavigation } from "../window/rendererNavigation.ts";
+import {
   LIVE_VISUAL_SHELL_PATH,
   contentSecurityPolicyForDesktopPath,
   makeDesktopContentSecurityPolicy,
+  securityHeadersForDesktopPath,
   makeLiveVisualShellContentSecurityPolicy,
   serveDesktopAsset,
 } from "./ElectronProtocol.ts";
@@ -63,6 +69,25 @@ describe("makeDesktopContentSecurityPolicy", () => {
     const appPolicy = contentSecurityPolicyForDesktopPath("goat2", "/index.html");
     assert.equal(appPolicy, makeDesktopContentSecurityPolicy("goat2"));
     assert.doesNotMatch(appPolicy, /script-src[^;]*'unsafe-inline'/);
+  });
+
+  it("serves /doc-viewer-shell.html with the document viewer's own zero-exfil policy, never the live visual one", () => {
+    for (const variant of ["/doc-viewer-shell.html", "/DOC-VIEWER-SHELL.HTML", "/%64oc-viewer-shell.html", "/doc-viewer-shell.html/"]) {
+      assert.equal(contentSecurityPolicyForDesktopPath("goat2", variant), DOC_VIEWER_HEADER_CSP, variant);
+    }
+    assert.match(DOC_VIEWER_HEADER_CSP, /script-src 'sha256-[A-Za-z0-9+/]+='/u);
+    assert.doesNotMatch(DOC_VIEWER_HEADER_CSP, /script-src[^;]*'unsafe-inline'|allow-forms|allow-same-origin/u);
+    assert.deepEqual(securityHeadersForDesktopPath("goat2", "/doc-viewer-shell.html"), {
+      "Content-Security-Policy": DOC_VIEWER_HEADER_CSP,
+      "Permissions-Policy": DOC_VIEWER_PERMISSIONS_POLICY,
+      "Referrer-Policy": "no-referrer",
+    });
+    assert.deepEqual(Object.keys(securityHeadersForDesktopPath("goat2", "/index.html")), ["Content-Security-Policy"]);
+    // The main window, which holds the preload bridge, never navigates onto the shell.
+    assert.equal(
+      isSameOriginRendererNavigation({ applicationUrl: "goat2://app/", navigationUrl: "goat2://app/doc-viewer-shell.html" }),
+      false,
+    );
   });
 });
 

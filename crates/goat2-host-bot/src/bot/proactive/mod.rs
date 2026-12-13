@@ -59,6 +59,12 @@ pub fn shutdown(host: &Host) {
         .take()
     {
         handle.abort();
+        // Abort drops the Host clone only once the runtime polls the task. This runs off the
+        // runtime (host shutdown uses spawn_blocking), so wait until that drop happens.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !handle.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 }
 

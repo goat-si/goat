@@ -21,6 +21,7 @@ export abstract class HostClientConnection extends HostClientForge {
     if (this.cardPublishFrame !== null) this.platform.cancelAnimationFrame(this.cardPublishFrame);
     this.cardPublishFrame = null;
     this.cardDraft = null;
+    this.discardStreamDrafts();
     this.fullSync = null;
     this.closedThreads = [];
     this.cache?.setRefusal?.(reason);
@@ -35,6 +36,7 @@ export abstract class HostClientConnection extends HostClientForge {
 
   protected onState(s: HostConnectionState) {
     if (this.cardDraft) this.publishCards();
+    this.flushStreamDrafts();
     const change = connectionTransition(this.snapshot, s, this.intentionallyClosed);
     this.intentionallyClosed = change.intentionallyClosed;
     if (change.acceptsDevice) {

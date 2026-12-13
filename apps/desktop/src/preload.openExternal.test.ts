@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { it } from "node:test";
 import { runInNewContext } from "node:vm";
+import { preloadRequire } from "./testing/preloadRequire.ts";
 
 it("exposes goat2Desktop.openExternal on preload and invokes goat2:open-external", async () => {
   const invoked: Array<{ readonly channel: string; readonly arg: unknown }> = [];
@@ -19,7 +20,7 @@ it("exposes goat2Desktop.openExternal on preload and invokes goat2:open-external
   };
   const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-    require: () => ({
+    require: preloadRequire(() => ({
       ipcRenderer,
       contextBridge: {
         exposeInMainWorld: (name: string, value: unknown) => {
@@ -27,7 +28,7 @@ it("exposes goat2Desktop.openExternal on preload and invokes goat2:open-external
         },
       },
       webUtils: {},
-    }),
+    })),
     process,
     Date,
   });

@@ -1,4 +1,4 @@
-import { compareRuntimeBuilds } from "../../../../packages/shared/src/semver.ts";
+import { compareRuntimeBuilds } from "@goat2/client/semver";
 
 /** Orders two host versions: a different core version orders across channels; one core on two trains has no order. */
 export function compareHostVersion(left: string, right: string): number | undefined {

@@ -638,6 +638,27 @@ pub async fn run_observe(
             }
             let timing = timing(driver, started_at, reader.driver_ms, parse_ms, render_ms);
             let mut value = observation.as_object().cloned().unwrap_or_default();
+            let partial_tree = state.get("truncated") == Some(&Value::Bool(true))
+                || state.get("elements_complete") == Some(&Value::Bool(false));
+            let elements = entries_of(&state);
+            let recorded_snapshot = snapshot_id.clone().unwrap_or_else(|| id.clone());
+            let now = std::time::Instant::now();
+            deps.observations
+                .remember_snapshot(&recorded_snapshot, &elements, partial_tree, now);
+            if let Some(since) = string(args.get("since")) {
+                match deps.observations.diff_snapshot(
+                    since,
+                    &recorded_snapshot,
+                    &elements,
+                    partial_tree,
+                    now,
+                ) {
+                    Ok(delta) => {
+                        value.insert("since".into(), delta);
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
             if let Some(snapshot) = snapshot_id {
                 value.insert("snapshot".into(), json!(snapshot));
             }

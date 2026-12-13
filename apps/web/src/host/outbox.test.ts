@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CacheSnapshot, StoragePort } from "@goat2/client";
 import { HostClient } from "./client.ts";
 import { Outbox, localStorageOutbox, memoryStorage, type OutboxEntry, type OutboxStorage } from "./outbox.ts";
+import { buildPendingTimelineMessages } from "./pendingTimeline.ts";
 import { readSendTrace, sendTraceDigest } from "./sendTrace.ts";
 import { OfflineTransport } from "./transport.ts";
 import type { ClientFrame, CommandBody, LogLine } from "./wire.ts";
@@ -221,5 +222,47 @@ describe("outbox", () => {
     });
     expect(client.getSnapshot().outbox.map((e) => e.clientRequestId)).toEqual(["c-keep"]);
     client.close();
+  });
+
+  it("marks payload_too_large as non-retryable across reloads and refuses resend (#5823)", () => {
+    const store = memoryStorage();
+    const box = new Outbox(store, ids);
+    const e = box.add({ threadId: "t1" }, "x".repeat(70_000), "followup");
+    const s = sentFrames();
+    box.flush(toThread, s.send);
+    box.onResult({
+      type: "command_result",
+      reqId: (s.out[0] as { reqId: string }).reqId,
+      ok: false,
+      error: {
+        code: "invalid_request",
+        reason: "payload_too_large",
+        message: "message is larger than 64 KB",
+        retryable: false,
+      },
+    });
+    expect(box.list()[0]).toMatchObject({
+      status: "failed",
+      error: "message is larger than 64 KB",
+      retryable: false,
+    });
+    box.resend(e.clientRequestId, true, toThread, s.send);
+    expect(s.out).toHaveLength(1);
+    const reloaded = new Outbox(store, ids);
+    expect(reloaded.list()[0]?.retryable).toBe(false);
+    reloaded.resend(e.clientRequestId, true, toThread, s.send);
+    expect(s.out).toHaveLength(1);
+    const pending = buildPendingTimelineMessages({
+      starting: [],
+      outbox: reloaded.list(),
+      fenced: false,
+      connection: "open",
+      onRetry: () => {},
+      onCopyToComposer: () => {},
+      onDiscard: () => {},
+    });
+    expect(pending[0]?.outbox?.onRetry).toBeUndefined();
+    expect(pending[0]?.outbox?.onCopyToComposer).toBeTypeOf("function");
+    expect(pending[0]?.outbox?.onDiscard).toBeTypeOf("function");
   });
 });

@@ -68,6 +68,9 @@ export async function loadPdfDocument(
     data,
     worker: sharedWorker,
     useWorkerFetch: false,
+    // Zero-exfil document viewer: a PDF never builds XFA forms (PDF.js 6 compiles no code from PDF content and only
+    // reads the bytes this viewer already fetched).
+    enableXfa: false,
     BinaryDataFactory,
     // PDF.js imports JavaScript decoders directly, bypassing BinaryDataFactory.
     wasmUrl: new URL(".", new URL(fallbackUrl, import.meta.url)).href,
