@@ -7,7 +7,6 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
@@ -293,7 +292,7 @@ export function CheckpointRollbackDialog({
               {tr("rollback.dialog.copyOnly")}
             </Button>
           ) : null}
-          <AlertDialogAction
+          <Button
             type="button"
             variant="default"
             size="sm"
@@ -306,7 +305,7 @@ export function CheckpointRollbackDialog({
               : isUserMessageEdit
                 ? tr("rollback.dialog.restoreEdit")
                 : tr("rollback.dialog.restore")}
-          </AlertDialogAction>
+          </Button>
         </AlertDialogFooter>
       </AlertDialogPopup>
     </AlertDialog>

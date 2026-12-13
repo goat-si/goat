@@ -205,16 +205,19 @@ export function RailMorePopover({
                   onClose();
                 }}
                 style={{
-                  all: "unset",
                   alignItems: "center",
+                  appearance: "none",
+                  border: 0,
                   borderRadius: 7,
                   boxSizing: "border-box",
                   color: dest.live ? "var(--goat2-ink)" : "var(--goat2-muted)",
                   cursor: dest.live ? "pointer" : "default",
                   display: "flex",
+                  font: "inherit",
                   gap: 8,
                   height: 32,
-                  paddingInline: 8,
+                  padding: "0 8px",
+                  textAlign: "left",
                   width: "100%",
                 }}
               >
@@ -322,15 +325,18 @@ export function RailMorePopover({
                   else onPinBot(bot.botId);
                 }}
                 style={{
-                  all: "unset",
                   alignItems: "center",
+                  appearance: "none",
+                  border: 0,
                   borderRadius: 7,
                   boxSizing: "border-box",
                   cursor: isMain ? "default" : "pointer",
                   display: "flex",
+                  font: "inherit",
                   gap: 10,
                   minHeight: 40,
                   padding: "4px 8px",
+                  textAlign: "left",
                   width: "100%",
                 }}
               >
@@ -433,10 +439,12 @@ export function RailMorePopover({
             disabled={!isCustomized}
             onClick={onResetDestinations}
             style={{
-              all: "unset",
+              appearance: "none",
+              border: 0,
               borderRadius: 6,
               color: isCustomized ? "var(--fg-primary, var(--goat2-ink))" : "var(--goat2-faint)",
               cursor: isCustomized ? "pointer" : "default",
+              font: "inherit",
               fontSize: 12,
               fontWeight: 500,
               lineHeight: "16px",
@@ -473,9 +481,10 @@ export function RailMorePopover({
                   data-rail-toggle={dest.id}
                   onClick={() => onToggleDestination(dest.id, !dest.shown)}
                   style={{
-                    all: "unset",
                     alignItems: "center",
+                    appearance: "none",
                     backgroundColor: dest.shown ? "var(--fg-primary, var(--goat2-ink))" : "var(--goat2-toggle-off)",
+                    border: 0,
                     borderRadius: 9999,
                     boxSizing: "border-box",
                     cursor: "pointer",
@@ -524,14 +533,16 @@ export function RailMorePopover({
                     disabled={isFirst}
                     onClick={() => onMoveDestination(dest.id, -1)}
                     style={{
-                      all: "unset",
                       alignItems: "center",
+                      appearance: "none",
+                      border: 0,
                       borderRadius: 6,
                       color: isFirst ? "var(--goat2-disabled-icon)" : "var(--goat2-muted)",
                       cursor: isFirst ? "default" : "pointer",
                       display: "inline-flex",
                       height: 22,
                       justifyContent: "center",
+                      padding: 0,
                       width: 22,
                     }}
                   >
@@ -545,14 +556,16 @@ export function RailMorePopover({
                       disabled={isLast}
                       onClick={() => onMoveDestination(dest.id, 1)}
                       style={{
-                        all: "unset",
                         alignItems: "center",
+                        appearance: "none",
+                        border: 0,
                         borderRadius: 6,
                         color: isLast ? "var(--goat2-disabled-icon)" : "var(--goat2-muted)",
                         cursor: isLast ? "default" : "pointer",
                         display: "inline-flex",
                         height: 22,
                         justifyContent: "center",
+                        padding: 0,
                         width: 22,
                       }}
                     >

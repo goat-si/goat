@@ -87,7 +87,12 @@ Eliminate stock T3 Code styling, raw unstyled fixed-div modals, `< 12px` typogra
 - **Round 2 — Opus 5.5 (`codex / anthropic/claude-opus-5-5`, `thr_b2589a6acf8822021f79a0d985fca653`):** `NEEDS_CHANGES` on `8f0fb2973e`:
   - Confirmed all 7 Round 1 fixes clean; caught **new P1** where `useId()` in `ModelPricesDialog.tsx` broke `#usage-price-model` / `#usage-price-<field>` lookups in `usage.test.tsx:764` and `usageLedger.test.tsx:482` (3 failures), and noted `--signal-danger-text` is undefined in `apps/web`.
   - **Resolved:** Restored fixed `usage-price-model` and `usage-price-${field.key}` IDs in `ModelPricesDialog.tsx` (`usage.test.tsx` + `usageLedger.test.tsx` now pass), and replaced every bare `var(--signal-danger-text)` / `var(--signal-needs)` across all 13 touched files (`popupPolish.css` + 12 dialog/modal files) with defined tokens `var(--goat2-danger-text)` and `var(--goat2-accent-blue)`.
-- **Round 2 — Gemini 4 Neon (`antigravity / gemini-4-neon`):** Launching fresh full-diff review on exact post-Round-2 HEAD alongside Opus 5.5 confirmation.
+- **Round 1 — Gemini 4 Neon (`antigravity / gemini-4-neon`, `thr_86b2754aec1dd4dd229704fa85dc23b0`):** `NEEDS_CHANGES` on `8f0fb2973e`:
+  - **P1-1 (fixed in `ffb536f546`):** Replaced undefined `var(--signal-danger-text)` and `var(--signal-needs)` across all touched dialogs and `popupPolish.css` with defined tokens `var(--goat2-danger-text)` and `var(--goat2-accent-blue)`.
+  - **P1-2 (fixed):** Reverted Restore confirm button in `CheckpointRollbackDialog.tsx` from `<AlertDialogAction>` back to `<Button>` so opening the rollback dialog never auto-focuses the destructive Restore action.
+  - **P2-3 (fixed):** Replaced inline `all: "unset"` on buttons/toggles in `RailMorePopover.tsx` with explicit non-conflicting resets (`appearance: "none"`, `border: 0`, `font: "inherit"`, etc.) and stylesheet `background-color: transparent` in `popupPolish.css` so `:hover` and `:focus-visible` rules apply cleanly.
+  - **P2-4 (fixed):** Raised `[data-add-machine-backdrop]` specificity to `[data-add-machine-backdrop].add-machine-backdrop` in `popupPolish.css` so it wins over lazy-loaded `addMachine.css`.
+- **Final confirmation pass:** Launching both Opus 5.5 (`continueFrom`) and Gemini 4 Neon (`continueFrom`) on exact post-fix HEAD to confirm PASS with 0 P0/P1 findings.
 
 ## Active Branches/SHAs
 

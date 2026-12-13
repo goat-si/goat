@@ -338,6 +338,7 @@ html.dark[data-high-contrast="true"] {
 /* Pure CSS snappy hover for RailMorePopover rows and icon controls (MOTION-HOVER-01). */
 [data-rail-more-popover] [data-rail-more-item],
 [data-rail-more-popover] [data-rail-more-icon-btn] {
+  background-color: transparent;
   transition: background-color 90ms ease-out, color 90ms ease-out;
 }
 
@@ -361,7 +362,7 @@ html.dark[data-high-contrast="true"] {
 }
 
 /* Harmonize AddMachineDialog backdrop & panel with GOAT 2 overlay tokens while preserving its layout. */
-[data-add-machine-backdrop] {
+[data-add-machine-backdrop].add-machine-backdrop {
   background-color: var(--goat2-overlay-scrim);
   animation: goat2-popup-fade var(--goat2-overlay-backdrop-duration) ease-out;
 }
