@@ -3,6 +3,7 @@ import { View } from "react-native";
 import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader";
 import { CompactBrandTitle } from "../../components/CompactBrandTitle";
 import { useToolbarLayout } from "../../components/ui/useToolbarLayout";
+import { useSafeGT } from "../../i18n/safeGT";
 import { WorkspaceConnectionTitle } from "../home/WorkspaceConnectionTitle";
 
 /**
@@ -23,6 +24,7 @@ export function WorkspaceListToolbarRow(props: {
   readonly filter: ReactNode;
   readonly compact?: boolean;
 }) {
+  const gt = useSafeGT();
   const { height } = useToolbarLayout();
   const compact = Boolean(props.compact);
   return (
@@ -33,7 +35,7 @@ export function WorkspaceListToolbarRow(props: {
       {props.searching ? (
         <>
           <AndroidHeaderIconButton
-            accessibilityLabel="Close search"
+            accessibilityLabel={gt("Close search")}
             icon="arrow.left"
             compact={compact}
             onPress={props.onCloseSearch}

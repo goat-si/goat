@@ -10,8 +10,9 @@ import { useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { SymbolView } from "../../components/ui/AppSymbol";
+import { EmptyState } from "../../components/ui/EmptyState";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { SettingsActionRow } from "../settings/components/SettingsActionRow";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
@@ -92,6 +93,7 @@ function appIdentity() {
 }
 
 export function SettingsDiagnosticsRouteScreen() {
+  const gt = useSafeGT();
   const insets = useSafeAreaInsets();
   const state = useCrashLogState();
   const [copied, setCopied] = useState(false);
@@ -112,7 +114,7 @@ export function SettingsDiagnosticsRouteScreen() {
   };
 
   return (
-    <SettingsScreen title="Diagnostics">
+    <SettingsScreen title={gt("Diagnostics")}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         bottomPadding={Math.max(insets.bottom, 18) + 18}
@@ -120,23 +122,27 @@ export function SettingsDiagnosticsRouteScreen() {
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
       >
-        <SettingsSection title="Crashes">
+        <SettingsSection title={gt("Crashes")}>
           {state.status === "loading" ? (
             <View className="items-center gap-3 px-6 py-8">
               <AppActivityIndicator />
-              <Text className="text-center text-sm text-foreground-muted">Reading crash log…</Text>
+              <Text className="text-center text-sm text-foreground-muted">
+                {gt("Reading crash log…")}
+              </Text>
             </View>
           ) : records.length === 0 && !state.recordedLog ? (
             <EmptyState
+              variant="plain"
               icon="exclamationmark.triangle"
-              title="Crash log unavailable"
-              detail="The app's crash log could not be read."
+              title={gt("Crash log unavailable")}
+              detail={gt("The app's crash log could not be read.")}
             />
           ) : records.length === 0 ? (
             <EmptyState
+              variant="plain"
               icon="checkmark.circle"
-              title="No crashes recorded"
-              detail={emptyCrashLogDetail(state.startupLog)}
+              title={gt("No crashes recorded")}
+              detail={emptyCrashLogDetail(state.startupLog, gt)}
             />
           ) : (
             records.map((record, index) => (
@@ -148,24 +154,23 @@ export function SettingsDiagnosticsRouteScreen() {
         <ThreadStreamsSection diagnostics={streams} />
 
         <View className="gap-3">
-          <SettingsSection title="Actions">
+          <SettingsSection title={gt("Actions")}>
             <SettingsActionRow
               icon={copied ? "checkmark" : "doc.on.doc"}
-              label={copied ? "Copied" : "Copy crash report"}
+              label={copied ? gt("Copied") : gt("Copy crash report")}
               disabled={state.status !== "ready"}
               onPress={() => void copyReport()}
             />
             <SettingsActionRow
               icon={streamCopied ? "checkmark" : "doc.on.doc"}
-              label={streamCopied ? "Copied" : "Copy stream report"}
+              label={streamCopied ? gt("Copied") : gt("Copy stream report")}
               onPress={() => void copyStreamReport()}
             />
           </SettingsSection>
           <Text className="px-2 text-sm leading-normal text-foreground-muted">
-            Paste the report into a GitHub issue. It contains the app version, the JavaScript error
-            message, and the component stack. Error messages can quote values from the app, so read
-            it over before sharing. The stream report holds only ids, counts, reply lengths and
-            times, never message text, and stays on this device until you paste it.
+            {gt(
+              "Paste the report into a GitHub issue. It contains the app version, the JavaScript error message, and the component stack. Error messages can quote values from the app, so read it over before sharing. The stream report holds only ids, counts, reply lengths and times, never message text, and stays on this device until you paste it.",
+            )}
           </Text>
         </View>
       </ScrollView>
@@ -173,33 +178,21 @@ export function SettingsDiagnosticsRouteScreen() {
   );
 }
 
-function emptyCrashLogDetail(startupLog: "kept" | "disabled" | "unreadable"): string {
-  const recorded = "No JavaScript error has closed the app in the last 7 days.";
+function emptyCrashLogDetail(
+  startupLog: "kept" | "disabled" | "unreadable",
+  gt: SafeGTFn,
+): string {
   if (startupLog === "disabled") {
-    return `${recorded} Errors during launch are kept only in store and TestFlight builds.`;
+    return gt(
+      "No JavaScript error has closed the app in the last 7 days. Errors during launch are kept only in store and TestFlight builds.",
+    );
   }
-  if (startupLog === "unreadable") return `${recorded} The launch crash log could not be read.`;
-  return recorded;
-}
-
-function EmptyState(props: {
-  readonly icon: "exclamationmark.triangle" | "checkmark.circle";
-  readonly title: string;
-  readonly detail: string;
-}) {
-  return (
-    <View className="items-center gap-2 px-6 py-8">
-      <SymbolView
-        name={props.icon}
-        size={28}
-        tintColorClassName="accent-icon"
-        type="monochrome"
-        weight="regular"
-      />
-      <Text className="text-center text-base text-foreground">{props.title}</Text>
-      <Text className="text-center text-sm text-foreground-muted">{props.detail}</Text>
-    </View>
-  );
+  if (startupLog === "unreadable") {
+    return gt(
+      "No JavaScript error has closed the app in the last 7 days. The launch crash log could not be read.",
+    );
+  }
+  return gt("No JavaScript error has closed the app in the last 7 days.");
 }
 
 function CrashRow(props: { readonly record: StartupCrashRecord; readonly first: boolean }) {

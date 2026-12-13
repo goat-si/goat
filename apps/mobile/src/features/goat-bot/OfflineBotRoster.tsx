@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { useWorkspaceTabs } from "../workspace/WorkspaceTabsContext";
 import { GoatBotFaceAvatar } from "./GoatBotFace";
 import { useOfflineBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
@@ -16,10 +17,10 @@ const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
-function asOf(readAt: number): string {
+function asOf(readAt: number, gt: SafeGTFn): string {
   const read = new Date(readAt);
   const format = read.toDateString() === new Date().toDateString() ? timeFormat : dateTimeFormat;
-  return `As of ${format.format(read)}`;
+  return gt("As of {time}", { time: format.format(read) });
 }
 
 export default function OfflineBotRoster(props: {
@@ -32,6 +33,7 @@ export default function OfflineBotRoster(props: {
     summaryEnvironmentId: EnvironmentId | null,
   ) => (() => void) | undefined;
 }) {
+  const gt = useSafeGT();
   const summary = useOfflineBotSummary(props.environmentId, props.visible);
   const insets = useSafeAreaInsets();
   const bottomClearance =
@@ -54,21 +56,24 @@ export default function OfflineBotRoster(props: {
       <View className="mx-4 my-2 rounded-2xl bg-goat-bot-message px-4 py-3">
         {asks === null ? (
           <Text className="text-foreground-muted">
-            Needs you · unavailable while {props.computer ?? "its computer"} is offline
+            {gt("Needs you · unavailable while {computer} is offline", {
+              computer: props.computer ?? gt("its computer"),
+            })}
           </Text>
         ) : (
           <>
             <Text className="font-semibold text-foreground">
-              Needs you · {asks.data.total}
-              {asks.data.truncated ? "+" : ""}
+              {gt("Needs you · {count}", {
+                count: `${asks.data.total}${asks.data.truncated ? "+" : ""}`,
+              })}
             </Text>
-            <Text className="text-xs text-foreground-muted">{asOf(asks.readAt)}</Text>
+            <Text className="text-xs text-foreground-muted">{asOf(asks.readAt, gt)}</Text>
           </>
         )}
       </View>
       {bots === null ? null : (
         <Text className="mx-4 mt-2 text-xs text-foreground-muted">
-          Offline · {asOf(bots.readAt)}
+          {gt("Offline · {time}", { time: asOf(bots.readAt, gt) })}
         </Text>
       )}
       <OfflineBotRow
@@ -101,6 +106,7 @@ function OfflineBotRow(props: {
   readonly hasMore: boolean;
   readonly onPress?: (() => void) | undefined;
 }) {
+  const gt = useSafeGT();
   const content = (
     <>
       <GoatBotFaceAvatar
@@ -112,8 +118,9 @@ function OfflineBotRow(props: {
       <Text className="flex-1 text-base font-semibold text-foreground">{props.name}</Text>
       {props.count === undefined ? null : (
         <Text className="text-sm text-foreground-muted">
-          {props.count}
-          {props.hasMore ? "+" : ""} waiting
+          {gt("{count} waiting", {
+            count: `${props.count}${props.hasMore ? "+" : ""}`,
+          })}
         </Text>
       )}
     </>

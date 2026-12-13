@@ -66,7 +66,7 @@ export function MobileBotRoutines(props: {
   // Asking the bot for a routine needs no list, so the entry point never waits on it.
   const newRoutine =
     !hideMobileCreation && props.onNewRoutine ? (
-      <MobileBotActionChip icon="repeat" label="New routine" onPress={props.onNewRoutine} />
+      <MobileBotActionChip icon="repeat" label={gt("New routine")} onPress={props.onNewRoutine} />
     ) : null;
   return (
     <>
@@ -82,7 +82,7 @@ export function MobileBotRoutines(props: {
       ) : null}
       {!props.connected ? (
         <Text className="text-foreground-muted">
-          Routines are unavailable while {botName} is offline.
+          {gt("Routines are unavailable while {name} is offline.", { name: botName })}
         </Text>
       ) : props.error ? (
         <Pressable
@@ -90,10 +90,10 @@ export function MobileBotRoutines(props: {
           onPress={props.onRetry}
           className="min-h-[44px] justify-center"
         >
-          <Text className="text-danger-foreground">Couldn't load routines. Try again</Text>
+          <Text className="text-danger-foreground">{gt("Couldn't load routines. Try again")}</Text>
         </Pressable>
       ) : !props.tasks ? (
-        <Text className="text-foreground-muted">Loading routines…</Text>
+        <Text className="text-foreground-muted">{gt("Loading routines…")}</Text>
       ) : rows.length && environmentId ? (
         (props.showAll ? rows : rows.slice(0, 5)).map((routine) => (
           <MobileRoutineRow
@@ -113,13 +113,15 @@ export function MobileBotRoutines(props: {
         ))
       ) : (
         <MobileBotPanelEmpty
-          title="No routines yet"
+          title={gt("No routines yet")}
           next={
             isGoat2Phone
               ? gt("Create, edit, or delete routines on desktop.")
               : newRoutine
-                ? `Ask ${botName} in chat to set up a routine, or start with New routine.`
-                : `Ask ${botName} in chat to set up a routine.`
+                ? gt("Ask {name} in chat to set up a routine, or start with New routine.", {
+                    name: botName,
+                  })
+                : gt("Ask {name} in chat to set up a routine.", { name: botName })
           }
         />
       )}
@@ -283,10 +285,12 @@ function MobileRoutineRow(props: {
         <Text className="text-foreground-muted">
           {row.enabled
             ? row.workTrigger
-              ? "Signed deliveries to the webhook URL start work in its project."
-              : "Deliveries to the webhook URL start this routine."
-            : "Resume this trigger to run it on incoming deliveries."}{" "}
-          {row.workTrigger ? "Manage the URL and signing secret on web or desktop." : null}
+              ? gt("Signed deliveries to the webhook URL start work in its project.")
+              : gt("Deliveries to the webhook URL start this routine.")
+            : gt("Resume this trigger to run it on incoming deliveries.")}{" "}
+          {row.workTrigger
+            ? gt("Manage the URL and signing secret on web or desktop.")
+            : null}
         </Text>
       ) : null}
       {showRun ? (
@@ -297,17 +301,19 @@ function MobileRoutineRow(props: {
           onPress={requestRunNow}
           className="min-h-[44px] self-start justify-center rounded-full border border-border bg-grouped-card px-3.5 py-2 active:opacity-75"
         >
-          <Text className="text-sm font-medium text-foreground">Run now</Text>
+          <Text className="text-sm font-medium text-foreground">{gt("Run now")}</Text>
         </Pressable>
       ) : null}
       {error !== null ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">
-          Couldn't {row.enabled ? "pause" : "resume"} this routine: {error}
+          {row.enabled
+            ? gt("Couldn't pause this routine: {error}", { error })
+            : gt("Couldn't resume this routine: {error}", { error })}
         </Text>
       ) : null}
       {runError !== null ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">
-          Couldn't run this routine: {runError}
+          {gt("Couldn't run this routine: {error}", { error: runError })}
         </Text>
       ) : null}
     </View>

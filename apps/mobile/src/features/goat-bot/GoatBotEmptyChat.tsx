@@ -49,26 +49,38 @@ export function GoatBotEmptyChat(props: {
     { id: "coding", icon: "code", label: gt("Run a coding task", { $context: "botStarter.memberCodingLabel" }), draft: mainStarters[3]!.draft },
   ];
   if (props.refusedBy !== null)
-    return <Line>{`Pair this device with ${props.refusedBy} again to send messages.`}</Line>;
+    return (
+      <Line>
+        {gt("Pair this device with {machine} again to send messages.", { machine: props.refusedBy })}
+      </Line>
+    );
   if (props.availability === "connecting") return <Line>{gt("Connecting to machine…")}</Line>;
   if (props.availability === "offline" || props.availability === "home_offline")
-    return <Line>{`Messages show here once ${props.title}'s computer is back online.`}</Line>;
+    return (
+      <Line>
+        {gt("Messages show here once {name}'s computer is back online.", { name: props.title })}
+      </Line>
+    );
   if (props.historyLoading)
     return (
       // The progress line's stepped highlight, which rests under Reduce Motion and off screen.
       <View
         accessible
         accessibilityRole="progressbar"
-        accessibilityLabel="Loading messages"
+        accessibilityLabel={gt("Loading messages")}
         className="min-h-[400px] items-center justify-center gap-4 px-4 py-6"
       >
         <PerceivedLatencySkeleton variant="conversation-compact" className="max-w-[320px]" />
-        <GoatBotShimmerText label="Loading messages…" animate style={{ textAlign: "center" }} />
+        <GoatBotShimmerText
+          label={gt("Loading messages…")}
+          animate
+          style={{ textAlign: "center" }}
+        />
       </View>
     );
   if (props.availability === "error")
-    return <Line>{`Couldn't load messages from ${props.title}.`}</Line>;
-  if (props.taskView) return <Line>Messages for this task will appear here.</Line>;
+    return <Line>{gt("Couldn't load messages from {name}.", { name: props.title })}</Line>;
+  if (props.taskView) return <Line>{gt("Messages for this task will appear here.")}</Line>;
   if (props.availability !== "ready") return <Line>{gt("No messages yet.")}</Line>;
 
   const starters = props.isMember ? memberStarters : mainStarters;
@@ -77,11 +89,13 @@ export function GoatBotEmptyChat(props: {
     <View className="min-h-[400px] items-center justify-center gap-4 px-4 py-8">
       {props.face ? <View className="items-center">{props.face}</View> : null}
       <Text className="max-w-[300px] text-center text-sm leading-5 text-foreground-muted">
-        {`Ask ${props.title} for anything. It answers here and starts work in its own threads.`}
+        {gt("Ask {name} for anything. It answers here and starts work in its own threads.", {
+          name: props.title,
+        })}
       </Text>
       {onSelectStarter ? (
         <View
-          accessibilityLabel="Starter prompts"
+          accessibilityLabel={gt("Starter prompts")}
           className="flex-row flex-wrap justify-center gap-2 pt-1"
         >
           {starters.map((starter) => (

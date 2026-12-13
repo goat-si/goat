@@ -16,6 +16,7 @@ import { Platform } from "react-native";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { Menu } from "../../components/ui/Menu";
+import { useSafeGT } from "../../i18n/safeGT";
 import { previewEnvironment } from "../../state/preview";
 import { useEnvironmentIsGoat2Pen } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -55,6 +56,7 @@ export function BrowserTabMenu({
   readonly onPaste?: () => void;
   readonly onHardReload?: () => void;
 }) {
+  const gt = useSafeGT();
   const isGoat2 = useEnvironmentIsGoat2Pen(environmentId);
   const adjust = useAtomCommand(previewEnvironment.adjust, "browser tab change");
   const resize = useAtomCommand(previewEnvironment.resize, "browser viewport change");
@@ -184,7 +186,7 @@ export function BrowserTabMenu({
       if (!option) return;
       void resize({ environmentId, input: { ...target, viewport: option.setting } }).then(
         (result) => {
-          if (result._tag === "Failure") Dialog.alert("Could not change the viewport");
+          if (result._tag === "Failure") Dialog.alert(gt("Could not change the viewport"));
         },
       );
     }
@@ -200,7 +202,11 @@ export function BrowserTabMenu({
     return (
       <AndroidAnchoredMenu key={menuKey} actions={menuActions} onPressAction={onPressAction}>
         {(open) => (
-          <ControlPill icon="ellipsis" accessibilityLabel="Browser tab options" onPress={open} />
+          <ControlPill
+            icon="ellipsis"
+            accessibilityLabel={gt("Browser tab options")}
+            onPress={open}
+          />
         )}
       </AndroidAnchoredMenu>
     );
@@ -209,12 +215,12 @@ export function BrowserTabMenu({
     <Menu
       key={menuKey}
       accessible
-      accessibilityLabel="Browser tab options"
+      accessibilityLabel={gt("Browser tab options")}
       accessibilityRole="button"
       actions={menuActions}
       onPressAction={onPressAction}
     >
-      <ControlPill icon="ellipsis" accessibilityLabel="Browser tab options" />
+      <ControlPill icon="ellipsis" accessibilityLabel={gt("Browser tab options")} />
     </Menu>
   );
 }

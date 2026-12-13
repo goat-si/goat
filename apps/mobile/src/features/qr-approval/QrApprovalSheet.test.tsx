@@ -35,6 +35,10 @@ vi.mock("expo-haptics", () => ({
   NotificationFeedbackType: { Success: "success", Error: "error" },
 }));
 
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <span data-testid="spinner">Loading</span>,
+}));
+
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
 }));

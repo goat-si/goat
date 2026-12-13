@@ -1,8 +1,11 @@
 // Mobile ThreadGroup collapsible sections and inline Orchestration Board (P15-6).
 // Uses Uniwind semantic tokens only (neutral ink primaries, 44pt touch targets, zero raw colors).
 import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { localizeThreadGroupRole, localizeThreadStatus } from "../../components/ui/statusLabels";
 import { useSafeGT } from "../../i18n/safeGT";
 
 export interface MobileThreadGroupMember {
@@ -111,7 +114,11 @@ export function MobileThreadGroupsSection({
                 onPress={() => toggleGroup(group.groupId)}
                 className="min-h-11 flex-1 flex-row items-center gap-2"
               >
-                <Text className="text-xs text-foreground-muted">{isCollapsed ? "▸" : "▾"}</Text>
+                <SymbolView
+                  name={isCollapsed ? "chevron.right" : "chevron.down"}
+                  size={12}
+                  tintColorClassName="accent-icon-muted"
+                />
                 <View className="min-w-0 flex-1">
                   <Text numberOfLines={1} className="text-sm font-semibold text-foreground">
                     {label}
@@ -157,8 +164,10 @@ export function MobileThreadGroupsSection({
                       <Text className="text-xs font-medium text-foreground-muted">{machineId}</Text>
                     ) : null}
                     {members.map(({ member, card }) => {
-                      const title = card?.title?.trim() || member.threadId;
+                      const title = card?.title?.trim() || gt("Untitled thread");
                       const isRunning = card?.status === "running";
+                      const roleLabel = localizeThreadGroupRole(member.role, gt);
+                      const statusLabel = localizeThreadStatus(card?.status ?? "idle", gt);
                       return (
                         <View
                           key={member.threadId}
@@ -174,7 +183,7 @@ export function MobileThreadGroupsSection({
                               {title}
                             </Text>
                             <Text className="text-xs text-foreground-muted">
-                              {member.role} · {card?.status ?? gt("idle")}
+                              {roleLabel} · {statusLabel}
                             </Text>
                           </Pressable>
                           {showBoard && onForceStop && isRunning ? (
@@ -192,7 +201,7 @@ export function MobileThreadGroupsSection({
                               className="min-h-11 items-center justify-center rounded-full border border-border bg-card px-3 py-1.5"
                             >
                               <Text className="text-xs font-medium text-danger-foreground">
-                                {stoppingId === member.threadId ? gt("Stopping...") : gt("Force stop")}
+                                {stoppingId === member.threadId ? gt("Stopping…") : gt("Force stop")}
                               </Text>
                             </Pressable>
                           ) : null}

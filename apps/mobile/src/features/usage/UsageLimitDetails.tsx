@@ -3,6 +3,7 @@ import { limitsNotice } from "@goat2/shared/usageLimits";
 import type { ReactNode } from "react";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 
 export function UsageLimitDetails({
   limits,
@@ -25,5 +26,6 @@ export function UsageLimitDetails({
 }
 
 export function ZeroSpendCap() {
-  return <Text className="text-sm text-foreground-muted">Monthly spend: $0 cap</Text>;
+  const gt = useSafeGT();
+  return <Text className="text-sm text-foreground-muted">{gt("Monthly spend: $0 cap")}</Text>;
 }

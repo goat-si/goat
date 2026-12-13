@@ -25,6 +25,7 @@ import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
@@ -54,6 +55,7 @@ function WindowRow(props: {
   readonly color: string | null;
   readonly now: number;
 }) {
+  const gt = useSafeGT();
   const { window, now } = props;
   const remaining = remainingPercent(window);
   const timeLeft = paceRemainingPercent(window, now);
@@ -90,7 +92,7 @@ function WindowRow(props: {
       <View className="flex-row items-baseline justify-between gap-3">
         <Text className="text-sm text-foreground">{window.label}</Text>
         <Text className="text-sm font-goat-medium tabular-nums text-foreground">
-          {remaining}% left
+          {gt("{percent}% left", { percent: remaining })}
         </Text>
       </View>
       <View
@@ -170,6 +172,7 @@ export function AccountLimits(props: {
   readonly trailing?: ReactNode;
   readonly footer?: ReactNode;
 }) {
+  const gt = useSafeGT();
   const { limits, now, dense = false } = props;
   const color = useBarColor(props.driver);
   if (!limits) return null;
@@ -207,7 +210,7 @@ export function AccountLimits(props: {
           className="min-h-11 justify-center"
           onPress={() => void tryOpenExternalUrl(externalUsage.url)}
         >
-          <Text className="text-sm font-goat-medium text-primary">Manage usage</Text>
+          <Text className="text-sm font-goat-medium text-primary">{gt("Manage usage")}</Text>
         </Pressable>
       ) : null}
       {props.footer}
@@ -215,12 +218,21 @@ export function AccountLimits(props: {
   );
 }
 
-const OUTCOME_TEXT: Record<ProviderConsumeResetCreditOutcome, string> = {
-  reset: "Reset applied. Your windows have cleared.",
-  nothingToReset: "Nothing to reset right now.",
-  noCredit: "No reset credit left.",
-  alreadyRedeemed: "That credit was already redeemed.",
-};
+function resetCreditOutcomeText(
+  outcome: ProviderConsumeResetCreditOutcome,
+  gt: SafeGTFn,
+): string {
+  switch (outcome) {
+    case "reset":
+      return gt("Reset applied. Your windows have cleared.");
+    case "nothingToReset":
+      return gt("Nothing to reset right now.");
+    case "noCredit":
+      return gt("No reset credit left.");
+    case "alreadyRedeemed":
+      return gt("That credit was already redeemed.");
+  }
+}
 
 export function ResetCredits(props: {
   readonly environmentId: EnvironmentId;
@@ -229,6 +241,7 @@ export function ResetCredits(props: {
   readonly now: number;
   readonly dense?: boolean;
 }) {
+  const gt = useSafeGT();
   const { environmentId, input, credits, now, dense = false } = props;
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const consume = useAtomCommand(serverEnvironment.consumeResetCredit, {
@@ -245,7 +258,7 @@ export function ResetCredits(props: {
     const result = await consume({ environmentId, input: choice.input });
     setBusy(false);
     if (result._tag === "Success") {
-      setStatus(result.value.warning ?? OUTCOME_TEXT[result.value.outcome]);
+      setStatus(result.value.warning ?? resetCreditOutcomeText(result.value.outcome, gt));
       return;
     }
     setStatus(resetCreditFailureText(result));
@@ -253,9 +266,9 @@ export function ResetCredits(props: {
 
   const confirm = (choice: ResetCreditChoice) => {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
-    Dialog.alert("Use a reset credit?", choice.confirmDescription, [
-      { text: "Cancel", style: "cancel" },
-      { text: "Use credit", onPress: () => void redeem(choice) },
+    Dialog.alert(gt("Use a reset credit?"), choice.confirmDescription, [
+      { text: gt("Cancel"), style: "cancel" },
+      { text: gt("Use credit"), onPress: () => void redeem(choice) },
     ]);
   };
 
@@ -283,7 +296,7 @@ export function ResetCredits(props: {
                     : "text-sm font-goat-medium text-foreground"
                 }
               >
-                {busy ? "Using…" : choice.actionLabel}
+                {busy ? gt("Using…") : choice.actionLabel}
               </Text>
             </Pressable>
           ) : null}
@@ -291,7 +304,7 @@ export function ResetCredits(props: {
       ))}
       {!canManageProviders ? (
         <Text className="text-xs text-foreground-tertiary">
-          This connection cannot manage provider accounts.
+          {gt("This connection cannot manage provider accounts.")}
         </Text>
       ) : null}
       {status ? <Text className="text-sm text-foreground">{status}</Text> : null}

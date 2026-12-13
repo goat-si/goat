@@ -3,6 +3,7 @@ import type { ReactElement } from "react";
 import { Platform, View, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
 
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
+import { useSafeGT } from "../i18n/safeGT";
 import type { useMediaActions } from "../state/mediaActions";
 import { SymbolView } from "./ui/AppSymbol";
 import { Menu } from "./ui/Menu";
@@ -13,6 +14,7 @@ export function MediaActionsMenu(props: {
   readonly children?: ReactElement<PressableProps>;
   readonly style?: StyleProp<ViewStyle>;
 }) {
+  const gt = useSafeGT();
   const { themeAppearance } = useAppearancePreferences();
   if (props.media.actions.length === 0) return props.children ?? null;
   // Android's normal anchored menu lives in the app-root portal, behind native modals.
@@ -37,7 +39,7 @@ export function MediaActionsMenu(props: {
         <View
           accessible
           accessibilityRole="button"
-          accessibilityLabel="Media actions"
+          accessibilityLabel={gt("Media actions")}
           className={
             Platform.OS === "android"
               ? "min-h-[48px] min-w-[48px] items-center justify-center rounded-md bg-black/60"

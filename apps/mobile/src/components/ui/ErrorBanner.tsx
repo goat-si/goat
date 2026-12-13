@@ -1,4 +1,5 @@
 import { classifyOnboardingError, type OnboardingDiagnosticStage } from "@goat2/client";
+import { useSafeGT } from "../../i18n/safeGT";
 import { Notice } from "./Notice";
 import { OnboardingDiagnosticsBanner } from "./OnboardingDiagnosticsBanner";
 
@@ -7,6 +8,7 @@ export function ErrorBanner(props: {
   readonly stage?: OnboardingDiagnosticStage;
   readonly onRetry?: () => void;
 }) {
+  const gt = useSafeGT();
   if (props.stage || classifyOnboardingError(props.message).code !== "unknown") {
     return (
       <OnboardingDiagnosticsBanner
@@ -16,5 +18,12 @@ export function ErrorBanner(props: {
       />
     );
   }
-  return <Notice tone="danger" message={props.message} />;
+  return (
+    <Notice
+      tone="danger"
+      message={props.message}
+      actionLabel={props.onRetry ? gt("Try again") : undefined}
+      onAction={props.onRetry}
+    />
+  );
 }

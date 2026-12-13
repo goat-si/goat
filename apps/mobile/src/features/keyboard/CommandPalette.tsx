@@ -2,6 +2,7 @@ import { hiddenGoatBotThreadKeysAtom } from "../threads/goatBotThreadVisibility"
 import { paletteListedThreads } from "@goat2/client-runtime/state/launch-fold";
 import { useAtomValue } from "@effect/atom-react";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { useSafeGT } from "../../i18n/safeGT";
 import { environmentServerConfigsAtom } from "../../state/server";
 import type { EnvironmentId } from "@goat2/contracts";
 import { uuidv4 } from "../../lib/uuid";
@@ -252,6 +253,7 @@ export function CommandPalette(props: {
       return next;
     });
   }, []);
+  const gt = useSafeGT();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const [query, setQuery] = useState("");
   // Ranking is relative to when the palette opened, so rows do not reorder as time passes.
@@ -688,7 +690,7 @@ export function CommandPalette(props: {
           >
             <Pressable
               className="absolute inset-0 bg-backdrop"
-              accessibilityLabel="Close command palette"
+              accessibilityLabel={gt("Close command palette")}
               onPress={() => close()}
             />
             <GlassSurface
@@ -712,8 +714,8 @@ export function CommandPalette(props: {
                   />
                   <TextInput
                     ref={inputRef}
-                    accessibilityLabel="Search commands, projects, and threads"
-                    placeholder="Search commands, projects, and threads…"
+                    accessibilityLabel={gt("Search commands, projects, and threads")}
+                    placeholder={gt("Search commands, projects, and threads…")}
                     placeholderTextColorClassName="accent-placeholder"
                     autoCorrect={false}
                     autoCapitalize="none"
@@ -751,10 +753,10 @@ export function CommandPalette(props: {
                 ListEmptyComponent={
                   <Text className="p-5 text-center text-foreground-muted">
                     {search.isPending
-                      ? "Searching…"
+                      ? gt("Searching…")
                       : search.failed
-                        ? "Couldn't search messages"
-                        : "No results"}
+                        ? gt("Couldn't search messages")
+                        : gt("No results")}
                   </Text>
                 }
                 // Message results from slower environments may still arrive below.
@@ -766,7 +768,9 @@ export function CommandPalette(props: {
                       accessibilityRole="alert"
                       className="px-5 pt-2 text-xs text-foreground-muted"
                     >
-                      {search.isPending ? "Searching messages…" : "Couldn't search messages"}
+                      {search.isPending
+                        ? gt("Searching messages…")
+                        : gt("Couldn't search messages")}
                     </Text>
                   ) : undefined
                 }
@@ -777,7 +781,7 @@ export function CommandPalette(props: {
                         className="px-5 pt-2 text-xs text-foreground-muted"
                         style={{ height: SECTION_LABEL_HEIGHT }}
                       >
-                        In messages
+                        {gt("In messages")}
                       </Text>
                     ) : null}
                     <PaletteRow

@@ -12,9 +12,11 @@ import { useWebT } from "../i18n/index.ts";
 import { observeResize } from "../lib/observeResize.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useAgentCursorSettings } from "../browser/agentCursorSettings.ts";
+import type { AgentCursorSnapshot } from "@goat2/contracts-rs";
 import {
   subscribeHostAgentCursors,
   useBrowserCardAgentCursor,
+  useDeviceCardAgentCursor,
 } from "../browser/agentCursorStore.ts";
 import {
   agentCursorActionKey,
@@ -91,19 +93,30 @@ export interface BrowserLiveMirrorCursorProps {
   readonly frameHeight?: number;
 }
 
-export function BrowserLiveMirrorCursor({
+interface LiveMirrorCursorSurfaceProps {
+  readonly threadId: string;
+  readonly snapshot: AgentCursorSnapshot | null;
+  readonly activeAgentCount: number;
+  readonly humanInput: boolean;
+  readonly fit: "fill" | "contain";
+  readonly frameWidth: number;
+  readonly frameHeight: number;
+  readonly surfaceKind: "browser" | "phone";
+}
+
+function LiveMirrorCursorSurface({
   threadId,
-  tabId,
-  runtimeTabId = null,
-  humanInput = false,
-  fit = "fill",
-  frameWidth = 0,
-  frameHeight = 0,
-}: BrowserLiveMirrorCursorProps) {
+  snapshot,
+  activeAgentCount,
+  humanInput,
+  fit,
+  frameWidth,
+  frameHeight,
+  surfaceKind,
+}: LiveMirrorCursorSurfaceProps) {
   const t = useWebT();
   const client = useOptionalHostClient();
   const settings = useAgentCursorSettings(client);
-  const { snapshot, activeAgentCount } = useBrowserCardAgentCursor(threadId, tabId, runtimeTabId);
   const modelLabel = useAgentCursorModelLabel(client, threadId, snapshot?.identity.runId);
   const [measured, setMeasured] = useState<TargetSize>({ width: 0, height: 0 });
   const depsRef = useLatestRef({ client });
@@ -152,11 +165,13 @@ export function BrowserLiveMirrorCursor({
       key={clientKey}
       ref={containerRef}
       aria-hidden="true"
-      data-browser-live-mirror-cursor=""
+      data-browser-live-mirror-cursor={surfaceKind === "browser" ? "" : undefined}
+      data-phone-live-mirror-cursor={surfaceKind === "phone" ? "" : undefined}
       className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
     >
       <div
-        data-browser-live-mirror-viewport=""
+        data-browser-live-mirror-viewport={surfaceKind === "browser" ? "" : undefined}
+        data-phone-live-mirror-viewport={surfaceKind === "phone" ? "" : undefined}
         className="pointer-events-none absolute overflow-hidden"
         style={{
           left: box.x,
@@ -187,5 +202,53 @@ export function BrowserLiveMirrorCursor({
         />
       </div>
     </div>
+  );
+}
+
+export function BrowserLiveMirrorCursor({
+  threadId,
+  tabId,
+  runtimeTabId = null,
+  humanInput = false,
+  fit = "fill",
+  frameWidth = 0,
+  frameHeight = 0,
+}: BrowserLiveMirrorCursorProps) {
+  const { snapshot, activeAgentCount } = useBrowserCardAgentCursor(threadId, tabId, runtimeTabId);
+  return (
+    <LiveMirrorCursorSurface
+      threadId={threadId}
+      snapshot={snapshot}
+      activeAgentCount={activeAgentCount}
+      humanInput={humanInput}
+      fit={fit}
+      frameWidth={frameWidth}
+      frameHeight={frameHeight}
+      surfaceKind="browser"
+    />
+  );
+}
+
+export function PhoneLiveMirrorCursor({
+  threadId,
+  deviceId,
+  humanInput = false,
+}: {
+  readonly threadId: string;
+  readonly deviceId: string | null;
+  readonly humanInput?: boolean;
+}) {
+  const { snapshot, activeAgentCount } = useDeviceCardAgentCursor(threadId, deviceId);
+  return (
+    <LiveMirrorCursorSurface
+      threadId={threadId}
+      snapshot={snapshot}
+      activeAgentCount={activeAgentCount}
+      humanInput={humanInput}
+      fit="fill"
+      frameWidth={0}
+      frameHeight={0}
+      surfaceKind="phone"
+    />
   );
 }

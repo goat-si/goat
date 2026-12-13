@@ -1,5 +1,7 @@
 import type { NoteOutboxRow } from "@goat2/client-runtime/notes";
 import type { NoteSummary, NotesEvent, NotesStartWorkInput, NoteThreadLink } from "@goat2/contracts";
+import { localizeRunOutcome, localizeThreadStatus } from "../../components/ui/statusLabels";
+import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 
 export interface NotesFeed {
   readonly notes: ReadonlyArray<NoteSummary>;
@@ -94,26 +96,39 @@ export function noteSyncState(row?: NoteOutboxRow) {
   return row.inFlight ? ("syncing" as const) : ("pending" as const);
 }
 
-export function noteSyncLabel(state: ReturnType<typeof noteSyncState>) {
+export function noteSyncLabel(
+  state: ReturnType<typeof noteSyncState>,
+  gt: SafeGTFn = fallbackTranslate,
+) {
   switch (state) {
     case "pending":
-      return "Saved on this phone · syncs when connected";
+      return gt("Saved on this phone · syncs when connected");
     case "syncing":
-      return "Syncing…";
+      return gt("Syncing…");
     case "conflict":
-      return "Needs your choice";
+      return gt("Needs your choice");
     case "synced":
       return null;
   }
 }
 
-export function noteThreadPresentation(link: NoteThreadLink, title?: string) {
+export function noteThreadPresentation(
+  link: NoteThreadLink,
+  title?: string,
+  gt: SafeGTFn = fallbackTranslate,
+) {
+  const threadTitle = title?.trim() || gt("Thread");
+  const hostLabel = link.host ?? gt("This hub");
   return {
-    label: `${title?.trim() || "Thread"} · ${link.host ?? "This hub"}`,
+    label: `${threadTitle} · ${hostLabel}`,
     // A null result also comes back from a reachable host whose thread has not reported, so it
     // says nothing about the connection.
     status: link.lastResult
-      ? `${link.lastResult.runStatus} · ${link.lastResult.outcome ?? "No result reported"}`
-      : "No result yet",
+      ? `${localizeThreadStatus(link.lastResult.runStatus, gt)} · ${
+          link.lastResult.outcome
+            ? localizeRunOutcome(link.lastResult.outcome, gt)
+            : gt("No result reported")
+        }`
+      : gt("No result yet"),
   };
 }

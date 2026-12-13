@@ -2,6 +2,7 @@ import { StackActions, useNavigation } from "@react-navigation/native";
 import { useState } from "react";
 import { View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { PullRequestCardGroup, PullRequestCardRow } from "./PullRequestControls";
 import { pullRequestLayerParams } from "./pullRequestStack";
 import { pullRequestStatus } from "./pullRequestStatus";
@@ -14,6 +15,7 @@ export function PullRequestStackCard(props: {
   readonly params: PullRequestParams;
   readonly state: PullRequestStackState;
 }) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const [expanded, setExpanded] = useState(false);
   const stack = props.state.stack;
@@ -26,9 +28,9 @@ export function PullRequestStackCard(props: {
     return (
       <PullRequestCardGroup>
         <PullRequestCardRow
-          title="Stack"
+          title={gt("Stack")}
           icon={PullRequestGlyph.stack}
-          value={`${summary.position} of ${summary.size}`}
+          value={gt("{position} of {total}", { position: summary.position, total: summary.size })}
           last
         />
       </PullRequestCardGroup>
@@ -38,10 +40,17 @@ export function PullRequestStackCard(props: {
   return (
     <PullRequestCardGroup>
       <PullRequestCardRow
-        title="Stack"
+        title={gt("Stack")}
         icon={PullRequestGlyph.stack}
-        value={`${position} of ${stack.layers.length}`}
-        accessibilityLabel={`Stack, ${position} of ${stack.layers.length}${props.state.isFresh ? "" : ", showing saved stack"}`}
+        value={gt("{position} of {total}", { position, total: stack.layers.length })}
+        accessibilityLabel={
+          props.state.isFresh
+            ? gt("Stack, {position} of {total}", { position, total: stack.layers.length })
+            : gt("Stack, {position} of {total}, showing saved stack", {
+                position,
+                total: stack.layers.length,
+              })
+        }
         expanded={expanded}
         onPress={() => setExpanded(!expanded)}
         last={!expanded}
@@ -60,8 +69,8 @@ export function PullRequestStackCard(props: {
                   title={layer.title ?? layer.headBranch}
                   icon={status.icon}
                   tint={status.tint}
-                  value={selected ? "Current" : status.label}
-                  detail={`#${layer.number} · ${index + 1} of ${stack.layers.length}`}
+                  value={selected ? gt("Current") : status.label}
+                  detail={`#${layer.number} · ${gt("{position} of {total}", { position: index + 1, total: stack.layers.length })}`}
                   onPress={
                     selected
                       ? undefined
@@ -81,7 +90,10 @@ export function PullRequestStackCard(props: {
             );
           })}
           <Text className="px-4 py-3 text-xs text-foreground-muted">
-            Base: {stack.base}. Open a layer to review it or merge the stack through that layer.
+            {gt(
+              "Base: {base}. Open a layer to review it or merge the stack through that layer.",
+              { base: stack.base },
+            )}
           </Text>
         </View>
       ) : null}

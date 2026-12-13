@@ -6,7 +6,8 @@
 import Constants from "expo-constants";
 import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, Linking, Platform, Pressable, View } from "react-native";
+import { Linking, Platform, Pressable, View } from "react-native";
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -641,7 +642,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
             <Text className="font-goat-medium text-sm text-foreground">
               {pausedFlow !== null ? gt("Sign-in isn't finished") : gt("Finish sign-in in your browser")}
             </Text>
-            {pausedFlow !== null ? null : <ActivityIndicator size="small" />}
+            {pausedFlow !== null ? null : <AppActivityIndicator size="small" />}
           </View>
           {pausedFlow !== null ? (
             <>
@@ -752,7 +753,7 @@ export function MobileAccountSignInCard(props: { readonly disabled?: boolean }) 
             style={{ opacity: props.disabled || snap.status === "signing_in" ? 0.6 : 1 }}
           >
             {snap.status === "signing_in" && !appleSigningIn ? (
-              <ActivityIndicator size="small" />
+              <AppActivityIndicator size="small" />
             ) : (
               <SymbolView
                 name="globe"

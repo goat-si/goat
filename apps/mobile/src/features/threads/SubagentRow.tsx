@@ -20,6 +20,7 @@ import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIco
 import { cn } from "../../lib/cn";
 import { useEnvironmentServerConfig, useProject, useQuietThreadShell } from "../../state/entities";
 import { SUBAGENT_TONE_TEXT_CLASS, SubagentStatusDot } from "./SubagentStatusDot";
+import { useSafeGT } from "../../i18n/safeGT";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 
 type SubagentRowSubagent = Pick<
@@ -69,7 +70,8 @@ export function SubagentRow(props: {
   /** Optional hoisted provider list so sheets with 40+ agents do not remap serverConfig per row. */
   readonly providers?: SubagentProviderList;
 }) {
-  const presentation = resolveSubagentRowPresentation(props.subagent);
+  const gt = useSafeGT();
+  const presentation = resolveSubagentRowPresentation(props.subagent, gt);
   const detail = subagentCardDetail(presentation.detail);
   return (
     <View className="flex-row gap-3">

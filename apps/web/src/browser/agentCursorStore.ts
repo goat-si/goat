@@ -8,6 +8,7 @@ import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import {
   extractBrowserTabIdFromCursorTargetId,
+  extractPhoneDeviceIdFromCursorTargetId,
   isBrowserTabCursorTargetId,
   isPhoneCursorTargetId,
 } from "../host/agentCursor";
@@ -338,6 +339,55 @@ export function useBrowserCardAgentCursor(
 ): TabAgentCursorSelection {
   return useAgentCursorStore(
     useShallow((state) => selectBrowserCardAgentCursor(state.byThreadId, threadId, tabId, runtimeTabId)),
+  );
+}
+
+/**
+ * Selects the single authoritative visible cursor snapshot for a live phone mirroring card.
+ * Strictly requires a phone target (`phone:<deviceId>`) whose normalized device ID matches
+ * `deviceId` (case-insensitive for iOS UDIDs), never matching desktop or browser targets.
+ */
+export function selectDeviceAgentCursor(
+  byThreadId: Readonly<Record<string, Readonly<Record<string, AgentCursorSnapshot>>>>,
+  threadId: string,
+  deviceId: string | null,
+): TabAgentCursorSelection {
+  const normalizedDeviceId = deviceId?.trim().toLowerCase() ?? "";
+  if (normalizedDeviceId.length === 0) return { snapshot: null, activeAgentCount: 0 };
+  const targets = byThreadId[threadId];
+  if (!targets) return { snapshot: null, activeAgentCount: 0 };
+
+  const activeOwners = new Set<string>();
+  let best: AgentCursorSnapshot | null = null;
+  for (const entry of Object.values(targets)) {
+    if (isGone(entry)) continue;
+    const targetId = entry.identity.targetId;
+    if (!isPhoneCursorTargetId(targetId)) continue;
+    const extracted = extractPhoneDeviceIdFromCursorTargetId(targetId)?.trim().toLowerCase() ?? "";
+    if (extracted !== normalizedDeviceId) continue;
+    activeOwners.add(ownerKey(entry));
+    const waiting = entry.needsYou === true;
+    const bestWaiting = best?.needsYou === true;
+    if (
+      best === null ||
+      (waiting && !bestWaiting) ||
+      (waiting === bestWaiting &&
+        (entry.identity.generation > best.identity.generation ||
+          (entry.identity.generation === best.identity.generation &&
+            entry.identity.sequence > best.identity.sequence)))
+    ) {
+      best = entry;
+    }
+  }
+  return { snapshot: best, activeAgentCount: activeOwners.size };
+}
+
+export function useDeviceCardAgentCursor(
+  threadId: string,
+  deviceId: string | null,
+): TabAgentCursorSelection {
+  return useAgentCursorStore(
+    useShallow((state) => selectDeviceAgentCursor(state.byThreadId, threadId, deviceId)),
   );
 }
 

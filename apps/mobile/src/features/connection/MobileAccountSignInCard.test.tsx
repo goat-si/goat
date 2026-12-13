@@ -78,6 +78,7 @@ vi.mock("../../components/ui/AppText", () => ({
     <span data-testid={props.testID}>{props.children}</span>
   ),
 }));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../i18n/safeGT", () => ({
   useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>

@@ -55,21 +55,22 @@ export function GoatBotAnsweringChip(props: {
   readonly blockedByFiles: boolean;
   readonly onStop: () => void;
 }) {
+  const gt = useSafeGT();
   const label = useScaledTextRole("label");
   return (
     <View className="gap-1">
       <View className="flex-row items-center gap-1 self-start rounded-full border border-border pl-3">
         <Text
           numberOfLines={1}
-          accessibilityLabel={`Answering: ${props.target.question}`}
+          accessibilityLabel={gt("Answering: {question}", { question: props.target.question })}
           className="shrink text-foreground-muted"
           style={label}
         >
-          Answering “{props.target.question}”
+          {gt("Answering “{question}”", { question: props.target.question })}
         </Text>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Stop answering"
+          accessibilityLabel={gt("Stop answering")}
           onPress={props.onStop}
           className="min-h-[44px] min-w-[44px] items-center justify-center"
         >
@@ -78,7 +79,7 @@ export function GoatBotAnsweringChip(props: {
       </View>
       {props.blockedByFiles ? (
         <Text accessibilityRole="alert" className="text-danger-foreground" style={label}>
-          An answer can't carry files. Remove them to send it.
+          {gt("An answer can't carry files. Remove them to send it.")}
         </Text>
       ) : null}
     </View>

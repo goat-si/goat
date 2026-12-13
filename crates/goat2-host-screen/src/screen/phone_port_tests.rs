@@ -673,6 +673,7 @@ async fn default_phone_engine_fails_closed_when_policy_unconfigured() {
                 limits: AppLimits::default(),
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
                 secret_requests: None,
+                cursor_batch_hook: None,
             },
             PhoneMethod::PhoneBind,
             json!({}),
@@ -1013,6 +1014,7 @@ async fn phone_bind_surfaces_honest_phone_unavailable_when_sidecar_not_provision
         limits: AppLimits::default(),
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
+        cursor_batch_hook: None,
     };
 
     let auto_err = engine
@@ -1083,6 +1085,7 @@ async fn phone_bind_transport_error_surfaces_phone_unavailable_not_sent() {
         limits: AppLimits::default(),
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
+        cursor_batch_hook: None,
     };
 
     let auto_err = engine
@@ -1208,6 +1211,7 @@ async fn phone_bind_prefers_booted_simulator_and_matches_explicit_udid_case_inse
         limits: AppLimits::default(),
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
+        cursor_batch_hook: None,
     };
 
     let auto_reply = engine
@@ -1420,6 +1424,7 @@ async fn phone_observe_with_screenshot_and_include_media_attaches_png_and_enforc
         },
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
+        cursor_batch_hook: None,
     };
 
     // 1. screenshot: true attaches PNG AppImage, sets imageIncluded: true + imageRef, strips base64.
@@ -1816,6 +1821,7 @@ async fn sim14_supervisor_resume_phone_and_device_unblock_targets() {
         limits: AppLimits::default(),
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
+        cursor_batch_hook: None,
     };
 
     let obs_a = phone_engine
@@ -2053,6 +2059,7 @@ async fn and01_avd_alias_bind_and_phy02_readonly_describe_locks() {
         limits: AppLimits::default(),
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
+        cursor_batch_hook: None,
     };
 
     // 1. Unique Android emulator AVD name "goat-dev" resolves to "emulator-5554".
@@ -2215,6 +2222,7 @@ async fn h3_09_observe_clears_taint_before_image_too_large_error() {
                 limits,
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
                 secret_requests: None,
+                cursor_batch_hook: None,
             },
             PhoneMethod::PhoneObserve,
             json!({ "screenshot": true }),
@@ -2357,6 +2365,7 @@ async fn and14_dense_observe_elements_fit_the_cell_return_limit() {
         },
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
+        cursor_batch_hook: None,
     };
     let default_return = AppLimits::default().return_bytes;
 
@@ -2772,6 +2781,7 @@ async fn open_app_launch_rejected_surfaces_static_refusal_without_leaking_or_tai
         limits: AppLimits::default(),
         deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
         secret_requests: None,
+        cursor_batch_hook: None,
     };
     let err = engine
         .call(

@@ -9,6 +9,8 @@ import type {
   SourceControlProviderKind,
 } from "@goat2/contracts";
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
+import { localizeMergeMethod } from "../../components/ui/statusLabels";
+import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 import { PullRequestGlyph } from "./pullRequestGlyphs";
 
 type ActionDetail = Pick<
@@ -39,33 +41,51 @@ export const MERGE_METHODS = {
   },
 } as const satisfies Record<PullRequestMergeMethod, { title: string; description: string }>;
 
+export function mergeMethodTitle(
+  method: PullRequestMergeMethod,
+  gt: SafeGTFn = fallbackTranslate,
+): string {
+  switch (method) {
+    case "squash":
+      return gt("Squash and merge");
+    case "merge":
+      return gt("Create a merge commit");
+    case "rebase":
+      return gt("Rebase and merge");
+    case "fast-forward":
+      return gt("Fast-forward merge");
+  }
+}
+
 export function pullRequestActionLabel(
   action: PullRequestAction,
   terminology: ChangeRequestTerminology,
+  gt: SafeGTFn = fallbackTranslate,
 ): string {
+  const isMergeRequest = terminology.singular === "merge request";
   switch (action) {
     case "merge":
-      return `Merge ${terminology.singular}`;
+      return isMergeRequest ? gt("Merge merge request") : gt("Merge pull request");
     case "ready":
-      return "Mark ready for review";
+      return gt("Mark ready for review");
     case "draft":
-      return "Convert to draft";
+      return gt("Convert to draft");
     case "close":
-      return `Close ${terminology.singular}`;
+      return isMergeRequest ? gt("Close merge request") : gt("Close pull request");
     case "reopen":
-      return `Reopen ${terminology.singular}`;
+      return isMergeRequest ? gt("Reopen merge request") : gt("Reopen pull request");
     case "update-branch":
-      return "Update branch";
+      return gt("Update branch");
     case "enable-auto-merge":
-      return "Enable auto-merge";
+      return gt("Enable auto-merge");
     case "disable-auto-merge":
-      return "Disable auto-merge";
+      return gt("Disable auto-merge");
     case "revert":
-      return `Create revert ${terminology.singular}`;
+      return isMergeRequest ? gt("Create revert merge request") : gt("Create revert pull request");
     case "delete-branch":
-      return "Delete branch";
+      return gt("Delete branch");
     case "approve-workflows":
-      return "Approve workflows";
+      return gt("Approve workflows");
   }
 }
 
@@ -97,28 +117,42 @@ export function mergeControlStatus(
   checkingStack: boolean,
   busy: boolean,
   terminology: ChangeRequestTerminology,
-): { label: string; icon: AppSymbolName; final?: boolean; action?: "ready" | "reopen" } | null {
+  gt: SafeGTFn = fallbackTranslate,
+): {
+  label: string;
+  icon: AppSymbolName;
+  final?: boolean;
+  action?: "ready" | "reopen";
+  autoMergePending?: boolean;
+} | null {
   const action =
     pr.state === "closed" ? "reopen" : pr.state === "open" && pr.isDraft ? "ready" : null;
   if (action && actionAvailable)
     return {
-      label: pullRequestActionLabel(action, terminology),
+      label: pullRequestActionLabel(action, terminology, gt),
       icon: PR_ACTION_ICONS[action],
       final: action === "reopen",
       action,
     };
-  if (pr.state === "merged") return { label: "Merged", icon: PullRequestGlyph.merged, final: true };
-  if (pr.state === "closed") return { label: "Closed", icon: PullRequestGlyph.closed, final: true };
-  if (pr.isDraft) return { label: "Draft", icon: PullRequestGlyph.draft };
+  if (pr.state === "merged")
+    return { label: gt("Merged"), icon: PullRequestGlyph.merged, final: true };
+  if (pr.state === "closed")
+    return { label: gt("Closed"), icon: PullRequestGlyph.closed, final: true };
+  if (pr.isDraft) return { label: gt("Draft"), icon: PullRequestGlyph.draft };
   if (pr.mergeability === "conflicting")
-    return { label: "Resolve conflicts to merge", icon: PullRequestGlyph.conflicting };
+    return { label: gt("Resolve conflicts to merge"), icon: PullRequestGlyph.conflicting };
   if (pr.autoMergeEnabled)
     return {
-      label: `Auto-merge pending${pr.autoMergeMethod ? ` (${pr.autoMergeMethod})` : ""}`,
+      label: pr.autoMergeMethod
+        ? gt("Auto-merge pending ({method})", {
+            method: localizeMergeMethod(pr.autoMergeMethod, gt),
+          })
+        : gt("Auto-merge pending"),
       icon: "clock",
+      autoMergePending: true,
     };
   return checkingStack && !busy
-    ? { label: "Checking stack…", icon: PullRequestGlyph.merged }
+    ? { label: gt("Checking stack…"), icon: PullRequestGlyph.merged }
     : null;
 }
 
@@ -202,17 +236,29 @@ export function mergeUnavailableReason(
   pr: ActionDetail,
   connectionAllowsWrites: boolean,
   terminology: ChangeRequestTerminology,
+  gt: SafeGTFn = fallbackTranslate,
 ) {
-  if (pr.state === "merged") return `This ${terminology.singular} has been merged.`;
-  if (pr.state === "closed") return `Reopen this ${terminology.singular} before merging.`;
-  if (!connectionAllowsWrites) return "This environment connection is read-only.";
+  const isMergeRequest = terminology.singular === "merge request";
+  if (pr.state === "merged")
+    return isMergeRequest
+      ? gt("This merge request has been merged.")
+      : gt("This pull request has been merged.");
+  if (pr.state === "closed")
+    return isMergeRequest
+      ? gt("Reopen this merge request before merging.")
+      : gt("Reopen this pull request before merging.");
+  if (!connectionAllowsWrites) return gt("This environment connection is read-only.");
   if (!pr.capabilities.actions.includes("merge"))
-    return "This provider does not support merging here.";
+    return gt("This provider does not support merging here.");
   if (!pr.viewerPermissions.actions.includes("merge"))
-    return `Your account cannot merge this ${terminology.singular}.`;
-  if (pr.isDraft) return "Mark this draft ready for review before merging.";
-  if (pr.mergeability === "conflicting") return "Resolve the branch conflicts before merging.";
-  if (!allowedMergeMethods(pr).length) return "This repository has no available merge methods.";
+    return isMergeRequest
+      ? gt("Your account cannot merge this merge request.")
+      : gt("Your account cannot merge this pull request.");
+  if (pr.isDraft) return gt("Mark this draft ready for review before merging.");
+  if (pr.mergeability === "conflicting")
+    return gt("Resolve the branch conflicts before merging.");
+  if (!allowedMergeMethods(pr).length)
+    return gt("This repository has no available merge methods.");
   return null;
 }
 
@@ -220,19 +266,26 @@ export function mergeSummary(
   pr: ActionDetail & Pick<PullRequestDetail, "autoMergeMethod">,
   connectionAllowsWrites: boolean,
   terminology: ChangeRequestTerminology,
+  gt: SafeGTFn = fallbackTranslate,
 ) {
-  if (pr.state === "merged") return "Merged";
-  if (pr.state === "closed") return "Closed";
-  if (pr.isDraft) return "Draft";
-  if (pr.mergeability === "conflicting") return "Has conflicts";
-  if (!connectionAllowsWrites) return "Read-only connection";
+  if (pr.state === "merged") return gt("Merged");
+  if (pr.state === "closed") return gt("Closed");
+  if (pr.isDraft) return gt("Draft");
+  if (pr.mergeability === "conflicting") return gt("Has conflicts");
+  if (!connectionAllowsWrites) return gt("Read-only connection");
   const allowed = allowedMergeMethods(pr);
   const method = pr.autoMergeMethod ?? (allowed.includes("squash") ? "squash" : allowed[0]);
-  const methodLabel = method ? `${method[0]?.toUpperCase()}${method.slice(1)}` : "Merge";
-  if (pr.autoMergeEnabled) return `${methodLabel} · auto-merge on`;
-  if (mergeUnavailableReason(pr, connectionAllowsWrites, terminology)) return "Unavailable";
-  return `${methodLabel}${pr.autoMergeEnabled === false ? " · auto-merge off" : ""}`;
+  const methodLabel = method ? localizeMergeMethod(method, gt) : gt("Merge");
+  if (pr.autoMergeEnabled)
+    return gt("{method} · auto-merge on", { method: methodLabel });
+  if (mergeUnavailableReason(pr, connectionAllowsWrites, terminology, gt))
+    return gt("Unavailable");
+  return pr.autoMergeEnabled === false
+    ? gt("{method} · auto-merge off", { method: methodLabel })
+    : methodLabel;
 }
 
-export const openOnProviderLabel = (provider: SourceControlProviderKind) =>
-  `Open on ${sourceControlClients.get(provider).label}`;
+export const openOnProviderLabel = (
+  provider: SourceControlProviderKind,
+  gt: SafeGTFn = fallbackTranslate,
+) => gt("Open on {provider}", { provider: sourceControlClients.get(provider).label });

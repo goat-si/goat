@@ -240,8 +240,9 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       ) : null}
       {!canRespond ? (
         <Text className="font-sans text-sm leading-5 text-foreground-muted">
-          The provider process for this request is no longer available. Interrupt or restart the run
-          to continue.
+          {gt(
+            "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
+          )}
         </Text>
       ) : null}
       {warning ? (
@@ -274,12 +275,12 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       </View>
       {isResponding ? (
         <Text accessibilityLiveRegion="polite" className="font-sans text-xs text-foreground-muted">
-          Waiting for thread update…
+          {gt("Waiting for thread update…")}
         </Text>
       ) : null}
       {!props.canOperateThread ? (
         <Text className="font-sans text-xs text-foreground-muted">
-          This connection cannot respond to approvals.
+          {gt("This connection cannot respond to approvals.")}
         </Text>
       ) : null}
     </View>
