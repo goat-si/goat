@@ -168,7 +168,15 @@ pub fn app_error(error: &ScreenRunError) -> AppError {
         "app_error: {} | {} | {:?}",
         error.code, error.next_step, error.evidence
     );
-    let detail_pair = error.detail.as_deref().and_then(|detail| {
+    let effective_detail = error.detail.as_deref().or_else(|| {
+        (error.code == "unsupported"
+            && error
+                .evidence
+                .iter()
+                .any(|ev| ev == "driver:code=bounded_resource_outside_manifest"))
+        .then_some("outside_manifest")
+    });
+    let detail_pair = effective_detail.and_then(|detail| {
         (error.code == crate::cua::save_panel_refusal::SAVE_PANEL_RESTRICTED)
             .then(|| crate::cua::save_panel_refusal::save_panel_sub_reason_text(detail))
             .flatten()
@@ -178,7 +186,7 @@ pub fn app_error(error: &ScreenRunError) -> AppError {
     let (message, next_step) = match (error.public_message, detail_pair) {
         (Some(msg), Some((_, detail_next))) => (msg, detail_next),
         (Some(msg), None) => {
-            let next = if error.code == "unsupported" && error.detail.is_none() {
+            let next = if error.code == "unsupported" && effective_detail.is_none() {
                 "Use observe(), observe({after}) or observe({query}) instead."
             } else {
                 default_next
@@ -194,7 +202,7 @@ pub fn app_error(error: &ScreenRunError) -> AppError {
     if let Some(refused) = error.refused {
         out = out.with_refused(refused);
     }
-    if let Some(detail) = error.detail.as_deref().and_then(SafeRefusalCode::parse) {
+    if let Some(detail) = effective_detail.and_then(SafeRefusalCode::parse) {
         out = out.with_detail(detail);
     }
     if !error.candidate_windows.is_empty() {
@@ -557,4 +565,52 @@ pub(super) fn collect_bound_window_secure_state(
     }
 
     (rects, focused_secure, basis_unknown_with_secure)
+}
+
+#[cfg(test)]
+mod outside_manifest_tests {
+    use super::app_error;
+    use crate::cua::desktop::driver_replies::driver_error;
+    use crate::cua::refusal_routing::SafeRefusalCode;
+    use serde_json::json;
+
+    #[test]
+    fn bounded_resource_outside_manifest_surfaces_outside_manifest_guidance() {
+        let reply = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "content": [{
+                    "type": "text",
+                    "text": "protected resource is outside the capability manifest: desktop pid 18752 window 4852380 is outside the capability manifest"
+                }],
+                "structuredContent": {
+                    "disposition": {"delivery": "not_delivered", "retry": "safe"},
+                    "refusal": {
+                        "code": "bounded_resource_outside_manifest",
+                        "message": "protected resource is outside the capability manifest: desktop pid 18752 window 4852380 is outside the capability manifest"
+                    },
+                    "status": "refused"
+                }
+            }
+        });
+        let classified =
+            driver_error(&reply, Some("get_window_state"), None).expect("classified refusal");
+        assert_eq!(classified.code, "unsupported");
+        let surfaced = app_error(&classified);
+        assert_eq!(surfaced.code(), "unsupported");
+        assert_eq!(
+            surfaced.detail().map(SafeRefusalCode::as_str),
+            Some("outside_manifest")
+        );
+        assert_eq!(surfaced.message(), "Outside computer use manifest");
+        assert!(
+            surfaced
+                .next_step()
+                .is_some_and(|step| step.contains("manifest")),
+            "expected actionable manifest guidance, got {:?}",
+            surfaced.next_step()
+        );
+        assert!(surfaced.nothing_sent());
+    }
 }
