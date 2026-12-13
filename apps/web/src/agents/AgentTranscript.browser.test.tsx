@@ -38,7 +38,8 @@ async function openAgentsFromDetails(host: HTMLElement) {
     return button!
   })
   openAgents.click()
-  await vi.waitFor(() => expect(document.querySelector('[aria-label="Agents"]')).not.toBeNull())
+  // The first open loads the Agents panel chunk before the region can mount.
+  await expect.element(page.getByRole('region', { name: 'Agents', exact: true }), { timeout: 5000 }).toBeVisible()
 }
 
 it('renders a child transcript and sends its composer text to the child', async () => {

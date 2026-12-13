@@ -213,7 +213,7 @@ describe("W7-3b IME guards in apps/web/src", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("RailMorePopover ignores Escape during IME composition while searching bots", () => {
+  it("RailMorePopover ignores Escape during IME composition while searching bots", async () => {
     const onClose = vi.fn();
     function Harness() {
       const anchorRef = useRef<HTMLDivElement>(null);
@@ -238,6 +238,7 @@ describe("W7-3b IME guards in apps/web/src", () => {
     }
 
     render(createElement(Harness));
+    await act(async () => { await vi.dynamicImportSettled(); });
     const search = document.body.querySelector<HTMLInputElement>('input[aria-label="Search bots"]')!;
     expect(search).not.toBeNull();
     search.focus();

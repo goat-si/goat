@@ -286,7 +286,9 @@ function seedQueuedInputs(transport: TestTransport, threadId: string) {
   });
 }
 
-function dropThreadContextChip(surface: HTMLElement, threadId: string) {
+async function prepareSendWithThreadChip(host: HTMLElement, threadId: string) {
+  const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]');
+  if (!surface) throw new Error("Missing composer surface");
   const dt = {
     types: [THREAD_CONTEXT_DRAG_MIME],
     files: [],
@@ -296,7 +298,13 @@ function dropThreadContextChip(surface: HTMLElement, threadId: string) {
   };
   const dropEvent = new Event("drop", { bubbles: true, cancelable: true });
   Object.defineProperty(dropEvent, "dataTransfer", { value: dt });
-  surface.dispatchEvent(dropEvent);
+  // The empty composer offers Live Voice. Dropping context switches it to Send.
+  await act(async () => {
+    surface.dispatchEvent(dropEvent);
+  });
+  const send = host.querySelector<HTMLButtonElement>("[data-send]");
+  expect(send?.dataset.actionState).toBe("send-ready");
+  return send!;
 }
 
 function mountWithHost(client: HostClient, element: ReactNode): HTMLDivElement {
@@ -446,20 +454,12 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
     });
 
     // 3. App.tsx `sendBtn`: Enter / Space
-    const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]');
-    const sendBtn = host.querySelector<HTMLElement>("[data-send]");
-    expect(surface).not.toBeNull();
-    expect(sendBtn).not.toBeNull();
-    if (!surface || !sendBtn) throw new Error("Missing composer surface or send button");
-
     const sendFrames = () =>
       transport.sent.filter(
         (f): f is Extract<ClientFrame, { type: "send_input" }> => f.type === "send_input",
       );
 
-    await act(async () => {
-      dropThreadContextChip(surface, "t-ref-ime");
-    });
+    const sendBtn = await prepareSendWithThreadChip(host, "t-ref-ime");
 
     await act(async () => {
       sendBtn.dispatchEvent(keyDownEvent("Enter", { isComposing: true, keyCode: 13 }));
@@ -474,11 +474,9 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
     });
     expect(sendFrames()).toHaveLength(1);
 
+    const nextSendBtn = await prepareSendWithThreadChip(host, "t-ref-ime");
     await act(async () => {
-      dropThreadContextChip(surface, "t-ref-ime");
-    });
-    await act(async () => {
-      sendBtn.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 32 }));
+      nextSendBtn.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 32 }));
     });
     expect(sendFrames()).toHaveLength(2);
   });
@@ -563,20 +561,12 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
     });
 
     // 3. ThreadMode.tsx `send` button: Enter / Space
-    const surface = host.querySelector<HTMLElement>('[data-chat-composer-surface="true"]');
-    const sendBtn = host.querySelector<HTMLElement>("[data-send]");
-    expect(surface).not.toBeNull();
-    expect(sendBtn).not.toBeNull();
-    if (!surface || !sendBtn) throw new Error("Missing composer surface or send button");
-
     const sendFrames = () =>
       transport.sent.filter(
         (f): f is Extract<ClientFrame, { type: "send_input" }> => f.type === "send_input",
       );
 
-    await act(async () => {
-      dropThreadContextChip(surface, "t-ref-thread");
-    });
+    const sendBtn = await prepareSendWithThreadChip(host, "t-ref-thread");
 
     await act(async () => {
       sendBtn.dispatchEvent(keyDownEvent("Enter", { isComposing: true, keyCode: 13 }));
@@ -591,11 +581,9 @@ describe("U-19 CJK IME guards in App.tsx and ThreadMode.tsx + ThreadMode bell wi
     });
     expect(sendFrames()).toHaveLength(1);
 
+    const nextSendBtn = await prepareSendWithThreadChip(host, "t-ref-thread");
     await act(async () => {
-      dropThreadContextChip(surface, "t-ref-thread");
-    });
-    await act(async () => {
-      sendBtn.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 32 }));
+      nextSendBtn.dispatchEvent(keyDownEvent(" ", { isComposing: false, keyCode: 32 }));
     });
     expect(sendFrames()).toHaveLength(2);
   });
