@@ -258,19 +258,19 @@ async fn snapshot_since_delta_scrubs_secure_fields_and_purges_on_emergency_stop(
     assert!(!delta_str.contains("s3cr3t"));
     assert!(!delta_str.contains("new_s3cr3t"));
 
-    // Emergency stop purges snapshot baselines.
+    // Emergency stop purges snapshot baselines (both ScreenObservations.snapshots and SnapshotDeltaStore).
     let _ = engine.emergency_stop_all("test_purge").await;
     assert!(engine.resume_from_emergency_stop());
-    let obs3 = engine
+    let obs3_err = engine
         .call(
             bound_ctx(),
             AppMethod::GetWindowState,
             json!({"since": "snap-1"}),
         )
         .await
-        .expect("obs3 after stop");
-    assert_eq!(obs3.value["snapshotDelta"]["code"], "SNAPSHOT_NOT_FOUND");
-    assert_eq!(obs3.value["snapshotDelta"]["reason"], "unknown");
+        .expect_err("obs3 after stop must fail closed with SNAPSHOT_NOT_FOUND");
+    assert_eq!(obs3_err.code(), "SNAPSHOT_NOT_FOUND");
+    assert_eq!(obs3_err.detail().map(|d| d.as_str()), Some("unknown"));
 }
 
 #[cfg(unix)]
@@ -604,24 +604,26 @@ fn cached_menubar_shortcuts_block_destructive_app_chord_synchronously() {
         .is_ok()
     );
 
-    // Virtual-key normalization: Cmd+Shift+Backspace ("Empty Trash...") matches `press_key(backspace)`.
+    // Virtual-key normalization: Cmd+Option+Backspace ("Delete Immediately...") matches
+    // `press_key(backspace)` through the cached menubar guard (Cmd+Shift+Backspace is already
+    // guarded by the static floor).
     let finder_reply = json!({
         "pid": 42,
         "items": [
             {
-                "path": ["Finder", "Empty Trash..."],
-                "title": "Empty Trash...",
-                "modifiers": ["cmd", "shift"],
+                "path": ["Finder", "Delete Immediately..."],
+                "title": "Delete Immediately...",
+                "modifiers": ["cmd", "option"],
                 "key": "backspace",
                 "enabled": true
             }
         ]
     });
     bound.menubar_shortcuts = MenubarShortcutCache::from_helper_json(&finder_reply);
-    let empty_trash = json!({"key": "backspace", "modifiers": ["cmd", "shift"]});
+    let delete_immediately = json!({"key": "backspace", "modifiers": ["cmd", "option"]});
     let err2 = prepare_desktop_input(
         "press_key",
-        empty_trash.as_object().unwrap(),
+        delete_immediately.as_object().unwrap(),
         &mut bound,
         &|_, _| None,
         None,
