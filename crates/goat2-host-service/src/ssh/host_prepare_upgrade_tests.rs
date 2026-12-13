@@ -150,12 +150,16 @@ case $1 in
     if [ -f "$root/no-manager" ]; then
      printf 'goat2-host service: cannot reach the systemd user manager to find the folder it loads units from; log in once or run sudo loginctl enable-linger <user>, then try again\n' >&2; exit 1
     fi
-    # A restart that ends the SSH session: wait until the session's shell was hung up.
+    # A restart that ends the SSH session: signal activation started, wait until the session's shell was hung up.
     if [ -f "$root/hold-until-hangup" ]; then
-     n=0; while [ ! -f "$root/hung-up" ] && [ "$n" -lt 200 ]; do n=$((n + 1)); /bin/sleep 0.05; done
+     printf 'ready\n' > "$root/activating.fifo"
+     read _ < "$root/hung-up.fifo"
     fi
     # install registers (and on launchd swaps in) the launcher's version; restart restarts what runs.
     if [ "$2" != restart ]; then cp "$root/installed" "$root/running"; fi
+    if [ -f "$root/hold-until-hangup" ]; then
+     printf 'done\n' > "$root/done.fifo"
+    fi
     printf '{"running":true}\n';;
   esac;;
 esac
@@ -178,11 +182,12 @@ impl Machine {
             &root.join("bin/flock"),
             "#!/bin/sh\nif [ -f \"$FAKE_ROOT/keepalive-held\" ]; then exit 1; fi\nexit 0\n",
         );
-        // With the hangup-on-sleep marker, the first sleep hangs up its process group: the SSH
-        // session's shell ends as when sshd tears the session down.
+        // With the hangup-on-sleep marker, the first sleep waits until the detached activation
+        // reaches service activate (so nohup/setsid is active), releases it to finish, and hangs up
+        // the session's process group as sshd does on disconnect.
         write_exe(
             &root.join("bin/sleep"),
-            "#!/bin/sh\nif [ -f \"$FAKE_ROOT/hangup-on-sleep\" ]; then rm -f \"$FAKE_ROOT/hangup-on-sleep\"; : > \"$FAKE_ROOT/hung-up\"; kill -HUP 0; fi\nexec /bin/sleep \"$@\"\n",
+            "#!/bin/sh\nif [ -f \"$FAKE_ROOT/hangup-on-sleep\" ]; then rm -f \"$FAKE_ROOT/hangup-on-sleep\"; read _ < \"$FAKE_ROOT/activating.fifo\"; printf 'hung-up\\n' > \"$FAKE_ROOT/hung-up.fifo\"; kill -HUP 0; fi\nexec /bin/sleep \"$@\"\n",
         );
         std::fs::write(root.join("installed"), "0.5.0").unwrap();
         std::fs::write(root.join("running"), "0.4.0").unwrap();
@@ -194,6 +199,14 @@ impl Machine {
     }
     fn touch(&self, name: &str) {
         std::fs::write(self.root.join(name), "").unwrap();
+    }
+    fn mkfifo(&self, name: &str) {
+        let path = self.root.join(name);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mkfifo failed for {}", path.display());
     }
     fn running(&self) -> Option<String> {
         std::fs::read_to_string(self.root.join("running")).ok()
@@ -214,7 +227,8 @@ impl Machine {
     }
     fn run(&self, cmd: &str) -> SshExecOutput {
         use std::os::unix::process::CommandExt;
-        let out = std::process::Command::new("/bin/sh")
+        let mut command = std::process::Command::new("/bin/sh");
+        command
             .arg("-c")
             .arg(cmd)
             .process_group(0)
@@ -224,9 +238,17 @@ impl Machine {
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.root.join("bin").display()),
-            )
-            .output()
-            .unwrap();
+            );
+        // Ensure SIGHUP has its default disposition even when the test runner itself inherited
+        // SIG_IGN (e.g. under nohup or a daemonized CI/agent harness), so `kill -HUP 0` actually
+        // hangs up the session shell while `nohup`/`setsid` protects the detached activation.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGHUP, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let out = command.output().unwrap();
         SshExecOutput {
             exit_code: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -365,6 +387,9 @@ async fn upgrade_health_waits_until_the_installed_version_runs() {
 #[tokio::test]
 async fn pen_route_closing_during_activation_waits_for_the_new_version() {
     let machine = Arc::new(Machine::new("Linux"));
+    machine.mkfifo("activating.fifo");
+    machine.mkfifo("hung-up.fifo");
+    machine.mkfifo("done.fifo");
     machine.touch("hold-until-hangup");
     machine.touch("hangup-on-sleep");
     let remote = Arc::new(Remote::default());
@@ -380,14 +405,9 @@ async fn pen_route_closing_during_activation_waits_for_the_new_version() {
     });
     let m = machine.clone();
     remote.with(move |_| {
-        // The detached activation finishes on its own after the hangup.
-        for _ in 0..200 {
-            if m.running().as_deref() == Some("0.5.0") {
-                break;
-            }
-            // discipline-allow: test-fixed-sleep bounded poll (5 s) until the detached child proves it finished
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        // The detached activation finishes on its own after the hangup and signals done.fifo.
+        let done = std::fs::read_to_string(m.root.join("done.fifo")).unwrap();
+        assert_eq!(done.trim(), "done");
         Ok(SshExecOutput {
             exit_code: 0,
             stdout: m.health(),

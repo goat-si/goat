@@ -224,9 +224,14 @@ impl HostClient {
     /// Discovers, verifies, and connects to the running `goat2-host` for `data_dir`.
     pub async fn connect(data_dir: &Path) -> Result<Self, CliOutcome> {
         let (port, token) = discover_verified_host(data_dir).await?;
-        let secrets = vec![token.clone()];
-
         let ws_url = format!("ws://127.0.0.1:{port}/ws");
+        Self::connect_ws_url(&ws_url, &token).await
+    }
+
+    /// Connects to a verified WebSocket endpoint with Bearer token authentication.
+    pub(crate) async fn connect_ws_url(ws_url: &str, token: &str) -> Result<Self, CliOutcome> {
+        let secrets = vec![token.to_owned()];
+
         let mut request = ws_url.into_client_request().map_err(|err| {
             CliOutcome::error(
                 "connection_failed",
@@ -274,7 +279,11 @@ impl HostClient {
         &self.secrets
     }
 
-    async fn send_frame(&mut self, frame: &ClientFrame) -> Result<(), CliOutcome> {
+    pub(crate) async fn send_close(&mut self) {
+        let _ = self.ws.close(None).await;
+    }
+
+    pub(crate) async fn send_frame(&mut self, frame: &ClientFrame) -> Result<(), CliOutcome> {
         let text = serde_json::to_string(frame).map_err(|err| {
             CliOutcome::error(
                 "protocol_error",
@@ -296,12 +305,25 @@ impl HostClient {
         &mut self,
         deadline: tokio::time::Instant,
     ) -> Result<HostFrame, CliOutcome> {
+        self.next_host_frame_opt(Some(deadline)).await
+    }
+
+    pub(crate) async fn next_host_frame_opt(
+        &mut self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<HostFrame, CliOutcome> {
         loop {
-            let next = tokio::time::timeout_at(deadline, self.ws.next())
-                .await
-                .map_err(|_| {
-                    CliOutcome::error("timeout", "timed out waiting for response from goat2-host")
-                })?;
+            let next = match deadline {
+                Some(dl) => tokio::time::timeout_at(dl, self.ws.next())
+                    .await
+                    .map_err(|_| {
+                        CliOutcome::error(
+                            "timeout",
+                            "timed out waiting for response from goat2-host",
+                        )
+                    })?,
+                None => self.ws.next().await,
+            };
 
             let Some(item) = next else {
                 return Err(CliOutcome::error(
@@ -740,6 +762,25 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::ComputerUseInstallDriver => {
             super::computer_use_cmd::execute_install_driver(data_dir).await
         }
+        CliCommand::ComputerUseSnapshot {
+            pid,
+            window_id,
+            app,
+            since,
+            compact,
+            read_only,
+        } => {
+            super::computer_use_cmd::execute_snapshot(
+                data_dir,
+                *pid,
+                *window_id,
+                app.as_deref(),
+                since.as_deref(),
+                *compact,
+                *read_only,
+            )
+            .await
+        }
         CliCommand::Usage { window, refresh } => execute_usage(data_dir, *window, *refresh).await,
         CliCommand::ServiceInstall { .. }
         | CliCommand::ServiceUninstall { .. }
@@ -765,6 +806,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::Repl(_) => CliOutcome::error(
             "unsupported_dispatch",
             "repl commands must be executed via cli::domains::repl_cmd::execute_output",
+        ),
+        CliCommand::ThreadWait(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "wait commands must be executed via cli::domains::wait_cmd::execute_output",
         ),
     }
 }

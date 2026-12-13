@@ -103,6 +103,17 @@ pub(super) fn child_selection(
     // v1 checks the instance's constraints whether named or inherited (:842-869). An inherited
     // instance without a saved record is a built-in one, so only a named one must exist.
     let instance = host.provider_registry().instance(&wanted);
+    if let Err(violation) = host
+        .provider_registry()
+        .check_model_provider_allowed(&wanted)
+    {
+        return Err(Box::new(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            crate::providers::ERR_MODEL_PROVIDER_NOT_ALLOWED,
+            violation.message,
+            false,
+        )));
+    }
     if explicit && instance.is_none() {
         return Err(unavailable(
             "provider_unavailable",

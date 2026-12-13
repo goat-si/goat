@@ -238,15 +238,6 @@ export function skipCloudAuthGateLocally(): void {
   });
 }
 
-export function clearCloudAuthGateSkip(): void {
-  if (state.fakeMode === null) {
-    writeSkippedLocalFlag(false);
-  }
-  if (state.skippedLocal) {
-    emit({ ...state, skippedLocal: false, nowMs: Date.now() });
-  }
-}
-
 export function configureCloudAccountFakeScene(scene: AuthGateFakeScene | null): void {
   accountEpoch += 1;
   stopLoginTimers();

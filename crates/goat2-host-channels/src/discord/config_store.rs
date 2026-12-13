@@ -377,6 +377,55 @@ impl DiscordStateStore {
         Ok(stored)
     }
 
+    /// Replaces or inserts a conversation binding for `(connection_id, conversation_key)`,
+    /// resetting `notified_seq`, `pinned_bot_id`, and `created_at_ms` (used by `/new`).
+    pub fn upsert_conversation(
+        &self,
+        conv: &DiscordConversation,
+    ) -> Result<DiscordConversation, DiscordStoreError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT OR REPLACE INTO discord_conversations (
+                connection_id, conversation_key, thread_id, pinned_bot_id,
+                guild_id, channel_id, discord_thread_id, notified_seq, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                conv.connection_id,
+                conv.conversation_key,
+                conv.thread_id,
+                conv.pinned_bot_id.as_ref().map(BotId::as_str),
+                conv.guild_id,
+                conv.channel_id,
+                conv.discord_thread_id,
+                u64_to_i64(conv.notified_seq),
+                u64_to_i64(conv.created_at_ms),
+            ],
+        )?;
+        let stored = conn.query_row(
+            "SELECT connection_id, conversation_key, thread_id, pinned_bot_id,
+                    guild_id, channel_id, discord_thread_id, notified_seq, created_at_ms
+             FROM discord_conversations
+             WHERE connection_id = ?1 AND conversation_key = ?2",
+            params![conv.connection_id, conv.conversation_key],
+            row_to_conversation,
+        )?;
+        self.maybe_maintain_locked(&conn);
+        Ok(stored)
+    }
+
+    /// Removes a conversation row by `thread_id` (used to roll back pre-registered turns on failure).
+    pub fn delete_conversation_by_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<bool, DiscordStoreError> {
+        let conn = self.lock();
+        let removed = conn.execute(
+            "DELETE FROM discord_conversations WHERE thread_id = ?1",
+            params![thread_id],
+        )?;
+        Ok(removed > 0)
+    }
+
     /// Bounded list of direct-message conversations for a connection.
     pub fn list_dm_conversations(
         &self,

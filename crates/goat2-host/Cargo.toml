@@ -97,8 +97,10 @@ goat2-host-mcp-catalog.workspace = true
 goat2-host-ports.workspace = true
 goat2-host-core.workspace = true
 goat2-host-bot.workspace = true
+goat2-host-control-runtime.workspace = true
 goat2-host-scheduler.workspace = true
 goat2-host-slack.workspace = true
+goat2-host-worktree-runtime.workspace = true
 goat2-host-ws.workspace = true
 goat2-host-mcp.workspace = true
 goat2-host-mcp-dispatch.workspace = true
@@ -175,6 +177,7 @@ goat2-host-mesh = { workspace = true, features = ["test-support"] }
 goat2-host-mcp-catalog = { workspace = true, features = ["test-support"] }
 goat2-host-ports = { workspace = true, features = ["test-support"] }
 goat2-host-core = { workspace = true, features = ["test-support"] }
+goat2-host-worktree-runtime = { workspace = true, features = ["test-support"] }
 goat2-host-ws = { workspace = true, features = ["test-support"] }
 goat2-host-mcp = { workspace = true, features = ["test-support"] }
 goat2-host-mcp-dispatch = { workspace = true, features = ["test-support"] }

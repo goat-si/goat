@@ -104,6 +104,7 @@ pub fn deadline_for(method: &str) -> Option<Duration> {
         "config/read"
         | "thread/read"
         | "thread/items/read"
+        | "thread/metadata/list"
         | "turn/steer"
         | "turn/interrupt"
         | "thread/unsubscribe"

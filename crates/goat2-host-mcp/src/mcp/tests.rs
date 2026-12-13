@@ -1388,11 +1388,17 @@ impl McpHost for Fake {
             "computer_use.update" => "computer_use.update",
             "queue.list" => "queue.list",
             "queue.read" => "queue.read",
+            "queue.hold" => "queue.hold",
             "queue.edit" => "queue.edit",
             "queue.cancel" => "queue.cancel",
             "queue.reorder" => "queue.reorder",
             "queue.resume" => "queue.resume",
+            "goal.pause" => "goal.pause",
+            "goal.resume" => "goal.resume",
+            "thread.side_chat.create" => "thread.side_chat.create",
+            "thread.pre_compact_fork" => "thread.pre_compact_fork",
             "ssh.thread_launch" => "ssh.thread_launch",
+            "project.secrets_check" => "project.secrets_check",
             "ssh.host_list" => "ssh.host_list",
             "ssh.host_status" => "ssh.host_status",
             "ssh.host_prepare" => "ssh.host_prepare",
@@ -1409,6 +1415,8 @@ impl McpHost for Fake {
             "bot.update" => "bot.update",
             "mcp_server.list" => "mcp_server.list",
             "mcp_server.status" => "mcp_server.status",
+            "mcp.events" => "mcp.events",
+            "workflow.run" => "workflow.run",
             "skill.list" => "skill.list",
             "skill.set_enabled" => "skill.set_enabled",
             "secret.list" => "secret.list",
@@ -2100,6 +2108,19 @@ async fn screen_direct_and_nested_calls_share_admission_without_a_surface() {
     assert_eq!(host.screen_calls.lock().unwrap().len(), 2);
 }
 
+/// Mirror of goat2-host-mcp-dispatch's private `project_secrets::SecretsCheckArgs` (the handler lives
+/// beside the real host), used to decode the catalog example and check its field parity.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)] // reason: fields are only read back through serde in the parity checks
+struct ProjectSecretsCheckArgs {
+    project_id: String,
+    #[serde(default)]
+    member_id: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+}
+
 #[test]
 fn registry_examples_decode() {
     for e in registry() {
@@ -2177,6 +2198,9 @@ fn registry_examples_decode() {
                 }
                 "project.read" => {
                     serde_json::from_value::<goat2_contracts::ProjectReadInput>(a).map(|_| ())
+                }
+                "project.secrets_check" => {
+                    serde_json::from_value::<ProjectSecretsCheckArgs>(a).map(|_| ())
                 }
                 "project.create" => serde_json::from_value::<api::ProjectCreateArgs>(a).map(|_| ()),
                 "project.update" => serde_json::from_value::<api::ProjectUpdateArgs>(a).map(|_| ()),
@@ -2398,6 +2422,9 @@ fn registry_examples_decode() {
                 "queue.read" => {
                     serde_json::from_value::<extra_dispatch::QueueReadArgs>(a).map(|_| ())
                 }
+                "queue.hold" => {
+                    serde_json::from_value::<extra_dispatch::QueueHoldArgs>(a).map(|_| ())
+                }
                 "queue.edit" => {
                     serde_json::from_value::<extra_dispatch::QueueEditArgs>(a).map(|_| ())
                 }
@@ -2409,6 +2436,20 @@ fn registry_examples_decode() {
                 }
                 "queue.resume" => {
                     serde_json::from_value::<extra_dispatch::QueueResumeArgs>(a).map(|_| ())
+                }
+                "goal.pause" => {
+                    serde_json::from_value::<extra_dispatch::GoalPauseArgs>(a).map(|_| ())
+                }
+                "goal.resume" => {
+                    serde_json::from_value::<extra_dispatch::GoalResumeArgs>(a).map(|_| ())
+                }
+                "thread.side_chat.create" => {
+                    serde_json::from_value::<extra_dispatch::ThreadSideChatCreateArgs>(a)
+                        .map(|_| ())
+                }
+                "thread.pre_compact_fork" => {
+                    serde_json::from_value::<extra_dispatch::ThreadPreCompactForkArgs>(a)
+                        .map(|_| ())
                 }
                 "ssh.thread_launch" => {
                     serde_json::from_value::<extra_dispatch::SshThreadLaunchArgs>(a).map(|_| ())
@@ -2468,6 +2509,12 @@ fn registry_examples_decode() {
                 }
                 "mcp_server.status" => {
                     serde_json::from_value::<control_extended::McpServerStatusArgs>(a).map(|_| ())
+                }
+                "mcp.events" => {
+                    serde_json::from_value::<control_extended::McpEventsArgs>(a).map(|_| ())
+                }
+                "workflow.run" => {
+                    serde_json::from_value::<control_extended::WorkflowRunArgs>(a).map(|_| ())
                 }
                 "skill.list" => {
                     serde_json::from_value::<control_extended::SkillListArgs>(a).map(|_| ())
@@ -2952,6 +2999,12 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::TerminalHandleKeyedArgs>(e)
             }
             "project.read" => fields_host::<goat2_contracts::ProjectReadInput>(e),
+            "project.secrets_check" => {
+                fields_of::<ProjectSecretsCheckArgs>(
+                    e,
+                    json!({"projectId": "example", "memberId": "m1", "host": "peer-a"}),
+                );
+            }
             "project.create" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["defaultModelSelection"] =
@@ -3194,10 +3247,15 @@ fn registry_schema_fields_match_structs() {
             "computer_use.update" => fields::<extra_dispatch::ComputerUseUpdateArgs>(e),
             "queue.list" => fields_host::<extra_dispatch::QueueListArgs>(e),
             "queue.read" => fields_host::<extra_dispatch::QueueReadArgs>(e),
+            "queue.hold" => fields_host::<extra_dispatch::QueueHoldArgs>(e),
             "queue.edit" => fields_host::<extra_dispatch::QueueEditArgs>(e),
             "queue.cancel" => fields_host::<extra_dispatch::QueueCancelArgs>(e),
             "queue.reorder" => fields_host::<extra_dispatch::QueueReorderArgs>(e),
             "queue.resume" => fields_host::<extra_dispatch::QueueResumeArgs>(e),
+            "goal.pause" => fields::<extra_dispatch::GoalPauseArgs>(e),
+            "goal.resume" => fields::<extra_dispatch::GoalResumeArgs>(e),
+            "thread.side_chat.create" => fields::<extra_dispatch::ThreadSideChatCreateArgs>(e),
+            "thread.pre_compact_fork" => fields::<extra_dispatch::ThreadPreCompactForkArgs>(e),
             "ssh.thread_launch" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["botWorkKind"] = json!("coding");
@@ -3273,6 +3331,8 @@ fn registry_schema_fields_match_structs() {
             "bot.update" => fields::<control_extended::BotUpdateArgs>(e),
             "mcp_server.list" => fields::<control_extended::McpServerListArgs>(e),
             "mcp_server.status" => fields::<control_extended::McpServerStatusArgs>(e),
+            "mcp.events" => fields::<control_extended::McpEventsArgs>(e),
+            "workflow.run" => fields::<control_extended::WorkflowRunArgs>(e),
             "skill.list" => fields::<control_extended::SkillListArgs>(e),
             "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
             "secret.list" => fields::<control_extended::SecretListArgs>(e),
@@ -3640,11 +3700,17 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "computer_use.update"
                 | "queue.list"
                 | "queue.read"
+                | "queue.hold"
                 | "queue.edit"
                 | "queue.cancel"
                 | "queue.reorder"
                 | "queue.resume"
+                | "goal.pause"
+                | "goal.resume"
+                | "thread.side_chat.create"
+                | "thread.pre_compact_fork"
                 | "ssh.thread_launch"
+                | "project.secrets_check"
                 | "ssh.host_list"
                 | "ssh.host_status"
                 | "ssh.host_prepare"
@@ -3661,6 +3727,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "bot.update"
                 | "mcp_server.list"
                 | "mcp_server.status"
+                | "mcp.events"
+                | "workflow.run"
                 | "skill.list"
                 | "skill.set_enabled"
                 | "secret.list"

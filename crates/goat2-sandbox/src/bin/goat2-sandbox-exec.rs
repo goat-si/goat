@@ -22,6 +22,7 @@ struct CliArgs {
     policy_fd: i32,
     status_fd: Option<i32>,
     check_only: bool,
+    use_bwrap: bool,
     program: Option<OsString>,
     program_args: Vec<OsString>,
 }
@@ -47,6 +48,7 @@ where
     let mut policy_fd: Option<i32> = None;
     let mut status_fd: Option<i32> = None;
     let mut check_only = false;
+    let mut use_bwrap = false;
     let mut program: Option<OsString> = None;
     let mut program_args: Vec<OsString> = Vec::new();
     let mut saw_separator = false;
@@ -88,6 +90,11 @@ where
                 return Err("duplicate --check-only flag".to_string());
             }
             check_only = true;
+        } else if text == "--use-bwrap" {
+            if use_bwrap {
+                return Err("duplicate --use-bwrap flag".to_string());
+            }
+            use_bwrap = true;
         } else {
             return Err(format!("unrecognized argument before `--`: {text:?}"));
         }
@@ -120,6 +127,7 @@ where
         policy_fd,
         status_fd,
         check_only,
+        use_bwrap,
         program,
         program_args,
     })
@@ -128,11 +136,13 @@ where
 #[cfg(unix)]
 fn run(args: CliArgs) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
+    use std::path::Path;
     use std::process::Command;
 
     use goat2_sandbox::{
-        apply_os_sandbox, apply_rlimits, clear_process_environment, close_extra_fds,
-        read_policy_from_fd, validate_os_sandbox_plan,
+        ImmutableSafetyGate, apply_rlimits, candidate_home_dirs_with_policy,
+        clear_process_environment, close_extra_fds, read_policy_from_fd, validate_os_sandbox_plan,
+        validate_posix_exec_target,
     };
 
     // 0. The status descriptor must not reach the program: close-on-exec.
@@ -152,10 +162,16 @@ fn run(args: CliArgs) -> Result<(), String> {
     // 2. Close all remaining descriptors >= 3.
     close_extra_fds(args.status_fd).map_err(|e| format!("fd hygiene failed: {e}"))?;
 
-    // 3. Pre-validate the platform sandbox plan while inherited `$HOME` is still intact
-    //    (step 8 re-validates post-clear with `getpwuid_r` defense-in-depth).
+    // 3. Pre-validate the platform sandbox plan while inherited `$HOME` is still intact,
+    //    capture candidate home directories BEFORE clearing the environment (so macOS Seatbelt
+    //    and Linux Bubblewrap credential masking still protect `$HOME` post-clear), and enforce
+    //    the immutable safety gate.
     validate_os_sandbox_plan(&policy)
         .map_err(|e| format!("OS sandbox plan validation failed: {e}"))?;
+    ImmutableSafetyGate::global()
+        .enforce_sandbox_policy(&policy)
+        .map_err(|e| format!("immutable safety gate denied: {e}"))?;
+    let captured_homes = candidate_home_dirs_with_policy(&policy);
 
     // 4. Preflight check mode exits cleanly after policy & platform plan verification.
     if args.check_only {
@@ -166,30 +182,64 @@ fn run(args: CliArgs) -> Result<(), String> {
         .program
         .ok_or_else(|| "missing target program".to_string())?;
 
-    // 4. Snapshot & scrub inherited environment, then wipe current process env.
+    // 5. Snapshot & scrub inherited environment, enforce POSIX exec hijacking checks, then wipe env.
     let inherited: Vec<(String, String)> = std::env::vars().collect();
     let scrubbed_env = policy
         .scrub_environment(&inherited)
         .map_err(|e| format!("environment scrub failed: {e}"))?;
+    if policy.block_exec_hijacking {
+        validate_posix_exec_target(Path::new(&program), &scrubbed_env)
+            .map_err(|e| format!("exec hijacking check failed: {e}"))?;
+    }
     clear_process_environment().map_err(|e| format!("environment clear failed: {e}"))?;
 
-    // 5. Switch working directory if requested.
+    // 6. Switch working directory if requested.
     if let Some(dir) = &policy.working_dir {
         std::env::set_current_dir(dir)
             .map_err(|e| format!("failed to set working_dir {dir:?}: {e}"))?;
     }
 
-    // 6. Detach from any inherited controlling terminal (mitigates TIOCSTI ioctl injection).
+    // 7. Detach from any inherited controlling terminal (mitigates TIOCSTI ioctl injection).
     // Ignore EPERM when this process is already a process group leader.
     let _ = unsafe { libc::setsid() };
 
-    // 7. Enforce POSIX resource limits.
+    // 8. Enforce POSIX resource limits.
     apply_rlimits(&policy.limits).map_err(|e| format!("rlimit enforcement failed: {e}"))?;
 
-    // 8. Apply native OS sandbox (Seatbelt on macOS, Landlock+Seccomp on Linux).
-    apply_os_sandbox(&policy).map_err(|e| format!("OS sandbox enforcement failed: {e}"))?;
+    // 9. Optional Linux Bubblewrap path: skip pre-exec `apply_linux` (which blocks unshare/mount)
+    //    and hand sealed memfds (--args, --seccomp, --ro-bind-data) directly to trusted `bwrap`.
+    if args.use_bwrap {
+        #[cfg(target_os = "linux")]
+        {
+            return goat2_sandbox::exec_bwrap_sandbox(
+                &policy,
+                &captured_homes,
+                &scrubbed_env,
+                &program,
+                &args.program_args,
+                args.status_fd,
+            )
+            .map(|never| match never {})
+            .map_err(|e| format!("bwrap sandbox failed: {e}"));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            return Err("--use-bwrap is only supported on Linux".to_string());
+        }
+    }
 
-    // 9. Replace process image with target program and scrubbed environment.
+    // 10. Apply native OS sandbox (Seatbelt with captured homes on macOS, Landlock+Seccomp on Linux).
+    #[cfg(target_os = "macos")]
+    goat2_sandbox::apply_seatbelt_for_homes(&policy, &captured_homes)
+        .map_err(|e| format!("OS sandbox enforcement failed: {e}"))?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = &captured_homes;
+        goat2_sandbox::apply_os_sandbox(&policy)
+            .map_err(|e| format!("OS sandbox enforcement failed: {e}"))?;
+    }
+
+    // 11. Replace process image with target program and scrubbed environment.
     if let Some(fd) = args.status_fd {
         write_status(fd, "exec\n");
     }

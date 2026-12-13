@@ -227,8 +227,8 @@ impl SecretStore for FileSecretStore {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue };
-            // `<name>.bin.<uuid>.tmp` from set / create (see temp_path).
-            if !(name.ends_with(".tmp") && name.contains(".bin.")) {
+            // `<name>.bin.<uuid>.tmp` or `<name>.sealed.<uuid>.tmp` from atomic writes.
+            if !(name.ends_with(".tmp") && (name.contains(".bin.") || name.contains(".sealed."))) {
                 continue;
             }
             if is_stale(&entry, now_ms) && fs::remove_file(entry.path()).is_ok() {
@@ -393,4 +393,28 @@ fn lock_for_dir(dir: &Path) -> Arc<Mutex<()>> {
         .entry(key)
         .or_default()
         .clone()
+}
+
+#[cfg(test)]
+mod sealed_temp_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn remove_stale_temporaries_sweeps_sealed_and_bin_temps_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileSecretStore::open(dir.path().to_path_buf()).unwrap();
+        let sealed_tmp = dir.path().join("mcp-oauth.sealed.deadbeef.tmp");
+        let bin_tmp = dir.path().join("secret.bin.deadbeef.tmp");
+        let keep_sealed = dir.path().join("mcp-oauth.sealed");
+        fs::write(&sealed_tmp, b"partial").unwrap();
+        fs::write(&bin_tmp, b"partial").unwrap();
+        fs::write(&keep_sealed, b"live").unwrap();
+
+        // Far-future timestamp treats all created files as stale (> STALE_TEMPORARY_MS).
+        let removed = store.remove_stale_temporaries(i64::MAX / 2);
+        assert_eq!(removed, 2);
+        assert!(!sealed_tmp.exists());
+        assert!(!bin_tmp.exists());
+        assert!(keep_sealed.exists());
+    }
 }

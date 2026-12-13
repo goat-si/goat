@@ -679,6 +679,12 @@ impl MemoryService {
         self.model_manager.on_session_ended();
     }
 
+    /// Triggers a non-blocking single-flight background prewarm of the local semantic embedder
+    /// at turn start if memory + semantic search are enabled and artifacts are already on disk.
+    pub fn trigger_turn_prewarm(&self) {
+        self.maybe_schedule_background_prewarm();
+    }
+
     fn maybe_schedule_background_prewarm(&self) {
         if self.is_enabled()
             && self.is_semantic_enabled()

@@ -683,8 +683,7 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
         ("bot.update", Some("goat:")),
         ("bot.update", Some("  :  ")),
     ] {
-        let err = host
-            .authorize_control_write(&full_caller, path, bad_target)
+        let err = super::gate::authorize_control_write(&host, &full_caller, path, bad_target)
             .await
             .expect_err("invalid target must be rejected");
         let (code, reason, _) = err_parts(err);
@@ -732,23 +731,38 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
     // 2. Even in FullAccess, bot.create requires explicit Accept/Decline approval scoped to the
     //    single call digest.
     let create_req_a = needs_human_id(
-        host.authorize_control_write(&full_caller, "bot.create", Some("create-digest-a"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.create",
+            Some("create-digest-a"),
+        )
+        .await
+        .unwrap_err(),
         "bot.create",
     );
     let _ = inspect_opened(&full_id, &create_req_a);
 
     resolve_request(&host, &full_id, &create_req_a, RequestOutcome::Accept).await;
-    host.authorize_control_write(&full_caller, "bot.create", Some("create-digest-a"))
-        .await
-        .expect("approved bot.create target A should pass");
+    super::gate::authorize_control_write(
+        &host,
+        &full_caller,
+        "bot.create",
+        Some("create-digest-a"),
+    )
+    .await
+    .expect("approved bot.create target A should pass");
 
     // A different bot.create target in the same run still requires its own approval.
     let create_req_b = needs_human_id(
-        host.authorize_control_write(&full_caller, "bot.create", Some("create-digest-b"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.create",
+            Some("create-digest-b"),
+        )
+        .await
+        .unwrap_err(),
         "bot.create",
     );
     assert_ne!(create_req_a, create_req_b);
@@ -756,9 +770,14 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
     // 3. Even in FullAccess, bot.update requires explicit Accept/Decline approval naming botId,
     //    and approving target A NEVER authorizes a different bot (e.g. Main Bot) or different patch.
     let update_member_a = needs_human_id(
-        host.authorize_control_write(&full_caller, "bot.update", Some("bot_member:digest-a"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.update",
+            Some("bot_member:digest-a"),
+        )
+        .await
+        .unwrap_err(),
         "bot.update",
     );
     let opened_member = inspect_opened(&full_id, &update_member_a);
@@ -773,24 +792,39 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
     );
 
     resolve_request(&host, &full_id, &update_member_a, RequestOutcome::Accept).await;
-    host.authorize_control_write(&full_caller, "bot.update", Some("bot_member:digest-a"))
-        .await
-        .expect("approved bot.update target A should pass");
+    super::gate::authorize_control_write(
+        &host,
+        &full_caller,
+        "bot.update",
+        Some("bot_member:digest-a"),
+    )
+    .await
+    .expect("approved bot.update target A should pass");
 
     // Same bot, different patch digest -> still gated.
     let update_member_b = needs_human_id(
-        host.authorize_control_write(&full_caller, "bot.update", Some("bot_member:digest-b"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.update",
+            Some("bot_member:digest-b"),
+        )
+        .await
+        .unwrap_err(),
         "bot.update",
     );
     assert_ne!(update_member_a, update_member_b);
 
     // Main Bot ('goat') -> still gated, prompt names 'goat', and Decline blocks the call.
     let update_main = needs_human_id(
-        host.authorize_control_write(&full_caller, "bot.update", Some("goat:digest-a"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.update",
+            Some("goat:digest-a"),
+        )
+        .await
+        .unwrap_err(),
         "bot.update",
     );
     assert_ne!(update_member_a, update_main);
@@ -806,9 +840,14 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
     );
     resolve_request(&host, &full_id, &update_main, RequestOutcome::Decline).await;
     let (code, reason, _) = err_parts(
-        host.authorize_control_write(&full_caller, "bot.update", Some("goat:digest-a"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &full_caller,
+            "bot.update",
+            Some("goat:digest-a"),
+        )
+        .await
+        .unwrap_err(),
     );
     assert_eq!(code, ErrorCode::PermissionDenied);
     assert_eq!(reason, "capability_denied");
@@ -832,20 +871,30 @@ async fn bot_write_always_requires_single_call_person_approval_even_in_full_acce
         "environment.settings_update",
         invoke_mutation(&host, &auto_caller, "environment.settings_update", "sw-1").await,
     );
-    host.authorize_control_write(&auto_caller, "skill.set_enabled", None)
+    super::gate::authorize_control_write(&host, &auto_caller, "skill.set_enabled", None)
         .await
         .expect("settings.write AcceptForSession should authorize skill.set_enabled");
 
     let auto_create_req = needs_human_id(
-        host.authorize_control_write(&auto_caller, "bot.create", Some("auto-create-1"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &auto_caller,
+            "bot.create",
+            Some("auto-create-1"),
+        )
+        .await
+        .unwrap_err(),
         "bot.create",
     );
     let auto_update_req = needs_human_id(
-        host.authorize_control_write(&auto_caller, "bot.update", Some("goat:auto-update-1"))
-            .await
-            .unwrap_err(),
+        super::gate::authorize_control_write(
+            &host,
+            &auto_caller,
+            "bot.update",
+            Some("goat:auto-update-1"),
+        )
+        .await
+        .unwrap_err(),
         "bot.update",
     );
     assert_ne!(auto_create_req, settings_req);
@@ -1935,7 +1984,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + blockedBrowserHosts (Track 6A-2) + notifications (#4885, person only) + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (#5428, person only)
     // + promptSuggestions (composer next-prompt suggestions, agent writable).
     // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
-    assert_eq!(descriptors.len(), 53);
+    // + allowedModelProviders (PRD Part 2, person only).
+    assert_eq!(descriptors.len(), 54);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1967,6 +2017,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         lan_connections: Some(false),
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
         memory_dream_authorized_providers: vec!["codex".to_owned()],
+        allowed_model_providers: vec!["codex".to_owned()],
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -2008,8 +2059,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     }
     // promptSuggestions made 21 agent-writable.
     assert_eq!(agent_count, 21);
-    // memoryDreamAuthorizedProviders and memoryDreamModel made 32 person-only.
-    assert_eq!(person_count, 32);
+    // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only.
+    assert_eq!(person_count, 33);
 }
 
 #[test]
@@ -2147,6 +2198,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             mcp_eager_servers,
             disabled_built_in_skills,
             provider_order,
+            allowed_model_providers: _,
             remote_live_access: _,
             notifications: _,
             proactive_bot: _,

@@ -108,6 +108,8 @@ impl PeerRpcBody {
             | Self::ArtifactPutBegin { .. }
             | Self::ArtifactPutChunk { .. }
             | Self::StopThread { .. }
+            | Self::ForceStopThread { .. }
+            | Self::PackHandoff { .. }
             | Self::InterruptThread { .. }
             // task.cancel of a thread the caller launched on the peer: a write.
             | Self::CancelThread { .. }

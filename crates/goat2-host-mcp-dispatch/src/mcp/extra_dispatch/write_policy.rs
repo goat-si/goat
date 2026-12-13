@@ -16,12 +16,34 @@ impl ExtraWritePolicy {
                 handoff_title: "This needs a person's pr.open approval for pull_request.link. GOAT asked them on the needs-you card; call again once they answer."
                     .to_owned(),
             }),
-            "queue.edit" | "queue.cancel" | "queue.reorder" | "queue.resume" => Some(Self {
+            "queue.hold" | "queue.edit" | "queue.cancel" | "queue.reorder" | "queue.resume" => {
+                Some(Self {
+                    scope: "threads.launch".to_owned(),
+                    allow_session: true,
+                    summary: "Allow this agent to modify queued runs?".to_owned(),
+                    detail: format!(
+                        "The agent wants to run {path} to modify queued inputs on a thread."
+                    ),
+                    handoff_title: format!(
+                        "This needs a person's threads.launch approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                    ),
+                })
+            }
+            "goal.pause" | "goal.resume" => Some(Self {
                 scope: "threads.launch".to_owned(),
                 allow_session: true,
-                summary: "Allow this agent to modify queued runs?".to_owned(),
+                summary: "Allow this agent to control a thread goal?".to_owned(),
+                detail: format!("The agent wants to run {path} to control a thread's active goal."),
+                handoff_title: format!(
+                    "This needs a person's threads.launch approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            }),
+            "thread.side_chat.create" | "thread.pre_compact_fork" => Some(Self {
+                scope: "threads.launch".to_owned(),
+                allow_session: true,
+                summary: "Allow this agent to create a related thread?".to_owned(),
                 detail: format!(
-                    "The agent wants to run {path} to modify queued inputs on a thread."
+                    "The agent wants to run {path} to create a side chat or pre-compaction context fork."
                 ),
                 handoff_title: format!(
                     "This needs a person's threads.launch approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
@@ -553,6 +575,44 @@ pub(crate) async fn authorize_extra_write(
         "pull_request.action" => {
             let (_, _, policy) = validate_pr_action(host, caller, args)?;
             return enforce_extra_write_policy(host, caller, path, policy).await;
+        }
+        "queue.hold" => {
+            let decoded: QueueHoldArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            check_queue_target(
+                host,
+                caller,
+                decoded.thread_id.as_ref(),
+                decoded.host.as_deref(),
+            )?;
+        }
+        "goal.pause" => {
+            let decoded: GoalPauseArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            let card = resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+                .map_err(|err| SurfaceResult::from(*err))?;
+            check_caller_ceiling(host, caller, &card).map_err(|err| *err)?;
+        }
+        "goal.resume" => {
+            let decoded: GoalResumeArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            let card = resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+                .map_err(|err| SurfaceResult::from(*err))?;
+            check_caller_ceiling(host, caller, &card).map_err(|err| *err)?;
+        }
+        "thread.side_chat.create" => {
+            let decoded: ThreadSideChatCreateArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            let card = resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+                .map_err(|err| SurfaceResult::from(*err))?;
+            check_caller_ceiling(host, caller, &card).map_err(|err| *err)?;
+        }
+        "thread.pre_compact_fork" => {
+            let decoded: ThreadPreCompactForkArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            let card = resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+                .map_err(|err| SurfaceResult::from(*err))?;
+            check_caller_ceiling(host, caller, &card).map_err(|err| *err)?;
         }
         "queue.edit" => {
             let decoded: QueueEditArgs = serde_json::from_value(args.clone())

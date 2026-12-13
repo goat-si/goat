@@ -7,10 +7,13 @@ use super::*;
 /// cropped later. A fresh screenshot sets a new basis.
 fn retire_refused_capture(inner: &mut Inner, key: &(ThreadId, String)) {
     if let Some(bound) = inner.bound.get_mut(key) {
+        let (pid, wid) = (bound.pid, bound.window_id);
         if let Some(shot) = bound.latest_screenshot.take() {
             bound.screenshots.remove(&shot.region_id);
         }
         bound.snapshot_id = None;
+        inner.snapshot_deltas.purge_window(key.0.as_str(), pid, wid);
+        inner.ephemeral_frames.purge_window(&key.0, wid);
     }
 }
 
@@ -80,6 +83,9 @@ impl CuaAppEngine {
                 bound.window_id,
             )
         };
+        if let Some(err) = self.check_host_pid_exclusion(target_pid) {
+            return Err(err);
+        }
         self.approved(inner, ctx, &app).await?;
         self.activity_handle().touch_session(&ctx.thread);
         // Promote the admitted target window before driver dispatch (matching `input`) so live
@@ -132,6 +138,8 @@ impl CuaAppEngine {
             bound,
             observations,
             epoch,
+            snapshot_deltas,
+            ephemeral_frames,
             ..
         } = inner;
         let Some(driver) = driver.as_ref() else {
@@ -189,6 +197,8 @@ impl CuaAppEngine {
                 admission_title,
                 reason,
             );
+            snapshot_deltas.purge_window(ctx.thread.as_str(), overlay_pid, overlay_window_id);
+            ephemeral_frames.purge_window(&ctx.thread, overlay_window_id);
             return Err(error);
         }
         // Spans the driver call of a screenshot and of a tree read alike: secure input that turns
@@ -523,6 +533,7 @@ impl CuaAppEngine {
                         // Nothing the refused read produced stays, and its title is never
                         // recorded.
                         if let Some(b) = inner.bound.get_mut(&key) {
+                            let (b_pid, b_wid) = (b.pid, b.window_id);
                             self.refuse_bound_window(
                                 &ctx.thread,
                                 b,
@@ -531,6 +542,10 @@ impl CuaAppEngine {
                                 tree_title,
                                 reason,
                             );
+                            inner
+                                .snapshot_deltas
+                                .purge_window(ctx.thread.as_str(), b_pid, b_wid);
+                            inner.ephemeral_frames.purge_window(&ctx.thread, b_wid);
                         } else {
                             self.suppress_overlay_for_privacy(reason);
                         }
@@ -643,6 +658,16 @@ impl CuaAppEngine {
                     map.insert("redactRects".into(), json!(redact_rects));
                 }
                 if !capture {
+                    self.refresh_menubar_shortcuts_if_needed(inner, &key, overlay_pid)
+                        .await;
+                    Self::apply_snapshot_delta_after_observe(
+                        inner,
+                        &ctx.thread,
+                        &key,
+                        args_map,
+                        &mut value,
+                    );
+                    self.apply_display_layout_guard(args_map, shot_basis, &mut value)?;
                     return Ok(AppReply {
                         value,
                         effect: Effect::NotSent,
@@ -876,6 +901,19 @@ impl CuaAppEngine {
                     && let Some(map) = value.as_object_mut()
                 {
                     map.remove("imageRef");
+                }
+                self.apply_display_layout_guard(args_map, shot_basis, &mut value)?;
+                if crate::cua::desktop::ephemeral_screenshot::requests_ephemeral_screenshot(
+                    args_map,
+                ) && let Some(ref img) = image
+                {
+                    Self::store_ephemeral_frame_locked(
+                        inner,
+                        &ctx.thread,
+                        overlay_pid,
+                        active_window_id,
+                        img,
+                    );
                 }
                 Ok(AppReply {
                     value,

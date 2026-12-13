@@ -695,3 +695,54 @@ pub(super) fn closed_git_delete_branch<'de, D: serde::Deserializer<'de>>(
         r.machine,
     ))
 }
+pub(super) type CheckpointRestoreFields = (String, ThreadId, String, bool, Option<String>);
+pub(super) fn closed_checkpoint_restore<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<CheckpointRestoreFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        thread_id: ThreadId,
+        checkpoint_id: String,
+        dry_run: bool,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        expected_plan_hash: Option<String>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if crate::checkpoint_restore_turn(&r.checkpoint_id).is_none()
+        || (!r.dry_run && r.expected_plan_hash.is_none())
+        || r.expected_plan_hash
+            .as_deref()
+            .is_some_and(|hash| !crate::is_checkpoint_plan_hash(hash))
+    {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((
+        r.req_id,
+        r.thread_id,
+        r.checkpoint_id,
+        r.dry_run,
+        r.expected_plan_hash,
+    ))
+}
+
+pub(super) type CheckpointRedoFields = (String, ThreadId, String);
+pub(super) fn closed_checkpoint_redo<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<CheckpointRedoFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        thread_id: ThreadId,
+        redo_id: String,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if !crate::is_checkpoint_object_id(&r.redo_id) {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((r.req_id, r.thread_id, r.redo_id))
+}

@@ -72,6 +72,7 @@ pub fn network_syscalls(arch: SeccompArch) -> &'static [u32] {
             288, // accept4
             44,  // sendto
             46,  // sendmsg
+            307, // sendmmsg
         ],
         SeccompArch::Aarch64 => &[
             198, // socket
@@ -82,6 +83,38 @@ pub fn network_syscalls(arch: SeccompArch) -> &'static [u32] {
             242, // accept4
             206, // sendto
             211, // sendmsg
+            269, // sendmmsg
+        ],
+    }
+}
+
+pub const fn socket_syscall(arch: SeccompArch) -> u32 {
+    match arch {
+        SeccompArch::X86_64 => 41,
+        SeccompArch::Aarch64 => 198,
+    }
+}
+
+/// Network syscalls denied even in UDS `ProxyOnly` mode (only `socket(AF_UNIX, SOCK_STREAM)`,
+/// `connect()`, and connected-stream `send`/`sendto` to the proxy socket are permitted;
+/// `SOCK_DGRAM` is blocked in the `socket()` BPF filter).
+pub fn proxy_uds_denied_network_syscalls(arch: SeccompArch) -> &'static [u32] {
+    match arch {
+        SeccompArch::X86_64 => &[
+            49,  // bind
+            50,  // listen
+            43,  // accept
+            288, // accept4
+            46,  // sendmsg
+            307, // sendmmsg
+        ],
+        SeccompArch::Aarch64 => &[
+            200, // bind
+            201, // listen
+            202, // accept
+            242, // accept4
+            211, // sendmsg
+            269, // sendmmsg
         ],
     }
 }

@@ -261,7 +261,28 @@ impl Host {
         let _publication = self.inner.secrets.approval_values().publication();
         self.reseal_tool_outputs(&mut events, sealed);
         self.redact_approval_events(&mut events);
+        let touches_queue = events.iter().any(|e| {
+            matches!(
+                e,
+                LogEvent::InputAccepted(_)
+                    | LogEvent::InputChanged(_)
+                    | LogEvent::InputDelivered(_)
+                    | LogEvent::InputSteering(_)
+                    | LogEvent::RunFinished(_)
+            ) || matches!(e, LogEvent::RunStarted(s) if !s.input_ids.is_empty())
+                || matches!(
+                    e,
+                    LogEvent::RequestResolved(r)
+                        if r.outcome == goat2_contracts::RequestOutcome::Resend
+                )
+        });
         let appended = self.inner.store.append(id, events)?;
+        if touches_queue {
+            if let Ok(mut qs) = self.inner.held_queues.lock() {
+                let _ = qs.bump_revision(&self.inner.opts.data_dir, id, appended.card.applied_seq);
+            }
+            self.refresh_overlay_card(id);
+        }
         self.publish_inner(id, &appended, ring);
         Ok(appended)
     }
@@ -385,7 +406,7 @@ impl Host {
 
     /// Append events built from the thread's current card, as one step with the read (no other
     /// write lands between), then broadcast. `Ok(None)` when `build` returns nothing.
-    pub(crate) fn append_decided(
+    pub fn append_decided(
         &self,
         id: &ThreadId,
         mut build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,

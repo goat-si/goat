@@ -216,6 +216,7 @@ pub(super) fn remember(
                     | "list_bot_proposals"
                     | "search_acp_registry"
                     | "computer_use_permissions"
+                    | "list_queued"
             )
         )
     {

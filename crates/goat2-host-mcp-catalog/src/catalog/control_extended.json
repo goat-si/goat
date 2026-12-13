@@ -482,6 +482,162 @@
     }
   },
   {
+    "path": "mcp.events",
+    "name": "goat_mcp_events",
+    "summary": "Poll or long-poll redacted external MCP server events.",
+    "description": "Cursor-paginated read of external MCP server notifications and supervisor lifecycle events on this host, with optional bounded long-poll waitMs and Push URI metadata (goat://mcp/events).",
+    "guide": "Poll or long-poll external MCP server notifications and supervisor state changes after a monotonic afterSeq cursor. Pass waitMs (0..=30000) to wait for new matching events outside code cells, or subscribe via MCP subscriptions/listen on goat://mcp/events or goat://mcp/events/{serverName} for real-time push notifications. Event payloads are redacted and capped.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "afterSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Return events strictly after this monotonic sequence number."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum events to return (default 50, max 100)."
+        },
+        "server": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional external MCP server name filter."
+        },
+        "kinds": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "enum": [
+              "tools_list_changed",
+              "resources_updated",
+              "resources_list_changed",
+              "prompts_list_changed",
+              "server_state_changed",
+              "tool_approval_blocked",
+              "notification"
+            ]
+          },
+          "description": "Optional filter by event kind."
+        },
+        "waitMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000,
+          "description": "Optional bounded long-poll wait in milliseconds (0 = immediate poll; forbidden > 0 inside goat_run)."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "Poll recent external MCP events",
+        "args": {
+          "afterSeq": 0,
+          "limit": 20
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Read MCP events",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "workflow.run",
+    "name": "goat_workflow_run",
+    "summary": "Execute a SHA-256 verified dynamic workflow script inside the fail-closed OS sandbox.",
+    "description": "Run a dynamic workflow script (file with mandatory expectedSha256 or inline script) strictly inside the host OS sandbox with scrubbed environment, immutable read-only script staging (TOCTOU-safe), and hard 1 MiB input payload and streaming output caps.",
+    "guide": "Run a dynamic workflow inside this thread's workspace under fail-closed OS sandbox confinement. File scripts require a 64-hex expectedSha256 digest and reject symlinks or concurrent TOCTOU changes. Input scripts, JSON payloads, and combined stdout+stderr output are hard-capped at 1 MiB. Network defaults to deny (optional loopback_only). Requires thread caller and approval outside full-access.",
+    "effect": "write",
+    "capability": "terminal.operate",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "process.list",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Idempotency key for this workflow run."
+        },
+        "interpreter": {
+          "type": "string",
+          "enum": ["sh", "python3", "node"],
+          "description": "Allowlisted script runtime (sh, python3, or node)."
+        },
+        "scriptPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Path to a regular script file inside the thread workspace (requires expectedSha256; mutually exclusive with script)."
+        },
+        "script": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1048576,
+          "description": "Inline workflow script text, at most 1 MiB (mutually exclusive with scriptPath)."
+        },
+        "expectedSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "description": "Required 64-character hex SHA-256 digest for scriptPath (optional pin for inline script)."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Optional JSON object payload delivered read-only via GOAT_WORKFLOW_INPUT_PATH (at most 1 MiB serialized)."
+        },
+        "network": {
+          "type": "string",
+          "enum": ["deny", "loopback_only"],
+          "description": "Sandbox network policy (default deny)."
+        },
+        "allowWorkspaceWrite": {
+          "type": "boolean",
+          "description": "When true, allow writes inside the thread workspace in addition to the private scratch temp dir (default false)."
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 300000,
+          "description": "Wall-clock execution timeout in milliseconds (default 30000, max 300000)."
+        }
+      },
+      "required": ["clientRequestId", "interpreter"]
+    },
+    "examples": [
+      {
+        "title": "Run a SHA-256 verified workflow script in the OS sandbox",
+        "args": {
+          "clientRequestId": "wf-1",
+          "interpreter": "sh",
+          "script": "echo hello",
+          "network": "deny"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Run sandboxed dynamic workflow",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
     "path": "skill.list",
     "name": "goat_skill_list",
     "summary": "List installed and built-in skills on this host.",

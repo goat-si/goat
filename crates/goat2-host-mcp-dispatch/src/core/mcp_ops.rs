@@ -561,6 +561,10 @@ impl McpHost for McpSurface {
         Some(self.options().data_dir.clone())
     }
 
+    fn redact_untrusted_value(&self, value: &mut serde_json::Value) {
+        crate::control::redact_host_value(self, value);
+    }
+
     fn keys(&self) -> Option<crate::mcp::keys::KeysHandle> {
         Some(Host::keys(self))
     }
@@ -1690,7 +1694,7 @@ impl McpHost for McpSurface {
         path: &str,
         target: Option<&str>,
     ) -> Result<(), SurfaceResult> {
-        Host::authorize_control_write(self, caller, path, target).await
+        crate::control::gate::authorize_control_write(self, caller, path, target).await
     }
 
     #[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
@@ -2093,6 +2097,9 @@ impl McpHost for McpSurface {
         }
         if crate::mcp::control_extended::handles(path) {
             return crate::mcp::control_extended::handle_host(self, caller, path, args).await;
+        }
+        if crate::mcp::project_secrets::handles(path) {
+            return crate::mcp::project_secrets::handle_host(self, caller, path, args).await;
         }
         if crate::mcp::thread_groups::handles(path) {
             return crate::mcp::thread_groups::handle_host(self, caller, path, args).await;

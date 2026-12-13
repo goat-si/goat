@@ -307,6 +307,7 @@ impl Job {
         if self
             .host
             .inner
+            .engine_lifecycle
             .shutting_down
             .load(std::sync::atomic::Ordering::SeqCst)
         {

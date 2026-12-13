@@ -34,6 +34,15 @@ it('accepts a valid payload and rejects malformed or oversized input', () => {
     bots: eightBots.slice(0, 5),
   });
 
+  const withHubMeta = {
+    needsYou: 1,
+    running: 1,
+    recentThreads: [
+      { threadId: 't1', title: 'Running', project: 'GOAT 2', status: 'running' as const, machine: 'Mac Studio' },
+    ],
+  };
+  assert.deepEqual(parseTrayMenuPayload(withHubMeta), withHubMeta);
+
   for (const input of [
     null,
     {},
@@ -43,6 +52,8 @@ it('accepts a valid payload and rejects malformed or oversized input', () => {
     { ...valid, recentThreads: Array(21).fill(valid.recentThreads[0]) },
     { ...valid, recentThreads: [{ threadId: '', title: 'a', project: null }] },
     { ...valid, recentThreads: [{ threadId: 'a', title: 'a', project: 3 }] },
+    { ...valid, recentThreads: [{ threadId: 'a', title: 'a', project: null, status: 'bogus' }] },
+    { ...valid, recentThreads: [{ threadId: 'a', title: 'a', project: null, machine: 123 }] },
     { ...valid, computerUse: 'bad' },
     { ...valid, computerUse: { threadCount: -1 } },
     { ...valid, computerUse: { threadCount: 1, appCount: 1.5 } },

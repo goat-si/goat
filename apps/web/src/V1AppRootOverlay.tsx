@@ -7,9 +7,21 @@ import { AnchoredToastProvider, ToastProvider, toastManager } from "./components
 import { registerSettingsScopeToast } from "./settings/settingsScopeToast.ts";
 import { V1Boundary } from "./V1Boundary";
 import { ConfirmDialogHost } from "./ConfirmDialogHost";
-import { HistorySearchDialogHost } from "./historySearch/HistorySearchDialog";
+import { deferredDialog } from "./deferredDialog.ts";
+import { closeHistorySearch, useHistorySearchTarget, type HistoryTarget } from "./historySearch/historySearch.ts";
 import { RenameThreadDialogHost } from "./RenameThreadDialog";
 import { ThemeCssRejectionNotice } from "./ThemeCssRejectionNotice";
+
+const DeferredHistorySearchDialog = deferredDialog<{ readonly target: HistoryTarget | null }>(
+  () => import("./historySearch/HistorySearchDialog").then((m) => m.HistorySearchDialogHost),
+  (props) => props.target !== null,
+  () => closeHistorySearch(),
+);
+
+function LazyHistorySearchDialogHost() {
+  const target = useHistorySearchTarget();
+  return <DeferredHistorySearchDialog target={target} />;
+}
 
 registerSettingsScopeToast((type, title, description) => {
   toastManager.add({
@@ -67,7 +79,7 @@ export function V1AppRootOverlay({ children }: { readonly children?: ReactNode }
           <AnchoredToastProvider>
             <ConfirmDialogHost />
             <RenameThreadDialogHost />
-            <HistorySearchDialogHost />
+            <LazyHistorySearchDialogHost />
             <ThemeCssRejectionNotice />
           </AnchoredToastProvider>
         </ToastProvider>

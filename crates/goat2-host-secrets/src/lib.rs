@@ -20,8 +20,10 @@ pub mod aws_secrets_manager;
 pub mod blocked_hosts;
 /// The host's reader: `op://` to 1Password, `aws://` to AWS Secrets Manager.
 pub mod host_reader;
+pub mod mcp_oauth_sealed;
 pub mod mcp_oauth_store;
 pub mod one_password;
+pub mod outbound_upload_guard;
 pub mod passkeys;
 /// Project secrets: validation, process-start resolution and the per-host check (P15-PR5).
 pub mod project_env;
@@ -53,7 +55,15 @@ pub use blocked_hosts::{
     evaluate_url, is_blocked_host,
 };
 pub use host_reader::{HostReferenceReader, SecretSource};
+pub use mcp_oauth_sealed::{
+    MCP_OAUTH_SEALED_FILENAME, SealedMcpOAuthStore, open_oauth_bundle, seal_oauth_bundle,
+};
 pub use one_password::OnePasswordReader;
+pub use outbound_upload_guard::{
+    ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadViolation,
+    check_outbound_upload_bytes, check_outbound_upload_file, check_outbound_upload_filename,
+    check_outbound_upload_path, check_outbound_upload_text,
+};
 #[cfg(unix)]
 pub use passkeys::UnixSocketMacPasskeyBridge;
 pub use passkeys::{

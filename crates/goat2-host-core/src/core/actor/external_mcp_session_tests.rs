@@ -947,7 +947,15 @@ async fn perf_r5_stdio_server_reaches_the_engine_through_the_lazy_proxy_by_defau
     assert_eq!(args[0], "lazy-stdio");
     assert_eq!(args[2], "120");
     assert!(args[4].starts_with(dir.path().join("cache/mcp-lazy").to_str().unwrap()));
-    assert_eq!(&args[5..], ["--", "private-server"]);
+    assert_eq!(
+        &args[5..8],
+        ["--server-name", "private-server", "--events-spool"]
+    );
+    assert_eq!(
+        std::path::Path::new(&args[8]),
+        dir.path().join("cache/mcp-lazy/mcp-events.jsonl")
+    );
+    assert_eq!(&args[9..], ["--", "private-server"]);
     assert_eq!(
         env["API_KEY"], "VAULT_REVOCATION_SENTINEL",
         "secret still reaches the server by env only"

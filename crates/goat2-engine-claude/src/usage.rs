@@ -389,12 +389,109 @@ pub fn message_input_tokens(usage: &Value) -> u64 {
     .sum()
 }
 
+/// Prompt-cache miss telemetry reported by Claude `2.1.346+` in `message.diagnostics`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheMissTelemetry {
+    pub message_id: Option<String>,
+    pub reason_type: String,
+    pub cache_missed_input_tokens: Option<u64>,
+    pub cache_creation_input_tokens: Option<u64>,
+    pub cache_read_input_tokens: Option<u64>,
+    pub ephemeral_5m_input_tokens: Option<u64>,
+    pub ephemeral_1h_input_tokens: Option<u64>,
+}
+
+/// Parse `message.diagnostics.cache_miss_reason` (nested object shape emitted by Claude `2.1.346+`,
+/// e.g. `{"type": "messages_changed", "cache_missed_input_tokens": 12220}`, plus camelCase and
+/// flat string variants) together with prompt-cache usage counters. Skips `<synthetic>` frames.
+pub fn parse_cache_miss_telemetry(body: &Value) -> Option<CacheMissTelemetry> {
+    if body.get("model").and_then(Value::as_str) == Some("<synthetic>") {
+        return None;
+    }
+    let diagnostics = body.get("diagnostics")?.as_object()?;
+    let raw_reason = diagnostics
+        .get("cache_miss_reason")
+        .or_else(|| diagnostics.get("cacheMissReason"))
+        .filter(|v| !v.is_null())?;
+
+    let (reason_type, cache_missed_input_tokens) = match raw_reason {
+        Value::Object(obj) => {
+            let reason = obj
+                .get("type")
+                .or_else(|| obj.get("reason"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .chars()
+                .take(128)
+                .collect::<String>();
+            let missed = token_count(
+                obj.get("cache_missed_input_tokens")
+                    .or_else(|| obj.get("cacheMissedInputTokens")),
+            )
+            .or_else(|| {
+                token_count(
+                    diagnostics
+                        .get("cache_missed_input_tokens")
+                        .or_else(|| diagnostics.get("cacheMissedInputTokens")),
+                )
+            });
+            (reason, missed)
+        }
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let missed = token_count(
+                diagnostics
+                    .get("cache_missed_input_tokens")
+                    .or_else(|| diagnostics.get("cacheMissedInputTokens")),
+            );
+            (trimmed.chars().take(128).collect::<String>(), missed)
+        }
+        _ => return None,
+    };
+
+    let usage = body.get("usage");
+    let cache_creation = usage.and_then(|u| u.get("cache_creation"));
+    let message_id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    Some(CacheMissTelemetry {
+        message_id,
+        reason_type,
+        cache_missed_input_tokens,
+        cache_creation_input_tokens: token_count(
+            usage.and_then(|u| u.get("cache_creation_input_tokens")),
+        ),
+        cache_read_input_tokens: token_count(usage.and_then(|u| u.get("cache_read_input_tokens"))),
+        ephemeral_5m_input_tokens: token_count(
+            cache_creation.and_then(|c| c.get("ephemeral_5m_input_tokens")),
+        ),
+        ephemeral_1h_input_tokens: token_count(
+            cache_creation.and_then(|c| c.get("ephemeral_1h_input_tokens")),
+        ),
+    })
+}
+
 /// v1 mergeClaudeStreamUsage: `message_delta` usage is per-message cumulative; absent or null
 /// fields keep the `message_start` values.
 pub fn merge_stream_usage(current: &Value, delta: &Value) -> Value {
     let mut merged = current.as_object().cloned().unwrap_or_default();
     if let Some(iterations) = delta.get("iterations").filter(|v| !v.is_null()) {
         merged.insert("iterations".into(), iterations.clone());
+    }
+    if let Some(cache_creation) = delta
+        .get("cache_creation")
+        .filter(|v| v.is_object())
+        .or_else(|| current.get("cache_creation").filter(|v| v.is_object()))
+    {
+        merged.insert("cache_creation".into(), cache_creation.clone());
     }
     for (key, fallback) in [
         ("input_tokens", Value::from(0)),

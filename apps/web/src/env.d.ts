@@ -212,6 +212,8 @@ export interface DesktopTrayThread {
   readonly threadId: string;
   readonly title: string;
   readonly project: string | null;
+  readonly status?: "needs_you" | "running" | "idle";
+  readonly machine?: string;
 }
 
 export interface DesktopTrayComputerUse {
@@ -368,6 +370,23 @@ export type DesktopTrayAction =
 /** Perf-R1: view changes reported to the desktop app's idle memory reclaim (apps/desktop/src/window/idleMemoryReclaim.ts). */
 export type DesktopRendererActivity = "thread-switch" | "panel-close" | "stream-busy" | "stream-idle";
 
+/** A desktop document viewer report: `message` is the viewer's own report, read with readDocViewerReport. */
+export interface DesktopDocViewerEvent {
+  readonly url: string;
+  readonly message: unknown;
+}
+
+/**
+ * The Files panel document viewer on the memory-only isolated session (apps/desktop/src/security/docViewerIsolation.ts).
+ * open() registers a prepared viewer document for this window and answers its goat2-doc-viewer:// URL, or null when this
+ * window cannot host the isolated <webview> (thread popouts); given only to a page main trusts.
+ */
+export interface DesktopDocViewerBridge {
+  open(document: string): Promise<string | null>;
+  close(url: string): Promise<void>;
+  onEvent(listener: (event: DesktopDocViewerEvent) => void): () => void;
+}
+
 export interface Goat2DesktopBridge {
   /** Perf-R1: tells main this page released a view or a stream changed state; given only to a page main trusts. */
   noteRendererActivity?(kind: DesktopRendererActivity): void;
@@ -384,6 +403,8 @@ export interface Goat2DesktopBridge {
   }>;
   /** P15: thread popout windows; given only to a page main trusts. */
   readonly threadPopouts?: DesktopThreadPopoutsBridge;
+  /** The isolated Files panel document viewer; given only to a page main trusts. */
+  readonly docViewer?: DesktopDocViewerBridge;
   readonly platform: string;
   openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;
   openSystemSettings?(pane: "screen-recording" | "accessibility" | "input-monitoring" | "full-disk-access" | "microphone" | "notifications" | "automation", target?: DesktopPermissionGuideTarget): Promise<boolean>;
@@ -418,6 +439,12 @@ export interface Goat2DesktopBridge {
   /** A menu action, or a chord the desktop forwarded out of a focused web page (preload.cts onMenuAction). */
   onMenuAction?(listener: (action: string) => void): () => void;
   readonly preview?: import("../../desktop/src/preview/previewContracts.ts").DesktopPreviewBridge;
+  /** Unified point-to-point MessagePort RPC bridge exposed only to trusted desktop windows. */
+  readonly rpc?: {
+    call<T = unknown>(method: string, params?: unknown): Promise<T>;
+    subscribe(topic: string, listener: (payload: unknown) => void): () => void;
+    isConnected(): boolean;
+  };
   getAvailableEditors?(): Promise<DesktopAvailableEditorsSnapshot>;
   openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
   revealInFinder?(path: string): Promise<void>;
@@ -447,6 +474,18 @@ export interface Goat2DesktopBridge {
   confirmUpdateWorkspace?(): Promise<ConfirmUpdateWorkspaceResult | boolean>;
   onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void;
   captureMacSnapShot?(options: DesktopSnapShotOptions): Promise<DesktopSnapShotCaptureResult>;
+  setStageModeTiling?(preset: "split-left" | "split-right" | "focus-stage" | "restore"): Promise<{
+    readonly active: boolean;
+    readonly preset: "split-left" | "split-right" | "focus-stage" | "restore" | null;
+    readonly applied: boolean;
+    readonly reason?: "fullscreen" | "no_window" | "invalid_preset";
+  }>;
+  getStageModeTilingState?(): Promise<{
+    readonly active: boolean;
+    readonly preset: "split-left" | "split-right" | "focus-stage" | "restore" | null;
+    readonly applied: boolean;
+    readonly reason?: "fullscreen" | "no_window" | "invalid_preset";
+  }>;
   getSnapShotState?(): Promise<DesktopSnapShotState>;
   updateSnapShotSettings?(patch: DesktopSnapShotSettingsPatch): Promise<DesktopSnapShotState>;
   onSnapShotEvent?(listener: (event: DesktopSnapShotEvent) => void): () => void;

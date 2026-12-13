@@ -22,6 +22,7 @@ mod provider;
 mod repl;
 mod service;
 mod slot;
+mod thread;
 
 use access::*;
 use connect::*;
@@ -31,6 +32,8 @@ use provider::*;
 use repl::*;
 use service::*;
 use slot::*;
+pub use thread::ThreadWaitArgs;
+use thread::*;
 /// Top-level usage text printed for `-h` / `--help`.
 pub const HELP_TEXT: &str = "\
 Usage: goat2 [GLOBAL OPTIONS] <COMMAND>
@@ -72,6 +75,7 @@ Commands:
   machines decommissions [node_id]
   computer-use on|off
   computer-use install-driver
+  computer-use snapshot --pid <pid> --window-id <id> [--app <bundle_id_or_path>] [--since <snapshot_id>] [--compact] [--read-only]
   usage [--window today|7d|30d|all] [--refresh]
   service install [--dry-run] [--platform launchd|systemd] [--host-bin <path>] [--label <label>]
   service uninstall [--dry-run] [--platform launchd|systemd] [--label <label>]
@@ -109,6 +113,8 @@ Commands:
   repl --file <path> [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl - [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl guide
+  wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
+  thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   slot run [--slot <name>] [--dir <path>] [--max-slots <n>] [--timeout-secs <n>] [--wait-secs <n>] [--env KEY=VAL]... -- <command> [args...]";
 
 /// Arguments for `goat2 slot run`.
@@ -384,6 +390,16 @@ pub enum CliCommand {
     },
     /// `goat2 computer-use install-driver`: install the pinned, verified driver locally.
     ComputerUseInstallDriver,
+    /// `goat2 computer-use snapshot`: capture a read-only accessibility snapshot (with optional
+    /// `--since` delta, `--compact` tree mode, and `--read-only` MCP enforcement).
+    ComputerUseSnapshot {
+        pid: u64,
+        window_id: u64,
+        app: Option<String>,
+        since: Option<String>,
+        compact: bool,
+        read_only: bool,
+    },
     Usage {
         window: UsageLedgerWindow,
         refresh: bool,
@@ -428,6 +444,7 @@ pub enum CliCommand {
     Channel(ChannelCommand),
     Auth(AuthCommand),
     Repl(ReplCommand),
+    ThreadWait(ThreadWaitArgs),
     Doctor(DoctorCommand),
     Import(ImportCommand),
 }
@@ -627,6 +644,8 @@ fn parse_command(
         "schedule" | "schedules" => parse_schedule(tail, json),
         "ssh" => parse_ssh(tail, json),
         "channel" | "channels" => parse_channel(tail, json),
+        "wait" => parse_wait(tail, json),
+        "thread" | "threads" => parse_thread(tail, json),
         "doctor" => parse_doctor(tail, json),
         "import" | "migrate" => parse_import(tail, json),
         other if other.starts_with('-') => Err(ParseError::new(

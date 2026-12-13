@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 pub use commands::{
     AgentSurfaceErrorCode, BotProfile, Command, CommandError, CommandReply, CommandValue, Reason,
-    command_error, is_command,
+    Refusal, command_error, is_command,
 };
 pub use envelope::{
     CellAbortBlockedCall, CellAbortSummary, ErrorCode, Handoff, HandoffApproval, NextCall,

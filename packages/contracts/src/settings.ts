@@ -136,6 +136,7 @@ import { AgentToolListing, DEFAULT_AGENT_TOOL_LISTING } from "./agentSurface/lis
 import { CuaSettingsFields, CuaSettingsPatchFields } from "./computerUseSettings.ts";
 import { SnoozeSettingsFields, SnoozeSettingsPatchFields } from "./snoozePresets.ts";
 import { BuiltInSkillProjectOverrideFields } from "./builtinSkills.ts";
+import * as AllowedModelProviders from "./allowedModelProviders.ts";
 import * as BlockedBrowser from "./blockedBrowserHosts.ts";
 import {
   SecretProviderId,
@@ -1219,6 +1220,7 @@ export const ServerSettings = Schema.Struct({
   ...Restart.RestartSettingsFields,
   ...Restart.CodexAppServerSettingsFields,
   ...BlockedBrowser.BlockedBrowserSettingsFields,
+  ...AllowedModelProviders.AllowedModelProvidersSettingsFields,
   projectAgentBrowserAccessOverrides: Schema.Record(ProjectId, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -1685,6 +1687,7 @@ const ServerSettingsPatchFields = Schema.Struct({
   ...Restart.CodexAppServerSettingsPatchFields,
   automaticServerUpdates: Schema.optionalKey(Schema.Boolean),
   ...BlockedBrowser.BlockedBrowserSettingsPatchFields,
+  ...AllowedModelProviders.AllowedModelProvidersSettingsPatchFields,
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
     Schema.Record(ProjectId, Schema.NullOr(Schema.Boolean)),
   ),

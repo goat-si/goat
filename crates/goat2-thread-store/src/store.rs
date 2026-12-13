@@ -585,6 +585,9 @@ fn strip_wire_only(card: &mut ThreadCard) {
     // Projected by Host::serve_card from ForgeHost/pr_watch and actor runtime, never persisted.
     card.pull_requests = None;
     card.background_wake = false;
+    card.queue_held = false;
+    card.queue_revision = None;
+    card.pre_compaction_recommended = false;
     card.can_promote_to_steer = None;
     card.active_background_processes = None;
 }

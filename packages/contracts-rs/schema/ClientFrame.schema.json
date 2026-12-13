@@ -1498,6 +1498,34 @@
             "threadId"
           ],
           "type": "object"
+        },
+        {
+          "description": "The bot a person's bot-chat message is addressed to (`@<bot>` picked in the composer). Not context: the host\nconsumes it on `send_input` and delivers the message, as the person's own input, to that bot's session thread\n(or keeps it in the chat when it names the chat's own bot). An unknown or archived bot is refused and nothing is\nwritten; at most one per message, and only `send_input` on a bot chat takes it. A host without this kind refuses\nthe frame, so a client never sends it to an older host by mistake into the current bot.",
+          "properties": {
+            "botId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "bot",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Display snapshot of the bot's name when it was picked.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "botId"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2166,7 +2194,7 @@
       "type": "string"
     },
     "GoalControlAction": {
-      "description": "Non-chat 1-click thread goal control action (ChatGPT.app parity: `thread/goal/set` and\n`thread/goal/clear` without injecting chat messages).",
+      "description": "Non-chat 1-click thread goal control action (`thread/goal/set` and\n`thread/goal/clear` without injecting chat messages).",
       "enum": [
         "resume",
         "pause",
@@ -7198,11 +7226,17 @@
     },
     "ThreadForceStopInput": {
       "additionalProperties": false,
-      "description": "`thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process, on this\nmachine (a thread on another machine: `thread.interrupt` with `stopCascade` and `host`). With `runId`\nonly that run is stopped: a thread already on another run answers `already_stopped`, untouched.",
+      "description": "`thread.force_stop`: end a thread's run at once, hold its queue and stop its engine process, on this\nmachine or on a remote Pen-linked machine (`host`). With `runId` only that run is stopped: a thread\nalready on another run answers `already_stopped`, untouched.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
           "type": [
             "string",
             "null"
@@ -9427,6 +9461,14 @@
         "agentToolListing": {
           "$ref": "#/$defs/AgentToolListing",
           "description": "Sets [crate::HostSettings::agent_tool_listing]. Absent leaves it as it is; null is invalid."
+        },
+        "allowedModelProviders": {
+          "description": "Replaces [crate::HostSettings::allowed_model_providers] (whole list; empty clears).\nAbsent leaves it unchanged; null or invalid entries are refused.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
         },
         "autoResumeLimitedThreads": {
           "description": "Sets [crate::HostSettings::auto_resume_limited_threads]. Absent leaves it; null is invalid.",
@@ -12746,6 +12788,72 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Plan or apply restoring a thread's files to a checkpoint (part 2-02 §3.1). Answer:\n`checkpoint_restore` with the same `reqId` (a [crate::CheckpointRestoreAnswer]), or\n`error` naming it. `checkpointId` is `turn:<n>`. `dryRun: true` writes nothing and\nanswers the plan; `dryRun: false` needs `expectedPlanHash` and applies a fresh plan,\nrefused `stalePlan` when its hash differs. File restore needs the thread's own isolated\nworktree (host status `checkpointRestorePlan`); this host's threads only.",
+      "properties": {
+        "checkpointId": {
+          "pattern": "^turn:(0|[1-9][0-9]{0,8})$",
+          "type": "string"
+        },
+        "dryRun": {
+          "type": "boolean"
+        },
+        "expectedPlanHash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "checkpoint_restore",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "checkpointId",
+        "dryRun"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Bring back the files a `checkpoint_restore` replaced (part 2-02 §3.2): `redoId` is the\nid that restore (or the previous redo) answered. Answer: `checkpoint_redo` with the same\n`reqId` (a [crate::CheckpointRestoreAnswer] with a new `redoId`), or `error`.",
+      "properties": {
+        "redoId": {
+          "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "checkpoint_redo",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "redoId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`\n(program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.",
       "properties": {
         "clientRequestId": {
@@ -15519,7 +15627,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Direct non-chat 1-click control of a thread's native provider goal (ChatGPT.app parity:\n`thread/goal/set { origin: \"user\", status: \"active\" | \"paused\" }` and\n`thread/goal/clear { origin: \"user\" }`). Never injects a user chat message, never sends\nan empty `turn/start`, and never writes a synthetic assistant turn.",
+      "description": "Direct non-chat 1-click control of a thread's native provider goal\n(`thread/goal/set { origin: \"user\", status: \"active\" | \"paused\" }` and\n`thread/goal/clear { origin: \"user\" }`). Never injects a user chat message, never sends\nan empty `turn/start`, and never writes a synthetic assistant turn.",
       "properties": {
         "action": {
           "$ref": "#/$defs/GoalControlAction"
@@ -15605,6 +15713,13 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "expectedQueueRevision": {
+          "description": "Optional optimistic CAS revision (`queueRevision`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
@@ -17057,6 +17172,13 @@
           "minLength": 1,
           "type": "string"
         },
+        "expectedQueueRevision": {
+          "description": "Optional optimistic CAS revision (`queueRevision`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
@@ -17098,6 +17220,13 @@
           "minLength": 1,
           "type": "string"
         },
+        "expectedQueueRevision": {
+          "description": "Optional optimistic CAS revision (`queueRevision`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
@@ -17134,6 +17263,13 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "expectedQueueRevision": {
+          "description": "Optional optimistic CAS revision (`queueRevision`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "inputIds": {
           "items": {
@@ -20912,6 +21048,170 @@
         "cwd",
         "issue",
         "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Hold (pause) or release a thread's queued inputs with optional `expectedQueueRevision` CAS.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "expectedQueueRevision": {
+          "description": "Optimistic CAS revision from the caller's latest queue snapshot.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "held": {
+          "description": "`true` (default when omitted) holds the queue; `false` releases the hold.",
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "hold_queue",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read the current ordered queue, hold flag, and monotonic `queueRevision` for a thread.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "list_queued",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Create a side chat beside a parent thread (`thread.side_chat.create`).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "contextRecords": {
+          "items": {
+            "$ref": "#/$defs/ComposerContextRecord"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "modelSelection": {
+          "$ref": "#/$defs/ModelSelection"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "const": "create_side_chat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Fork a thread into a clean context seeded with a 9-section structured checkpoint\nsummary once context usage reaches the 65% pre-compaction threshold (or `force: true`).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pre_compact_fork",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
       ],
       "type": "object"
     }

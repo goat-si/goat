@@ -223,6 +223,14 @@ pub fn build_mcp_provider_list(
                 if !is_remote
                     && input
                         .local_providers
+                        .check_model_provider_allowed(provider.instance_id.as_str())
+                        .is_err()
+                {
+                    constraints
+                        .push("Provider is not allowed by host policy (allowedModelProviders).");
+                } else if !is_remote
+                    && input
+                        .local_providers
                         .factory_for_start(provider.instance_id.as_str())
                         .is_err()
                 {

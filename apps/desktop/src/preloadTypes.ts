@@ -1,5 +1,6 @@
 // Type-only re-export barrel for preload.cts (stripped completely by stripTypeScriptTypes).
 export type { DesktopRendererDeepLink } from "./app/deepLinks.ts";
+export type { StageModeTilingPreset, StageModeTilingState } from "./window/stageModeTiling.ts";
 export type { PowerSaveBlockMode } from "./app/DesktopPowerGuard.ts";
 export type {
   AvailableEditorsSnapshot,

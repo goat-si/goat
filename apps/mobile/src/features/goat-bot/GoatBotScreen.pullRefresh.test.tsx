@@ -27,6 +27,22 @@ vi.mock("../../state/environment-pull-refresh-deps", () => ({
   },
 }));
 
+const historyState = vi.hoisted(() => ({
+  controls: undefined as
+    | undefined
+    | {
+        readonly cursor?: string | null;
+        readonly hasMoreHistory: boolean;
+        readonly loading: boolean;
+        readonly error: string | null;
+        readonly onLoadEarlier: () => void;
+        readonly onLoadThrough: (entryId: string) => Promise<boolean>;
+      },
+}));
+vi.mock("./useGoatBotHistoryControls", () => ({
+  useGoatBotHistoryControls: () => historyState.controls,
+}));
+
 import { bot, list, render, screenSession, setupComposer } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 
@@ -53,6 +69,7 @@ afterEach(() => {
   vi.useRealTimers();
   pull.check = null;
   pull.catchUp = null;
+  historyState.controls = undefined;
 });
 
 it("shows the spinner until the machine answered and the conversation caught up", async () => {
@@ -131,6 +148,36 @@ it("offers no pull while the conversation's history is still loading", async () 
   } finally {
     await view.unmount();
     screenSession.historyLoading = false;
+  }
+});
+
+it("keeps the top edge for earlier-history loading instead of pull-to-refresh while earlier history remains", async () => {
+  historyState.controls = {
+    cursor: "goat2:before:50",
+    hasMoreHistory: true,
+    loading: false,
+    error: null,
+    onLoadEarlier: vi.fn(),
+    onLoadThrough: async () => true,
+  };
+  const view = await render(<GoatBotScreen visible />);
+  try {
+    expect(list.props?.onRefresh).toBeUndefined();
+    expect(list.props?.refreshing).toBeUndefined();
+    expect(list.props?.alwaysBounceVertical).toBe(true);
+    // Once the start of the conversation is loaded, pull-to-refresh returns.
+    historyState.controls = {
+      cursor: null,
+      hasMoreHistory: false,
+      loading: false,
+      error: null,
+      onLoadEarlier: vi.fn(),
+      onLoadThrough: async () => true,
+    };
+    await view.rerender(<GoatBotScreen visible />);
+    expect(list.props?.onRefresh).toBeTypeOf("function");
+  } finally {
+    await view.unmount();
   }
 });
 

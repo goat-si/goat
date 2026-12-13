@@ -380,6 +380,14 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "live_voice_capabilities_snapshot" => roundtrip::<LiveVoiceCapabilitiesSnapshot>(value),
         "live_voice_server_event" => roundtrip::<LiveVoiceServerEvent>(value),
         "dictation_stealth_handoff_result" => roundtrip::<DictationStealthHandoffResult>(value),
+        "skill_modification_proposal" => roundtrip::<SkillModificationProposal>(value),
+        "skill_approval_reply" => roundtrip::<SkillApprovalReply>(value),
+        "skill_approval_tombstone" => roundtrip::<SkillApprovalTombstone>(value),
+        "skill_approval_commit_outcome" => roundtrip::<SkillApprovalCommitOutcome>(value),
+        "genui_card_spec" => roundtrip::<GenUiCardSpec>(value),
+        "genui_node" => roundtrip::<GenUiNode>(value),
+        "genui_state_binding" => roundtrip::<GenUiStateBinding>(value),
+        "genui_intent" => roundtrip::<GenUiIntent>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -729,6 +737,14 @@ fn schema(root: &str) -> Value {
         "live_voice_capabilities_snapshot" => s!(LiveVoiceCapabilitiesSnapshot),
         "live_voice_server_event" => s!(LiveVoiceServerEvent),
         "dictation_stealth_handoff_result" => s!(DictationStealthHandoffResult),
+        "skill_modification_proposal" => s!(SkillModificationProposal),
+        "skill_approval_reply" => s!(SkillApprovalReply),
+        "skill_approval_tombstone" => s!(SkillApprovalTombstone),
+        "skill_approval_commit_outcome" => s!(SkillApprovalCommitOutcome),
+        "genui_card_spec" => s!(GenUiCardSpec),
+        "genui_node" => s!(GenUiNode),
+        "genui_state_binding" => s!(GenUiStateBinding),
+        "genui_intent" => s!(GenUiIntent),
         _ => panic!("unknown root {root}"),
     }
 }

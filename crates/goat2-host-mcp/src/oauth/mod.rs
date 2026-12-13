@@ -35,6 +35,7 @@ use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::mcp_oauth_store::McpOAuthTokenStore;
 
 pub use gateway::{GATEWAY_SIGN_IN_ERROR, gateway_router};
+pub use goat2_host_secrets::mcp_oauth_sealed as sealed_store;
 pub use inject::{GatewaySession, gateway_url, resolve_session};
 pub use net_guard::NetGuard;
 
@@ -74,6 +75,9 @@ pub struct McpOAuthBroker {
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
     /// Bumped on every sign-in state change ([McpOAuthBroker::watch_changes]).
     changes: tokio::sync::watch::Sender<u64>,
+    /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
+    /// timed retries run even without a settings change (#5822).
+    revoke_wake: Arc<tokio::sync::Notify>,
 }
 
 impl std::fmt::Debug for McpOAuthBroker {
@@ -96,6 +100,7 @@ impl McpOAuthBroker {
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
             changes: tokio::sync::watch::channel(0).0,
+            revoke_wake: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -114,6 +119,7 @@ impl McpOAuthBroker {
         data_dir: &std::path::Path,
         settings: Arc<SettingsStore>,
     ) -> Result<Self, goat2_host_secrets::store::StoreError> {
+        crate::mcp::events::global_mcp_event_bus().attach_data_dir(data_dir);
         Ok(Self::new(
             McpOAuthTokenStore::open(data_dir)?,
             settings,

@@ -14,7 +14,10 @@ pub use goat2_host_ports::mcp::control_extended::*;
 
 /// Returns `true` for control-plane write paths handled by this module.
 pub fn is_write_path(path: &str) -> bool {
-    matches!(path, "bot.create" | "bot.update" | "skill.set_enabled")
+    matches!(
+        path,
+        "bot.create" | "bot.update" | "skill.set_enabled" | "workflow.run"
+    )
 }
 
 /// Deterministic single-call gate target for extended control-plane write paths (`bot.create`
@@ -32,6 +35,10 @@ pub fn write_gate_target(path: &str, args: &Value) -> Option<String> {
                 return None;
             }
             Some(bot_update_gate_target(&decoded))
+        }
+        "workflow.run" => {
+            let decoded: WorkflowRunArgs = serde_json::from_value(args.clone()).ok()?;
+            Some(goat2_host_ports::mcp::provider_lifecycle::workflow_run_gate_target(&decoded))
         }
         _ => None,
     }
@@ -52,6 +59,8 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "bot.update" => Some(check_decode::<BotUpdateArgs>(args)),
         "mcp_server.list" => Some(check_decode::<McpServerListArgs>(args)),
         "mcp_server.status" => Some(check_decode::<McpServerStatusArgs>(args)),
+        "mcp.events" => Some(check_decode::<McpEventsArgs>(args)),
+        "workflow.run" => Some(check_decode::<WorkflowRunArgs>(args)),
         "skill.list" => Some(check_decode::<SkillListArgs>(args)),
         "skill.set_enabled" => Some(check_decode::<SkillSetEnabledArgs>(args)),
         "secret.list" => Some(check_decode::<SecretListArgs>(args)),
@@ -209,6 +218,170 @@ pub fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<SurfaceRes
                     entry,
                     "name must be a non-empty server name".into(),
                 ));
+            }
+            None
+        }
+        "mcp.events" => {
+            let decoded: McpEventsArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if let Some(limit) = decoded.limit
+                && (limit == 0 || limit as usize > super::events::MAX_EVENT_POLL_LIMIT)
+            {
+                return Some(super::invalid(
+                    entry,
+                    format!(
+                        "limit must be between 1 and {}",
+                        super::events::MAX_EVENT_POLL_LIMIT
+                    ),
+                ));
+            }
+            if let Some(wait_ms) = decoded.wait_ms
+                && wait_ms > super::events::MAX_EVENT_WAIT_MS
+            {
+                return Some(super::invalid(
+                    entry,
+                    format!(
+                        "waitMs must be at most {}",
+                        super::events::MAX_EVENT_WAIT_MS
+                    ),
+                ));
+            }
+            if let Some(ref srv) = decoded.server
+                && !super::events::is_valid_event_server_name(srv)
+            {
+                return Some(super::invalid(
+                    entry,
+                    "server must be a valid MCP server name (1-128 ASCII chars)".into(),
+                ));
+            }
+            if let Some(ref kinds) = decoded.kinds {
+                if kinds.len() > 16 {
+                    return Some(super::invalid(
+                        entry,
+                        "kinds accepts at most 16 items".into(),
+                    ));
+                }
+                for kind in kinds {
+                    if super::events::McpEventKind::parse(kind).is_none() {
+                        return Some(super::invalid(
+                            entry,
+                            format!("unsupported MCP event kind: {kind}"),
+                        ));
+                    }
+                }
+            }
+            None
+        }
+        "workflow.run" => {
+            let decoded: WorkflowRunArgs = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(err) => return Some(super::invalid(entry, err.to_string())),
+            };
+            if !valid_client_request_id(&decoded.client_request_id) {
+                return Some(super::invalid(entry, "clientRequestId is required".into()));
+            }
+            if !matches!(decoded.interpreter.as_str(), "sh" | "python3" | "node") {
+                return Some(super::invalid(
+                    entry,
+                    "interpreter must be 'sh', 'python3', or 'node'".into(),
+                ));
+            }
+            match (&decoded.script_path, &decoded.script) {
+                (Some(path), None) => {
+                    if path.trim().is_empty() || path.contains('\0') || path.len() > 4096 {
+                        return Some(super::invalid(
+                            entry,
+                            "scriptPath must be a non-empty path (<= 4096 bytes)".into(),
+                        ));
+                    }
+                    if std::path::Path::new(path)
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        return Some(SurfaceResult::err(
+                            ErrorCode::PermissionDenied,
+                            "workflow_invalid_input",
+                            "scriptPath must not contain parent-directory traversal ('..')",
+                            false,
+                        ));
+                    }
+                    let Some(hash) = decoded.expected_sha256.as_deref() else {
+                        return Some(super::invalid(
+                            entry,
+                            "expectedSha256 is required when running scriptPath".into(),
+                        ));
+                    };
+                    if hash.trim().len() != 64
+                        || !hash.trim().bytes().all(|b| b.is_ascii_hexdigit())
+                    {
+                        return Some(super::invalid(
+                            entry,
+                            "expectedSha256 must be a 64-character hex SHA-256 digest".into(),
+                        ));
+                    }
+                }
+                (None, Some(script)) => {
+                    if script.is_empty() {
+                        return Some(super::invalid(entry, "script must not be empty".into()));
+                    }
+                    if script.len() > 1024 * 1024 {
+                        return Some(SurfaceResult::err(
+                            ErrorCode::InvalidRequest,
+                            "workflow_payload_too_large",
+                            "inline script exceeds 1 MiB cap (1048576 bytes)",
+                            false,
+                        ));
+                    }
+                    if let Some(hash) = decoded.expected_sha256.as_deref()
+                        && (hash.trim().len() != 64
+                            || !hash.trim().bytes().all(|b| b.is_ascii_hexdigit()))
+                    {
+                        return Some(super::invalid(
+                            entry,
+                            "expectedSha256 must be a 64-character hex SHA-256 digest".into(),
+                        ));
+                    }
+                }
+                _ => {
+                    return Some(super::invalid(
+                        entry,
+                        "specify exactly one of scriptPath or script".into(),
+                    ));
+                }
+            }
+            if let Some(ref net) = decoded.network
+                && !matches!(net.as_str(), "deny" | "loopback_only")
+            {
+                return Some(super::invalid(
+                    entry,
+                    "network must be 'deny' or 'loopback_only'".into(),
+                ));
+            }
+            if let Some(ms) = decoded.timeout_ms
+                && !(100..=300_000).contains(&ms)
+            {
+                return Some(super::invalid(
+                    entry,
+                    "timeoutMs must be between 100 and 300000".into(),
+                ));
+            }
+            if let Some(ref payload) = decoded.payload {
+                if !payload.is_object() {
+                    return Some(super::invalid(
+                        entry,
+                        "payload must be a JSON object".into(),
+                    ));
+                }
+                if serde_json::to_vec(payload).map_or(true, |v| v.len() > 1024 * 1024) {
+                    return Some(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "workflow_payload_too_large",
+                        "payload exceeds 1 MiB cap (1048576 bytes)",
+                        false,
+                    ));
+                }
             }
             None
         }

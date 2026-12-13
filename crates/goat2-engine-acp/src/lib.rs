@@ -45,3 +45,24 @@ pub use flavor::{
     TranscriptSettlementPolicy,
 };
 pub use mcp::McpBridgeCommand;
+
+/// ACP protocol facade: wire codecs, message/item normalization, capabilities, elicitation,
+/// policy, MCP-over-ACP framing, and tool redaction.
+///
+/// Root module paths remain thin re-exports for backward compatibility while callers migrate to
+/// explicit `protocol::*` vs `runtime::*` boundaries.
+pub mod protocol {
+    pub use crate::{
+        approval_identity, capabilities, context_limits, elicitation, items, mcp, mcp_over_acp,
+        mcp_tool, normalize, policy, tool_redaction, wire,
+    };
+}
+
+/// ACP runtime facade: session engine lifecycle, child process management, client terminals,
+/// sign-in flows, probing, registry management, subagents, text generation, and agent flavors.
+pub mod runtime {
+    pub use crate::{
+        agents, client_terminals, engine, flavor, probe, process, registry, sign_in, stderr,
+        subagents, text_generation, usage_antigravity, usage_grok,
+    };
+}

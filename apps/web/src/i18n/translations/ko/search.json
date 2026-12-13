@@ -57,6 +57,8 @@
   "search.palette.loadingFolders": "폴더 불러오는 중...",
   "search.palette.lookup": "찾기",
   "search.palette.needsSourceControl": "이 연결에는 소스 제어 쓰기와 프로젝트 추가 권한이 필요해요.",
+  "search.palette.openInlineDiff": "인라인 Diff 열기",
+  "search.palette.pointAndAsk": "가리키고 묻기 (SnapShot)",
   "search.palette.projectName": "프로젝트 이름",
   "search.palette.relativeNeedsProject": "상대 경로를 쓰려면 활성 프로젝트가 필요해요.",
   "search.palette.repoPathHint": "저장소 경로를 입력하고 Enter를 눌러 찾아보세요.",

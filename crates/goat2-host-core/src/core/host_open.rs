@@ -81,6 +81,7 @@ impl Host {
         );
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
         let settings = Arc::new(crate::settings::SettingsStore::open(&opts.data_dir));
+        providers.attach_settings_store(Arc::clone(&settings));
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
         // An agent theme left under review when the host stopped: revert it if its deadline passed,
         // otherwise revert it when it does (no window needs to be open).
@@ -395,7 +396,7 @@ impl Host {
             }
         }
         let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
-        let held_queues = load_held_queues(&opts.data_dir);
+        let held_queues = QueueHoldStore::load(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
             Arc::default();
         let fleet_pen_links = pen_links.clone();
@@ -535,20 +536,10 @@ impl Host {
                     cursor_phases,
                     computer_use_state,
                 ),
-                waiters: Mutex::new(HashMap::new()),
-                wait_mode: Mutex::new(HashMap::new()),
-                promoted_waits: Mutex::new(HashMap::new()),
-                inflight_waits: Mutex::new(wait_promotion::WaitPromotionHub::default()),
-                child_reservations: Mutex::new(HashMap::new()),
-                child_registrations: Mutex::new(()),
+                child_waits: ChildWaitState::default(),
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
-                shutting_down: std::sync::atomic::AtomicBool::new(false),
-                starting: Mutex::new(HashMap::new()),
-                retiring_engines: Arc::new(Mutex::new(HashMap::new())),
-                retire_seq: std::sync::atomic::AtomicU64::new(0),
-                start_seq: std::sync::atomic::AtomicU64::new(0),
-                starts_settled: tokio::sync::Notify::new(),
+                engine_lifecycle: EngineLifecycleState::default(),
                 bot: host_bot::BotState::new(bot_model_policy, scheduled_tasks, bot_runtime),
                 dedupe: Mutex::new(commands::DedupeCache::new()),
                 held_queues: Mutex::new(held_queues),
@@ -657,7 +648,7 @@ impl Host {
         // holds the store only while it reads the cards (adoption writes worktree records, never
         // the thread store), so the store and its lock never outlive the host through it.
         let store = Arc::downgrade(&self.inner.store);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let adoption_done = self.inner.forge.adoption_done().clone();
         runtime.spawn(async move {
             let timeout = std::time::Duration::from_secs(30);
@@ -678,7 +669,7 @@ impl Host {
                 }
                 Err(_) => tracing::debug!("managed worktree adoption timed out"),
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             adoption_done.notify_one();
         });
     }

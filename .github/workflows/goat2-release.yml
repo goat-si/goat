@@ -612,7 +612,8 @@ jobs:
             --identity "$GOAT2_MAC_SIGN_IDENTITY" \
             --notary-profile "$APPLE_KEYCHAIN_PROFILE" \
             --keychain "$APPLE_KEYCHAIN" \
-            --require-notarization
+            --require-notarization \
+            --require-compile-cache
 
       - name: Verify macOS release artifacts
         shell: bash

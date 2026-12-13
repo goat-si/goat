@@ -3,13 +3,15 @@ import type { BotProfile } from "@goat2/contracts";
 
 import type { GoatBotChatItem } from "./GoatBotUnreadMarker";
 
-/** Minimal bot metadata needed by the top `@` bot tag bar and composer `@` trigger. */
+/** Minimal bot metadata needed by composer `@` bot mentions and suggestions. */
 export interface GoatBotTagTarget {
   readonly botId: string;
   readonly name: string;
   readonly role: "main" | "member";
   readonly avatar: string | null;
   readonly color?: string | null | undefined;
+  readonly avatarImageUrl?: string | null | undefined;
+  readonly avatarCrop?: string | null | undefined;
   readonly purpose?: string | null | undefined;
 }
 
@@ -19,10 +21,6 @@ export interface GoatBotFilesReplyEntry {
   readonly text: string;
   readonly createdAt: string;
   readonly streaming: boolean;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -48,41 +46,7 @@ export function formatGoatBotAtHandle(name: string, fallbackId = "bot"): string 
   return fallback.length > 0 ? fallback : "bot";
 }
 
-/**
- * True when `text` already contains `@<handle>` on explicit token boundaries.
- * Avoids JS `\b` because `\b` fails on Hangul/CJK characters and hyphens.
- */
-export function hasGoatBotAtTag(text: string, handle: string): boolean {
-  const normalizedHandle = handle.normalize("NFC").trim().replace(/^@+/, "");
-  if (normalizedHandle.length === 0) return false;
-  const normalizedText = text.normalize("NFC");
-  const pattern = new RegExp(
-    `(?:^|[\\s(])@${escapeRegExp(normalizedHandle)}(?=$|[\\s,.:;!?\\)\\]])`,
-    "iu",
-  );
-  return pattern.test(normalizedText);
-}
-
-/**
- * Prepends `@<handle> ` to an outgoing bot chat message when a bot is pinned at the top,
- * deduplicating if the draft already mentions `@<handle>`. Blank drafts stay blank unless
- * attachments are being sent (in which case `@<handle>` tags the attachment message).
- */
-export function composeTaggedBotMessage(
-  text: string,
-  taggedBot: Pick<GoatBotTagTarget, "botId" | "name"> | null,
-  hasAttachments = false,
-): string {
-  if (taggedBot === null) return text;
-  const handle = formatGoatBotAtHandle(taggedBot.name, taggedBot.botId);
-  if (text.trim().length === 0) {
-    return hasAttachments ? `@${handle}` : text;
-  }
-  if (hasGoatBotAtTag(text, handle)) return text;
-  return `@${handle} ${text.trimStart()}`;
-}
-
-/** Active, non-hidden bots suitable for composer `@` autocomplete suggestions. */
+/** Active, non-hidden bots suitable for composer `@` mentions and autocomplete suggestions. */
 export function selectActiveRosterBots(
   rosterBots: ReadonlyArray<BotProfile>,
 ): ReadonlyArray<GoatBotTagTarget> {
@@ -100,6 +64,8 @@ export function selectActiveRosterBots(
       role: bot.role,
       avatar: bot.avatar,
       color: bot.color,
+      avatarImageUrl: bot.avatarImageUrl,
+      avatarCrop: bot.avatarCrop,
       purpose: bot.purpose,
     });
   }
@@ -107,17 +73,15 @@ export function selectActiveRosterBots(
 }
 
 /**
- * Bots shown in the top `@` Bot Tag Bar: requires at least 2 active bots so single-bot chats
- * keep maximum vertical space. Places other bots before the current chat's bot so 1-tap tagging
- * another bot is immediately reachable.
+ * Orders active bots for composer `@` autocomplete and inline mention chips:
+ * places other bots ahead of the current chat's bot so tagging another bot is fastest.
  */
-export function selectTopTagBarBots(
+export function selectBotTriggerTargets(
   rosterBots: ReadonlyArray<BotProfile>,
   currentBotId: string | null,
 ): ReadonlyArray<GoatBotTagTarget> {
   const active = selectActiveRosterBots(rosterBots);
-  if (active.length < 2) return [];
-  if (currentBotId === null) return active;
+  if (active.length <= 1 || currentBotId === null) return active;
   const others: Array<GoatBotTagTarget> = [];
   const current: Array<GoatBotTagTarget> = [];
   for (const bot of active) {

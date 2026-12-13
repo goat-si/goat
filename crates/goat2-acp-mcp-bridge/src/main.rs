@@ -179,6 +179,8 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
     };
     let mut idle = None;
     let mut cache = None;
+    let mut server_name = None;
+    let mut events_spool = None;
     let mut start_timeout = None;
     let mut grace = None;
     let mut backoff = None;
@@ -200,6 +202,15 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
             Some("--idle-secs") => idle = parse_ms(iter.next(), 1000),
             Some("--idle-ms") => idle = parse_ms(iter.next(), 1),
             Some("--cache") => cache = iter.next().map(std::path::PathBuf::from),
+            Some("--server-name") => {
+                server_name = iter
+                    .next()
+                    .and_then(|v| v.to_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            Some("--events-spool") => events_spool = iter.next().map(std::path::PathBuf::from),
             Some("--start-timeout-ms") => start_timeout = parse_ms(iter.next(), 1),
             Some("--grace-ms") => grace = parse_ms(iter.next(), 1),
             Some("--backoff-ms") => backoff = parse_ms(iter.next(), 1),
@@ -256,6 +267,8 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
         cfg.crash_window = v;
     }
     cfg.reset_quarantine = reset_quarantine;
+    cfg.server_name = server_name;
+    cfg.events_spool = events_spool;
     let shutdown = async {
         use tokio::signal::unix::{SignalKind, signal};
         let (Ok(mut term), Ok(mut hup), Ok(mut int)) = (

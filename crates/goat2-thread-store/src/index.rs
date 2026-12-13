@@ -14,8 +14,6 @@ pub const SCHEMA_VERSION: i64 = 1;
 pub const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 /// Run passive WAL checkpoint + incremental vacuum every this many write/delete ops.
 const MAINTAIN_EVERY_OPS: u32 = 128;
-/// Reclaim up to this many freelist pages per maintenance pass without blocking hot writes.
-const INCREMENTAL_VACUUM_PAGES: i64 = 64;
 /// Bytes of the index file SQLite reads through a memory map instead of read() into its own
 /// page cache. The index is rebuilt from the thread logs, so a file damaged under the map costs a
 /// rebuild, and clean mapped pages are shared with the OS page cache.
@@ -96,15 +94,29 @@ pub fn is_damaged_row(err: &rusqlite::Error) -> bool {
     )
 }
 
+fn backup_before_rebuild(path: &Path) {
+    if !path.is_file() {
+        return;
+    }
+    let mut backup_os = path.as_os_str().to_owned();
+    backup_os.push(".pre-rebuild.bak");
+    let backup_path = std::path::PathBuf::from(backup_os);
+    let _ = crate::fsutil::clone_file_backup(path, &backup_path);
+}
+
 fn remove_files(path: &Path) -> std::io::Result<()> {
+    let mut removed_any = false;
     for suffix in ["", "-wal", "-shm"] {
         let mut p = path.as_os_str().to_owned();
         p.push(suffix);
         match std::fs::remove_file(&p) {
-            Ok(()) => {}
+            Ok(()) => removed_any = true,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
+    }
+    if removed_any && let Some(parent) = path.parent() {
+        let _ = crate::fsutil::sync_dir(parent);
     }
     Ok(())
 }
@@ -118,15 +130,21 @@ impl Index {
         }
         match Self::open_existing(path, fsync) {
             Ok(Ok(index)) => Ok((index, None)),
-            Ok(Err(Some(version))) => Ok((
-                Self::create(path, fsync)?,
-                Some(RebuildReason::SchemaMismatch(version)),
-            )),
+            Ok(Err(Some(version))) => {
+                backup_before_rebuild(path);
+                Ok((
+                    Self::create(path, fsync)?,
+                    Some(RebuildReason::SchemaMismatch(version)),
+                ))
+            }
             Ok(Err(None)) => Ok((Self::create(path, fsync)?, Some(RebuildReason::Incomplete))),
-            Err(e) if is_corruption(&e) || is_damaged_row(&e) => Ok((
-                Self::create(path, fsync)?,
-                Some(RebuildReason::Corrupt(e.to_string())),
-            )),
+            Err(e) if is_corruption(&e) || is_damaged_row(&e) => {
+                backup_before_rebuild(path);
+                Ok((
+                    Self::create(path, fsync)?,
+                    Some(RebuildReason::Corrupt(e.to_string())),
+                ))
+            }
             Err(e) => Err(e.into()),
         }
     }
@@ -141,6 +159,8 @@ impl Index {
         )?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != SCHEMA_VERSION {
+            // Best-effort WAL flush so a pre-rebuild backup sees committed WAL frames.
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             drop(conn);
             return Ok(Err(Some(version)));
         }
@@ -170,10 +190,12 @@ impl Index {
         Ok(Ok(index))
     }
 
-    /// Close this connection, delete the files and start an empty index at `path`.
+    /// Close this connection, capture a best-effort safety backup, delete the files and start an
+    /// empty index at `path`.
     pub fn recreate(&mut self, path: &Path) -> Result<()> {
         let placeholder = Connection::open_in_memory()?;
         drop(std::mem::replace(&mut self.conn, placeholder));
+        backup_before_rebuild(path);
         *self = Self::create(path, self.fsync)?;
         Ok(())
     }
@@ -232,9 +254,7 @@ impl Index {
     /// blocking readers or hot writers (`perf.md` #9).
     pub fn maintain(&self) -> rusqlite::Result<()> {
         self.ops_since_maintain.set(0);
-        let _ = self.conn.execute_batch(&format!(
-            "PRAGMA incremental_vacuum({INCREMENTAL_VACUUM_PAGES});"
-        ));
+        let _ = crate::sqlite_space::reclaim_after_commit(&self.conn);
         let _ = self
             .conn
             .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
@@ -245,6 +265,14 @@ impl Index {
                 ))
             });
         Ok(())
+    }
+
+    /// One idle micro-batch. Does not reset the commit-path counter.
+    pub fn idle_reclaim(&self) -> crate::sqlite_space::IdleStep {
+        match crate::sqlite_space::reclaim_idle_batch(&self.conn) {
+            Ok(step) => step,
+            Err(_) => crate::sqlite_space::IdleStep::Done,
+        }
     }
 
     /// Run [`Self::maintain`] once enough write/delete operations have accumulated.

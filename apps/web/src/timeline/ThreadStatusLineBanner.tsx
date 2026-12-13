@@ -10,7 +10,7 @@ import type { HandoffTimelineRun } from "../components/chat/V2LifecycleRow.tsx";
 import { ThreadStatusLine } from "../components/chat/ThreadStatusLine.tsx";
 import { AlarmClockIcon, CircleCheckIcon } from "../components/solar/index.tsx";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import { useUiStateStore } from "../uiStateStore.ts";
+import { uiStateActions, useUiStateStore } from "../uiStateStore.ts";
 import { cardShell, effectiveWokeAt } from "../sidebar/cardShell.ts";
 import type { Goat2RunSummary } from "./projectThread.ts";
 import { useWebT, useWebLocale, webT, type WebLocale } from "../i18n/index.ts";
@@ -270,7 +270,7 @@ export function useThreadStatusLineNode(input: {
         icon={<AlarmClockIcon />}
         label={t("timeline.status.wokeFromSnooze")}
         actionLabel={t("thread.dismiss")}
-        onAction={() => useUiStateStore.getState().markThreadVisited(shellVisitedKey, rawWokeAt)}
+        onAction={() => uiStateActions.markThreadVisited(shellVisitedKey, rawWokeAt)}
       />
     );
   }

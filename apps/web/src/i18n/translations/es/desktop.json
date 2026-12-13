@@ -239,6 +239,7 @@
   "desktop.trayRecentThreads": "Hilos recientes",
   "desktop.trayRunningOne": "{name} · {count} en ejecución",
   "desktop.trayRunningOther": "{name} · {count} en ejecución",
+  "desktop.trayRunningThreads": "Hilos en ejecución",
   "desktop.trayStopComputerUseOne": "Detener todo el uso del ordenador ({count})",
   "desktop.trayStopComputerUseOther": "Detener todo el uso del ordenador ({count})",
   "desktop.trayStopFailed": "No se pudo detener el uso del ordenador",

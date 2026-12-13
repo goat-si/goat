@@ -40,7 +40,7 @@ impl Goat2PhoneEngine {
                         .with_raw_code(SafeRefusalCode::parse_or_unknown("device_not_found")));
                     }
                 }
-                Err(err) => return Err(map_adapter_error(&err, Effect::NotSent)),
+                Err(err) => return Err(map_bind_adapter_error(&err)),
             },
             Some(explicit) => {
                 let alias = self.access_policy().resolve_device_alias(explicit).await;
@@ -57,7 +57,7 @@ impl Goat2PhoneEngine {
                     .adapter
                     .try_list_devices()
                     .await
-                    .map_err(|err| map_adapter_error(&err, Effect::NotSent))?;
+                    .map_err(|err| map_bind_adapter_error(&err))?;
                 if let Some(matched_id) = match_candidate(&current) {
                     (matched_id, Some(current))
                 } else {

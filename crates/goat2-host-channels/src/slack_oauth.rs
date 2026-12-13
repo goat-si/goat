@@ -1,7 +1,7 @@
 //! Multi-workspace Slack OAuth v2 sealed token bundle, refresh helper, GOAT 1 bot-routing
 //! parity (`slackBotRouting.ts`), and legacy `ClientFrame::SlackChannel` connection selector.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::bot_address::norm_key;
+pub use crate::bot_address::{
+    BotRouteCandidate, MAX_REACHABLE_BOTS_NOTICE, format_reachable_bots_notice,
+};
 use crate::secrets::store::{FileSecretStore, SecretStore, StoreError};
 use crate::slack::auth::SlackAuthDenyReason;
 use crate::slack::conversations::{SlackConversation, SlackConversationStore};
@@ -24,7 +28,6 @@ pub const SLACK_OAUTH_KEY_NAME: &str = "slack-oauth-seal-key";
 pub const SLACK_OAUTH_RECORD_PREFIX: &str = "slack-oauth-record-";
 pub const DEFAULT_SLACK_CONNECTION_ID: &str = "slack-default";
 pub const MAIN_BOT_ID: &str = "goat";
-pub const MAX_REACHABLE_BOTS_NOTICE: usize = 12;
 
 const SEAL_VERSION: u8 = 1;
 const AAD_DOMAIN: &[u8] = b"goat2-slack-oauth-record-v1\0slack_oauth\0";
@@ -248,15 +251,6 @@ pub async fn refresh_slack_oauth_token(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotRouteCandidate {
-    pub bot_id: BotId,
-    pub name: String,
-    pub archived: bool,
-    pub hidden: bool,
-    pub ready: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelBotRouteInput<'a> {
     pub text: &'a str,
     pub pinned_bot_id: Option<&'a str>,
@@ -320,43 +314,6 @@ pub fn parse_slack_bot_address(text: &str) -> Option<ParsedBotAddress<'_>> {
         address: cand,
         remainder: trimmed[sep + 1..].trim_start(),
     })
-}
-
-fn norm_key(raw: &str) -> String {
-    raw.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
-}
-
-pub fn format_reachable_bots_notice(bots: &[BotRouteCandidate]) -> String {
-    let mut active: Vec<_> = bots
-        .iter()
-        .filter(|b| !b.archived && !b.hidden && b.ready)
-        .collect();
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for b in &active {
-        *counts.entry(norm_key(&b.name)).or_default() += 1;
-    }
-    active.sort_by(|a, b| {
-        norm_key(&a.name)
-            .cmp(&norm_key(&b.name))
-            .then_with(|| a.bot_id.as_str().cmp(b.bot_id.as_str()))
-    });
-    let labels: Vec<&str> = active
-        .into_iter()
-        .filter(|b| counts.get(&norm_key(&b.name)) == Some(&1))
-        .take(MAX_REACHABLE_BOTS_NOTICE)
-        .map(|b| {
-            let t = b.name.trim();
-            if t.is_empty() { b.bot_id.as_str() } else { t }
-        })
-        .collect();
-    if labels.is_empty() {
-        "Reachable bots: none.".into()
-    } else {
-        format!("Reachable bots: {}.", labels.join(", "))
-    }
 }
 
 pub fn resolve_channel_bot_route(input: ChannelBotRouteInput<'_>) -> ChannelBotRouteDecision {
@@ -533,17 +490,44 @@ pub fn inbound_auth_notice(
         "Your Slack account is linked to GOAT. Mention me or send me a DM to start.";
     const BAD_CODE: &str = "That link code is invalid or expired. Create a new one in GOAT under Settings > Channels > Slack.";
     const NEED_LINK: &str = "Link your Slack account to GOAT first: in GOAT open Settings > Channels > Slack, create a link code, and send me `link <code>` in a DM.";
-    let ok = || ag.allow_auth_notice(conn, &ev.user_id);
+    let unlinked_key = format!("{}:unlinked", ev.user_id);
+    let bad_code_key = format!("{}:bad_code", ev.user_id);
     match out {
         AccountLinked {
             reply_address: a, ..
         } => {
             ag.clear_auth_notice_cooldown(conn, &ev.user_id);
+            ag.clear_auth_notice_cooldown(conn, &unlinked_key);
+            ag.clear_auth_notice_cooldown(conn, &bad_code_key);
             Some((a.clone(), LINKED))
         }
-        LinkCodeRejected { reply_address: a } if ok() => Some((a.clone(), BAD_CODE)),
-        Denied { reason: Unlinked } if ok() => Some((conversation_of(ev).1, NEED_LINK)),
+        LinkCodeRejected { reply_address: a } if ag.allow_auth_notice(conn, &bad_code_key) => {
+            Some((a.clone(), BAD_CODE))
+        }
+        Denied { reason: Unlinked } if ag.allow_auth_notice(conn, &unlinked_key) => {
+            Some((conversation_of(ev).1, NEED_LINK))
+        }
         _ => None,
+    }
+}
+
+/// Releases the cooldown key stamped by [`inbound_auth_notice`] when persisting the notice reply fails.
+pub fn clear_inbound_auth_notice_cooldown(
+    out: &SlackIngestOutcome,
+    ev: &SlackInboundEvent,
+    ag: &AgentState,
+    conn: &str,
+) {
+    match out {
+        SlackIngestOutcome::LinkCodeRejected { .. } => {
+            ag.clear_auth_notice_cooldown(conn, &format!("{}:bad_code", ev.user_id));
+        }
+        SlackIngestOutcome::Denied {
+            reason: SlackAuthDenyReason::AccountNotLinked,
+        } => {
+            ag.clear_auth_notice_cooldown(conn, &format!("{}:unlinked", ev.user_id));
+        }
+        _ => {}
     }
 }
 

@@ -12,8 +12,6 @@ use super::{ArtifactStoreError, Code};
 /// Post-checkpoint WAL truncation target (not a live-WAL cap; design section 6).
 pub(super) const WAL_TARGET_BYTES: i64 = 64 * 1024 * 1024;
 const BUSY_TIMEOUT_MS: u64 = 5_000;
-const INCREMENTAL_VACUUM_PAGES: u32 = 256;
-
 pub(super) const DB_FILE: &str = "artifacts.sqlite";
 
 pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
@@ -284,12 +282,68 @@ pub struct MaintenanceReport {
 /// `incremental_vacuum`, then `wal_checkpoint(PASSIVE)` and, when nothing blocks it, a non-blocking
 /// `wal_checkpoint(TRUNCATE)`.
 pub(super) fn maintain(conn: &Connection, db_path: &Path) -> MaintenanceReport {
-    if let Ok(mut stmt) = conn.prepare(&format!(
-        "PRAGMA incremental_vacuum({INCREMENTAL_VACUUM_PAGES});"
-    )) && let Ok(mut rows) = stmt.query([])
-    {
-        while let Ok(Some(_)) = rows.next() {}
+    reclaim(conn, false);
+    finish_checkpoint(conn, db_path)
+}
+
+/// Commit-path reclaim: at most 256 pages above the free-page budget, then the same checkpoint.
+pub(super) fn maintain_commit(conn: &Connection, db_path: &Path) -> MaintenanceReport {
+    reclaim(conn, true);
+    finish_checkpoint(conn, db_path)
+}
+
+/// Copies the database before a real migration. Failure is logged and the migration still runs.
+/// A brand-new database (version 0) and an up-to-date one are not copied.
+pub(super) fn backup_if_migrating(conn: &Connection, db_path: &Path) {
+    let Ok(version) = user_version(conn) else {
+        return;
+    };
+    if version == 0 || version >= goat2_contracts::ARTIFACT_SCHEMA_VERSION {
+        return;
     }
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |_| Ok(()));
+    let Some(parent) = db_path.parent() else {
+        return;
+    };
+    let dest = parent.join("artifacts.sqlite.pre-migration.bak");
+    let tmp = parent.join("artifacts.sqlite.pre-migration.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(&dest);
+    if goat2_thread_store::sqlite_space::clone_or_copy(db_path, &tmp).is_err() {
+        tracing::warn!("artifact migration backup failed; migration continues");
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    if std::fs::rename(&tmp, &dest).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn reclaim(conn: &Connection, commit: bool) {
+    if commit {
+        let _ = goat2_thread_store::sqlite_space::reclaim_after_commit(conn);
+        return;
+    }
+    let started = std::time::Instant::now();
+    for _ in 0..64 {
+        match goat2_thread_store::sqlite_space::reclaim_idle_batch(conn) {
+            Ok(goat2_thread_store::sqlite_space::IdleStep::Done) | Err(_) => return,
+            Ok(goat2_thread_store::sqlite_space::IdleStep::More)
+                if started.elapsed() >= std::time::Duration::from_millis(20) =>
+            {
+                return;
+            }
+            Ok(goat2_thread_store::sqlite_space::IdleStep::More) => {}
+        }
+    }
+}
+
+fn finish_checkpoint(conn: &Connection, db_path: &Path) -> MaintenanceReport {
     let checkpoint = |mode: &str| -> Option<(i64, i64, i64)> {
         conn.query_row(&format!("PRAGMA wal_checkpoint({mode});"), [], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -310,5 +364,44 @@ pub(super) fn maintain(conn: &Connection, db_path: &Path) -> MaintenanceReport {
     MaintenanceReport {
         checkpoint_blocked: blocked,
         wal_bytes,
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn an_older_database_is_copied_before_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("artifacts");
+        std::fs::create_dir_all(&root).unwrap();
+        let db = root.join(DB_FILE);
+        let conn = Connection::open(&db).unwrap();
+        for step in [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        drop(conn);
+        let _store = crate::artifacts::tests::open(dir.path());
+        let bak = root.join("artifacts.sqlite.pre-migration.bak");
+        assert!(bak.is_file(), "missing migration backup");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&bak).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn a_new_database_is_not_backed_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let _store = crate::artifacts::tests::open(dir.path());
+        let bak = dir
+            .path()
+            .join("artifacts")
+            .join("artifacts.sqlite.pre-migration.bak");
+        assert!(!bak.exists());
     }
 }

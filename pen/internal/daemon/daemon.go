@@ -427,6 +427,7 @@ type Daemon struct {
 	signOutChecks atomic.Int64
 	// recoveryTicks counts relayRecoveryLoop's checks (tests wait on it instead of sleeping).
 	recoveryTicks atomic.Int64
+	meters        meterBook
 	exitErr       error
 	wg            sync.WaitGroup
 }
@@ -889,6 +890,13 @@ func (d *Daemon) newSlotLocked(url, source string, renews *uplinkSlot) *uplinkSl
 		return tok
 	}
 	sl.up.OnAuthRejected = d.onUplinkAuthRejected
+	sl.up.OnNotLiveMember = func() {
+		if sl.retired.Load() {
+			return
+		}
+		d.setUplinkState(sl, "parked")
+		d.opt.Logf("%s: relay says not-live-member; parking this uplink (direct sessions stay up)", url)
+	}
 	sl.up.Logf = func(format string, args ...any) {
 		if sl.retired.Load() || sl.renewal.Load() != nil {
 			// A socket a renewal is replacing: its 4409 and close are the handover, not news.

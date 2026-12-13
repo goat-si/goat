@@ -256,6 +256,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             thread_id: thread(alias)?,
             input_id: input_id(input)?,
             text: text.clone(),
+            expected_queue_revision: None,
         },
         Step::QueueCancel {
             id,
@@ -267,6 +268,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             client_request_id: id.clone(),
             thread_id: thread(alias)?,
             input_id: input_id(input)?,
+            expected_queue_revision: None,
         },
         Step::QueuePromote {
             id,
@@ -292,6 +294,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
                 .iter()
                 .map(|s| input_id(s))
                 .collect::<Result<_, _>>()?,
+            expected_queue_revision: None,
         },
         Step::Await { .. } => return Ok(None),
         Step::RemoteWorkerStart { .. }

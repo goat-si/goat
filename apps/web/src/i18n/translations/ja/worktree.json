@@ -1,4 +1,13 @@
 {
+  "worktree.continueOnMachine.cancel": "キャンセル",
+  "worktree.continueOnMachine.description": "未プッシュのコミットと未コミットの変更を SHA-256 検証済み git パックとして Pen 2 経由で転送します。",
+  "worktree.continueOnMachine.done": "{machine} にワークツリーを復元しました。",
+  "worktree.continueOnMachine.failed": "ワークツリーパックを転送できませんでした。",
+  "worktree.continueOnMachine.machineLabel": "転送先マシン",
+  "worktree.continueOnMachine.noMachines": "オンラインのピアマシンがありません。",
+  "worktree.continueOnMachine.startCta": "転送して続行",
+  "worktree.continueOnMachine.title": "別のマシンで続行",
+  "worktree.continueOnMachine.transferring": "パックを転送中...",
   "worktree.setupApproval.approve": "承認して実行",
   "worktree.setupApproval.approveUpdated": "更新されたスクリプトを承認",
   "worktree.setupApproval.approving": "承認中…",

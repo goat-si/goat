@@ -7,6 +7,7 @@ import {
 } from "./mainWindowPlacement.ts";
 import { createMainWindowNavigationGuard } from "./rendererNavigation.ts";
 import { MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS } from "./rendererLoadPolicy.ts";
+import { DOC_VIEWER_PARTITION } from "../security/docViewerScheme.ts";
 
 type Subsystems = typeof import("../mainSubsystems.ts");
 
@@ -63,6 +64,13 @@ export function attachPreviewWebviews(
       setMainWindow(win: BrowserWindow): void;
       prepareWebview(contents: Electron.WebContents): void | Promise<void>;
     };
+    /** The isolated document viewer (security/docViewerIsolation.ts); undefined until the subsystems are installed. */
+    readonly docViewer?: () =>
+      | {
+          admit(ownerId: number, webPreferences: Record<string, unknown>, params: Record<string, unknown>): boolean;
+          claim(ownerId: number, guest: Electron.WebContents): boolean;
+        }
+      | undefined;
   },
 ): void {
   const { log, browserSessions, guestPreload, installGuestContextMenu, previewManager } = deps;
@@ -70,6 +78,21 @@ export function attachPreviewWebviews(
   // preload, whatever the element asked for.
   previewManager.setMainWindow(win);
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+    // The document viewer's guest never gets the browser's preload or preferences: its own gate locks them.
+    if (params.partition === DOC_VIEWER_PARTITION) {
+      const docViewer = deps.docViewer?.();
+      if (
+        docViewer === undefined ||
+        !docViewer.admit(
+          win.webContents.id,
+          webPreferences as unknown as Record<string, unknown>,
+          params as unknown as Record<string, unknown>,
+        )
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
     if (
       typeof params.partition !== "string" ||
       !browserSessions.isPartition(params.partition) ||
@@ -90,6 +113,8 @@ export function attachPreviewWebviews(
   });
   // v1 DesktopWindow.ts:585-588.
   win.webContents.on("did-attach-webview", (_event, contents) => {
+    // A document viewer guest is not a browser tab: no context menu, no preview manager.
+    if (deps.docViewer?.()?.claim(win.webContents.id, contents) === true) return;
     installGuestContextMenu(win, contents, log);
     void previewManager.prepareWebview(contents);
   });

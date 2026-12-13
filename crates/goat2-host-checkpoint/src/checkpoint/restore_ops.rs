@@ -344,6 +344,8 @@ impl CheckpointService {
                 "checkpoint restored baseline ref write failed"
             );
         }
+        // A revert replaces what a checkpoint_restore record would bring back: the record goes.
+        restore::delete_undo_ref(&cwd, &redo_ref(thread.as_str())).await;
         self.last_restored
             .lock()
             .unwrap_or_else(|e| e.into_inner())

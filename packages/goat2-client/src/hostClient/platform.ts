@@ -22,6 +22,8 @@ export interface HostClientTransport {
   onState(cb: (state: HostConnectionState) => void): () => void;
   /** Optional: the host refused this device. Told before the state turns closed; reconnecting goes on as before. */
   onRefusal?(cb: (reason: HostAccessRefusal) => void): () => void;
+  /** Optional: reset reconnect backoff and attempt an immediate reconnect (H-41 reconnect banner). */
+  reconnectNow?(): void;
   close(): void;
 }
 

@@ -1,7 +1,8 @@
 //! Port of v1 apps/server/src/screenCode/DesktopTargetPoints.ts @ 916b5ccc1b2: desktop pointer
 //! coordinate resolution: converts macOS points and drag endpoints to window_points with
-//! window_basis. On Linux and Windows only a click or right-click takes points: screenshot pixels
-//! sent with the driver's basis id for that capture, which the driver checks at dispatch.
+//! window_basis. On Linux and Windows, click, right-click, drag, scroll and move_cursor take
+//! screenshot pixels sent with the driver's basis id for that capture, which the driver checks
+//! at dispatch.
 //!
 //! pointerStateFor, which only copies a bound window's fields, is a struct literal here, and the
 //! host says whether it is macOS (v1 read HostProcess's platform). Ids are minted by the caller.
@@ -44,7 +45,7 @@ const POINTER_RESULT_TOOLS: [&str; 6] = [
 ];
 const MOVED_WINDOW: &str = "The window moved or resized since it was read; observe again and use the new { window: [x, y] } window points (or [x, y] pixels from a new screenshot).";
 const MOVED_DRAG: &str = "The window moved since it was read; observe it again.";
-const UNSUPPORTED_NON_MAC_POINTS: &str = "On Linux and Windows only click and right-click take points, as [x, y] pixels of a screenshot whose window position the driver proved; pass an element number from observe() for this action.";
+const UNSUPPORTED_NON_MAC_POINTS: &str = "On Linux and Windows this action does not take points. click, right-click, drag, scroll and move_cursor take [x, y] pixels of a screenshot whose window position the driver proved; pass an element number from observe() for anything else.";
 const NON_MAC_WINDOW_POINTS: &str = "On Linux and Windows { window: [x, y] } points are unavailable; click [x, y] pixels of a screenshot, or pass an element number from observe().";
 const NO_SCREENSHOT: &str =
     "That screenshot is gone; take a new screenshot and click its [x, y] pixels. Nothing was sent.";
@@ -220,6 +221,136 @@ fn click_at_basis(
         ));
     }
     forwarded.insert("snapshot_id".into(), json!(point_basis));
+    Ok(PointerOk {
+        window_point: None,
+        needs: Needs::Points,
+    })
+}
+
+fn non_mac_rejects_window_space(args: &Map<String, Value>) -> Result<(), Box<ScreenRunError>> {
+    if given(args, "coordinate_space") || given(args, "window_basis") {
+        Err(boxed("unsupported", NON_MAC_WINDOW_POINTS))
+    } else {
+        Ok(())
+    }
+}
+
+fn non_mac_shot<'a>(
+    args: &Map<String, Value>,
+    state: &'a PointResolutionState<'_>,
+) -> Result<&'a ScreenshotBasis, Box<ScreenRunError>> {
+    if state.points_stale == Some(PointsStale::Restart) {
+        return Err(boxed("stale_reference", RESTARTED_POINTS));
+    }
+    let Some(shot) = usable(state.shot(string(args.get("regionId")))) else {
+        return Err(boxed("stale_reference", NO_SCREENSHOT));
+    };
+    if shot.point_basis.is_none() {
+        return Err(Box::new(no_basis(
+            shot.point_basis_missing.as_deref().unwrap_or("none"),
+        )));
+    }
+    Ok(shot)
+}
+
+fn pixel_inside(px: f64, py: f64, shot: &ScreenshotBasis) -> Result<(), Box<ScreenRunError>> {
+    if px < 0.0 || py < 0.0 || px >= shot.pixel_width || py >= shot.pixel_height {
+        return Err(boxed(
+            "invalid_argument",
+            format!(
+                "Screenshot pixel ({}, {}) is outside the {}x{} px screenshot. Nothing was sent.",
+                fmt_num(px),
+                fmt_num(py),
+                js_number_string(shot.pixel_width),
+                js_number_string(shot.pixel_height)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn stamp_shot(forwarded: &mut Map<String, Value>, shot: &ScreenshotBasis) {
+    forwarded.remove("coordinate_space");
+    forwarded.remove("window_basis");
+    forwarded.remove("capture_id");
+    if let Some(basis) = &shot.point_basis {
+        forwarded.insert("snapshot_id".into(), json!(basis));
+    }
+}
+
+fn non_mac_scroll_center(
+    args: &Map<String, Value>,
+    forwarded: &mut Map<String, Value>,
+    state: &PointResolutionState<'_>,
+) -> Result<PointerOk, Box<ScreenRunError>> {
+    non_mac_rejects_window_space(args)?;
+    let shot = non_mac_shot(args, state)?;
+    let cx = (shot.pixel_width / 2.0).floor();
+    let cy = (shot.pixel_height / 2.0).floor();
+    forwarded.insert("x".into(), js_number(cx));
+    forwarded.insert("y".into(), js_number(cy));
+    stamp_shot(forwarded, shot);
+    Ok(PointerOk {
+        window_point: None,
+        needs: Needs::Points,
+    })
+}
+
+fn non_mac_drag_pixels(
+    args: &Map<String, Value>,
+    forwarded: &mut Map<String, Value>,
+    state: &PointResolutionState<'_>,
+) -> Result<PointerOk, Box<ScreenRunError>> {
+    non_mac_rejects_window_space(args)?;
+    let (Some(fx), Some(fy), Some(tx), Some(ty)) = (
+        finite(args.get("from_x")),
+        finite(args.get("from_y")),
+        finite(args.get("to_x")),
+        finite(args.get("to_y")),
+    ) else {
+        return Err(boxed("invalid_argument", COORDS_FINITE));
+    };
+    let shot = non_mac_shot(args, state)?;
+    pixel_inside(fx, fy, shot)?;
+    pixel_inside(tx, ty, shot)?;
+    stamp_shot(forwarded, shot);
+    Ok(PointerOk {
+        window_point: None,
+        needs: Needs::Points,
+    })
+}
+
+fn non_mac_drag_ends(
+    args: &Map<String, Value>,
+    forwarded: &mut Map<String, Value>,
+    state: &PointResolutionState<'_>,
+) -> Result<PointerOk, Box<ScreenRunError>> {
+    let (Some(from_end), Some(to_end)) = (object(args.get("fromEnd")), object(args.get("toEnd")))
+    else {
+        return Err(boxed("invalid_argument", OBSERVE_AND_RETRY));
+    };
+    if from_end.contains_key("elementRef") || to_end.contains_key("elementRef") {
+        return Err(boxed("unsupported", UNSUPPORTED_NON_MAC_POINTS));
+    }
+    for end in [from_end, to_end] {
+        if end.get("coordinate_space").and_then(Value::as_str) == Some("window_points") {
+            return Err(boxed("unsupported", NON_MAC_WINDOW_POINTS));
+        }
+    }
+    let (Some(fx), Some(fy)) = (finite(from_end.get("x")), finite(from_end.get("y"))) else {
+        return Err(boxed("invalid_argument", COORDS_FINITE));
+    };
+    let (Some(tx), Some(ty)) = (finite(to_end.get("x")), finite(to_end.get("y"))) else {
+        return Err(boxed("invalid_argument", COORDS_FINITE));
+    };
+    let shot = non_mac_shot(args, state)?;
+    pixel_inside(fx, fy, shot)?;
+    pixel_inside(tx, ty, shot)?;
+    forwarded.insert("from_x".into(), js_number(fx));
+    forwarded.insert("from_y".into(), js_number(fy));
+    forwarded.insert("to_x".into(), js_number(tx));
+    forwarded.insert("to_y".into(), js_number(ty));
+    stamp_shot(forwarded, shot);
     Ok(PointerOk {
         window_point: None,
         needs: Needs::Points,
@@ -422,7 +553,7 @@ pub fn apply_desktop_pointer_args(
 
     if method == "drag" && ends {
         if !is_mac {
-            return Err(boxed("unsupported", UNSUPPORTED_NON_MAC_POINTS));
+            return non_mac_drag_ends(args, forwarded, state);
         }
         let (Some(from_end), Some(to_end)) =
             (object(args.get("fromEnd")), object(args.get("toEnd")))
@@ -444,12 +575,15 @@ pub fn apply_desktop_pointer_args(
     }
 
     if method == "scroll" && !is_mac && !given(forwarded, "element_token") {
-        return Err(boxed("unsupported", UNSUPPORTED_NON_MAC_POINTS));
+        let has_pixels = finite(args.get("x")).is_some() && finite(args.get("y")).is_some();
+        if !has_pixels && !scroll_center {
+            return Err(boxed("unsupported", UNSUPPORTED_NON_MAC_POINTS));
+        }
     }
 
     if method == "scroll" && scroll_center {
         if !is_mac {
-            return Err(boxed("unsupported", UNSUPPORTED_NON_MAC_POINTS));
+            return non_mac_scroll_center(args, forwarded, state);
         }
         let Some(basis) = state
             .frames_basis
@@ -483,8 +617,11 @@ pub fn apply_desktop_pointer_args(
     }
 
     if !is_mac {
-        if method == "click" || method == "right_click" {
+        if matches!(method, "click" | "right_click" | "move_cursor" | "scroll") {
             return click_at_basis(args, forwarded, state);
+        }
+        if method == "drag" {
+            return non_mac_drag_pixels(args, forwarded, state);
         }
         forwarded.remove("coordinate_space");
         forwarded.remove("window_basis");

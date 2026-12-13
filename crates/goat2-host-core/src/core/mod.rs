@@ -8,19 +8,18 @@
 pub mod actor;
 pub mod card_forward;
 pub(crate) mod child_preparation;
-pub(crate) use goat2_host_ports::core::command_lock;
-pub mod presence;
-pub(crate) use goat2_host_ports::core::command_receipts;
+pub(crate) use goat2_host_ports::core::{command_lock, command_receipts};
 pub mod commands;
+pub mod presence;
 pub use disk_reader::DiskReader;
-use goat2_host_ports::core::disk_reader;
+use goat2_host_ports::core::{disk_reader, disk_schedule, pressure_schedule};
 mod card_overlay;
 mod child_plan;
 #[cfg(test)]
 mod command_tail_tests;
 pub use goat2_host_mcp::external_mailbox;
-use goat2_host_ports::core::disk_schedule;
 mod facade_access;
+pub use facade_access::WeakHost;
 mod folder_status;
 pub(crate) mod fork;
 pub(crate) mod handoff;
@@ -62,11 +61,10 @@ pub use goat2_host_ports::phone_policy;
 pub(crate) mod phone_wait_auth;
 pub(crate) mod pr_sync;
 pub mod pr_watch;
-use goat2_host_ports::core::pressure_schedule;
 pub mod production;
 pub use goat2_host_ports::core::provider_wait;
 mod providers_host;
-pub(crate) mod queue_policy;
+pub(crate) use goat2_host_ports::core::queue_policy;
 mod queued_start;
 pub use goat2_host_mcp::remote_mcp_tunnel;
 pub mod peer_exec;
@@ -75,7 +73,7 @@ pub use peer_tools::PeerToolSurface;
 pub mod queue_ops;
 pub mod repository_keys;
 pub mod restart_recovery_helpers;
-pub mod sched;
+pub use goat2_host_ports::core::sched;
 pub mod schedule_writes;
 pub mod secret_ledger;
 pub mod settle;
@@ -87,19 +85,19 @@ mod stop_agents;
 pub mod test_hosts;
 pub mod thread_list;
 mod tool_access;
-pub(crate) mod tool_images;
+pub(crate) use goat2_host_ports::core::tool_images;
 pub mod wait_promotion;
 use card_overlay::project_card_pull_requests;
 pub use child_plan::{
     check_child_plan_support, check_child_plan_support_now, child_interaction_mode,
 };
 pub(crate) use folder_status::folders_not_responding;
+use goat2_host_ports::core::queue_revision::QueueHoldStore;
 use goat2_host_service::host_process::group_rss_snapshot as read_os_group_rss_snapshot;
 use host_adapters::{HostMemoryLabels, RegistryUsage, SignInValues};
 use host_options::platform_sandbox_probe;
 pub use host_options::{HostOptions, SandboxProbeRunner, StartDispatchHook, StopRequestHook};
 pub use queued_start::QueuedStart;
-use queued_start::{load_held_queues, save_held_queues};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -699,6 +697,43 @@ fn disk_rank(
     )
 }
 
+/// Child-thread wait queues, wait-mode ownership, promoted waits, reservations and registration
+/// serialization (grouped out of `Inner`, PART_HOT_W4 §2).
+#[derive(Default)]
+pub(crate) struct ChildWaitState {
+    waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
+    /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
+    /// of that run stops them even after the wait call timed out (v1 task mode).
+    wait_mode: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
+    /// The caller's own children whose wait a person's follow-up promoted to the background, per
+    /// parent run.
+    pub(crate) promoted_waits: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
+    pub(crate) inflight_waits: Mutex<wait_promotion::WaitPromotionHub>,
+    /// Child slots reserved by in-flight starts, per parent (atomic cap check).
+    child_reservations: Mutex<HashMap<ThreadId, usize>>,
+    /// Serializes follow-up child.started read-check-append across MCP and direct human sends.
+    child_registrations: Mutex<()>,
+}
+
+/// Engine start admission, retirement and shutdown fence state (grouped out of `Inner`,
+/// PART_HOT_W4 §2).
+#[derive(Default)]
+pub(crate) struct EngineLifecycleState {
+    /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
+    /// after that is shut down instead of registered.
+    pub(crate) shutting_down: std::sync::atomic::AtomicBool,
+    /// Engine starts admitted before shutdown that are not registered or discarded yet (also
+    /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
+    /// together with `shutting_down`.
+    starting: Mutex<HashMap<u64, StartInFlight>>,
+    start_seq: std::sync::atomic::AtomicU64,
+    starts_settled: tokio::sync::Notify,
+    /// Engine sessions retired without waiting on them ([Host::retire_engine_session]) whose
+    /// shutdown has not ended yet, by retirement id.
+    retiring_engines: Arc<Mutex<HashMap<u64, RetiringEngine>>>,
+    retire_seq: std::sync::atomic::AtomicU64,
+}
+
 pub struct Inner {
     doorbell: OnceLock<crate::push::doorbell::Doorbell>,
     pub(crate) opts: HostOptions,
@@ -740,48 +775,19 @@ pub struct Inner {
     /// Screen cells, browser tabs, devices, the agent cursor and the computer-use emergency stop
     /// (core/host_screen.rs); its locks are private to that module.
     pub(crate) screen: host_screen::ScreenState,
-    waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
-    /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
-    /// of that run stops them even after the wait call timed out (v1 task mode).
-    wait_mode: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
-    /// The caller's own children whose wait a person's follow-up promoted to the background, per
-    /// parent run. The wait call returned, but the child is still that run's work (the person
-    /// never chose to keep it running): Stop of the run (the Stop button, a parent's thread.stop)
-    /// or a failed run stops it like a wait-mode child (owner 2026-12-06). A person's interrupting
-    /// message and a normal run end forget it, and the child runs on in the background.
-    pub(crate) promoted_waits: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
-    pub(crate) inflight_waits: Mutex<wait_promotion::WaitPromotionHub>,
-    /// Child slots reserved by in-flight starts, per parent (atomic cap check).
-    child_reservations: Mutex<HashMap<ThreadId, usize>>,
-    /// Serializes follow-up child.started read-check-append across MCP and direct human sends.
-    child_registrations: Mutex<()>,
+    pub(crate) child_waits: ChildWaitState,
     /// Per-thread run fence: a run ends and MCP writes for that run commit under this lock, so
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) sessions: Mutex<HashMap<ThreadId, LiveSession>>,
-    /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
-    /// after that is shut down instead of registered.
-    pub(crate) shutting_down: std::sync::atomic::AtomicBool,
-    /// Engine starts admitted before shutdown that are not registered or discarded yet (also
-    /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
-    /// together with `shutting_down`: shutdown waits for them within its budget and kills the
-    /// process group of any that did not end.
-    starting: Mutex<HashMap<u64, StartInFlight>>,
-    start_seq: std::sync::atomic::AtomicU64,
-    starts_settled: tokio::sync::Notify,
-    /// Engine sessions retired without waiting on them ([Host::retire_engine_session]) whose
-    /// shutdown has not ended yet, by retirement id. They are no longer in `sessions`; host
-    /// shutdown takes them with the live sessions, waits for them within its engine budget and
-    /// kills the process group of any that did not end before it stops their tasks.
-    retiring_engines: Arc<Mutex<HashMap<u64, RetiringEngine>>>,
-    retire_seq: std::sync::atomic::AtomicU64,
+    pub(crate) engine_lifecycle: EngineLifecycleState,
     /// Bot profiles and runtime state, the inbox feed, the bot reconciliation pass lock, the Slack
     /// runtime and scheduled tasks (core/host_bot.rs); its locks are private to that module.
     pub(crate) bot: host_bot::BotState,
     pub(crate) dedupe: Mutex<commands::DedupeCache>,
     /// Threads whose queued messages are held by a Stop (persisted to `<dataDir>/held-queues.json`
     /// so queued work does not auto-execute across a host restart).
-    held_queues: Mutex<HashSet<ThreadId>>,
+    held_queues: Mutex<QueueHoldStore>,
     /// Commands that run without the command lock and have not answered yet, by
     /// clientRequestId: a repeat waits for the running one's reply.
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
@@ -882,6 +888,7 @@ impl Drop for ChildReservation {
         let mut reserved = self
             .host
             .inner
+            .child_waits
             .child_reservations
             .lock()
             .expect("reservations");

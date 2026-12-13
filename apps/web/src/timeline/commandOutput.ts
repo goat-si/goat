@@ -141,13 +141,26 @@ export const commandOutputFamily = Atom.family((key: string) => {
       }
       return lastResult;
     };
-    const unsubscribe = client.subscribe(() => {
+    const onUpdate = () => {
       const next = compute();
       if (next !== lastResult) {
         lastResult = next;
         get.setSelf(next);
       }
-    });
+    };
+    const initialMapped = findHistoryAddress(client, threadId, itemId);
+    const owner = initialMapped?.ownerThreadId ?? threadId;
+    let unsubscribe: () => void;
+    if (typeof client.subscribeThread === "function" && typeof client.subscribeToolOutput === "function") {
+      const unsubThread = client.subscribeThread(owner, onUpdate);
+      const unsubOutput = client.subscribeToolOutput(owner, onUpdate);
+      unsubscribe = () => {
+        unsubThread();
+        unsubOutput();
+      };
+    } else {
+      unsubscribe = client.subscribe(onUpdate);
+    }
     get.addFinalizer(() => {
       cancelled = true;
       unsubscribe();

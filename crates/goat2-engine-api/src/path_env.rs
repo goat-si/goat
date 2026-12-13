@@ -43,10 +43,35 @@ pub fn executable_folders<T: AsRef<OsStr> + ?Sized>(path: &T) -> std::vec::IntoI
         .into_iter()
 }
 
-/// The folders GOAT may take a program from: every folder of [split_paths] off Windows.
+/// The folders GOAT may take a program from: on POSIX only absolute, non-empty, `..`-free folders
+/// of [split_paths] (blocking CWD/relative-PATH binary hijacking from cloned checkouts).
 #[cfg(not(windows))]
 pub fn executable_folders<T: AsRef<OsStr> + ?Sized>(path: &T) -> std::vec::IntoIter<PathBuf> {
     split_paths(path)
+        .filter(|dir| is_safe_posix_exec_dir(dir))
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+/// Whether a POSIX PATH directory is safe for executable lookup: non-empty, absolute (`/`-rooted),
+/// and free of `..` parent-directory traversal segments.
+pub fn is_safe_posix_exec_dir(dir: &Path) -> bool {
+    let Some(raw) = dir.to_str() else {
+        return dir.is_absolute()
+            && !dir.as_os_str().is_empty()
+            && !dir
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+    };
+    raw.starts_with('/') && !raw.split('/').any(|seg| seg == "..")
+}
+
+/// Pure POSIX PATH filter returning only safe absolute, `..`-free folders (tested on every OS).
+pub fn posix_safe_executable_folders(raw: &str) -> Vec<PathBuf> {
+    raw.split(':')
+        .map(PathBuf::from)
+        .filter(|dir| is_safe_posix_exec_dir(dir))
+        .collect()
 }
 
 /// A Windows PATH value split on `;`. A piece with an odd number of quotes opens a span that runs to
@@ -313,5 +338,16 @@ mod tests {
         );
         let runnable: Vec<PathBuf> = super::executable_folders(path).collect();
         assert_eq!(runnable, [r"C:\broken", r"C:\trusted"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn posix_safe_executable_folders_blocks_empty_relative_and_traversal_entries() {
+        let filtered = super::posix_safe_executable_folders(
+            ":.:./bin:tools:/usr/local/bin:/usr/../bin::/usr/bin:/bin:",
+        );
+        assert_eq!(
+            filtered,
+            ["/usr/local/bin", "/usr/bin", "/bin"].map(std::path::PathBuf::from)
+        );
     }
 }

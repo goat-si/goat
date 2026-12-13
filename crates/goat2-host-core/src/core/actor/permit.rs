@@ -347,6 +347,17 @@ impl Actor {
                 self.stop_session(&reason).await;
             }
         }
+        if self.session.is_some()
+            && self
+                .host
+                .inner
+                .providers
+                .check_model_provider_allowed(card.engine.provider_instance_id.as_str())
+                .is_err()
+        {
+            self.stop_session("model provider disallowed by host policy")
+                .await;
+        }
         if let Some(session) = &self.session {
             let pending_ref = (card.engine_ref.as_ref() != Some(&session.engine_ref))
                 .then(|| session.engine_ref.clone());

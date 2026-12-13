@@ -1060,6 +1060,34 @@
             "threadId"
           ],
           "type": "object"
+        },
+        {
+          "description": "The bot a person's bot-chat message is addressed to (`@<bot>` picked in the composer). Not context: the host\nconsumes it on `send_input` and delivers the message, as the person's own input, to that bot's session thread\n(or keeps it in the chat when it names the chat's own bot). An unknown or archived bot is refused and nothing is\nwritten; at most one per message, and only `send_input` on a bot chat takes it. A host without this kind refuses\nthe frame, so a client never sends it to an older host by mistake into the current bot.",
+          "properties": {
+            "botId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "bot",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Display snapshot of the bot's name when it was picked.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "botId"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4847,6 +4875,10 @@
             "null"
           ]
         },
+        "preCompactionRecommended": {
+          "description": "Wire-only. True when context usage is at or above the 65% pre-compaction context fork\nthreshold. Projected by `serve_card`; omitted when false and stripped by the store.",
+          "type": "boolean"
+        },
         "projectId": {
           "anyOf": [
             {
@@ -4869,6 +4901,17 @@
           },
           "maxItems": 32,
           "type": "array"
+        },
+        "queueHeld": {
+          "description": "Wire-only. True while the thread's input queue is held (paused). Projected by `serve_card`\nfrom the host's durable queue hold store; omitted when false and stripped by the store.",
+          "type": "boolean"
+        },
+        "queueRevision": {
+          "description": "Wire-only. Monotonic queue revision for optimistic CAS (`expectedQueueRevision`). Projected\nby `serve_card`; omitted when None and stripped by the store.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "repositoryKey": {
           "description": "The repository the thread's workspace belongs to, as the sidebar groups projects across\nmachines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the\nfolder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;\nprojectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as\n`github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it\nfrom the workspace root (else the engine cwd) and serves it in memory on every published\ncard, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card\nindex; the card is republished at the same cardSeq when it is first known. A client on\nanother machine matches it against its own projects' repository identities, since a\nrelayed card's `projectId` names a project on the owning machine. Absent when the folder\nhas no git remote, is not known yet, or the card comes from an older host; null is invalid.",

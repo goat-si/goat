@@ -95,7 +95,8 @@ final class WindowAXWatch: SettleWatch {
     "AXResized", "AXSelectedChildrenChanged", "AXSelectedTextChanged", "AXFocusedUIElementChanged",
     "AXFocusedWindowChanged", "AXWindowCreated", "AXLayoutChanged"]
   static let optional = ["AXMenuOpened", "AXMenuClosed", "AXRowCountChanged",
-    "AXSelectedCellsChanged", "AXSheetCreated"]
+    "AXSelectedCellsChanged", "AXSheetCreated",
+    "AXWindowMiniaturized", "AXWindowDeminiaturized", "AXMainWindowChanged"]
 
   private let pid: Int32
   private let windowID: UInt32
@@ -255,12 +256,24 @@ final class WindowAXWatch: SettleWatch {
       return refuse("window_mapping_unavailable")
     }
     var matches: [WindowAXElement] = []
+    var unmapped = 0
     for window in windows {
       guard isAdmitted else { return }
-      guard let id = api.windowID(window) else { return refuse("window_mapping_unavailable") }
+      guard let id = api.windowID(window) else {
+        // Off-target minimized/hidden sibling windows may lack geometry in public CGWindowList;
+        // never abort setup solely for an unmapped sibling, but fail closed if target is absent
+        // or ambiguous.
+        unmapped += 1
+        continue
+      }
       if id == windowID { matches.append(window) }
     }
-    guard matches.count == 1, let target = matches.first else { return refuse("window_mapping_ambiguous") }
+    if matches.isEmpty {
+      return refuse(unmapped > 0 ? "window_mapping_unavailable" : "window_mapping_ambiguous")
+    }
+    guard matches.count == 1, let target = matches.first else {
+      return refuse("window_mapping_ambiguous")
+    }
     self.target = target
     otherWindows = windows.filter { !$0.same(target) }
     guard isAdmitted else { return }

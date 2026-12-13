@@ -1,0 +1,72 @@
+[
+  {
+    "path": "goal.pause",
+    "name": "goat_goal_pause",
+    "summary": "Pause a thread's active native goal without injecting chat messages",
+    "description": "Pause the native provider goal on this thread or an owned child thread using direct 1-click goal control.",
+    "effect": "write",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "clientRequestId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Pause the current thread's active goal",
+        "args": {
+          "clientRequestId": "goal-pause-1"
+        }
+      }
+    ],
+    "guide": "Pause an active native thread goal without injecting a chat message. Defaults to the calling thread when threadId is omitted.",
+    "annotations": {
+      "title": "Pause a thread goal",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "goal.resume",
+    "name": "goat_goal_resume",
+    "summary": "Resume a thread's paused native goal without injecting chat messages",
+    "description": "Resume the native provider goal on this thread or an owned child thread using direct 1-click goal control.",
+    "effect": "write",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "clientRequestId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Resume the current thread's paused goal",
+        "args": {
+          "clientRequestId": "goal-resume-1"
+        }
+      }
+    ],
+    "guide": "Resume a paused native thread goal without injecting a chat message. Defaults to the calling thread when threadId is omitted.",
+    "annotations": {
+      "title": "Resume a thread goal",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]

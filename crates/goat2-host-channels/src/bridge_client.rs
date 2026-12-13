@@ -47,6 +47,7 @@ pub enum BridgeError {
         status: u16,
         code: String,
         message: String,
+        retry_after_secs: Option<u64>,
     },
     #[error("bridge transport error: {0}")]
     Transport(String),
@@ -466,6 +467,7 @@ pub enum RedeemedOAuthGrant {
         team_id: String,
         team_name: Option<String>,
         bot_user_id: Option<String>,
+        authed_user_id: Option<String>,
         bot_token: String,
         refresh_token: Option<String>,
         expires_at_ms: Option<u64>,
@@ -477,6 +479,8 @@ pub enum RedeemedOAuthGrant {
         guild_id: String,
         guild_name: Option<String>,
         bot_user_id: Option<String>,
+        authed_user_id: Option<String>,
+        authed_username: Option<String>,
         binding_version: Option<u64>,
     },
     Telegram {
@@ -536,12 +540,29 @@ impl BridgeHttpClient {
         node: &str,
         body: Value,
     ) -> Result<Value, BridgeError> {
+        self.post_with_secrets(path, jwt, node, body, &[]).await
+    }
+    async fn post_with_secrets(
+        &self,
+        path: &str,
+        jwt: &str,
+        node: &str,
+        body: Value,
+        extra_secrets: &[&str],
+    ) -> Result<Value, BridgeError> {
         if jwt.trim().is_empty() || node.trim().is_empty() {
             return Err(BridgeError::InvalidRequest(
                 "jwt and node_id required".into(),
             ));
         }
-        let xerr = |e: reqwest::Error| BridgeError::Transport(sanitize(&e.to_string(), &[jwt]));
+        let mut secrets = Vec::with_capacity(extra_secrets.len() + 1);
+        secrets.push(jwt);
+        for s in extra_secrets {
+            if !s.is_empty() {
+                secrets.push(*s);
+            }
+        }
+        let xerr = |e: reqwest::Error| BridgeError::Transport(sanitize(&e.to_string(), &secrets));
         let url = format!("{}{path}", self.config.http_base_url);
         let resp = self
             .http
@@ -554,19 +575,36 @@ impl BridgeHttpClient {
             .await
             .map_err(xerr)?;
         let status = resp.status();
+        let header_retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&s| s > 0);
         let text = resp.text().await.map_err(xerr)?;
         let p: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if status.is_success() {
             return Ok(p);
         }
-        let code = jstr(&p, "error").unwrap_or_else(|| "bridge_http_error".into());
+        let mut code = jstr(&p, "error").unwrap_or_else(|| "bridge_http_error".into());
+        if code == "discord_upstream_error"
+            && let Some(uc) = p.get("upstreamCode").and_then(Value::as_u64)
+        {
+            code = format!("discord_upstream_{uc}");
+        }
         let msg = jstr(&p, "message")
             .or_else(|| jstr(&p, "detail"))
             .unwrap_or(text);
+        let retry_after_secs = p
+            .get("retryAfterSecs")
+            .and_then(Value::as_u64)
+            .filter(|&s| s > 0)
+            .or(header_retry_after);
         Err(BridgeError::HttpStatus {
             status: status.as_u16(),
-            code,
-            message: sanitize(&msg, &[jwt]),
+            code: sanitize(&code, &secrets),
+            message: sanitize(&msg, &secrets),
+            retry_after_secs,
         })
     }
     #[allow(clippy::too_many_arguments)] // -- OAuth init requires explicit auth, node, platform, connection, state, callback and PKCE fields
@@ -646,11 +684,20 @@ impl BridgeHttpClient {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .collect();
+                let authed_user_id = jstr(h, "authedUserId")
+                    .or_else(|| jstr(h, "authed_user_id"))
+                    .or_else(|| jstr(h, "slackUserId"))
+                    .or_else(|| jstr(h, "installerUserId"))
+                    .or_else(|| jstr(h, "linkedExternalUserId"))
+                    .or_else(|| jstr(h, "externalUserId"))
+                    .or_else(|| h.get("authedUser").and_then(|u| jstr(u, "id")))
+                    .or_else(|| h.get("authed_user").and_then(|u| jstr(u, "id")));
                 Ok(RedeemedOAuthGrant::Slack {
                     connection_id: conn,
                     team_id: jreq(h, "teamId")?,
                     team_name: jstr(h, "teamName"),
-                    bot_user_id: jstr(h, "botUserId"),
+                    bot_user_id: jstr(h, "botUserId").or_else(|| jstr(h, "bot_user_id")),
+                    authed_user_id,
                     bot_token: jreq(h, "botToken")?,
                     refresh_token: jstr(h, "refreshToken"),
                     expires_at_ms,
@@ -663,6 +710,8 @@ impl BridgeHttpClient {
                 guild_id: jreq(h, "guildId")?,
                 guild_name: jstr(h, "guildName"),
                 bot_user_id: jstr(h, "botUserId"),
+                authed_user_id: jstr(h, "authedUserId"),
+                authed_username: jstr(h, "authedUsername"),
                 binding_version: bv,
             }),
             ChannelPlatform::Telegram => {
@@ -718,7 +767,9 @@ impl BridgeHttpClient {
         let handle = url::Url::parse(&url)
             .ok()
             .and_then(|u| u.path_segments()?.next().map(str::to_owned))
-            .filter(|s| !s.is_empty());
+            .map(|s| s.trim().trim_start_matches('@').to_owned())
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("@{s}"));
         Ok(ChannelOAuthStartResult {
             authorize_url: url,
             state: jreq(&r, "nonce")?,
@@ -757,7 +808,10 @@ impl BridgeHttpClient {
                 return Err(BridgeError::InvalidRequest("Slack posts directly".into()));
             }
         };
-        self.post(path, jwt, node, payload).await
+        let inter_tok = jstr(&payload, "interactionToken");
+        let extra: Vec<&str> = inter_tok.as_deref().into_iter().collect();
+        self.post_with_secrets(path, jwt, node, payload, &extra)
+            .await
     }
 }
 
@@ -1216,7 +1270,21 @@ mod tests {
                         && b["handoffCode"] == "hs"
                         && b["hostState"] == "host-state-0123456789" =>
                 {
-                    r#"{"handoff":{"platform":"slack","connectionId":"s1","teamId":"T1","botToken":"xoxb-CANARY","expiresIn":60}}"#
+                    r#"{"handoff":{"platform":"slack","connectionId":"s1","teamId":"T1","botUserId":"U1BOT","authedUserId":"U1OWNER","botToken":"xoxb-CANARY","expiresIn":60}}"#
+                }
+                "/v1/channels/oauth/redeem"
+                    if b["platform"] == "slack"
+                        && b["handoffCode"] == "hs-nested"
+                        && b["hostState"] == "host-state-0123456789" =>
+                {
+                    r#"{"handoff":{"platform":"slack","connectionId":"s1","teamId":"T1","authed_user":{"id":"U2NESTED"},"botToken":"xoxb-CANARY","expiresIn":60}}"#
+                }
+                "/v1/channels/oauth/redeem"
+                    if b["platform"] == "slack"
+                        && b["handoffCode"] == "hs-generic"
+                        && b["hostState"] == "host-state-0123456789" =>
+                {
+                    r#"{"handoff":{"platform":"slack","connectionId":"s1","teamId":"T1","userId":"acct_goat_not_slack","botToken":"xoxb-CANARY","expiresIn":60}}"#
                 }
                 "/v1/channels/oauth/redeem"
                     if b["platform"] == "discord"
@@ -1266,7 +1334,36 @@ mod tests {
         assert!(
             r0.start.authorize_url.contains("slack.com") && !format!("{sg:?}").contains("CANARY")
         );
-        assert!(matches!(sg, RedeemedOAuthGrant::Slack { ref team_id, .. } if team_id == "T1"));
+        assert!(matches!(
+            sg,
+            RedeemedOAuthGrant::Slack {
+                ref team_id,
+                ref authed_user_id,
+                ..
+            } if team_id == "T1" && authed_user_id.as_deref() == Some("U1OWNER")
+        ));
+        let sg_nested = c
+            .redeem_oauth("j", "n1", S, "hs-nested", st, None)
+            .await
+            .unwrap();
+        assert!(matches!(
+            sg_nested,
+            RedeemedOAuthGrant::Slack {
+                ref authed_user_id,
+                ..
+            } if authed_user_id.as_deref() == Some("U2NESTED")
+        ));
+        let sg_generic = c
+            .redeem_oauth("j", "n1", S, "hs-generic", st, None)
+            .await
+            .unwrap();
+        assert!(matches!(
+            sg_generic,
+            RedeemedOAuthGrant::Slack {
+                authed_user_id: None,
+                ..
+            }
+        ));
         assert!(matches!(dg, RedeemedOAuthGrant::Discord { ref guild_id, .. } if guild_id == "G7"));
         assert!(
             matches!(tgr, RedeemedOAuthGrant::Telegram { ref chat_id, .. } if chat_id == "9988")
@@ -1276,7 +1373,7 @@ mod tests {
                 tg.deep_link_bot_handle.as_deref(),
                 out["messageId"].as_str()
             ),
-            (Some("GoatDevBot"), Some("m1"))
+            (Some("@GoatDevBot"), Some("m1"))
         );
         assert!(BridgeClientConfig::from_base_url("http://evil.example.com").is_err());
     }

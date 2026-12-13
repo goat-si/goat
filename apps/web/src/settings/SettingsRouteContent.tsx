@@ -52,6 +52,8 @@ import type { FleetSettingsMain as FleetPage } from "./FleetSettingsPage.tsx";
 import type { MachinesSettingsMain as MachinesPage } from "./MachinesSettingsPage.tsx";
 import type { DevicesSettingsMain as DevicesPage } from "./DevicesSettingsPage.tsx";
 import { preloadWhenIdle, type DeferredSurface } from "../deferredSurface.ts";
+import { allowsSpeculativeLoad, navigatorConnection } from "../lib/hoverPrefetch.ts";
+import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
 import { resolveLiveFleetHubCallbacks } from "../fleet/fleetControlClient.ts";
 import { parseMachinesSubpage } from "./machines/MachinesSubpages.tsx";
 import { SettingsScopeProvider } from "./settingsScope.tsx";
@@ -107,8 +109,36 @@ const DevicesSettingsMain = settingsPage<PageProps<typeof DevicesPage>>(() => im
 
 const SETTINGS_PAGES: ReadonlyArray<DeferredSurface> = [GeneralSettingsMain, AccountSettingsMain, AppearanceSettingsMain, BrowserSettingsMain, ComputerUseSettingsMain, ProvidersSettingsMain, BotsChannelsSettingsMain, ProjectsGitSettingsMain, MemoryStorageSettingsMain, SecuritySystemSettingsMain, VaultSecretsPage, FleetSettingsMain, MachinesSettingsMain, DevicesSettingsMain];
 
-// This chunk loads when Settings first opens; the pages the person did not open follow when the page is idle.
-preloadWhenIdle(SETTINGS_PAGES);
+const SETTINGS_PAGE_BY_PATH: ReadonlyMap<string, DeferredSurface> = new Map<string, DeferredSurface>([
+  [SETTINGS_GENERAL_PATH, GeneralSettingsMain],
+  [SETTINGS_ACCOUNT_PATH, AccountSettingsMain],
+  [SETTINGS_APPEARANCE_PATH, AppearanceSettingsMain],
+  [SETTINGS_BROWSER_PATH, BrowserSettingsMain],
+  [SETTINGS_COMPUTER_USE_PATH, ComputerUseSettingsMain],
+  [SETTINGS_PROVIDERS_PATH, ProvidersSettingsMain],
+  [SETTINGS_BOTS_CHANNELS_PATH, BotsChannelsSettingsMain],
+  [SETTINGS_PROJECTS_GIT_PATH, ProjectsGitSettingsMain],
+  [SETTINGS_MEMORY_STORAGE_PATH, MemoryStorageSettingsMain],
+  [SETTINGS_SECURITY_SYSTEM_PATH, SecuritySystemSettingsMain],
+  [SETTINGS_SECRETS_PATH, VaultSecretsPage],
+  [SETTINGS_FLEET_PATH, FleetSettingsMain],
+  [SETTINGS_MACHINES_PATH, MachinesSettingsMain],
+  [SETTINGS_DEVICES_PATH, DevicesSettingsMain],
+]);
+
+function prewarmSettingsSection(path: string): void {
+  const resolved = resolveSettingsRoute(path);
+  const canonical = resolved.kind === "settings" ? resolved.canonicalPath : path;
+  const surface = SETTINGS_PAGE_BY_PATH.get(canonical);
+  if (!surface) return;
+  void runPerceivedPerfPrewarm("settings-section", canonical, () => surface.preload()).catch(() => undefined);
+}
+
+// This chunk loads when Settings first opens; the pages the person did not open follow when the page is idle,
+// gated by allowsSpeculativeLoad so Save-Data / cellular / slow connections never eagerly download 14 chunks.
+if (allowsSpeculativeLoad(navigatorConnection())) {
+  preloadWhenIdle(SETTINGS_PAGES);
+}
 
 const MODE_LABEL_KEYS: Readonly<Record<SettingsReturnContext["mode"], WebTranslationKey>> = {
   bots: "settings.section.bots",
@@ -235,6 +265,7 @@ export function SettingsRouteContent({
       memoryReviewPending={memoryReviewPending}
       returnControl={returnControl}
       onOpen={(path, hash) => navigateSettings(path, hash)}
+      onPrewarmSection={prewarmSettingsSection}
     />
   );
   const settingsSidebar = responsiveSidebar.effectiveOpen ? wrapFrameSidebar(settingsNav) : null;

@@ -1,7 +1,8 @@
 // Subset of GOAT v1 apps/desktop/src/settings/DesktopAppSettings.ts: the main window size constants
 // and the saved window state (v1 keeps mainWindowBounds / mainWindowMaximized in its desktop
 // settings file; GOAT 2 has no other desktop settings yet, so they get their own small file).
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { writeFileAtomicGraceful } from "../app/enospcFallback.ts";
 
 export const MIN_MAIN_WINDOW_SIZE = {
   width: 840,
@@ -46,8 +47,11 @@ export function readMainWindowState(file: string): MainWindowState {
   }
 }
 
-export function writeMainWindowState(file: string, state: MainWindowState): void {
-  const temporary = `${file}.tmp`;
-  writeFileSync(temporary, JSON.stringify(state));
-  renameSync(temporary, file);
+export function writeMainWindowState(file: string, state: MainWindowState): boolean {
+  const result = writeFileAtomicGraceful(file, JSON.stringify(state), {
+    onDiskFull: () => {
+      process.stderr.write("GOAT 2: disk full while saving window state; keeping in-memory state.\n");
+    },
+  });
+  return result.ok;
 }

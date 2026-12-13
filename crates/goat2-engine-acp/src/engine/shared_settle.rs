@@ -2,6 +2,13 @@
 
 use super::*;
 
+struct FinalizeOptions {
+    generation: Option<u64>,
+    mark_closing: bool,
+    detach: bool,
+    usage_limit: Option<(String, Option<String>)>,
+}
+
 impl Shared {
     // ---- turns ---------------------------------------------------------------------------
 
@@ -23,6 +30,17 @@ impl Shared {
         prompt_seq: u64,
         result: Result<Value, String>,
         mark_closing: bool,
+    ) -> bool {
+        self.settle_with_options(turn_id, prompt_seq, result, mark_closing, None)
+    }
+
+    pub(super) fn settle_with_options(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        result: Result<Value, String>,
+        mark_closing: bool,
+        usage_limit: Option<(String, Option<String>)>,
     ) -> bool {
         {
             let mut guard = self.state.lock().expect("state");
@@ -192,7 +210,17 @@ impl Shared {
                 }
             }
         }
-        self.finalize_with_closing(turn_id, prompt_seq, result, mark_closing)
+        self.finalize_with_options(
+            turn_id,
+            prompt_seq,
+            result,
+            FinalizeOptions {
+                generation: None,
+                mark_closing,
+                detach: false,
+                usage_limit,
+            },
+        )
     }
 
     /// v1 `makeRearmDeferredFinalize` / `makeDeferredFinalizeScheduler` (deferredBackground.ts:
@@ -756,6 +784,32 @@ impl Shared {
         mark_closing: bool,
         detach: bool,
     ) -> bool {
+        self.finalize_with_options(
+            turn_id,
+            prompt_seq,
+            result,
+            FinalizeOptions {
+                generation,
+                mark_closing,
+                detach,
+                usage_limit: None,
+            },
+        )
+    }
+
+    fn finalize_with_options(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        result: Result<Value, String>,
+        options: FinalizeOptions,
+    ) -> bool {
+        let FinalizeOptions {
+            generation,
+            mark_closing,
+            detach,
+            usage_limit,
+        } = options;
         let mut out = Vec::new();
         let mut restart = false;
         let settled_tx = {
@@ -855,6 +909,16 @@ impl Shared {
                 restart = true;
                 self.closing.store(true, Ordering::SeqCst);
             }
+            if !interrupted
+                && matches!(outcome, TurnOutcome::Failed { .. })
+                && let Some((message, reset_at)) = usage_limit
+            {
+                out.push(EngineEvent::UsageLimited {
+                    turn_id: Some(turn_id.to_owned()),
+                    message,
+                    reset_at,
+                });
+            }
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),
                 outcome,
@@ -876,99 +940,4 @@ impl Shared {
     }
 }
 
-/// Settles the steers still pending when the turn ends. On `Done`, a steer whose prompt finished
-/// cleanly completes, unless a permission, elicitation or question was still open
-/// (`open_request`): its answer is unknown, so the steer is cancelled (and the host requeues it)
-/// rather than claimed read.
-pub(super) fn emit_remaining_steers(
-    turn_id: &str,
-    turn: &mut ActiveTurn,
-    outcome: &TurnOutcome,
-    open_request: bool,
-    out: &mut Vec<EngineEvent>,
-) {
-    let remaining = std::mem::take(&mut turn.steered_inputs);
-    if remaining.is_empty() {
-        return;
-    }
-    match outcome {
-        TurnOutcome::Done => {
-            let mut completed = Vec::new();
-            let mut declined = Vec::new();
-            let mut unfinished = Vec::new();
-            let mut unanswered = Vec::new();
-            for mut steer in remaining {
-                if steer.had_unresolved_decline {
-                    declined.append(&mut steer.input_ids);
-                } else if !steer.sent || !turn.succeeded_prompts.contains(&steer.prompt_seq) {
-                    unfinished.append(&mut steer.input_ids);
-                } else if open_request {
-                    unanswered.append(&mut steer.input_ids);
-                } else {
-                    completed.append(&mut steer.input_ids);
-                }
-            }
-            if !completed.is_empty() {
-                out.push(EngineEvent::SteerUpdated {
-                    turn_id: turn_id.to_owned(),
-                    input_ids: completed,
-                    status: SteerStatus::Completed,
-                });
-            }
-            if !declined.is_empty() {
-                out.push(EngineEvent::SteerUpdated {
-                    turn_id: turn_id.to_owned(),
-                    input_ids: declined,
-                    status: SteerStatus::Cancelled {
-                        reason:
-                            "steered prompt ended after tool permission was refused without a reply"
-                                .into(),
-                    },
-                });
-            }
-            if !unfinished.is_empty() {
-                out.push(EngineEvent::SteerUpdated {
-                    turn_id: turn_id.to_owned(),
-                    input_ids: unfinished,
-                    status: SteerStatus::Cancelled {
-                        reason: "turn ended before steered prompt finished".into(),
-                    },
-                });
-            }
-            if !unanswered.is_empty() {
-                out.push(EngineEvent::SteerUpdated {
-                    turn_id: turn_id.to_owned(),
-                    input_ids: unanswered,
-                    status: SteerStatus::Cancelled {
-                        reason: "turn ended while a permission or question request was still open"
-                            .into(),
-                    },
-                });
-            }
-        }
-        TurnOutcome::Interrupted => {
-            let input_ids: Vec<InputId> = remaining.into_iter().flat_map(|s| s.input_ids).collect();
-            if !input_ids.is_empty() {
-                out.push(EngineEvent::SteerUpdated {
-                    turn_id: turn_id.to_owned(),
-                    input_ids,
-                    status: SteerStatus::Cancelled {
-                        reason: "turn interrupted before steered prompt finished".into(),
-                    },
-                });
-            }
-        }
-        TurnOutcome::Failed { reason } => {
-            let input_ids: Vec<InputId> = remaining.into_iter().flat_map(|s| s.input_ids).collect();
-            if !input_ids.is_empty() {
-                out.push(EngineEvent::SteerUpdated {
-                    turn_id: turn_id.to_owned(),
-                    input_ids,
-                    status: SteerStatus::Cancelled {
-                        reason: reason.clone(),
-                    },
-                });
-            }
-        }
-    }
-}
+pub(super) use super::turn::emit_remaining_steers;

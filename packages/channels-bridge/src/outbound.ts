@@ -187,6 +187,18 @@ async function verifyDiscordChannelBelongsToGuild(
   }
 }
 
+const DISCORD_INTERACTION_TOKEN_RE = /^[A-Za-z0-9._-]{16,512}$/;
+
+function scrubSecrets(raw: string, secrets: readonly string[]): string {
+  let out = raw;
+  for (const s of secrets) {
+    if (s.length > 0) {
+      out = out.replaceAll(s, "[REDACTED]");
+    }
+  }
+  return out;
+}
+
 export async function handleDiscordOutboundSend(
   request: Request,
   env: Env,
@@ -195,22 +207,128 @@ export async function handleDiscordOutboundSend(
   const identity = await authenticateHostRequest(request, env, runtime);
   rejectBinaryContentType(request);
 
-  const botToken = env.DISCORD_BOT_TOKEN?.trim() ?? "";
-  if (botToken.length === 0) {
-    throw new BridgeError(503, "discord_unconfigured", "DISCORD_BOT_TOKEN is not configured");
-  }
-
   const body = await parseJsonBody<unknown>(request, MAX_OUTBOUND_JSON_BYTES);
   if (!isRecord(body)) {
     throw new BridgeError(400, "invalid_request", "Expected JSON object body");
   }
   rejectBinaryFields(body, DISCORD_BINARY_FIELDS);
 
-  const guildId = readStringField(body, "guildId")?.trim() ?? "";
-  const channelId = readStringField(body, "channelId")?.trim() ?? "";
   const action = readStringField(body, "action")?.trim() || "send_message";
+  const guildId = readStringField(body, "guildId")?.trim() ?? "";
+  const externalScopeId = readStringField(body, "externalScopeId")?.trim() ?? "";
+
+  if (
+    action === "edit_interaction_original" ||
+    action === "send_interaction_followup"
+  ) {
+    const clientId = env.DISCORD_CLIENT_ID?.trim() ?? "";
+    if (clientId.length === 0) {
+      throw new BridgeError(503, "discord_unconfigured", "DISCORD_CLIENT_ID is not configured");
+    }
+    if (guildId.length > 0 && externalScopeId.length > 0 && guildId !== externalScopeId) {
+      throw new BridgeError(400, "invalid_target", "Conflicting guildId and externalScopeId");
+    }
+    const scopeId = externalScopeId.length > 0 ? externalScopeId : guildId;
+    if (scopeId.length === 0) {
+      throw new BridgeError(400, "missing_target", "guildId or externalScopeId is required");
+    }
+    const rawAppId = body["applicationId"];
+    if (rawAppId !== undefined && rawAppId !== null) {
+      if (typeof rawAppId !== "string" || rawAppId.trim() !== clientId) {
+        throw new BridgeError(400, "invalid_application_id", "applicationId does not match configured Discord app");
+      }
+    }
+    const interactionToken = readStringField(body, "interactionToken")?.trim() ?? "";
+    if (
+      !DISCORD_INTERACTION_TOKEN_RE.test(interactionToken) ||
+      interactionToken.includes("..")
+    ) {
+      throw new BridgeError(400, "invalid_interaction_token", "Missing or invalid Discord interaction token");
+    }
+
+    await assertHostOwnsScope(env, "discord", scopeId, identity.accountId, identity.nodeId);
+
+    const content = readStringField(body, "content") ?? "";
+    const payload: Record<string, unknown> = {
+      content,
+      allowed_mentions: isRecord(body["allowedMentions"])
+        ? body["allowedMentions"]
+        : { parse: [] },
+    };
+    if (Array.isArray(body["components"])) {
+      payload["components"] = body["components"];
+    }
+    if (Array.isArray(body["embeds"])) {
+      payload["embeds"] = body["embeds"];
+    }
+    if (action === "send_interaction_followup" && body["ephemeral"] === true) {
+      payload["flags"] = 64;
+    }
+
+    const encodedClient = encodeURIComponent(clientId);
+    const encodedToken = encodeURIComponent(interactionToken);
+    const targetUrl =
+      action === "edit_interaction_original"
+        ? `https://discord.com/api/v10/webhooks/${encodedClient}/${encodedToken}/messages/@original`
+        : `https://discord.com/api/v10/webhooks/${encodedClient}/${encodedToken}`;
+    const method: "PATCH" | "POST" = action === "edit_interaction_original" ? "PATCH" : "POST";
+
+    // Discord interaction webhooks authenticate solely via interactionToken; omit Authorization: Bot.
+    const upstreamResp = await runtime.fetch(targetUrl, {
+      method,
+      headers: {
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (upstreamResp.status === 204) {
+      return jsonResponse({ ok: true });
+    }
+    const text = await upstreamResp.text();
+    let parsed: unknown = null;
+    try {
+      parsed = text.length > 0 ? JSON.parse(text) : null;
+    } catch {
+      parsed = null;
+    }
+    if (!upstreamResp.ok) {
+      const rawDetail = isRecord(parsed)
+        ? readStringField(parsed, "message") ?? "Discord API error"
+        : "Discord API error";
+      const code = isRecord(parsed) && typeof parsed["code"] === "number" ? parsed["code"] : undefined;
+      return jsonResponse(
+        {
+          error: "discord_upstream_error",
+          upstreamStatus: upstreamResp.status,
+          ...(code !== undefined ? { upstreamCode: code } : {}),
+          detail: scrubSecrets(rawDetail, [interactionToken, env.DISCORD_BOT_TOKEN?.trim() ?? ""]),
+        },
+        upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502,
+      );
+    }
+    const msgId = isRecord(parsed) ? readStringField(parsed, "id") : undefined;
+    return jsonResponse({
+      ok: true,
+      ...(msgId !== undefined ? { messageId: msgId } : {}),
+    });
+  }
+
+  const botToken = env.DISCORD_BOT_TOKEN?.trim() ?? "";
+  if (botToken.length === 0) {
+    throw new BridgeError(503, "discord_unconfigured", "DISCORD_BOT_TOKEN is not configured");
+  }
+
+  const channelId = readStringField(body, "channelId")?.trim() ?? "";
   if (guildId.length === 0 || channelId.length === 0) {
     throw new BridgeError(400, "missing_target", "guildId and channelId are required");
+  }
+  if (guildId.startsWith("user:")) {
+    throw new BridgeError(
+      400,
+      "invalid_target",
+      "Channel REST actions require a Discord guildId, not a user DM scope",
+    );
   }
 
   await assertHostOwnsScope(env, "discord", guildId, identity.accountId, identity.nodeId);
@@ -288,11 +406,14 @@ export async function handleDiscordOutboundSend(
     parsed = null;
   }
   if (!upstreamResp.ok) {
+    const rawDetail = isRecord(parsed)
+      ? readStringField(parsed, "message") ?? "Discord API error"
+      : "Discord API error";
     return jsonResponse(
       {
         error: "discord_upstream_error",
         upstreamStatus: upstreamResp.status,
-        detail: isRecord(parsed) ? readStringField(parsed, "message") ?? "Discord API error" : "Discord API error",
+        detail: scrubSecrets(rawDetail, [botToken]),
       },
       upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502,
     );
@@ -419,13 +540,37 @@ export async function handleTelegramOutboundSend(
   const parsed: unknown = await upstreamResp.json().catch(() => null);
   if (!upstreamResp.ok || !isRecord(parsed) || parsed["ok"] !== true) {
     const desc = isRecord(parsed) ? readStringField(parsed, "description") ?? "Telegram API error" : "Telegram API error";
+    const errorCodeRaw = isRecord(parsed) ? parsed["error_code"] : undefined;
+    const errorCode =
+      typeof errorCodeRaw === "number" && Number.isInteger(errorCodeRaw) ? errorCodeRaw : undefined;
+    const paramsObj = isRecord(parsed) && isRecord(parsed["parameters"]) ? parsed["parameters"] : null;
+    const retryAfterRaw = paramsObj !== null ? paramsObj["retry_after"] : undefined;
+    const headerRetryRaw = upstreamResp.headers.get("retry-after")?.trim();
+    const headerRetryNum =
+      headerRetryRaw !== undefined && /^\d+$/.test(headerRetryRaw)
+        ? Number.parseInt(headerRetryRaw, 10)
+        : undefined;
+    const retryAfterSecs =
+      typeof retryAfterRaw === "number" && Number.isFinite(retryAfterRaw) && retryAfterRaw > 0
+        ? Math.ceil(retryAfterRaw)
+        : headerRetryNum !== undefined && headerRetryNum > 0
+          ? headerRetryNum
+          : undefined;
+    const status = upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502;
+    const encodedToken = encodeURIComponent(botToken);
+    const redactedDetail = desc
+      .replaceAll(botToken, "[REDACTED]")
+      .replaceAll(encodedToken, "[REDACTED]");
     return jsonResponse(
       {
         error: "telegram_upstream_error",
         upstreamStatus: upstreamResp.status,
-        detail: desc.replaceAll(botToken, "[REDACTED]"),
+        ...(errorCode !== undefined ? { errorCode } : {}),
+        ...(retryAfterSecs !== undefined ? { retryAfterSecs } : {}),
+        detail: redactedDetail,
       },
-      upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502,
+      status,
+      retryAfterSecs !== undefined ? { "retry-after": String(retryAfterSecs) } : undefined,
     );
   }
 

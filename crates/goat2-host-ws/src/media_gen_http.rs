@@ -255,6 +255,11 @@ fn service_for(state: &MediaGenHttpState) -> Result<MediaGenService, Box<Respons
 }
 
 fn error_response(state: &MediaGenHttpState, headers: &HeaderMap, err: MediaGenError) -> Response {
+    let retry_after_secs = err.retry_after_secs();
+    let retry_after_ms = match &err {
+        MediaGenError::CircuitOpen(open) => Some(open.retry_after_ms),
+        _ => None,
+    };
     let status = match err {
         MediaGenError::InvalidRequest(_)
         | MediaGenError::UnsupportedCapability(_)
@@ -267,22 +272,27 @@ fn error_response(state: &MediaGenHttpState, headers: &HeaderMap, err: MediaGenE
         MediaGenError::SsrfBlocked(_) => StatusCode::FORBIDDEN,
         MediaGenError::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
         MediaGenError::Cancelled(_) => StatusCode::REQUEST_TIMEOUT,
+        MediaGenError::CircuitOpen(_) => StatusCode::SERVICE_UNAVAILABLE,
         MediaGenError::Provider(_) | MediaGenError::Storage(_) => StatusCode::BAD_GATEWAY,
     };
-    finish(
-        state,
-        headers,
-        json_response(
-            status,
-            json!({
-                "error": {
-                    "code": err.code(),
-                    "message": err.safe_message(),
-                    "retryable": err.retryable(),
-                }
-            }),
-        ),
-    )
+    let mut error_body = json!({
+        "code": err.code(),
+        "message": err.safe_message(),
+        "retryable": err.retryable(),
+    });
+    if let Some(ms) = retry_after_ms
+        && let Some(obj) = error_body.as_object_mut()
+    {
+        obj.insert("retryAfterMs".into(), json!(ms));
+    }
+    let mut resp = json_response(status, json!({ "error": error_body }));
+    if let Some(secs) = retry_after_secs
+        && let Ok(val) = axum::http::HeaderValue::from_str(&secs.to_string())
+    {
+        resp.headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, val);
+    }
+    finish(state, headers, resp)
 }
 
 async fn resolve_exec_ctx(
@@ -1079,6 +1089,37 @@ mod tests {
             .find(|p| p["provider"] == "openai")
             .unwrap();
         assert_eq!(openai_del["hasStoredKey"], false);
+    }
+
+    #[tokio::test]
+    async fn circuit_open_error_maps_to_503_with_retry_after_header_and_ms() {
+        let (_tmp, state) = make_state(false);
+        let headers = HeaderMap::new();
+        let resp = error_response(
+            &state,
+            &headers,
+            MediaGenError::CircuitOpen(Box::new(goat2_host_media_gen::ByokCircuitOpen {
+                provider: "openai".into(),
+                state: goat2_contracts::MediaProviderCircuitState::Open,
+                failure_count: 3,
+                retry_after_ms: 42_500,
+                last_error_code: Some("provider_error".into()),
+                last_error_summary: Some("HTTP 503".into()),
+            })),
+        );
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("43")
+        );
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["error"]["code"], "circuit_open");
+        assert_eq!(parsed["error"]["retryAfterMs"], 42_500);
     }
 }
 

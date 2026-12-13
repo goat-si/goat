@@ -213,13 +213,15 @@ pub fn print_table(rows: &[Row]) {
     }
 }
 
-/// Per-message zstd with the shipped peer codec (`peer_ws.zstd/1`: frames of 2 KiB and more, kept
-/// when smaller): what `client_ws.zstd/1` (P14-3) would send for these text frames.
+/// Per-message zstd with the shipped `client_ws.zstd/1` dictionary codec (`Dict`): what a
+/// negotiated client sends/receives for these text frames.
 pub fn projected_ws(texts: &[String]) -> usize {
+    use goat2_host_ws::ws::client_compression::{self, ClientWsZstdMode};
     texts
         .iter()
         .map(|t| {
-            goat2_host_ws::ws::peer::compression::encode(t).map_or(t.len(), |packed| packed.len())
+            client_compression::encode_outbound(t, ClientWsZstdMode::Dict)
+                .map_or(t.len(), |packed| packed.len())
         })
         .sum()
 }

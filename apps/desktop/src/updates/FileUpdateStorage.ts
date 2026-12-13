@@ -1,7 +1,6 @@
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
-import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { DesktopUpdateReleaseNote } from "./releaseNotes.ts";
@@ -9,6 +8,7 @@ import type { ConfirmUpdateWorkspaceResult, DesktopUpdateState } from "./updateM
 import { makeUpdateInstallRecord, type InstallRecordPort } from "./updateInstallRecord.ts";
 import type { PendingUpdate, UpdateStoragePort } from "./UpdateStoragePort.ts";
 import { readWindowsInstallResult, type WindowsInstallResult } from "./windowsUpdateInstaller.ts";
+import { writeFileAtomic } from "./writeFileAtomic.ts";
 
 export type DesktopUpdateInstallPolicy = DesktopUpdateState["installPolicy"];
 
@@ -54,16 +54,7 @@ function getErrnoCode(error: unknown): string | undefined {
 }
 
 async function writeFileAtomically(directory: string, filename: string, content: string): Promise<void> {
-  await mkdir(directory, { recursive: true });
-  const targetPath = join(directory, filename);
-  const tempPath = join(directory, `.${filename}.${process.pid}.${randomUUID()}.tmp`);
-  try {
-    await writeFile(tempPath, content, { encoding: "utf8", mode: 0o600 });
-    await rename(tempPath, targetPath);
-  } catch (error) {
-    await rm(tempPath, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await writeFileAtomic(join(directory, filename), content, { mode: 0o600 });
 }
 
 export class FileUpdateStorage implements UpdateStoragePort {

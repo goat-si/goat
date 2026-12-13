@@ -188,6 +188,22 @@ fn format_human(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput
 
 fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
     match command {
+        Some(CliCommand::ThreadWait(_)) => {
+            let thread_id = value.get("threadId").and_then(Value::as_str).unwrap_or("-");
+            let outcome = value
+                .get("outcome")
+                .and_then(Value::as_str)
+                .unwrap_or("settled");
+            let seq = value.get("lastSeq").and_then(Value::as_u64).unwrap_or(0);
+            let mut out = format!("Thread {thread_id}: {outcome} (seq {seq})");
+            if let Some(answer) = value.get("answer").and_then(Value::as_str)
+                && !answer.is_empty()
+            {
+                out.push('\n');
+                out.push_str(answer);
+            }
+            return out;
+        }
         Some(CliCommand::SettingsGet { key: Some(_) }) => {
             if let (Some(k), Some(v)) =
                 (value.get("key").and_then(Value::as_str), value.get("value"))
@@ -357,6 +373,24 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             ) {
                 return format!("Computer use driver {version} is ready ({source}). {next}");
             }
+        }
+        Some(CliCommand::ComputerUseSnapshot { .. }) => {
+            let sid = value
+                .get("snapshot_id")
+                .or_else(|| value.get("snapshotId"))
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+            let compact = value
+                .get("compact")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let read_only = value
+                .get("readOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            return format!(
+                "Computer use snapshot {sid} (compact={compact}, readOnly={read_only})."
+            );
         }
         Some(CliCommand::Usage { .. }) => {
             if let Some(rendered) = render_usage_human(value) {

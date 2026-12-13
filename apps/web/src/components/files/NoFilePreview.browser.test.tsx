@@ -51,7 +51,8 @@ function paintedText(el: HTMLElement) {
 
 describe("no preview state", () => {
   const cases = [
-    ["archive", () => <BinaryFilePreview src="data:," name="logs.zip" kind="archive" />, "zip"],
+    ["archive", () => <BinaryFilePreview src="data:," name="logs.tar.gz" kind="archive" />, "gz"],
+    ["sqlite", () => <BinaryFilePreview src="data:," name="state.sqlite" kind="sqlite" />, "sqlite"],
     ["office", () => <OfficeFilePreview src="data:," name="report.docx" kind="docx" />, "docx"],
   ] as const;
   for (const theme of ["light", "dark"] as const) {

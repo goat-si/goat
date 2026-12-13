@@ -50,6 +50,7 @@ import { ComposerStatusSheet } from "./composerStatusSheet.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import {
   addComposerFolders,
+  notifyDirectPathPassthrough,
   notifyFileAttachmentsUnavailable,
   splitDroppedComposerFiles,
 } from "./folderDrop.ts";
@@ -334,14 +335,19 @@ export function V1ThreadComposer(props: {
     ? makeWorkspaceFileDropHandlers({
         setDragActive: setIsDragOver,
         addFiles: (files) => {
-          const { workspaceChips, uploadFiles } = splitDroppedComposerFiles({
+          const { workspaceChips, passthroughChips, uploadFiles } = splitDroppedComposerFiles({
             files,
             workspaceCwd: props.workspaceCwd,
             remote: props.folderDropRemote,
+            mode: "drop",
           });
-          if (workspaceChips.length > 0 && props.editorRef?.current) {
+          const allChips = [...workspaceChips, ...passthroughChips];
+          if (allChips.length > 0 && props.editorRef?.current) {
             props.editorRef.current.focusAtEnd();
-            props.editorRef.current.insertChips(workspaceChips);
+            props.editorRef.current.insertChips(allChips);
+            if (passthroughChips.length > 0) {
+              notifyDirectPathPassthrough(passthroughChips.length);
+            }
           }
           const filesToUpload = props.editorRef?.current ? uploadFiles : files;
           if (filesToUpload.length === 0) return;
@@ -414,6 +420,24 @@ export function V1ThreadComposer(props: {
 
   const addComposerAttachments = async (files: File[]) => {
     if (!canAttach || files.length === 0) return false;
+    const editor = props.editorRef?.current;
+    if (editor) {
+      const { passthroughChips, uploadFiles } = splitDroppedComposerFiles({
+        files,
+        workspaceCwd: props.workspaceCwd,
+        remote: props.folderDropRemote,
+        mode: "picker",
+      });
+      if (passthroughChips.length > 0) {
+        editor.focusAtEnd();
+        editor.insertChips(passthroughChips);
+        notifyDirectPathPassthrough(passthroughChips.length);
+      }
+      if (uploadFiles.length > 0) {
+        uploads.add(uploadFiles);
+      }
+      return passthroughChips.length > 0;
+    }
     uploads.add(files);
     return false;
   };

@@ -10,6 +10,9 @@
   "stageMode.railLabel": "План и действия",
   "stageMode.region": "Сцена",
   "stageMode.surfaces": "Живые поверхности",
+  "stageMode.tileLeft": "Закрепить слева",
+  "stageMode.tileRestore": "Восстановить",
+  "stageMode.tileRight": "Закрепить справа",
   "stageMode.yielding": "Ставим агента на паузу…",
   "stageMode.yourDevice": "Ваше устройство — GOAT не выключит"
 }

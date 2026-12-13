@@ -324,6 +324,7 @@ async fn context_record_send_input_persists_folds_and_dedupes() {
         thread_id: thread_id.clone(),
         input_id: followup_id.clone(),
         text: "Edited queue without mention".into(),
+        expected_queue_revision: None,
     })
     .await
     .unwrap();

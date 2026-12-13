@@ -68,7 +68,7 @@ pub(crate) mod bot {
 }
 
 pub(crate) mod control {
-    pub use goat2_host_core::control::*;
+    pub use goat2_host_control_runtime::control::*;
 
     #[cfg(test)]
     mod tests;
@@ -97,7 +97,7 @@ pub(crate) mod screen {
 }
 
 pub(crate) mod worktree {
-    pub use goat2_host_core::worktree::*;
+    pub use goat2_host_worktree_runtime::worktree::*;
 
     #[cfg(test)]
     mod host_mcp_tests;

@@ -37,6 +37,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { DocumentViewerFrame } from "~/docViewer/DocumentViewerFrame";
 import { FileSurfaceLoading } from "./fileSurfaceChrome";
 
 import { useOpenLink } from "~/browser/useOpenLink";
@@ -95,10 +96,10 @@ export const isPdfPreviewFile = (path: string): boolean =>
   /\.pdf$/i.test(path.split(/[?#]/, 1)[0] ?? "");
 
 /**
- * Renders an HTML or PDF document from its URL. HTML runs in a sandboxed frame
- * with an opaque origin, so a page cannot reach the app's session or storage.
- * PDFs are rendered on demand by GOAT's PDF.js viewer without an unsandboxed frame.
- * An agent's HTML render also wears the app theme.
+ * Renders an HTML or PDF document from its URL. A document from disk or an attachment goes to the zero-exfiltration
+ * viewer (DocumentViewerFrame): shown, never run, and nothing it names is fetched. An agent's HTML render runs its own
+ * script in a sandboxed frame with an opaque origin and wears the app theme. PDFs are rendered on demand by GOAT's
+ * PDF.js viewer without an unsandboxed frame.
  */
 export function BrowserDocumentFrame(props: {
   readonly src: string;
@@ -135,19 +136,12 @@ export function BrowserDocumentFrame(props: {
       className="min-h-0 flex-1"
     />
   ) : (
-    <FileDocument key={key} src={props.src} title={props.title} />
-  );
-}
-
-// URL renewals must not discard form input or scroll; a new key mounts a fresh document.
-function FileDocument(props: { readonly src: string; readonly title: string }) {
-  const [src] = useState(props.src);
-  return (
-    <iframe
-      src={src}
+    <DocumentViewerFrame
+      key={key}
+      src={props.src}
       title={props.title}
-      className="min-h-0 flex-1 border-0 bg-white"
-      sandbox="allow-scripts allow-forms allow-popups allow-downloads"
+      threadRef={props.threadRef}
+      onRetry={props.onRetry}
     />
   );
 }

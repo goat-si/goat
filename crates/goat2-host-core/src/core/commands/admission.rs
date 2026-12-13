@@ -300,10 +300,10 @@ pub(super) async fn locked_admission<'a>(
                 .get(&key)
                 .cloned();
             let Some(mut claim) = claim else { break };
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             if let Some(ready) = crate::worktree::wiring::test_hooks::CLAIM_WAIT_READY
                 .lock()
-                .unwrap()
+                .unwrap_or_else(|e| e.into_inner())
                 .remove(&host.inner.opts.data_dir)
             {
                 ready.notify_one();
@@ -814,6 +814,8 @@ pub(super) async fn locked_admission<'a>(
             | Command::MachineJoinInvite { .. }
             // A lease renewal is a fresh lease each time (rule 4 B), never a replay.
             | Command::LanLease { .. }
+            // Queue snapshots must always read live queue items and monotonic queueRevision.
+            | Command::ListQueued { .. }
             );
             // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
             // thread's actor when it admits the input (see [send_with_attachments]).

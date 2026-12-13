@@ -72,6 +72,12 @@ export const ChannelInboundMessage = Schema.Struct({
   intent: Schema.Literals(["message", "report", "answer"]),
   taskId: Schema.optional(ChannelTaskId),
   questionId: Schema.optional(ChannelQuestionId),
+  /**
+   * GOAT bot chat only: the bot this message is addressed to (picked with `@` in the composer). The host delivers it,
+   * as the person's own message, to that bot's chat and answers with that chat as `conversationId`; a bot that cannot
+   * take it (unknown, archived) is refused with `not_found` and `deliverableProblem`, never sent to the current bot.
+   */
+  targetBotId: Schema.optional(BotId),
 });
 export type ChannelInboundMessage = typeof ChannelInboundMessage.Type;
 

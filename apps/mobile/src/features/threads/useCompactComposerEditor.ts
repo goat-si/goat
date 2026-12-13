@@ -80,17 +80,29 @@ export function useCompactComposerEditor(
   const surfaceHeight = useSharedValue(compactRowHeight);
   const targetSurfaceHeight = isExpanded ? height + 52 : compactRowHeight;
   const expansion = useSharedValue(0);
+  // A new line typed into the wide editor shows at once. The iOS editor does not scroll below
+  // four lines, so a delayed or eased growth hides the wrapped line and its caret below the
+  // clipped edge while typing, most visibly as a CJK syllable lands on the next line.
+  const growsInPlace = useEffectEvent(
+    (next: number, previous: number) => isWide && next > previous + 0.5,
+  );
+  const previousHeight = useRef(height);
+  const previousSurfaceHeight = useRef(targetSurfaceHeight);
   // Each value is retimed only when its own destination changes: restarting one that is still on
   // its way starts its easing again from rest, which shows as a hitch.
   useLayoutEffect(() => {
-    if (Platform.OS === "android") {
+    const grows = growsInPlace(height, previousHeight.current);
+    previousHeight.current = height;
+    if (Platform.OS === "android" || grows) {
       animatedHeight.set(height);
       return;
     }
     return afterWrapResolves(() => animatedHeight.set(withTiming(height, TIMING)));
   }, [animatedHeight, height]);
   useLayoutEffect(() => {
-    if (Platform.OS === "android") {
+    const grows = growsInPlace(targetSurfaceHeight, previousSurfaceHeight.current);
+    previousSurfaceHeight.current = targetSurfaceHeight;
+    if (Platform.OS === "android" || grows) {
       surfaceHeight.set(targetSurfaceHeight);
       return;
     }

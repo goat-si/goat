@@ -189,7 +189,9 @@ async fn a_full_peer_stops_and_interrupts_any_thread_under_its_mode_a_worker_doe
 
     let stop = |node: &'static str, id: ThreadId, mode: Option<RuntimeMode>| {
         let (host, access) = (host.clone(), access.clone());
-        async move { handle_remote_stop(&host, &peer(node), caller(), id, mode, Some(&access)).await }
+        async move {
+            handle_remote_stop(&host, &peer(node), caller(), id, mode, Some(&access), None).await
+        }
     };
     // A full peer reaches a thread it did not launch, under its caller's mode.
     assert_eq!(reason(&stop(FULL, low.clone(), mode.clone()).await), "ok");
@@ -353,6 +355,7 @@ async fn the_actor_refuses_a_write_above_the_call_ceiling() {
             client_request_id: "ceiling-1".into(),
             thread_id: high.clone(),
             input_id: goat2_contracts::InputId::new(ids[0].clone()),
+            expected_queue_revision: None,
         },
     );
     let refused = with_call_ceiling(RuntimeMode::AutoAcceptEdits, cancel).await;

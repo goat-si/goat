@@ -94,6 +94,7 @@ export abstract class HostClientForge extends HostClientSettings {
 
   close() {
     this.intentionallyClosed = true;
+    this.discardStreamDrafts();
     this.clearInboxResyncTimer();
     this.clearInboxPartial();
     this.inboxSubId = null;

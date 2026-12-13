@@ -15,7 +15,7 @@ import type {
   ProviderInstanceConfig,
 } from "@goat2/contracts";
 import { ExternalLinkIcon, SearchIcon } from "~/components/solar";
-import { type FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { serverEnvironment } from "../../state/server";
 import { safeHttpUrl } from "../../safeHttpUrl";
@@ -48,7 +48,6 @@ interface AcpRegistrySearchStepProps {
   readonly onPrepared: (agent: AcpRegistrySearchAgent) => void;
   readonly onManualConfiguration: () => void;
   readonly onLocalConfiguration?: () => void;
-  readonly onLoadingChange?: (loading: boolean) => void;
   readonly onPreparingChange?: (preparing: boolean) => void;
 }
 
@@ -70,7 +69,6 @@ export function AcpRegistrySearchStep({
   onPrepared,
   onManualConfiguration,
   onLocalConfiguration,
-  onLoadingChange,
   onPreparingChange,
 }: AcpRegistrySearchStepProps) {
   const imeForm = useImeSafeFormProps();
@@ -155,16 +153,16 @@ export function AcpRegistrySearchStep({
     }
   };
 
+  // A new search keeps the last results listed, dimmed and not addable, until its own arrive: the dialog does not
+  // shrink to a placeholder and grow back while someone types (the wizard panel no longer holds its height).
+  const [shownData, setShownData] = useState(search.data);
+  if (search.data !== null && search.data !== shownData) setShownData(search.data);
+  const data = search.data ?? (search.isPending ? shownData : null);
   const results =
-    search.data?.agents.filter((agent) => !FIRST_CLASS_REGISTRY_AGENT_IDS.has(agent.id)) ?? null;
+    data?.agents.filter((agent) => !FIRST_CLASS_REGISTRY_AGENT_IDS.has(agent.id)) ?? null;
   const isInitialSearch = search.isPending && results === null;
   const isRefreshing = search.isPending && results !== null;
   const resultCount = results?.length ?? 0;
-
-  useLayoutEffect(() => {
-    onLoadingChange?.(search.isPending);
-    return () => onLoadingChange?.(false);
-  }, [onLoadingChange, search.isPending]);
 
   return (
     <section className="grid gap-3" aria-labelledby="acp-registry-search-heading">
@@ -252,13 +250,13 @@ export function AcpRegistrySearchStep({
             <p className="mt-1 text-xs text-muted-foreground">Try a broader search.</p>
           </div>
         ) : (
-          <ScrollArea scrollFade className="max-h-64">
-            <div className="pr-2.5">
+          <ScrollArea scrollFade className={isRefreshing ? "max-h-64 opacity-60" : "max-h-64"}>
+            <div className="pr-2.5" aria-busy={isRefreshing || undefined}>
               {results.map((agent) => (
                 <AcpRegistryAgentRow
                   agent={agent}
                   alreadyAdded={isConfiguredAcpRegistryAgent(providerInstances, agent.id)}
-                  canAdd={canManageProviders && preparingId === null}
+                  canAdd={canManageProviders && preparingId === null && !search.isPending}
                   isPreparing={preparingId === agent.id}
                   key={agent.id}
                   onAdd={handlePrepare}

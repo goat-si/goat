@@ -61,7 +61,7 @@ fn card_json_is_replaced_atomically_with_card_and_fold() {
     let leftovers: Vec<_> = std::fs::read_dir(dir.path().join("threads/t"))
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| n.contains(".tmp-"))
+        .filter(|n| n.contains(".tmp-") || n.ends_with(".tmp"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }

@@ -1256,3 +1256,337 @@ async fn dropped_jobs_release_their_image_slots() {
     queued.abort();
     server.abort();
 }
+
+#[tokio::test]
+async fn byok_circuit_breaker_trips_fails_fast_deprioritizes_auto_and_resets_on_key_update() {
+    use crate::circuit_breaker::{ByokCircuitBreaker, ByokCircuitConfig};
+    use goat2_contracts::MediaProviderCircuitState;
+
+    let (_tmp, data_dir, ws_dir, thread_id, assets) = setup_host_dirs();
+    seed_vault_secret(&data_dir, SECRET_OPENAI_API_KEY, "sk-openai-breaker-test");
+    seed_vault_secret(&data_dir, SECRET_GEMINI_API_KEY, "gm-google-breaker-test");
+
+    let google_hits = Arc::new(AtomicUsize::new(0));
+    let openai_hits = Arc::new(AtomicUsize::new(0));
+    let google_counter = google_hits.clone();
+    let openai_counter = openai_hits.clone();
+    let png_b64 =
+        base64::engine::general_purpose::STANDARD.encode(make_rgba_png(8, 8, [10, 20, 30, 255]));
+    let openai_png = png_b64.clone();
+
+    let app = Router::new()
+        .route(
+            "/v1beta/interactions",
+            post(move || {
+                let counter = google_counter.clone();
+                let data = png_b64.clone();
+                async move {
+                    let hit = counter.fetch_add(1, Ordering::SeqCst);
+                    if hit < 2 {
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            Json(json!({"error": {"message": "upstream unavailable"}})),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(json!({
+                                "id": "inter-img-breaker",
+                                "status": "completed",
+                                "outputs": [{
+                                    "type": "image",
+                                    "mime_type": "image/png",
+                                    "data": data,
+                                }]
+                            })),
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/images/generations",
+            post(move || {
+                let counter = openai_counter.clone();
+                let data = openai_png.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "data": [{ "b64_json": data }]
+                        })),
+                    )
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let endpoints = ProviderEndpoints {
+        openai_base: base_url.clone(),
+        google_base: base_url,
+        download_policy: DownloadPolicy::for_loopback_test(),
+        ..Default::default()
+    };
+    let breaker = ByokCircuitBreaker::new(ByokCircuitConfig {
+        failure_threshold: 2,
+        window: Duration::from_secs(60),
+        cooldown: Duration::from_secs(60),
+        half_open_max_probes: 1,
+        half_open_success_threshold: 1,
+        max_tracked_providers: 16,
+    })
+    .unwrap();
+    let svc = MediaGenService::with_endpoints(assets, data_dir, endpoints, false)
+        .with_circuit_breaker(breaker);
+    let ctx = MediaExecutionContext {
+        thread_id: Some(thread_id),
+        workspace_root: Some(ws_dir),
+        runtime_mode: RuntimeMode::FullAccess,
+        is_plan_mode: false,
+        is_phone_caller: false,
+    };
+
+    let google_args = MediaGenerateImageArgs {
+        prompt: "minimal geometric mark".into(),
+        provider: Some(MediaProviderChoice::Google),
+        model: None,
+        reference_images: vec![],
+        aspect_ratio: None,
+        resolution: None,
+        transparent_background: None,
+        output_format: None,
+        output_path: None,
+        client_request_id: None,
+    };
+
+    // 1. Two upstream 503 failures trip Google's BYOK circuit breaker.
+    let err1 = svc.generate_image(&ctx, &google_args).await.unwrap_err();
+    assert_eq!(err1.code(), "provider_error");
+    let err2 = svc.generate_image(&ctx, &google_args).await.unwrap_err();
+    assert_eq!(err2.code(), "provider_error");
+    assert_eq!(google_hits.load(Ordering::SeqCst), 2);
+
+    // 2. Third explicit Google call fails fast with CircuitOpen and zero extra upstream HTTP hits.
+    let err3 = svc.generate_image(&ctx, &google_args).await.unwrap_err();
+    match err3 {
+        MediaGenError::CircuitOpen(ref open) => {
+            assert_eq!(open.provider, "google");
+            assert_eq!(open.state, MediaProviderCircuitState::Open);
+            assert!(open.retry_after_ms > 0);
+        }
+        other => panic!("expected CircuitOpen, got {other:?}"),
+    }
+    assert_eq!(google_hits.load(Ordering::SeqCst), 2);
+
+    // 3. Operator capabilities_live() exposes circuit.state=Open while keeping ready=true.
+    let caps = svc.capabilities_live().await;
+    let google_status = caps
+        .providers
+        .iter()
+        .find(|p| p.provider == "google")
+        .expect("google provider status");
+    assert!(
+        google_status.ready,
+        "open circuit must not report provider unconfigured"
+    );
+    let circuit = google_status
+        .circuit
+        .as_ref()
+        .expect("circuit telemetry present");
+    assert_eq!(circuit.state, MediaProviderCircuitState::Open);
+    assert!(circuit.retry_after_ms.unwrap_or(0) > 0);
+
+    // 4. Auto route deprioritizes tripped Google and succeeds via healthy OpenAI.
+    let auto_args = MediaGenerateImageArgs {
+        provider: Some(MediaProviderChoice::Auto),
+        ..google_args.clone()
+    };
+    let auto_res = svc
+        .generate_image(&ctx, &auto_args)
+        .await
+        .expect("auto fallback to openai");
+    assert_eq!(auto_res.provider, "openai");
+    assert_eq!(openai_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(google_hits.load(Ordering::SeqCst), 2);
+
+    // 5. Updating the Google API key resets the breaker immediately so the next Google call succeeds.
+    svc.set_provider_api_key("google", "gm-google-rotated-key")
+        .await
+        .expect("rotate google key");
+    let after_reset = svc
+        .generate_image(&ctx, &google_args)
+        .await
+        .expect("google recovers after operator key update");
+    assert_eq!(after_reset.provider, "google");
+    assert_eq!(google_hits.load(Ordering::SeqCst), 3);
+
+    // 6. Deleting a provider API key also resets an open circuit so stale telemetry never lingers.
+    let breaker2 = svc.circuit_snapshot("google");
+    assert_eq!(
+        breaker2.map(|s| s.state),
+        Some(MediaProviderCircuitState::Closed)
+    );
+    // Trip OpenAI manually via breaker reset/delete check on a fresh service instance.
+    let (_tmp2, data_dir2, ws_dir2, thread_id2, assets2) = setup_host_dirs();
+    seed_vault_secret(&data_dir2, SECRET_OPENAI_API_KEY, "sk-bad-vault-key");
+    let breaker_del = ByokCircuitBreaker::new(ByokCircuitConfig {
+        failure_threshold: 1,
+        window: Duration::from_secs(60),
+        cooldown: Duration::from_secs(60),
+        half_open_max_probes: 1,
+        half_open_success_threshold: 1,
+        max_tracked_providers: 16,
+    })
+    .unwrap();
+    let app_401 = Router::new().route(
+        "/v1/images/generations",
+        post(|| async {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": {"message": "invalid api key"}})),
+            )
+        }),
+    );
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url2 = format!("http://{}", listener2.local_addr().unwrap());
+    let server2 = tokio::spawn(async move {
+        let _ = axum::serve(listener2, app_401).await;
+    });
+    let svc_del = MediaGenService::with_endpoints(
+        assets2,
+        data_dir2,
+        ProviderEndpoints {
+            openai_base: base_url2,
+            download_policy: DownloadPolicy::for_loopback_test(),
+            ..Default::default()
+        },
+        false,
+    )
+    .with_circuit_breaker(breaker_del);
+    let ctx2 = MediaExecutionContext {
+        thread_id: Some(thread_id2),
+        workspace_root: Some(ws_dir2),
+        runtime_mode: RuntimeMode::FullAccess,
+        is_plan_mode: false,
+        is_phone_caller: false,
+    };
+    let oa_args = MediaGenerateImageArgs {
+        provider: Some(MediaProviderChoice::OpenAi),
+        model: Some("gpt-image-2.6-sunburst".into()),
+        ..google_args
+    };
+    let _ = svc_del.generate_image(&ctx2, &oa_args).await.unwrap_err();
+    assert_eq!(
+        svc_del.circuit_snapshot("openai").map(|s| s.state),
+        Some(MediaProviderCircuitState::Open)
+    );
+    let caps_after_del = svc_del
+        .delete_provider_api_key("openai")
+        .await
+        .expect("delete provider api key");
+    let oa_status = caps_after_del
+        .providers
+        .iter()
+        .find(|p| p.provider == "openai")
+        .expect("openai status");
+    assert!(
+        oa_status
+            .circuit
+            .as_ref()
+            .is_none_or(|c| c.state == MediaProviderCircuitState::Closed),
+        "delete_provider_api_key must reset open circuit telemetry: {:?}",
+        oa_status.circuit
+    );
+
+    server2.abort();
+    server.abort();
+}
+
+#[tokio::test]
+async fn byok_circuit_breaker_does_not_trip_on_http_400_client_errors() {
+    use crate::circuit_breaker::{ByokCircuitBreaker, ByokCircuitConfig};
+
+    let (_tmp, data_dir, ws_dir, thread_id, assets) = setup_host_dirs();
+    seed_vault_secret(&data_dir, SECRET_OPENAI_API_KEY, "sk-openai-400-test");
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = hits.clone();
+    let app = Router::new().route(
+        "/v1/images/generations",
+        post(move || {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": {"message": "unsupported size parameter"}})),
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let endpoints = ProviderEndpoints {
+        openai_base: base_url,
+        download_policy: DownloadPolicy::for_loopback_test(),
+        ..Default::default()
+    };
+    let breaker = ByokCircuitBreaker::new(ByokCircuitConfig {
+        failure_threshold: 2,
+        window: Duration::from_secs(60),
+        cooldown: Duration::from_secs(60),
+        half_open_max_probes: 1,
+        half_open_success_threshold: 1,
+        max_tracked_providers: 16,
+    })
+    .unwrap();
+    let svc = MediaGenService::with_endpoints(assets, data_dir, endpoints, false)
+        .with_circuit_breaker(breaker);
+    let ctx = MediaExecutionContext {
+        thread_id: Some(thread_id),
+        workspace_root: Some(ws_dir),
+        runtime_mode: RuntimeMode::FullAccess,
+        is_plan_mode: false,
+        is_phone_caller: false,
+    };
+    let args = MediaGenerateImageArgs {
+        prompt: "bad client params".into(),
+        provider: Some(MediaProviderChoice::OpenAi),
+        model: Some("gpt-image-2.6-sunburst".into()),
+        reference_images: vec![],
+        aspect_ratio: None,
+        resolution: None,
+        transparent_background: None,
+        output_format: None,
+        output_path: None,
+        client_request_id: None,
+    };
+
+    for _ in 0..4 {
+        let err = svc.generate_image(&ctx, &args).await.unwrap_err();
+        assert_eq!(
+            err.code(),
+            "invalid_params",
+            "HTTP 400 must stay invalid_params, not trip breaker: {err}"
+        );
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    assert!(
+        svc.circuit_snapshot("openai")
+            .is_none_or(|s| s.failure_count == 0),
+        "client HTTP 400 errors must never increment BYOK failure_count"
+    );
+
+    server.abort();
+}

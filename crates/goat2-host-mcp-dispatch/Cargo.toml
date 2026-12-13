@@ -32,6 +32,8 @@ goat2-host-terminal.workspace = true
 goat2-host-worktree.workspace = true
 goat2-host-mcp-catalog.workspace = true
 goat2-host-ports.workspace = true
+goat2-host-control-runtime.workspace = true
+goat2-host-worktree-runtime.workspace = true
 goat2-host-core.workspace = true
 goat2-host-mcp.workspace = true
 # repo.map: the process-wide repository map service and its cache.
@@ -59,6 +61,9 @@ libc.workspace = true
 goat2-host-bot = { workspace = true, features = ["test-support"] }
 # The same test helpers goat2-host-core's own tests use: these tests moved up with the MCP effects.
 goat2-host-core = { workspace = true, features = ["test-support"] }
+# control::redact_value for the control tests (P16-1 C2.1 moved control/ to this crate's dependency).
+goat2-host-control-runtime = { workspace = true, features = ["test-support"] }
+goat2-host-worktree-runtime = { workspace = true, features = ["test-support"] }
 goat2-host-testkit.workspace = true
 goat2-host-store = { workspace = true, features = ["test-support"] }
 # providers::settings::save_hook for the facade provider tests.
@@ -102,7 +107,6 @@ axum.workspace = true
 uuid.workspace = true
 tracing-subscriber.workspace = true
 goat2-control.workspace = true
-goat2-engine-acp.workspace = true
 goat2-engine-sdk.workspace = true
 goat2-memory.workspace = true
 goat2-host-peer.workspace = true

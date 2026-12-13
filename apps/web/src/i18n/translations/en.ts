@@ -41,6 +41,7 @@ import ns_fleet from "./en/fleet.json";
 import ns_fleetUpdates from "./en/fleetUpdates.json";
 import ns_forge from "./en/forge.json";
 import ns_fork from "./en/fork.json";
+import ns_genui from "./en/genui.json";
 import ns_handoff from "./en/handoff.json";
 import ns_help from "./en/help.json";
 import ns_hostError from "./en/hostError.json";
@@ -177,6 +178,7 @@ const catalog = {
   ...ns_fleetUpdates,
   ...ns_forge,
   ...ns_fork,
+  ...ns_genui,
   ...ns_handoff,
   ...ns_help,
   ...ns_hostError,

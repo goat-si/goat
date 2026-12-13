@@ -1140,18 +1140,6 @@ html[data-glass-solid] {
 }
 
 @layer components {
-  /* AnimatedHeight owns resizing for its contents. Nested collapsibles must
-     expose their final layout immediately, otherwise each animation frame
-     restarts the parent's transition and the dialog trails behind its content. */
-  [data-slot="animated-height"] [data-slot="collapsible-panel"] {
-    height: auto !important;
-    transition: none !important;
-  }
-
-  [data-slot="animated-height"] [data-slot="collapsible-panel"][data-closed] {
-    display: none;
-  }
-
   @keyframes settings-search-target-pulse {
     0%,
     100% {

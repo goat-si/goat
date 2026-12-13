@@ -1,0 +1,8 @@
+{
+  "checkpointId": "turn:1",
+  "dryRun": false,
+  "expectedPlanHash": "1111111111111111111111111111111111111111111111111111111111111111",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "checkpoint_restore"
+}

@@ -43,7 +43,7 @@
   }
 }
 
-[data-goat-reveal-word] {
+[data-goat-reveal-word]:not([data-goat-reveal-settled]) {
   animation: goat-word-reveal var(--goat-motion-reveal-ms) var(--goat-motion-ease-out) both;
 }
 

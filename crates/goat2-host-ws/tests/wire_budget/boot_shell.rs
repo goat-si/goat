@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::data;
 use crate::gate::{self, Row, lossless, same_sha};
-use crate::host::{self, BudgetHost, Frame, bytes, canonical, send, texts, until};
+use crate::host::{self, BudgetHost, Frame, bytes, canonical, send, texts, until, wire_bytes};
 
 fn ws_row(
     id: u32,
@@ -25,7 +25,7 @@ fn ws_row(
         name,
         bucket,
         ring: "B",
-        wire: bytes(frames),
+        wire: wire_bytes(frames),
         decoded: bytes(frames),
         frames: frames.len(),
         projected: gate::projected_ws(&texts(frames)),
@@ -56,7 +56,7 @@ pub async fn boot(rows: &mut Vec<Row>) {
     let (url, server) = host::serve(host.clone(), host::options()).await;
 
     // #1: the cold open's settings frame.
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     send(
         &mut ws,
         json!({"type": "subscribe_settings", "subId": "settings"}),
@@ -77,9 +77,8 @@ pub async fn boot(rows: &mut Vec<Row>) {
         integrity,
     ));
 
-    // #2: a warm reopen (the client holds the settings) gets the whole frame again: there is no
-    // validator on the socket before P14-3.
-    let mut warm_ws = host::connect(&url).await;
+    // #2: a warm reopen (the client holds the settings) gets the whole frame again (compressed via client_ws.zstd/1).
+    let mut warm_ws = host::connect_zstd(&url).await;
     send(
         &mut warm_ws,
         json!({"type": "subscribe_settings", "subId": "settings"}),
@@ -147,7 +146,7 @@ pub async fn boot(rows: &mut Vec<Row>) {
     // #5: the MCP catalog a client gets at boot is settings.mcpServers (12 configured servers).
     let catalog = data::settings(12);
     host.settings.send_replace(catalog.clone());
-    let mut mcp_ws = host::connect(&url).await;
+    let mut mcp_ws = host::connect_zstd(&url).await;
     send(
         &mut mcp_ws,
         json!({"type": "subscribe_settings", "subId": "settings"}),
@@ -342,7 +341,7 @@ pub async fn shell_rows(rows: &mut Vec<Row>) {
     // #6: a 40-thread sidebar.
     let small = shell(40, 3, 0);
     let (url, server) = host::serve(small.host.clone(), host::options()).await;
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     let frames = open_shell(&mut ws).await;
     let integrity = shell_integrity(&frames, &small.host);
     rows.push(ws_row(
@@ -358,7 +357,7 @@ pub async fn shell_rows(rows: &mut Vec<Row>) {
     // #7 and #9: 140 cards, 11 of them running; then 60 s of their progress.
     let big = shell(140, 11, 0);
     let (url, server) = host::serve(big.host.clone(), host::options()).await;
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     let big_frames = open_shell(&mut ws).await;
     let integrity = shell_integrity(&big_frames, &big.host);
     rows.push(ws_row(
@@ -393,16 +392,19 @@ pub async fn shell_rows(rows: &mut Vec<Row>) {
     let integrity = lossless(ok, "140 cards == store", || {
         format!("{} of {} cards", got.len(), store_cards.len())
     });
-    let mut remote = ws_row(
-        27,
-        "pen2-remote-shell-snapshot",
-        "B6",
-        "#7's card frames as the peer cards stream (/mesh/cards) carries them: text, no peer codec on that stream today",
-        &peer,
+    let peer_bytes = bytes(&peer);
+    rows.push(Row {
+        id: 27,
+        name: "pen2-remote-shell-snapshot",
+        bucket: "B6",
+        ring: "C",
+        wire: peer_bytes,
+        decoded: peer_bytes,
+        frames: peer.len(),
+        projected: gate::projected_ws(&texts(&peer)),
         integrity,
-    );
-    remote.ring = "C";
-    rows.push(remote);
+        path: "#7's card frames as the peer cards stream (/mesh/cards) carries them: text, no peer codec on that stream today",
+    });
 
     // Each running thread reports progress every 2 s for 60 s (commentary moves its card's excerpt):
     // 30 card versions each.
@@ -443,7 +445,7 @@ pub async fn shell_rows(rows: &mut Vec<Row>) {
     // #8: 140 live and 60 archived threads; archived cards are not filtered on the wire today.
     let archived = shell(140, 11, 60);
     let (url, server) = host::serve(archived.host.clone(), host::options()).await;
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     let frames = open_shell(&mut ws).await;
     let archived_sent = cards_of(&frames)
         .values()
@@ -472,7 +474,7 @@ pub async fn shell_rows(rows: &mut Vec<Row>) {
     let fleet_host = Arc::new(BudgetHost::new(store));
     *fleet_host.fleet.lock().unwrap() = Some(data::fleet(10));
     let (url, server) = host::serve(fleet_host.clone(), host::options()).await;
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     send(
         &mut ws,
         json!({"type": "subscribe_fleet", "subId": "fleet"}),

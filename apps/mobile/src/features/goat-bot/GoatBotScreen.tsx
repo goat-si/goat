@@ -43,6 +43,7 @@ import {
   Platform,
   Pressable,
   Text,
+  useWindowDimensions,
   View,
 } from "react-native";
 import {
@@ -57,6 +58,10 @@ import { IOS_NAV_BAR_HEIGHT } from "../../lib/layoutMetrics";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useDelayedStatus } from "../../lib/useDelayedStatus";
 import type { FilePreviewSource } from "../../components/FilePreviewModal.types";
+import {
+  MarkdownImageAvailableWidthContext,
+  ThreadMediaVisibleContext,
+} from "../../components/markdown/markdownMediaContext";
 import type { GoatThreadFeedHandle } from "../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx";
 import { part12Flags } from "../../perf/part12Flags";
 import { goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
@@ -73,18 +78,13 @@ const LazyGoatBotNativeFeed = lazy(() =>
 import { GoatBotConnectionSweep } from "./GoatBotConnectionSweep";
 import { MobileProactiveBriefingCard } from "./MobileProactiveBriefingCard";
 import { matchesProactiveBotId, useMobileProactiveState } from "./proactiveClient";
-import { PoolFailoverBanner } from "./pool/PoolFailoverBanner";
+import { PoolFailoverBanner, useHasVisiblePoolFailover } from "./pool/PoolFailoverBanner";
 import { MobileBotChatSwitcher, useMobileBotChatTabs, type MobileBotChatTabRun } from "./MobileBotChatSwitcher";
-import { MobileBotTagBar } from "./MobileBotTagBar";
 import { GoatBotComposerPane, type GoatBotComposerPaneHandle } from "./GoatBotComposerPane";
 import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
-import { useGoatBotDraftOwner } from "./useGoatBotDraftOwner";
 import {
   buildGoatBotFilesReplies,
   goatBotChatItemType,
-  selectActiveRosterBots,
-  selectTopTagBarBots,
-  type GoatBotTagTarget,
 } from "./goatBotAtTag";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
@@ -96,6 +96,7 @@ import { botThreadDetail, openBotThreadAction } from "./goatBotThreadNavigation"
 import { useMobileGoatBotHomeSettings } from "./useMobileGoatBotHomeSettings";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileGoatBotSession } from "./useMobileGoatBotSession";
+import { useGoatBotRecipients } from "./useGoatBotRecipients";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useThreadPullRefresh } from "../../state/use-environment-pull-refresh";
@@ -131,7 +132,10 @@ import {
 import { useGoatBotNewBelow } from "./useGoatBotNewBelow";
 import { useGoatBotEarlierHistory } from "./useGoatBotEarlierHistory";
 import { useGoatBotHistoryControls } from "./useGoatBotHistoryControls";
-import { ThreadFeedLoadEarlierControl } from "../threads/ThreadFeedLoadEarlierControl";
+import {
+  conversationStartLoaded,
+  ThreadFeedLoadEarlierControl,
+} from "../threads/ThreadFeedLoadEarlierControl";
 import { type MobileBotHomeFocus, useGoatBotEventTargets } from "./useGoatBotEventTargets";
 import { goatBotChatRows, goatBotRenderKey } from "./goatBotChatRows";
 import { useDuoBottomBarInset } from "../../native/native-layout-metrics";
@@ -296,17 +300,26 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   }, []);
   const rosterBots = props.rosterBots ?? EMPTY_ROSTER_BOTS;
   const currentBotId = member ? String(member.botId) : String(props.main?.botId ?? MAIN_BOT_ID);
-  const activeRosterBots = useMemo(() => selectActiveRosterBots(rosterBots), [rosterBots]);
-  const topTagBarBots = useMemo(
-    () => selectTopTagBarBots(rosterBots, currentBotId),
-    [rosterBots, currentBotId],
-  );
-  const triggerBots = topTagBarBots.length > 0 ? topTagBarBots : activeRosterBots;
-  const showTopTagBar = taskId === undefined && topTagBarBots.length >= 2;
-  const showChatSwitcher = Boolean(
+  const recipients = useGoatBotRecipients({
+    rosterBots,
+    currentBotId,
+    environmentId: botAvatarEnvironmentId,
+    send: session.onSend,
+    selectDetail,
+  });
+  const triggerBots = recipients.triggerBots;
+  const chatTabsEnabled = Boolean(
     chatBot && chatTabs && (session.chatTabsSupported || chatTabs.supported),
   );
+  const showChatSwitcher = Boolean(chatTabsEnabled && chatTabs && chatTabs.chats.length > 1);
+  const onNewChat = chatTabsEnabled && chatTabs ? chatTabs.open : undefined;
+  const newChatDisabled = Boolean(chatTabs?.busy);
+  const reopenChat =
+    chatTabsEnabled && chatTabs && chatTabs.canReopen
+      ? { disabled: chatTabs.busy, onPress: chatTabs.reopen }
+      : null;
   const proactiveEnvId = member === null && !taskId ? session.historyEnvironmentId : null;
+  const hasPoolFailover = useHasVisiblePoolFailover(proactiveEnvId);
   const proactiveState = useMobileProactiveState(proactiveEnvId);
   const mainBotId = String(props.main?.botId ?? MAIN_BOT_ID);
   const hasUnreadProactiveBriefing =
@@ -323,49 +336,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     member?.state === "deleted" ||
     hasBanner ||
     Boolean(homeError) ||
-    showTopTagBar ||
     showChatSwitcher ||
+    hasPoolFailover ||
     hasUnreadProactiveBriefing;
   const topChromeInset =
     Platform.OS === "android" ? insets.top : hasIosTopChrome ? topInset : 0;
   const feedTopOverlayOffset = Platform.OS === "ios" && !hasIosTopChrome ? topInset : 0;
-  const [taggedBotId, setTaggedBotId] = useState<string | null>(null);
-  useGoatBotDraftOwner(
-    {
-      botId: member?.botId ?? null,
-      taskId: taskId ?? null,
-      environmentId: session.sendEnvironmentId,
-      threadId: session.sendThreadId,
-    },
-    () => setTaggedBotId(null),
-  );
-  const taggedBot = useMemo(
-    () =>
-      !showTopTagBar || taggedBotId === null
-        ? null
-        : (topTagBarBots.find((entry) => entry.botId === taggedBotId) ?? null),
-    [showTopTagBar, topTagBarBots, taggedBotId],
-  );
-  const toggleTagBot = useCallback((botId: string) => {
-    setTaggedBotId((current) => (current === botId ? null : botId));
-  }, []);
-  const pinTagBot = useCallback((botId: string) => {
-    setTaggedBotId(botId);
-  }, []);
-  const clearTaggedBot = useCallback(() => {
-    setTaggedBotId(null);
-  }, []);
-  const switchToBot = useCallback(
-    (target: GoatBotTagTarget) => {
-      setTaggedBotId(null);
-      composerPaneRef.current?.dismiss();
-      selectDetail({
-        name: "GoatBot",
-        params: target.role === "member" ? { botId: target.botId } : {},
-      });
-    },
-    [selectDetail],
-  );
   // The home sheet never opens over a keyboard left up behind it.
   const openHome = useCallback(() => {
     composerPaneRef.current?.dismiss();
@@ -520,8 +496,19 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     controls: historyControls,
     threadKey: sweepStatusKey,
     itemCount: unread.items.length,
+    topInset: feedTopOverlayOffset,
   });
   const earlierHistoryScroll = earlierHistory.onScroll;
+  // While earlier history remains, the top edge keeps loading it; a pull refreshes only once the
+  // conversation's start is loaded.
+  const effectivePullRefresh = conversationStartLoaded(historyControls) ? pullRefresh : null;
+  // Native thread feed lacks scrolling header/top-edge pagination: release to RN once earlier history exists.
+  const hasEarlierHistory =
+    historyControls !== undefined &&
+    (historyControls.hasMoreHistory || historyControls.loading || historyControls.error !== null);
+  if (feedBotNative && hasEarlierHistory && nativeFeedReleasedFor !== sweepStatusKey) {
+    setNativeFeedReleasedFor(sweepStatusKey);
+  }
   // Find in chat: the header button, Cmd+F while the chat is on screen, and the bar over the feed.
   const findKey =
     session.historyEnvironmentId && session.threadId
@@ -550,14 +537,35 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const onSomethingElse = useCallback((target: GoatBotAnswerTarget | null) => {
     composerPaneRef.current?.startAnswering(target);
   }, []);
+  const { onDiscardInput } = session;
+  const onEditFailedInput = useCallback(
+    (key: string, failedText: string) => {
+      if (composerPaneRef.current?.draft(failedText)) {
+        onDiscardInput(key);
+      }
+    },
+    [onDiscardInput],
+  );
   const eventsKey = events.key;
+  const workspaceRoot =
+    session.chatShell?.worktreePath?.trim() ||
+    session.chatShell?.source?.effectiveCwd?.trim() ||
+    (session.chatShell?.projectId?.startsWith("goat2-folder:")
+      ? session.chatShell.projectId.slice("goat2-folder:".length).trim() || null
+      : null);
+  const { width: windowWidth } = useWindowDimensions();
+  const [feedWidth, setFeedWidth] = useState(0);
+  const markdownImageAvailableWidth = Math.max(
+    0,
+    (feedWidth > 0 ? feedWidth : windowWidth) - GOAT_BOT_LIST_PADDING * 2 - 28,
+  );
   // Which replies are still arriving, as a value that changes when that does, never per token.
   const streamingKey = [...session.streamingReplyIds].join("\n");
   const streaming = useMemo(() => new Set(streamingKey.split("\n")), [streamingKey]);
   const focusDivider = unread.focusDivider;
   const listExtraData = useMemo(
-    () => ({ accent, eventsKey, focusDivider, streamingKey }),
-    [accent, eventsKey, focusDivider, streamingKey],
+    () => ({ accent, eventsKey, focusDivider, streamingKey, workspaceRoot }),
+    [accent, eventsKey, focusDivider, streamingKey, workspaceRoot],
   );
   const renderItem = useCallback(
     ({ item }: { item: GoatBotChatItem }) => {
@@ -572,12 +580,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onSend={onAnswer}
           onSomethingElse={onSomethingElse}
           onRetry={session.onRetryInput}
+          onEdit={onEditFailedInput}
           onDiscard={session.onDiscardInput}
           onSelectThread={onSelectThread}
           resolveProposal={session.resolveProposal}
           onOpenEvent={onOpenEvent}
           environmentId={session.historyEnvironmentId}
           threadId={session.threadId}
+          workspaceRoot={workspaceRoot}
           botName={title}
           botEmoji={botEmoji}
           accent={accent}
@@ -596,12 +606,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
       onAnswer,
       onSomethingElse,
       session.onRetryInput,
+      onEditFailedInput,
       session.onDiscardInput,
       onSelectThread,
       onOpenEvent,
       session.resolveProposal,
       session.historyEnvironmentId,
       session.threadId,
+      workspaceRoot,
       title,
       botEmoji,
       accent,
@@ -732,7 +744,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     [measureList],
   );
   const handleFeedLayout = useCallback(
-    (event: LayoutChangeEvent) => measureList({ viewportHeight: event.nativeEvent.layout.height }),
+    (event: LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (width > 0) setFeedWidth(width);
+      measureList({ viewportHeight: height });
+    },
     [measureList],
   );
   const handleFooterLayout = useCallback(
@@ -791,7 +807,12 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // native feed, which shows it instead whenever the chat cannot use the native one (module not linked, rows only
   // the RN list draws).
   const nativeBotFeed = (rnFeed: ReactElement) =>
-    !feedBotNative || !goatBotNativeFeedViewAvailable() || alertOpened || props.attentionRequest !== undefined ? (
+    !feedBotNative ||
+    !goatBotNativeFeedViewAvailable() ||
+    alertOpened ||
+    props.attentionRequest !== undefined ||
+    nativeFeedReleasedFor === sweepStatusKey ||
+    hasEarlierHistory ? (
       rnFeed
     ) : (
       <Suspense fallback={null}>
@@ -842,10 +863,13 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             imageCrop={botAvatarCrop}
             accent={accent}
             onPress={taskId ? undefined : openHome}
+            onNewChat={onNewChat}
+            newChatDisabled={newChatDisabled}
+            trailingItemCount={(reopenChat ? 1 : 0) + (findKey !== null ? 1 : 0)}
             conversation={conversation}
           />
         ) : null}
-        <BotFindHeaderButton findKey={findKey} />
+        <BotFindHeaderButton findKey={findKey} reopenChat={reopenChat} />
         <View style={{ paddingTop: topChromeInset }}>
           <MobileBotWork
             taskId={taskId}
@@ -878,8 +902,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
                 />
               ) : null
             }
-            chipTrailing={<BotFindChipButton findKey={findKey} />}
+            chipTrailing={<BotFindChipButton findKey={findKey} reopenChat={reopenChat} />}
             onBack={canGoBack ? onAndroidBack : undefined}
+            onNewChat={onNewChat}
+            newChatDisabled={newChatDisabled}
             visible={props.visible}
             seen={props.seen ?? props.visible}
             onOpenTask={onSelectTask}
@@ -1002,16 +1028,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
             {homeError}
           </Text>
         ) : null}
-        {showTopTagBar ? (
-          <MobileBotTagBar
-            bots={topTagBarBots}
-            currentBotId={currentBotId}
-            taggedBotId={taggedBot?.botId ?? null}
-            onToggleTag={toggleTagBot}
-            onClearTag={clearTaggedBot}
-            onSwitchBot={switchToBot}
-          />
-        ) : null}
         {chatBot && chatTabs ? <MobileBotChatSwitcher bot={chatBot} tabs={chatTabs} hostSupports={session.chatTabsSupported} /> : null}
         <MobileGoatBotAlertRequest
           requestId={attentionIndex < 0 ? props.attentionRequest : undefined}
@@ -1034,14 +1050,16 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onTouchEnd={onFeedTouchEnd}
           onTouchCancel={onFeedTouchCancel}
         >
-          {nativeBotFeed(
-            <LegendList
+          <ThreadMediaVisibleContext value={props.visible && props.foreground !== false}>
+            <MarkdownImageAvailableWidthContext value={markdownImageAvailableWidth}>
+              {nativeBotFeed(
+                <LegendList
               renderScrollComponent={NativeScrollView}
-              {...(pullRefresh
+              alwaysBounceVertical
+              {...(effectivePullRefresh
                 ? {
-                    refreshing: pullRefresh.refreshing,
-                    onRefresh: pullRefresh.onRefresh,
-                    alwaysBounceVertical: true,
+                    refreshing: effectivePullRefresh.refreshing,
+                    onRefresh: effectivePullRefresh.onRefresh,
                   }
                 : {})}
               // Bot rows hold stateful disclosures, approvals, and media; keep remount-on-reuse explicit to silence LegendList's default warning.
@@ -1084,9 +1102,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
               onLayout={handleFeedLayout}
               ListEmptyComponent={listEmptyComponent}
               ListHeaderComponent={listHeader}
-              ListFooterComponent={listFooterComponent}
-            />,
-          )}
+                  ListFooterComponent={listFooterComponent}
+                />,
+              )}
+            </MarkdownImageAvailableWidthContext>
+          </ThreadMediaVisibleContext>
           {unread.pill !== null ? (
             <View
               pointerEvents="box-none"
@@ -1161,9 +1181,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           taskChips={session.taskChips}
           paddingStyle={composerPaddingStyle}
           triggerBots={triggerBots}
-          taggedBot={taggedBot}
-          onTagBotById={showTopTagBar ? pinTagBot : undefined}
-          onSend={session.onSend}
+          currentBotId={currentBotId}
+          onSend={recipients.sendMessage}
+          onRouted={recipients.openRoutedChat}
           onAnswer={onAnswer}
           turnStop={turnStop.composer}
           onSent={showSent}

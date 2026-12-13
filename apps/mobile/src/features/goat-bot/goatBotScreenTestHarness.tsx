@@ -36,6 +36,7 @@ const screenSession = vi.hoisted(() => ({
   chatTasks: [] as ReadonlyArray<{ readonly key: string }>,
   send: vi.fn((_text: string, _attachments?: unknown) => true),
   answer: vi.fn((_text: string, _taskId?: string, _questionId?: string) => true),
+  discardInput: vi.fn((_key: string) => {}),
   // What the home sheet calls to fill the message box (New routine, a note's change).
   draft: null as null | ((text: string) => boolean),
   // The home sheet's Edit bot, and its report that the sheet has gone.
@@ -272,17 +273,42 @@ vi.mock("../conversation-find/ConversationFind", () => ({
   botConversationFindKey: (environmentId: string, threadId: string) => `bot:${environmentId}:${threadId}`,
 }));
 vi.mock("../conversation-find/BotFindHeaderButton", () => ({
-  BotFindHeaderButton: () => null,
+  BotFindHeaderButton: (props: {
+    reopenChat?: { disabled: boolean; onPress: () => void } | null;
+  }) =>
+    props.reopenChat ? (
+      <button
+        data-testid="goat-bot-header-reopen"
+        aria-label="Reopen closed chat"
+        disabled={props.reopenChat.disabled}
+        onClick={props.reopenChat.onPress}
+      />
+    ) : null,
   BotFindChipButton: () => null,
 }));
 vi.mock("./GoatBotFace", () => ({
   // Android's chip face beside Home.
   GoatBotChipFace: () => null,
-  GoatBotHeaderFace: (props: { title: string; onPress?: () => void }) =>
+  GoatBotHeaderFace: (props: {
+    title: string;
+    onPress?: () => void;
+    onNewChat?: () => void;
+    newChatDisabled?: boolean;
+  }) =>
     props.onPress ? (
-      <button aria-label={`Chip ${props.title}`} onClick={props.onPress}>
-        {props.title}
-      </button>
+      <>
+        <button aria-label={`Chip ${props.title}`} onClick={props.onPress}>
+          {props.title}
+        </button>
+        {props.onNewChat ? (
+          <button
+            data-testid="goat-bot-chat-new"
+            aria-label="New chat"
+            disabled={props.newChatDisabled}
+            onClick={props.onNewChat}
+          />
+        ) : null}
+      </>
     ) : null,
   GoatBotProgressFace: (props: { state: string; inView: boolean }) => (
     <i data-face={`${props.state}:${props.inView}`} />
@@ -804,7 +830,15 @@ vi.mock("./useGoatBotScreenModelPolicy", async (importOriginal) =>
 );
 // What the box suggests for $ / @ / /: none unless a test sets triggers.sources.
 const triggers = vi.hoisted(() => ({ sources: null as GoatBotTriggerSources | null }));
-vi.mock("./useGoatBotTriggerSources", () => ({ useGoatBotTriggerSources: () => triggers.sources }));
+vi.mock("./useGoatBotTriggerSources", () => ({
+  useGoatBotTriggerSources: (input?: { bots?: GoatBotTriggerSources["bots"] }) =>
+    triggers.sources === null
+      ? null
+      : {
+          ...triggers.sources,
+          ...(triggers.sources.bots === undefined && input?.bots ? { bots: input.bots } : {}),
+        },
+}));
 vi.mock("./useMobileGoatBotHomeSettings", () => ({
   useMobileGoatBotHomeSettings: () => ({
     moveTarget: screenSession.moveTarget,
@@ -830,6 +864,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       onSend: screenSession.send,
       onAnswer: screenSession.answer,
       onRetryInput: () => {},
+      onDiscardInput: screenSession.discardInput,
       onRetryAvailability: screenSession.retryAvailability,
       replyingSince: null,
       activity: screenSession.activity,

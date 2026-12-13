@@ -280,6 +280,64 @@ class ComposerImeTest {
       .invoke(theUnsafe, AppContext::class.java) as AppContext
   }
 
+  private fun composerEditor(): SelectionAwareEditText {
+    // GoatComposerEditorView needs a ReactContext; set the editor up the way its init does.
+    val editor = SelectionAwareEditText(RuntimeEnvironment.getApplication())
+    val gutter = composerCaretGutterPx(editor.resources.displayMetrics.density)
+    return editor.apply {
+      // TextView reads its layout params when text changes after a layout pass.
+      layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+      textSize = 16f
+      includeFontPadding = false
+      applyComposerLineBreaking(this)
+      setPadding(gutter, 0, gutter, 0)
+    }
+  }
+
+  private fun SelectionAwareEditText.layOut(width: Int) {
+    measure(
+      View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+      View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+    )
+    layout(0, 0, width, measuredHeight)
+  }
+
+  @Test
+  fun cursorAfterAFullHangulLineStaysInsideTheEditor() {
+    val editor = composerEditor()
+    val line = "가나다라마바사아자차카타파하"
+    editor.setText(line)
+    editor.layOut(4000)
+    // The editor is exactly as wide as the typed line, so the line ends on the border.
+    val width = kotlin.math.ceil(editor.layout.getLineMax(0)).toInt() +
+      editor.totalPaddingLeft + editor.totalPaddingRight
+    editor.layOut(width)
+    assertEquals(1, editor.layout.lineCount)
+
+    val cursorX = editor.totalPaddingLeft + editor.layout.getPrimaryHorizontal(line.length)
+    val cursorWidth = 2f * editor.resources.displayMetrics.density
+    assertTrue("cursor at $cursorX is clipped by a $width px editor", cursorX + cursorWidth <= width)
+  }
+
+  @Test
+  fun hangulWrapsBySyllableAndTheHeightGrowsWhileComposing() {
+    val editor = composerEditor()
+    editor.setText("가 " + "나".repeat(40))
+    editor.layOut(300)
+    // A long word fills the first line instead of moving to the next one whole.
+    assertTrue(editor.layout.getLineEnd(0) > 2)
+
+    editor.setText("가")
+    editor.layOut(300)
+    val oneLine = requireNotNull(resolveLaidOutContentSize(editor.layout)).second
+    val editable = editor.text!!
+    BaseInputConnection.setComposingSpans(editable)
+    editable.append("나".repeat(40))
+    editor.layOut(300)
+    assertTrue(hasActiveComposingSpan(editable))
+    assertTrue(requireNotNull(resolveLaidOutContentSize(editor.layout)).second > oneLine)
+  }
+
   @Test
   fun lineHeightUsesSpAndUpdatesWithContentInsetOnConfigurationChanged() {
     val context = RuntimeEnvironment.getApplication()

@@ -212,7 +212,14 @@ fn open_host_with_id(device_id: &str, name: &str) -> (tempfile::TempDir, Host) {
             UI_TOKEN.into(),
             dir.path().to_string_lossy().into_owned(),
         )
-        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch)),
+        .with_worktree_runtime(std::sync::Arc::new(
+            goat2_host::worktree::WorktreeRuntimeDispatch,
+        ))
+        .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
+        // The remote answers fleet drain, decommission and forget RPCs (server.rs installs it too).
+        .with_control_runtime(std::sync::Arc::new(
+            goat2_host_control_runtime::ControlRuntimeDispatch,
+        )),
         Arc::new(store),
         Arc::new(FakeEngine::new(FakeScript::default())),
         StallRecorder::open(dir.path()).unwrap(),

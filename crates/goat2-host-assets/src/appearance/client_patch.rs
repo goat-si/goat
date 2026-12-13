@@ -9,8 +9,7 @@ use goat2_contracts::{
     MAX_CUSTOM_THEMES, MAX_THEME_COLOR_ROLES,
 };
 
-use crate::appearance::AppearanceStore;
-use crate::appearance::sanitizer;
+use crate::appearance::{AppearanceStore, sanitizer};
 use goat2_host_kit::appearance_review;
 
 /// Theme modes Settings > Appearance offers.

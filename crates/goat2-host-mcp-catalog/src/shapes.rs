@@ -21,6 +21,112 @@ const REF_DEPTH: usize = 8;
 pub const ALLOWED_SHOWN: usize = 32;
 /// Bytes the compact input schema of an `invalid_params` error may take.
 pub const COMPACT_SCHEMA_BUDGET: usize = 1_500;
+/// Maximum byte size for compressed `InvalidParams` self-correction schema hints (`8 KiB`).
+pub const INVALID_PARAMS_SCHEMA_HINT_MAX_BYTES: usize = 8 * 1024;
+
+/// Compressed `InvalidParams` schema hint bounded to at most `8 KiB` (or caller budget).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InvalidParamsSchemaHint {
+    pub schema: Value,
+    pub truncated: bool,
+    pub byte_len: usize,
+}
+
+/// Builds a compressed, deterministically sorted `<= 8 KiB` `inputSchema` hint for
+/// `InvalidParams` self-correction after running bounded `$ref`/security normalization.
+pub fn invalid_params_schema_hint(schema: &Value) -> Option<InvalidParamsSchemaHint> {
+    invalid_params_schema_hint_with_budget(schema, INVALID_PARAMS_SCHEMA_HINT_MAX_BYTES)
+}
+
+/// Builds a compressed `inputSchema` hint bounded to `max_bytes`.
+///
+/// Runs the bounded `$ref`/security pre-pass (`MAX_SCHEMA_DEPTH`, `MAX_SCHEMA_NODES`,
+/// `MAX_SCHEMA_BYTES`, external `$ref`/`$schema` rejection) before compacting so untrusted DAG
+/// schemas cannot exhaust memory. Keys are sorted deterministically, and if even the top-level
+/// property map exceeds `max_bytes`, top-level properties are truncated deterministically to fit.
+pub fn invalid_params_schema_hint_with_budget(
+    schema: &Value,
+    max_bytes: usize,
+) -> Option<InvalidParamsSchemaHint> {
+    if max_bytes < 17 {
+        return None;
+    }
+    let normalized = crate::sanitizer::normalize_bounded_schema_for_hint(
+        schema,
+        crate::sanitizer::SchemaSanitizeOptions::default(),
+    )
+    .ok()?;
+    if let Some((compact, truncated)) = compact_schema(&normalized, max_bytes) {
+        let sorted = crate::sanitizer::sort_json_keys(compact);
+        let byte_len = sorted.to_string().len();
+        if byte_len <= max_bytes {
+            return Some(InvalidParamsSchemaHint {
+                schema: sorted,
+                truncated,
+                byte_len,
+            });
+        }
+    }
+
+    // Fallback: deterministically pack as many top-level property keys as fit within `max_bytes`.
+    let required: Vec<Value> = normalized
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            let mut reqs: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            reqs.sort();
+            reqs.dedup();
+            reqs.into_iter().map(Value::String).collect()
+        })
+        .unwrap_or_default();
+    let mut prop_keys: Vec<String> = normalized
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|props| props.keys().cloned().collect())
+        .unwrap_or_default();
+    prop_keys.sort();
+
+    let mut kept_props = Map::new();
+    let build = |props: &Map<String, Value>, include_required: bool| -> Value {
+        let mut root = Map::new();
+        root.insert("properties".to_owned(), Value::Object(props.clone()));
+        if include_required && !required.is_empty() {
+            root.insert("required".to_owned(), Value::Array(required.clone()));
+        }
+        root.insert("type".to_owned(), json!("object"));
+        crate::sanitizer::sort_json_keys(Value::Object(root))
+    };
+
+    let include_req = build(&kept_props, true).to_string().len() <= max_bytes;
+    for key in prop_keys {
+        kept_props.insert(key.clone(), json!({}));
+        let candidate = build(&kept_props, include_req);
+        if candidate.to_string().len() > max_bytes {
+            kept_props.remove(&key);
+            break;
+        }
+    }
+    let final_schema = build(&kept_props, include_req);
+    let byte_len = final_schema.to_string().len();
+    if byte_len <= max_bytes {
+        return Some(InvalidParamsSchemaHint {
+            schema: final_schema,
+            truncated: true,
+            byte_len,
+        });
+    }
+    let bare = json!({"type": "object"});
+    let bare_len = bare.to_string().len();
+    (bare_len <= max_bytes).then_some(InvalidParamsSchemaHint {
+        schema: bare,
+        truncated: true,
+        byte_len: bare_len,
+    })
+}
 /// Nesting [compact_schema] starts from before it gives up depth to fit its budget.
 const COMPACT_DEPTH: usize = 4;
 /// Keywords [compact_schema] keeps besides the structural ones.

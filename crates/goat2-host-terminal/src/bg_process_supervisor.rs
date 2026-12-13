@@ -132,7 +132,10 @@ async fn record_bytes(
         if guard.1 < MAX_LOG_FILE_BYTES {
             let remaining = (MAX_LOG_FILE_BYTES - guard.1) as usize;
             let to_write = remaining.min(bytes.len());
-            if to_write > 0 && guard.0.write_all(&bytes[..to_write]).await.is_ok() {
+            if to_write > 0
+                && guard.0.write_all(&bytes[..to_write]).await.is_ok()
+                && guard.0.flush().await.is_ok()
+            {
                 guard.1 = guard.1.saturating_add(to_write as u64);
             }
         }

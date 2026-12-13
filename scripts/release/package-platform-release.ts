@@ -11,8 +11,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  asarDistChunks,
   describePreparedCompileCache,
-  desktopDistChunks,
   prepareBundledCompileCache,
   type PreparedCompileCacheResult,
 } from "../../apps/desktop/scripts/prepare-compile-cache.ts";
@@ -784,13 +784,16 @@ export async function packagePlatformRelease(
     let compileCache: PreparedCompileCacheResult | null = null;
     const prepareCompileCache = async (exeName: string): Promise<void> => {
       if (options.compileCache !== "prepare") return;
+      // The chunks the app loads are the ones packed into app.asar (pack-app-asar.ts leaves test files and ._* out).
+      const asar = await asarDistChunks(join(resourcesDir, "app.asar"));
+      if (asar.status !== "chunks") throw new Error(`${desktopFileName}: no lazy chunks to prepare in app.asar (${asar.status === "error" ? asar.message : asar.status})`);
       compileCache = await prepareBundledCompileCache({
         platform: platform === "windows" ? "win32" : "linux",
         arch,
         appPath: appDir,
         exeName,
         versionKey: compileCacheVersionKey(version, shortSha),
-        chunks: await desktopDistChunks(desktopDist),
+        chunks: asar.chunks,
         electronVersion: (await readFile(join(electronDistDir, "version"), "utf8")).trim(),
       });
       process.stdout.write(`${desktopFileName}: ${describePreparedCompileCache(compileCache)}\n`);

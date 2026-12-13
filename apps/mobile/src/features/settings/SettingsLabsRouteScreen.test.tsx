@@ -110,6 +110,13 @@ const SAFE = {
   "mobile.feedBot": "rn",
   "mobile.conversationCache": "off",
 } as const;
+/** Part 12 Cut R4: what a launch with no override runs. */
+const DEFAULTS = {
+  "mobile.clientCore": "rust",
+  "mobile.feedThread": "native",
+  "mobile.feedBot": "native",
+  "mobile.conversationCache": "on",
+} as const;
 type Source = "defaults" | "overrides" | "manual" | "crash-loop" | "storage-error";
 const globals = globalThis as { __GOAT_PART12_LAUNCH__?: unknown };
 
@@ -118,7 +125,8 @@ let root: Root;
 
 /**
  * Fresh modules (labsRecord remembers a lift for the process), the real Part 12 record on a memory KV, and this
- * launch's flags and source as given.
+ * launch's flags and source as given: a killed, crash-loop or storage-error launch runs the safe values, any other the
+ * Cut R4 defaults.
  */
 async function setup(
   options: { readonly launch?: Partial<Record<keyof typeof SAFE, string>>; readonly source?: Source } = {},
@@ -127,7 +135,9 @@ async function setup(
   const store = await import("../../persistence/hot-shell-store");
   const backend = store.createMemoryKvBackend();
   store.resetHotShellStoreForTests(backend);
-  globals.__GOAT_PART12_LAUNCH__ = { flags: { ...SAFE, ...options.launch }, source: options.source ?? "defaults", trace: false };
+  const source = options.source ?? "defaults";
+  const base = source === "defaults" || source === "overrides" ? DEFAULTS : SAFE;
+  globals.__GOAT_PART12_LAUNCH__ = { flags: { ...base, ...options.launch }, source, trace: false };
   const flags = await import("../../perf/part12Flags");
   const { SettingsLabsRouteScreen } = await import("./SettingsLabsRouteScreen");
   const { ConversationCacheSection } = await import("./ConversationCacheSection");
@@ -163,32 +173,37 @@ afterEach(() => {
 });
 
 describe("Settings -> Labs", () => {
-  it("turns the native feeds on and off for the next launch and says when each one runs", async () => {
-    const { backend, flags, SettingsLabsRouteScreen } = await setup({ launch: { "mobile.feedBot": "native" } });
-    flags.setPart12FlagOverride("mobile.feedBot", "native");
+  it("runs every Labs feature by default (Cut R4) and turns each off and back on for the next launch", async () => {
+    const { backend, flags, SettingsLabsRouteScreen } = await setup();
     await render(<SettingsLabsRouteScreen />);
+
+    for (const label of ["Native thread feed", "Native GOAT Bot feed", "Rust client core", "Native conversation cache"]) {
+      expect(switchFor(label)!.getAttribute("aria-checked")).toBe("true");
+      expect(switchFor(label)!.textContent).toContain("Active now.");
+    }
+    expect(button("Reset all Labs features")!.disabled).toBe(true);
 
     const thread = () => switchFor("Native thread feed")!;
     const bot = () => switchFor("Native GOAT Bot feed")!;
-    expect(thread().getAttribute("aria-checked")).toBe("false");
-    expect(thread().textContent).not.toMatch(/Active now|Applies on next launch/);
-    expect(bot().getAttribute("aria-checked")).toBe("true");
-    expect(bot().textContent).toContain("Active now.");
-
     act(() => thread().click());
-    expect(flags.readPart12Record().overrides["mobile.feedThread"]).toBe("native");
-    expect(thread().getAttribute("aria-checked")).toBe("true");
-    expect(thread().textContent).toContain("Applies on next launch.");
+    expect(flags.readPart12Record().overrides["mobile.feedThread"]).toBe("rn");
+    expect(thread().getAttribute("aria-checked")).toBe("false");
+    expect(thread().textContent).toContain("Turns off on next launch.");
+    expect(button("Reset all Labs features")!.disabled).toBe(false);
+
+    // Back on: the default again, stored as no override.
+    act(() => thread().click());
+    expect(flags.readPart12Record().overrides["mobile.feedThread"]).toBeUndefined();
+    expect(thread().textContent).toContain("Active now.");
 
     act(() => bot().click());
-    expect(flags.readPart12Record().overrides["mobile.feedBot"]).toBeUndefined();
+    expect(flags.readPart12Record().overrides["mobile.feedBot"]).toBe("rn");
     expect(bot().textContent).toContain("Turns off on next launch.");
 
     // The next launch reads exactly what the page wrote.
     const next = flags.loadPart12Launch(backend, null);
     expect(next.source).toBe("overrides");
-    expect(next.flags["mobile.feedThread"]).toBe("native");
-    expect(next.flags["mobile.feedBot"]).toBe("rn");
+    expect(next.flags).toEqual({ ...DEFAULTS, "mobile.feedBot": "rn" });
   });
 
   it("offers no switch for what this build cannot run, and lists the built-in improvements without one", async () => {
@@ -219,12 +234,18 @@ describe("Settings -> Labs", () => {
 
     const core = () => switchFor("Rust client core")!;
     expect(core()).not.toBeNull();
-    expect(core().getAttribute("aria-checked")).toBe("false");
+    expect(core().getAttribute("aria-checked")).toBe("true");
+    expect(core().textContent).toContain("Active now.");
 
     act(() => core().click());
-    expect(flags.readPart12Record().overrides["mobile.clientCore"]).toBe("rust");
-    expect(core().getAttribute("aria-checked")).toBe("true");
-    expect(core().textContent).toContain("Applies on next launch.");
+    expect(flags.readPart12Record().overrides["mobile.clientCore"]).toBe("rn");
+    expect(core().getAttribute("aria-checked")).toBe("false");
+    expect(core().textContent).toContain("Turns off on next launch.");
+    expect(flags.loadPart12Launch(backend, null).flags["mobile.clientCore"]).toBe("rn");
+
+    act(() => core().click());
+    expect(flags.readPart12Record().overrides["mobile.clientCore"]).toBeUndefined();
+    expect(core().textContent).toContain("Active now.");
     expect(flags.loadPart12Launch(backend, null).flags["mobile.clientCore"]).toBe("rust");
   });
 
@@ -267,8 +288,12 @@ describe("Settings -> Labs", () => {
     expect(switchFor("Native GOAT Bot feed")!.disabled).toBe(false);
     expect(switchFor("Native GOAT Bot feed")!.textContent).toContain("Applies on next launch.");
 
-    // Turning the last feature off again leaves nothing to come back.
-    act(() => switchFor("Native GOAT Bot feed")!.click());
+    // The Cut R4 defaults come back too; turning every feature off leaves nothing to come back.
+    for (const label of ["Native GOAT Bot feed", "Native thread feed", "Rust client core"]) {
+      expect(notices()).toContain("Labs features turn back on the next time GOAT starts.");
+      act(() => switchFor(label)!.click());
+    }
+    act(() => switchFor("Native conversation cache")!.click());
     expect(notices()).toEqual([]);
   });
 
@@ -287,9 +312,10 @@ describe("Settings -> Labs", () => {
     expect(notices()).toContain(
       "GOAT could not update its Labs settings when it started, so Labs features are off until the next start.",
     );
-    // The record still reads, so the switches still work.
+    // The record still reads, so the switches still work (on by default, so the first press turns it off).
+    expect(switchFor("Native GOAT Bot feed")!.textContent).toContain("Applies on next launch.");
     act(() => switchFor("Native GOAT Bot feed")!.click());
-    expect(storage.flags.readPart12Record().overrides["mobile.feedBot"]).toBe("native");
+    expect(storage.flags.readPart12Record().overrides["mobile.feedBot"]).toBe("rn");
   });
 
   it("locks the switches when the record cannot be read, and reports a write that fails", async () => {
@@ -320,10 +346,10 @@ describe("Settings -> Labs", () => {
     await render(<readOnly.SettingsLabsRouteScreen />);
     act(() => switchFor("Native thread feed")!.click());
     expect(notices()).toContain("Labs settings could not be saved. Try again.");
-    expect(switchFor("Native thread feed")!.getAttribute("aria-checked")).toBe("false");
+    expect(switchFor("Native thread feed")!.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("resets every Labs feature after a confirmation, the kill and the streak included", async () => {
+  it("resets every Labs feature to its default after a confirmation, the kill and the streak included", async () => {
     const { backend, flags, SettingsLabsRouteScreen } = await setup({ source: "crash-loop" });
     await render(<SettingsLabsRouteScreen />);
     // Nothing chosen and nothing killed: nothing to reset.
@@ -331,8 +357,8 @@ describe("Settings -> Labs", () => {
     act(() => root.unmount());
 
     root = createRoot(container);
-    flags.setPart12FlagOverride("mobile.feedThread", "native");
-    flags.setPart12FlagOverride("mobile.conversationCache", "on");
+    flags.setPart12FlagOverride("mobile.feedThread", "rn");
+    flags.setPart12FlagOverride("mobile.conversationCache", "off");
     flags.setPart12TraceAtLaunch(true);
     backend.setStringSync(
       "goat.mobile.part12.v1",
@@ -341,14 +367,21 @@ describe("Settings -> Labs", () => {
     await render(<SettingsLabsRouteScreen />);
     act(() => button("Reset all Labs features")!.click());
     expect(env.confirms).toHaveLength(1);
-    expect(env.confirms[0]).toMatchObject({ title: "Reset all Labs features?", confirmText: "Reset" });
+    expect(env.confirms[0]).toMatchObject({
+      title: "Reset all Labs features?",
+      message: "Every Labs feature goes back to its default the next time GOAT starts.",
+      confirmText: "Reset",
+    });
     expect(flags.readPart12Record().overrides).not.toEqual({});
 
     act(() => env.confirms[0]!.onConfirm());
     expect(flags.readPart12Record()).toEqual({ overrides: {}, killed: null, pendingLaunches: 0, trace: true });
     expect(section("Labs features were turned off")).toBeNull();
     expect(notices()).toEqual([]);
-    expect(switchFor("Native thread feed")!.getAttribute("aria-checked")).toBe("false");
+    // This launch ran safe values; every default comes back at the next one.
+    expect(switchFor("Native thread feed")!.getAttribute("aria-checked")).toBe("true");
+    expect(switchFor("Native thread feed")!.textContent).toContain("Applies on next launch.");
+    expect(switchFor("Native conversation cache")!.getAttribute("aria-checked")).toBe("true");
     expect(button("Reset all Labs features")!.disabled).toBe(true);
   });
 
@@ -368,21 +401,25 @@ describe("Settings -> Labs", () => {
     const storage = container.querySelector("#storage")!;
     const cache = (scope: ParentNode) => switchFor("Native conversation cache", scope)!;
 
-    act(() => cache(labs).click());
-    expect(flags.readPart12Record().overrides["mobile.conversationCache"]).toBe("on");
+    expect(cache(labs).getAttribute("aria-checked")).toBe("true");
     expect(cache(storage).getAttribute("aria-checked")).toBe("true");
+    expect(storage.textContent).toContain("On for this launch.");
+
+    act(() => cache(labs).click());
+    expect(flags.readPart12Record().overrides["mobile.conversationCache"]).toBe("off");
+    expect(cache(storage).getAttribute("aria-checked")).toBe("false");
 
     act(() => cache(storage).click());
     expect(flags.readPart12Record().overrides["mobile.conversationCache"]).toBeUndefined();
-    expect(cache(labs).getAttribute("aria-checked")).toBe("false");
+    expect(cache(labs).getAttribute("aria-checked")).toBe("true");
 
-    // A kill locks both switches.
+    // A kill locks both switches, which keep showing the stored choice.
     act(() => cache(labs).click());
     flags.killPart12Flags();
     act(() => switchFor("Native thread feed", labs)!.click());
     expect(cache(labs).disabled).toBe(true);
     expect(cache(storage).disabled).toBe(true);
-    expect(cache(storage).getAttribute("aria-checked")).toBe("true");
+    expect(cache(storage).getAttribute("aria-checked")).toBe("false");
   });
 
   it("reads entirely in Korean", async () => {

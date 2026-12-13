@@ -266,10 +266,10 @@ async fn active_progress_resets_stall_timeout_and_completes() {
     assert_eq!(result.cwd.as_str(), dest.display().to_string());
 }
 
-/// A bare git found through a relative PATH entry is run by its absolute path, never relative to the pinned
-/// folder posix_spawn changes into first.
+/// A relative PATH entry never supplies git (a cloned checkout could plant one there); the same folder
+/// named absolutely does, and the git found is run by its absolute path.
 #[test]
-fn a_bare_git_on_a_relative_path_entry_resolves_from_the_host_cwd() {
+fn a_bare_git_on_a_relative_path_entry_is_never_resolved() {
     let cwd = std::env::current_dir().unwrap();
     let dir = tempfile::tempdir_in(&cwd).unwrap();
     let git = dir.path().join("git");
@@ -289,7 +289,15 @@ fn a_bare_git_on_a_relative_path_entry_resolves_from_the_host_cwd() {
     let mut path_var = std::ffi::OsString::from("/nonexistent-dir:");
     path_var.push(&relative);
     assert_eq!(
-        resolve_git(Path::new("git"), Some(path_var)).unwrap(),
+        resolve_git(Path::new("git"), Some(path_var))
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+    let mut absolute_var = std::ffi::OsString::from("/nonexistent-dir:");
+    absolute_var.push(dir.path());
+    assert_eq!(
+        resolve_git(Path::new("git"), Some(absolute_var)).unwrap(),
         vec![git]
     );
     let missing = resolve_git(Path::new("git"), Some("/nonexistent-dir".into()));
