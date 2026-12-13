@@ -6,6 +6,8 @@ import { ThreadFeedNativeAdapter, nativeLandingIndex } from "./ThreadFeedNativeA
 
 const state = vi.hoisted(() => ({
   linked: true,
+  accepted: null as null | ((rows: { id: string }[]) => void),
+  measure: null as null | ((event: unknown) => void),
   props: {} as Record<string, unknown>,
   prepare: vi.fn(async () => ({ rowId: "old", top: 32 })),
   rows: [{ id: "old", kind: "assistant" }],
@@ -15,7 +17,10 @@ vi.mock("expo", () => ({ requireOptionalNativeModule: () => ({ historyRevision: 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Keyboard: { addListener: () => ({ remove: () => undefined }) },
-  View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  View: ({ children, onLayout, style }: { children: ReactNode; onLayout?: (event: unknown) => void; style?: { position: string } }) => {
+    if (style?.position === "absolute" && onLayout) state.measure = onLayout;
+    return <div>{children}</div>;
+  },
 }));
 vi.mock("@react-navigation/elements", async () => ({ HeaderHeightContext: (await import("react")).createContext(77) }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
@@ -73,7 +78,10 @@ vi.mock("./ThreadFeedLoadEarlierControl", () => ({
   ThreadFeedLoadEarlierControl: ({ onLoadEarlier }: { onLoadEarlier: () => void }) => <button onClick={onLoadEarlier}>Earlier</button>,
 }));
 vi.mock("./threadFeedNativeRowMapper", () => ({
-  createNativeFeedSender: () => ({ dispose: () => undefined, submit: () => undefined }),
+  createNativeFeedSender: ({ onAccepted }: { onAccepted: typeof state.accepted }) => {
+    state.accepted = onAccepted;
+    return { dispose: () => undefined, submit: () => undefined };
+  },
   mapThreadFeedRows: () => state.rows,
   overlayLiveTexts: () => state.rows,
   nativeThreadFeedBlocker: () => state.blocker,
@@ -104,7 +112,11 @@ it("keeps native paging mounted, unpins manual loads and hands the visible ancho
     await render();
     expect(onFallback).not.toHaveBeenCalled();
     expect(element.textContent).toContain("Native feed");
-    expect(state.props.contentInsetTop).toBeGreaterThanOrEqual(77);
+    await act(async () => {
+      state.measure!({ nativeEvent: { layout: { height: 55 } } });
+      state.accepted!(state.rows);
+    });
+    expect(state.props.contentInsetTop).toBe(132);
     await emit("position");
     expect(onLoadEarlier).not.toHaveBeenCalled();
     await act(async () => element.querySelector("button")!.click());
@@ -120,7 +132,12 @@ it("keeps native paging mounted, unpins manual loads and hands the visible ancho
     expect(onLoadEarlier).toHaveBeenCalledTimes(2);
     await emit("refresh");
     expect(onRefresh).not.toHaveBeenCalled();
+    state.rows = [{ id: "earlier", kind: "assistant" }, ...state.rows];
     await render(false);
+    // UIKit clamps the old offset if the header disappears before the async prepend.
+    expect(state.props.contentInsetTop).toBe(132);
+    await act(async () => state.accepted!(state.rows));
+    expect(state.props.contentInsetTop).toBe(77);
     await emit("refresh");
     expect(onRefresh).toHaveBeenCalledOnce();
     state.blocker = "attachments";
@@ -132,6 +149,7 @@ it("keeps native paging mounted, unpins manual loads and hands the visible ancho
     await render();
     expect(onFallback).toHaveBeenLastCalledWith("history", undefined);
   } finally {
+    state.rows = [{ id: "old", kind: "assistant" }];
     state.linked = true;
     await act(async () => root.unmount());
     state.blocker = null;

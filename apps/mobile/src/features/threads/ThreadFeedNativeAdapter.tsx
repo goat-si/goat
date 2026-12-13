@@ -314,7 +314,6 @@ export function ThreadFeedNativeAdapter({
   const readingAnchor = useRef<NativeReadingAnchor | undefined>(undefined);
   const preparing = useRef(false);
   const paging = history && (history.hasMoreHistory || history.loading || history.error !== null);
-  const refresh = paging ? null : props.pullRefresh;
 
   const blocker =
     props.worktreeSetup || props.worktreeSetupDetails || props.preparingWorktree
@@ -431,6 +430,11 @@ export function ThreadFeedNativeAdapter({
   const view = useRef<GoatThreadFeedHandle>(null);
   const senderRef = useRef<NativeFeedSender | null>(null);
   const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(new Set());
+  // Keep the old inset until the last prepend reaches native. Removing it in
+  // the React commit would clamp UIKit to the old first row before the batch.
+  const awaitingPage = controlHeight > 0 && rows[0] !== undefined && !heldIds.has(rows[0].id);
+  const reserveControl = paging || awaitingPage;
+  const refresh = reserveControl ? null : props.pullRefresh;
   // One sender per mounted native view: a remount starts again from revision 0 with a resetWindow.
   useEffect(() => {
     if (!showNative) return;
@@ -614,7 +618,7 @@ export function ThreadFeedNativeAdapter({
           ref={view}
           style={{ flex: 1 }}
           theme={themeResult.theme}
-          contentInsetTop={top + (paging ? controlHeight : 0)}
+          contentInsetTop={top + (reserveControl ? controlHeight : 0)}
           {...(canPage ? {
             historyMode: paging ? "earlier" : refresh ? (refresh.refreshing ? "refreshing" : "refresh") : "none",
             onHistoryEdge: ({ nativeEvent }) => {
@@ -651,7 +655,10 @@ export function ThreadFeedNativeAdapter({
         {paging && history ? (
           <View
             style={{ position: "absolute", top, left: sideLeft, right: sideRight, opacity: atStart ? 1 : 0 }}
-            onLayout={(event: LayoutChangeEvent) => setControlHeight(event.nativeEvent.layout.height)}
+            onLayout={(event: LayoutChangeEvent) => {
+              const height = event.nativeEvent.layout.height;
+              if (height > 0) setControlHeight(height);
+            }}
             pointerEvents={atStart ? "box-none" : "none"}
             accessibilityElementsHidden={!atStart}
             importantForAccessibility={atStart ? "auto" : "no-hide-descendants"}

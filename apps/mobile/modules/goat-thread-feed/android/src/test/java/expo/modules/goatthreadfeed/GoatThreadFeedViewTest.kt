@@ -356,5 +356,8 @@ class GoatThreadFeedViewTest {
     checkTop(101)
     send(2, """{"op":"resetWindow","rows":[${rows("c", 4)},${rows("b", 10)},${rows("a", 30)}]}""")
     checkTop(202)
+    feed.setContentInsets(top = 0)
+    relayout(feed)
+    checkTop(202)
   }
 }

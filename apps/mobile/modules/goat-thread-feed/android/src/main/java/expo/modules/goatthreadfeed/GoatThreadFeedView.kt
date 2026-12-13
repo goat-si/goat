@@ -198,9 +198,13 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun setContentInsets(top: Int? = null, bottom: Int? = null) {
+    // The last page removes the control. RecyclerView can otherwise shift
+    // the visible children again while settling its new padding.
+    val held = if (!anchor.pinned && top != null && top != list.paddingTop) visibleAnchor() else null
     list.setPadding(sidePadding(paddingLeftPx), top ?: list.paddingTop, sidePadding(paddingRightPx), bottom ?: list.paddingBottom)
     val result = anchor.insetChanged(list.computeVerticalScrollRange().toDouble(), list.computeVerticalScrollExtent().toDouble())
     if (result.target != null) scrollToEnd()
+    else if (held != null) model.position(held.first)?.let { layout.scrollToPositionWithOffset(it, held.second - list.paddingTop) }
     result.emit?.let { onScrollPositionChange(mapOf("pinned" to it.pinned, "nearBottom" to it.nearBottom)) }
   }
 
