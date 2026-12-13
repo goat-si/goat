@@ -5,6 +5,7 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct Script {
     sent: Mutex<Vec<Value>>,
+    metadata: Value,
     refusals: Vec<&'static str>,
 }
 
@@ -19,8 +20,12 @@ impl ObserveDriver for Script {
         let mut sent = self.sent.lock().unwrap();
         sent.push(args);
         if let Some(code) = self.refusals.get(sent.len() - 1) {
+            let mut payload = json!({"code":code});
+            if let Some(fields) = self.metadata.as_object() {
+                payload.as_object_mut().unwrap().extend(fields.clone());
+            }
             return Ok(EnvelopeReply {
-                envelope: json!({"status":"settled","result":{"isError":true,"structuredContent":{"code":code}}}),
+                envelope: json!({"status":"settled","result":{"isError":true,"structuredContent":payload}}),
                 images: vec![],
             });
         }
@@ -152,26 +157,43 @@ async fn refusal_is_final_after_retry_and_non_schema_errors_never_retry() {
 #[cfg(windows)]
 #[tokio::test]
 async fn unsupported_tree_preserves_bounds_without_capturing_or_reusing_refs() {
-    let mut bound = electron();
-    let bounds = Some(super::super::frames::Rect {
-        x: -400.,
-        y: 50.,
-        w: 400.,
-        h: 300.,
-    });
-    bound.window_bounds = bounds;
-    bound.observation_id = Some("old".into());
+    for metadata in [
+        Value::Null,
+        json!({"pid":42,"window_id":7,"window_bounds":{"x":0,"y":0,"width":1,"height":1}}),
+    ] {
+        let mut bound = electron();
+        let bounds = Some(super::super::frames::Rect {
+            x: -400.,
+            y: 50.,
+            w: 400.,
+            h: 300.,
+        });
+        bound.window_bounds = bounds;
+        bound.observation_id = Some("old".into());
+        let script = Script {
+            refusals: vec!["unsupported"],
+            metadata,
+            ..Default::default()
+        };
+        let err = read(&script, &mut bound, false, false).await.unwrap_err();
+        let public = crate::cua::engine::app_error(&err.error);
+        assert_eq!(public.code(), "unsupported");
+        assert!(public.next_step().unwrap().contains("app.screenshot()"));
+        assert_eq!(bound.window_bounds, bounds);
+        assert!(bound.observation_id.is_none());
+        assert!(!err.evict_target);
+        assert_eq!(script.sent.lock().unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn possible_commit_marker_prevents_schema_retry() {
     let script = Script {
-        refusals: vec!["unsupported"],
+        refusals: vec!["invalid_arguments"],
+        metadata: json!({"effect":"refused","safety":{"possibleCommit":true}}),
         ..Default::default()
     };
-    let err = read(&script, &mut bound, false, false).await.unwrap_err();
-    let public = crate::cua::engine::app_error(&err.error);
-    assert_eq!(public.code(), "unsupported");
-    assert!(public.next_step().unwrap().contains("app.screenshot()"));
-    assert_eq!(bound.window_bounds, bounds);
-    assert!(bound.observation_id.is_none());
-    assert!(!err.evict_target);
+    assert!(read(&script, &mut electron(), true, true).await.is_err());
     assert_eq!(script.sent.lock().unwrap().len(), 1);
 }
 
@@ -181,4 +203,20 @@ fn encoding_downgrade_removes_all_three_options_once() {
     assert!(super::super::bound::strip_screenshot_options(&mut args));
     assert_eq!(args, json!({"pid":42,"window_id":7}));
     assert!(!super::super::bound::strip_screenshot_options(&mut args));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn unsupported_manifest_denial_requests_admission_instead_of_a_capture() {
+    let script = Script {
+        refusals: vec!["bounded_resource_outside_manifest"],
+        ..Default::default()
+    };
+    let err = read(&script, &mut electron(), false, false)
+        .await
+        .unwrap_err();
+    let public = crate::cua::engine::app_error(&err.error);
+    assert_eq!(public.code(), "unsupported");
+    assert!(public.next_step().unwrap().contains("admission"));
+    assert_eq!(script.sent.lock().unwrap().len(), 1);
 }

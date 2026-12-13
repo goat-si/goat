@@ -102,7 +102,15 @@ async fn windows_restart_failed_probe_is_not_reused_by_the_next_full_check() {
         helper: None,
     };
     let engine = CuaAppEngine::new(Some(launch.clone()), Some(launch), Arc::new(Desk::default()));
-    let result = engine.readiness_waiting(crate::cua::status::ProbeWait::Full).await;
-    assert!(matches!(result, AppReadiness::NotReady { code: "computer_use_unavailable", .. }));
+    let result = engine
+        .readiness_waiting(crate::cua::status::ProbeWait::Full)
+        .await;
+    assert!(matches!(
+        result,
+        AppReadiness::NotReady {
+            code: "computer_use_unavailable",
+            ..
+        }
+    ));
     assert!(engine.ready.lock().unwrap().is_none());
 }
