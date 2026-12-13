@@ -342,12 +342,13 @@ impl SyncDb {
                 serde_json::from_str::<MemoryVersionVector>(&ack_json).unwrap_or_default();
             let peer_snap = snap_flag != 0 || ack_vec.is_behind(&floor);
             let pending_ops = self.count_pending_ops_for(&ack_vec)?;
-            let state = if !sync_enabled {
+            let parsed_state = str_to_peer_state(&state_str);
+            let state = if !sync_enabled || parsed_state == MemorySyncPeerState::Disabled {
                 MemorySyncPeerState::Disabled
             } else if peer_snap {
                 MemorySyncPeerState::SnapshotRequired
             } else {
-                str_to_peer_state(&state_str)
+                parsed_state
             };
             peers.push(MemorySyncPeerStatus {
                 device_id,

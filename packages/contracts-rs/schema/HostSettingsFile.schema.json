@@ -292,8 +292,8 @@
           "type": "boolean"
         },
         "memorySyncEnabled": {
-          "default": false,
-          "description": "Whether multi-device memory sync over Pen is enabled on this host (default false).",
+          "default": true,
+          "description": "Whether multi-device memory sync over Pen is enabled on this host (default true).",
           "type": "boolean"
         },
         "newWorktreesStartFromOrigin": {

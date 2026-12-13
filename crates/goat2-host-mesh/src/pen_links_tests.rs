@@ -4452,3 +4452,100 @@ async fn sync_memory_all_records_offline_and_dial_errors_without_swallowing() {
     pen.stop();
     memory.shutdown();
 }
+
+#[tokio::test]
+async fn sync_memory_peer_distinguishes_remote_disabled_from_unauthorized_403() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct Http403Transport;
+    impl PeerTransport for Http403Transport {
+        fn open(&self, target: ServiceTarget) -> TransportFuture {
+            Box::pin(async move {
+                let (client_io, mut server_io) = tokio::io::duplex(4096);
+                let is_disabled = target.node_id == A;
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = server_io.read(&mut buf).await;
+                    let resp = if is_disabled {
+                        "HTTP/1.1 403 Forbidden\r\nx-goat2-memory-sync-reason: disabled\r\ncontent-length: 20\r\n\r\nmemory_sync_disabled"
+                    } else {
+                        "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n"
+                    };
+                    let _ = server_io.write_all(resp.as_bytes()).await;
+                    let _ = server_io.shutdown().await;
+                });
+                Ok(crate::ws::peer::peer_io(Vec::new(), client_io))
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let memory =
+        crate::memory::MemoryService::open(dir.path().to_path_buf(), "local-device", true, true)
+            .unwrap();
+
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings.check_and_bind("peer-disabled", A, T).unwrap();
+    bindings.check_and_bind("peer-forbidden", B, T).unwrap();
+
+    let access = crate::ws::peer::PeerAccess::new("self-node");
+    access.set_members([A.to_owned(), B.to_owned()].into_iter().collect());
+    access.set_member_role(A, crate::ws::peer::PeerRole::Peer);
+    access.set_member_role(B, crate::ws::peer::PeerRole::Peer);
+
+    let pen = PenLinks::with_transport(
+        Arc::new(Http403Transport),
+        "self-node".into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen.set_peer_access(access);
+    let mut disabled_member = member(A);
+    disabled_member.online = true;
+    let mut forbidden_member = member(B);
+    forbidden_member.online = true;
+    pen.sync(&[disabled_member, forbidden_member]);
+
+    let outcomes = pen.sync_memory_all(&memory, None).await;
+    assert_eq!(outcomes.len(), 2);
+
+    let status = memory.refresh_status_now().await.unwrap();
+    let disabled_peer = status
+        .sync
+        .peers
+        .iter()
+        .find(|p| p.device_id == "peer-disabled")
+        .expect("disabled peer recorded");
+    assert_eq!(
+        disabled_peer.state,
+        goat2_contracts::MemorySyncPeerState::Disabled
+    );
+    assert_eq!(
+        disabled_peer.last_error.as_deref(),
+        Some("Remote machine has Memory Sync disabled")
+    );
+
+    let forbidden_peer = status
+        .sync
+        .peers
+        .iter()
+        .find(|p| p.device_id == "peer-forbidden")
+        .expect("forbidden peer recorded");
+    assert_eq!(
+        forbidden_peer.state,
+        goat2_contracts::MemorySyncPeerState::Error
+    );
+    assert!(
+        forbidden_peer
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("HTTP 403")),
+        "expected HTTP 403 error, got {:?}",
+        forbidden_peer.last_error
+    );
+
+    pen.stop();
+    memory.shutdown();
+}

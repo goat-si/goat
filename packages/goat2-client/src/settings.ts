@@ -80,7 +80,7 @@ const defaults = {
   cursorNameLabel: "minimal",
   cursorWindowBorder: true,
   memoryEnabled: true,
-  memorySyncEnabled: false,
+  memorySyncEnabled: true,
   memoryEpisodicRetention: "90d",
   memoryDreamEnabled: true,
   memoryDreamRequireL1Approval: true,

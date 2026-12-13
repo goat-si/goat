@@ -280,6 +280,22 @@ describe("deriveStorageMeters, peers, index state, and jargon guard", () => {
     expect(rows[3]?.syncSummary).toBe("5 changes pending");
     expect(rows[5]?.errorText).toBe("Sync was declined by this device.");
 
+    const remoteDisabledRows = derivePeerRows([
+      {
+        deviceId: "dev-off",
+        nodeId: "node-off",
+        name: "Work Mac",
+        state: "disabled",
+        lastSeenAt: "2026-12-01T14:30:00Z",
+        pendingOps: 3,
+        snapshotNeeded: true,
+        lastError: "Remote machine has Memory Sync disabled",
+      },
+    ]);
+    expect(remoteDisabledRows[0]?.tone).toBe("muted");
+    expect(remoteDisabledRows[0]?.syncSummary).toBe("Remote machine has Memory Sync disabled");
+    expect(remoteDisabledRows[0]?.errorText).toBeNull();
+
     expect(describeIndexState("ready")).toEqual({
       label: "Ready",
       isBuilding: false,
