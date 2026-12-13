@@ -265,7 +265,14 @@ export function LiveVoiceOrbCanvas({
   active = true,
 }: LiveVoiceOrbCanvasProps) {
   const stateRef = useLatestRef({ visualState, muted, size, active });
-  const controllerRef = useRef<{ sync: () => void } | null>(null);
+  const controllerRef = useRef<{
+    sync: (next: {
+      readonly visualState: LiveVoiceOrbVisualState;
+      readonly muted: boolean;
+      readonly active: boolean;
+      readonly size: number;
+    }) => void;
+  } | null>(null);
 
   // Stable React 19 ref callback (created once via lazy useState initializer) so parent
   // 1Hz timer or caption renders never tear down or restart the canvas rAF loop.
@@ -297,6 +304,12 @@ export function LiveVoiceOrbCanvas({
     let rafId: number | null = null;
     let smoothedEnergy = 0.16;
     const startMs = performance.now();
+    let lastSynced: {
+      readonly visualState: LiveVoiceOrbVisualState;
+      readonly muted: boolean;
+      readonly active: boolean;
+      readonly size: number;
+    } | null = null;
 
     const renderOnce = (nowMs: number) => {
       const cur = stateRef.current;
@@ -343,7 +356,22 @@ export function LiveVoiceOrbCanvas({
       }
     };
 
-    controllerRef.current = { sync: syncLoop };
+    controllerRef.current = {
+      sync: (next) => {
+        if (
+          lastSynced !== null &&
+          lastSynced.visualState === next.visualState &&
+          lastSynced.muted === next.muted &&
+          lastSynced.active === next.active &&
+          lastSynced.size === next.size
+        ) {
+          return;
+        }
+        lastSynced = next;
+        syncLoop();
+      },
+    };
+    lastSynced = { ...stateRef.current };
     syncLoop();
     const onVisibility = () => syncLoop();
     document.addEventListener("visibilitychange", onVisibility);
@@ -357,15 +385,12 @@ export function LiveVoiceOrbCanvas({
     };
   });
 
-  // Post-commit state sync (no cleanup returned): redraws reduced-motion frames and resumes
-  // animation on active=false -> true (e.g. Retry) without resetting startMs or smoothedEnergy.
+  // Post-commit state sync (no cleanup returned): passes live visual props as runtime data
+  // so React Compiler memoizes strictly on [visualState, muted, active, size] — redrawing
+  // reduced-motion frames and restarting rAF on Retry without resetting startMs/smoothedEnergy.
   const syncVisualProps = (node: HTMLSpanElement | null) => {
     if (!node) return;
-    void visualState;
-    void muted;
-    void active;
-    void size;
-    controllerRef.current?.sync();
+    controllerRef.current?.sync({ visualState, muted, active, size });
   };
 
   return (

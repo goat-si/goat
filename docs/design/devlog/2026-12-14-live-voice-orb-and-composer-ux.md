@@ -87,11 +87,15 @@ Both independent C-Gate reviewers audited `a01a7595460` (`0 P0`, `9 P1` combined
 - **Host robustness (`realtime/mod.rs`, `realtime/ws.rs`)**: Charged `context_updates` quota only after `try_send` succeeds, aborted timed-out `bridge_task` via `abort_handle.abort()`, and raced `wait_for_cancel` around STT awaits.
 - **UX & keyboard polish (`LiveVoiceOrbHost.tsx`, `liveVoiceByokChannel.ts`, `ComposerVoiceControl.tsx`)**: Docked Expanded stage when opening Voice settings, enabled IME-guarded `Enter`/`Space`/click-to-expand on the Docked drag handle, re-clamped dock height when confirmation card opens, skipped `response.create` after `stay_silent`/`end_call`, kept Escape active in `error` state (cleaning up on dismiss), and guarded Dictation with `effectiveDisabled`.
 
+- **Round 2 compiled React Compiler verification (`LiveVoiceOrbHost-BwC6nXAZ.js`)**:
+  - Reviewer A (`codex/gpt-6.1-terra`, `xhigh`) returned **PASS** (`0 P0 / 0 P1`) on `c65770a931a`.
+  - Reviewer B (`antigravity/gemini-4-neon`, `high`) verified 4/6 P1s + all P2s passed and caught that React Compiler dead-code-eliminated `void` dependency statements in `syncVisualProps` and `scrollCaptionsToEnd`. Replaced both with real runtime data flow (`controllerRef.current?.sync({ visualState, muted, active, size })` with change-guard and `lastScrolledTailRef.current !== captionTailKey`) plus only advancing `lastPushedKeyRef` on successful `pushLiveVoiceContextUpdate`; verified directly in the rebuilt `LiveVoiceOrbHost-BwC6nXAZ.js` chunk that both callbacks now carry exact `[active, muted, size, visualState]` and `[captionTailKey]` memoization guards.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or base SHA (date) |
 |---|---|---|---|
-| `goat/6bf66cb5` | LiveVoice-Orb-UX lane | Web/Desktop Live Voice Orb, morphing composer, host WS `append_context` + paired-phone Live routes, tests | Base `9c0b9e1923a` -> C-Gate R1 `a01a7595460` (2026-12-14) |
+| `goat/6bf66cb5` | LiveVoice-Orb-UX lane | Web/Desktop Live Voice Orb, morphing composer, host WS `append_context` + paired-phone Live routes, tests | Base `9c0b9e1923a` -> R1 `a01a7595460` -> R2 `c65770a931a` (2026-12-14) |
 
 ## Verification Proofs
 
@@ -115,4 +119,4 @@ Both independent C-Gate reviewers audited `a01a7595460` (`0 P0`, `9 P1` combined
 
 ## Open Gaps
 
-- Complete Cycle 3 Dual C-Gate Round 2 confirmation (`continueFrom` on both reviewers), push branch, open Ready PR against `goat2` (`0 ci:*` labels), upload all 8 final Light & Dark screenshots via `scripts/pr-evidence-upload.sh`, and watch Fast CI to green.
+- Push branch, open Ready PR against `goat2` (`0 ci:*` labels, `authority.merge = false`), upload all 8 final Light & Dark screenshots via `scripts/pr-evidence-upload.sh`, watch Fast CI to green, and report to origin.

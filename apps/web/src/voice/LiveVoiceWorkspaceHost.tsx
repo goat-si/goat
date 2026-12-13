@@ -61,7 +61,6 @@ export function LiveVoiceWorkspaceHost({
       const seq = threadId ? (cur.client.getSnapshot().state.cards[threadId]?.appliedSeq ?? 0) : 0;
       const key = `${live.sessionId ?? ""}:${threadId ?? "none"}:${seq}`;
       if (key === lastPushedKeyRef.current) return;
-      lastPushedKeyRef.current = key;
       const delta = buildLiveVoiceContextDelta(
         {
           client: cur.client,
@@ -72,7 +71,9 @@ export function LiveVoiceWorkspaceHost({
         },
         reason,
       );
-      pushLiveVoiceContextUpdate(delta);
+      if (pushLiveVoiceContextUpdate(delta)) {
+        lastPushedKeyRef.current = key;
+      }
     }, CONTEXT_SYNC_DEBOUNCE_MS);
   };
   const schedulePushRef = useLatestRef(schedulePush);

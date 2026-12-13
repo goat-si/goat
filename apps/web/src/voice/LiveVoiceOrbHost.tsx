@@ -256,11 +256,11 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
 
   const lastCap = snap.captions.at(-1);
   const captionTailKey = lastCap ? `${lastCap.id}:${lastCap.text.length}` : "";
+  const lastScrolledTailRef = useRef("");
   const scrollCaptionsToEnd = (node: HTMLDivElement | null) => {
-    void captionTailKey;
-    if (node) {
-      node.scrollTop = node.scrollHeight;
-    }
+    if (!node || !captionTailKey || lastScrolledTailRef.current === captionTailKey) return;
+    lastScrolledTailRef.current = captionTailKey;
+    node.scrollTop = node.scrollHeight;
   };
 
   const pendingConfirmCallId = snap.pendingToolConfirmation?.callId ?? "";
