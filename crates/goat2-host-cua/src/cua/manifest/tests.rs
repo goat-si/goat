@@ -476,3 +476,29 @@ fn every_vault_and_one_time_code_app_is_excluded() {
         assert!(is_protected_bundle(&format!("{prefix}x")), "{prefix}");
     }
 }
+
+/// #5789: a Linux bind names an app by its executable, so GOAT's own Linux desktop is excluded by file name, as
+/// the driver is, even with protected apps allowed.
+#[test]
+fn goat_linux_desktop_executables_are_never_admitted() {
+    for exe in [
+        "/opt/GOAT 2/goat2-desktop",
+        "/home/me/Applications/goat2-desktop-nightly",
+        "/usr/lib/goat2/cua-driver",
+    ] {
+        assert!(is_excluded_application(exe), "{exe}");
+        assert!(
+            admitted_applications(
+                &[ListedApp {
+                    executable: Some(exe.into()),
+                    ..ListedApp::default()
+                }],
+                &[],
+                true
+            )
+            .is_empty(),
+            "{exe}"
+        );
+    }
+    assert!(!is_excluded_application("/usr/bin/gnome-text-editor"));
+}

@@ -5,10 +5,11 @@
 //! already set the owner name.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use goat2_contracts::{IdentityAccountMode, MachineIdentity};
+use goat2_contracts::{IdentityAccountMode, MachineIdentity, MachineRef};
 use goat2_fleet::naming::{self, TailscaleRead};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -119,6 +120,93 @@ fn owner_of(status: &Value) -> Option<String> {
 
 fn confirmed(data_dir: &Path) -> bool {
     data_dir.join(CONFIRMED_FILE).is_file()
+}
+
+/// The machine name a person chose for this machine, as an identity answer tells it (#5795): `Some(Some(name))`
+/// once it is confirmed (an owner name and identity_set's marker), `Some(None)` while Pen names the machine but
+/// nobody confirmed the name, `None` when Pen did not answer (whatever was known stays).
+pub fn chosen_machine_name(identity: &MachineIdentity) -> Option<Option<String>> {
+    let name = identity.machine_name.clone()?;
+    Some((!identity.needs_confirmation).then_some(name))
+}
+
+/// [chosen_machine_name] read straight from Pen with one status call and no probes, for the host's start.
+pub async fn confirmed_machine_name(data_dir: &Path) -> Option<Option<String>> {
+    let status = pen_call(data_dir, json!({"op": "status"}), PEN_READ_TIMEOUT)
+        .await
+        .ok()?;
+    let name = status
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|n| naming::valid_machine_name(n))?
+        .to_owned();
+    Some((owner_of(&status).is_some() && confirmed(data_dir)).then_some(name))
+}
+
+/// How long the host's start waits between reads while Pen does not answer yet (about two minutes in all): the host
+/// starts Pen itself, so Pen is often not up when the host reads it first.
+pub const STARTUP_PEN_WAITS: &[Duration] = &[
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(30),
+    Duration::from_secs(30),
+];
+
+/// [confirmed_machine_name], read again after each of `waits` while Pen does not answer; None when it never did.
+pub async fn confirmed_machine_name_once_up(
+    data_dir: &Path,
+    waits: &[Duration],
+) -> Option<Option<String>> {
+    let mut waits = waits.iter();
+    loop {
+        if let Some(chosen) = confirmed_machine_name(data_dir).await {
+            return Some(chosen);
+        }
+        tokio::time::sleep(*waits.next()?).await;
+    }
+}
+
+/// The machine name a person chose in Pen, shown on this machine's fleet rows instead of the OS label (#5795).
+/// Pen reads apply in the order they started: a read that started before an applied one never overwrites it.
+#[derive(Debug, Default)]
+pub struct ChosenMachineName {
+    tickets: AtomicU64,
+    held: Mutex<(u64, Option<String>)>,
+}
+
+impl ChosenMachineName {
+    /// A ticket to take before a Pen read whose answer goes to [Self::apply].
+    pub fn ticket(&self) -> u64 {
+        self.tickets.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Keeps what a Pen read under `ticket` found ([chosen_machine_name]); a Pen that did not answer changes
+    /// nothing. True when the shown name changed.
+    pub fn apply(&self, ticket: u64, chosen: Option<Option<String>>) -> bool {
+        let Some(name) = chosen else {
+            return false;
+        };
+        let mut held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        if ticket <= held.0 {
+            return false;
+        }
+        held.0 = ticket;
+        let changed = held.1 != name;
+        held.1 = name;
+        changed
+    }
+
+    /// `machine` named by the confirmed name, when there is one; the node id never changes.
+    pub fn name(&self, machine: MachineRef) -> MachineRef {
+        let held = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        held.1
+            .as_deref()
+            .and_then(|name| goat2_fleet::machine_ref(&machine.node_id, name))
+            .unwrap_or(machine)
+    }
 }
 
 /// "identity_read": Pen's status and member list plus the probes. Pen not running reads as no machine name and
