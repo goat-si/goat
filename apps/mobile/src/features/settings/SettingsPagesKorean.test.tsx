@@ -86,10 +86,11 @@ vi.mock("./components/SettingsProjectOverridesSection", () => ({
   SettingsProjectOverridesSection: () => null,
 }));
 vi.mock("./components/SettingsSection", () => ({
-  SettingsSection: (props: { title?: string; children?: ReactNode }) => (
+  SettingsSection: (props: { title?: string; footer?: string; children?: ReactNode }) => (
     <section>
       {props.title ? <h2>{props.title}</h2> : null}
       {props.children}
+      {props.footer ? <p>{props.footer}</p> : null}
     </section>
   ),
 }));

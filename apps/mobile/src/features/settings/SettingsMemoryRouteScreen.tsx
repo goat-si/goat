@@ -86,6 +86,7 @@ import { environmentSession, useEnvironmentScope, readEnvironmentScope } from ".
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 import { SettingsSection } from "./components/SettingsSection";
 import { MemorySyncDiagnostics } from "./MemorySyncDiagnostics";
 import { MemoryImportSettings } from "./MemoryImportSettings";
@@ -257,13 +258,8 @@ function OfflineMemoryConnectionHelp({ environmentId }: { readonly environmentId
   </>;
 }
 
-function memoryErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) return error.message;
-  if (typeof error === "object" && error !== null && "message" in error) {
-    const message = (error as { readonly message?: unknown }).message;
-    if (typeof message === "string" && message.trim()) return message;
-  }
-  return String(error);
+function memoryErrorMessage(error: unknown, fallback: string): string {
+  return formatSettingsError(error, fallback);
 }
 
 function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environmentId: EnvironmentId; readonly connected: boolean }) {
@@ -306,13 +302,17 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
     );
     void Effect.runPromise(subscription, { signal: abort.signal }).catch((error: unknown) => {
       if (!active || abort.signal.aborted) return;
-      setState((current) => ({ ...current, loading: false, error: memoryErrorMessage(error) }));
+      setState((current) => ({
+        ...current,
+        loading: false,
+        error: memoryErrorMessage(error, gt("Memory could not be loaded.")),
+      }));
     });
     return () => {
       active = false;
       abort.abort();
     };
-  }, [client, deviceLabel, retryVersion]);
+  }, [client, deviceLabel, gt, retryVersion]);
 
   const online = Boolean(client) && state.client === client && !state.loading && !state.error;
   const memorySettings = useGoat2MemorySettings({ client, online, deviceLabel, retryVersion });
@@ -372,12 +372,16 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
   if (!state.snapshot) {
     return (
       <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
-        <View className="px-4 py-4">
-          <Text textRole="body" className="text-foreground-muted">
-            {client
-              ? gt("Loading memory from {device}…", { device: deviceLabel })
-              : gt("Connecting to {device}…", { device: deviceLabel })}
-          </Text>
+        <View className="gap-3 px-4 py-4" accessibilityState={{ busy: true }}>
+          <View className="gap-2.5 rounded-2xl bg-grouped-card p-4">
+            <View className="h-3.5 w-2/5 rounded-full bg-subtle" />
+            <View className="h-3 w-3/4 rounded-full bg-subtle" />
+            <Text textRole="footnote" className="pt-1 text-foreground-muted">
+              {client
+                ? gt("Loading memory from {device}…", { device: deviceLabel })
+                : gt("Connecting to {device}…", { device: deviceLabel })}
+            </Text>
+          </View>
         </View>
       </ScreenScrollView>
     );
@@ -387,7 +391,18 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
     {!connected || !client || state.loading || state.error ? (
       <View className="gap-2 px-4 py-3">
         <Text textRole="footnote" className="text-foreground-muted">{state.error ?? (!connected ? gt("Reconnect this environment to manage its memory.") : gt("Connecting to {device}…", { device: deviceLabel }))}</Text>
-        {state.error ? <Pressable accessibilityRole="button" onPress={() => setRetryVersion((version) => version + 1)}><Text>{gt("Try again")}</Text></Pressable> : null}
+        {state.error ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Try again")}
+            className="min-h-11 self-start items-center justify-center rounded-xl border border-border bg-grouped-card px-4 py-2 active:opacity-80"
+            onPress={() => setRetryVersion((version) => version + 1)}
+          >
+            <Text textRole="footnote" className="font-goat-medium text-foreground">
+              {gt("Try again")}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
     ) : null}
     <MemoryV2Screen

@@ -4,7 +4,9 @@
 // configure), so the phone only says whether one is saved. The manifest card follows the tools turned on here.
 import type { SlackConnectionConfig, SlackToolOptIns, Goat2SlackOpResult } from "@goat2/client/slack-channel";
 import { useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, TextInput, View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
 
 import { useSafeGT } from "../../i18n/safeGT";
 import { MobileSlackManifestCard, SlackButton } from "./MobileSlackParts";

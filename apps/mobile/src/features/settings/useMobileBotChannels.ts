@@ -26,6 +26,7 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { useEnvironments } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openSystemAuthBrowser } from "../cloud/mobileOAuth";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 import {
   BOT_CHANNEL_MOBILE_CALLBACK_URI,
   TELEGRAM_OFFICIAL_BOT_HANDLE,
@@ -255,7 +256,10 @@ async function openBrowserForChannelOAuth(
     return { ok: true, result };
   } catch (error) {
     const raw = error instanceof Error ? error.message : "Couldn't open system browser.";
-    return { ok: false, message: redactBotChannelSecrets(raw) };
+    return {
+      ok: false,
+      message: formatSettingsError(redactBotChannelSecrets(raw), "Couldn't open system browser."),
+    };
   }
 }
 

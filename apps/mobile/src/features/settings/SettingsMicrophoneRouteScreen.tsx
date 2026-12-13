@@ -314,9 +314,9 @@ function MicrophoneRow(props: {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={gt("Forget {title}", { title })}
-          hitSlop={8}
+          hitSlop={12}
           onPress={props.onForget}
-          className="active:opacity-70"
+          className="min-h-11 min-w-11 items-center justify-center active:opacity-70"
         >
           <SymbolView
             name="xmark.circle.fill"

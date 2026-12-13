@@ -16,6 +16,22 @@ vi.mock("../../../state/server", () => ({
   serverEnvironment: { computerUse: vi.fn() },
 }));
 vi.mock("../components/SettingsActionRow", () => ({ SettingsActionRow: () => null }));
+vi.mock("../components/SettingsMotion", () => ({
+  SettingsDisclosure: (props: {
+    readonly collapsedLabel?: string;
+    readonly expandedLabel?: string;
+    readonly expanded: boolean;
+    readonly onToggle: () => void;
+    readonly children?: ReactNode;
+  }) => (
+    <div>
+      <button type="button" onClick={props.onToggle}>
+        {props.expanded ? props.expandedLabel : props.collapsedLabel}
+      </button>
+      {props.expanded ? props.children : null}
+    </div>
+  ),
+}));
 vi.mock("../components/SettingsSection", () => ({
   SettingsSection: (props: { children?: ReactNode }) => <div>{props.children}</div>,
 }));

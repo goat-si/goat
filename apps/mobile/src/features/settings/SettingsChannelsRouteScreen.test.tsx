@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   View: (props: { children?: ReactNode; testID?: string }) => <div data-testid={props.testID}>{props.children}</div>,
   Text: (props: { children?: ReactNode; testID?: string; accessibilityRole?: string }) => (
     <span data-testid={props.testID} data-error={props.accessibilityRole === "alert" ? "true" : undefined}>{props.children}</span>
@@ -28,6 +29,11 @@ vi.mock("react-native", () => ({
     <input aria-label={props.accessibilityLabel} data-testid={props.testID} value={props.value} onChange={(e) => props.onChangeText(e.target.value)} />
   ),
   Linking: { openURL: mocks.openURL },
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode; testID?: string; accessibilityRole?: string }) => (
+    <span data-testid={props.testID} data-error={props.accessibilityRole === "alert" ? "true" : undefined}>{props.children}</span>
+  ),
 }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: mocks.copy }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: (p: { children?: ReactNode }) => <div>{p.children}</div> }));

@@ -11,7 +11,9 @@ import {
   type MobileBotChannelPhoneOp,
 } from "@goat2/client/bot-channels";
 import { useState } from "react";
-import { Linking, Pressable, Text, View } from "react-native";
+import { Linking, Pressable, View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
 
 import { useSafeGT } from "../../i18n/safeGT";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
@@ -234,7 +236,7 @@ export function MobileBotChannelConnectionCard(props: {
   };
 
   const handleCopyCommand = (command: string) => {
-    void tryCopyTextWithHaptic(command, { target: "Channel link command" }).then((done) => {
+    void tryCopyTextWithHaptic(command, { target: gt("Channel link command") }).then((done) => {
       setCopyFeedback(
         done
           ? { text: gt("Copied. Paste it in a message to the bot."), error: false }

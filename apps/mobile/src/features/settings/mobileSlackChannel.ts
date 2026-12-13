@@ -87,51 +87,82 @@ export function mobileSlackAccess(config: SlackConnectionConfig): MobileSlackAcc
   return { kind: "workspace", mode: isAccessMode(mode) ? mode : "other" };
 }
 
-const STATUS_TEXT: Readonly<Record<SlackConnectionStatus, string>> = {
-  disabled: "Off",
-  connecting: "Connecting",
-  connected: "Connected",
-  reconnecting: "Reconnecting",
-  error: "Error",
-};
+import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 
-/** Home's Channels row and the screen's first line. */
-export function mobileSlackStatusText(state: MobileSlackState | null): string {
-  if (state === null) return "Checking...";
-  switch (state.kind) {
-    case "no_computer":
-      return "No computer paired";
-    case "offline":
-      return "Computer offline";
-    case "checking":
-      return "Checking...";
-    case "unsupported":
-      return "Not available on this computer";
-    case "desktop_only":
-      return "Set up in the desktop app";
+function slackConnectionStatusLabel(status: SlackConnectionStatus, gt: SafeGTFn): string {
+  switch (status) {
+    case "disabled":
+      return gt("Off");
+    case "connecting":
+      return gt("Connecting");
+    case "connected":
+      return gt("Connected");
+    case "reconnecting":
+      return gt("Reconnecting");
     case "error":
-      return "Couldn't read Slack settings";
-    case "ready":
-      return mobileSlackNeedsSetup(state.config) ? "Not set up" : STATUS_TEXT[state.config?.status ?? "disabled"];
+      return gt("Error");
   }
 }
 
-const CONNECTION_ERRORS: Readonly<Record<string, string>> = {
-  token_revoked: "Slack revoked the token. Paste a new one.",
-  app_uninstalled: "The Slack app was uninstalled from the workspace.",
-  invalid_token: "Slack rejected the token.",
-  missing_token: "A token is missing.",
-  owner_missing: "The computer has no owner account for Slack.",
-  workspace_mismatch: "The tokens belong to different workspaces.",
-  lease_conflict: "Another computer holds the Slack connection.",
-};
+/** Home's Channels row and the screen's first line. */
+export function mobileSlackStatusText(
+  state: MobileSlackState | null,
+  gt: SafeGTFn = fallbackTranslate,
+): string {
+  if (state === null) return gt("Checking...");
+  switch (state.kind) {
+    case "no_computer":
+      return gt("No computer paired");
+    case "offline":
+      return gt("Computer offline");
+    case "checking":
+      return gt("Checking...");
+    case "unsupported":
+      return gt("Not available on this computer");
+    case "desktop_only":
+      return gt("Set up in the desktop app");
+    case "error":
+      return gt("Couldn't read Slack settings");
+    case "ready":
+      return mobileSlackNeedsSetup(state.config)
+        ? gt("Not set up")
+        : slackConnectionStatusLabel(state.config?.status ?? "disabled", gt);
+  }
+}
+
+function slackConnectionErrorLabel(code: string, gt: SafeGTFn): string | null {
+  switch (code) {
+    case "token_revoked":
+      return gt("Slack revoked the token. Paste a new one.");
+    case "app_uninstalled":
+      return gt("The Slack app was uninstalled from the workspace.");
+    case "invalid_token":
+      return gt("Slack rejected the token.");
+    case "missing_token":
+      return gt("A token is missing.");
+    case "owner_missing":
+      return gt("The computer has no owner account for Slack.");
+    case "workspace_mismatch":
+      return gt("The tokens belong to different workspaces.");
+    case "lease_conflict":
+      return gt("Another computer holds the Slack connection.");
+    default:
+      return null;
+  }
+}
 const RAW_TOKEN = /\b(?:xapp|xoxb|xoxp|xoxe|xoxa)-/i;
 
 /** The host's redacted error in words; anything token-shaped is never shown. */
-export function mobileSlackErrorText(lastError: string | null | undefined): string | null {
+export function mobileSlackErrorText(
+  lastError: string | null | undefined,
+  gt: SafeGTFn = fallbackTranslate,
+): string | null {
   const trimmed = lastError?.trim();
   if (!trimmed) return null;
-  if (CONNECTION_ERRORS[trimmed]) return CONNECTION_ERRORS[trimmed];
-  return RAW_TOKEN.test(trimmed) ? "Slack rejected the credentials." : redactSlackSecrets(trimmed);
+  const known = slackConnectionErrorLabel(trimmed, gt);
+  if (known) return known;
+  return RAW_TOKEN.test(trimmed)
+    ? gt("Slack rejected the credentials.")
+    : redactSlackSecrets(trimmed);
 }
 

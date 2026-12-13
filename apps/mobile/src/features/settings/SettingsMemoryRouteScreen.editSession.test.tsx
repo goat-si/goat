@@ -1,5 +1,24 @@
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+
+vi.mock("./components/SettingsMotion", () => ({
+  SettingsSectionEntrance: ({ children }: { readonly children?: ReactNode }) => <>{children}</>,
+  SettingsDisclosure: (props: {
+    readonly label?: string;
+    readonly collapsedLabel?: string;
+    readonly expandedLabel?: string;
+    readonly expanded: boolean;
+    readonly onToggle: () => void;
+    readonly children?: ReactNode;
+  }) => (
+    <div>
+      <button type="button" onClick={props.onToggle}>
+        {props.expanded ? (props.expandedLabel ?? props.label) : (props.collapsedLabel ?? props.label)}
+      </button>
+      {props.expanded ? props.children : null}
+    </div>
+  ),
+}));
 import {
   WS_METHODS,
   MemoryItem,

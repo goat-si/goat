@@ -3,13 +3,17 @@ import { squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import { Modal, Platform, Pressable, TextInput, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import { AppText as Text } from "../../components/ui/AppText";
-import { useSafeGT } from "../../i18n/safeGT";
+import { fallbackTranslate, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { SettingsActionRow } from "./components/SettingsActionRow";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 
 export const operationId = () => MemoryOperationId.make(Crypto.randomUUID());
-export function failureMessage(result: Parameters<typeof squashAtomCommandFailure>[0]) {
+export function failureMessage(
+  result: Parameters<typeof squashAtomCommandFailure>[0],
+  gt: SafeGTFn = fallbackTranslate,
+) {
   const failure = squashAtomCommandFailure(result);
-  return failure instanceof Error ? failure.message : "The request could not be completed.";
+  return formatSettingsError(failure, gt("The request could not be completed."));
 }
 export function Copy({ children }: { readonly children: React.ReactNode }) {
   return (

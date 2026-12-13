@@ -36,6 +36,7 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
@@ -210,7 +211,7 @@ function ProjectOverviewContent(props: {
           const error = squashAtomCommandFailure(result);
           Dialog.alert(
             gt("Failed to update \"{title}\"", { title: member.title }),
-            error instanceof Error ? error.message : gt("An error occurred."),
+            formatSettingsError(error, gt("An error occurred.")),
           );
         }
         break;
@@ -275,7 +276,7 @@ function ProjectOverviewContent(props: {
                 const error = squashAtomCommandFailure(result);
                 Dialog.alert(
                   gt("Failed to remove \"{title}\"", { title: member.title }),
-                  error instanceof Error ? error.message : gt("An error occurred."),
+                  formatSettingsError(error, gt("An error occurred.")),
                 );
               }
               return;
@@ -495,7 +496,7 @@ function RemoveCheckoutAction(props: {
       accessibilityLabel={gt("Remove checkout {path}", { path: props.member.workspaceRoot })}
       disabled={props.disabled || !canRemove}
       onPress={props.onPress}
-      className="self-start rounded-full border border-border bg-card px-3 py-1.5 disabled:opacity-40"
+      className="min-h-11 items-center justify-center self-start rounded-full border border-border bg-card px-3.5 py-2 disabled:opacity-40"
     >
       <Text className="font-goat-medium text-xs text-danger-foreground">
         {gt("Remove checkout")}

@@ -20,6 +20,7 @@ import {
   type TemporaryWebSessionRow,
 } from "../qr-approval/qrApprovalClient";
 import { SettingsSection } from "./components/SettingsSection";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 
 export interface ActiveWebSessionsDeps {
   readonly listActiveWebSessions: typeof listActiveWebSessions;
@@ -237,9 +238,9 @@ export function ActiveWebSessionsSection(props: {
               accessibilityLabel={gt("Revoke now")}
               disabled={revokingId !== null || revokingAll}
               onPress={() => void handleRevokeOne(liveAlert.sessionId)}
-              className="self-start rounded-lg bg-danger px-3 py-1.5 active:opacity-80"
+              className="min-h-11 items-center justify-center self-start rounded-xl border border-danger-border bg-danger px-3.5 py-2 active:opacity-80"
             >
-              <Text className="font-goat-semibold text-xs text-primary-foreground">
+              <Text className="font-goat-semibold text-xs text-danger-foreground">
                 {gt("Revoke now")}
               </Text>
             </Pressable>
@@ -261,14 +262,14 @@ export function ActiveWebSessionsSection(props: {
         ) : null}
 
         {error ? (
-          <View className="gap-2 rounded-xl border border-danger-border bg-subtle p-3">
+          <View className="gap-2 border-t border-border-subtle pt-3">
             <Text accessibilityRole="alert" className="text-xs text-danger-foreground">
-              {error}
+              {formatSettingsError(error, gt("Could not load active web sessions."))}
             </Text>
             <Pressable
               accessibilityRole="button"
               onPress={() => void loadSessions()}
-              className="self-start rounded-lg border border-border bg-card px-2.5 py-1.5 active:opacity-75"
+              className="min-h-11 items-center justify-center self-start rounded-xl border border-border bg-card px-3.5 py-2 active:opacity-75"
             >
               <Text className="font-goat-medium text-xs text-foreground">{gt("Retry")}</Text>
             </Pressable>
@@ -287,13 +288,17 @@ export function ActiveWebSessionsSection(props: {
             {gt("No active temporary web sessions.")}
           </Text>
         ) : (
-          <View className="gap-2">
-            {sessions.map((session) => {
+          <View className="border-t border-border-subtle">
+            {sessions.map((session, index) => {
               const isRevoking = revokingId === session.sessionId;
               return (
                 <View
                   key={session.sessionId}
-                  className="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-subtle px-3 py-2.5"
+                  className={
+                    index > 0
+                      ? "flex-row items-center justify-between gap-3 border-t border-border-subtle py-3"
+                      : "flex-row items-center justify-between gap-3 py-3"
+                  }
                 >
                   <View className="min-w-0 flex-1 gap-0.5">
                     <Text numberOfLines={1} className="font-mono text-xs font-goat-semibold text-foreground">
@@ -319,7 +324,7 @@ export function ActiveWebSessionsSection(props: {
                     })}
                     disabled={isRevoking || revokingAll}
                     onPress={() => void handleRevokeOne(session.sessionId)}
-                    className="min-h-10 items-center justify-center rounded-xl border border-danger-border bg-card px-3 py-2 active:opacity-75"
+                    className="min-h-11 items-center justify-center rounded-xl border border-danger-border bg-card px-3.5 py-2 active:opacity-75"
                   >
                     <Text className="font-goat-medium text-xs text-danger-foreground">
                       {isRevoking ? gt("Revoking…") : gt("Revoke")}

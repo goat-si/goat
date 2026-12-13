@@ -2,6 +2,25 @@
 // Dreaming provider consent through the GOAT 2 session, and shows explicit read-only rows when it cannot.
 import { act, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+
+vi.mock("./components/SettingsMotion", () => ({
+  SettingsSectionEntrance: ({ children }: { readonly children?: ReactNode }) => <>{children}</>,
+  SettingsDisclosure: (props: {
+    readonly label?: string;
+    readonly collapsedLabel?: string;
+    readonly expandedLabel?: string;
+    readonly expanded: boolean;
+    readonly onToggle: () => void;
+    readonly children?: ReactNode;
+  }) => (
+    <div>
+      <button type="button" onClick={props.onToggle}>
+        {props.expanded ? (props.expandedLabel ?? props.label) : (props.collapsedLabel ?? props.label)}
+      </button>
+      {props.expanded ? props.children : null}
+    </div>
+  ),
+}));
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";

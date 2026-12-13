@@ -1,7 +1,9 @@
 import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
 import type { EnvironmentId } from "@goat2/contracts";
 import { useEffect, useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, TextInput, View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
 
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import {
