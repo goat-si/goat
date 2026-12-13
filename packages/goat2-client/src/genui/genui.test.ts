@@ -220,4 +220,58 @@ describe("GenUI Interactive Card Protocol (@goat2/client)", () => {
       expect(partial.incomplete).toBe(true);
     }
   });
+
+  it("accepts null optional fields matching Rust serde and JSON schema", () => {
+    const withNulls = parseGenUiCard(
+      JSON.stringify({
+        version: 1,
+        cardId: "null_opts",
+        title: null,
+        subtitle: null,
+        dismissible: null,
+        initialState: null,
+        bindings: null,
+        intents: {
+          open: { kind: "open_file", relativePath: "src/index.ts", line: null },
+        },
+        root: {
+          type: "stack",
+          id: "root",
+          direction: null,
+          gap: null,
+          children: [
+            { type: "heading", id: "h1", text: "Hello", level: null },
+            { type: "code", id: "c1", code: "echo ok", language: null, copyable: null },
+          ],
+        },
+      }),
+    );
+    expect(withNulls.ok).toBe(true);
+  });
+
+  it("allows // code comments while blocking protocol-relative URLs", () => {
+    const withComment = parseGenUiCard(
+      JSON.stringify({
+        version: 1,
+        cardId: "code_comment",
+        root: {
+          type: "code",
+          id: "c1",
+          language: "ts",
+          code: "// leading comment\nconst n = 42; // trailing comment",
+        },
+      }),
+    );
+    expect(withComment.ok).toBe(true);
+
+    const protoRel = parseGenUiCard(
+      JSON.stringify({
+        version: 1,
+        cardId: "proto_rel",
+        title: "Load //evil.example/pixel.png",
+        root: { type: "divider", id: "d1" },
+      }),
+    );
+    expect(protoRel.ok).toBe(false);
+  });
 });

@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
+import { LiveVisualFollowUpContext } from "../components/chat/liveVisualFollowUp.ts";
 import { GenUiCardHost } from "./GenUiCardHost.tsx";
 
 function fullGenUiPayload(): string {
@@ -207,6 +208,54 @@ describe("GenUiCardHost", () => {
 
     expect(container.querySelector('[data-genui-card="true"]')).toBeNull();
     expect(container.querySelector('[data-fallback="true"]')).not.toBeNull();
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("disables inline code copy while streaming and routes follow-ups via LiveVisualFollowUpContext", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const ctxFollowUp = vi.fn();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    act(() => {
+      root.render(
+        <LiveVisualFollowUpContext value={ctxFollowUp}>
+          <GenUiCardHost code={fullGenUiPayload()} isFinal={false} canOperateHost />
+        </LiveVisualFollowUpContext>,
+      );
+    });
+    const streamingCopy = container.querySelector<HTMLButtonElement>('[data-genui-code-copy="cd1"]');
+    expect(streamingCopy?.disabled).toBe(true);
+    act(() => {
+      streamingCopy?.click();
+    });
+    expect(writeText).not.toHaveBeenCalled();
+
+    act(() => {
+      root.render(
+        <LiveVisualFollowUpContext value={ctxFollowUp}>
+          <GenUiCardHost code={fullGenUiPayload()} isFinal canOperateHost />
+        </LiveVisualFollowUpContext>,
+      );
+    });
+    const sendBtn = container.querySelector<HTMLButtonElement>('[data-genui-id="btn-send"]');
+    expect(sendBtn).not.toBeNull();
+    act(() => {
+      sendBtn?.click();
+    });
+    expect(ctxFollowUp).toHaveBeenCalledWith({
+      prompt: "Deploy staging: All clear",
+      title: undefined,
+    });
 
     act(() => {
       root.unmount();

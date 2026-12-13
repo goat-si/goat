@@ -23,6 +23,6 @@ export interface GenUiCardProps {
   readonly title?: string | undefined;
   readonly canOperateHost?: boolean | undefined;
   readonly copy: GenUiCardCopy;
-  readonly onIntent?: ((intent: GenUiResolvedIntent) => void | Promise<void>) | undefined;
+  readonly onIntent?: ((intent: GenUiResolvedIntent) => boolean | void | Promise<void>) | undefined;
   readonly fallback?: ReactNode;
 }

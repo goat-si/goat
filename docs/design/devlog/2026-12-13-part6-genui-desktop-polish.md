@@ -31,14 +31,27 @@ Two independent A-Gate reviews (`antigravity / gemini-4-neon`) audited the Phase
    - Added all new keys across all 9 locales (`en`, `de`, `es`, `fr`, `ja`, `ko`, `pt-BR`, `ru`, `zh`), including lazy `genui` catalog group (`apps/web/src/i18n/groups/genui.ts`).
    - Kept `preload.cts` self-contained with zero value imports (950 lines <= 1000) and `main.ts` at 997 lines (<= 1000), preserving CJS VM tests and the 200 KB ASCII boot bundle budget.
 
+## Dual C-Gate Review Resolution
+
+Two independent C-Gate reviewers (`antigravity / gemini-4-neon`) audited commit `3ea3000c77` and surfaced 1 P0 and 8 P1 findings (plus layout polish P2). All were fixed and covered by new tests:
+- Split `crates/goat2-contracts/src/genui.rs` into `crates/goat2-contracts/src/genui/{mod.rs,validate.rs,tests.rs}` (538 / 686 / 342 lines, keeping `rust-file-lines-over-1000` at `133 / 134`).
+- Enforced `1..=1_000_000` on `GenUiIntent::OpenFile.line` in Rust, accepted `null` optional fields in TS `validate.ts` (matching Rust serde & JSON Schema), and refined protocol-relative URL checks in both Rust and TS so `//` code comments pass while `//evil.example/...` remains blocked.
+- Disabled GenUI inline `code` Copy button while streaming (`isFinal === false`), wired `LiveVisualFollowUpContext` in `GenUiCardHost.tsx` and `onVisualFollowUp` in `ThreadColumn.tsx`, and gated `"Action sent"` / `"openFileUnavailable"` feedback on actual handler dispatch.
+- Wired live `host_status.disk.level === "critical"` (`useHostDiskCritical` via `useSyncExternalStore`) into `ThreadColumn`, `BotChat`, and `WorkspaceStatusBannerFallback` (using a non-layout-pushing fixed overlay in non-hosted mode).
+- Implemented real clipboard copy in `apps/web/src/components/chat/copySnapshot.ts` and rendered `SnapShotAttachmentDetails` on all `snap-shot` attachments.
+- Fixed `StageModeHost.tsx` to hydrate `getStageModeTilingState()`, keep `cursorSubscriptionRef(client)` reactive across `client` changes, and use a dedicated unmount-only ref with per-pane `ownedTilingRef` (zero spurious restores, double-restores, or split-pane clobbering).
+
 ## Verification Log
 
+- `cargo test -p goat2-contracts --lib genui::tests`: PASS (4/4)
+- `cargo test -p goat2-contracts --test generated --test roundtrip`: PASS (6/6 generated, 45/45 roundtrip across 334 roots)
+- `cargo clippy -p goat2-contracts --all-targets -- -D warnings` & `cargo fmt --check`: PASS
+- `pnpm -r --workspace-concurrency 4 typecheck`: PASS (0 errors)
+- `pnpm check:ratchets`: PASS (all ratchets & unwired seam audits green; `rust-file-lines-over-1000: 133/134`, `file-lines-over-1000: 0/0`, `react-compiler-bailouts: 0/0`)
 - `pnpm check:i18n`: PASS (9 locales, 10,498 keys, 0 missing, 0 hardcoded UI strings)
 - `python3 scripts/check-frontend-layers.py`: PASS (0 new violations)
-- `pnpm check:ratchets`: PASS (all ratchets & unwired seam audits green)
 - `pnpm lint:oxlint`: PASS (0 errors across 11,999 files)
-- `pnpm -r --workspace-concurrency 4 typecheck`: PASS (0 errors)
-- `pnpm --filter @goat2/client test`: PASS (250/250 test files)
-- `apps/desktop` & `apps/web` unit tests: PASS (details finalized on final head)
-- `cargo test -p goat2-contracts` + `clippy -D warnings` + `fmt --check`: pending final run confirmation
+- `pnpm --filter @goat2/client test`: PASS (250/250 test files, incl. 6/6 `genui.test.ts`)
+- `apps/desktop` & `apps/web` unit tests: PASS (all touched suites green)
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (0 findings)
 - `NOT RUN:` Full Rust workspace suite (`cargo test --workspace`) and mobile simulator builds (no changes under `apps/mobile/` or `crates/goat2-host-core/`).

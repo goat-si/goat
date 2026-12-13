@@ -498,13 +498,15 @@ export function GenUiNodeView(props: GenUiNodeViewProps): React.ReactNode {
             {node.copyable !== false ? (
               <button
                 type="button"
+                disabled={isDisabled}
                 data-genui-code-copy={node.id}
                 onClick={() => onCopyInline(textOverride ?? node.code)}
                 style={{
                   backgroundColor: "transparent",
                   border: "none",
                   color: "var(--fg-secondary)",
-                  cursor: "pointer",
+                  cursor: isDisabled ? "not-allowed" : "pointer",
+                  opacity: isDisabled ? 0.5 : 1,
                   fontSize: 12,
                   fontWeight: 500,
                   padding: "2px 6px",

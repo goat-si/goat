@@ -51,7 +51,7 @@ import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplay
 import { useManualCompaction } from "../threads/useManualCompaction.ts";
 import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "../threads/compactAvailability.ts";
-import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
+import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../threads/StatusBanners.tsx";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
@@ -430,6 +430,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
   const remoteCommands = useRemoteThreadCommands();
   const navigate = useNavigate();
+  const diskFull = useHostDiskCritical(client);
   const statusBanners = deriveStatusBanners({
     connection: snap.connection,
     everConnected: snap.everConnected,
@@ -438,6 +439,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     demo: snap.demo,
     fenced,
     fencedReason: bot.card?.fenced?.reason ?? null,
+    diskFull,
     providerUsage,
     lines: view?.lines,
     usageLimitRecovery: usageLimit !== null,

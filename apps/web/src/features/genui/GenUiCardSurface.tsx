@@ -111,8 +111,9 @@ export function GenUiCard(props: GenUiCardProps) {
   };
 
   const handleCopyInline = (text: string) => {
-    void onIntent?.({ kind: "copy_text", text });
-    setFeedback(copy.copiedLabel);
+    if (!interactive) return;
+    const handled = onIntent?.({ kind: "copy_text", text });
+    if (handled !== false) setFeedback(copy.copiedLabel);
   };
 
   const handleTriggerIntent = (intentId: string) => {
@@ -133,12 +134,16 @@ export function GenUiCard(props: GenUiCardProps) {
       return;
     }
     if (resolved.kind === "copy_text") {
-      void onIntent?.(resolved);
-      setFeedback(copy.copiedLabel);
+      const handled = onIntent?.(resolved);
+      if (handled !== false) setFeedback(copy.copiedLabel);
       return;
     }
-    void onIntent?.(resolved);
-    setFeedback(copy.actionSent);
+    const handled = onIntent?.(resolved);
+    if (handled !== false) {
+      setFeedback(copy.actionSent);
+    } else if (resolved.kind === "open_file") {
+      setFeedback(copy.openFileUnavailable);
+    }
   };
 
   const headingTitle = activeSpec.title ?? title?.trim();

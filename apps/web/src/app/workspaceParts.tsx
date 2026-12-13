@@ -10,7 +10,7 @@ import { useWebT } from "../i18n/index.ts";
 import { isMacPlatform } from "../ui-state/shortcuts.ts";
 import { useRemoteReadSync } from "../threads/useRemoteReadSync.ts";
 import { hasRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } from "../host/desktopIdleReclaim.ts";
-import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
+import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../threads/StatusBanners.tsx";
 import { useWebLocale } from "../i18n/index.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 
@@ -85,24 +85,37 @@ export function WorkspaceStatusBannerFallback() {
   const disconnectCount = useHostSelector((s) => s.disconnectCount, Object.is);
   const intentionallyClosed = useHostSelector((s) => s.intentionallyClosed, Object.is);
   const demo = useHostSelector((s) => s.demo, Object.is);
+  const diskFull = useHostDiskCritical(client);
   const items = deriveStatusBanners({
     connection,
     everConnected,
     disconnectCount,
     intentionallyClosed,
     demo,
+    diskFull,
     locale,
   });
   if (items.length === 0) return null;
   return (
-    <div data-workspace-status-banner-fallback="" style={{ paddingTop: 6 }}>
-      <StatusBanners
-        items={items}
-        maxWidth={920}
-        paddingInline={20}
-        onReconnect={() => client.reconnectNow()}
-        onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
-      />
+    <div
+      data-workspace-status-banner-fallback=""
+      style={{
+        position: "fixed",
+        top: 44,
+        insetInline: 0,
+        zIndex: 45,
+        pointerEvents: "none",
+      }}
+    >
+      <div style={{ pointerEvents: "auto" }}>
+        <StatusBanners
+          items={items}
+          maxWidth={720}
+          paddingInline={20}
+          onReconnect={() => client.reconnectNow()}
+          onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
+        />
+      </div>
     </div>
   );
 }

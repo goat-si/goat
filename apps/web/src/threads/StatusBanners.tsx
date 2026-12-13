@@ -13,7 +13,8 @@ import {
 } from "../composer/usageThreshold.ts";
 import { requestToggleModelPicker } from "../ui-state/v1ShortcutsDispatch.ts";
 import { getWebLocale, t as webT, useWebT, type WebLocale } from "../i18n/index.ts";
-import type { MouseEvent, ReactNode } from "react";
+import { useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import type { HostStatus } from "../host/hostStatus.ts";
 
 export {
   COMPOSER_USAGE_THRESHOLD_PERCENT,
@@ -23,6 +24,63 @@ export {
 };
 
 export type StatusBannerKind = "offline" | "reconnecting" | "host-crash" | "fenced" | "disk-full" | "rate-limit" | "pressure-hold";
+
+type DiskStatusClient = {
+  readonly watchHostStatus?: (cb: (status: HostStatus | null) => void) => () => void;
+};
+
+interface DiskCriticalStore {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => boolean;
+}
+
+const diskCriticalStores = new WeakMap<object, DiskCriticalStore>();
+const EMPTY_DISK_STORE: DiskCriticalStore = { subscribe: () => () => {}, getSnapshot: () => false };
+
+function readDiskCritical(status: HostStatus | null): boolean {
+  if (!status) return false;
+  if (status.disk?.level === "critical") return true;
+  return status.pressure?.reasons?.some((r) => r.signal === "disk" && r.level === "critical") === true;
+}
+
+function diskStoreFor(client: DiskStatusClient | null | undefined): DiskCriticalStore {
+  if (!client || typeof client.watchHostStatus !== "function") return EMPTY_DISK_STORE;
+  const cached = diskCriticalStores.get(client);
+  if (cached) return cached;
+  let critical = false;
+  let unwatch: (() => void) | null = null;
+  const listeners = new Set<() => void>();
+  const store: DiskCriticalStore = {
+    getSnapshot: () => critical,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      if (!unwatch && client.watchHostStatus) {
+        unwatch = client.watchHostStatus((status) => {
+          const next = readDiskCritical(status);
+          if (next === critical) return;
+          critical = next;
+          for (const fn of listeners) fn();
+        });
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0 && unwatch) {
+          unwatch();
+          unwatch = null;
+          critical = false;
+        }
+      };
+    },
+  };
+  diskCriticalStores.set(client, store);
+  return store;
+}
+
+/** Subscribes to live host_status disk pressure without useEffect or useMemo. */
+export function useHostDiskCritical(client: DiskStatusClient | null | undefined): boolean {
+  const store = diskStoreFor(client);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, () => false);
+}
 
 export interface StatusBannerItem {
   readonly id: string;

@@ -7,6 +7,7 @@ import { diffPaletteItems } from "./diffPaletteItems.tsx";
 import { snapShotPaletteItems } from "./snapShotPaletteItems.tsx";
 import { useRightPanelStore } from "../rightPanelStore.ts";
 import { SnapShotAttachmentDetails } from "../components/chat/SnapShotAttachmentDetails.tsx";
+import { copyMessageSnapshot } from "../components/chat/copySnapshot.ts";
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -75,5 +76,31 @@ describe("Part 6 palette items and SnapShot attachment details", () => {
     });
     expect(onCopySnapshot).toHaveBeenCalledTimes(1);
     expect(copyBtn!.textContent).toBe("Copied");
+  });
+
+  it("copyMessageSnapshot writes SnapShot metadata text to clipboard without throwing unavailable", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    await copyMessageSnapshot(
+      {
+        type: "image",
+        id: "img_1",
+        name: "snapshot.png",
+        mimeType: "image/png",
+        sizeBytes: 128,
+        source: {
+          kind: "snap-shot",
+          capturedAt: "2026-12-13T00:00:00Z",
+          appName: "Safari",
+          windowTitle: "Docs",
+          accessibleText: "Selected heading",
+        },
+      },
+      { environmentId: "local", messageId: "m1" },
+    );
+    expect(writeText).toHaveBeenCalledWith("Safari — Docs — Selected heading");
   });
 });

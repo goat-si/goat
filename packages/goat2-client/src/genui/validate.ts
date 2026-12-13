@@ -123,6 +123,10 @@ function assertIdentifier(field: string, value: unknown): string {
   return value;
 }
 
+function hasProtocolRelativeUrl(lower: string): boolean {
+  return /(?:^|[\s("'=])\/\/(?:localhost(?:[:/]|$)|\[::1\](?:[:/]|$)|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[:/]|$))/.test(lower);
+}
+
 function assertSafeText(field: string, value: unknown): string {
   if (typeof value !== "string") fail("invalid_string", `${field} must be a string`);
   if (value.length > MAX_STRING_CHARS) fail("string_too_long", `${field} exceeds ${MAX_STRING_CHARS} chars`);
@@ -133,25 +137,25 @@ function assertSafeText(field: string, value: unknown): string {
       fail("egress_or_script_blocked", `${field} contains disallowed token ${marker}`);
     }
   }
-  if (lower.startsWith("//") || lower.includes(" //")) {
+  if (hasProtocolRelativeUrl(lower)) {
     fail("egress_or_script_blocked", `${field} contains protocol-relative URL marker`);
   }
   return value;
 }
 
 function optionalSafeText(field: string, value: unknown): string | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   return assertSafeText(field, value);
 }
 
 function optionalBool(field: string, value: unknown): boolean | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   if (typeof value !== "boolean") fail("invalid_boolean", `${field} must be boolean`);
   return value;
 }
 
 function optionalEnum<T extends string>(field: string, value: unknown, allowed: ReadonlySet<string>): T | undefined {
-  if (value === undefined) return undefined;
+  if (value === undefined || value === null) return undefined;
   if (typeof value !== "string" || !allowed.has(value)) fail("invalid_enum", `${field} has invalid value`);
   return value as T;
 }
@@ -236,7 +240,7 @@ function parseIntent(raw: unknown): GenUiIntent {
       const relativePath = validateGenUiRelativePath(raw["relativePath"]);
       const lineRaw = raw["line"];
       let line: number | undefined;
-      if (lineRaw !== undefined) {
+      if (lineRaw !== undefined && lineRaw !== null) {
         if (typeof lineRaw !== "number" || !Number.isInteger(lineRaw) || lineRaw < 1 || lineRaw > 1_000_000) {
           fail("invalid_line", "open_file.line must be a positive integer");
         }
@@ -264,7 +268,7 @@ function parseBinding(raw: unknown): GenUiStateBinding {
   const kind = raw["kind"];
   switch (kind) {
     case "value": {
-      const defaultValue = raw["defaultValue"] !== undefined ? parseStateValue("binding.defaultValue", raw["defaultValue"]) : undefined;
+      const defaultValue = raw["defaultValue"] != null ? parseStateValue("binding.defaultValue", raw["defaultValue"]) : undefined;
       return {
         kind,
         nodeId: assertIdentifier("binding.nodeId", raw["nodeId"]),
@@ -276,7 +280,7 @@ function parseBinding(raw: unknown): GenUiStateBinding {
     case "disabled": {
       const op = optionalEnum<GenUiConditionOp>("binding.op", raw["op"], CONDITION_OP_SET);
       if (op === undefined) fail("invalid_binding", "condition binding requires op");
-      const compareTo = raw["compareTo"] !== undefined ? parseStateValue("binding.compareTo", raw["compareTo"]) : undefined;
+      const compareTo = raw["compareTo"] != null ? parseStateValue("binding.compareTo", raw["compareTo"]) : undefined;
       return {
         kind,
         nodeId: assertIdentifier("binding.nodeId", raw["nodeId"]),
@@ -392,7 +396,7 @@ function parseNode(
       return { type, id, ...(size !== undefined ? { size } : {}) };
     }
     case "tabs": {
-      const stateKey = raw["stateKey"] !== undefined ? assertIdentifier("tabs.stateKey", raw["stateKey"]) : undefined;
+      const stateKey = raw["stateKey"] != null ? assertIdentifier("tabs.stateKey", raw["stateKey"]) : undefined;
       const tabsRaw = raw["tabs"];
       if (!Array.isArray(tabsRaw) || tabsRaw.length === 0 || tabsRaw.length > 12) {
         fail("invalid_tabs", "tabs must contain 1..=12 tab items");
@@ -410,7 +414,7 @@ function parseNode(
     case "heading": {
       const levelRaw = raw["level"];
       let level: number | undefined;
-      if (levelRaw !== undefined) {
+      if (levelRaw !== undefined && levelRaw !== null) {
         if (typeof levelRaw !== "number" || !Number.isInteger(levelRaw) || levelRaw < 1 || levelRaw > 3) {
           fail("invalid_heading_level", "heading.level must be 1..=3");
         }
@@ -491,7 +495,7 @@ function parseNode(
       return { type, id, columns, rows, ...(caption !== undefined ? { caption } : {}) };
     }
     case "code": {
-      const language = raw["language"] !== undefined ? assertIdentifier("code.language", raw["language"]) : undefined;
+      const language = raw["language"] != null ? assertIdentifier("code.language", raw["language"]) : undefined;
       const copyable = optionalBool("code.copyable", raw["copyable"]);
       return {
         type,
@@ -508,7 +512,7 @@ function parseNode(
       }
       const maxRaw = raw["max"];
       let max: number | undefined;
-      if (maxRaw !== undefined) {
+      if (maxRaw !== undefined && maxRaw !== null) {
         if (typeof maxRaw !== "number" || !Number.isFinite(maxRaw) || maxRaw <= 0) {
           fail("invalid_progress", "progress.max must be finite > 0");
         }
@@ -562,7 +566,7 @@ function parseNode(
       const placeholder = optionalSafeText("text_input.placeholder", raw["placeholder"]);
       const multiline = optionalBool("text_input.multiline", raw["multiline"]);
       const submitIntentId =
-        raw["submitIntentId"] !== undefined ? assertIdentifier("text_input.submitIntentId", raw["submitIntentId"]) : undefined;
+        raw["submitIntentId"] != null ? assertIdentifier("text_input.submitIntentId", raw["submitIntentId"]) : undefined;
       if (submitIntentId !== undefined && !intents.has(submitIntentId)) {
         fail("unknown_intent", `text_input ${id} references unknown intent ${submitIntentId}`);
       }
@@ -602,7 +606,7 @@ function parseNode(
       }
       const stepRaw = raw["step"];
       let step: number | undefined;
-      if (stepRaw !== undefined) {
+      if (stepRaw !== undefined && stepRaw !== null) {
         if (typeof stepRaw !== "number" || !Number.isFinite(stepRaw) || stepRaw <= 0) {
           fail("invalid_slider_step", "slider.step must be finite > 0");
         }
@@ -665,7 +669,7 @@ export function parseGenUiCard(raw: string, options?: { readonly streaming?: boo
     const dismissible = optionalBool("dismissible", parsed["dismissible"]);
 
     const initialState: Record<string, GenUiStateValue> = Object.create(null) as Record<string, GenUiStateValue>;
-    if (parsed["initialState"] !== undefined) {
+    if (parsed["initialState"] != null) {
       if (!isPlainObject(parsed["initialState"])) fail("invalid_state", "initialState must be an object");
       const entries = Object.entries(parsed["initialState"]);
       if (entries.length > MAX_STATE_ENTRIES) fail("too_many_state_entries", "initialState exceeds limit");
@@ -677,7 +681,7 @@ export function parseGenUiCard(raw: string, options?: { readonly streaming?: boo
 
     const intentMap = new Map<string, GenUiIntent>();
     const intents: Record<string, GenUiIntent> = Object.create(null) as Record<string, GenUiIntent>;
-    if (parsed["intents"] !== undefined) {
+    if (parsed["intents"] != null) {
       if (!isPlainObject(parsed["intents"])) fail("invalid_intents", "intents must be an object");
       const entries = Object.entries(parsed["intents"]);
       if (entries.length > MAX_INTENTS) fail("too_many_intents", "intents exceeds limit");
@@ -690,7 +694,7 @@ export function parseGenUiCard(raw: string, options?: { readonly streaming?: boo
     }
 
     const bindings: GenUiStateBinding[] = [];
-    if (parsed["bindings"] !== undefined) {
+    if (parsed["bindings"] != null) {
       if (!Array.isArray(parsed["bindings"]) || parsed["bindings"].length > MAX_BINDINGS) {
         fail("too_many_bindings", "bindings must be an array within bounds");
       }
