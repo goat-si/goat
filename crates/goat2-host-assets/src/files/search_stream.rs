@@ -446,11 +446,18 @@ pub(super) fn stream_search_file(
         }
     }
 
-    // If we stopped early on per-file cap (not deadline/cancel), scan the remaining capped bytes
-    // for NUL so binary files with a text header never leak matches.
-    if stopped_file && !stopped_global {
+    // If we stopped before EOF (per-file cap, global limit/budget, deadline, or cancel), finish
+    // scanning the remaining capped bytes for NUL so binary files with a text header never leak
+    // staged matches. If deadline/cancel interrupts before verification finishes, fail closed and
+    // discard staged matches from this unverified file.
+    if stopped_file || stopped_global {
         let mut probe = [0u8; 8192];
         loop {
+            if Instant::now() > ctx.deadline
+                || ctx.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+            {
+                return StreamFileOutcome::Error;
+            }
             match reader.read(&mut probe) {
                 Ok(0) => break,
                 Ok(n) => {

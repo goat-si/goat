@@ -333,17 +333,27 @@ mod search_tests {
 
     #[test]
     fn content_search_streams_bounded_discards_late_binary_and_respects_cancellation() {
-        let mut late_binary = b"needle_early\n".repeat(10);
-        late_binary.extend_from_slice(b"binary_payload\0after_nul\n");
+        // Place NUL past the 16 KiB BufReader buffer (at ~24 KiB) with multiple hits up front so
+        // both normal scans and global limit=1 early-StopAll scans verify binary exclusion.
+        let mut late_binary = b"needle_early\nneedle_early\n".to_vec();
+        late_binary.resize(24 * 1024, b'x');
+        late_binary.extend_from_slice(b"\nbinary_payload\0after_nul\n");
         let (_d, cwd) = ws(&[
-            ("late_bin.txt", late_binary.as_slice()),
-            ("ok.txt", b"needle_early\n"),
+            ("a_late_bin.txt", late_binary.as_slice()),
+            ("z_ok.txt", b"needle_early\n"),
         ]);
 
-        // Late NUL byte discards all staged matches from late_bin.txt while keeping ok.txt.
+        // Late NUL byte discards all staged matches from a_late_bin.txt even under limit=1 StopAll.
+        let limited = grep(
+            &cwd,
+            serde_json::json!({"query": "needle_early", "limit": 1}),
+        );
+        let limited_paths: Vec<&str> = limited.matches.iter().map(|m| m.path.as_str()).collect();
+        assert_eq!(limited_paths, vec!["z_ok.txt"]);
+
         let hits = grep(&cwd, serde_json::json!({"query": "needle_early"}));
         let paths: Vec<&str> = hits.matches.iter().map(|m| m.path.as_str()).collect();
-        assert_eq!(paths, vec!["ok.txt"]);
+        assert_eq!(paths, vec!["z_ok.txt"]);
 
         // Cooperative cancellation stops cleanly with truncated = true.
         let input: ProjectSearchContentsInput = serde_json::from_value(serde_json::json!({
