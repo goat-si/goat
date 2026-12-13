@@ -598,3 +598,6 @@ async fn a_lane_waiting_on_its_remote_worker_wakes_its_launcher_once() {
     assert_eq!(wakes.len(), 1, "one completion wake, got {wakes:#?}");
     s.shutdown().await;
 }
+
+#[path = "message_reliability.rs"]
+mod message_reliability;

@@ -323,3 +323,20 @@ fn should_trip_circuit_recognizes_provider_fleet_and_transport_outages() {
         );
     }
 }
+
+#[test]
+fn remote_run_wait_guard_covers_handshake_and_answer_margin() {
+    for extra in [
+        json!({}),
+        json!({"runId":"r"}),
+        json!({"untilDelegatedWorkSettled":true}),
+    ] {
+        let mut args = json!({"threadId":"t","host":"peer-b","timeoutMs":60000});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let wait = serde_json::from_value::<api::ThreadWaitArgs>(args).unwrap();
+        assert!(!wait.reply_mode());
+        assert!(thread_wait_guard(&wait) > Duration::from_secs(30 + 60 + 60));
+    }
+}

@@ -1,0 +1,201 @@
+use super::*;
+
+fn send(s: &Setup, key: &str, mode: InputMode) -> ThreadSendArgs {
+    ThreadSendArgs {
+        thread_id: s.lane_id.clone(),
+        host: s.remote.then(|| "peer-b".to_owned()),
+        text: format!("instruction {key}"),
+        mode: Some(mode),
+        client_request_id: Some(key.to_owned()),
+        wait_for_reply: None,
+        wait_timeout_ms: None,
+        reply_to: None,
+        attachments: None,
+    }
+}
+
+#[tokio::test]
+async fn unknown_peer_mode_cannot_replay_an_accepted_key_or_fence_the_target() {
+    let s = Setup::new(true, "mode-replay").await;
+    let mcp = s.peer_a.host.mcp();
+    let first = send(&s, "first", InputMode::Steer);
+    unwrap_ok(mcp.thread_send(&s.coord_caller, first.clone()).await);
+    for key in ["fresh", "first"] {
+        let bad = send(&s, key, InputMode::Unknown("queue".into()));
+        let error = surface_error(mcp.thread_send(&s.coord_caller, bad).await);
+        assert_eq!(error.reason, "invalid_params");
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert!(!error.retryable);
+    }
+    unwrap_ok(
+        mcp.thread_send(&s.coord_caller, send(&s, "fresh", InputMode::Followup))
+            .await,
+    );
+    let accepted = s.peer_b.host.store().read_after(&s.lane_id, 0).unwrap().into_iter()
+        .filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("instruction fresh")))
+        .count();
+    assert_eq!(accepted, 1);
+    s.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordered_sends_keep_their_message_ids_across_redial() {
+    for remote in [false, true] {
+        let s = Setup::new(remote, "ordered").await;
+        let dialer = LoopbackMeshDialer::new("peer-a", "peer-a");
+        if remote {
+            dialer.register("worker", "peer-b", s.peer_b.streams.clone());
+            s.peer_a.host.set_peer_dialer(dialer.clone());
+        }
+        let mcp = s.peer_a.host.mcp();
+        let mut ids = Vec::new();
+        for (key, mode) in [("one", InputMode::Steer), ("two", InputMode::Followup)] {
+            let mut args = send(&s, key, mode);
+            if remote {
+                args.host = Some("worker".into());
+            }
+            let first = unwrap_ok(mcp.thread_send(&s.coord_caller, args.clone()).await);
+            if remote {
+                dialer.unregister("worker");
+                surface_error(mcp.thread_send(&s.coord_caller, args.clone()).await);
+                dialer.register("peer-b", "peer-b", s.peer_b.streams.clone());
+                args.host = Some("peer-b".into());
+                dialer.register("worker", "peer-b", s.peer_b.streams.clone());
+            }
+            let retry = unwrap_ok(mcp.thread_send(&s.coord_caller, args).await);
+            assert_eq!(retry["deduplicated"], true);
+            assert_eq!(retry["inputId"], first["inputId"]);
+            assert_eq!(first["messageId"], first["inputId"]);
+            assert_eq!(retry["messageId"], first["inputId"]);
+            ids.push(first["inputId"].as_str().unwrap().to_owned());
+        }
+        let actual: Vec<_> = s
+            .lane_peer()
+            .host
+            .store()
+            .read_after(&s.lane_id, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|l| match l.event {
+                LogEvent::InputAccepted(i) if i.text.contains("instruction ") => {
+                    Some(i.input_id.as_str().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(actual, ids);
+        s.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn suppressed_reports_are_recorded_but_never_claim_delivery_on_retry() {
+    for remote in [false, true] {
+        let s = Setup::with(remote, "suppressed", |a| OptOut::DELIVERY_NONE.apply(a)).await;
+        let args = OriginReportArgs {
+            status: OriginReportStatus::Progress,
+            summary: "suppressed progress".into(),
+            client_request_id: Some("progress-1".into()),
+            attachments: None,
+        };
+        let mcp = s.lane_peer().host.mcp();
+        let first = unwrap_ok(mcp.origin_report(&s.lane_caller, args.clone()).await);
+        let retry = unwrap_ok(mcp.origin_report(&s.lane_caller, args).await);
+        assert_eq!(retry["deduplicated"], true);
+        assert_eq!(retry["correlationId"], first["correlationId"]);
+        assert_eq!(retry["sequence"], first["sequence"]);
+        for result in [first, retry] {
+            assert_eq!(result["recorded"], true);
+            assert_eq!(result["delivered"], false, "{result}");
+        }
+        s.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn pending_origin_report_survives_worker_restart_and_preserves_correlation() {
+    use super::super::delegation_delivery::make_peer_at;
+    let s = Setup::new(true, "restart").await;
+    let report = OriginReportArgs {
+        status: OriginReportStatus::Progress,
+        summary: "checkpoint before restart".into(),
+        client_request_id: Some("checkpoint".into()),
+        attachments: None,
+    };
+    s.peer_b
+        .host
+        .set_peer_dialer(LoopbackMeshDialer::new("peer-b", "peer-b"));
+    let failed = surface_error(
+        s.peer_b
+            .host
+            .mcp()
+            .origin_report(&s.lane_caller, report.clone())
+            .await,
+    );
+    assert_ne!(failed.reason, "thread_not_found");
+    let next = send(&s, "resume", InputMode::Steer);
+    let Setup {
+        peer_a,
+        peer_b,
+        lane_id,
+        coord_caller,
+        coord_id,
+        ..
+    } = s;
+    peer_b.host.shutdown().await;
+    peer_b.server.abort();
+    let dir = peer_b._dir;
+    drop(peer_b.host);
+    let (reopened, settled) = make_peer_at("peer-b", &["peer-a", "peer-b"], dir.path(), 2).await;
+    connect(&peer_a, &reopened);
+    reopened.host.start(&settled).await.unwrap();
+    unwrap_ok(peer_a.host.mcp().thread_send(&coord_caller, next).await);
+    let caller = wait_for_active_caller(&reopened.host, &reopened.fake, &lane_id).await;
+    let mcp = reopened.host.mcp();
+    let mut changed = report.clone();
+    changed.summary = "different checkpoint".into();
+    assert_eq!(
+        surface_error(mcp.origin_report(&caller, changed).await).reason,
+        "idempotency_mismatch"
+    );
+    let delivered = unwrap_ok(mcp.origin_report(&caller, report.clone()).await);
+    let replay = unwrap_ok(mcp.origin_report(&caller, report).await);
+    assert_eq!(delivered["sequence"], 1);
+    assert_eq!(delivered["delivered"], true);
+    assert_eq!(replay["deduplicated"], true);
+    assert_eq!(replay["sequence"], delivered["sequence"]);
+    assert_eq!(replay["correlationId"], delivered["correlationId"]);
+    let correlation = delivered["correlationId"].as_str().unwrap();
+    let log = peer_a.host.store().read_after(&coord_id, 0).unwrap();
+    assert_eq!(log.iter().filter(|l| matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("checkpoint before restart") && i.client_request_id.contains(correlation))).count(), 1);
+    reopened.host.shutdown().await;
+    peer_a.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_remote_wait_replays_the_terminal_event_after_reconnect() {
+    let s = Setup::new(true, "wait-reconnect").await;
+    let args = goat2_host::api::ThreadWaitArgs {
+        thread_id: s.lane_id.clone(),
+        host: Some("peer-b".into()),
+        run_id: Some(s.lane_caller.run_id.clone()),
+        timeout_ms: Some(30000),
+        after_seq: None,
+        input_id: None,
+        return_reply: None,
+        until_delegated_work_settled: None,
+    };
+    let mcp = s.peer_a.host.mcp();
+    let wait = mcp.thread_wait(&s.coord_caller, args.clone());
+    tokio::pin!(wait);
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    assert!(s.peer_b.fake.finish_turn(&s.lane_id, "terminal progress"));
+    let finished = unwrap_ok(wait.await);
+    assert_eq!(finished["released"], "completed");
+    connect(&s.peer_a, &s.peer_b);
+    let replay = unwrap_ok(mcp.thread_wait(&s.coord_caller, args).await);
+    assert_eq!(replay["runId"], s.lane_caller.run_id.as_str());
+    assert_eq!(replay["outcome"], "completed");
+    s.peer_a.host.shutdown().await;
+    s.peer_b.host.shutdown().await;
+}
