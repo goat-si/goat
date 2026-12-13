@@ -55,3 +55,23 @@ chat's own bot); the sent message needs no inline bot logo or `@` chip.
 - 2026-12-13 (B): #5878's inline bot chip path is removed (`apps/mobile/src/lib/composerBotMentions.ts`, the
   `botMentions` editor prop, the Swift/Kotlin `botAvatar` drawing); its Android `setSelection` guard is kept. The
   `@` tray with bot avatars stays. `GoatBotScreen.tsx` (shared with #5864/#5866) changes by a few lines only.
+
+## Verification (head after this entry; branch goat/43bfae59, PR #5890, issue #5889)
+
+- Red first: `bot_target_tests` 3/4 failed with the `route_bot_target` call removed; client-runtime routing tests 2/2
+  failed without the implementation; the new mobile screen tests 3/3 failed on #5878's head (and the target module
+  test could not load there). All green on this head.
+- `cargo test -p goat2-host-core --lib -- bot_target_tests dedupe` 49 pass; `cargo test -p goat2-host-channels --lib`
+  242 pass; `cargo test -p goat2-contracts --lib context` 8 pass and `--test generated` 6 pass after
+  `GOAT2_CONTRACTS_BLESS=1`; `cargo test -p goat2-host-screen --lib binding_hints` 4 pass; clippy on the four touched
+  crates clean of warnings in the touched code.
+- client-runtime `vp test run` (botChannelMethods, sendQueue) 32 pass; `pnpm --dir apps/mobile run test` 9955 pass,
+  1 fail in `reactCompilerCoverage` on the untouched `src/features/settings/MobileBotChannelsByobParts.tsx` (recorded as
+  failing in #5878's devlog).
+- typecheck 0 errors: contracts, contracts-rs, client-runtime, mobile, web, desktop. `pnpm check:ratchets` pass
+  (`host-core-src-lines` 110328/110330); `pnpm check:i18n` 0 missing; frontend layers ok; discipline 0 findings.
+- NOT RUN: iOS simulator before/after for this head. The task machine has Command Line Tools only (no Xcode,
+  no `simctl`), and a worker thread may not launch a thread or task on the Mac with Xcode (`thread.launch` refused:
+  `depth_limit`). The PR shows #5878's own captures of the parent head as "before".
+- NOT RUN: Android emulator / Gradle (the Kotlin files return to their `goat2` versions plus #5878's `setSelection` guard).
+- NOT RUN: live LLM turn in the target bot's chat (routing proven against the real `send_input` path in host tests).
