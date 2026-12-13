@@ -29,6 +29,7 @@ const GoatBotOutboxRecordSchema = Schema.Struct({
   bot: Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId }),
   taskId: Schema.optional(ChannelTaskId),
   questionId: Schema.optional(ChannelQuestionId),
+  routeTo: Schema.optional(Schema.Struct({ botId: Schema.String, threadId: Schema.String })),
   status: Schema.Literals(["waiting", "failed", "rejected"]),
   rejectionReason: Schema.optional(Schema.String),
 });

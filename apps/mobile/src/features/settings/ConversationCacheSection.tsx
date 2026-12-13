@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { conversationCacheInBuild } from "../../connection/conversation-cache";
 import { useSafeGT } from "../../i18n/safeGT";
-import { part12Launch } from "../../perf/part12Flags";
+import { part12DefaultFlagValue, part12Launch, part12RecordFlags } from "../../perf/part12Flags";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { labsChoicesEditable } from "./labs/labsFeatures";
@@ -11,18 +11,18 @@ import { chooseLabsFeature, useLabsRecord } from "./labs/labsRecord";
 const FLAG = "mobile.conversationCache";
 
 /**
- * The opt-in switch for mobile.conversationCache (PRD Part 12 P12-15): thread baselines in the Rust conversation cache,
- * which closes whenever the app leaves the foreground. Shown only in builds that contain the native cache, so no build
- * shows a switch that cannot work. Like every Part 12 flag it applies at the next launch, and the kill switch and the
- * crash-loop guard turn it back off. It reads and writes the record through labsRecord, so it always agrees with the
- * same switch on Settings -> Labs (a write that fails leaves the switch on what is stored), and like Labs it is locked
- * while a kill holds the flags off.
+ * The switch for mobile.conversationCache (PRD Part 12 P12-15, on by default since Cut R4): thread baselines in the Rust
+ * conversation cache, which closes whenever the app leaves the foreground. Shown only in builds that contain the native
+ * cache, so no build shows a switch that cannot work. Like every Part 12 flag it applies at the next launch, and the kill
+ * switch and the crash-loop guard turn it back off. It reads and writes the record through labsRecord, so it always
+ * agrees with the same switch on Settings -> Labs (a write that fails leaves the switch on what is stored), and like Labs
+ * it is locked while a kill holds the flags off.
  */
 export function ConversationCacheSection() {
   const gt = useSafeGT();
   const [inBuild, setInBuild] = useState(false);
   const record = useLabsRecord();
-  const next = record?.overrides[FLAG] === "on";
+  const next = (record === null ? part12DefaultFlagValue(FLAG) : part12RecordFlags(record)[FLAG]) === "on";
   useEffect(() => {
     let mounted = true;
     void conversationCacheInBuild().then(

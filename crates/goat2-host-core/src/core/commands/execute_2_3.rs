@@ -697,10 +697,8 @@ pub(super) async fn execute_3(
             model_override,
             ..
         } => {
-            let context_records = context_records.unwrap_or_default();
-            if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
+            let (thread_id, context_records) =
+                route_send_input(&host.bots_snapshot(), thread_id, context_records)?;
             if let Some(bot) = crate::bot::registry::bot_of_thread(host, &thread_id)
                 && bot.role == goat2_contracts::BotRole::Main
             {

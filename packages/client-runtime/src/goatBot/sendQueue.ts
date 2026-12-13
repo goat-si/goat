@@ -7,6 +7,12 @@ import type { GoatBotAttachmentLabel, GoatBotPendingInput } from "./rows.ts";
 
 type EntryState = "queued" | "sending" | "accepted" | "failed";
 
+/** Another bot a message is addressed to: the host delivers it to that bot's chat (`thread`). */
+export interface GoatBotRouteTo {
+  readonly botId: string;
+  readonly threadId: string;
+}
+
 interface Entry<A> {
   readonly clientKey: string;
   readonly text: string;
@@ -16,6 +22,8 @@ interface Entry<A> {
   readonly taskId?: ChannelTaskId;
   /** The task question this answers, from its card; every attempt sends it the same way. */
   readonly questionId?: ChannelQuestionId;
+  /** Set when the message is addressed to another bot; its pending row shows in that bot's chat. */
+  readonly routeTo?: GoatBotRouteTo;
   state: EntryState;
   /** Held while the bot could not take it; sends by itself on resume (never attempted, or retried by the person). */
   waiting: boolean;
@@ -40,6 +48,8 @@ export interface GoatBotOutboxRecord<A extends GoatBotAttachmentLabel = GoatBotA
   readonly bot: GoatBotRef;
   readonly taskId?: ChannelTaskId;
   readonly questionId?: ChannelQuestionId;
+  /** Set when the message is addressed to another bot (#5890); a restored one still goes there. */
+  readonly routeTo?: GoatBotRouteTo;
   readonly status: "waiting" | "failed" | "rejected";
   readonly rejectionReason?: string;
 }
@@ -70,6 +80,7 @@ export interface GoatBotSendQueueOptions<
     readonly bot: GoatBotRef;
     readonly taskId?: ChannelTaskId;
     readonly questionId?: ChannelQuestionId;
+    readonly routeTo?: GoatBotRouteTo;
   }) => Promise<{ readonly requestKey: string; readonly rejected?: string }>;
   /** Checked right before every attempt; when false the queue stops and waits for a retry. */
   readonly canDispatch: (bot: GoatBotRef) => boolean;
@@ -94,6 +105,7 @@ export interface GoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBotAtta
     attachments?: ReadonlyArray<A>,
     taskId?: ChannelTaskId,
     questionId?: ChannelQuestionId,
+    routeTo?: GoatBotRouteTo,
   ) => string;
   /** Sends a failed message again under the same key. Ignored while it is in flight. */
   readonly retry: (clientKey: string) => void;
@@ -149,6 +161,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           bot: entry.bot,
           ...(entry.taskId === undefined ? {} : { taskId: entry.taskId }),
           ...(entry.questionId === undefined ? {} : { questionId: entry.questionId }),
+          ...(entry.routeTo === undefined ? {} : { routeTo: entry.routeTo }),
           status: storedStatus(entry),
           ...(entry.rejectionReason === null ? {} : { rejectionReason: entry.rejectionReason }),
         }
@@ -200,7 +213,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
   const changed = () => {
     snapshot = entries.map((entry) => ({
       clientKey: entry.clientKey,
-      threadId: entry.bot.threadId,
+      threadId: entry.routeTo?.threadId ?? entry.bot.threadId,
       ...(entry.taskId === undefined ? {} : { taskId: entry.taskId }),
       ...(entry.questionId === undefined ? {} : { questionId: entry.questionId }),
       text: entry.text,
@@ -276,6 +289,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
             bot: next.bot,
             ...(next.taskId === undefined ? {} : { taskId: next.taskId }),
             ...(next.questionId === undefined ? {} : { questionId: next.questionId }),
+            ...(next.routeTo === undefined ? {} : { routeTo: next.routeTo }),
         };
         // With a store, the attempt starts once it is saved as attempted (`failed`, never `waiting`), so an
         // app killed right after the server took it can never send it again by itself. While the disk still
@@ -326,8 +340,12 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
   };
 
   return {
-    submit: (text, bot, attachments = [], taskId, questionId) => {
+    submit: (text, bot, attachments = [], taskId, questionId, routeTo) => {
       if (disposed) throw new Error("GOAT Bot send queue is disposed");
+      // A message to another bot is a new message, never a task's answer.
+      if (routeTo !== undefined && taskId !== undefined) {
+        throw new Error("A message to another bot cannot answer a task");
+      }
       const clientKey = makeKey();
       entries = [
         ...entries,
@@ -339,6 +357,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           bot: { ...bot },
           ...(taskId === undefined ? {} : { taskId }),
           ...(taskId === undefined || questionId === undefined ? {} : { questionId }),
+          ...(routeTo === undefined ? {} : { routeTo: { ...routeTo } }),
           state: "queued",
           waiting: false,
           durable: persist === undefined,
@@ -398,6 +417,9 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           ...(record.taskId === undefined || record.questionId === undefined
             ? {}
             : { questionId: record.questionId }),
+          ...(record.routeTo === undefined || record.taskId !== undefined
+            ? {}
+            : { routeTo: { botId: record.routeTo.botId, threadId: record.routeTo.threadId } }),
           state: "failed",
           waiting: record.status === "waiting",
           durable: true,

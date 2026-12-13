@@ -85,7 +85,6 @@ import { GoatBotEmptyChat } from "./GoatBotEmptyChat";
 import {
   buildGoatBotFilesReplies,
   goatBotChatItemType,
-  selectBotTriggerTargets,
 } from "./goatBotAtTag";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
@@ -97,6 +96,7 @@ import { botThreadDetail, openBotThreadAction } from "./goatBotThreadNavigation"
 import { useMobileGoatBotHomeSettings } from "./useMobileGoatBotHomeSettings";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileGoatBotSession } from "./useMobileGoatBotSession";
+import { useGoatBotRecipients } from "./useGoatBotRecipients";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useThreadPullRefresh } from "../../state/use-environment-pull-refresh";
@@ -300,10 +300,14 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   }, []);
   const rosterBots = props.rosterBots ?? EMPTY_ROSTER_BOTS;
   const currentBotId = member ? String(member.botId) : String(props.main?.botId ?? MAIN_BOT_ID);
-  const triggerBots = useMemo(
-    () => selectBotTriggerTargets(rosterBots, currentBotId),
-    [rosterBots, currentBotId],
-  );
+  const recipients = useGoatBotRecipients({
+    rosterBots,
+    currentBotId,
+    environmentId: botAvatarEnvironmentId,
+    send: session.onSend,
+    selectDetail,
+  });
+  const triggerBots = recipients.triggerBots;
   const chatTabsEnabled = Boolean(
     chatBot && chatTabs && (session.chatTabsSupported || chatTabs.supported),
   );
@@ -1177,7 +1181,9 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           taskChips={session.taskChips}
           paddingStyle={composerPaddingStyle}
           triggerBots={triggerBots}
-          onSend={session.onSend}
+          currentBotId={currentBotId}
+          onSend={recipients.sendMessage}
+          onRouted={recipients.openRoutedChat}
           onAnswer={onAnswer}
           turnStop={turnStop.composer}
           onSent={showSent}

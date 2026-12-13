@@ -2,35 +2,6 @@ import ExpoModulesCore
 import UIKit
 import UniformTypeIdentifiers
 
-private struct ComposerBotAvatarEllipse: Decodable, Equatable {
-  let cx: Double
-  let cy: Double
-  let rx: Double
-  let ry: Double
-}
-
-private struct ComposerBotAvatarEye: Decodable, Equatable {
-  let cx: Double
-  let cy: Double
-  let rx: Double
-  let ry: Double
-  let rotateDeg: Double
-}
-
-private struct ComposerBotAvatarPayload: Decodable, Equatable {
-  let kind: String
-  let crop: String?
-  let viewBox: [Double]?
-  let bodyPaths: [String]?
-  let bodyEllipses: [ComposerBotAvatarEllipse]?
-  let eyes: [ComposerBotAvatarEye]?
-  let bodyFill: String?
-  let eyesFill: String?
-  let glyph: String?
-  let badgeFill: String?
-  let badgeTextFill: String?
-}
-
 private struct ComposerTokenPayload: Decodable, Equatable {
   let type: String
   let source: String
@@ -39,7 +10,6 @@ private struct ComposerTokenPayload: Decodable, Equatable {
   let accent: String?
   let tintsIcon: Bool?
   let detail: String?
-  let botAvatar: ComposerBotAvatarPayload?
   var start: Int
   var end: Int
 
@@ -1097,27 +1067,15 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
     let color = token.accent.flatMap { UIColor(composerHex: $0) }
       ?? UIColor(composerHex: theme.text) ?? .label
     let chipFont = UIFont.systemFont(ofSize: fontSize, weight: .medium)
-    let loadedIcon = token.iconUri.flatMap(iconImage(for:))
-    let icon: UIImage?
-    if let botAvatar = token.botAvatar {
-      let avatarSide = chipFont.pointSize * 1.15
-      if let loadedIcon {
-        icon = Self.croppedBotAvatar(loadedIcon, crop: botAvatar.crop, side: avatarSide)
-      } else {
-        icon = Self.renderBotAvatar(botAvatar, side: avatarSide, fallbackColor: color)
-      }
-    } else {
-      icon = loadedIcon.map {
-        token.tintsIcon == true ? Self.tinted($0, color: color) : $0
-      }
+    let icon = token.iconUri.flatMap(iconImage(for:)).map {
+      token.tintsIcon == true ? Self.tinted($0, color: color) : $0
     }
     let image = renderChip(
       label: token.label,
       detail: token.detail,
       icon: icon,
       // Hold the icon's place while it loads, as Android does, so the label never shifts.
-      reservesIcon: token.iconUri?.isEmpty == false || token.botAvatar != nil,
-      iconScale: token.botAvatar != nil ? 1.15 : 1.0,
+      reservesIcon: token.iconUri?.isEmpty == false,
       style: ChipStyle(color: color, font: chipFont)
     )
     let attachment = ComposerTextAttachment(
@@ -1144,7 +1102,6 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
     detail: String?,
     icon: UIImage?,
     reservesIcon: Bool,
-    iconScale: CGFloat = 1.0,
     style: ChipStyle
   ) -> UIImage {
     let color = style.color
@@ -1167,10 +1124,10 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
         )
       )
     }
-    let iconSide = font.pointSize * iconScale
-    let iconSlot: CGFloat = icon == nil && !reservesIcon ? 0 : iconSide + font.pointSize * 0.25
+    let iconSide = font.pointSize
+    let iconSlot: CGFloat = icon == nil && !reservesIcon ? 0 : iconSide * 1.25
     let padding: CGFloat = 5
-    let height = ceil(max(font.ascender - font.descender, iconSide))
+    let height = ceil(font.ascender - font.descender)
     // A long path would otherwise draw a chip wider than the composer and clip. Cap the label
     // to the text the editor can actually show and truncate inside it, as Android's
     // `maximumWidth` does, so the chip always fits the line it sits on.
@@ -1211,193 +1168,17 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
     }
   }
 
-  private static func croppedBotAvatar(_ image: UIImage, crop: String?, side: CGFloat) -> UIImage {
-    let size = CGSize(width: side, height: side)
-    let radius: CGFloat
-    switch crop {
-    case "square":
-      radius = max(2, round(side * 0.08))
-    case "rounded":
-      radius = max(4, round(side * 0.24))
-    default:
-      radius = side / 2
-    }
-    let format = UIGraphicsImageRendererFormat.preferred()
-    format.opaque = false
-    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-      UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: radius).addClip()
-      let scale = max(side / max(1, image.size.width), side / max(1, image.size.height))
-      let drawW = image.size.width * scale
-      let drawH = image.size.height * scale
-      image.draw(in: CGRect(x: (side - drawW) / 2, y: (side - drawH) / 2, width: drawW, height: drawH))
-    }
-  }
-
-  private static func parseVectorPath(_ source: String) -> CGMutablePath {
-    let path = CGMutablePath()
-    let scanner = Scanner(string: source)
-    let skipChars = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ","))
-    scanner.charactersToBeSkipped = skipChars
-    var currentCommand: Character?
-    var currentPoint = CGPoint.zero
-    var subpathStart = CGPoint.zero
-
-    func scanDouble() -> Double? {
-      var value: Double = 0
-      return scanner.scanDouble(&value) ? value : nil
-    }
-
-    while !scanner.isAtEnd {
-      if let token = scanner.scanCharacters(from: .letters), let cmd = token.first {
-        currentCommand = cmd
-        if token.count > 1 {
-          scanner.currentIndex = source.index(scanner.currentIndex, offsetBy: -(token.count - 1))
-        }
-      }
-      guard let cmd = currentCommand else { break }
-      switch cmd {
-      case "M", "m":
-        guard let x = scanDouble(), let y = scanDouble() else { return path }
-        let pt = cmd == "m"
-          ? CGPoint(x: currentPoint.x + CGFloat(x), y: currentPoint.y + CGFloat(y))
-          : CGPoint(x: CGFloat(x), y: CGFloat(y))
-        path.move(to: pt)
-        currentPoint = pt
-        subpathStart = pt
-        currentCommand = cmd == "m" ? "l" : "L"
-      case "L", "l":
-        guard let x = scanDouble(), let y = scanDouble() else { return path }
-        let pt = cmd == "l"
-          ? CGPoint(x: currentPoint.x + CGFloat(x), y: currentPoint.y + CGFloat(y))
-          : CGPoint(x: CGFloat(x), y: CGFloat(y))
-        path.addLine(to: pt)
-        currentPoint = pt
-      case "C", "c":
-        guard let x1 = scanDouble(), let y1 = scanDouble(),
-              let x2 = scanDouble(), let y2 = scanDouble(),
-              let x = scanDouble(), let y = scanDouble() else { return path }
-        let ox = cmd == "c" ? currentPoint.x : 0
-        let oy = cmd == "c" ? currentPoint.y : 0
-        let cp1 = CGPoint(x: ox + CGFloat(x1), y: oy + CGFloat(y1))
-        let cp2 = CGPoint(x: ox + CGFloat(x2), y: oy + CGFloat(y2))
-        let end = CGPoint(x: ox + CGFloat(x), y: oy + CGFloat(y))
-        path.addCurve(to: end, control1: cp1, control2: cp2)
-        currentPoint = end
-      case "Z", "z":
-        path.closeSubpath()
-        currentPoint = subpathStart
-        currentCommand = nil
-      default:
-        return path
-      }
-    }
-    return path
-  }
-
-  private static func renderBotAvatar(
-    _ avatar: ComposerBotAvatarPayload,
-    side: CGFloat,
-    fallbackColor: UIColor
-  ) -> UIImage {
-    let size = CGSize(width: side, height: side)
-    let format = UIGraphicsImageRendererFormat.preferred()
-    format.opaque = false
-    return UIGraphicsImageRenderer(size: size, format: format).image { rendererContext in
-      let ctx = rendererContext.cgContext
-      if let glyph = avatar.glyph, !glyph.isEmpty, avatar.bodyPaths?.isEmpty != false {
-        let badgeColor = avatar.badgeFill.flatMap { UIColor(composerHex: $0) } ?? UIColor.secondarySystemFill
-        let textColor = avatar.badgeTextFill.flatMap { UIColor(composerHex: $0) } ?? fallbackColor
-        ctx.setFillColor(badgeColor.cgColor)
-        ctx.fillEllipse(in: CGRect(origin: .zero, size: size))
-        let glyphFont = UIFont.systemFont(ofSize: side * 0.56, weight: .semibold)
-        let attr = NSAttributedString(
-          string: glyph,
-          attributes: [.font: glyphFont, .foregroundColor: textColor]
-        )
-        let textSize = attr.size()
-        attr.draw(at: CGPoint(x: (side - textSize.width) / 2, y: (side - textSize.height) / 2))
-        return
-      }
-
-      let vb = avatar.viewBox ?? [0, 0, 40, 40]
-      let minX = vb.count >= 4 ? CGFloat(vb[0]) : 0
-      let minY = vb.count >= 4 ? CGFloat(vb[1]) : 0
-      let vbW = vb.count >= 4 && vb[2] > 0 ? CGFloat(vb[2]) : 40
-      let vbH = vb.count >= 4 && vb[3] > 0 ? CGFloat(vb[3]) : 40
-      let scale = min(side / vbW, side / vbH)
-
-      ctx.saveGState()
-      ctx.translateBy(x: (side - vbW * scale) / 2 - minX * scale, y: (side - vbH * scale) / 2 - minY * scale)
-      ctx.scaleBy(x: scale, y: scale)
-
-      let bodyColor = avatar.bodyFill.flatMap { UIColor(composerHex: $0) } ?? fallbackColor
-      ctx.setFillColor(bodyColor.cgColor)
-      for ellipse in avatar.bodyEllipses ?? [] {
-        ctx.fillEllipse(
-          in: CGRect(
-            x: CGFloat(ellipse.cx - ellipse.rx),
-            y: CGFloat(ellipse.cy - ellipse.ry),
-            width: CGFloat(ellipse.rx * 2),
-            height: CGFloat(ellipse.ry * 2)
-          )
-        )
-      }
-      for pathStr in avatar.bodyPaths ?? [] {
-        ctx.addPath(parseVectorPath(pathStr))
-        ctx.fillPath()
-      }
-
-      let eyeColor = avatar.eyesFill.flatMap { UIColor(composerHex: $0) } ?? UIColor.systemBackground
-      ctx.setFillColor(eyeColor.cgColor)
-      for eye in avatar.eyes ?? [] {
-        ctx.saveGState()
-        ctx.translateBy(x: CGFloat(eye.cx), y: CGFloat(eye.cy))
-        if eye.rotateDeg != 0 {
-          ctx.rotate(by: CGFloat(eye.rotateDeg) * .pi / 180)
-        }
-        let rect = CGRect(
-          x: CGFloat(-eye.rx),
-          y: CGFloat(-eye.ry),
-          width: CGFloat(eye.rx * 2),
-          height: CGFloat(eye.ry * 2)
-        )
-        let cornerRadius = CGFloat(min(eye.rx, eye.ry))
-        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
-        ctx.fillPath()
-        ctx.restoreGState()
-      }
-      ctx.restoreGState()
-    }
-  }
-
   private func iconImage(for uri: String) -> UIImage? {
     if let image = iconImages[uri] {
       return image
-    }
-    if uri.hasPrefix("data:image/") {
-      guard let comma = uri.firstIndex(of: ",") else {
-        return nil
-      }
-      let meta = uri[..<comma]
-      let payload = String(uri[uri.index(after: comma)...])
-      if meta.contains(";base64"),
-         let data = Data(base64Encoded: payload, options: .ignoreUnknownCharacters),
-         let image = UIImage(data: data) {
-        iconImages[uri] = image
-        return image
-      }
-      return nil
     }
     guard !pendingIconUris.contains(uri), let url = URL(string: uri) else {
       return nil
     }
 
-    if url.isFileURL {
-      if let image = UIImage(contentsOfFile: url.path) {
-        iconImages[uri] = image
-        return image
-      }
-      return nil
+    if url.isFileURL, let image = UIImage(contentsOfFile: url.path) {
+      iconImages[uri] = image
+      return image
     }
 
     pendingIconUris.insert(uri)
@@ -1487,7 +1268,7 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
     let storage = textView.textStorage
     if storage.length > 0,
        let attachment = storage.attribute(.attachment, at: storage.length - 1, effectiveRange: nil) as? ComposerTextAttachment,
-       attachment.token.type == "mention" || attachment.token.type == "skill" || attachment.token.type == "bot" {
+       attachment.token.type == "mention" || attachment.token.type == "skill" {
       payload["trailingInlineSource"] = attachment.source
     }
     return payload

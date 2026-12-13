@@ -178,6 +178,14 @@ export function mapBotError(error: unknown): ChannelGatewayError {
   if (error instanceof Goat2CommandError) {
     if (error.reason === "bot_limit") return new ChannelGatewayError({ reason: "bot_limit" });
     if (error.reason === "bot_busy") return new ChannelGatewayError({ reason: "bot_busy" });
+    // A message addressed to a bot that cannot take it: the host's words name the bot and the reachable ones.
+    if (error.reason === "bot_target_unavailable") {
+      const problem = error.message.trim().slice(0, 512);
+      return new ChannelGatewayError({
+        reason: "not_found",
+        ...(problem.length > 0 ? { deliverableProblem: problem } : {}),
+      });
+    }
     if (error.reason === "payload_too_large" || error.code === "payload_too_large") {
       return new ChannelGatewayError({
         reason: "delivery_failed",

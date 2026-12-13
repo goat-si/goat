@@ -1,5 +1,8 @@
 import {
+  part12DefaultFlagValue,
   part12FlagValues,
+  part12FlagsExperimental,
+  part12RecordFlags,
   type Part12FlagName,
   type Part12Flags,
   type Part12Launch,
@@ -59,7 +62,7 @@ export type LabsRowStatus = "active" | "next-on" | "next-off" | "off" | "unavail
 export interface LabsSwitchRow {
   readonly flag: Part12FlagName;
   readonly status: LabsRowStatus;
-  /** The person's stored choice (the switch position). */
+  /** The person's stored choice, or the flag's default without one (the switch position). */
   readonly chosen: boolean;
   /** The switch can be used: the build runs the feature, the record reads and no kill holds the flags off. */
   readonly editable: boolean;
@@ -91,7 +94,8 @@ export function labsSwitchRow(input: {
   const { flag, requires } = input.feature;
   const on = part12FlagValues(flag)[1];
   const available = input.availability[requires];
-  const chosen = input.record?.overrides[flag] === on;
+  const chosen =
+    input.record === null ? part12DefaultFlagValue(flag) === on : part12RecordFlags(input.record)[flag] === on;
   if (available !== true) {
     return {
       flag,
@@ -134,8 +138,8 @@ export function labsNotice(input: {
   if (input.record === null) return "storage-read";
   if (input.record.killed === "crash-loop") return "crash-loop";
   if (input.record.killed === "manual") return "paused";
-  // After Turn back on, the note holds only while something is still chosen to come back.
-  if (input.lifted === "resume") return Object.keys(input.record.overrides).length > 0 ? "resumed" : null;
+  // After Turn back on, the note holds only while something (chosen or on by default) is still set to come back.
+  if (input.lifted === "resume") return part12FlagsExperimental(part12RecordFlags(input.record)) ? "resumed" : null;
   if (input.lifted === "reset") return null;
   // The guard could not write its kill: the record is not killed, but this launch still runs safe values.
   if (input.launchSource === "crash-loop") return "crash-loop";
@@ -143,7 +147,7 @@ export function labsNotice(input: {
   return null;
 }
 
-/** Reset all has something to undo: a chosen feature or a kill. */
+/** Reset all has something to undo: a stored choice or a kill. */
 export function labsResettable(record: Part12Record | null): boolean {
   return record !== null && (Object.keys(record.overrides).length > 0 || record.killed !== null);
 }

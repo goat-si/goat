@@ -47,6 +47,16 @@ describe("createGoatBotSendQueue", () => {
     expect(queue.pendingInputs().map((entry) => entry.state)).toEqual(["sending", "sending"]);
   });
 
+  it("sends a message addressed to another bot from this chat and shows it pending in that bot's chat", () => {
+    const { queue, calls } = setup();
+    const routeTo = { botId: "shuffle", threadId: "t-shuffle" };
+    queue.submit("to shuffle", bot, [], undefined, undefined, routeTo);
+    expect(calls).toEqual([expect.objectContaining({ text: "to shuffle", bot, routeTo })]);
+    expect(queue.pendingInputs()).toEqual([expect.objectContaining({ text: "to shuffle", threadId: "t-shuffle" })]);
+    // A routed message is never a task's answer.
+    expect(() => queue.submit("x", bot, [], ChannelTaskId.make("task"), undefined, routeTo)).toThrow();
+  });
+
   it("treats the same thread in different environments as separate conversations", () => {
     const { queue, calls } = setup();
     queue.submit("A1", bot);
@@ -615,6 +625,24 @@ describe("durable outbox (Part 7-02, H-36)", () => {
     ]);
     queue.resume();
     expect(calls.map((call) => call.text)).toEqual(["live", "waiting"]);
+  });
+
+  it("keeps a restored message addressed to another bot going to that bot (#5890)", () => {
+    const { queue, calls } = setup();
+    queue.restore([
+      {
+        clientKey: "routed",
+        text: "for scout",
+        attachments: [],
+        createdAt: "2026-12-13T00:00:00Z",
+        bot,
+        routeTo: { botId: "scout", threadId: "scout-thread" },
+        status: "waiting",
+      },
+    ]);
+    expect(queue.pendingInputs()[0]?.threadId).toBe("scout-thread");
+    queue.resume();
+    expect(calls[0]).toMatchObject({ clientKey: "routed", routeTo: { botId: "scout", threadId: "scout-thread" } });
   });
 
   it("writes nothing after dispose", async () => {

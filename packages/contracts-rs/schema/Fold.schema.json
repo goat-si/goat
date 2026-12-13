@@ -804,6 +804,34 @@
             "threadId"
           ],
           "type": "object"
+        },
+        {
+          "description": "The bot a person's bot-chat message is addressed to (`@<bot>` picked in the composer). Not context: the host\nconsumes it on `send_input` and delivers the message, as the person's own input, to that bot's session thread\n(or keeps it in the chat when it names the chat's own bot). An unknown or archived bot is refused and nothing is\nwritten; at most one per message, and only `send_input` on a bot chat takes it. A host without this kind refuses\nthe frame, so a client never sends it to an older host by mistake into the current bot.",
+          "properties": {
+            "botId": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "bot",
+              "type": "string"
+            },
+            "mentionId": {
+              "type": "string"
+            },
+            "name": {
+              "description": "Display snapshot of the bot's name when it was picked.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "mentionId",
+            "botId"
+          ],
+          "type": "object"
         }
       ]
     },

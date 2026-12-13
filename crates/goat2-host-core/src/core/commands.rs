@@ -84,6 +84,7 @@ pub use self::send::{AgentSendError, send_with_agent_attachments};
 pub use self::thread_change::*;
 use self::turn_item::*;
 use self::workspace::*;
+use goat2_host_channels::bot_address::route_send_input;
 
 // The command core, by topic, re-exported at its old paths.
 mod admission;
@@ -112,5 +113,7 @@ pub fn test_pause_memory(
     (entered_rx, release_tx)
 }
 
+#[cfg(test)]
+mod bot_target_tests;
 #[cfg(test)]
 mod dedupe_tests;
