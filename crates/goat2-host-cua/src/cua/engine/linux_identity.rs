@@ -14,6 +14,10 @@ use super::*;
 
 /// The executable to approve and admit for the bound window of `pid`: `process_instance` is the start label the
 /// window list gave for it, `names` the names the driver reported for the process and its window.
+#[allow(
+    clippy::result_large_err,
+    reason = "the engine's AppError, as every bind step returns it"
+)]
 pub(super) fn bound_executable(
     pid: u64,
     process_instance: Option<&str>,

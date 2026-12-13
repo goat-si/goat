@@ -223,7 +223,7 @@ async fn fleet_row_takes_the_machine_name_chosen_in_welcome() {
     assert!(first.needs_confirmation);
     assert_eq!(local_row_name(&host, "dev-1").as_deref(), Some("devin-box"));
 
-    let mut status = WsHost::watch_host_status(&host).expect("host status watch");
+    let mut status = WsHost::watch_host_status(&host);
     status.borrow_and_update();
     host.command(ClientFrame::IdentitySet {
         req_id: "s1".into(),
