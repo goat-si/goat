@@ -106,3 +106,20 @@ Baseline verified at `441baf2c35`. Folded all A-Gate #2 findings (P0-1, P0-2, P1
   - `data:` denylists run on the lowercased extension of the sanitized filename; base64 length that is not a multiple of 4 is malformed.
   - IME: only a non-empty string `compositionend.data` commits; anything else is a cancel and the trailing Enter/Escape pair is suppressed.
   - Stage: an explicit click stays pinned until `onResume`; auto handoff only replaces a selection the person did not click.
+
+## Phase B — Build
+
+Built in parallel slices with disjoint files (native subagents, Opus 5.5; reviews on `xai/grok-4.7` and Opus 5.5 after the Antigravity quota ran out):
+- Rust host: `Accessibility.*` answers masked inside both CDP transports (`direct_cdp/transport.rs`), `redact_ax_tree_passwords` no longer dead code, fixed-order deduplicated observe state prefix (`screen/tabs/observation.rs`), IME placeholder keys (`Process`, `Dead`, keyCode 229) dropped for down and up in `ops_live.rs`.
+- §2.8: `screen/engines/cli_adapter.rs` (`WrappedCliBrowserEngine`, `WrappedCliSpec::ego()`), registered only for `Auto` / `Explicit(Ego)`; Aside applies browser policy, the agent URL rule on every landed page, redaction, and a 2 MiB tool-output cap. `screen/tabs/agent_url` visibility widened to `pub(in crate::screen)` (visibility only).
+- Desktop/extension: AX mask wired in `Manager.ts`, `OopifRouting.ts` (999 lines) and the extension debugger; `window/fullscreenExit.ts` (pure ASCII leaf) leaves HTML fullscreen in guests and the window page on GOAT links, never OS fullscreen; `data:` download validation in `preview/Downloads.ts` and the extension; agent auto-save refuses executables.
+- Web: `LiveImeGuard` in `browser/remoteBrowserInput.ts` used by both live views; `PreviewSessionPicture` mounts the IME sink; Stage entry/pin/lease/exit handoff in `StageModeHost.tsx` and `stageModel.ts` with no new `useEffect`.
+
+## Phase C — Dual C-Gate and verification
+
+- C-Gate #1 (security + Rust, `xai/grok-4.7`): round 1 FAIL (2 P1: CLI and Aside engines accepted landed pages without a usable URL or on non-web schemes), round 2 **PASS**.
+- C-Gate #2 (web + desktop, Opus 5.5): round 1 FAIL (1 P1: AltGr/Option text dropped in the preview picture), round 2 **PASS**. Open P3s (fix forward): plain Alt+letter on Windows/Linux sends text; Safari Escape-cancel ordering untested.
+- Verification at `ca77d33994` (merged with `origin/goat2` `82fa011ed0`): `cargo fmt --all -- --check` ok; `cargo clippy -p goat2-host-screen --all-targets -- -D warnings` ok; `cargo test -p goat2-host-screen` 713 + 1 passed (direct CDP suite against a local headless shell with the helper sandbox off for the test run); `cargo check -p goat2-host --all-targets` ok; `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm run check:ratchets` ok; web vitest (browser, preview-sessions, stage) 417 passed; chrome-extension 63, browser-core 7, targeted desktop node tests 76 passed; `pnpm --filter @goat2/web build` + `check-entry-bundle.mjs` passed (largest first-frame 2,910,952 B gzip < 2,960,000 B); `node scripts/check-discipline.ts origin/goat2 HEAD` 0 findings.
+- Full desktop suite: 4 failures in `ipcChannels.test.ts` and `updates/applyVerifiedUpdate.test.ts`, files identical to `origin/goat2` (not caused by this change).
+- NOT RUN: manual real-IME checks (macOS Chromium/Safari, Linux IBus/Fcitx); a real Ego CLI; Electron runtime/e2e; Windows.
+- Invariants: `crates/goat2-host-core/src/` and `apps/mobile/` untouched.
