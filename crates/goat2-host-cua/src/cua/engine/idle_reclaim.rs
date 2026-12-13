@@ -120,6 +120,9 @@ impl CuaAppEngine {
                 if generation != last_generation { tracker.reset(); last_generation = generation; }
                 let now = tokio::time::Instant::now();
                 activity.ax_pid_leases.reap_expired(now.into_std());
+                let _ = activity.ax_pid_leases.evict_exited_or_reused(
+                    &crate::cua::pid_ownership::SystemProcessInspector,
+                );
                 let (session, lease, expiry) = activity.prune_and_max_expiry(now);
                 if calls.count() > 0 || activity.in_flight_calls.load(std::sync::atomic::Ordering::Acquire) > 0 {
                     tracker.reset();

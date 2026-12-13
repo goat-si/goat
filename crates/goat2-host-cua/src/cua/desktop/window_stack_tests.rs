@@ -29,6 +29,7 @@ fn win(
         is_on_screen: true,
         alpha: 1.0,
         is_host_owned: false,
+        is_goat_overlay: false,
     }
 }
 
@@ -40,6 +41,7 @@ fn target(pid: u32, window_id: u64, bundle_id: Option<&str>) -> WindowStackTarge
         private_mode_enabled: true,
         secure_input_active: false,
         helper_verifies_private_titles: false,
+        overlay_pid: None,
     }
 }
 
@@ -347,4 +349,180 @@ fn security_prompt_layer_blocks_even_background_element_delivery() {
         res,
         DesktopTargetSafetyOutcome::Unsafe(ref r) if r.code == "app_excluded"
     ));
+}
+
+#[test]
+fn goat_helper_overlay_pid_and_flag_are_skipped_while_main_host_window_is_blocked() {
+    let mut overlay = win(
+        700,
+        777,
+        Some("si.goat.goat2.dev.computer-use"),
+        Some("GOAT Cursor Overlay"),
+        (0.0, 0.0, 800.0, 600.0),
+        0,
+        0,
+    );
+    overlay.is_host_owned = true;
+    overlay.is_goat_overlay = true;
+
+    let target_w = win(
+        10,
+        100,
+        Some("com.apple.Notes"),
+        Some("Notes"),
+        (0.0, 0.0, 800.0, 600.0),
+        0,
+        1,
+    );
+    let mut t = target(100, 10, Some("com.apple.Notes"));
+    t.overlay_pid = Some(777);
+
+    // Non-interactive GOAT helper overlay covering target must NOT self-block clicks or typing.
+    assert_eq!(
+        check_desktop_target_safe(
+            &t,
+            DeliveryMode::CoordinateOrForeground,
+            &[overlay.clone(), target_w.clone()],
+            &[(200.0, 200.0)],
+            &[],
+        ),
+        DesktopTargetSafetyOutcome::Safe
+    );
+    assert_eq!(
+        check_desktop_target_safe(
+            &t,
+            DeliveryMode::Keyboard,
+            &[overlay, target_w.clone()],
+            &[],
+            &[],
+        ),
+        DesktopTargetSafetyOutcome::Safe
+    );
+
+    // Interactive main GOAT desktop app window (host-owned, NOT overlay) MUST still block clicks.
+    let mut main_app = win(
+        701,
+        778,
+        Some("si.goat.goat2"),
+        Some("GOAT 2"),
+        (0.0, 0.0, 800.0, 600.0),
+        0,
+        0,
+    );
+    main_app.is_host_owned = true;
+    main_app.is_goat_overlay = false;
+    assert!(matches!(
+        check_desktop_target_safe(
+            &t,
+            DeliveryMode::CoordinateOrForeground,
+            &[main_app, target_w],
+            &[(200.0, 200.0)],
+            &[],
+        ),
+        DesktopTargetSafetyOutcome::Unsafe(ref r) if r.code == "app_excluded"
+    ));
+}
+
+#[test]
+fn global_screen_coords_are_not_double_offset_and_debug_redacts_foreign_pid() {
+    let args = json!({ "x": 250.0, "y": 180.0 });
+    let bounds = Some(Rect {
+        x: 100.0,
+        y: 50.0,
+        w: 500.0,
+        h: 400.0,
+    });
+    let (mode, pts) =
+        resolve_screen_points_for_input("click", args.as_object().unwrap(), None, bounds);
+    assert_eq!(mode, DeliveryMode::CoordinateOrForeground);
+    assert_eq!(
+        pts,
+        vec![(250.0, 180.0)],
+        "global screen coordinates must NOT be double-offset by window origin"
+    );
+
+    let secret_win = win(
+        88,
+        54321,
+        Some("com.1password.1password"),
+        Some("Master Vault"),
+        (0.0, 0.0, 200.0, 200.0),
+        0,
+        0,
+    );
+    let dbg = format!("{secret_win:?}");
+    assert!(
+        !dbg.contains("54321"),
+        "Debug output leaked foreign PID: {dbg}"
+    );
+    assert!(
+        !dbg.contains("1password"),
+        "Debug output leaked bundle ID: {dbg}"
+    );
+    assert!(
+        !dbg.contains("Master Vault"),
+        "Debug output leaked title: {dbg}"
+    );
+}
+
+#[test]
+fn same_app_popover_and_offscreen_background_element_are_allowed() {
+    let popover = win(
+        11,
+        100,
+        Some("com.apple.Notes"),
+        Some("Format Menu"),
+        (0.0, 0.0, 300.0, 300.0),
+        0,
+        0,
+    );
+    let target_w = win(
+        10,
+        100,
+        Some("com.apple.Notes"),
+        Some("Notes"),
+        (0.0, 0.0, 800.0, 600.0),
+        0,
+        1,
+    );
+    let t = target(100, 10, Some("com.apple.Notes"));
+    assert_eq!(
+        check_desktop_target_safe(
+            &t,
+            DeliveryMode::CoordinateOrForeground,
+            &[popover, target_w],
+            &[(100.0, 100.0)],
+            &[],
+        ),
+        DesktopTargetSafetyOutcome::Safe,
+        "non-private same-app popover/menu must not be blocked as a foreign occluder"
+    );
+
+    // Off-screen target window still permits BackgroundElement when no security prompt is active.
+    let other = win(
+        20,
+        200,
+        Some("com.apple.Finder"),
+        Some("Desktop"),
+        (0.0, 0.0, 500.0, 500.0),
+        0,
+        0,
+    );
+    assert_eq!(
+        check_desktop_target_safe(&t, DeliveryMode::BackgroundElement, &[other], &[], &[]),
+        DesktopTargetSafetyOutcome::Safe
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_probe_resolves_system_app_bundle_id_via_public_corefoundation() {
+    let textedit =
+        std::path::Path::new("/System/Applications/TextEdit.app/Contents/MacOS/TextEdit");
+    if textedit.exists() {
+        assert_eq!(
+            probes::macos::resolve_bundle_id_from_exe_path(textedit).as_deref(),
+            Some("com.apple.TextEdit")
+        );
+    }
 }

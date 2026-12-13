@@ -422,22 +422,28 @@ impl Goat2PhoneEngine {
                                     && !fg.eq_ignore_ascii_case(exp)
                                 {
                                     let switch_err = app_switched_error();
+                                    let mut payload = json!({
+                                        "halted": true,
+                                        "haltReason": "app_switched",
+                                        "haltedAtStep": idx,
+                                        "completedSteps": idx + 1,
+                                        "totalSteps": total_steps,
+                                        "finalVerdict": "refused",
+                                        "refusal": {
+                                            "code": switch_err.code(),
+                                            "message": switch_err.message(),
+                                            "nextStep": switch_err.next_step(),
+                                            "stepIndex": idx,
+                                        },
+                                        "steps": receipts,
+                                    });
+                                    if let Some(ref img) = last_image
+                                        && let Some(obj) = payload.as_object_mut()
+                                    {
+                                        obj.insert("imageRef".into(), json!(img.image_ref));
+                                    }
                                     return Ok(PhoneReply {
-                                        value: json!({
-                                            "halted": true,
-                                            "haltReason": "app_switched",
-                                            "haltedAtStep": idx,
-                                            "completedSteps": idx + 1,
-                                            "totalSteps": total_steps,
-                                            "finalVerdict": "refused",
-                                            "refusal": {
-                                                "code": switch_err.code(),
-                                                "message": switch_err.message(),
-                                                "nextStep": switch_err.next_step(),
-                                                "stepIndex": idx,
-                                            },
-                                            "steps": receipts,
-                                        }),
+                                        value: payload,
                                         effect: if any_started {
                                             Effect::Started
                                         } else {
@@ -498,14 +504,20 @@ impl Goat2PhoneEngine {
             }
         }
 
+        let mut payload = json!({
+            "halted": false,
+            "completedSteps": total_steps,
+            "totalSteps": total_steps,
+            "finalVerdict": "confirmed",
+            "steps": receipts,
+        });
+        if let Some(ref img) = last_image
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("imageRef".into(), json!(img.image_ref));
+        }
         Ok(PhoneReply {
-            value: json!({
-                "halted": false,
-                "completedSteps": total_steps,
-                "totalSteps": total_steps,
-                "finalVerdict": "confirmed",
-                "steps": receipts,
-            }),
+            value: payload,
             effect: if any_started {
                 Effect::Started
             } else {

@@ -561,3 +561,61 @@ async fn screen_cell_phone_batch_taint_abort_pierces_try_catch_with_sanitized_su
         aborted.frame
     );
 }
+
+#[tokio::test]
+async fn screen_cell_phone_batch_with_observe_screenshot_attaches_top_level_image_ref() {
+    use crate::screen::child::CellRequest;
+    use crate::screen::supervisor::Supervisor;
+
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    driver.set_foreground_bundle(Some("com.apple.Preferences".into()));
+    driver.set_custom_elements(Some(vec![element("@e1", "button", "Wi-Fi", false)]));
+    let phone_engine = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::new(adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+    let supervisor = Supervisor::new(crate::screen::test_support::ensure_helper())
+        .with_phone_engine(Some(phone_engine));
+
+    let res = supervisor
+        .run(
+            supervisor.admit("t-cell-batch-img").unwrap(),
+            CellRequest {
+                run_id: "run-cell-batch-img",
+                turn_id: "turn-cell-batch-img",
+                cell_id: "cell-batch-img",
+                code: r#"
+                    const phone = await screen.phone();
+                    const out = await phone.batch([
+                        { method: 'observe', args: { screenshot: true } },
+                    ]);
+                    return {
+                        halted: out.halted,
+                        completedSteps: out.completedSteps,
+                        hasTopImageRef: typeof out.imageRef === 'string' && out.imageRef.length > 0,
+                        stepImageRef: out.steps[0].value.imageRef,
+                        topImageRef: out.imageRef,
+                    };
+                "#,
+                reset: false,
+                limits: json!({}),
+                wall_ms: 30_000,
+                mode: crate::screen::goat_port::CellMode::Screen,
+                code_ctx: None,
+                binding_hints: crate::screen::ScreenBindingHints::empty(),
+                upload_roots: &[],
+                brain_deadline: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(res.frame["value"]["halted"], json!(false));
+    assert_eq!(res.frame["value"]["completedSteps"], json!(1));
+    assert_eq!(
+        res.frame["value"]["topImageRef"], res.frame["value"]["stepImageRef"],
+        "top-level imageRef must match in-batch observe screenshot imageRef without invalid_image error: {}",
+        res.frame
+    );
+}

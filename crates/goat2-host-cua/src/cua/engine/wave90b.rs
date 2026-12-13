@@ -11,7 +11,7 @@ use super::*;
 use crate::cua::desktop::ax_refcount::{AxPidLeaseGuard, AxPidPoolStats};
 use crate::cua::desktop::ax_text::is_secure_ax_role_or_subrole;
 use crate::cua::desktop::chunked_typing::{
-    MAX_UTF16_CHUNK_UNITS, needs_chunked_typing, split_utf16_chunks,
+    MAX_TYPING_CHUNKS, MAX_UTF16_CHUNK_UNITS, needs_chunked_typing, split_utf16_chunks,
 };
 use crate::cua::desktop::window_stack::{
     DesktopTargetSafetyOutcome, LiveWindowStackProbe, WindowStackProbeResult, WindowStackTarget,
@@ -78,11 +78,14 @@ impl CuaAppEngine {
                 .or_else(|| Some(bound.app_id.clone())),
             private_mode_enabled: is_private_mode_enabled_from_env(),
             secure_input_active: self.is_secure_input_active(),
-            helper_verifies_private_titles: inner
+            // Keep fail-closed on unreadable browser titles until helper-side per-input
+            // `checkDesktopTargetSafe` is wired in the dispatch path.
+            helper_verifies_private_titles: false,
+            overlay_pid: inner
                 .driver
                 .as_ref()
                 .and_then(|d| d.helper())
-                .is_some(),
+                .map(|h| h.pid),
         };
         let probe = self
             .window_stack_probe
@@ -201,6 +204,13 @@ impl CuaAppEngine {
             .into_iter()
             .map(str::to_owned)
             .collect();
+        if chunks.len() > MAX_TYPING_CHUNKS {
+            return Err(not_sent(
+                "invalid_argument",
+                "type_text payload exceeds the maximum bounded chunk count; nothing was sent.",
+                "Split the text into smaller calls or use set_value for large text payloads.",
+            ));
+        }
         let chunks_total = chunks.len();
         let _ax_lease = self.acquire_ax_pid_lease(bound_pid);
 

@@ -55,13 +55,16 @@ pub struct LiveWindowRecord {
     pub is_on_screen: bool,
     pub alpha: f64,
     pub is_host_owned: bool,
+    /// True ONLY for GOAT's own non-interactive cursor overlay windows (e.g. `computer-use-helper`
+    /// overlay panel), NEVER for the interactive GOAT desktop app window.
+    pub is_goat_overlay: bool,
 }
 
 impl std::fmt::Debug for LiveWindowRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveWindowRecord")
             .field("window_id", &self.window_id)
-            .field("pid", &self.pid)
+            .field("pid", &"[REDACTED]")
             .field("bundle_id", &self.bundle_id.as_ref().map(|_| "[REDACTED]"))
             .field("title", &self.title.as_ref().map(|_| "[REDACTED]"))
             .field("title_readable", &self.title_readable)
@@ -69,6 +72,7 @@ impl std::fmt::Debug for LiveWindowRecord {
             .field("z_order", &self.z_order)
             .field("is_on_screen", &self.is_on_screen)
             .field("is_host_owned", &self.is_host_owned)
+            .field("is_goat_overlay", &self.is_goat_overlay)
             .finish()
     }
 }
@@ -85,6 +89,10 @@ pub struct WindowStackTarget {
     /// dispatch time (so a host lacking its own Screen Recording grant does not falsely block
     /// non-private browser targets when `CGPreflightScreenCaptureAccess()` is false on the host).
     pub helper_verifies_private_titles: bool,
+    /// Optional PID of GOAT's own non-interactive cursor overlay helper process so its overlay
+    /// panel (which floats right above the bound target) is skipped without excluding the main
+    /// interactive GOAT desktop app window.
+    pub overlay_pid: Option<u32>,
 }
 
 /// Strictly redacted metadata for an occluding or blocking peer/excluded window.
@@ -222,15 +230,29 @@ fn is_private_window(win: &LiveWindowRecord, private_mode_enabled: bool) -> bool
             .is_some_and(|t| is_private_browsing_title(t, win.bundle_id.as_deref()))
 }
 
-fn is_unreadable_private_browser(
+fn is_unreadable_private_browser_with_fallback(
     win: &LiveWindowRecord,
+    fallback_bundle_id: Option<&str>,
     private_mode_enabled: bool,
     helper_verifies_private_titles: bool,
 ) -> bool {
     private_mode_enabled
         && !helper_verifies_private_titles
         && !win.title_readable
-        && is_browser_bundle(win.bundle_id.as_deref())
+        && is_browser_bundle(win.bundle_id.as_deref().or(fallback_bundle_id))
+}
+
+fn is_unreadable_private_browser(
+    win: &LiveWindowRecord,
+    private_mode_enabled: bool,
+    helper_verifies_private_titles: bool,
+) -> bool {
+    is_unreadable_private_browser_with_fallback(
+        win,
+        None,
+        private_mode_enabled,
+        helper_verifies_private_titles,
+    )
 }
 
 /// Redacts peer or excluded window metadata so no foreign title, bundle ID, or PID leaks.
@@ -312,11 +334,42 @@ pub fn check_desktop_target_safe(
         }
     }
 
-    let Some((target_pos, target_win)) = live_windows
+    let is_overlay = |w: &LiveWindowRecord| -> bool {
+        overlay_window_ids.contains(&w.window_id)
+            || w.is_goat_overlay
+            || target.overlay_pid.is_some_and(|opid| opid == w.pid)
+    };
+
+    let target_match = live_windows
         .iter()
         .enumerate()
-        .find(|(_, w)| w.window_id == target.window_id && w.pid == target.pid && w.is_on_screen)
-    else {
+        .find(|(_, w)| w.window_id == target.window_id && w.pid == target.pid && w.is_on_screen);
+
+    // Background AX element delivery can validly address a window that is minimized or on another
+    // Space (not returned by on-screen-only OS window queries). Still fail closed if an elevated
+    // system security prompt is active anywhere on screen.
+    let Some((target_pos, target_win)) = target_match else {
+        if delivery_mode == DeliveryMode::BackgroundElement {
+            for win in live_windows {
+                if !win.is_on_screen || win.layer <= 0 || is_overlay(win) {
+                    continue;
+                }
+                if is_excluded_window(win) && !win.is_host_owned {
+                    return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
+                        code: "app_excluded",
+                        detail: "security_prompt_overlay",
+                        message: "A protected system or security window is active above the target; nothing was sent.",
+                        next_step: "Wait for the person to dismiss the protected system prompt, then observe and retry.",
+                        redacted_occluder: Some(redact_peer_window_metadata(
+                            win,
+                            target.pid,
+                            target.private_mode_enabled,
+                        )),
+                    });
+                }
+            }
+            return DesktopTargetSafetyOutcome::Safe;
+        }
         return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
             code: "target_missing",
             detail: "window_not_on_screen",
@@ -354,8 +407,9 @@ pub fn check_desktop_target_safe(
         });
     }
 
-    if is_unreadable_private_browser(
+    if is_unreadable_private_browser_with_fallback(
         target_win,
+        target.bundle_id.as_deref(),
         target.private_mode_enabled,
         target.helper_verifies_private_titles,
     ) {
@@ -369,8 +423,8 @@ pub fn check_desktop_target_safe(
     }
 
     // Windows strictly in front of the target in z-order (higher layer or lower z_order index
-    // among same-or-higher layers, skipping invisible windows, desktop background layers < 0, and
-    // explicit non-interactive GOAT overlay windows).
+    // among same-or-higher layers, skipping invisible windows, desktop background layers < 0,
+    // non-interactive GOAT cursor overlays, and non-private same-app popovers/menus/sheets).
     let front_windows: Vec<&LiveWindowRecord> = live_windows
         .iter()
         .enumerate()
@@ -381,7 +435,13 @@ pub fn check_desktop_target_safe(
             if !w.is_on_screen || w.layer < 0 || !w.alpha.is_finite() || w.alpha <= 0.01 {
                 return false;
             }
-            if overlay_window_ids.contains(&w.window_id) {
+            if is_overlay(w) {
+                return false;
+            }
+            if w.pid == target_win.pid
+                && !is_private_window(w, target.private_mode_enabled)
+                && !is_excluded_window(w)
+            {
                 return false;
             }
             if !w.bounds.w.is_finite()
@@ -397,10 +457,16 @@ pub fn check_desktop_target_safe(
         .collect();
 
     let center_point = rect_center(target_win.bounds);
+    let frontmost_window_id = live_windows
+        .iter()
+        .find(|w| w.is_on_screen && w.layer >= 0 && w.alpha > 0.01 && !is_overlay(w))
+        .map(|w| w.window_id);
 
     // For all delivery modes: an elevated excluded security prompt (layer > 0, e.g.
-    // SecurityAgent / AuthorizationHost / loginwindow) or excluded/private window covering the
-    // target center in foreground/keyboard mode blocks immediately.
+    // SecurityAgent / AuthorizationHost / loginwindow) blocks immediately. In Keyboard mode, an
+    // excluded/private window that is frontmost (or an excluded non-host window covering the
+    // target) also blocks immediately without falsely blocking background typing behind GOAT's
+    // own app window.
     for front in &front_windows {
         let excluded = is_excluded_window(front);
         let private = is_private_window(front, target.private_mode_enabled);
@@ -409,6 +475,7 @@ pub fn check_desktop_target_safe(
             target.private_mode_enabled,
             target.helper_verifies_private_titles,
         );
+        let is_frontmost = frontmost_window_id == Some(front.window_id) || front.z_order == 0;
 
         let covers_center =
             center_point.is_some_and(|(cx, cy)| rect_contains_point(front.bounds, cx, cy));
@@ -427,7 +494,10 @@ pub fn check_desktop_target_safe(
         }
 
         if delivery_mode == DeliveryMode::Keyboard {
-            if excluded && (covers_center || front.layer > target_win.layer || front.z_order == 0) {
+            let blocks_keyboard_excluded = excluded
+                && ((!front.is_host_owned && (covers_center || front.layer > target_win.layer))
+                    || is_frontmost);
+            if blocks_keyboard_excluded {
                 return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
                     code: "app_excluded",
                     detail: "excluded_window_frontmost",
@@ -440,7 +510,7 @@ pub fn check_desktop_target_safe(
                     )),
                 });
             }
-            if private && (covers_center || front.z_order == 0) {
+            if private && (covers_center || is_frontmost) {
                 return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
                     code: "private_surface",
                     detail: "private_window_frontmost",
@@ -453,7 +523,7 @@ pub fn check_desktop_target_safe(
                     )),
                 });
             }
-            if unreadable_browser && covers_center {
+            if unreadable_browser && (covers_center || is_frontmost) {
                 return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
                     code: "window_stack_unverified",
                     detail: "occluding_browser_title_unreadable",
@@ -594,9 +664,9 @@ pub fn resolve_screen_points_for_input(
         if is_window_points {
             let (ox, oy) = origin?;
             Some((ox + wx, oy + wy))
-        } else if let Some((ox, oy)) = origin {
-            Some((ox + wx, oy + wy))
         } else {
+            // Coordinates not tagged `coordinate_space: "window_points"` are already in global
+            // screen coordinates; never double-offset by the window origin.
             Some((wx, wy))
         }
     };

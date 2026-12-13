@@ -1,15 +1,19 @@
 //! Platform-specific public OS window-stack probes for G-06 (`window_stack.rs`).
 //!
 //! Strictly public OS APIs ONLY (REJ-06):
-//! - macOS: public `CGWindowListCopyWindowInfo` + `CGPreflightScreenCaptureAccess` + `libproc`.
-//! - Windows: public Win32 `EnumWindows` + `IsWindowVisible` + `IsIconic` + `DwmGetWindowAttribute(DWMWA_CLOAKED)`.
+//! - macOS: public `CGWindowListCopyWindowInfo`, `CGPreflightScreenCaptureAccess`, `CFBundleCreate`,
+//!   `CFBundleGetIdentifier`, and `libproc` (`inspect_live_pid`).
+//! - Windows: public Win32 `EnumWindows`, `IsWindowVisible`, `IsIconic`,
+//!   `DwmGetWindowAttribute(DWMWA_CLOAKED)`, `OpenProcess`, and `QueryFullProcessImageNameW`.
 //! - Zero private SkyLight / CGS / SLPS / `_AXUIElementGetWindow` symbols.
 
 #[cfg(target_os = "macos")]
 pub(super) mod macos {
     use super::super::{LiveWindowRecord, Rect};
-    use crate::cua::pid_ownership::is_host_owned_pid;
+    use crate::cua::pid_ownership::{inspect_live_pid, is_host_owned_pid};
+    use std::collections::HashMap;
     use std::ffi::{CStr, c_char, c_void};
+    use std::path::Path;
 
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
@@ -39,6 +43,14 @@ pub(super) mod macos {
         fn CFGetTypeID(cf: *const c_void) -> usize;
         fn CFBooleanGetTypeID() -> usize;
         fn CFBooleanGetValue(boolean: *const c_void) -> bool;
+        fn CFURLCreateFromFileSystemRepresentation(
+            allocator: *const c_void,
+            buffer: *const u8,
+            buf_len: isize,
+            is_directory: bool,
+        ) -> *const c_void;
+        fn CFBundleCreate(allocator: *const c_void, bundle_url: *const c_void) -> *const c_void;
+        fn CFBundleGetIdentifier(bundle: *const c_void) -> *const c_void;
     }
 
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
@@ -63,6 +75,27 @@ pub(super) mod macos {
             CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), K_CF_STRING_ENCODING_UTF8)
         };
         (!ptr.is_null()).then_some(CfOwned(ptr))
+    }
+
+    fn cf_string_to_rust(val: *const c_void) -> Option<String> {
+        if val.is_null() {
+            return None;
+        }
+        let mut buf = [0u8; 1024];
+        // SAFETY: writable stack buffer with exact capacity.
+        let ok = unsafe {
+            CFStringGetCString(
+                val,
+                buf.as_mut_ptr().cast::<c_char>(),
+                buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            )
+        };
+        if !ok {
+            return None;
+        }
+        let cstr = CStr::from_bytes_until_nul(&buf).ok()?;
+        Some(cstr.to_string_lossy().into_owned())
     }
 
     fn dict_i64(dict: *const c_void, key: &CfOwned) -> Option<i64> {
@@ -107,24 +140,81 @@ pub(super) mod macos {
     fn dict_string(dict: *const c_void, key: &CfOwned) -> Option<String> {
         // SAFETY: valid CFDictionary and CFString key.
         let val = unsafe { CFDictionaryGetValue(dict, key.0) };
-        if val.is_null() {
-            return None;
+        cf_string_to_rust(val)
+    }
+
+    /// Resolves a macOS bundle identifier from an executable path using strictly public
+    /// CoreFoundation (`CFBundleCreate` + `CFBundleGetIdentifier`).
+    pub(in crate::cua::desktop::window_stack) fn resolve_bundle_id_from_exe_path(
+        exe_path: &Path,
+    ) -> Option<String> {
+        for ancestor in exe_path.ancestors() {
+            let ext = ancestor.extension().and_then(|e| e.to_str());
+            if !matches!(ext, Some("app" | "bundle" | "xpc" | "appex")) {
+                continue;
+            }
+            let bytes = ancestor.as_os_str().as_encoded_bytes();
+            if bytes.is_empty() {
+                continue;
+            }
+            // SAFETY: public CoreFoundation file URL + bundle lookup, released via `CfOwned`.
+            let url_ptr = unsafe {
+                CFURLCreateFromFileSystemRepresentation(
+                    std::ptr::null(),
+                    bytes.as_ptr(),
+                    bytes.len() as isize,
+                    true,
+                )
+            };
+            if url_ptr.is_null() {
+                continue;
+            }
+            let url = CfOwned(url_ptr);
+            let bundle_ptr = unsafe { CFBundleCreate(std::ptr::null(), url.0) };
+            if bundle_ptr.is_null() {
+                continue;
+            }
+            let bundle = CfOwned(bundle_ptr);
+            let ident_ptr = unsafe { CFBundleGetIdentifier(bundle.0) };
+            if let Some(id) = cf_string_to_rust(ident_ptr)
+                && !id.is_empty()
+            {
+                return Some(id);
+            }
         }
-        let mut buf = [0u8; 1024];
-        // SAFETY: writable stack buffer with exact capacity.
-        let ok = unsafe {
-            CFStringGetCString(
-                val,
-                buf.as_mut_ptr().cast::<c_char>(),
-                buf.len() as isize,
-                K_CF_STRING_ENCODING_UTF8,
-            )
-        };
-        if !ok {
-            return None;
+        None
+    }
+
+    fn fallback_bundle_from_owner_name(owner: &str) -> Option<String> {
+        match owner {
+            "SecurityAgent" => Some("com.apple.SecurityAgent".to_owned()),
+            "loginwindow" => Some("com.apple.loginwindow".to_owned()),
+            "UserNotificationCenter" => Some("com.apple.UserNotificationCenter".to_owned()),
+            "CoreServicesUIAgent" => Some("com.apple.CoreServicesUIAgent".to_owned()),
+            "Keychain Access" => Some("com.apple.keychainaccess".to_owned()),
+            "Safari" => Some("com.apple.Safari".to_owned()),
+            "Google Chrome" => Some("com.google.Chrome".to_owned()),
+            "Firefox" => Some("org.mozilla.firefox".to_owned()),
+            "Arc" => Some("company.thebrowser.Browser".to_owned()),
+            "Brave Browser" => Some("com.brave.Browser".to_owned()),
+            "Microsoft Edge" => Some("com.microsoft.edgemac".to_owned()),
+            "1Password" => Some("com.1password.1password".to_owned()),
+            _ => None,
         }
-        let cstr = CStr::from_bytes_until_nul(&buf).ok()?;
-        Some(cstr.to_string_lossy().into_owned())
+    }
+
+    fn is_goat_overlay_bundle(bundle_id: Option<&str>) -> bool {
+        bundle_id.is_some_and(|b| {
+            let lower = b.to_ascii_lowercase();
+            lower.starts_with("si.goat.goat2") && lower.ends_with(".computer-use")
+        })
+    }
+
+    #[derive(Clone)]
+    struct CachedPidMeta {
+        is_host_owned: bool,
+        bundle_id: Option<String>,
+        is_goat_overlay: bool,
     }
 
     pub(in crate::cua::desktop::window_stack) fn snapshot_live_windows()
@@ -149,6 +239,7 @@ pub(super) mod macos {
             Some(k_bounds),
             Some(k_onscreen),
             Some(k_name),
+            Some(k_owner),
             Some(k_x),
             Some(k_y),
             Some(k_w),
@@ -161,6 +252,7 @@ pub(super) mod macos {
             cf_key(c"kCGWindowBounds"),
             cf_key(c"kCGWindowIsOnscreen"),
             cf_key(c"kCGWindowName"),
+            cf_key(c"kCGWindowOwnerName"),
             cf_key(c"X"),
             cf_key(c"Y"),
             cf_key(c"Width"),
@@ -169,6 +261,9 @@ pub(super) mod macos {
         else {
             return None;
         };
+
+        // Cache per-PID host ownership & bundle ID once per snapshot to avoid redundant syscalls.
+        let mut pid_cache: HashMap<u32, CachedPidMeta> = HashMap::new();
 
         // SAFETY: `arr.0` is a valid CFArrayRef.
         let count = unsafe { CFArrayGetCount(arr.0) };
@@ -215,12 +310,31 @@ pub(super) mod macos {
             } else {
                 None
             };
-            let is_host_owned = is_host_owned_pid(pid);
+            let meta = pid_cache
+                .entry(pid)
+                .or_insert_with(|| {
+                    let is_host_owned = is_host_owned_pid(pid);
+                    let bundle_id = inspect_live_pid(pid)
+                        .and_then(|id| id.executable_path)
+                        .and_then(|p| resolve_bundle_id_from_exe_path(Path::new(&p)))
+                        .or_else(|| {
+                            dict_string(dict, &k_owner)
+                                .as_deref()
+                                .and_then(fallback_bundle_from_owner_name)
+                        });
+                    let is_goat_overlay = is_goat_overlay_bundle(bundle_id.as_deref());
+                    CachedPidMeta {
+                        is_host_owned,
+                        bundle_id,
+                        is_goat_overlay,
+                    }
+                })
+                .clone();
             let z_order = records.len();
             records.push(LiveWindowRecord {
                 window_id,
                 pid,
-                bundle_id: None,
+                bundle_id: meta.bundle_id,
                 title,
                 title_readable,
                 bounds,
@@ -228,7 +342,8 @@ pub(super) mod macos {
                 z_order,
                 is_on_screen,
                 alpha,
-                is_host_owned,
+                is_host_owned: meta.is_host_owned,
+                is_goat_overlay: meta.is_goat_overlay,
             });
         }
         Some(records)
@@ -238,6 +353,7 @@ pub(super) mod macos {
 #[cfg(target_os = "windows")]
 pub(super) mod windows {
     use super::super::{LiveWindowRecord, Rect};
+    use std::collections::HashMap;
     use std::ffi::c_void;
 
     #[repr(C)]
@@ -250,6 +366,7 @@ pub(super) mod windows {
     }
 
     const DWMWA_CLOAKED: u32 = 14;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -271,9 +388,49 @@ pub(super) mod windows {
         ) -> i32;
     }
 
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            process: isize,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+    }
+
+    fn resolve_exe_basename(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        // SAFETY: public Win32 limited process image name query; handle always closed.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle == 0 {
+            return None;
+        }
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &raw mut len) };
+        unsafe { CloseHandle(handle) };
+        if ok == 0 || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        std::path::Path::new(&full)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase())
+    }
+
+    struct EnumState {
+        list: Vec<LiveWindowRecord>,
+        pid_cache: HashMap<u32, Option<String>>,
+    }
+
     unsafe extern "system" fn enum_callback(hwnd: isize, lparam: isize) -> i32 {
-        // SAFETY: `lparam` points to our local `Vec<LiveWindowRecord>` for the duration of `EnumWindows`.
-        let list = unsafe { &mut *(lparam as *mut Vec<LiveWindowRecord>) };
+        // SAFETY: `lparam` points to our local `EnumState` for the duration of `EnumWindows`.
+        let state = unsafe { &mut *(lparam as *mut EnumState) };
         // SAFETY: public Win32 visibility & iconic checks.
         if unsafe { IsWindowVisible(hwnd) } == 0 || unsafe { IsIconic(hwnd) } != 0 {
             return 1;
@@ -309,12 +466,17 @@ pub(super) mod windows {
         } else {
             None
         };
+        let bundle_id = state
+            .pid_cache
+            .entry(pid)
+            .or_insert_with(|| resolve_exe_basename(pid))
+            .clone();
         let self_pid = std::process::id();
-        let z_order = list.len();
-        list.push(LiveWindowRecord {
+        let z_order = state.list.len();
+        state.list.push(LiveWindowRecord {
             window_id: hwnd as usize as u64,
             pid,
-            bundle_id: None,
+            bundle_id,
             title,
             title_readable: true,
             bounds: Rect {
@@ -328,15 +490,19 @@ pub(super) mod windows {
             is_on_screen: true,
             alpha: 1.0,
             is_host_owned: pid == self_pid,
+            is_goat_overlay: false,
         });
         1
     }
 
     pub(in crate::cua::desktop::window_stack) fn snapshot_live_windows()
     -> Option<Vec<LiveWindowRecord>> {
-        let mut list: Vec<LiveWindowRecord> = Vec::new();
+        let mut state = EnumState {
+            list: Vec::new(),
+            pid_cache: HashMap::new(),
+        };
         // SAFETY: `EnumWindows` invokes `enum_callback` synchronously on the current thread.
-        let ok = unsafe { EnumWindows(enum_callback, (&raw mut list) as isize) };
-        (ok != 0).then_some(list)
+        let ok = unsafe { EnumWindows(enum_callback, (&raw mut state) as isize) };
+        (ok != 0).then_some(state.list)
     }
 }

@@ -127,6 +127,7 @@ fn target_window() -> LiveWindowRecord {
         is_on_screen: true,
         alpha: 1.0,
         is_host_owned: false,
+        is_goat_overlay: false,
     }
 }
 
@@ -148,6 +149,7 @@ fn excluded_occluder() -> LiveWindowRecord {
         is_on_screen: true,
         alpha: 1.0,
         is_host_owned: false,
+        is_goat_overlay: false,
     }
 }
 

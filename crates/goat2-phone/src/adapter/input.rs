@@ -676,6 +676,19 @@ impl Goat2PhoneAdapter {
                 crate::chunked_typing::MAX_UTF16_CHUNK_UNITS,
             )
         {
+            struct ChunkedCancelTaintGuard<'a> {
+                adapter: &'a Goat2PhoneAdapter,
+                device_id: &'a str,
+                armed: bool,
+            }
+            impl Drop for ChunkedCancelTaintGuard<'_> {
+                fn drop(&mut self) {
+                    if self.armed {
+                        self.adapter.mark_adapter_tainted(self.device_id);
+                    }
+                }
+            }
+
             let chunks: Vec<String> = crate::chunked_typing::split_utf16_chunks(
                 text,
                 crate::chunked_typing::MAX_UTF16_CHUNK_UNITS,
@@ -684,7 +697,15 @@ impl Goat2PhoneAdapter {
             .map(str::to_owned)
             .collect();
             let total = chunks.len();
+            let mut cancel_guard = ChunkedCancelTaintGuard {
+                adapter: self,
+                device_id,
+                armed: false,
+            };
             for (idx, chunk) in chunks.into_iter().enumerate() {
+                if idx > 0 {
+                    cancel_guard.armed = true;
+                }
                 let res = self
                     .send_live_input_bound(
                         device_id,
@@ -700,30 +721,37 @@ impl Goat2PhoneAdapter {
                     .await;
                 match res {
                     Ok(ActionEffect::Done) => {
+                        cancel_guard.armed = true;
                         if idx + 1 < total && !cfg!(test) {
                             tokio::time::sleep(std::time::Duration::from_millis(8)).await;
                         }
                     }
                     Ok(ActionEffect::NotSent) => {
                         if idx == 0 {
+                            cancel_guard.armed = false;
                             return Ok(ActionEffect::NotSent);
                         }
                         self.mark_adapter_tainted(device_id);
+                        cancel_guard.armed = false;
                         return Ok(ActionEffect::Unknown);
                     }
                     Ok(ActionEffect::Unknown) => {
                         self.mark_adapter_tainted(device_id);
+                        cancel_guard.armed = false;
                         return Ok(ActionEffect::Unknown);
                     }
                     Err(err) => {
                         if idx == 0 {
+                            cancel_guard.armed = false;
                             return Err(err);
                         }
                         self.mark_adapter_tainted(device_id);
+                        cancel_guard.armed = false;
                         return Ok(ActionEffect::Unknown);
                     }
                 }
             }
+            cancel_guard.armed = false;
             return Ok(ActionEffect::Done);
         }
         self.send_live_input_bound(

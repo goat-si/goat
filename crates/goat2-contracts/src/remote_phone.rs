@@ -185,7 +185,7 @@ impl RemotePhoneMethod {
             Self::OpenApp => &["bundleId"],
             Self::WaitFor | Self::WaitGone => &["text", "timeoutMs"],
             Self::WaitStable => &["stableMs", "timeoutMs"],
-            Self::Batch => &["steps", "expectedForegroundBundle"],
+            Self::Batch => &["steps", "expectedForegroundBundle", "stopOnFailure"],
             Self::Describe
             | Self::ClaimControl
             | Self::ReleaseControl
@@ -295,6 +295,11 @@ impl RemotePhoneRequest {
 }
 
 fn validate_remote_batch_args(args: &Map<String, Value>) -> Result<(), RemotePhoneInvalid> {
+    if let Some(stop_flag) = args.get("stopOnFailure")
+        && stop_flag != &Value::Bool(true)
+    {
+        return Err(RemotePhoneInvalid::UnknownArg);
+    }
     if let Some(fg) = args.get("expectedForegroundBundle") {
         let ok = fg
             .as_str()
