@@ -112,3 +112,34 @@ environment-aware web link handler. This keeps assistant text out of file
 frontmatter masking and removes the new cross-feature dependency. No allowlist
 change. Updated the renderer spy at that boundary. The two feed suites and
 `codeBlockMarkdown.test.ts` passed 24 tests and mobile typecheck passed.
+
+## 2026-12-14 · iOS header clearance after simulator review
+
+The coordinator reported that on `ab95164fe6317d099a2b32e594478266d691919e`
+Release Hermes rendered the file and long reply correctly but placed the
+workspace file switch under the status bar. Under `apps/mobile/src`,
+`features/files/ThreadFilesHeaders.tsx:88,137–145` already requested an
+opaque header. The native header is outside the screen layout in
+`native/createV5StackNavigator.ios.tsx:255–272`. The column provides the
+measured overlap through `native/NativeColumnContent.ios.tsx:32`.
+GOAT 1 `bd37d35b33`, `features/files/ThreadFilesRouteScreen.tsx:134,208,231`,
+reserves the top once for the partial-file notice and has no segmented switch.
+
+The workspace switch now reserves that overlap in flow on iOS only. A
+measured zero is valid. Before measurement the fallback is the safe top
+plus the existing iOS navigation bar metric. The partial notice and source
+surface already request zero behind the switch at
+`features/files/ThreadFilesRouteScreen.tsx:150,243`.
+
+- Red `a8bee3509f323a95fd64a0488bfa1c0267ba4853` ran the four file suites
+  via `pnpm --filter @goat/mobile test --maxWorkers=4 ThreadFileScreen.folder.test.tsx FileSourceSurface.test.tsx SourceFileSurface.test.tsx ZipArchiveView.test.tsx`.
+  Two failed and 21 passed. Both full and partial files reserved 0 for a
+  simulated 118-point header.
+- Green with `ThreadFilesHeaders.android.test.tsx` added to that command
+  passed 24/24 and mobile typecheck passed. The route tests check both
+  modes, a changed height, measured zero and an absent measurement. The
+  Android assertion runs separately because the release transform inlines
+  iOS in the route suite. These are layout-input assertions in a rendered
+  component harness.
+- NOT RUN: Release Hermes image recheck in this lane. The coordinator
+  rechecks the pushed head on the paired simulator.

@@ -21,7 +21,6 @@ const navMocks = vi.hoisted(() => ({
 const stateMocks = vi.hoisted(() => ({
   cwd: "/Users/jun/Developer/goat2",
   canReadFiles: true,
-  os: "ios",
   safeTop: 0,
   metadataResult: {
     data: null as { kind: "file" | "directory" } | null,
@@ -54,7 +53,7 @@ vi.mock("@react-navigation/elements", async () => ({
   HeaderHeightContext: (await import("react")).createContext<number | undefined>(undefined),
 }));
 vi.mock("react-native", () => ({
-  Platform: { get OS() { return stateMocks.os; }, Version: "18.0" },
+  Platform: { OS: "ios", Version: "18.0" },
   View: (props: { children?: ReactNode; style?: { paddingTop?: number } }) => (
     <div style={{ paddingTop: props.style?.paddingTop }}>{props.children}</div>
   ),
@@ -248,7 +247,6 @@ describe("ThreadFileScreen outside-repo files, folders, and clear error mapping 
     navMocks.navigate.mockReset();
     stateMocks.cwd = "/Users/jun/Developer/goat2";
     stateMocks.canReadFiles = true;
-    stateMocks.os = "ios";
     stateMocks.safeTop = 0;
     stateMocks.treeCalls = [];
     stateMocks.treeEntries = [];
@@ -372,9 +370,6 @@ describe("ThreadFileScreen outside-repo files, folders, and clear error mapping 
     expect(switchTop()).toBe("0px");
     show(undefined);
     expect(switchTop()).toBe(`${stateMocks.safeTop + IOS_NAV_BAR_HEIGHT}px`);
-    stateMocks.os = "android";
-    show(118);
-    expect(switchTop()).toBe("0px");
   });
 
   it("opens a folder browser when an outside-repo folder returns path_not_file and opens child files in the viewer", () => {
