@@ -275,7 +275,7 @@ describe("startWindowsUpdateInstall", () => {
     const helper = fakeHelper("ready", 4711, "0x00002000 0");
     await assert.rejects(
       startWindowsUpdateInstall(req, helper),
-      /could not start the update helper: Windows keeps the update helper in a job GOAT's own processes made, so it would end with GOAT; quit GOAT and run the new installer/u,
+      /could not start the update helper: Windows keeps the update helper in a job GOAT's own processes made, so it would end with GOAT; quit GOAT and run the new installer from the release page instead \(job 4711 0x00002000 0\)$/u,
     );
     assert.deepEqual(helper.kills, [4711]);
     assert.deepEqual(helper.go, [], "never let go on");

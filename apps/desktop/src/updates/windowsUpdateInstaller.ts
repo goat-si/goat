@@ -383,9 +383,12 @@ const RUN_THE_INSTALLER = "; quit GOAT and run the new installer from the releas
  * Breakaway leaves a job only up to the first enclosing job that refuses it (Nested Jobs), so a helper still in a job
  * is in a suffix of the launcher's job chain. Its immediate job either holds GOAT's own process (the process list of a
  * job holds its child jobs' processes too), and then it and every job enclosing it are jobs GOAT itself was started
- * in, made outside GOAT (explorer.exe's own job, say): GOAT quitting closes none of them. Or it does not, and then
- * GOAT's own process tree made it. That one, a job that cannot be read, and a job GOAT runs in that ends its processes
- * when it closes are refused, so GOAT stays open.
+ * in, made outside GOAT (explorer.exe's own job, say): GOAT's own processes hold none of their handles. Or it does not,
+ * and then GOAT's own process tree made it. That one, a job that cannot be read, and a job GOAT runs in that ends its
+ * processes when it closes are refused, so GOAT stays open.
+ *
+ * Limit: only the immediate job's flags can be read. A kill-on-close job further out whose handle a wrapper that
+ * exits together with GOAT holds would still end the helper; Windows gives no public way to see enclosing jobs.
  */
 export function windowsHelperJobVerdict(facts: WindowsHelperJobFacts): string | null {
   if (facts.kind === "none") return null;
@@ -402,7 +405,7 @@ export function windowsHelperJobVerdict(facts: WindowsHelperJobFacts): string | 
 }
 
 type HelperAnswer =
-  | { readonly kind: "job"; readonly pid: number; readonly facts: WindowsHelperJobFacts }
+  | { readonly kind: "job"; readonly pid: number; readonly facts: WindowsHelperJobFacts; readonly raw: string }
   | { readonly kind: "ready" }
   | { readonly kind: "busy" }
   | { readonly kind: "timeout" };
@@ -417,7 +420,7 @@ async function waitForHelper(readyPath: string, helperPid: number | undefined, d
     const content = await readFile(readyPath, "utf8").then((text) => text.trim(), () => "");
     const report = parseWindowsHelperJobReport(content);
     const busy = /^busy (\d+)$/u.exec(content);
-    if (phase === "job" && report !== null && ours(String(report.pid))) return { kind: "job", ...report };
+    if (phase === "job" && report !== null && ours(String(report.pid))) return { kind: "job", ...report, raw: content };
     if (phase === "ready" && busy !== null && ours(busy[1] as string)) return { kind: "busy" };
     if (phase === "ready" && /^\d+$/u.test(content) && ours(content)) return { kind: "ready" };
     if (Date.now() >= deadline) return { kind: "timeout" };
@@ -512,8 +515,9 @@ export async function startWindowsUpdateInstall(
     }
   };
   try {
-    const deadline = Date.now() + (request.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS);
-    const report = await waitForHelper(readyPath, helperPid, deadline, "job");
+    // Each step gets the whole ready timeout: the job report includes PowerShell's start and the probe's compile.
+    const timeoutMs = request.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+    const report = await waitForHelper(readyPath, helperPid, Date.now() + timeoutMs, "job");
     if (report.kind !== "job") {
       endHelper(helperPid);
       fail("the update helper did not start (see " + WINDOWS_HELPER_LOG_FILENAME + ")");
@@ -523,10 +527,11 @@ export async function startWindowsUpdateInstall(
     const refused = windowsHelperJobVerdict(report.facts);
     if (refused !== null) {
       endHelper(helperPid ?? report.pid);
-      fail("could not start the update helper: " + refused);
+      // The helper's own report goes with the reason, so a refusal on a real machine says which job refused it.
+      fail("could not start the update helper: " + refused + " (" + report.raw + ")");
     }
     await writeFile(goPath, "go " + String(report.pid), "utf8");
-    const answer = await waitForHelper(readyPath, report.pid, deadline, "ready");
+    const answer = await waitForHelper(readyPath, report.pid, Date.now() + timeoutMs, "ready");
     if (answer.kind === "busy") fail(ANOTHER_UPDATE_RUNS);
     if (answer.kind !== "ready") {
       endHelper(helperPid ?? report.pid);

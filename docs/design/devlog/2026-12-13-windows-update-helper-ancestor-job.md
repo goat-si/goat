@@ -18,6 +18,15 @@ helper in the job GOAT runs in"). Base: `origin/goat2` `82fa011ed01701049c8e7bf6
   no go is written, the install lock was never taken, GOAT stays open and the message says to run the installer by hand.
 - The launcher (`WINDOWS_HELPER_SPAWNER_SOURCE`) still tries breakaway and its one fallback, and no longer ends the helper
   for being in a job.
+- Limit: only the immediate job's flags are readable. A kill-on-close job further out, held by a wrapper that exits
+  together with GOAT, would still end the helper; no public API shows enclosing jobs. A refusal carries the helper's raw
+  report (`job <pid> ...`) so a real-machine failure names the job that refused it.
+- The job report and the ready answer each get the full ready timeout (PowerShell start plus the probe's compile).
+
+## C-Gate round 1
+- opus-5-5: no P0/P1. P2s fixed forward: raw report in the refusal, the enclosing-job limit stated, a deadline per step.
+  P3 follow-up: the host's `breakaway_preflight` (`service/windows_detached.rs`) has the same ancestor-job refusal
+  for unmanaged server restarts.
 
 ## Server "another update is running"
 That text only comes from `goat2-host update` failing to take its file lock (`update/activation.rs` `lock_file`).
