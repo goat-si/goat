@@ -365,6 +365,10 @@ impl CellActions {
         }
     }
 
+    pub(super) fn note_tab_open(&mut self) {
+        self.open = true;
+    }
+
     pub(super) fn note_tab(&mut self, method: super::tabs::TabMethod) {
         use super::tabs::TabMethod::*;
         if matches!(method, FillSecret | FillLogin | FillCard | FillOneTimeCode) {
@@ -375,7 +379,7 @@ impl CellActions {
             Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
             | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate | FillSecret
             | FillLogin | FillCard | FillOneTimeCode | WriteSiteNote | Emulate | Route
-            | Unroute | ClearStorage => {
+            | Unroute | ClearStorage | Batch => {
                 self.input = true;
             }
             // Closing, reading, and managing tabs are not input of their own.
@@ -432,6 +436,7 @@ impl CellActions {
             FillOneTimeCode => "fillOneTimeCode",
             ReadSiteNote => "readSiteNote",
             WriteSiteNote => "writeSiteNote",
+            Batch => "batch",
         };
         self.push_step(verb);
     }

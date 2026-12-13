@@ -51,6 +51,7 @@ pub(in crate::screen) enum TabMethod {
     Route,
     Unroute,
     ClearStorage,
+    Batch,
 }
 
 impl TabMethod {
@@ -91,6 +92,7 @@ impl TabMethod {
             "tab_route" => Self::Route,
             "tab_unroute" => Self::Unroute,
             "tab_clear_storage" => Self::ClearStorage,
+            "tab_batch" => Self::Batch,
             "read_site_note" if tab_target => Self::ReadSiteNote,
             "write_site_note" if tab_target => Self::WriteSiteNote,
             "observe" if tab_target => Self::Observe,
@@ -160,7 +162,8 @@ impl TabMethod {
             | Self::Route
             | Self::Unroute
             | Self::ClearStorage
-            | Self::WriteSiteNote => true,
+            | Self::WriteSiteNote
+            | Self::Batch => true,
         }
     }
 }

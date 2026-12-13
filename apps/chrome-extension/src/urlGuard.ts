@@ -1,4 +1,5 @@
-// Dual-side fail-closed URL, scheme, origin, SSRF, CWS, UNC, blocked-host, and incognito guard.
+// Dual-side fail-closed URL, scheme, origin, SSRF, private-IP, DNS-rebinding quarantine,
+// extension-store, UNC, blocked-host, and incognito guard matching GOAT 2 host policy.
 
 const RESTRICTED_SCHEMES = new Set([
   "chrome:",
@@ -10,6 +11,9 @@ const RESTRICTED_SCHEMES = new Set([
   "brave:",
   "opera:",
   "vivaldi:",
+  "moz-extension:",
+  "safari-extension:",
+  "safari-web-extension:",
   "javascript:",
   "data:",
   "blob:",
@@ -19,10 +23,25 @@ const RESTRICTED_SCHEMES = new Set([
 
 const METADATA_HOSTS = new Set([
   "169.254.169.254",
+  "100.100.100.200",
   "metadata.google.internal",
   "metadata.goog",
   "metadata.azure.internal",
+  "instance-data",
+  "instance-data.ec2.internal",
 ]);
+
+const EXTENSION_STORE_RULES: ReadonlyArray<readonly [string, string]> = [
+  ["chromewebstore.google.com", ""],
+  ["chrome.google.com", "/webstore"],
+  ["microsoftedge.microsoft.com", "/addons"],
+  ["addons.mozilla.org", ""],
+  ["addons.opera.com", ""],
+];
+
+export const MAX_QUARANTINED_HOSTS = 1_024;
+
+export type IpAddressClass = "public" | "private_or_loopback" | "metadata_or_link_local";
 
 export type UrlGuardDecision =
   | {
@@ -42,6 +61,14 @@ export interface UrlCheckOptions {
   readonly allowAboutBlank?: boolean;
 }
 
+interface ParsedHostRule {
+  readonly raw: string;
+  readonly host: string;
+  readonly port: string | null;
+  readonly isIpLiteral: boolean;
+  readonly wildcard: boolean;
+}
+
 function reject(
   code: "restricted_url" | "blocked_host",
   message: string,
@@ -49,7 +76,7 @@ function reject(
   return { allowed: false, code, message, nothingSent: true };
 }
 
-function normalizeHost(rawHost: string): string {
+export function normalizeHostToken(rawHost: string): string {
   const lower = rawHost.trim().toLowerCase().replace(/\.+$/u, "");
   if (lower.startsWith("[") && lower.endsWith("]")) {
     return lower.slice(1, -1);
@@ -63,7 +90,6 @@ function isWindowsUncPath(rawUrl: string): boolean {
   if (/^\/\/\?\/unc\//iu.test(trimmed)) return true;
   if (/^file:\/\/\/\/+/iu.test(trimmed)) return true;
   if (/^file:\/\/[^/]+\//iu.test(trimmed)) {
-    // file://hostname/share (non-localhost UNC form)
     const match = /^file:\/\/([^/]+)\//iu.exec(trimmed);
     const host = match?.[1]?.toLowerCase() ?? "";
     if (host !== "" && host !== "localhost") {
@@ -73,85 +99,326 @@ function isWindowsUncPath(rawUrl: string): boolean {
   return false;
 }
 
-function parseIpv4Octets(host: string): readonly [number, number, number, number] | null {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
-  if (!m) return null;
-  const a = Number(m[1]);
-  const b = Number(m[2]);
-  const c = Number(m[3]);
-  const d = Number(m[4]);
-  if (a > 255 || b > 255 || c > 255 || d > 255) return null;
-  return [a, b, c, d];
+function isNumericLabel(label: string): boolean {
+  if (label.length === 0) return false;
+  if (/^0[xX][0-9a-fA-F]+$/u.test(label)) return true;
+  return /^\d+$/u.test(label);
 }
 
-function isIpv4LinkLocal(host: string): boolean {
+function isStrictDottedQuad(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4) return false;
+  for (const part of parts) {
+    if (part.length === 0 || part.length > 3) return false;
+    if (!/^\d+$/u.test(part)) return false;
+    if (part.length > 1 && part.startsWith("0")) return false;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false;
+  }
+  return true;
+}
+
+/**
+ * Raw authority pre-validation run BEFORE `new URL()` so WHATWG normalization cannot hide
+ * obfuscated IPv4 (octal/hex/single-int/short), userinfo `@`, percent-encoded hosts,
+ * IPv6 zone IDs (`%`), backslashes, or empty dot labels.
+ */
+function checkRawHttpAuthority(rawUrl: string): string | null {
+  const schemeMatch = /^https?:\/\/(.*)$/iu.exec(rawUrl);
+  if (!schemeMatch) return null;
+  const rest = schemeMatch[1] ?? "";
+  let end = rest.length;
+  for (let i = 0; i < rest.length; i++) {
+    const ch = rest[i];
+    if (ch === "/" || ch === "?" || ch === "#") {
+      end = i;
+      break;
+    }
+  }
+  const authority = rest.slice(0, end);
+  if (authority.length === 0) return "The URL has no host.";
+  if (authority.includes("@")) return "Userinfo (@) is not permitted in URLs.";
+  if (authority.includes("\\") || /[\s\u0000-\u001f\u007f]/u.test(authority)) {
+    return "URL authority contains disallowed whitespace, backslash, or control characters.";
+  }
+
+  let host: string;
+  let portPart = "";
+  if (authority.startsWith("[")) {
+    const closeIdx = authority.indexOf("]");
+    if (closeIdx === -1) return "Unclosed IPv6 literal in URL.";
+    host = authority.slice(0, closeIdx + 1);
+    portPart = authority.slice(closeIdx + 1);
+  } else {
+    const colonIdx = authority.indexOf(":");
+    if (colonIdx !== -1) {
+      host = authority.slice(0, colonIdx);
+      portPart = authority.slice(colonIdx);
+    } else {
+      host = authority;
+    }
+  }
+
+  if (portPart.length > 0) {
+    if (!/^:\d{1,5}$/u.test(portPart)) {
+      return "URL port must be a decimal integer 0..65535.";
+    }
+    const portNum = Number(portPart.slice(1));
+    if (portNum > 65535) return "URL port out of range.";
+  }
+
+  if (host.includes("%")) {
+    return host.startsWith("[")
+      ? "IPv6 zone IDs (%) are not permitted in URLs."
+      : "Percent-encoded hostnames are not permitted in URLs.";
+  }
+  if (host.length === 0) return "The URL has no host.";
+  if (host.startsWith("[")) {
+    return null;
+  }
+  if (host.startsWith(".") || host.endsWith(".") || host.includes("..")) {
+    return "URL hostname has a leading, trailing, or empty dot label.";
+  }
+  const labels = host.split(".");
+  const lastLabel = labels[labels.length - 1] ?? "";
+  if (isNumericLabel(lastLabel) && !isStrictDottedQuad(host)) {
+    return "Obfuscated IPv4 hostnames (octal, hex, single integer, or short form) are blocked.";
+  }
+  return null;
+}
+
+export function parseIpv4Octets(host: string): readonly [number, number, number, number] | null {
+  if (!isStrictDottedQuad(host)) return null;
+  const parts = host.split(".");
+  return [Number(parts[0]), Number(parts[1]), Number(parts[2]), Number(parts[3])];
+}
+
+export function parseIpv4ToUint32(host: string): number | null {
   const octets = parseIpv4Octets(host);
-  if (!octets) return false;
-  return octets[0] === 169 && octets[1] === 254;
+  if (!octets) return null;
+  return (((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0);
 }
 
-function isBlockedIpv6Address(host: string): boolean {
-  if (!host.includes(":")) return false;
-  const lower = host.toLowerCase();
+export function classifyIpv4Uint32(ip: number): IpAddressClass {
+  const a = (ip >>> 24) & 0xff;
+  const b = (ip >>> 16) & 0xff;
+  const c = (ip >>> 8) & 0xff;
+  const d = ip & 0xff;
 
-  // Link-local fe80::/10 (fe80..febf)
-  if (/^fe[89ab][0-9a-f]:/u.test(lower)) {
-    return true;
+  // Permanently blocked cloud metadata & link-local (NEVER allowlistable):
+  // - 169.254.0.0/16 (AWS/GCP/Azure IMDS + link-local)
+  // - 100.100.100.200 (Alibaba Cloud IMDS)
+  if ((a === 169 && b === 254) || (a === 100 && b === 100 && c === 100 && d === 200)) {
+    return "metadata_or_link_local";
   }
 
-  // IPv4-mapped IPv6 ::ffff:a.b.c.d or normalized hex ::ffff:7f00:1 / ::ffff:a9fe:a9fe
-  if (lower.startsWith("::ffff:")) {
-    const rest = lower.slice("::ffff:".length);
-    // Dotted IPv4 form
-    const dotted = parseIpv4Octets(rest);
-    if (dotted) {
-      const [oct1, oct2, oct3, oct4] = dotted;
-      if (
-        oct1 === 127 ||
-        (oct1 === 169 && oct2 === 254) ||
-        (oct1 === 0 && oct2 === 0 && oct3 === 0 && oct4 === 0)
-      ) {
-        return true;
+  // Loopback 127.0.0.0/8, unspecified 0.0.0.0/8, RFC 1918 (10/8, 172.16/12, 192.168/16),
+  // CGNAT 100.64.0.0/10, multicast 224.0.0.0/4, reserved/broadcast 240.0.0.0/4.
+  if (
+    a === 127 ||
+    a === 0 ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a >= 224
+  ) {
+    return "private_or_loopback";
+  }
+
+  return "public";
+}
+
+function parseIpv6PartHextets(part: string): number[] | null {
+  if (part.length === 0) return [];
+  const pieces = part.split(":");
+  const out: number[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const token = pieces[i] ?? "";
+    if (token.includes(".")) {
+      // Embedded IPv4 tail is only valid as the final piece.
+      if (i !== pieces.length - 1) return null;
+      const ipv4 = parseIpv4ToUint32(token);
+      if (ipv4 === null) return null;
+      out.push((ipv4 >>> 16) & 0xffff, ipv4 & 0xffff);
+    } else {
+      if (token.length === 0 || token.length > 4 || !/^[0-9a-fA-F]+$/u.test(token)) {
+        return null;
       }
-    }
-    // Hex form (e.g., 7f00:0001 or a9fe:a9fe)
-    const parts = rest.split(":");
-    if (parts.length === 2) {
-      const hi = Number.parseInt(parts[0] ?? "", 16);
-      const lo = Number.parseInt(parts[1] ?? "", 16);
-      if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
-        const oct1 = (hi >>> 8) & 0xff;
-        const oct2 = hi & 0xff;
-        if (oct1 === 127 || (oct1 === 169 && oct2 === 254) || (hi === 0 && lo === 0)) {
-          return true;
-        }
-      }
+      out.push(Number.parseInt(token, 16));
     }
   }
+  return out;
+}
 
-  // 0:0:0:0:0:ffff:... expanded IPv4-mapped form
-  const mappedExpanded = /^(?:0{1,4}:){5}ffff:(.+)$/u.exec(lower);
-  if (mappedExpanded?.[1]) {
-    return isBlockedIpv6Address(`::ffff:${mappedExpanded[1]}`);
+/**
+ * Full canonical 8-hextet (128-bit) IPv6 parser accepting bracketed (`[::1]`) or bare (`::1`),
+ * compressed (`::`), expanded (`0:0:0:0:0:0:0:1`), and dotted-IPv4-embedded forms.
+ */
+export function parseIpv6ToHextets(raw: string): readonly number[] | null {
+  const cleaned = normalizeHostToken(raw);
+  if (!cleaned.includes(":") || cleaned.includes("%")) return null;
+  const doubleColonParts = cleaned.split("::");
+  if (doubleColonParts.length > 2) return null;
+
+  if (doubleColonParts.length === 1) {
+    const hextets = parseIpv6PartHextets(cleaned);
+    return hextets !== null && hextets.length === 8 ? hextets : null;
   }
 
-  return false;
+  const left = parseIpv6PartHextets(doubleColonParts[0] ?? "");
+  const right = parseIpv6PartHextets(doubleColonParts[1] ?? "");
+  if (left === null || right === null) return null;
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) return null;
+  const out = [...left];
+  for (let i = 0; i < missing; i++) {
+    out.push(0);
+  }
+  out.push(...right);
+  return out.length === 8 ? out : null;
+}
+
+function classifyIpv6Hextets(h: readonly number[]): IpAddressClass {
+  const h0 = h[0] ?? 0;
+  const h1 = h[1] ?? 0;
+  const h2 = h[2] ?? 0;
+  const h3 = h[3] ?? 0;
+  const h4 = h[4] ?? 0;
+  const h5 = h[5] ?? 0;
+  const h6 = h[6] ?? 0;
+  const h7 = h[7] ?? 0;
+
+  // Link-local fe80::/10 (permanently blocked)
+  if ((h0 & 0xffc0) === 0xfe80) {
+    return "metadata_or_link_local";
+  }
+  // AWS IPv6 IMDS fd00:ec2::254 (permanently blocked)
+  if (
+    h0 === 0xfd00 &&
+    h1 === 0x0ec2 &&
+    h2 === 0 &&
+    h3 === 0 &&
+    h4 === 0 &&
+    h5 === 0 &&
+    h6 === 0 &&
+    h7 === 0x0254
+  ) {
+    return "metadata_or_link_local";
+  }
+
+  // Embedded IPv4 extraction for IPv4-mapped (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d),
+  // IPv4-translated (::ffff:0:a.b.c.d), NAT64 well-known (64:ff9b::/96) & local (64:ff9b:1::/48),
+  // 6to4 (2002::/16, embedded in hextets 1..2), and Teredo (2001:0000::/32, inverted hextets 6..7).
+  const isAllZeroPrefix5 = h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0;
+  if (isAllZeroPrefix5 && h5 === 0xffff) {
+    return classifyIpv4Uint32(((h6 << 16) | h7) >>> 0);
+  }
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0 && h4 === 0xffff && h5 === 0) {
+    return classifyIpv4Uint32(((h6 << 16) | h7) >>> 0);
+  }
+  if (isAllZeroPrefix5 && h5 === 0) {
+    // Unspecified :: (0) and loopback ::1 (1)
+    if (h6 === 0 && (h7 === 0 || h7 === 1)) {
+      return "private_or_loopback";
+    }
+    // Deprecated IPv4-compatible ::a.b.c.d
+    return classifyIpv4Uint32(((h6 << 16) | h7) >>> 0);
+  }
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) {
+    return classifyIpv4Uint32(((h6 << 16) | h7) >>> 0);
+  }
+  if (h0 === 0x0064 && h1 === 0xff9b && h2 === 0x0001) {
+    const embedded = classifyIpv4Uint32(((h6 << 16) | h7) >>> 0);
+    return embedded === "public" ? "private_or_loopback" : embedded;
+  }
+  if (h0 === 0x2002) {
+    const embedded = classifyIpv4Uint32(((h1 << 16) | h2) >>> 0);
+    if (embedded !== "public") return embedded;
+  }
+  if (h0 === 0x2001 && h1 === 0x0000) {
+    const embedded = classifyIpv4Uint32((((h6 ^ 0xffff) << 16) | (h7 ^ 0xffff)) >>> 0);
+    if (embedded !== "public") return embedded;
+  }
+
+  // Unique Local Addresses fc00::/7 and Multicast ff00::/8
+  if ((h0 & 0xfe00) === 0xfc00 || (h0 & 0xff00) === 0xff00) {
+    return "private_or_loopback";
+  }
+
+  return "public";
+}
+
+export function canonicalizeIpLiteral(raw: string): string | null {
+  const token = normalizeHostToken(raw);
+  const v4 = parseIpv4Octets(token);
+  if (v4) {
+    return `${v4[0]}.${v4[1]}.${v4[2]}.${v4[3]}`;
+  }
+  const v6 = parseIpv6ToHextets(token);
+  if (v6) {
+    return v6.map((n) => n.toString(16)).join(":");
+  }
+  return null;
+}
+
+export function classifyIpAddress(rawIp: string): IpAddressClass | null {
+  const token = normalizeHostToken(rawIp);
+  if (token.length === 0) return null;
+  const v4 = parseIpv4ToUint32(token);
+  if (v4 !== null) {
+    return classifyIpv4Uint32(v4);
+  }
+  const v6 = parseIpv6ToHextets(token);
+  if (v6 !== null) {
+    return classifyIpv6Hextets(v6);
+  }
+  return null;
+}
+
+export function classifyHostname(rawHostname: string): IpAddressClass {
+  const host = normalizeHostToken(rawHostname);
+  if (host.length === 0) return "private_or_loopback";
+  if (METADATA_HOSTS.has(host)) {
+    return "metadata_or_link_local";
+  }
+  if (host === "localhost" || host.endsWith(".localhost")) {
+    return "private_or_loopback";
+  }
+  const ipClass = classifyIpAddress(host);
+  if (ipClass !== null) {
+    return ipClass;
+  }
+  return "public";
+}
+
+function decodePathnameFailClosed(rawPathname: string): string | null {
+  try {
+    return decodeURIComponent(rawPathname).toLowerCase();
+  } catch {
+    return null;
+  }
 }
 
 function isExtensionStoreUrl(url: URL): boolean {
-  const host = normalizeHost(url.hostname);
-  const pathname = url.pathname.toLowerCase();
-  if (host === "chromewebstore.google.com") {
-    return true;
+  const host = normalizeHostToken(url.hostname);
+  const decodedPath = decodePathnameFailClosed(url.pathname);
+  if (decodedPath === null) {
+    // Malformed percent-encoding in pathname fails closed on extension store hosts.
+    for (const [storeHost] of EXTENSION_STORE_RULES) {
+      if (host === storeHost || host.endsWith(`.${storeHost}`)) {
+        return true;
+      }
+    }
+    return false;
   }
-  if (host === "chrome.google.com" && (pathname === "/webstore" || pathname.startsWith("/webstore/"))) {
-    return true;
-  }
-  if (
-    host === "microsoftedge.microsoft.com" &&
-    (pathname === "/addons" || pathname.startsWith("/addons/"))
-  ) {
-    return true;
+  for (const [storeHost, prefix] of EXTENSION_STORE_RULES) {
+    if (host === storeHost || host.endsWith(`.${storeHost}`)) {
+      if (prefix === "") return true;
+      if (decodedPath === prefix || decodedPath.startsWith(`${prefix}/`)) {
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -162,71 +429,207 @@ function defaultPortForScheme(scheme: string): string {
   return "";
 }
 
-function matchesBlockedRule(
-  hostname: string,
+function parseHostRule(rawRule: string): ParsedHostRule | null {
+  const trimmed = rawRule.trim().toLowerCase();
+  if (trimmed.length === 0 || trimmed === "*" || trimmed === "*.") return null;
+  if (/[\s/?#\\@]/u.test(trimmed)) return null;
+
+  let wildcard = false;
+  let candidate = trimmed;
+  if (candidate.startsWith("*.")) {
+    wildcard = true;
+    candidate = candidate.slice(2);
+  } else if (candidate.startsWith(".")) {
+    wildcard = true;
+    candidate = candidate.slice(1);
+  }
+
+  let hostPart: string;
+  let portPart: string | null = null;
+  if (candidate.startsWith("[")) {
+    const closeIdx = candidate.indexOf("]");
+    if (closeIdx === -1) return null;
+    hostPart = candidate.slice(1, closeIdx);
+    const rest = candidate.slice(closeIdx + 1);
+    if (rest.length > 0) {
+      if (!/^:\d{1,5}$/u.test(rest)) return null;
+      const p = Number(rest.slice(1));
+      if (p > 65535) return null;
+      portPart = String(p);
+    }
+  } else {
+    const firstColon = candidate.indexOf(":");
+    const lastColon = candidate.lastIndexOf(":");
+    if (firstColon !== -1 && firstColon === lastColon) {
+      hostPart = candidate.slice(0, firstColon);
+      const portRaw = candidate.slice(firstColon + 1);
+      if (!/^\d{1,5}$/u.test(portRaw)) return null;
+      const p = Number(portRaw);
+      if (p > 65535) return null;
+      portPart = String(p);
+    } else {
+      hostPart = candidate;
+    }
+  }
+
+  const cleanedHost = hostPart.replace(/\.+$/u, "");
+  if (cleanedHost.length === 0) return null;
+
+  const canonicalIp = canonicalizeIpLiteral(cleanedHost);
+  if (canonicalIp !== null) {
+    return {
+      raw: trimmed,
+      host: canonicalIp,
+      port: portPart,
+      isIpLiteral: true,
+      wildcard: false,
+    };
+  }
+
+  // Canonicalize domain names (IDNA/punycode) via WHATWG URL parser, matching blocked_browser_hosts.rs.
+  try {
+    const parsed = new URL(`http://${cleanedHost}/`);
+    const canonicalDomain = normalizeHostToken(parsed.hostname);
+    if (canonicalDomain.length === 0) return null;
+    const postIp = canonicalizeIpLiteral(canonicalDomain);
+    return {
+      raw: trimmed,
+      host: postIp ?? canonicalDomain,
+      port: portPart,
+      isIpLiteral: postIp !== null,
+      wildcard,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function matchesParsedRule(
+  canonicalHost: string,
+  isTargetIp: boolean,
   effectivePort: string,
-  rule: string,
+  rule: ParsedHostRule,
 ): boolean {
-  const normalized = rule.trim().toLowerCase().replace(/\.+$/u, "");
-  if (normalized.length === 0) return false;
-
-  // Bracketed IPv6 rule with optional port: "[::1]:8080" or "[::1]"
-  if (normalized.startsWith("[")) {
-    const closeIdx = normalized.indexOf("]");
-    if (closeIdx === -1) return false;
-    const ruleHost = normalized.slice(1, closeIdx);
-    const rest = normalized.slice(closeIdx + 1);
-    if (rest.startsWith(":")) {
-      const rulePort = rest.slice(1);
-      return hostname === ruleHost && effectivePort === rulePort;
-    }
-    return hostname === ruleHost;
+  if (rule.port !== null && effectivePort !== rule.port) {
+    return false;
   }
-
-  // Hostname with explicit port (e.g., "example.com:8443" or "example.com:443")
-  const colonIdx = normalized.indexOf(":");
-  if (colonIdx !== -1 && normalized.indexOf(":", colonIdx + 1) === -1) {
-    const ruleHost = normalized.slice(0, colonIdx).replace(/\.+$/u, "");
-    const rulePort = normalized.slice(colonIdx + 1);
-    if (effectivePort !== rulePort) return false;
-    if (ruleHost.startsWith("*.")) {
-      const base = ruleHost.slice(2);
-      return hostname === base || hostname.endsWith(`.${base}`);
-    }
-    if (ruleHost.startsWith(".")) {
-      const base = ruleHost.slice(1);
-      return hostname === base || hostname.endsWith(`.${base}`);
-    }
-    return hostname === ruleHost || hostname.endsWith(`.${ruleHost}`);
+  if (rule.isIpLiteral || isTargetIp) {
+    return rule.isIpLiteral && isTargetIp && canonicalHost === rule.host;
   }
-
-  if (normalized.startsWith("*.")) {
-    const base = normalized.slice(2);
-    return hostname === base || hostname.endsWith(`.${base}`);
-  }
-  if (normalized.startsWith(".")) {
-    const base = normalized.slice(1);
-    return hostname === base || hostname.endsWith(`.${base}`);
-  }
-  return hostname === normalized || hostname.endsWith(`.${normalized}`);
+  return canonicalHost === rule.host || canonicalHost.endsWith(`.${rule.host}`);
 }
 
 export class UrlGuard {
   private blockedHosts: string[] = [];
+  private parsedBlockedRules: ParsedHostRule[] = [];
+  private allowlistedPrivateHosts: string[] = [];
+  private parsedAllowlistRules: ParsedHostRule[] = [];
+  private readonly quarantinedHosts = new Map<string, string>();
 
   setBlockedHosts(hosts: readonly string[]): void {
-    const unique = new Set<string>();
+    const uniqueRaw = new Set<string>();
+    const parsed: ParsedHostRule[] = [];
     for (const host of hosts) {
       const cleaned = host.trim().toLowerCase();
-      if (cleaned.length > 0) {
-        unique.add(cleaned);
+      if (cleaned.length === 0 || uniqueRaw.has(cleaned)) continue;
+      uniqueRaw.add(cleaned);
+      const rule = parseHostRule(cleaned);
+      if (rule) {
+        parsed.push(rule);
       }
     }
-    this.blockedHosts = [...unique];
+    this.blockedHosts = [...uniqueRaw];
+    this.parsedBlockedRules = parsed;
   }
 
   getBlockedHosts(): readonly string[] {
     return this.blockedHosts;
+  }
+
+  setAllowlistedPrivateHosts(hosts: readonly string[]): void {
+    const uniqueRaw = new Set<string>();
+    const parsed: ParsedHostRule[] = [];
+    for (const host of hosts) {
+      const cleaned = host.trim().toLowerCase();
+      if (cleaned.length === 0 || uniqueRaw.has(cleaned)) continue;
+      const rule = parseHostRule(cleaned);
+      if (!rule) continue;
+      // Cloud metadata and link-local hosts can NEVER be allowlisted.
+      if (classifyHostname(rule.host) === "metadata_or_link_local") {
+        continue;
+      }
+      uniqueRaw.add(cleaned);
+      parsed.push(rule);
+    }
+    this.allowlistedPrivateHosts = [...uniqueRaw];
+    this.parsedAllowlistRules = parsed;
+  }
+
+  getAllowlistedPrivateHosts(): readonly string[] {
+    return this.allowlistedPrivateHosts;
+  }
+
+  /**
+   * Quarantine a hostname observed resolving to an internal/private/metadata IP (DNS rebinding).
+   * Bounded to MAX_QUARANTINED_HOSTS (FIFO eviction).
+   */
+  quarantineReboundHost(hostname: string, resolvedIp: string): void {
+    const normalized = normalizeHostToken(hostname);
+    if (normalized.length === 0) return;
+    if (this.quarantinedHosts.has(normalized)) {
+      this.quarantinedHosts.delete(normalized);
+    } else if (this.quarantinedHosts.size >= MAX_QUARANTINED_HOSTS) {
+      const oldest = this.quarantinedHosts.keys().next().value;
+      if (oldest !== undefined) {
+        this.quarantinedHosts.delete(oldest);
+      }
+    }
+    this.quarantinedHosts.set(normalized, resolvedIp);
+  }
+
+  isHostQuarantined(hostname: string): boolean {
+    const normalized = normalizeHostToken(hostname);
+    return normalized.length > 0 && this.quarantinedHosts.has(normalized);
+  }
+
+  getQuarantinedHosts(): Readonly<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const [host, ip] of this.quarantinedHosts) {
+      out[host] = ip;
+    }
+    return out;
+  }
+
+  rehydrateQuarantinedHosts(entries: Readonly<Record<string, string>>): void {
+    for (const [host, ip] of Object.entries(entries)) {
+      if (typeof host === "string" && typeof ip === "string") {
+        this.quarantineReboundHost(host, ip);
+      }
+    }
+  }
+
+  isRequestHostAllowlistedForPrivate(hostname: string, effectivePort: string = ""): boolean {
+    const normalized = normalizeHostToken(hostname);
+    if (normalized.length === 0) return false;
+    if (classifyHostname(normalized) === "metadata_or_link_local") {
+      return false;
+    }
+    const canonicalIp = canonicalizeIpLiteral(normalized);
+    const targetHost = canonicalIp ?? normalized;
+    const isTargetIp = canonicalIp !== null;
+
+    // Explicit blockedHosts ALWAYS override allowlistedPrivateHosts.
+    for (const blocked of this.parsedBlockedRules) {
+      if (matchesParsedRule(targetHost, isTargetIp, effectivePort, blocked)) {
+        return false;
+      }
+    }
+    for (const allowed of this.parsedAllowlistRules) {
+      if (matchesParsedRule(targetHost, isTargetIp, effectivePort, allowed)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   checkUrl(rawUrl: string | undefined, options: UrlCheckOptions = {}): UrlGuardDecision {
@@ -239,6 +642,11 @@ export class UrlGuard {
     const trimmed = rawUrl.trim();
     if (isWindowsUncPath(trimmed)) {
       return reject("restricted_url", "Windows UNC network paths are blocked.");
+    }
+
+    const rawAuthorityProblem = checkRawHttpAuthority(trimmed);
+    if (rawAuthorityProblem !== null) {
+      return reject("blocked_host", rawAuthorityProblem);
     }
 
     let parsed: URL;
@@ -261,9 +669,7 @@ export class UrlGuard {
     }
 
     if (scheme === "file:") {
-      // Reject any remote-host UNC form (including backslash or host-only file://evil.com\share)
-      // even when allowFileScheme is enabled.
-      const fileHost = normalizeHost(parsed.hostname);
+      const fileHost = normalizeHostToken(parsed.hostname);
       if (fileHost !== "" && fileHost !== "localhost") {
         return reject("restricted_url", "Remote or UNC file:// host URLs are blocked.");
       }
@@ -284,19 +690,41 @@ export class UrlGuard {
       return reject("restricted_url", "Browser extension store pages are restricted.");
     }
 
-    const hostname = normalizeHost(parsed.hostname);
-    if (
-      METADATA_HOSTS.has(hostname) ||
-      isIpv4LinkLocal(hostname) ||
-      isBlockedIpv6Address(hostname)
-    ) {
-      return reject("blocked_host", `Blocked SSRF/metadata host "${hostname}".`);
+    const rawHostname = normalizeHostToken(parsed.hostname);
+    const canonicalIp = canonicalizeIpLiteral(rawHostname);
+    const targetHost = canonicalIp ?? rawHostname;
+    const isTargetIp = canonicalIp !== null;
+    const effectivePort = parsed.port !== "" ? parsed.port : defaultPortForScheme(scheme);
+
+    // 1. Permanently blocked cloud metadata & link-local hosts (NEVER allowlistable)
+    const hostClass = classifyHostname(rawHostname);
+    if (hostClass === "metadata_or_link_local") {
+      return reject("blocked_host", `Blocked SSRF/metadata host "${rawHostname}".`);
     }
 
-    const effectivePort = parsed.port !== "" ? parsed.port : defaultPortForScheme(scheme);
-    for (const rule of this.blockedHosts) {
-      if (matchesBlockedRule(hostname, effectivePort, rule)) {
-        return reject("blocked_host", `Host "${hostname}" is blocked by policy.`);
+    // 2. DNS-rebinding quarantine check
+    if (this.quarantinedHosts.has(rawHostname)) {
+      return reject(
+        "blocked_host",
+        `Host "${rawHostname}" is quarantined after resolving to an internal/private IP (DNS rebinding defense).`,
+      );
+    }
+
+    // 3. Explicit user/host blocked_browser_hosts policy (ALWAYS wins over allowlist)
+    for (const rule of this.parsedBlockedRules) {
+      if (matchesParsedRule(targetHost, isTargetIp, effectivePort, rule)) {
+        return reject("blocked_host", `Host "${rawHostname}" is blocked by policy.`);
+      }
+    }
+
+    // 4. Fail-closed loopback / RFC1918 / CGNAT / ULA / unspecified / reserved IP defense
+    // unless explicitly user-allowlisted for this hostname/port.
+    if (hostClass === "private_or_loopback") {
+      if (!this.isRequestHostAllowlistedForPrivate(rawHostname, effectivePort)) {
+        return reject(
+          "blocked_host",
+          `Private/loopback host "${rawHostname}" is blocked by default unless explicitly allowlisted.`,
+        );
       }
     }
 

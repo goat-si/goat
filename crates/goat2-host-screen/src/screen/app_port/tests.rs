@@ -81,6 +81,7 @@ fn methods_match_the_prelude_export_list() {
         "tab_route",
         "tab_unroute",
         "tab_clear_storage",
+        "tab_batch",
         "read_site_note",
         "write_site_note",
     ];

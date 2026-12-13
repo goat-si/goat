@@ -1,3 +1,4 @@
+import { getBrowserApi } from "../browserRuntime.ts";
 import { isRecord, type BridgeUiSnapshot, type UiMessage } from "../protocol.ts";
 
 function getEl<T extends HTMLElement>(id: string): T | null {
@@ -6,7 +7,9 @@ function getEl<T extends HTMLElement>(id: string): T | null {
 }
 
 async function sendUiMessage(message: UiMessage): Promise<BridgeUiSnapshot | null> {
-  const raw: unknown = await chrome.runtime.sendMessage(message);
+  const api = getBrowserApi();
+  if (!api) return null;
+  const raw: unknown = await api.runtime.sendMessage(message);
   if (isRecord(raw) && raw["ok"] === true && isRecord(raw["data"])) {
     return raw["data"] as unknown as BridgeUiSnapshot;
   }
@@ -25,6 +28,12 @@ function renderDiagnostics(snapshot: BridgeUiSnapshot): void {
 
   if (downloadsToggle) {
     downloadsToggle.checked = snapshot.downloadsPermissionGranted;
+    const supported = snapshot.downloadsApiAvailable !== false;
+    downloadsToggle.disabled = !supported;
+    const row = downloadsToggle.closest(".setting-row");
+    if (row instanceof HTMLElement) {
+      row.hidden = !supported;
+    }
   }
   if (notificationsToggle) {
     notificationsToggle.checked = snapshot.notificationsPermissionGranted;
@@ -63,10 +72,12 @@ async function toggleOptionalPermission(
   permission: "downloads" | "notifications",
   desired: boolean,
 ): Promise<boolean> {
+  const api = getBrowserApi();
+  if (!api) return false;
   if (desired) {
-    return chrome.permissions.request({ permissions: [permission] });
+    return api.permissions.request({ permissions: [permission] });
   }
-  const removed = await chrome.permissions.remove({ permissions: [permission] });
+  const removed = await api.permissions.remove({ permissions: [permission] });
   return !removed;
 }
 

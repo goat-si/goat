@@ -1,12 +1,23 @@
-// MV3 Service Worker bootstrap: watchdog alarm (0.5m), storage.session rehydration,
-// orphan attachment reconciliation (10s grace), deferred update reload, RPC routing,
-// and popup/options UI message bridge.
+// MV3 Service Worker / Event Page bootstrap: cross-browser runtime adapter (Chromium, Firefox 128+,
+// Safari Web Extension), watchdog alarm (0.5m), storage.session rehydration, orphan attachment
+// reconciliation (10s grace), deferred update reload, DNS-rebinding & private-IP network guard,
+// RPC routing, and popup/options UI message bridge.
 
 import { PersistentIdentityStore, type ProfileIdentity } from "./auth.ts";
+import {
+  computeAdvertisedCapabilities,
+  detectRuntimeCapabilities,
+  getBrowserApi,
+  type BrowserRuntimeCapabilities,
+} from "./browserRuntime.ts";
 import { DebuggerManager, ORPHAN_RECONCILE_GRACE_MS } from "./debugger.ts";
 import { DownloadGuardManager } from "./downloads.ts";
 import { HumanYieldManager } from "./humanYield.ts";
 import { NativePortManager } from "./nativePort.ts";
+import {
+  NetworkNavigationGuard,
+  WEB_REQUEST_URL_FILTER_PATTERNS,
+} from "./networkGuard.ts";
 import {
   BridgeOperationError,
   NATIVE_HOST_NAME,
@@ -35,12 +46,25 @@ interface PersistedSessionState {
   readonly pausedTabIds: readonly number[];
   readonly mustLookAgainTabIds: readonly number[];
   readonly blockedHosts: readonly string[];
+  readonly allowlistedPrivateHosts: readonly string[];
+  readonly quarantinedHosts: Readonly<Record<string, string>>;
   readonly profileLabel: string;
   readonly epoch: string | null;
 }
 
+function unsupportedDebuggerError(op: string): BridgeOperationError {
+  return new BridgeOperationError({
+    code: "unsupported_browser_api",
+    message: `Operation "${op}" requires the Chromium debugger API, which is unavailable in this browser.`,
+    nothingSent: true,
+  });
+}
+
 export class BridgeController {
+  readonly api: ChromeGlobalApi;
+  readonly capabilities: BrowserRuntimeCapabilities;
   readonly urlGuard: UrlGuard;
+  readonly networkGuard: NetworkNavigationGuard;
   readonly identityStore: PersistentIdentityStore;
   readonly humanYield: HumanYieldManager;
   readonly debuggerManager: DebuggerManager;
@@ -54,12 +78,37 @@ export class BridgeController {
   private readyPromise: Promise<void>;
   private resolveReady: () => void = () => {};
 
-  constructor() {
+  constructor(browserApi?: ChromeGlobalApi) {
+    const resolvedApi = browserApi ?? getBrowserApi();
+    if (!resolvedApi) {
+      throw new Error("WebExtension runtime API (browser/chrome) is unavailable.");
+    }
+    this.api = resolvedApi;
+    this.capabilities = detectRuntimeCapabilities(resolvedApi);
     this.readyPromise = new Promise<void>((resolve) => {
       this.resolveReady = resolve;
     });
     this.urlGuard = new UrlGuard();
-    this.identityStore = new PersistentIdentityStore(chrome.storage.local);
+    this.identityStore = new PersistentIdentityStore(resolvedApi.storage.local);
+
+    this.networkGuard = new NetworkNavigationGuard(this.urlGuard, {
+      isTrackedOrAttachedTab: (tabId) =>
+        this.debuggerManager.isAttached(tabId) ||
+        this.tabLifecycle.getTrackedTabIds().has(tabId),
+      onViolation: (violation) => {
+        if (this.debuggerManager.isAttached(violation.tabId)) {
+          void this.debuggerManager.detachTab(violation.tabId);
+        }
+      },
+      onQuarantineUpdated: () => {
+        void this.persistSessionState();
+      },
+    });
+
+    const isAllowedFileScheme = (): Promise<boolean> => {
+      const fn = resolvedApi.extension?.isAllowedFileSchemeAccess;
+      return typeof fn === "function" ? fn().catch(() => false) : Promise.resolve(false);
+    };
 
     this.humanYield = new HumanYieldManager({
       emitYield: (frame) => {
@@ -88,14 +137,30 @@ export class BridgeController {
 
     this.debuggerManager = new DebuggerManager(
       {
-        attach: (target, version) => chrome.debugger.attach(target, version),
-        detach: (target) => chrome.debugger.detach(target),
-        sendCommand: (target, method, params) => chrome.debugger.sendCommand(target, method, params),
-        getTargets: () => chrome.debugger.getTargets(),
-        getTab: (tabId) => chrome.tabs.get(tabId).catch(() => null),
-        getWindow: (windowId) => chrome.windows.get(windowId).catch(() => null),
-        isAllowedFileSchemeAccess: () => chrome.extension.isAllowedFileSchemeAccess(),
-        getExtensionId: () => chrome.runtime.id,
+        attach: (target, version) => {
+          if (!resolvedApi.debugger) {
+            return Promise.reject(unsupportedDebuggerError("attach_tab"));
+          }
+          return resolvedApi.debugger.attach(target, version);
+        },
+        detach: (target) => {
+          if (!resolvedApi.debugger) return Promise.resolve();
+          return resolvedApi.debugger.detach(target);
+        },
+        sendCommand: (target, method, params) => {
+          if (!resolvedApi.debugger) {
+            return Promise.reject(unsupportedDebuggerError(method));
+          }
+          return resolvedApi.debugger.sendCommand(target, method, params);
+        },
+        getTargets: () => {
+          if (!resolvedApi.debugger) return Promise.resolve([]);
+          return resolvedApi.debugger.getTargets();
+        },
+        getTab: (tabId) => resolvedApi.tabs.get(tabId).catch(() => null),
+        getWindow: (windowId) => resolvedApi.windows.get(windowId).catch(() => null),
+        isAllowedFileSchemeAccess: isAllowedFileScheme,
+        getExtensionId: () => resolvedApi.runtime.id,
       },
       this.urlGuard,
       this.humanYield,
@@ -116,21 +181,40 @@ export class BridgeController {
           this.updateActionBadge();
           this.maybeApplyDeferredUpdateReload();
         },
+        onCdpNetworkInspect: (tabId, method, params) => {
+          this.networkGuard.handleCdpEvent(tabId, method, params);
+        },
       },
     );
 
     this.tabLifecycle = new TabLifecycleManager(
       {
-        getTab: (tabId) => chrome.tabs.get(tabId).catch(() => null),
-        queryTabs: (query) => chrome.tabs.query(query),
-        createTab: (props) => chrome.tabs.create(props),
-        removeTab: (tabId) => chrome.tabs.remove(tabId),
-        groupTabs: (options) => chrome.tabs.group(options),
-        ungroupTab: (tabId) => chrome.tabs.ungroup(tabId),
-        updateTabGroup: (groupId, props) => chrome.tabGroups.update(groupId, props),
-        queryTabGroups: (query) => chrome.tabGroups.query(query),
-        getWindow: (windowId) => chrome.windows.get(windowId).catch(() => null),
-        isAllowedFileSchemeAccess: () => chrome.extension.isAllowedFileSchemeAccess(),
+        getTab: (tabId) => resolvedApi.tabs.get(tabId).catch(() => null),
+        queryTabs: (query) => resolvedApi.tabs.query(query),
+        createTab: (props) => resolvedApi.tabs.create(props),
+        removeTab: (tabId) => resolvedApi.tabs.remove(tabId),
+        groupTabs: (options) => {
+          const fn = resolvedApi.tabs.group;
+          return typeof fn === "function"
+            ? fn(options)
+            : Promise.reject(new Error("tabGroups API unavailable in this browser"));
+        },
+        ungroupTab: (tabId) => {
+          const fn = resolvedApi.tabs.ungroup;
+          return typeof fn === "function" ? fn(tabId) : Promise.resolve();
+        },
+        updateTabGroup: (groupId, props) => {
+          const tg = resolvedApi.tabGroups;
+          return tg
+            ? tg.update(groupId, props)
+            : Promise.reject(new Error("tabGroups API unavailable in this browser"));
+        },
+        queryTabGroups: (query) => {
+          const tg = resolvedApi.tabGroups;
+          return tg ? tg.query(query) : Promise.resolve([]);
+        },
+        getWindow: (windowId) => resolvedApi.windows.get(windowId).catch(() => null),
+        isAllowedFileSchemeAccess: isAllowedFileScheme,
       },
       this.urlGuard,
       {
@@ -153,18 +237,30 @@ export class BridgeController {
     this.downloadGuard = new DownloadGuardManager(
       {
         hasDownloadsPermission: () =>
-          chrome.permissions.contains({ permissions: ["downloads"] }),
+          this.capabilities.hasDownloads
+            ? resolvedApi.permissions.contains({ permissions: ["downloads"] }).catch(() => false)
+            : Promise.resolve(false),
         hasNotificationsPermission: () =>
-          chrome.permissions.contains({ permissions: ["notifications"] }),
-        cancelDownload: (downloadId) => chrome.downloads.cancel(downloadId),
-        addDeterminingFilenameListener: (fn) => chrome.downloads.onDeterminingFilename.addListener(fn),
-        removeDeterminingFilenameListener: (fn) =>
-          chrome.downloads.onDeterminingFilename.removeListener(fn),
-        addChangedListener: (fn) => chrome.downloads.onChanged.addListener(fn),
-        removeChangedListener: (fn) => chrome.downloads.onChanged.removeListener(fn),
+          this.capabilities.hasNotifications
+            ? resolvedApi.permissions.contains({ permissions: ["notifications"] }).catch(() => false)
+            : Promise.resolve(false),
+        cancelDownload: (downloadId) =>
+          resolvedApi.downloads ? resolvedApi.downloads.cancel(downloadId) : Promise.resolve(),
+        addDeterminingFilenameListener: (fn) => {
+          resolvedApi.downloads?.onDeterminingFilename?.addListener(fn);
+        },
+        removeDeterminingFilenameListener: (fn) => {
+          resolvedApi.downloads?.onDeterminingFilename?.removeListener(fn);
+        },
+        addChangedListener: (fn) => {
+          resolvedApi.downloads?.onChanged.addListener(fn);
+        },
+        removeChangedListener: (fn) => {
+          resolvedApi.downloads?.onChanged.removeListener(fn);
+        },
         notifyBlocked: (title, message) => {
           try {
-            chrome.notifications.create(`goat-dl-block-${Date.now()}`, {
+            resolvedApi.notifications?.create(`goat-dl-block-${Date.now()}`, {
               type: "basic",
               iconUrl: "icons/icon-128.png",
               title,
@@ -182,10 +278,11 @@ export class BridgeController {
 
     this.nativePort = new NativePortManager(
       {
-        connectNative: (hostName) => chrome.runtime.connectNative(hostName),
-        getExtensionId: () => chrome.runtime.id,
-        getExtensionVersion: () => chrome.runtime.getManifest().version,
+        connectNative: (hostName) => resolvedApi.runtime.connectNative(hostName),
+        getExtensionId: () => resolvedApi.runtime.id,
+        getExtensionVersion: () => resolvedApi.runtime.getManifest().version,
         getUserAgent: () => (typeof navigator !== "undefined" ? navigator.userAgent : ""),
+        getCapabilities: () => computeAdvertisedCapabilities(this.capabilities),
         identityStore: this.identityStore,
       },
       {
@@ -212,60 +309,96 @@ export class BridgeController {
     if (this.started) return;
     this.started = true;
 
-    this.registerChromeListeners();
+    this.registerBrowserListeners();
     try {
       this.cachedIdentity = await this.identityStore.loadOrCreate();
-
-      // 1. Rehydrate lightweight non-secret state from chrome.storage.session
       await this.rehydrateSessionState();
-
-      // 2. Clean up any crash-orphaned downloads.onDeterminingFilename listener
-      await this.downloadGuard.cleanupOrphanListenerOnBoot();
+      if (this.capabilities.hasDownloads) {
+        await this.downloadGuard.cleanupOrphanListenerOnBoot();
+      }
     } finally {
       this.resolveReady();
     }
 
-    // 3. Arm 0.5-minute watchdog alarm to revive SW / recover native port
-    chrome.alarms.create(WATCHDOG_ALARM_NAME, { periodInMinutes: 0.5 });
-
-    // 4. Connect to local GOAT Native Messaging host
+    this.api.alarms.create(WATCHDOG_ALARM_NAME, { periodInMinutes: 0.5 });
     void this.nativePort.connect();
 
-    // 5. Reconcile any debugger attachments left over from a prior SW instance (10s grace)
-    void this.debuggerManager.reconcileOrphanAttachments(
-      this.tabLifecycle.getTrackedTabIds(),
-      () => this.nativePort.isAuthenticated(),
-      ORPHAN_RECONCILE_GRACE_MS,
-    );
+    if (this.capabilities.hasDebugger) {
+      void this.debuggerManager.reconcileOrphanAttachments(
+        this.tabLifecycle.getTrackedTabIds(),
+        () => this.nativePort.isAuthenticated(),
+        ORPHAN_RECONCILE_GRACE_MS,
+      );
+    }
 
     this.updateActionBadge();
   }
 
-  private registerChromeListeners(): void {
-    chrome.debugger.onEvent.addListener((source, method, params) => {
-      void this.readyPromise.then(() => {
-        this.debuggerManager.handleDebuggerEvent(source, method, params);
+  private registerBrowserListeners(): void {
+    const api = this.api;
+
+    if (api.debugger) {
+      api.debugger.onEvent.addListener((source, method, params) => {
+        void this.readyPromise.then(() => {
+          this.debuggerManager.handleDebuggerEvent(source, method, params);
+        });
       });
-    });
+      api.debugger.onDetach.addListener((source, reason) => {
+        void this.readyPromise.then(() => this.debuggerManager.handleDebuggerDetach(source, reason));
+      });
+    }
 
-    chrome.debugger.onDetach.addListener((source, reason) => {
-      void this.readyPromise.then(() => this.debuggerManager.handleDebuggerDetach(source, reason));
-    });
+    if (api.webRequest) {
+      const filter: chrome.webRequest.RequestFilter = {
+        urls: [...WEB_REQUEST_URL_FILTER_PATTERNS],
+      };
+      try {
+        api.webRequest.onBeforeRequest.addListener((details) => {
+          return this.networkGuard.handleWebRequestBefore(details);
+        }, filter);
+        api.webRequest.onBeforeRedirect.addListener((details) => {
+          this.networkGuard.handleWebRequestRedirect(details);
+        }, filter);
+        api.webRequest.onResponseStarted.addListener((details) => {
+          this.networkGuard.handleWebRequestResponseStarted(details);
+        }, filter);
+      } catch {
+        // Some runtimes restrict webRequest filters; navigation + CDP guards remain active.
+      }
+    }
 
-    chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-      void this.readyPromise.then(() => {
+    if (api.webNavigation) {
+      api.webNavigation.onBeforeNavigate.addListener((details) => {
+        void this.readyPromise.then(() => {
+          this.networkGuard.handleWebNavigation(details);
+        });
+      });
+      api.webNavigation.onCommitted.addListener((details) => {
+        void this.readyPromise.then(() => {
+          this.networkGuard.handleWebNavigation(details);
+        });
+      });
+    }
+
+    api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+      void this.readyPromise.then(async () => {
+        const allowFile =
+          typeof api.extension?.isAllowedFileSchemeAccess === "function"
+            ? await api.extension.isAllowedFileSchemeAccess().catch(() => false)
+            : false;
+        this.networkGuard.handleTabUpdated(tabId, changeInfo, tab, allowFile);
         this.tabLifecycle.handleTabUpdated(tabId, changeInfo, tab);
       });
     });
 
-    chrome.tabs.onRemoved.addListener((tabId) => {
+    api.tabs.onRemoved.addListener((tabId) => {
       void this.readyPromise.then(() => {
         this.tabLifecycle.handleTabRemoved(tabId);
         this.downloadGuard.disarmTab(tabId);
       });
     });
 
-    chrome.alarms.onAlarm.addListener((alarm) => {
+    api.alarms.onAlarm.addListener((alarm) => {
       void this.readyPromise.then(() => {
         if (alarm.name === WATCHDOG_ALARM_NAME) {
           this.nativePort.ensureConnected();
@@ -276,15 +409,17 @@ export class BridgeController {
       });
     });
 
-    chrome.runtime.onUpdateAvailable.addListener(() => {
-      this.updatePending = true;
-      if (!this.maybeApplyDeferredUpdateReload()) {
-        chrome.alarms.create(DEFERRED_RELOAD_ALARM_NAME, { periodInMinutes: 1 });
-      }
-    });
+    if (api.runtime.onUpdateAvailable) {
+      api.runtime.onUpdateAvailable.addListener(() => {
+        this.updatePending = true;
+        if (!this.maybeApplyDeferredUpdateReload()) {
+          api.alarms.create(DEFERRED_RELOAD_ALARM_NAME, { periodInMinutes: 1 });
+        }
+      });
+    }
 
-    chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-      if (sender.id !== chrome.runtime.id) {
+    api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (sender.id !== api.runtime.id) {
         return undefined;
       }
       if (!isUiMessage(message)) {
@@ -309,8 +444,8 @@ export class BridgeController {
       return false;
     }
     this.updatePending = false;
-    void chrome.alarms.clear(DEFERRED_RELOAD_ALARM_NAME).catch(() => {});
-    chrome.runtime.reload();
+    void this.api.alarms.clear(DEFERRED_RELOAD_ALARM_NAME).catch(() => {});
+    this.api.runtime.reload();
     return true;
   }
 
@@ -343,6 +478,9 @@ export class BridgeController {
       }
       case "attach_tab": {
         const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
+        if (!this.capabilities.hasDebugger) {
+          throw unsupportedDebuggerError("attach_tab");
+        }
         return this.debuggerManager.attachTab(tabId);
       }
       case "detach_tab": {
@@ -353,7 +491,6 @@ export class BridgeController {
       case "close_tab": {
         const tabId = readRequiredNumber(payload, "externalTabId", "tabId");
         const allowUserOwned = payload["allowUserOwned"] === true;
-        // Verify ownership BEFORE detaching debugger so unauthorized close_tab causes zero side effects.
         this.tabLifecycle.assertCanCloseTab(tabId, { allowUserOwned });
         await this.debuggerManager.detachTab(tabId);
         await this.tabLifecycle.closeTab(tabId, { allowUserOwned });
@@ -380,8 +517,26 @@ export class BridgeController {
           ? payload["hosts"].filter((h): h is string => typeof h === "string")
           : [];
         this.tabLifecycle.syncBlockedHosts(hosts);
+        // Preserve existing allowlistedPrivateHosts unless explicitly provided (A-Gate P0-1).
+        if (Array.isArray(payload["allowlistedPrivateHosts"])) {
+          const allowlisted = payload["allowlistedPrivateHosts"].filter(
+            (h): h is string => typeof h === "string",
+          );
+          this.urlGuard.setAllowlistedPrivateHosts(allowlisted);
+        }
         await this.persistSessionState();
-        return { count: hosts.length };
+        return {
+          count: hosts.length,
+          allowlistedCount: this.urlGuard.getAllowlistedPrivateHosts().length,
+        };
+      }
+      case "sync_allowlisted_hosts": {
+        const hosts = Array.isArray(payload["hosts"])
+          ? payload["hosts"].filter((h): h is string => typeof h === "string")
+          : [];
+        this.urlGuard.setAllowlistedPrivateHosts(hosts);
+        await this.persistSessionState();
+        return { count: this.urlGuard.getAllowlistedPrivateHosts().length };
       }
       default:
         throw new BridgeOperationError({
@@ -396,6 +551,9 @@ export class BridgeController {
     req: CdpCallFrame,
     effectiveBudgetMs: number,
   ): Promise<Record<string, unknown>> {
+    if (!this.capabilities.hasDebugger) {
+      throw unsupportedDebuggerError(req.method);
+    }
     try {
       return await this.debuggerManager.sendCommand(
         req.tabId,
@@ -439,6 +597,7 @@ export class BridgeController {
   }
 
   private async buildUiSnapshot(): Promise<BridgeUiSnapshot> {
+    const api = this.api;
     const identity = this.cachedIdentity ?? (await this.identityStore.loadOrCreate());
     this.cachedIdentity = identity;
 
@@ -450,7 +609,7 @@ export class BridgeController {
 
     const controlledTabs: ControlledTabUiInfo[] = [];
     for (const tabId of trackedIds) {
-      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      const tab = await api.tabs.get(tabId).catch(() => null);
       if (!tab) continue;
       const rawUrl = tab.url ?? tab.pendingUrl ?? "";
       let origin = "";
@@ -473,9 +632,13 @@ export class BridgeController {
     }
 
     const [downloadsGranted, notificationsGranted, fileAccess] = await Promise.all([
-      chrome.permissions.contains({ permissions: ["downloads"] }).catch(() => false),
-      chrome.permissions.contains({ permissions: ["notifications"] }).catch(() => false),
-      chrome.extension.isAllowedFileSchemeAccess().catch(() => false),
+      this.capabilities.hasDownloads
+        ? api.permissions.contains({ permissions: ["downloads"] }).catch(() => false)
+        : Promise.resolve(false),
+      api.permissions.contains({ permissions: ["notifications"] }).catch(() => false),
+      typeof api.extension?.isAllowedFileSchemeAccess === "function"
+        ? api.extension.isAllowedFileSchemeAccess().catch(() => false)
+        : Promise.resolve(false),
     ]);
 
     const lastError = this.nativePort.getLastError();
@@ -488,13 +651,14 @@ export class BridgeController {
       profileKey: this.nativePort.getProfileKey(),
       epoch: this.nativePort.getEpoch(),
       hostVersion: this.nativePort.getHostVersion(),
-      extensionVersion: chrome.runtime.getManifest().version,
+      extensionVersion: api.runtime.getManifest().version,
       nativeHostName: NATIVE_HOST_NAME,
       protocolVersion: PROTOCOL_VERSION,
       lastErrorCode: lastError.code,
       lastErrorMessage: lastError.message,
       controlledTabs,
       downloadsPermissionGranted: downloadsGranted,
+      downloadsApiAvailable: this.capabilities.hasDownloads,
       notificationsPermissionGranted: notificationsGranted,
       fileSchemeAccessAllowed: fileAccess,
     };
@@ -522,17 +686,19 @@ export class BridgeController {
     };
     const cfg = badgeConfig[status];
     try {
-      chrome.action.setBadgeText({ text: cfg.text });
-      chrome.action.setBadgeBackgroundColor({ color: cfg.color });
-      chrome.action.setTitle({ title: cfg.title });
+      this.api.action.setBadgeText({ text: cfg.text });
+      this.api.action.setBadgeBackgroundColor({ color: cfg.color });
+      this.api.action.setTitle({ title: cfg.title });
     } catch {
       // Ignore action updates in headless/minimal contexts.
     }
   }
 
   private async rehydrateSessionState(): Promise<void> {
+    const sessionArea = this.api.storage.session;
+    if (!sessionArea) return;
     try {
-      const raw = await chrome.storage.session.get(SESSION_STATE_KEY);
+      const raw = await sessionArea.get(SESSION_STATE_KEY);
       const data = raw[SESSION_STATE_KEY];
       if (!isRecord(data)) return;
 
@@ -573,12 +739,23 @@ export class BridgeController {
         const hosts = data["blockedHosts"].filter((v): v is string => typeof v === "string");
         this.urlGuard.setBlockedHosts(hosts);
       }
+      if (Array.isArray(data["allowlistedPrivateHosts"])) {
+        const allowlisted = data["allowlistedPrivateHosts"].filter(
+          (v): v is string => typeof v === "string",
+        );
+        this.urlGuard.setAllowlistedPrivateHosts(allowlisted);
+      }
+      if (isRecord(data["quarantinedHosts"])) {
+        this.urlGuard.rehydrateQuarantinedHosts(filterStringRecord(data["quarantinedHosts"]));
+      }
     } catch {
-      // storage.session may be empty on fresh Chrome startup.
+      // storage.session may be empty on fresh startup.
     }
   }
 
   private async persistSessionState(): Promise<void> {
+    const sessionArea = this.api.storage.session;
+    if (!sessionArea) return;
     const lifecycle = this.tabLifecycle.getSessionSnapshot();
     const state: PersistedSessionState = {
       agentTabIds: lifecycle.agentTabIds,
@@ -589,11 +766,13 @@ export class BridgeController {
       pausedTabIds: this.humanYield.getPausedTabIds(),
       mustLookAgainTabIds: this.humanYield.getMustLookAgainTabIds(),
       blockedHosts: this.urlGuard.getBlockedHosts(),
+      allowlistedPrivateHosts: this.urlGuard.getAllowlistedPrivateHosts(),
+      quarantinedHosts: this.urlGuard.getQuarantinedHosts(),
       profileLabel: this.cachedIdentity?.profileLabel ?? "Profile",
       epoch: this.nativePort.getEpoch(),
     };
     try {
-      await chrome.storage.session.set({ [SESSION_STATE_KEY]: state });
+      await sessionArea.set({ [SESSION_STATE_KEY]: state });
     } catch {
       // Ignore transient storage.session write errors.
     }
@@ -660,12 +839,13 @@ function isUiMessage(value: unknown): value is UiMessage {
   return typeof type === "string" && type.startsWith("goat.ui.");
 }
 
-if (typeof chrome !== "undefined" && typeof chrome.runtime !== "undefined") {
-  const controller = new BridgeController();
-  chrome.runtime.onInstalled.addListener(() => {
+const runtimeApi = getBrowserApi();
+if (runtimeApi !== null) {
+  const controller = new BridgeController(runtimeApi);
+  runtimeApi.runtime.onInstalled.addListener(() => {
     void controller.start();
   });
-  chrome.runtime.onStartup.addListener(() => {
+  runtimeApi.runtime.onStartup.addListener(() => {
     void controller.start();
   });
   void controller.start();

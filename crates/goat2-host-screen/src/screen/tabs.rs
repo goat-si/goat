@@ -29,6 +29,7 @@ pub(in crate::screen) mod agent_url;
 mod annotate;
 mod args;
 mod auth_wall;
+mod batch;
 mod binding;
 mod blocked_host;
 mod cookie_guard;
@@ -175,12 +176,12 @@ pub(super) struct TabCallCtx<'a> {
     pub browser_policy: &'a dyn super::browser_policy::BrowserPolicySource,
 }
 
-/// Reply from a host tab call, including any reserved `(thread, origin)` site-note delivery
+/// Reply from a host tab call, including any reserved `(thread, origin)` site-note deliveries
 /// that the frame sender must roll back if sending the reply frame fails.
 pub(super) struct TabCallReply {
     pub(super) body: Value,
     pub(super) may_have_landed: bool,
-    pub(super) delivered_site_note_origin: Option<String>,
+    pub(super) delivered_site_note_origins: Vec<String>,
 }
 
 /// Pre-dispatch clipboard ownership check for tab paste chords.
@@ -191,11 +192,11 @@ pub(super) enum TabClipboardPaste<'a> {
 
 struct CallDelivery<'a> {
     clipboard_paste: TabClipboardPaste<'a>,
-    delivered_site_note_origin: Option<String>,
+    delivered_site_note_origins: Vec<String>,
 }
 
 /// One host/relayed tab call. Returns the reply body, landing flag, and any reserved site-note
-/// delivery origin awaiting frame write confirmation.
+/// delivery origins awaiting frame write confirmation.
 pub(super) async fn call_with_delivery(
     port: Option<&dyn TabPort>,
     ctx: &TabCallCtx<'_>,
@@ -207,14 +208,14 @@ pub(super) async fn call_with_delivery(
 ) -> TabCallReply {
     let mut delivery = CallDelivery {
         clipboard_paste,
-        delivered_site_note_origin: None,
+        delivered_site_note_origins: Vec::new(),
     };
     let (body, may_have_landed) =
         call_impl(port, ctx, method, frame, tabs, images, &mut delivery).await;
     TabCallReply {
         body,
         may_have_landed,
-        delivered_site_note_origin: delivery.delivered_site_note_origin,
+        delivered_site_note_origins: delivery.delivered_site_note_origins,
     }
 }
 
@@ -241,6 +242,21 @@ pub(super) async fn call(
 }
 
 async fn call_impl(
+    port: Option<&dyn TabPort>,
+    ctx: &TabCallCtx<'_>,
+    method: TabMethod,
+    frame: &Value,
+    tabs: &Mutex<super::child::Bindings>,
+    images: &Mutex<Vec<AppImage>>,
+    delivery: &mut CallDelivery<'_>,
+) -> (Value, bool) {
+    if method == TabMethod::Batch {
+        return batch::execute_batch(port, ctx, frame, tabs, images, delivery).await;
+    }
+    call_single_step(port, ctx, method, frame, tabs, images, delivery).await
+}
+
+async fn call_single_step(
     port: Option<&dyn TabPort>,
     ctx: &TabCallCtx<'_>,
     method: TabMethod,
@@ -718,7 +734,8 @@ async fn call_impl(
                 | TabMethod::FillCard
                 | TabMethod::FillOneTimeCode
                 | TabMethod::ReadSiteNote
-                | TabMethod::WriteSiteNote => {
+                | TabMethod::WriteSiteNote
+                | TabMethod::Batch => {
                     unreachable!("handled above")
                 }
             };
@@ -1097,7 +1114,9 @@ async fn call_impl(
             pending_site_note =
                 attach_site_note(ctx, &mut obs, ok.value.get("siteNote"), obs_url.as_deref());
             let max_obs_bytes = ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES);
-            if obs["mode"] == "diff" && json_byte_len(&obs) > max_obs_bytes {
+            if obs["mode"] == "diff"
+                && (json_byte_len(&obs) > max_obs_bytes || exceeds_snapshot_char_cap(&obs))
+            {
                 // Fall back to full mode before truncating so `lines` matches `elements`.
                 obs["mode"] = json!("full");
                 if let Some(obj) = obs.as_object_mut() {
@@ -1106,9 +1125,12 @@ async fn call_impl(
                     obj.remove("removedIndices");
                     obj.remove("elementOrder");
                 }
+                let full_text = lines.join("\n");
+                let prev_total = obs.get("totalChars").and_then(Value::as_u64).unwrap_or(0);
+                obs["totalChars"] = json!(prev_total.max(full_text.chars().count() as u64));
                 obs["elements"] = Value::Array(full_elements);
                 obs["resetReason"] = json!("budget");
-                obs["indexedText"] = json!(lines.join("\n"));
+                obs["indexedText"] = json!(full_text);
             }
             let _ = truncate_observation_to_fit(&mut obs, &lines, max_obs_bytes);
             if obs["truncated"] == true {
@@ -1266,16 +1288,13 @@ async fn call_impl(
         };
         return (body, effecting);
     }
-    delivery.delivered_site_note_origin = match pending_site_note.take() {
-        Some(mut pending)
-            if result_payload["v"]
-                .get("siteNote")
-                .is_some_and(Value::is_string) =>
-        {
-            Some(pending.disarm())
-        }
-        _ => None,
-    };
+    if let Some(mut pending) = pending_site_note.take()
+        && result_payload["v"]
+            .get("siteNote")
+            .is_some_and(Value::is_string)
+    {
+        delivery.delivered_site_note_origins.push(pending.disarm());
+    }
     // A dispatch receipt proves only that the desktop sent the input, never that the page
     // observably changed; omit `c` so the prelude honestly reports `verdict: "unverifiable"`.
     (json!({"result": result_payload}), effecting)

@@ -9,6 +9,9 @@
     "test": "vitest run",
     "lint:bundle": "node scripts/lint-bundle.mjs",
     "package:cws": "node scripts/package-cws.mjs",
+    "package:all": "node scripts/package-extension.mjs --all",
+    "package:firefox": "node scripts/package-extension.mjs --target firefox",
+    "package:safari": "node scripts/package-extension.mjs --target safari",
     "test:e2e": "node e2e/run-e2e.ts"
   },
   "devDependencies": {

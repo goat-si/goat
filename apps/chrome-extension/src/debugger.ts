@@ -59,6 +59,11 @@ export interface DebuggerManagerCallbacks {
   readonly emitHumanYield: (frame: HumanYieldFrame) => void;
   readonly emitTabRemoved: (frame: TabRemovedFrame) => void;
   readonly onAttachedTabsChanged?: (attachedTabIds: readonly number[]) => void;
+  readonly onCdpNetworkInspect?: (
+    tabId: number,
+    method: string,
+    params: Readonly<Record<string, unknown>>,
+  ) => void;
 }
 
 interface ChildSessionMeta {
@@ -86,6 +91,7 @@ interface AttachedTabRuntime {
   idleTimer: ReturnType<typeof setTimeout> | null;
   pinned: boolean;
   mainFrameId: string | null;
+  hostEnabledNetwork: boolean;
 }
 
 // Debugger.* can pause the page and rewrite its scripts; the host never uses it.
@@ -478,6 +484,12 @@ export class DebuggerManager {
       }
 
       try {
+        if (method === "Network.enable") {
+          runtime.hostEnabledNetwork = true;
+        } else if (method === "Network.disable") {
+          runtime.hostEnabledNetwork = false;
+          return {};
+        }
         const result = await this.api.sendCommand(target, method, params);
         this.humanYield.recordObservationCompleted(tabId, method);
         return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
@@ -566,6 +578,10 @@ export class DebuggerManager {
     const safeParams = params ?? {};
 
     if (runtime) {
+      this.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams);
+      if (method.startsWith("Network.") && !runtime.hostEnabledNetwork) {
+        return;
+      }
       if (method === "Target.attachedToTarget") {
         this.handleChildTargetAttached(runtime, source.sessionId, safeParams);
       } else if (method === "Target.detachedFromTarget") {
@@ -903,6 +919,7 @@ export class DebuggerManager {
       idleTimer: null,
       pinned: false,
       mainFrameId: null,
+      hostEnabledNetwork: false,
     };
     this.bumpTabEpoch(tabId);
     this.attachedTabs.set(tabId, runtime);
@@ -944,8 +961,12 @@ export class DebuggerManager {
   }
 
   private async rearmAttachedDomainsAndOverlay(tabId: number): Promise<void> {
-    // Enable Page domain & active lifecycle + focus emulation (NO Runtime.enable by default!)
+    // Enable Page domain & zero-buffer Network domain (for DNS-rebinding remoteIPAddress checks,
+    // never passing enableDurableMessages and never forwarding unsubscribed Network.* events).
     await this.api.sendCommand({ tabId }, "Page.enable").catch(() => {});
+    await this.api
+      .sendCommand({ tabId }, "Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0 })
+      .catch(() => {});
     await this.api
       .sendCommand({ tabId }, "Page.setWebLifecycleState", { state: "active" })
       .catch(() => {});
@@ -975,6 +996,7 @@ export class DebuggerManager {
       idleTimer: null,
       pinned: false,
       mainFrameId: null,
+      hostEnabledNetwork: false,
     };
     const epoch = this.bumpTabEpoch(tabId);
     this.attachedTabs.set(tabId, runtime);

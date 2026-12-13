@@ -124,6 +124,8 @@ export async function runSuite4HumanYieldAndMustLookAgain(
       emitResume: () => {},
       detachTabOnYield: async () => {},
     });
+    const localGuard = new UrlGuard();
+    localGuard.setAllowlistedPrivateHosts(["127.0.0.1"]);
     const dbgMgr = new DebuggerManager(
       {
         attach: async () => {
@@ -146,7 +148,7 @@ export async function runSuite4HumanYieldAndMustLookAgain(
         isAllowedFileSchemeAccess: async () => false,
         getExtensionId: () => harness.extensionId,
       },
-      new UrlGuard(),
+      localGuard,
       yieldMgr,
       {
         emitCdpEvent: () => {},

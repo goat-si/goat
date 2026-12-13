@@ -15,6 +15,9 @@ import {
 import { FramingError, rejectDuplicateJsonObjectKeys, utf8ByteLength } from "./framing.ts";
 
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
+const FIREFOX_EXTENSION_ID_PATTERN =
+  /^(?:[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/;
+const SAFARI_EXTENSION_ID_PATTERN = /^[A-Za-z0-9._-]{4,128}$/;
 const INSTANCE_ID_PATTERN = /^[0-9a-f]{32}$/;
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]*$/;
@@ -46,6 +49,19 @@ export interface ProfileIdentity {
 }
 
 export function validateExtensionId(id: string): boolean {
+  return EXTENSION_ID_PATTERN.test(id);
+}
+
+export function validateExtensionIdForBrowser(
+  id: string,
+  browserFamily: string,
+): boolean {
+  if (browserFamily === "firefox") {
+    return FIREFOX_EXTENSION_ID_PATTERN.test(id);
+  }
+  if (browserFamily === "safari") {
+    return SAFARI_EXTENSION_ID_PATTERN.test(id);
+  }
   return EXTENSION_ID_PATTERN.test(id);
 }
 
@@ -275,6 +291,17 @@ export function detectBrowserFamilyAndVersion(userAgent: string): {
   readonly browserFamily: string;
   readonly chromeVersion: string;
 } {
+  const firefoxMatch = /Firefox\/(\d+(?:\.\d+)*)/u.exec(userAgent);
+  if (firefoxMatch) {
+    return { browserFamily: "firefox", chromeVersion: firefoxMatch[1] ?? "128.0" };
+  }
+  if (
+    /Safari\//u.test(userAgent) &&
+    !/(?:Chrome|Chromium|Edg|OPR|Vivaldi|Firefox)\//u.test(userAgent)
+  ) {
+    const versionMatch = /Version\/(\d+(?:\.\d+)*)/u.exec(userAgent);
+    return { browserFamily: "safari", chromeVersion: versionMatch?.[1] ?? "17.0" };
+  }
   const chromeMatch = /Chrome\/(\d+\.\d+\.\d+\.\d+)/u.exec(userAgent);
   const chromeVersion = chromeMatch?.[1] ?? "125.0.0.0";
   if (/Edg\//u.test(userAgent)) {

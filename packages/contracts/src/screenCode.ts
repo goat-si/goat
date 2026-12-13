@@ -105,6 +105,7 @@ export const ScreenMethod = Schema.Literals([
   "tab_route",
   "tab_unroute",
   "tab_clear_storage",
+  "tab_batch",
   "list_menu_bar_extras",
 ]);
 export type ScreenMethod = typeof ScreenMethod.Type;

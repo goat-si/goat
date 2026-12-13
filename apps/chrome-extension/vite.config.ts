@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
+import { generateTargetManifest } from "./src/browserTargets.ts";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
 
@@ -29,7 +30,7 @@ function emitExtensionAssetsPlugin(): Plugin {
       }
 
       // Copy ONLY the four PNG bundle icons into dist/icons/ (never .svg sources or store-assets/)
-      // and emit a dist-relative manifest.json so both apps/chrome-extension/ and dist/ are loadable.
+      // and emit a dist-relative Chromium MV3 manifest.json via the shared generator.
       const iconsSrc = path.join(rootDir, "icons");
       const iconsDst = path.join(distDir, "icons");
       fs.mkdirSync(iconsDst, { recursive: true });
@@ -43,35 +44,12 @@ function emitExtensionAssetsPlugin(): Plugin {
         fs.copyFileSync(srcPath, path.join(iconsDst, filename));
       }
 
-      const iconMap: Record<string, string> = {
-        "16": "icons/icon-16.png",
-        "32": "icons/icon-32.png",
-        "48": "icons/icon-48.png",
-        "128": "icons/icon-128.png",
-      };
-
       const rootManifest = JSON.parse(
         fs.readFileSync(path.join(rootDir, "manifest.json"), "utf8"),
       ) as Record<string, unknown>;
-      const distManifest: Record<string, unknown> = {
-        ...rootManifest,
-        icons: iconMap,
-        background: {
-          service_worker: "background.js",
-          type: "module",
-        },
-        action: {
-          ...(typeof rootManifest["action"] === "object" && rootManifest["action"] !== null
-            ? (rootManifest["action"] as Record<string, unknown>)
-            : {}),
-          default_popup: "popup.html",
-          default_icon: iconMap,
-        },
-        options_ui: {
-          page: "options.html",
-          open_in_tab: false,
-        },
-      };
+      const distManifest = generateTargetManifest(rootManifest, "chromium", {
+        distRelative: true,
+      });
       fs.writeFileSync(
         path.join(distDir, "manifest.json"),
         `${JSON.stringify(distManifest, null, 2)}\n`,
@@ -87,7 +65,7 @@ export default defineConfig({
   build: {
     outDir: path.join(rootDir, "dist"),
     emptyOutDir: true,
-    target: "chrome125",
+    target: ["chrome125", "firefox128", "safari17"],
     sourcemap: false,
     minify: true,
     rollupOptions: {

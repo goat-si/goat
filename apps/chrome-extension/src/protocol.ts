@@ -30,6 +30,7 @@ export const EXTENSION_CAPABILITIES: readonly string[] = [
   "tab_groups",
   "human_yield_overlay",
   "dynamic_downloads",
+  "dns_rebinding_guard",
 ];
 
 export type BridgeConnectionStatus = "off" | "connecting" | "on" | "paused" | "error";
@@ -151,7 +152,8 @@ export type LifecycleOp =
   | "close_tab"
   | "arm_download_guard"
   | "notify_turn_ended"
-  | "sync_blocked_hosts";
+  | "sync_blocked_hosts"
+  | "sync_allowlisted_hosts";
 
 export interface LifecycleReqFrame {
   readonly v: number;
@@ -307,6 +309,7 @@ export interface BridgeUiSnapshot {
   readonly lastErrorMessage: string | null;
   readonly controlledTabs: readonly ControlledTabUiInfo[];
   readonly downloadsPermissionGranted: boolean;
+  readonly downloadsApiAvailable?: boolean;
   readonly notificationsPermissionGranted: boolean;
   readonly fileSchemeAccessAllowed: boolean;
 }
