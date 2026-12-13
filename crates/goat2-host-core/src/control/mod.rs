@@ -135,7 +135,7 @@ pub mod decommission {
     use crate::api::{ErrorCode, SurfaceResult};
     use crate::core::Host;
 
-    pub async fn handle_peer_decommission(
+    pub(crate) async fn handle_peer_decommission(
         host: &Host,
         step: MachineDecommissionStep,
         confirm_device_id: &str,
@@ -155,7 +155,7 @@ pub mod decommission {
         }
     }
 
-    pub fn handle_peer_forget(host: &Host, device_id: &str) -> SurfaceResult {
+    pub(crate) fn handle_peer_forget(host: &Host, device_id: &str) -> SurfaceResult {
         match &host.inner.opts.control_runtime {
             Some(rt) => rt.handle_peer_forget(host, device_id),
             None => SurfaceResult::err(
