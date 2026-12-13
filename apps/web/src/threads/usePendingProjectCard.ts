@@ -1,24 +1,29 @@
-import { useEffect, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 
-// A restored route can refer to any card in history. Do not turn a missing
-// row into a new-thread draft until its individual read actually completed.
+type Status = "idle" | "pending" | "done" | "failed";
+
+// Subscribe only for a committed route. A page lookup can outlive its route,
+// so its completion belongs to this target and never settles the next one.
+function selection(client: HostClient, target: string | null) {
+  let status: Status = target === null ? "idle" : "pending";
+  return {
+    read: () => status,
+    subscribe(notify: () => void) {
+      if (target === null || status !== "pending") return () => {};
+      let current = true;
+      void client.lookupProjectCards([target]).then(ok => {
+        if (!current) return;
+        status = ok ? "done" : "failed";
+        notify();
+      });
+      return () => { current = false; };
+    },
+  };
+}
+
 export function usePendingProjectCard(client: HostClient, key: string | null, caughtUp: boolean) {
-  const [answer, setAnswer] = useState<{ key: string; client: HostClient; ok: boolean } | null>(null);
   const target = caughtUp && client.projectPages?.partial ? key : null;
-  // ratchet-allow react-effect-hooks -- synchronize an unloaded route with the host after each replay
-  useEffect(() => {
-    if (target === null) {
-      setAnswer(null);
-      return;
-    }
-    let current = true;
-    void client.lookupProjectCards([target]).then(ok => {
-      if (current) setAnswer({ key: target, client, ok });
-    });
-    return () => { current = false; };
-  }, [client, target]);
-  if (target === null) return "idle";
-  if (answer?.key !== target || answer.client !== client) return "pending";
-  return answer.ok ? "done" : "failed";
+  const lookup = useMemo(() => selection(client, target), [client, target]);
+  return useSyncExternalStore(lookup.subscribe, lookup.read, lookup.read);
 }

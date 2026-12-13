@@ -2,7 +2,7 @@
 // Preserves Priority, Pinned (with @dnd-kit drag-to-reorder), Snoozed, and Threads sections,
 // context menus, unread/snooze/child-state badges, and keyboard navigation (row arrows + global shortcuts).
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ProviderDriverKind, ProviderInstanceId } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { pinOrderKeyBetween } from "@goat2/client/thread-sort";
@@ -170,6 +170,7 @@ export type SidebarVirtualItem =
   | { readonly kind: "priority-header"; readonly key: "priority-header"; readonly count: number }
   | { readonly kind: "pinned-header"; readonly key: "pinned-header" }
   | { readonly kind: "snoozed-header"; readonly key: "snoozed-shelf-header"; readonly count: number; readonly expanded: boolean }
+  | { readonly kind: "settled-controls"; readonly key: "settled-controls"; readonly controls: ReactNode }
   | { readonly kind: "settled-header"; readonly key: "settled-shelf-header"; readonly count: number; readonly expanded: boolean }
   | {
       readonly kind: "thread";
@@ -188,6 +189,8 @@ export interface BuildSidebarVirtualItemsInput {
   readonly visibleSnoozed: ReadonlyArray<EnvironmentThreadShell>;
   readonly snoozedOpen: boolean;
   readonly settledRows: ReadonlyArray<EnvironmentThreadShell>;
+  readonly settledOrder?: readonly EnvironmentThreadShell[];
+  readonly settledControls?: ReactNode;
   readonly settledCount: number;
   readonly foldOpen: boolean;
   readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
@@ -225,7 +228,17 @@ export function buildSidebarVirtualItems(input: BuildSidebarVirtualItemsInput): 
     count: input.settledCount,
     expanded: input.foldOpen,
   });
+  // Paging limits the mounted list. Shortcuts still traverse every loaded row of an open
+  // shelf, and selecting one outside the current page pins it in the rendered window.
+  const settledStart = orderedThreadIds.length;
   for (const thread of input.settledRows) pushThread(thread, "settled");
+  if (input.settledOrder) {
+    orderedThreadIds.length = settledStart;
+    for (const thread of input.settledOrder) orderedThreadIds.push(thread.id);
+  }
+  if (input.settledControls) {
+    items.push({ kind: "settled-controls", key: "settled-controls", controls: input.settledControls });
+  }
   if (input.snoozedRows.length > 0) {
     items.push({
       kind: "snoozed-header",
@@ -255,6 +268,7 @@ function virtualItemsAreEqual(previous: SidebarVirtualItem, next: SidebarVirtual
       previous.unread === next.unread
     );
   }
+  if (previous.kind === "settled-controls" && next.kind === "settled-controls") return previous.controls === next.controls;
   if (previous.kind === "priority-header" && next.kind === "priority-header") {
     return previous.count === next.count;
   }
@@ -317,16 +331,17 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
     releaseHoldAfter(LAUNCH_GROUP_HOLD_MS);
   };
 
-  // ratchet-allow react-effect-hooks -- publishes logical thread order on the DOM root for global keyboard shortcuts across virtualized rows
-  useLayoutEffect(() => {
-    const node = containerRef.current;
+  // The list root carries the full logical order, independently of the mounted page.
+  const attachList = (node: HTMLDivElement | null) => {
     if (!node) return;
+    containerRef.current = node;
     const host = node as unknown as Record<symbol, unknown>;
     host[SIDEBAR_THREAD_ORDER_SYMBOL] = props.orderedThreadIds;
     return () => {
       delete host[SIDEBAR_THREAD_ORDER_SYMBOL];
+      containerRef.current = null;
     };
-  }, [props.orderedThreadIds]);
+  };
 
   // ratchet-allow react-effect-hooks -- scrolls a newly selected thread into view when it is outside the mounted LegendList window
   useEffect(() => {
@@ -426,7 +441,7 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
 
   return (
     <div
-      ref={containerRef}
+      ref={attachList}
       role="presentation"
       data-goat2-thread-list=""
       data-goat2-thread-list-virtualized="true"
@@ -488,6 +503,9 @@ export function ThreadSidebarVirtualList(props: ThreadSidebarVirtualListProps) {
                 />
               </ul>
             );
+          }
+          if (item.kind === "settled-controls") {
+            return <ul role="presentation" className="m-0 list-none p-0 pb-px">{item.controls}</ul>;
           }
           if (item.kind === "settled-header") {
             return (

@@ -433,6 +433,9 @@ describe("SidebarOrganizePopover + grouped views + pinned isolation", () => {
     );
 
     // Re-open popover -> Expand Advanced drawer -> Project grouping + Rows per project stepper + Reset
+    expect(getClientSettings().sidebarThreadPreviewCount).toBe(10);
+    // An existing six-row preference still steps to seven after the default changes.
+    await act(async () => { await updateClientSettings({ sidebarThreadPreviewCount: 6 }); });
     if (!document.body.querySelector("[data-sidebar-organize-popover]")) {
       await openOrganizePopover(host);
     }

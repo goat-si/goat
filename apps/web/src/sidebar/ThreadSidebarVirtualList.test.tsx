@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { ProjectCardPager } from "@goat2/client";
+import type { ProjectCardRequest } from "@goat2/contracts-rs";
+import { DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS } from "../palette/search.ts";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -873,4 +876,85 @@ describe("remote rows (owner remote parity sweep, 2026-12-04)", () => {
     expect(draft.workspace.branch).toBe("feature/remote");
     __resetNewThreadDraftForTests();
   });
+});
+
+it("shows the unloaded shelf count, retries the same cursor and keeps less and collapse local", async () => {
+  const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+  const records = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => {
+    const id = "entry-" + index;
+    return [id, makeCard(id, "Entry " + index, index, { projectId: "alpha" })];
+  }));
+  const page = { projectId: "alpha", before: "ten", remaining: 990, totalCount: 1000 };
+  const requests: ProjectCardRequest[] = [];
+  const first = Promise.withResolvers<never>();
+  const pager = new ProjectCardPager(async (request) => {
+    requests.push(request);
+    if (requests.length === 1) return first.promise;
+    return { cards: [], pages: [{ ...page, before: "thirty", remaining: 970 }] };
+  }, () => {});
+  Object.defineProperty(client, "projectPages", { value: pager });
+  pager.replace([page]);
+  const { container, rerender } = renderList({ cards: records(10), sidebarView: "activity" }, { client });
+  const more = () => container.querySelector<HTMLButtonElement>('[data-sidebar-row="settled:more"]')!;
+  const less = () => container.querySelector<HTMLButtonElement>('[data-sidebar-row="settled:less"]')!;
+  const rows = () => container.querySelectorAll('[data-sidebar-row*="entry-"]').length;
+  expect(container.querySelector('[data-testid="sidebar-settled-header"]')?.textContent).toContain("1000");
+  expect(more().textContent).toContain("990 left");
+  act(() => more().click());
+  expect(more().disabled).toBe(true);
+  await act(async () => { first.reject(new Error("temporarily unavailable")); });
+  expect(more().textContent).toContain("Retry");
+  expect(requests).toHaveLength(1);
+  await act(async () => more().click());
+  expect(requests).toEqual(Array(2).fill({ kind: "next", before: "ten", projectId: "alpha", sort: "updated_at" }));
+  rerender({ cards: records(30), projects: [] });
+  expect(rows()).toBe(30);
+  expect(more().textContent).toContain("970 left");
+  act(() => less().click());
+  expect(rows()).toBe(10);
+  act(() => more().click());
+  expect(rows()).toBe(30);
+  rerender({ cards: records(30), foldOpen: false });
+  rerender({ cards: records(30), foldOpen: true });
+  expect(rows()).toBe(10);
+  expect(requests).toHaveLength(2);
+});
+
+it("hydrates a deep title hit without changing the open project window or its cursor", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const cards = Object.fromEntries(Array.from({ length: 30 }, (_, i) =>
+      ["entry-" + i, makeCard("entry-" + i, "Entry " + i, i, { projectId: "alpha" })]));
+    const requests: ProjectCardRequest[] = [];
+    const pager = new ProjectCardPager(async (request) => {
+      requests.push(request);
+      return { cards: [makeCard("deep", "찾기", 999, { projectId: "alpha" }) as ThreadCard], pages: [] };
+    }, (received) => {
+      for (const card of received) cards[card.id] = card;
+    });
+    Object.defineProperty(client, "projectPages", { value: pager });
+    pager.replace([{ projectId: "alpha", before: "thirty", remaining: 970, totalCount: 1000 }]);
+    const view = renderList({ cards: { ...cards }, sidebarView: "projects" }, { client, includeHeader: true });
+    const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
+    act(() => view.container.querySelector<HTMLButtonElement>("[data-project-show-more]")!.click());
+    const type = (query: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    await act(async () => {
+      type("찾기");
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS); });
+    expect(requests).toEqual([{ kind: "search", query: "찾기" }]);
+    view.rerender({ cards: { ...cards }, projects: [] });
+    expect(view.container.querySelector('[role="option"]')?.textContent).toContain("찾기");
+    act(() => type(""));
+    expect(view.container.querySelectorAll("[data-project-group] [data-sidebar-row]")).toHaveLength(30);
+    expect(view.container.querySelector("[data-project-show-more]")?.textContent).toContain("970 left");
+    expect(pager.getSnapshot()[0]).toMatchObject({ before: "thirty", remaining: 970 });
+    expect(requests).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

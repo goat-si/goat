@@ -1,5 +1,5 @@
 // Sidebar thread search results + Verdict 95/97 footer rows outside role="listbox".
-import { useEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type {
   PaletteThreadSearchProgress,
@@ -50,15 +50,13 @@ export function SidebarSearchResults(props: SidebarSearchResultsProps) {
     onRetryFailedPeers,
     onRetryAll,
   } = props;
-  const listWrapRef = useRef<HTMLDivElement | null>(null);
   const searchFailed = failed && !allHostsFailed;
   const hasIndexingProgress =
     indexProgress !== null && indexProgress.total > 0 && indexProgress.indexed < indexProgress.total;
   const capped = !isPending && !allHostsFailed && !searchFailed && hasMore && searchResults.length > 0;
 
-  // ratchet-allow react-effect-hooks -- DOM MutationObserver syncs Verdict 95 aria-setsize=-1 onto sidebar search options while capped
-  useEffect(() => {
-    const root = listWrapRef.current;
+  // Keep the observer on the list root as hydrated hits enter or leave a capped result set.
+  const attachResults = (root: HTMLDivElement | null) => {
     if (!root) return;
     const sync = () => {
       const options = root.querySelectorAll<HTMLElement>('[role="option"]');
@@ -77,14 +75,14 @@ export function SidebarSearchResults(props: SidebarSearchResultsProps) {
     const observer = new MutationObserver(sync);
     observer.observe(root, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [capped, searchResults.length]);
+  };
 
   const showEmptyFallback =
     searchResults.length === 0 &&
     (isPending || (!allHostsFailed && !searchFailed && unavailableHosts.length === 0 && !hasIndexingProgress));
 
   return (
-    <div ref={listWrapRef} className="flex min-h-0 flex-1 flex-col">
+    <div ref={attachResults} className="flex min-h-0 flex-1 flex-col">
       {searchResults.length > 0 ? (
         searchResults.length >= SIDEBAR_VIRTUALIZE_THRESHOLD ? (
           <ThreadSidebarVirtualSearchList

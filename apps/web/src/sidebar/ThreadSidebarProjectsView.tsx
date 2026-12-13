@@ -7,6 +7,8 @@ import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { ContextMenuItem, ScopedProjectRef } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
+import { FillWindow, PageControls, pageScope, pageWindow, threadScope, useProjectBudgets } from "./sidebarPaging.tsx";
+import type { ProjectCardPager, ProjectPageState } from "@goat2/client";
 import type { SidebarThreadSortOrder } from "@goat2/contracts/settings";
 import { cardSnoozed } from "../host/cardSnooze.ts";
 import { useWebT } from "../i18n/index.ts";
@@ -255,6 +257,9 @@ function folderBucketsOf(members: readonly FolderMember[]): ProjectFolderBucket[
 }
 
 export interface ThreadSidebarProjectsViewProps {
+  readonly pager?: ProjectCardPager | undefined;
+  readonly pages?: readonly ProjectPageState[];
+  readonly budgets?: ReturnType<typeof useProjectBudgets>;
   readonly roots: ReadonlyArray<EnvironmentThreadShell>;
   readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
   readonly snoozedRows?: ReadonlyArray<EnvironmentThreadShell> | undefined;
@@ -286,6 +291,7 @@ export interface ThreadSidebarProjectsViewProps {
 }
 
 export function ThreadSidebarProjectsView({
+  pager, pages = [], budgets,
   roots,
   pinnedRows,
   snoozedRows: snoozedRowsProp,
@@ -318,7 +324,8 @@ export function ThreadSidebarProjectsView({
   const [collapsedKeys, setCollapsedKeys] = useState<ReadonlySet<string>>(() => readCollapsedProjects());
   // Persist only what React committed: an updater may run twice or be thrown away with an abandoned render.
   useEffect(() => writeCollapsedProjects(collapsedKeys), [collapsedKeys]);
-  const [expandedAllKeys, setExpandedAllKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const localBudgets = useProjectBudgets();
+  const limits = budgets ?? localBudgets;
   const [localSnoozedOpen, setLocalSnoozedOpen] = useState(false);
 
   const snoozedOpen = snoozedOpenProp ?? localSnoozedOpen;
@@ -332,26 +339,10 @@ export function ThreadSidebarProjectsView({
     const projectKey = bucket.key;
     // Owner rule 2026-12-05 (GOAT 1 keeps it, LegacySidebar.tsx:1382,1391 @916b5ccc1b2): collapsing a project puts it
     // back on its preview, so opening it again lists the short list. New threads arriving while it is open leave it alone.
-    if (!bucketCollapsed(collapsedKeys, bucket)) {
-      setExpandedAllKeys((current) => {
-        if (!current.has(projectKey)) return current;
-        const next = new Set(current);
-        next.delete(projectKey);
-        return next;
-      });
-    }
+    if (!bucketCollapsed(collapsedKeys, bucket)) limits.reset([bucket]);
     setCollapsedKeys((current) => {
       const next = new Set(current);
       if (bucketCollapsed(current, bucket)) expandBucket(next, bucket);
-      else next.add(projectKey);
-      return next;
-    });
-  };
-
-  const toggleShowAll = (projectKey: string) => {
-    setExpandedAllKeys((current) => {
-      const next = new Set(current);
-      if (next.has(projectKey)) next.delete(projectKey);
       else next.add(projectKey);
       return next;
     });
@@ -582,9 +573,11 @@ export function ThreadSidebarProjectsView({
   };
   for (const thread of effectivePinnedRows) recordUnread(thread);
   for (const thread of visibleSnoozed) recordUnread(thread);
+  const pagesByScope = new Map(pages.map((page) => [pageScope(page), page]));
   const bucketViews = orderedBuckets.map((bucket) => {
     const expanded = !bucketCollapsed(collapsedKeys, bucket);
-    const showAll = expandedAllKeys.has(bucket.key);
+    const extra = limits.extra(bucket);
+    const budget = previewCount + extra;
     // P15-6 (#5498): an open project shows its thread group sections first; the threads they hold leave its own list.
     const grouped = expanded && orchestration !== null && threadGroups !== null && threadGroups.length > 0
       ? projectSections(threadGroups, bucket.threads, keyOf, (key) => cardByKey.get(key), bucket.localProjectIds ?? (bucket.primaryProjectId ? [bucket.primaryProjectId] : []))
@@ -593,42 +586,28 @@ export function ThreadSidebarProjectsView({
     const sections = grouped?.sections ?? [];
     const urgentThreads = threads.filter((thread) => {
       const key = keyOf(thread);
-      return isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
+      const section = sectionOf(thread);
+      return section === "priority" || section === "active" || isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
     });
     const urgentKeySet = new Set(urgentThreads.map(keyOf));
-    const nonUrgentThreads = threads.filter((thread) => !urgentKeySet.has(keyOf(thread)));
-    const orderedThreads = [...urgentThreads, ...nonUrgentThreads];
-
-    let visibleThreads: EnvironmentThreadShell[] = [];
-    if (expanded) {
-      if (showAll || orderedThreads.length <= previewCount) {
-        visibleThreads = orderedThreads;
-      } else {
-        const includedKeys = new Set(urgentKeySet);
-        const previewNonUrgent: EnvironmentThreadShell[] = [];
-        for (const thread of threads.slice(0, previewCount)) {
-          const key = keyOf(thread);
-          if (includedKeys.has(key)) continue;
-          includedKeys.add(key);
-          previewNonUrgent.push(thread);
-        }
-        const activeExtra: EnvironmentThreadShell[] = [];
-        if (activeRootKey !== null && !includedKeys.has(activeRootKey)) {
-          const activeThread = threads.find((thread) => keyOf(thread) === activeRootKey);
-          if (activeThread) {
-            includedKeys.add(activeRootKey);
-            activeExtra.push(activeThread);
-          }
-        }
-        visibleThreads = [...urgentThreads, ...previewNonUrgent, ...activeExtra];
-      }
-    } else if (urgentThreads.length > 0) {
-      visibleThreads = urgentThreads;
+    const ordinary = threads.filter((thread) => !urgentKeySet.has(keyOf(thread)));
+    const visibleThreads = [...urgentThreads, ...(expanded ? ordinary.slice(0, budget) : [])];
+    if (activeRootKey !== null && !visibleThreads.some((thread) => keyOf(thread) === activeRootKey)) {
+      const selected = ordinary.find((thread) => keyOf(thread) === activeRootKey);
+      if (selected) visibleThreads.push(selected);
     }
     for (const thread of visibleThreads) recordUnread(thread);
     for (const section of sections) for (const thread of section.threads) recordUnread(thread);
-    const hiddenCount = expanded ? Math.max(0, threads.length - visibleThreads.length) : 0;
-    return { bucket, expanded, showAll, urgentThreads, visibleThreads, hiddenCount, sections, listedCount: threads.length };
+
+    // A registered local group can be empty. Remote and unregistered projects use the same
+    // placement as their rows, including a checkout grouped under a local project.
+    const members = new Set((bucket.localProjectIds ?? []).map((id) => GOAT2_ENVIRONMENT_ID + ":" + id));
+    if (pages.length) for (const thread of bucket.threads) members.add(threadScope(thread));
+    const memberPages = [...members].flatMap((key) => pagesByScope.get(key) ?? []);
+    const { unseen, needed } = pageWindow(memberPages, ordinary, budget, sidebarThreadSortOrder,
+      sections.flatMap((section) => section.threads));
+    const hidden = threads.length - visibleThreads.length + unseen;
+    return { bucket, expanded, extra, urgentThreads, visibleThreads, hidden, sections, unseen, needed };
   });
   const unreadStyleCss = unreadRenderedKeys
     .map((key) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(key) + '"] span[dir] { font-weight: 600; }')
@@ -651,12 +630,7 @@ export function ThreadSidebarProjectsView({
       });
       return;
     }
-    setExpandedAllKeys((current) => {
-      if (!visibleBucketKeys.some((key) => current.has(key))) return current;
-      const next = new Set(current);
-      for (const key of visibleBucketKeys) next.delete(key);
-      return next;
-    });
+    limits.reset(orderedBuckets);
     setCollapsedKeys((current) => {
       const next = new Set(current);
       for (const key of visibleBucketKeys) next.add(key);
@@ -711,7 +685,7 @@ export function ThreadSidebarProjectsView({
         </li>
       ) : null}
 
-      {bucketViews.map(({ bucket, expanded, showAll, urgentThreads, visibleThreads, hiddenCount, sections, listedCount }) => {
+      {bucketViews.map(({ bucket, expanded, extra, urgentThreads, visibleThreads, hidden, sections, unseen, needed }) => {
 
         return (
           <li
@@ -754,9 +728,9 @@ export function ThreadSidebarProjectsView({
                     {webT("sidebar.projects.groupedCount", { count: bucket.groupedProjectCount })}
                   </span>
                 ) : null}
-                {bucket.threads.length > 0 ? (
+                {bucket.threads.length + unseen > 0 ? (
                   <span className="shrink-0 text-xs font-normal tabular-nums text-sidebar-muted-foreground">
-                    {bucket.threads.length}
+                    {bucket.threads.length + unseen}
                   </span>
                 ) : null}
                 {!expanded && urgentThreads.length > 0 ? (() => {
@@ -839,31 +813,18 @@ export function ThreadSidebarProjectsView({
                 onError={(message) => onError?.(message)}
               />
             ) : null}
-            {visibleThreads.length > 0 ? (
+            {visibleThreads.length > 0 || (expanded && (hidden > 0 || needed.length > 0 || extra > 0)) ? (
               <ul role="presentation" className="flex flex-col gap-px pl-2">
                 {visibleThreads.map((thread) => renderRow(thread, sectionOf(thread)))}
-                {expanded && hiddenCount > 0 ? (
-                  <li className="mx-0.5 list-none">
-                    <button
-                      type="button"
-                      data-project-show-more={bucket.key}
-                      onClick={() => toggleShowAll(bucket.key)}
-                      className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-                    >
-                      {webT("sidebar.projects.showMore", { count: hiddenCount })}
-                    </button>
-                  </li>
-                ) : expanded && showAll && listedCount > previewCount ? (
-                  <li className="mx-0.5 list-none">
-                    <button
-                      type="button"
-                      data-project-show-less={bucket.key}
-                      onClick={() => toggleShowAll(bucket.key)}
-                      className="flex h-7 w-full cursor-pointer items-center rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-                    >
-                      {webT("sidebar.projects.showLess")}
-                    </button>
-                  </li>
+                {expanded ? (
+                  <>
+                    <FillWindow pager={pager} needed={needed} sort={sidebarThreadSortOrder} />
+                    <PageControls
+                      pager={pager} needed={needed} sort={sidebarThreadSortOrder}
+                      project={bucket.key} hidden={hidden} expanded={extra > 0}
+                      more={() => limits.more(bucket)} less={() => limits.reset([bucket])}
+                    />
+                  </>
                 ) : null}
               </ul>
             ) : expanded && sections.length === 0 ? (

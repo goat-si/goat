@@ -28,14 +28,15 @@ import { planPinnedReorder } from "@goat2/client/thread-sort";
 import { snoozeWakeLabel, type SnoozePreset } from "@goat2/client/snooze-presets";
 import { nextShownOrder, threadSearchMatchKey, threadSearchSubject, type ShownOrder } from "@goat2/client-runtime/state/thread-search";
 import { foldSearchQuery, rankMessageMatches } from "@goat2/shared/paletteSearch";
-import { projectSettledLaunchShelf } from "../components/sidebar/settledLaunchShelf.ts";
+import { useSettledPaging } from "./useSettledPaging.tsx";
+import { FillWindow, useProjectBudgets, useSidebarPages } from "./sidebarPaging.tsx";
 import { SidebarSectionHeader } from "../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../components/sidebar/SidebarPriorityHeader.tsx";
 import { searchSidebarThreads, type SidebarSection } from "../components/Sidebar.logic.ts";
 import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../components/sidebar/routeReveal.ts";
 import { findForMessageMatch } from "../components/chat/threadFindStore.ts";
 import { selectProjectGroupingSettings } from "../logicalProject.ts";
-import { useThreadSearch } from "../state/queries.ts";
+import { usePagedThreadSearch } from "./usePagedThreadSearch.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { useSidebarArtifactFeed } from "./SidebarProjectArtifacts.tsx";
 import { openOrchestrationBoard, useKeptThreadGroups } from "../features/orchestration/index.ts";
@@ -75,7 +76,6 @@ import "./sidebar.css";
 
 const DND_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
 
-const SEARCH_ENVIRONMENT_IDS = [GOAT2_ENVIRONMENT_ID] as const;
 /** How long a taken pinned drop holds its order for cards that never carry its keys (review cc-03 P3). */
 const PIN_DROP_SETTLE_MS = 10_000;
 
@@ -94,10 +94,6 @@ export function heldPinOrder<T extends Pick<EnvironmentThreadShell, "environment
     .map(({ row }) => row);
   return [...listed, ...rows.filter((row) => !at.has(keyOf(row)))];
 }
-
-// v1 Sidebar.tsx:289-290.
-const SETTLED_TAIL_INITIAL_COUNT = 10;
-const SETTLED_TAIL_PAGE_COUNT = 25;
 
 export interface ThreadSidebarListProps {
   readonly cards: Readonly<Record<string, Goat2SidebarCard>>;
@@ -207,6 +203,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const isSearching = search.query.trim().length > 0;
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostClient = useOptionalHostClient();
+  const pager = hostClient?.projectPages;
+  const pages = useSidebarPages(pager);
+  const budgets = useProjectBudgets();
   const artifactFeed = useSidebarArtifactFeed(hostClient, cards); // GOAT Artifacts P1-D: the "Artifacts (N)" rows
   const threadGroups = useKeptThreadGroups(hostClient); // P15-6 (#5498): projects view sections, "Move to section"
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
@@ -254,7 +253,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const { hostCountedMachines, liveHeadRows } = useStatusFleet(effectiveGroupMode === "status" && scopedKeys === null ? hostClient : null, cards);
   const projectScopeKey = scopedKeys === null ? null : JSON.stringify([...scopedKeys].sort());
   const scopedProjectIds = widensScope ? undefined : scopedProjectIdsOf(projectGroups, search.scopeKeys);
-  const threadSearch = useThreadSearch(SEARCH_ENVIRONMENT_IDS, isSearching ? search.query : "", scopedProjectIds ? { projectIds: scopedProjectIds } : undefined);
+  const threadSearch = usePagedThreadSearch(
+    pages.some((page) => page.remaining > 0) ? pager : undefined, search.query, scopedProjectIds,
+  );
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
   // The reveal is spent once the open thread is listed (v1 completes it when the open row mounts), so a scope the person
   // chooses afterwards is never widened again by the same route; a route whose card has not arrived yet keeps it pending.
@@ -380,33 +381,19 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // v1 Sidebar.tsx:467-469: a closed shelf still lists the open thread.
   const visibleSnoozed = props.snoozedOpen ? snoozedRows : snoozedRows.filter((thread) => keyOf(thread) === activeRootKey);
 
-  // v1 Sidebar.tsx:388-396,946-947: the settled tail starts over at its first page when the project scope changes, and
-  // (owner rule 2026-12-05; GOAT 1 keeps it, Sidebar.tsx:534) when the Threads shelf closes. New threads leave it alone.
-  const [settledTail, setSettledTail] = useState({ scopeKey: projectScopeKey, count: SETTLED_TAIL_INITIAL_COUNT });
-  if (settledTail.scopeKey !== projectScopeKey || (!props.foldOpen && settledTail.count !== SETTLED_TAIL_INITIAL_COUNT)) {
-    setSettledTail({ scopeKey: projectScopeKey, count: SETTLED_TAIL_INITIAL_COUNT });
-  }
-  const tailCount = settledTail.scopeKey === projectScopeKey ? settledTail.count : SETTLED_TAIL_INITIAL_COUNT;
-  const shelf = projectSettledLaunchShelf({
-    roots: threads,
-    fold,
-    all: threads,
-    isListed: () => true,
-    unloadedCount: () => 0,
-    visibleCount: tailCount,
-    routeKey: activeRootKey,
-    expanded: props.foldOpen,
+  const shelf = useSettledPaging({
+    threads, fold, activeRootKey, projectScopeKey, scopedKeys, open: props.foldOpen,
+    enabled: !isSearching && !archivedOnly && !isGroupedNonActivity, pages, pager, sort: sidebarThreadSortOrder,
   });
-  const hiddenCount = props.foldOpen ? Math.max(0, shelf.listed.length - shelf.visible.length) : 0;
   const [priorityCount, setPriorityCount] = useState(SECTION_INITIAL_COUNT);
   const [pinnedCount, setPinnedCount] = useState(SECTION_INITIAL_COUNT);
   const [draggingPinKey, setDraggingPinKey] = useState<string | null>(null);
   // v1 Sidebar.tsx:1461-1469: while a pinned row's drag is past the list's edge it carries its thread (the ghost) and
   // every row drops its sort transform.
   const [pinContextDrag, setPinContextDrag] = useState(false);
-  const virtualSettledRows = props.foldOpen ? shelf.listed : shelf.rendered;
+  const settledOrder = props.foldOpen ? shelf.listed : shelf.rendered;
   const virtualized =
-    priorityRows.length + pinnedRows.length + activeRows.length + visibleSnoozed.length + virtualSettledRows.length >=
+    priorityRows.length + pinnedRows.length + activeRows.length + visibleSnoozed.length + settledOrder.length >=
     SIDEBAR_VIRTUALIZE_THRESHOLD;
   const priorityWindow = windowRows(priorityRows, priorityCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
   const pinnedWindow = windowRows(pinnedRows, pinnedCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
@@ -792,7 +779,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         snoozedRows,
         visibleSnoozed,
         snoozedOpen: props.snoozedOpen,
-        settledRows: virtualSettledRows,
+        settledRows: shelf.rendered,
+        settledControls: shelf.controls, settledOrder,
         settledCount: shelf.count,
         foldOpen: props.foldOpen,
         keyOf,
@@ -834,6 +822,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           />
         ) : effectiveGroupMode === "project" ? (
           <ThreadSidebarProjectsView
+            pager={pager} pages={pages} budgets={budgets}
             roots={fold.roots}
             pinnedRows={pinnedRows}
             snoozedRows={snoozedRows}
@@ -942,7 +931,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
             toggle={{ expanded: props.foldOpen, onToggle: () => props.onFoldOpenChange(!props.foldOpen) }}
           />
           {shelf.rendered.map((thread) => renderRow(thread, "settled"))}
-          {hiddenCount > 0 ? <ShowMoreRow id="settled:more" parent="shelf:settled" count={Math.min(hiddenCount, SETTLED_TAIL_PAGE_COUNT)} onClick={() => setSettledTail((tail) => ({ scopeKey: tail.scopeKey, count: tail.count + SETTLED_TAIL_PAGE_COUNT }))} /> : null}
+          {shelf.controls}
           {snoozedRows.length > 0 ? (
             <SidebarSnoozedRow
               key="snoozed-shelf-header"
@@ -960,6 +949,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     <TooltipProvider delay={100} closeDelay={0} timeout={400}>
     <SidebarOrganizeUiScope>
     <InThreadSidebar value={true}>
+    <FillWindow pager={pager} needed={shelf.needed} sort={sidebarThreadSortOrder} />
     <DndContext
       sensors={dndSensors}
       collisionDetection={pinnedCollision}
