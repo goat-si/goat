@@ -102,38 +102,27 @@ Both independent reviewers completed their plan audits on baseline `12d3a8cefa07
 7. **Mobile constraints, i18n & ergonomics (P1/P2):** Keep local timing/spring tokens in `apps/mobile/src/features/media-gen/motion.ts` (zero `@goat2/motion` import); keep `accessibilityLabel={choice.value}` on ratio options with localized orientation in `accessibilityHint` + visible subtitle; use static `gt("...")` literals hashed via `hashSource` into all 9 mobile catalogs (using `프로바이더` in `ko.json`); call `cancelAnimation()` when idle/unmounted/reduced-motion; add `44pt` touch targets / `hitSlop`, `accessibilityRole="button"`, `accessibilityState={{ selected }}`, neutral monochrome failed card text, `text-base` (`16px`) on mobile `TextInput`, and `Retry` button in `MediaPanelSurface`.
 8. **CI labels & Mobile Simulator Proof (P1 clarification):** Per the explicit coordinator Lane Packet (`authority.merge = false`), this PR opens Ready with `0 ci:*` labels and does not merge; the coordinator runs Release Hermes iOS Simulator proof via `thr_9e715430` before serial squash-merge. Recorded explicitly as `NOT RUN:` in Verification Proofs.
 
-## Dual C-Gate Reviews (Resolved)
-
-Both independent reviewers reviewed checkpoint `116cc68b2d1b93463ce4492ac45a910e096ab693`:
-- **Reviewer 1 (`codex / anthropic/claude-opus-5-5`):** `CHANGES_REQUESTED` — 1 P1 + 3 P2 + P3 polish items.
-- **Reviewer 2 (`codex / gpt-6.1-terra` xhigh — substituted after `antigravity / gemini-4-neon` hit individual quota):** `APPROVE` (0 P0/P1) + 4 P2 polish items.
-
-### Adopted C-Gate Fixes
-
-1. **[P1] `MediaGenCard` square/portrait height box:** Changed `.ms-reveal-inline` to `width: auto; max-width: 100%; max-height: 24rem; margin-inline: auto;` and capped running placeholder to `max-h-[24rem]` so square/portrait chat images never leave empty space below `24rem`.
-2. **[P2] `MediaMaskPainter` ref stability:** Wrapped the mount focus + `keydown` ref callback in `useStableCallback` so brush/stroke re-renders never detach/refocus the dialog.
-3. **[P2] `MobileMediaViewer` pinch & cancel safety:** Added `.maxPointers(1)` and `.onFinalize()` reset on `dismissPan`, plus duplicate-close guard (`closingRef`) and `finished !== false` check in `requestClose()`.
-4. **[P2] `MobileMediaGenCard` reduced motion:** Query `AccessibilityInfo.isReduceMotionEnabled()` + subscribe to `reduceMotionChanged` so running placeholders stay static under reduced motion (never jumping on interval ticks).
-5. **[P2] `MediaLightbox` reduced-motion focus return:** Track `lastOpenedIdRef` so reduced-motion close after arrow navigation returns focus to the currently navigated tile.
-6. **[P2] `MediaGallery` reflow & error caching:** Removed `|| isNew` from `shouldEnter`, settled missing-URL tiles immediately, and kept `onError` out of `decodedMediaSrcs`.
-7. **[P2/P3] `displayFormat.ts`, `MobileMediaStudioScreen.tsx`, `MediaStudioMode.tsx`:** Word-bounded `/\b429\b/`, caught leaked env secret names (`OPENAI_API_KEY`, etc.), used `.set()` consistently in `StudioShimmerOverlay`, routed no-host "Open settings" to `SETTINGS_MACHINES_PATH`, and added unit tests for reduced-motion Lightbox focus return, `MediaMaskPainter` `Escape`, and `MobileMediaViewer` cancelled pull-to-dismiss + duplicate-close guard.
-
 ## Dual C-Gate Round 1 (on `116cc68b2d1b93463ce4492ac45a910e096ab693`)
 
-- **Reviewer 1 (`codex / anthropic/claude-opus-5-5`, `thr_045dff930fcfa32558838f8fb45485b2`):** `CHANGES_REQUESTED` — 1 P1 (`MediaGenCard` `.ms-reveal-inline` tall empty space under square/portrait images due to `width: 100%` + `aspect-ratio` while `<img>` was capped at `max-h-[24rem]`), plus P2/P3 improvements.
-- **Reviewer 2 (`antigravity / gemini-4-neon` -> quota hit before 23:40 KST reset; substituted temporarily by `codex / gpt-6.1-terra` xhigh, `thr_6ff54b891765d517a514e4f4651dc5c6`):** `APPROVE` (0 P0/P1, 4 P2 items).
+- **Reviewer 1 (`codex / anthropic/claude-opus-5-5`, `thr_045dff930fcfa32558838f8fb45485b2`):** `CHANGES_REQUESTED` — 1 P1 (`MediaGenCard` `.ms-reveal-inline` vertical gap under square/portrait images due to `width: 100%` + `aspect-ratio` while `<img>` was capped at `max-h-[24rem]`), plus 3 P2 + P3 improvements.
+- **Reviewer 2 (`codex / gpt-6.1-terra` xhigh, `thr_6ff54b891765d517a514e4f4651dc5c6` — temporary substitute after `antigravity / gemini-4-neon` hit individual quota before the 23:40 KST reset):** `APPROVE` (0 P0/P1) + 4 P2 improvements.
 
-### Resolutions Applied
-1. **P1 (`MediaGenCard` inline frame sizing):** Capped `.ms-reveal-inline` to `max-height: 24rem; width: auto; max-width: 100%; margin-inline: auto;` and constrained the inline `<img>` to `max-h-[24rem] w-full h-full object-contain` so square and portrait chat images never leave empty vertical padding.
-2. **P2 (`MediaMaskPainter` ref callback stability):** Wrapped the dialog mount/keydown/focus-restore ref callback in `useStableCallback` so brush/stroke/undo re-renders do not detach and re-run focus restoration.
-3. **P2 (`MobileMediaViewer` gesture isolation & cleanup):** Added `.maxPointers(1)` to `dismissPan` so 2-finger pinch cannot trigger dismiss, moved dismiss spring reset into `.onFinalize()` so cancelled gestures never strand `dismissY`/backdrop state, and guarded `onClose` with `closingRef` + `finished` check to prevent duplicate close callbacks.
-4. **P2 (`MobileMediaGenCard` shimmer reduced motion):** Replaced the unguarded `setInterval` toggle with `AccessibilityInfo.isReduceMotionEnabled()` + `reduceMotionChanged` awareness so reduced-motion users see a calm static surface instead of a hard opacity flip.
-5. **P2 (`MediaGallery` null/error handling & replay guard):** Stopped marking `onError` media as decoded/cached (falls back cleanly without hiding errors), settled missing-URL items out of infinite loading, and tightened the replay guard so `lastCreatedId` does not replay entrance on every column reflow.
-6. **P2 (`MediaLightbox` reduced-motion focus restore):** Preserved `lastOpenedIdRef` across reduced-motion close so focus returns to the last viewed tile even after arrow-key navigation.
-7. **P2 (`displayFormat` strict sanitization):** Tightened `429` matching with word boundaries and replaced verbose/technical unknown error payloads (env vars, provider errors, stack-like strings) with friendly localized fallbacks in both Web and Mobile.
-8. **P3 (`MobileMediaStudioScreen` `.set()` consistency & `MediaStudioMode` no-host settings target):** Switched `MobileMediaStudioScreen` shared-value writes to `.set()` and pointed the no-host action to `"/settings/machines"` (staying within the `feature-imports-core-internal` ratchet).
+### Resolutions Applied (`651cd8a0a8de7c8efd625765b6e95b8c155de5a0`)
+1. **[P1] `MediaGenCard` inline frame sizing:** Capped `.ms-reveal-inline` to `max-height: 24rem; width: auto; max-width: 100%; margin-inline: auto;` and constrained the inline `<img>` to `max-h-[24rem] w-full h-full object-contain` (plus `max-h-[24rem]` on the running placeholder) so square and portrait chat images never leave empty vertical padding.
+2. **[P2] `MediaMaskPainter` ref callback stability:** Wrapped the dialog mount/keydown/focus-restore ref callback in `useStableCallback` so brush/stroke/undo re-renders do not detach and re-run focus restoration.
+3. **[P2] `MobileMediaViewer` gesture isolation & cleanup:** Added `.maxPointers(1)` to `dismissPan` so 2-finger pinch cannot trigger dismiss, moved dismiss spring reset into `.onFinalize()` so cancelled gestures never strand `dismissY`/backdrop state, and guarded `onClose` with `closingRef` + `finished !== false` to prevent duplicate close callbacks.
+4. **[P2] `MobileMediaGenCard` shimmer reduced motion:** Queried `AccessibilityInfo.isReduceMotionEnabled()` + subscribed to `reduceMotionChanged` so reduced-motion users see a calm static surface instead of a hard opacity flip.
+5. **[P2] `MediaGallery` null/error handling & replay guard:** Stopped marking `onError` media as decoded/cached (falls back cleanly via local `failedSrc`), settled missing-URL items out of infinite loading, and tightened the replay guard so `lastCreatedId` does not replay entrance on every column reflow.
+6. **[P2] `MediaLightbox` reduced-motion focus restore:** Preserved `lastOpenedIdRef` across reduced-motion close so focus returns to the last viewed tile even after arrow-key navigation.
+7. **[P2] `displayFormat` strict sanitization:** Tightened `429` matching with word boundaries (`/\b429\b/`) and replaced verbose/technical unknown error payloads (env secret names like `OPENAI_API_KEY`, JSON/stack dumps, code tokens) with friendly localized fallbacks in both Web and Mobile.
+8. **[P3] `MobileMediaStudioScreen` `.set()` consistency & `MediaStudioMode` no-host settings target:** Switched `MobileMediaStudioScreen` shared-value writes to `.set()`, pointed the no-host action to `"/settings/machines"` (staying within the `feature-imports-core-internal` ratchet), and added unit tests covering reduced-motion Lightbox focus return, `MediaMaskPainter` `Escape`, and `MobileMediaViewer` cancelled pull-to-dismiss + duplicate-close guard.
 
-## Verification Proofs (Post-C-Gate Round 1)
+## Dual C-Gate Round 2 (on `651cd8a0a8de7c8efd625765b6e95b8c155de5a0`)
+
+- **Reviewer 1 (`codex / anthropic/claude-opus-5-5`, `thr_2c382ae888a441bfd4bd0b3d0e8ad140`):** **`APPROVE`** (0 P0, 0 P1). Verified Round 1 P1/P2 fixes, strict owned scope, reduced-motion safety, and copy polish.
+- **Reviewer 2 (`antigravity / gemini-4-neon`, `thr_d367b4d86d3ffe9fab1e8c01fbe9c0cc`):** **`APPROVE`** (0 P0, 0 P1). Audited full 49-file diff (`12d3a8cefa..651cd8a0a8`), Web + Mobile motion/a11y, i18n parity across all 9 locales, and Korean `프로바이더` terminology.
+
+## Verification Proofs (Post-C-Gate Round 1, verified at `651cd8a0a8de7c8efd625765b6e95b8c155de5a0`)
 
 Observed fresh on the working tree after all Round 1 resolutions:
 - `pnpm --filter @goat2/web exec vitest run src/media-gen/MediaStudio.test.tsx src/slot-features/media-studio/MediaStudioMode.test.tsx src/media-gen/api.test.ts` -> **PASS** (`3 passed (3)`, `13 passed (13)`).
@@ -144,11 +133,10 @@ Observed fresh on the working tree after all Round 1 resolutions:
 - `pnpm lint:oxlint` -> **PASS** (`0 warnings`, `0 errors` on `12308 files`).
 - `pnpm check:ratchets` -> **PASS** (`0` regressions; `feature-imports-core-internal: 0 / 0`, `react-effect-hooks: 139 / 139`, `react-effect-hooks-justified: 395 / 395`, `manual-memo-hooks: 25 / 25`).
 - `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bundle.mjs` -> **PASS** (`entry JS: 1,422,339 B gzip`, max first-frame `2,934,056 B gzip < 2,960,000 B`, `goat.media-studio: 18,414 / 18,500 B gzip`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> **PASS** (`discipline: 0 finding(s)`).
 - `NOT RUN:` Release Hermes iOS Simulator boot/screenshot (explicitly delegated to coordinator `thr_9e715430` per Polish-L3 Lane Packet before serial squash-merge).
 - `NOT RUN:` Rust cargo tests (0 lines changed under `crates/`).
 
 ## Open Gaps
 
-1. Commit Round 1 fixes and run `node scripts/check-discipline.ts origin/goat2 HEAD`.
-2. Run Dual C-Gate Round 2 (`codex / anthropic/claude-opus-5-5` verifying Round 1 fixes + `antigravity / gemini-4-neon` full review post-quota-reset).
-3. Push `goat/097afdb8`, open Ready PR against `goat2` with 0 `ci:*` labels (`authority.merge = false`), upload Light & Dark browser screenshots via `scripts/pr-evidence-upload.sh`, watch Fast CI to 100% green on exact HEAD, and report handoff via `origin.report`.
+1. Push `goat/097afdb8`, open Ready PR against `goat2` with 0 `ci:*` labels (`authority.merge = false`), upload Light & Dark browser screenshots via `scripts/pr-evidence-upload.sh`, watch Fast CI to 100% green on exact HEAD, and report handoff via `origin.report`.
