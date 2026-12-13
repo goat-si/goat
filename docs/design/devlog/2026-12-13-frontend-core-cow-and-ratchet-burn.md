@@ -117,11 +117,21 @@ Note on `apps/web/src/browser/openEnvironmentUrl.ts`: kept its direct `environme
 - `pnpm lint:oxlint`: PASS (0 warnings, 0 errors on 11,967 files with 7 rules).
 - `pnpm check:frontend --changed origin/goat2`: PASS (0 new, 0 stale, 839 allowlisted).
 - `pnpm check:ratchets`: PASS (exit 0; `ts-orphan-exports-and-stubs` `226/226`, `deep-relative-package` `16/16`, `v1-seam-pkg-v1-imports` `101/101`, `non-null-assertions` `0/0`, `react-compiler-bailouts` `0/0`, `hot-map-subscriptions` `0/0`, `loop-string-concat` `0/0`, `goat2-client-impure-imports` `0/0`, `frontend-layer-violations` `0/0`; 6 unrelated Rust/base ratchets intentionally untouched under merge freeze).
-- `pnpm --filter @goat2/client test`: PASS (251/251 files, 2,395/2,395 tests, including `chunkedCow.test.ts`, `reactiveStore.test.ts`, `hostClient/core.test.ts`).
-- `pnpm --filter @goat2/web test src/host src/sidebar src/timeline src/changes src/composer src/providers src/uiStateStore.test.ts src/state src/threads src/palette`: 405/407 passed in parallel batch; the 2 contention-timed tests (`src/sidebar/projectSettingsMenu.test.tsx`, `src/timeline/checkpointRollback.guards.test.tsx`) passed 14/14 in 4.32s standalone.
+- `pnpm --filter @goat2/client test`: PASS (251/251 files, 2,398/2,398 tests on `38fa5f0140`, including `chunkedCow.test.ts`, `reactiveStore.test.ts`, `hostClient/core.test.ts`).
+- `pnpm --filter @goat2/web test src/host src/sidebar src/timeline src/changes src/composer src/providers src/uiStateStore.test.ts src/state src/threads src/palette`: 405/407 passed in parallel batch; the 2 contention-timed tests (`src/sidebar/projectSettingsMenu.test.tsx`, `src/timeline/checkpointRollback.guards.test.tsx`) passed 14/14 in 4.32s standalone; post-C-Gate-fix web host suite (`client.test.ts`, `store.streamingPerf.test.ts`, `commandOutput.test.ts`, `machineInterest.test.tsx` `unit`+`unit-compiled`) passed 73/73.
 - `node --test apps/desktop/src/updates/windowsUpdateInstaller.test.ts`: PASS (36/36 tests, including multi-chunk stdout join & non-newline EOF fallback).
 - `pnpm install --frozen-lockfile`: PASS (after deleting `patches/@effect__platform-node-shared@4.1.2.patch` and stale pins in `pnpm-workspace.yaml`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (`discipline: 0 finding(s)` on `38fa5f0140`).
 - Scope boundary proof: `git diff --stat origin/goat2 -- crates/goat2-host-core/src/ apps/mobile/ packages/client-runtime/ apps/web/src/components/` is empty.
 - `NOT RUN: cargo test / clippy`: no Rust files changed.
 - `NOT RUN: iOS/Android mobile simulator E2E`: no files under `apps/mobile/` changed.
 - `NOT RUN: check:i18n`: no UI locale strings changed.
+
+## C-Gate Audit Trail (Dual Review — PASS, 0 P0 / 0 P1)
+
+- **C-Gate #1 (`thr_ad78e31c397d4c4ab14102553fcc17af`, `antigravity / gemini-4-neon`, `full-access`)**:
+  - Round 1 on `dbb1e6e23e`: FAIL (0 P0, 2 P1: `subscribeCards` dropping batch 2+ when `cardsShared === false`; `ChunkedCowMap` `"__proto__"` assignment corruption in `applyBatch`/`toRecord`/`createChunkedCowMap`; plus 4 P2 notes).
+  - Fixed in `38fa5f0140` (`cardsPublishVersion` counter, `setOwn` helper, `threadChunks` read path on `notify()`, ref-counted `threadSubscriberFor` eviction + `!threadId` guard, missing-thread guard on `toolOutputs` flush, `notifyScheduled = false` in `notify()`, plus regression tests).
+  - Round 2 on `38fa5f0140`: **PASS (0 P0, 0 P1)**.
+- **C-Gate #2 (`thr_e95336441ed54b06b599f3184a3113e3`, `antigravity / gemini-4-neon`, `full-access`)**:
+  - Round 1 on `dbb1e6e23e`: **PASS (0 P0, 0 P1)** (oxlint 0 warnings, unwired-seams `254 -> 226`, `deep-relative-package` `46 -> 16`, `v1-seam-pkg-v1-imports` `105 -> 101`, `patches/` `29 -> 28`, scope boundaries, clean-room hygiene).
