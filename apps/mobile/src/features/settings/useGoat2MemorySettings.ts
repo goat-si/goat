@@ -4,6 +4,7 @@
 import type {
   GOAT2_MEMORY_SETTINGS_METHODS as Goat2MemorySettingsMethods,
   Goat2DreamProvider,
+  Goat2MemorySettings,
   Goat2MemorySettingsPatch,
   Goat2MemorySettingsState,
 } from "@goat2/client-runtime/goat2/memory";
@@ -27,6 +28,8 @@ const GOAT2_MEMORY_SETTINGS_METHODS: typeof Goat2MemorySettingsMethods = {
 type Owned<T> = { readonly client: Goat2MemoryClient; readonly value: T };
 
 export interface Goat2MemorySettingsControls {
+  /** The host's current memory and Dreaming choices from its settings feed, or null until it answers. */
+  readonly settings: Goat2MemorySettings | null;
   readonly actions: Pick<MemoryV2Actions, "onToggleMemory" | "onChangeRetention" | "onToggleL1Approval" | "onToggleDreamEnabled">;
   readonly dreamConsent: MemoryV2DreamConsent | null;
   readonly access: MemoryV2SettingsAccess;
@@ -58,14 +61,22 @@ export function useGoat2MemorySettings(input: {
     if (!client) return;
     let active = true;
     const abort = new AbortController();
+    let received = false;
     const settings = Stream.suspend(() => client[GOAT2_MEMORY_SETTINGS_METHODS.subscribe]()).pipe(
       Stream.runForEach((value) => Effect.sync(() => {
+        received = true;
         if (active) setFeed({ client, value });
       })),
     );
-    void Effect.runPromise(settings, { signal: abort.signal }).catch(() => {
-      if (active && !abort.signal.aborted) setFeedFailed(client);
-    });
+    void Effect.runPromise(settings, { signal: abort.signal }).then(
+      () => {
+        // A feed that ends before its first value never answers; say so instead of loading forever.
+        if (active && !abort.signal.aborted && !received) setFeedFailed(client);
+      },
+      () => {
+        if (active && !abort.signal.aborted) setFeedFailed(client);
+      },
+    );
     void Effect.runPromise(Effect.suspend(() => client[GOAT2_MEMORY_SETTINGS_METHODS.dreamProviders]()), { signal: abort.signal })
       .then((value) => {
         if (active) setProviders({ client, value });
@@ -146,6 +157,6 @@ export function useGoat2MemorySettings(input: {
       }
     : null;
 
-  return { actions, dreamConsent, access: { busy, unavailableReason } };
+  return { settings: current?.settings ?? null, actions, dreamConsent, access: { busy, unavailableReason } };
 }
 

@@ -316,6 +316,7 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
 
   const online = Boolean(client) && state.client === client && !state.loading && !state.error;
   const memorySettings = useGoat2MemorySettings({ client, online, deviceLabel, retryVersion });
+  const liveSettings = memorySettings.settings;
   const actions: MemoryV2Actions = {
     ...memorySettings.actions,
     onSearch: client
@@ -392,7 +393,14 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
     <MemoryV2Screen
       key={state.snapshot.deviceId || `connection-${state.generation}`}
       environmentId={environmentId}
-      snapshot={state.snapshot}
+      snapshot={liveSettings ? {
+        ...state.snapshot,
+        // The switches show what the host's settings feed says now, including a change made on another device.
+        memoryEnabled: liveSettings.memoryEnabled,
+        episodicRetention: liveSettings.episodicRetention,
+        dreamEnabled: liveSettings.dreamEnabled,
+        dreamRequireL1Approval: liveSettings.dreamRequireL1Approval,
+      } : state.snapshot}
       actions={actions}
       online={online}
       dreamConsent={memorySettings.dreamConsent}

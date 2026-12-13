@@ -609,6 +609,13 @@ function MemoryV2ConnectedScreen({
   const [confirmRevertRunId, setConfirmRevertRunId] = useState<string | null>(null);
   const [revertedRunIds, setRevertedRunIds] = useState<readonly string[]>([]);
   const [overrides, setOverrides] = useState<ConfigOverrides>({});
+  // A new host value (saved here or on another device) replaces what this screen last set for it.
+  const hostConfig = [baseSnapshot.memoryEnabled, baseSnapshot.episodicRetention, baseSnapshot.dreamRequireL1Approval, baseSnapshot.dreamEnabled].join("|");
+  const [seenHostConfig, setSeenHostConfig] = useState(hostConfig);
+  if (seenHostConfig !== hostConfig) {
+    setSeenHostConfig(hostConfig);
+    setOverrides(({ memoryEnabled: _memoryEnabled, retention: _retention, requireL1Approval: _requireL1Approval, dreamEnabled: _dreamEnabled, ...rest }) => rest);
+  }
 
   const dateLabel = (value: string | null) => formatMemoryDateLabel(value, gt("Never"), formattingLocale);
   const enabledLabel = (value: boolean) => value ? gt("On") : gt("Off");

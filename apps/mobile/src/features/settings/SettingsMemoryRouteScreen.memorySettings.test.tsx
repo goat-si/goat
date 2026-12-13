@@ -33,7 +33,11 @@ async function settle(shown: () => void) {
   });
 }
 
-async function setup(initial: Goat2MemorySettingsState, update = vi.fn((_patch: unknown) => Effect.void)) {
+async function setup(
+  initial: Goat2MemorySettingsState,
+  update = vi.fn((_patch: unknown) => Effect.void),
+  subscribe?: () => Stream.Stream<Goat2MemorySettingsState>,
+) {
   const h = harness = createNativeMemoryHarness();
   vi.doUnmock("./MemoryV2Screen");
   vi.doMock("../../components/ui/SegmentedControl", () => ({
@@ -53,7 +57,7 @@ async function setup(initial: Goat2MemorySettingsState, update = vi.fn((_patch: 
   }));
   const feed = Effect.runSync(PubSub.unbounded<Goat2MemorySettingsState>());
   const client = {
-    [GOAT2_MEMORY_SETTINGS_METHODS.subscribe]: () => Stream.concat(Stream.succeed(initial), Stream.fromPubSub(feed)),
+    [GOAT2_MEMORY_SETTINGS_METHODS.subscribe]: subscribe ?? (() => Stream.concat(Stream.succeed(initial), Stream.fromPubSub(feed))),
     [GOAT2_MEMORY_SETTINGS_METHODS.update]: update,
     [GOAT2_MEMORY_SETTINGS_METHODS.dreamProviders]: () => Effect.succeed([
       { instanceId: "codex", name: "Codex", canAuthorize: true },
@@ -173,3 +177,22 @@ it.each([
   expect(update).not.toHaveBeenCalled();
 });
 
+
+it("shows a change made on another device after this phone saved", async () => {
+  const { view, update, publish } = await setup({ state: "writable", settings: baseSettings });
+  await act(async () => { control(view.container, DREAM)!.click(); });
+  expect(update).toHaveBeenLastCalledWith({ memoryDreamEnabled: false });
+  await publish({ state: "writable", settings: { ...baseSettings, dreamEnabled: false } }, () =>
+    expect(control(view.container, DREAM)!.getAttribute("aria-checked")).toBe("false"));
+  // The desktop turns automatic Dreaming back on.
+  await publish({ state: "writable", settings: { ...baseSettings, dreamEnabled: true } }, () =>
+    expect(control(view.container, DREAM)!.getAttribute("aria-checked")).toBe("true"));
+});
+
+it("says the settings could not be loaded when the feed ends without an answer", async () => {
+  const { view, update } = await setup({ state: "writable", settings: baseSettings }, undefined, () => Stream.empty);
+  expect(view.container.textContent).toContain("Memory settings could not be loaded from Test hub.");
+  expect(control(view.container, DREAM)).toBeUndefined();
+  expect(anyButton(view.container, DREAM)).toBeUndefined();
+  expect(update).not.toHaveBeenCalled();
+});
