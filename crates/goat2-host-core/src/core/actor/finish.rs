@@ -535,11 +535,8 @@ impl Actor {
                         .thread_ceiling(&self.id)
                         .resolve(memory_enabled, &card.kind);
                     let bot_profile = resolve_owning_bot(&self.host, &card);
-                    let final_answer = self
-                        .host
-                        .runtime_of(&self.id)
-                        .map(|rt| rt.last_answer)
-                        .unwrap_or_default();
+                    let runtime = self.host.runtime_of(&self.id);
+                    let final_answer = runtime.map(|rt| rt.last_answer).unwrap_or_default();
                     let webhook = self
                         .host
                         .inner

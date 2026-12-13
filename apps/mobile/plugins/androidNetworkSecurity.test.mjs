@@ -30,11 +30,22 @@ test("Android requires system-trusted HTTPS for shipped public services and keep
       "@xml/network_security_config",
     );
     await config.mods.android.dangerous({ modRequest });
+    const generatedXml = NodeFS.readFileSync(
+      NodePath.join(root, "app/src/main/res/xml/network_security_config.xml"),
+      "utf8",
+    );
+    const domainTags = [...generatedXml.matchAll(/<domain\b([^>]*)>([^<]+)<\/domain>/g)];
+    NodeAssert.ok(domainTags.length >= 6, "shipped public services need an explicit domain list");
+    for (const [, attrs, hostname] of domainTags) {
+      const includeSubdomains = hostname === "trygoat.ai" ? "true" : "false";
+      NodeAssert.match(
+        attrs,
+        new RegExp(`\\bincludeSubdomains="${includeSubdomains}"`),
+        `${hostname} must set includeSubdomains="${includeSubdomains}"`,
+      );
+    }
     const configFile = await XML.parseXMLAsync(
-      NodeFS.readFileSync(
-        NodePath.join(root, "app/src/main/res/xml/network_security_config.xml"),
-        "utf8",
-      ),
+      generatedXml,
     );
     const policy = configFile["network-security-config"];
     const [defaultPolicy] = policy["base-config"];
@@ -51,6 +62,10 @@ test("Android requires system-trusted HTTPS for shipped public services and keep
       publicServicePolicy["trust-anchors"][0].certificates.map(({ $ }) => $.src),
       ["system"],
     );
+    const domain = (hostname, includeSubdomains) => ({
+      _: hostname,
+      $: { includeSubdomains },
+    });
     const releaseRelayDomains = NodeFS.readFileSync(
       NodePath.join(__dirname, "../../../pen/internal/relays/release.txt"),
       "utf8",
@@ -60,10 +75,10 @@ test("Android requires system-trusted HTTPS for shipped public services and keep
       .filter((line) => line.length > 0 && !line.startsWith("#"))
       .map((url) => new URL(url).hostname);
     NodeAssert.deepEqual(publicServicePolicy.domain, [
-      { _: "trygoat.ai", $: { includeSubdomains: "true" } },
-      ...releaseRelayDomains,
-      "api.axiom.co",
-      "u.expo.dev",
+      domain("trygoat.ai", "true"),
+      ...releaseRelayDomains.map((hostname) => domain(hostname, "false")),
+      domain("api.axiom.co", "false"),
+      domain("u.expo.dev", "false"),
     ]);
   } finally {
     NodeFS.rmSync(root, { recursive: true, force: true });
