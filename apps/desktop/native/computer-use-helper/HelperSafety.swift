@@ -380,6 +380,8 @@ enum HelperSafety {
     bundleId: String,
     frameCaptureAvailable: Bool,
     version: String? = nil,
+    accessibility: Bool? = nil,
+    screenRecording: Bool? = nil,
     inputMonitoring: Bool? = nil
   ) -> [String: Any] {
     var payload: [String: Any] = [
@@ -391,6 +393,12 @@ enum HelperSafety {
     ]
     if let version {
       payload["version"] = version
+    }
+    if let accessibility {
+      payload["accessibility"] = accessibility
+    }
+    if let screenRecording {
+      payload["screenRecording"] = screenRecording
     }
     if let inputMonitoring {
       payload["inputMonitoring"] = inputMonitoring

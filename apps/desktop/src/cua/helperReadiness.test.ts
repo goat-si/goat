@@ -27,6 +27,30 @@ it("parses valid protocol 1 helper hello lines and rejects malformed or unsuppor
     features: ["watch", "frames", "sessions"],
   });
 
+  const macHelloWithGrants = parseHelperHello(
+    JSON.stringify({
+      type: "hello",
+      protocol: 1,
+      pid: 4242,
+      bundleId: "si.goat.goat2.nightly.computer-use",
+      features: ["watch", "frames", "sessions", "overlayAck"],
+      version: "0.73.1-goat.12",
+      accessibility: true,
+      screenRecording: true,
+      inputMonitoring: false,
+    }),
+  );
+  assert.deepEqual(macHelloWithGrants, {
+    protocol: 1,
+    pid: 4242,
+    bundleId: "si.goat.goat2.nightly.computer-use",
+    version: "0.73.1-goat.12",
+    features: ["watch", "frames", "sessions", "overlayAck"],
+    accessibility: true,
+    screenRecording: true,
+    inputMonitoring: false,
+  });
+
   const winHello = parseHelperHello(
     JSON.stringify({
       type: "hello",
