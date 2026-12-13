@@ -155,3 +155,108 @@ async fn a_peer_makes_a_new_folder_here_with_its_key_bound_to_that_peer() {
     assert_eq!(refused.reason, "invalid_request", "{refused:?}");
     assert!(!parent.join("hop").exists());
 }
+
+/// Lane RP (moved from `goat2-host-core/src/mcp/remote_dispatch_security_tests.rs`, P16-1 C1.3):
+/// a full peer's Add project runs on this host: browse lists this host's folders, and open/create
+/// make this host's project, under a request key bound to the Pen-proved sender.
+#[tokio::test]
+async fn ui_projects_browse_open_and_create_run_here_for_a_full_peer() {
+    use goat2_host_core::mcp::remote_dispatch::handle_peer_rpc_with_access;
+    use goat2_host_peer::access::PeerAccess;
+    use goat2_host_peer::peer::Peer;
+    use goat2_host_peer::rpc::{PeerRpcBody, PeerRpcRequest, PeerRpcResponse};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            "/tmp".into(),
+        )
+        .with_ws_remote(Arc::new(crate::WsRemoteDispatch)),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let full_peer = Peer {
+        node_id: "full-peer".into(),
+        name: "full-peer".into(),
+    };
+    let access = PeerAccess::new("self-host");
+    access.set_members(["self-host", "full-peer"].map(str::to_owned).into());
+
+    let existing = dir.path().join("existing-app");
+    std::fs::create_dir(&existing).unwrap();
+    let run = |frame: serde_json::Value| {
+        let req = PeerRpcRequest::new(
+            "req",
+            PeerRpcBody::UiProjects {
+                frame: Box::new(serde_json::from_value(frame).unwrap()),
+            },
+        );
+        handle_peer_rpc_with_access(&host, &full_peer, req, Some(&access))
+    };
+    let ok = |resp: PeerRpcResponse| -> serde_json::Value {
+        assert!(resp.ok, "{resp:?}");
+        let value = resp.value.expect("value");
+        value
+            .get("Ok")
+            .cloned()
+            .unwrap_or_else(|| panic!("{value}"))
+    };
+
+    let browse = ok(run(serde_json::json!({
+        "type": "browse_directory", "reqId": "b", "clientRequestId": "b",
+        "partialPath": format!("{}/", dir.path().display())
+    }))
+    .await);
+    let names: Vec<&str> = browse["directoryBrowse"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(names.contains(&"existing-app"), "{browse}");
+
+    let open = serde_json::json!({
+        "type": "open_project_folder", "reqId": "o", "clientRequestId": "open-1",
+        "workspaceRoot": existing.to_string_lossy()
+    });
+    let opened = ok(run(open.clone()).await);
+    assert_eq!(opened["projectOpened"]["created"], true, "{opened}");
+    let id = opened["projectOpened"]["project"]["id"].clone();
+    let again = ok(run(open).await);
+    assert_eq!(again["projectOpened"]["project"]["id"], id);
+
+    let fresh = dir.path().join("fresh-app");
+    let created = ok(run(serde_json::json!({
+        "type": "create_project", "reqId": "c", "clientRequestId": "create-1",
+        "title": "fresh-app", "workspaceRoot": fresh.to_string_lossy(),
+        "createWorkspaceRootIfMissing": true
+    }))
+    .await);
+    assert_eq!(created["projectCreated"]["title"], "fresh-app", "{created}");
+    assert!(fresh.is_dir());
+    assert_eq!(host.watch_projects().unwrap().borrow().len(), 2);
+
+    let wire = |frame: serde_json::Value| {
+        serde_json::from_value::<PeerRpcRequest>(serde_json::json!({
+            "reqId": "r",
+            "body": {"op": "ui_projects", "frame": frame}
+        }))
+    };
+    let browse = serde_json::json!({
+        "type": "browse_directory", "reqId": "b", "clientRequestId": "b", "partialPath": "~/"
+    });
+    assert!(wire(browse.clone()).is_ok());
+    let mut two_hop = browse;
+    two_hop["machine"] = serde_json::json!({"nodeId": "elsewhere", "name": "elsewhere"});
+    assert!(wire(two_hop).is_err());
+
+    host.shutdown().await;
+}

@@ -1079,3 +1079,42 @@ async fn legacy_slack_channel_commands_work_with_multiple_workspaces() {
     );
     h.host.shutdown().await;
 }
+
+/// Moved from `goat2-host-core/src/core/commands/dedupe_tests.rs` (P16-1 C1.5):
+/// with `SlackDispatch` installed, unified bot channels open at host start, list connections,
+/// and bypass the in-memory command dedupe cache.
+#[tokio::test]
+async fn bot_channel_default_enabled_lists_connections_and_bypasses_dedupe() {
+    use crate::api::WsHost;
+    use goat2_contracts::{BotChannelOp, BotChannelResult, ClientFrame};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+    let host = Host::open(
+        HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())
+            .with_slack_runtime(Arc::new(crate::SlackDispatch)),
+        Arc::new(store),
+        Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    assert!(host.bot_channels_enabled());
+    assert!(host.serves_bot_channels());
+    let reply = host
+        .command(ClientFrame::BotChannel {
+            req_id: "r-bot-ok".into(),
+            client_request_id: "cid-bot-list-1".into(),
+            request: BotChannelOp::ListConnections { platform: None },
+            machine: None,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        reply.bot_channel.as_deref(),
+        Some(BotChannelResult::Connections { connections }) if connections.is_empty()
+    ));
+    assert!(!host.has_dedupe_entry_for_test("cid-bot-list-1"));
+    host.shutdown().await;
+}

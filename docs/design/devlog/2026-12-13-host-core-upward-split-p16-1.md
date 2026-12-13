@@ -44,7 +44,8 @@ All checks observed on `goat/cf70eac8` Wave C1:
 - `cargo test -p goat2-host-bot slack_runtime` -> 5 passed, 0 failed
 - `cargo test -p goat2-host-bot cadence_tests` -> 1 passed, 0 failed
 - `cargo test -p goat2-host --test dev_import --test mcp_schedule` -> 13 + 12 passed, 0 failed
-- NOT RUN: full `cargo clippy --workspace --all-targets -- -D warnings` (blocked by pre-existing untouched `dead_code` warning in `crates/goat2-engine-claude/src/windows_cwd.rs:113` on macOS); full `cargo test --workspace` (scoped to touched and downstream crates per Fast CI policy); Wave C2 (`control/`, `worktree/`, `thread_actions/`).
+- Dual C-Gate review round 1: Reviewer A PASS (0 P0/P1); Reviewer B caught 2 P1 moved-test failures in `goat2-host-core` (`ui_projects_browse_open_and_create_run_here_for_a_full_peer`, `bot_channel_default_enabled_lists_connections_and_bypasses_dedupe`) and 1 P2 deleted remote `BotChannel` assertion. All 3 re-homed into `goat2-host-ws` and `goat2-host-slack` and verified green.
+- NOT RUN: full `cargo clippy --workspace --all-targets -- -D warnings` (blocked by pre-existing untouched `dead_code` warning in an engine crate on macOS); full `cargo test --workspace`; `goat2-host-ports` unit test suite; edited `goat2-host/tests/remote_*` integration binaries (covered by `cargo clippy --all-targets` and `goat2-host-ws ws_remote` unit tests); Wave C2 (`control/`, `worktree/`, `thread_actions/`).
 
 ## Open Gaps
 - Independent Dual C-Gate review on Wave C1 PR and Fast CI verification.

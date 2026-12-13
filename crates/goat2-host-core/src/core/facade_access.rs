@@ -233,4 +233,15 @@ impl Host {
         let mut dedupe = self.inner.dedupe.lock().expect("dedupe");
         *dedupe = commands::DedupeCache::new();
     }
+
+    /// Whether the in-memory command dedupe cache currently holds `key` (tests in `goat2-host-slack`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn has_dedupe_entry_for_test(&self, key: &str) -> bool {
+        self.inner
+            .dedupe
+            .lock()
+            .expect("dedupe")
+            .entries
+            .contains_key(key)
+    }
 }

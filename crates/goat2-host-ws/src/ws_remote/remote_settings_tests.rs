@@ -1247,3 +1247,39 @@ async fn peer_providers_redact_plan_mode_reason_plan_tier_and_catalog_time() {
     assert_eq!(row["probe"]["auth"]["planTier"], "tier-[REDACTED]");
     host.shutdown().await;
 }
+
+/// Re-homed from `goat2-host-core/src/core/commands/dedupe_tests.rs` (P16-1 C1.3):
+/// the peer settings boundary refuses `BotChannel` with `bot_channels_disabled` when disabled.
+#[tokio::test]
+async fn peer_bot_channel_rejects_when_disabled() {
+    use goat2_contracts::BotChannelOp;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into())
+        .with_ws_remote(Arc::new(crate::WsRemoteDispatch));
+    opts.bot_channels_enabled = false;
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let remote_err = execute_peer_settings_frame(
+        &host,
+        Box::new(ClientFrame::BotChannel {
+            req_id: "r-peer-1".into(),
+            client_request_id: "cid-peer-1".into(),
+            request: BotChannelOp::ListConnections { platform: None },
+            machine: None,
+        }),
+        "peer-node",
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(remote_err.reason, "bot_channels_disabled");
+    host.shutdown().await;
+}
