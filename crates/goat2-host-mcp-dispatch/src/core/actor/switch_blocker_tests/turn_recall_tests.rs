@@ -36,7 +36,11 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
         )
         .unwrap();
 
-    let fake = Arc::new(FakeEngine::new(Default::default()));
+    let fake = Arc::new(FakeEngine::new(crate::engine::fake::FakeScript {
+        // Each turn is finished explicitly after inspecting its input and receipts.
+        auto_finish: false,
+        ..Default::default()
+    }));
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
         HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
@@ -49,6 +53,22 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
     host.start(&[]).await.unwrap();
     host.secrets_state().memory().rebuild_index().await.unwrap();
 
+    // A project page is visible only to a thread bound to that project.
+    let workspace = tempfile::tempdir().unwrap();
+    let project = host
+        .forge_state()
+        .projects()
+        .as_ref()
+        .unwrap()
+        .create(crate::projects::ProjectCreate {
+            project_id: goat2_contracts::ProjectId::new("goat2"),
+            title: goat2_contracts::ProjectText::parse("GOAT 2").unwrap(),
+            workspace_root: workspace.path().display().to_string(),
+            create_workspace_root_if_missing: false,
+            scripts: None,
+            key: None,
+        })
+        .unwrap();
     let created = host
         .command(ClientFrame::StartThread {
             context_records: None,
@@ -68,11 +88,11 @@ async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
                 options: None,
             }),
             runtime_mode: Some(RuntimeMode::FullAccess),
-            cwd: Some("/tmp".into()),
+            cwd: None,
             text: None,
             mode: None,
             workspace_strategy: None,
-            project_id: None,
+            project_id: Some(project.id),
         })
         .await
         .unwrap();

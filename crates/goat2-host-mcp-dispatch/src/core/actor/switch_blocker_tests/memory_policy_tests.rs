@@ -1,4 +1,4 @@
-/// A host with `USER.md` = `user_md` and one project fact, and a Codex user thread on it.
+/// A host with `USER.md` = `user_md` and one shared fact, and a Codex user thread on it.
 async fn memory_host(
     user_md: &str,
 ) -> (
@@ -12,11 +12,11 @@ async fn memory_host(
     use goat2_contracts::{ClientFrame, ModelSelection, ProviderInstanceId, RuntimeMode};
     let dir = tempfile::tempdir().unwrap();
     let mem_root = dir.path().join("memory");
-    std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+    std::fs::create_dir_all(mem_root.join("concepts")).unwrap();
     std::fs::write(mem_root.join("USER.md"), user_md).unwrap();
     std::fs::write(
-            mem_root.join("projects/goat2.md"),
-            "---\nid: 01JE9ACTOR0000000000000005\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
+            mem_root.join("concepts/goat2.md"),
+            "---\nid: 01JE9ACTOR0000000000000005\nkind: concept\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
         )
         .unwrap();
     let fake = Arc::new(crate::engine::fake::FakeEngine::new(

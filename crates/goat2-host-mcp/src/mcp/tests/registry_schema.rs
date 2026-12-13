@@ -417,7 +417,9 @@ fn registry_schema_fields_match_structs() {
             "pull_request.action" => fields_of::<goat2_contracts::PullRequestActionMcpInput>(
                 e,
                 json!({"threadId":"t","url":"u","repository":"r","number":1,"action":"merge",
-                    "headSha":"h","mergeMethod":"squash","body":"b","labels":["l"],
+                    "headSha":"a".repeat(40),"headRefName":"feature/top","expectedBaseRefName":"feature/base",
+                    "parentNumber":2,"parentRefName":"feature/base","parentHeadSha":"b".repeat(40),
+                    "mergeMethod":"squash","body":"b","labels":["l"],
                     "reviewers":[{"id":"i"}],"clientRequestId":"k"}),
             ),
             "pull_request.checks" => fields_host::<extra_dispatch::PullRequestChecksArgs>(e),

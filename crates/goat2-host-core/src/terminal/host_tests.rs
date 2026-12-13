@@ -646,18 +646,22 @@ async fn host_startup_reaps_orphan_terminals_and_preserves_active_and_foreign_te
     .unwrap();
     host2.start(&[]).await.unwrap();
 
+    // FakeCore logs rm before replying. The host forgets the session only after the reply.
+    let removed = format!("rm {}", leaked.address);
+    let sessions = data2.join("terminal-sessions.json");
     let deadline2 = tokio::time::Instant::now() + Duration::from_secs(10);
-    while !core2.log().contains(&format!("rm {}", leaked.address)) {
+    while !core2.log().contains(&removed) || sessions.exists() {
         assert!(
             tokio::time::Instant::now() < deadline2,
-            "timed out waiting for persisted-session startup reap; log={:?}",
+            "timed out waiting for persisted-session startup reap; file exists={}, log={:?}",
+            sessions.exists(),
             core2.log()
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(core2.log().contains(&format!("kill {}", leaked.address)));
     assert!(!host2.terminals().unwrap().has_persisted_sessions());
-    assert!(!data2.join("terminal-sessions.json").exists());
+    assert!(!sessions.exists());
 
     host2.shutdown().await;
 }

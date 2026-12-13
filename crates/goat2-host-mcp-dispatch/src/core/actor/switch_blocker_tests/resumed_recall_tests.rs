@@ -13,15 +13,27 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
 
     let dir = tempfile::tempdir().unwrap();
     let mem_root = dir.path().join("memory");
-    std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+    std::fs::create_dir_all(mem_root.join("concepts")).unwrap();
     std::fs::write(mem_root.join("USER.md"), "- ORIGINAL_FROZEN_USER_FACT.\n").unwrap();
     std::fs::write(
-            mem_root.join("projects/quartz.md"),
-            "---\nid: 01JE9QUARTZ000000000000001\nkind: project\n---\n\n## Current\n<!-- fact:quartz observed:2026-12-01 src:user -->\n- Quartz cluster runs on port 9443.\n",
+            mem_root.join("concepts/quartz.md"),
+            "---\nid: 01JE9QUARTZ000000000000001\nkind: concept\n---\n\n## Current\n<!-- fact:quartz observed:2026-12-01 src:user -->\n- Quartz cluster runs on port 9443.\n",
         )
         .unwrap();
 
-    let fake = Arc::new(FakeEngine::new(Default::default()));
+    // This thread has no project. A matching private page must stay out of its recall.
+    std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+    std::fs::write(
+        mem_root.join("projects/quartz.md"),
+        "---\nid: 01JE9QUARTZ000000000000002\nkind: project\n---\n\n## Current\n- Quartz cluster runs on private port 8443.\n",
+    )
+    .unwrap();
+
+    let fake = Arc::new(FakeEngine::new(crate::engine::fake::FakeScript {
+        // Each turn is finished explicitly after inspecting its input and receipts.
+        auto_finish: false,
+        ..Default::default()
+    }));
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
         HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
@@ -80,7 +92,10 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
         1,
         "active engine session must increment Bekko active_sessions"
     );
-    assert!(fake.turn_texts(&tid)[0].contains("port 9443"));
+    let turn = &fake.turn_texts(&tid)[0];
+    assert!(turn.contains("port 9443"));
+    assert!(!turn.contains("projects/quartz.md"));
+    assert!(!turn.contains("port 8443"));
     assert!(fake.finish_turn(&tid, "Port 9443."));
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
