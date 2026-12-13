@@ -125,3 +125,75 @@ it("hides Steer now on a host wake when the running turn cannot take a steer, an
   await act(async () => { (container.querySelector('[aria-label="Steer now"]') as HTMLElement).click(); });
   expect(container.querySelector('[data-queued-row-kind="system"] [role="status"]')?.textContent).toContain("the active run is stopping");
 });
+
+it("toggles Hold/Resume with expectedQueueRevision CAS, shows Held badge, avoids nested buttons, and resyncs on queue_revision_mismatch", async () => {
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      value: { threadId: "t", queueState: { threadId: "t", queueRevision: 5, held: true, items: [human] } },
+    })
+    .mockResolvedValueOnce({
+      ok: false,
+      error: {
+        code: "conflict",
+        reason: "queue_revision_mismatch",
+        message: "stale revision",
+        retryable: true,
+        details: { expectedQueueRevision: 5, currentQueueRevision: 8 },
+      },
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      value: { threadId: "t", queueState: { threadId: "t", queueRevision: 8, held: false, items: [human] } },
+    });
+
+  act(() =>
+    root.render(
+      <QueuedMessages
+        queued={[human]}
+        threadId="t"
+        running
+        queueHeld={false}
+        queueRevision={4}
+        run={run}
+        edit={() => {}}
+      />,
+    ),
+  );
+
+  // Header must never nest interactive <button> inside <button>.
+  for (const btn of container.querySelectorAll("button")) {
+    expect(btn.parentElement?.closest("button")).toBeNull();
+  }
+
+  const holdToggle = container.querySelector<HTMLButtonElement>("[data-queue-hold-toggle]");
+  expect(holdToggle?.textContent).toContain("Hold");
+  expect(container.querySelector("[data-queue-held-badge]")).toBeNull();
+
+  // Click Hold -> sends hold_queue with expectedQueueRevision: 4 and flips to Held badge + Resume.
+  await act(async () => { holdToggle!.click(); });
+  expect(run).toHaveBeenNthCalledWith(1, {
+    type: "hold_queue",
+    threadId: "t",
+    held: true,
+    expectedQueueRevision: 4,
+  });
+  expect(container.querySelector("[data-queue-held-badge]")?.textContent).toBe("Held");
+  expect(container.querySelector<HTMLButtonElement>("[data-queue-hold-toggle]")?.textContent).toContain("Resume");
+
+  // Delete fails with queue_revision_mismatch -> automatically sends list_queued to resync & shows conflict status.
+  await act(async () => {
+    (container.querySelector('[aria-label="Delete queued message"]') as HTMLElement).click();
+  });
+  expect(run).toHaveBeenNthCalledWith(2, {
+    type: "cancel_queued",
+    threadId: "t",
+    inputId: "human",
+    expectedQueueRevision: 5,
+  });
+  expect(run).toHaveBeenNthCalledWith(3, { type: "list_queued", threadId: "t" });
+  expect(container.querySelector("[data-queue-cas-conflict]")?.textContent).toContain(
+    "Queue changed elsewhere; refreshed to the latest order.",
+  );
+});

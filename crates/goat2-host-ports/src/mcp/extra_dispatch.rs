@@ -214,6 +214,8 @@ pub struct QueueEditArgs {
     pub queued_run_id: InputId,
     pub text: String,
     #[serde(default)]
+    pub expected_queue_revision: Option<u64>,
+    #[serde(default)]
     pub client_request_id: Option<String>,
 }
 
@@ -227,6 +229,8 @@ pub struct QueueCancelArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     pub queued_run_id: InputId,
+    #[serde(default)]
+    pub expected_queue_revision: Option<u64>,
     #[serde(default)]
     pub client_request_id: Option<String>,
 }
@@ -247,6 +251,8 @@ pub struct QueueReorderArgs {
     #[serde(default)]
     pub queued_run_ids: Option<Vec<InputId>>,
     #[serde(default)]
+    pub expected_queue_revision: Option<u64>,
+    #[serde(default)]
     pub client_request_id: Option<String>,
 }
 
@@ -259,6 +265,74 @@ pub struct QueueResumeArgs {
     /// The machine that owns the thread (a peer's node id or name); omit for this machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(default)]
+    pub expected_queue_revision: Option<u64>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `queue.hold` / `thread.queue.hold` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct QueueHoldArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    /// The machine that owns the thread (a peer's node id or name); omit for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// `true` (default when omitted) holds the queue; `false` releases the hold.
+    #[serde(default)]
+    pub held: Option<bool>,
+    #[serde(default)]
+    pub expected_queue_revision: Option<u64>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `goal.pause` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GoalPauseArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `goal.resume` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GoalResumeArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `thread.side_chat.create` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadSideChatCreateArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+/// `thread.pre_compact_fork` arguments.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadPreCompactForkArgs {
+    #[serde(default)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default)]
+    pub force: Option<bool>,
+    #[serde(default)]
+    pub title: Option<String>,
     #[serde(default)]
     pub client_request_id: Option<String>,
 }
@@ -440,9 +514,18 @@ pub fn is_approval_gated_write_path(path: &str) -> bool {
         "pull_request.link"
             | "pull_request.action"
             | "queue.edit"
+            | "thread.queue.edit"
             | "queue.cancel"
+            | "thread.queue.cancel"
             | "queue.reorder"
+            | "thread.queue.reorder"
             | "queue.resume"
+            | "queue.hold"
+            | "thread.queue.hold"
+            | "goal.pause"
+            | "goal.resume"
+            | "thread.side_chat.create"
+            | "thread.pre_compact_fork"
             | "review_findings.record"
             | "task.cancel"
             | "ssh.host_prepare"

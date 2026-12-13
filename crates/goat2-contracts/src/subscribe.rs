@@ -68,6 +68,8 @@ mod client_frame_thread_edits_memory;
 mod client_frame_remote_access;
 #[macro_use]
 mod client_frame_pull_request_writes;
+#[macro_use]
+mod client_frame_queue_precompact;
 mod client_frame_impl;
 
 macro_rules! client_frame_enum {

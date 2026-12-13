@@ -728,7 +728,13 @@ pub async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
             for queued in fold.queued_inputs {
                 let input_id = queued.input_id;
                 let _ = crate::core::commands::ask(host, &thread_id, |tx| {
-                    Msg::Queue(QueueEdit::Cancel { input_id }, tx)
+                    Msg::Queue(
+                        QueueEdit::Cancel {
+                            input_id,
+                            expected_queue_revision: None,
+                        },
+                        tx,
+                    )
                 })
                 .await;
             }
@@ -757,7 +763,13 @@ pub async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
             for queued in fold.queued_inputs {
                 let input_id = queued.input_id;
                 let _ = crate::core::commands::ask(host, tab_id, |tx| {
-                    Msg::Queue(QueueEdit::Cancel { input_id }, tx)
+                    Msg::Queue(
+                        QueueEdit::Cancel {
+                            input_id,
+                            expected_queue_revision: None,
+                        },
+                        tx,
+                    )
                 })
                 .await;
             }
@@ -1370,6 +1382,7 @@ mod tests {
                     req_id: "r-resq-arch".into(),
                     client_request_id: "c-resq-arch".into(),
                     thread_id: thread_id.clone(),
+                    expected_queue_revision: None,
                 },
             ),
             (

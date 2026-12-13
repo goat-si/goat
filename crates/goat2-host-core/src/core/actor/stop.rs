@@ -178,6 +178,7 @@ impl Actor {
         if cascade {
             run.cascade_hold = hold;
         }
+        let user_stopped = stopped_by == Some(goat2_contracts::StoppedBy::Person);
         // The first interrupt's reason and stopper win.
         if run.interrupted_by.is_none() {
             run.interrupted_by = Some(Box::new(InterruptedBy {
@@ -211,6 +212,9 @@ impl Actor {
             self.host.set_run_stop(&self.id, &run_id, false);
             self.interrupt_or_fence(&turn_id).await;
         }
+        if user_stopped {
+            self.auto_pause_goal_on_user_stop().await;
+        }
         InterruptOutcome {
             status: InterruptStatus::Interrupted,
             run_id: Some(run_id),
@@ -232,6 +236,47 @@ impl Actor {
         cascade_hold: bool,
     ) -> BoxFuture<'_, Result<Option<RunId>, Refusal>> {
         self.stop_inner_fenced(hold, mark_person, cascade_hold, None)
+    }
+
+    /// Automatically pause an active thread goal on a person's stop (`USER_STOP`).
+    /// For running turns, runs only after `interrupt_or_fence` so engine shutdown is never delayed;
+    /// for idle/non-running live sessions, notifies the engine with a bounded timeout before
+    /// durably recording `GoalStatus::Paused` in the log.
+    pub(super) async fn auto_pause_goal_on_user_stop(&mut self) {
+        if self.is_fenced() {
+            return;
+        }
+        let initial_paused = self.host.inner.store.card(&self.id).and_then(|c| {
+            goat2_host_ports::core::goal_control::goal_paused_on_user_stop(c.goal.as_ref())
+        });
+        if initial_paused.is_none() {
+            return;
+        }
+        if !matches!(self.phase, Phase::Running(_))
+            && let Some(session) = self.session.as_ref().map(|s| s.session.clone())
+        {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                session.goal_control(goat2_contracts::GoalControlAction::Pause, None),
+            )
+            .await;
+        }
+        if self.is_fenced() {
+            return;
+        }
+        let Some(paused) = self.host.inner.store.card(&self.id).and_then(|c| {
+            goat2_host_ports::core::goal_control::goal_paused_on_user_stop(c.goal.as_ref())
+        }) else {
+            return;
+        };
+        let recorded = self
+            .append(vec![LogEvent::GoalUpdated(goat2_contracts::GoalUpdated {
+                goal: Some(paused.clone()),
+            })])
+            .is_some();
+        if let Some(session) = self.session.as_ref() {
+            session.session.goal_recorded(Some(paused), recorded);
+        }
     }
 
     #[inline(never)]

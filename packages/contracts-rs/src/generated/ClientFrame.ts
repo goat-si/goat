@@ -1165,7 +1165,11 @@ machine?: MachineRef, targets: Array<StopAgentTarget>, } | { "type": "resume_que
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
+machine?: MachineRef,
+/**
+ * Optional optimistic CAS revision (`queueRevision`).
+ */
+expectedQueueRevision?: number, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
 /**
  * Kind `decision`: the chosen option id (with outcome `decided`). A typed answer is
  * outcome `answered` with `text` and no `optionId` (host status `decisionFreeText`).
@@ -1302,17 +1306,29 @@ machine?: MachineRef, branch: GitRefName, baseRef?: GitRefName, startFromOrigin?
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, inputId: InputId, text: string, } | { "type": "cancel_queued", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, inputId: InputId, text: string,
+/**
+ * Optional optimistic CAS revision (`queueRevision`).
+ */
+expectedQueueRevision?: number, } | { "type": "cancel_queued", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, inputId: InputId, } | { "type": "reorder_queued", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, inputId: InputId,
+/**
+ * Optional optimistic CAS revision (`queueRevision`).
+ */
+expectedQueueRevision?: number, } | { "type": "reorder_queued", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
  */
-machine?: MachineRef, inputIds: Array<InputId>, } | { "type": "promote_to_steer", reqId: string, clientRequestId: string, threadId: ThreadId,
+machine?: MachineRef, inputIds: Array<InputId>,
+/**
+ * Optional optimistic CAS revision (`queueRevision`).
+ */
+expectedQueueRevision?: number, } | { "type": "promote_to_steer", reqId: string, clientRequestId: string, threadId: ThreadId,
 /**
  * The thread's machine when it runs on another one: this host forwards the command there
  * (host status `remoteThreadCommands`; a host before it ignores or refuses the field).
@@ -1507,4 +1523,12 @@ dryRun?: boolean, } | { "type": "pull_request_run_action", reqId: string, client
 /**
  * Also return this page's merge hazard report (`PullRequestDiffResult.mergeProof`).
  */
-mergeProof?: boolean, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_diff_file_contents", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, commit?: string, changeType: PullRequestChangeType, oldPath: string, newPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_linked_threads", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "git_prepare_pull_request_thread", reqId: string, clientRequestId: string, cwd: string, reference: GitPullRequestReference, mode: GitPreparePullRequestThreadMode, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_assignees", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestAssigneeChangeWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_assignee_candidates", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestAssigneeCandidatesWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_milestone", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestMilestoneChangeWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_milestone_candidates", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestMilestoneCandidatesWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_deployments", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "issue_comments", reqId: string, clientRequestId: string, cwd: string, issue: IssueRef, page: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "issue_search", reqId: string, clientRequestId: string, cwd: string, input: IssueSearchInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "issue_write", reqId: string, clientRequestId: string, cwd: string, issue: IssueRef, input: IssueWriteInput, expectedAccountId?: string, threadId?: ThreadId, machine?: MachineRef, };
+mergeProof?: boolean, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_diff_file_contents", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, commit?: string, changeType: PullRequestChangeType, oldPath: string, newPath: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_linked_threads", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "git_prepare_pull_request_thread", reqId: string, clientRequestId: string, cwd: string, reference: GitPullRequestReference, mode: GitPreparePullRequestThreadMode, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_assignees", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestAssigneeChangeWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_assignee_candidates", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestAssigneeCandidatesWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_set_milestone", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestMilestoneChangeWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_milestone_candidates", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, input: PullRequestMilestoneCandidatesWireInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "pull_request_deployments", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, machine?: MachineRef, } | { "type": "issue_comments", reqId: string, clientRequestId: string, cwd: string, issue: IssueRef, page: number, threadId?: ThreadId, machine?: MachineRef, } | { "type": "issue_search", reqId: string, clientRequestId: string, cwd: string, input: IssueSearchInput, threadId?: ThreadId, machine?: MachineRef, } | { "type": "issue_write", reqId: string, clientRequestId: string, cwd: string, issue: IssueRef, input: IssueWriteInput, expectedAccountId?: string, threadId?: ThreadId, machine?: MachineRef, } | { "type": "hold_queue", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef,
+/**
+ * `true` (default when omitted) holds the queue; `false` releases the hold.
+ */
+held?: boolean,
+/**
+ * Optimistic CAS revision from the caller's latest queue snapshot.
+ */
+expectedQueueRevision?: number, } | { "type": "list_queued", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, } | { "type": "create_side_chat", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, title?: string, prompt?: string, modelSelection?: ModelSelection, contextRecords?: Array<ComposerContextRecord>, } | { "type": "pre_compact_fork", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, force?: boolean, title?: string, };

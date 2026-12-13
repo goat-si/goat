@@ -395,7 +395,7 @@ impl Host {
             }
         }
         let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
-        let held_queues = load_held_queues(&opts.data_dir);
+        let held_queues = QueueHoldStore::load(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
             Arc::default();
         let fleet_pen_links = pen_links.clone();

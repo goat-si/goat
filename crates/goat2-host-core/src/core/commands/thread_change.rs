@@ -385,8 +385,5 @@ pub(super) fn cascade_stamp(at: &str) -> bool {
 
 pub(super) async fn queue(host: &Host, thread_id: &ThreadId, edit: QueueEdit) -> Executed {
     ask(host, thread_id, |tx| Msg::Queue(edit, tx)).await?;
-    Ok(CommandValue {
-        thread_id: Some(thread_id.clone()),
-        ..Default::default()
-    })
+    Ok(queue_command_value(host, thread_id))
 }

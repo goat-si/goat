@@ -1388,10 +1388,15 @@ impl McpHost for Fake {
             "computer_use.update" => "computer_use.update",
             "queue.list" => "queue.list",
             "queue.read" => "queue.read",
+            "queue.hold" => "queue.hold",
             "queue.edit" => "queue.edit",
             "queue.cancel" => "queue.cancel",
             "queue.reorder" => "queue.reorder",
             "queue.resume" => "queue.resume",
+            "goal.pause" => "goal.pause",
+            "goal.resume" => "goal.resume",
+            "thread.side_chat.create" => "thread.side_chat.create",
+            "thread.pre_compact_fork" => "thread.pre_compact_fork",
             "ssh.thread_launch" => "ssh.thread_launch",
             "ssh.host_list" => "ssh.host_list",
             "ssh.host_status" => "ssh.host_status",
@@ -2398,6 +2403,9 @@ fn registry_examples_decode() {
                 "queue.read" => {
                     serde_json::from_value::<extra_dispatch::QueueReadArgs>(a).map(|_| ())
                 }
+                "queue.hold" => {
+                    serde_json::from_value::<extra_dispatch::QueueHoldArgs>(a).map(|_| ())
+                }
                 "queue.edit" => {
                     serde_json::from_value::<extra_dispatch::QueueEditArgs>(a).map(|_| ())
                 }
@@ -2409,6 +2417,20 @@ fn registry_examples_decode() {
                 }
                 "queue.resume" => {
                     serde_json::from_value::<extra_dispatch::QueueResumeArgs>(a).map(|_| ())
+                }
+                "goal.pause" => {
+                    serde_json::from_value::<extra_dispatch::GoalPauseArgs>(a).map(|_| ())
+                }
+                "goal.resume" => {
+                    serde_json::from_value::<extra_dispatch::GoalResumeArgs>(a).map(|_| ())
+                }
+                "thread.side_chat.create" => {
+                    serde_json::from_value::<extra_dispatch::ThreadSideChatCreateArgs>(a)
+                        .map(|_| ())
+                }
+                "thread.pre_compact_fork" => {
+                    serde_json::from_value::<extra_dispatch::ThreadPreCompactForkArgs>(a)
+                        .map(|_| ())
                 }
                 "ssh.thread_launch" => {
                     serde_json::from_value::<extra_dispatch::SshThreadLaunchArgs>(a).map(|_| ())
@@ -3194,10 +3216,15 @@ fn registry_schema_fields_match_structs() {
             "computer_use.update" => fields::<extra_dispatch::ComputerUseUpdateArgs>(e),
             "queue.list" => fields_host::<extra_dispatch::QueueListArgs>(e),
             "queue.read" => fields_host::<extra_dispatch::QueueReadArgs>(e),
+            "queue.hold" => fields_host::<extra_dispatch::QueueHoldArgs>(e),
             "queue.edit" => fields_host::<extra_dispatch::QueueEditArgs>(e),
             "queue.cancel" => fields_host::<extra_dispatch::QueueCancelArgs>(e),
             "queue.reorder" => fields_host::<extra_dispatch::QueueReorderArgs>(e),
             "queue.resume" => fields_host::<extra_dispatch::QueueResumeArgs>(e),
+            "goal.pause" => fields::<extra_dispatch::GoalPauseArgs>(e),
+            "goal.resume" => fields::<extra_dispatch::GoalResumeArgs>(e),
+            "thread.side_chat.create" => fields::<extra_dispatch::ThreadSideChatCreateArgs>(e),
+            "thread.pre_compact_fork" => fields::<extra_dispatch::ThreadPreCompactForkArgs>(e),
             "ssh.thread_launch" => {
                 let mut full = e.clone();
                 full["examples"][0]["args"]["botWorkKind"] = json!("coding");
@@ -3640,10 +3667,15 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "computer_use.update"
                 | "queue.list"
                 | "queue.read"
+                | "queue.hold"
                 | "queue.edit"
                 | "queue.cancel"
                 | "queue.reorder"
                 | "queue.resume"
+                | "goal.pause"
+                | "goal.resume"
+                | "thread.side_chat.create"
+                | "thread.pre_compact_fork"
                 | "ssh.thread_launch"
                 | "ssh.host_list"
                 | "ssh.host_status"

@@ -46,6 +46,8 @@ pub enum Reason {
     /// The thread received another run before settlement.
     StaleRun,
     IdempotencyConflict,
+    /// The caller's optimistic `expectedQueueRevision` does not match the thread's current queue revision.
+    QueueRevisionMismatch,
     NotQueued,
     /// `queued_run.start` on a thread that is not stopped (no Stop hold, or a run active or
     /// starting).
@@ -128,6 +130,7 @@ impl Reason {
             Self::SteerRefused => "steer_refused",
             Self::StaleRun => "stale_run",
             Self::IdempotencyConflict => "idempotency_conflict",
+            Self::QueueRevisionMismatch => "queue_revision_mismatch",
             Self::NotQueued => "not_queued",
             Self::ThreadRunning => "thread_running",
             Self::ResendHeld => "resend_held",
@@ -188,6 +191,7 @@ impl Reason {
             }
             Self::ThreadRunning | Self::ResendHeld => AgentSurfaceErrorCode::FailedPrecondition,
             Self::IdempotencyConflict
+            | Self::QueueRevisionMismatch
             | Self::NotQueued
             | Self::StaleRun
             | Self::NotesChanged
@@ -219,6 +223,7 @@ impl Reason {
         matches!(
             self,
             Self::ChildBudget
+                | Self::QueueRevisionMismatch
                 | Self::PhonesNotRevokedAtNode
                 | Self::SearchBusy
                 | Self::ScheduledTaskBusy

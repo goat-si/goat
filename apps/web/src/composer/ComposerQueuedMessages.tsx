@@ -6,7 +6,9 @@ import {
   CornerUpRightIcon,
   GripVerticalIcon,
   ListOrderedIcon,
+  PauseIcon,
   PencilIcon,
+  PlayIcon,
 } from "~/components/solar";
 import { cn } from "~/lib/utils";
 import { ComposerBanner } from "../components/chat/ComposerBanner";
@@ -21,6 +23,7 @@ import {
   remoteReportStatusLabel,
 } from "../components/chat/RemoteReportsCard.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { useQueueCasControl } from "./useQueueControl.ts";
 
 export type QueuedCommand = Parameters<HostClient["command"]>[0];
 export type QueuedCommandResult = Awaited<ReturnType<HostClient["command"]>>;
@@ -40,6 +43,8 @@ export interface ComposerQueuedMessagesProps {
   readonly expanded?: boolean | undefined;
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
   readonly remoteLockedReason?: string | null | undefined;
+  readonly queueHeld?: boolean | undefined;
+  readonly queueRevision?: number | undefined;
 }
 
 const QUEUED_INPUT_DRAG_TYPE = "application/x-goat-queued-input";
@@ -95,6 +100,8 @@ export function ComposerQueuedMessages({
   expanded: controlledExpanded,
   onExpandedChange,
   remoteLockedReason = null,
+  queueHeld = false,
+  queueRevision,
 }: ComposerQueuedMessagesProps) {
   const [internalExpanded, setInternalExpanded] = useState(true);
   const expanded = controlledExpanded ?? internalExpanded;
@@ -103,6 +110,14 @@ export function ComposerQueuedMessages({
     if (onExpandedChange) onExpandedChange(next);
     else setInternalExpanded(next);
   };
+  const cas = useQueueCasControl({
+    run,
+    threadId,
+    machine,
+    cardQueueRevision: queueRevision,
+  });
+  const effectiveHeld = cas.resyncedHeld ?? queueHeld;
+  const runQueue = cas.runWithCas;
 
   const queueListId = useId();
   const [refused, setRefused] = useState<{ threadId: string; inputId: string; message?: string } | null>(null);
@@ -136,11 +151,11 @@ export function ComposerQueuedMessages({
   const commitReorder = (fromIndex: number, insertIndex: number) => {
     const ids = computeQueuedReorderIds(queued, fromIndex, insertIndex);
     if (!ids) return;
-    void run({ type: "reorder_queued", threadId, ...scope, inputIds: ids });
+    void runQueue({ type: "reorder_queued", threadId, ...scope, inputIds: ids });
   };
 
   const steer = (inputId: string) => {
-    void run({ type: "promote_to_steer", threadId, ...scope, inputId }).then((result) => {
+    void runQueue({ type: "promote_to_steer", threadId, ...scope, inputId }).then((result) => {
       if (!result.ok && result.error?.reason === "steer_refused") {
         setRefused({ threadId, inputId, message: result.error.message });
       } else {
@@ -157,7 +172,7 @@ export function ComposerQueuedMessages({
           type="button"
           className="cursor-pointer underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => {
-            void run({ type: "resume_queue", threadId, ...scope }).then((result) => {
+            void runQueue({ type: "resume_queue", threadId, ...scope }).then((result) => {
               if (result.ok) setRefused(null);
             });
           }}
@@ -186,33 +201,92 @@ export function ComposerQueuedMessages({
         data-composer-queued-messages="true"
         className="relative z-0"
       >
-        <ComposerBanner.Row
-          render={<button type="button" />}
-          aria-label={expanded ? webT("composer.queued.collapseAria") : webT("composer.queued.expandAria")}
-          aria-expanded={expanded}
-          aria-controls={queueListId}
-          onPointerDown={(event) => event.preventDefault()}
-          onClick={toggleExpanded}
-          onKeyDown={(event) => {
-            if (isImeComposingEvent(event)) {
-              if (event.key === "Enter" || event.key === " ") event.preventDefault();
-              return;
-            }
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              toggleExpanded();
-            }
-          }}
-        >
+        <ComposerBanner.Row>
           <ComposerBanner.Icon>
             <ListOrderedIcon />
           </ComposerBanner.Icon>
-          <ComposerBanner.Content className="text-muted-foreground">{webT("composer.queued.title")}</ComposerBanner.Content>
+          <ComposerBanner.Content className="text-muted-foreground">
+            <button
+              type="button"
+              aria-label={expanded ? webT("composer.queued.collapseAria") : webT("composer.queued.expandAria")}
+              aria-expanded={expanded}
+              aria-controls={queueListId}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 whitespace-nowrap bg-transparent p-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={toggleExpanded}
+              onKeyDown={(event) => {
+                if (isImeComposingEvent(event)) {
+                  if (event.key === "Enter" || event.key === " ") event.preventDefault();
+                  return;
+                }
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  toggleExpanded();
+                }
+              }}
+            >
+              <span>{webT("composer.queued.title")}</span>
+              {effectiveHeld ? (
+                <span
+                  data-queue-held-badge=""
+                  className="inline-flex shrink-0 items-center whitespace-nowrap rounded border border-border px-1.5 py-0 text-[10px] leading-4 font-medium text-muted-foreground"
+                >
+                  {webT("composer.queued.heldBadge")}
+                </span>
+              ) : null}
+            </button>
+          </ComposerBanner.Content>
           <ComposerBanner.Actions>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="xs"
+                    variant="ghost-muted"
+                    disabled={cas.holdingBusy}
+                    data-queue-hold-toggle=""
+                    aria-pressed={effectiveHeld}
+                    aria-label={
+                      effectiveHeld
+                        ? webT("composer.queued.resumeQueueAria")
+                        : webT("composer.queued.holdQueueAria")
+                    }
+                    onClick={() => void cas.toggleHold(!effectiveHeld)}
+                  />
+                }
+              >
+                {effectiveHeld ? <PlayIcon /> : <PauseIcon />}
+                {effectiveHeld
+                  ? webT("composer.queued.resumeQueue")
+                  : webT("composer.queued.holdQueue")}
+              </TooltipTrigger>
+              <TooltipPopup>
+                {remoteLockedReason ??
+                  (effectiveHeld
+                    ? webT("composer.queued.resumeQueueTooltip")
+                    : webT("composer.queued.holdQueueTooltip"))}
+              </TooltipPopup>
+            </Tooltip>
             <ComposerBanner.Count>{queued.length}</ComposerBanner.Count>
             <ComposerBanner.ToggleIcon expanded={expanded} />
           </ComposerBanner.Actions>
         </ComposerBanner.Row>
+        {cas.conflictRevision !== null ? (
+          <ComposerBanner.Body
+            role="status"
+            data-queue-cas-conflict=""
+            className="flex items-center justify-between gap-2 pb-1 text-muted-foreground"
+          >
+            <span>{webT("composer.queued.revisionConflict")}</span>
+            <button
+              type="button"
+              className="cursor-pointer underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={cas.clearConflict}
+            >
+              {webT("composer.dismissStatus")}
+            </button>
+          </ComposerBanner.Body>
+        ) : null}
         <ComposerBanner.Scroll className={cn("max-h-32", !expanded && "hidden")}>
           <ComposerBanner.Children render={<ol />} id={queueListId}>
             {queued.map((q, index) => {
@@ -397,12 +471,12 @@ export function ComposerQueuedMessages({
                             const ids = computeQueuedReorderIds(queued, index, index - 1);
                             if (!ids) return;
                             event.preventDefault();
-                            void run({ type: "reorder_queued", threadId, ...scope, inputIds: ids });
+                            void runQueue({ type: "reorder_queued", threadId, ...scope, inputIds: ids });
                           } else if (event.key === "ArrowDown") {
                             const ids = computeQueuedReorderIds(queued, index, index + 2);
                             if (!ids) return;
                             event.preventDefault();
-                            void run({ type: "reorder_queued", threadId, ...scope, inputIds: ids });
+                            void runQueue({ type: "reorder_queued", threadId, ...scope, inputIds: ids });
                           }
                         }}
                       >
@@ -462,7 +536,7 @@ export function ComposerQueuedMessages({
                                   data-queued-steer={running ? threadId : undefined}
                                   onClick={() => {
                                     if (!running) {
-                                      void run({ type: "resume_queue", threadId, ...scope });
+                                      void runQueue({ type: "resume_queue", threadId, ...scope });
                                       return;
                                     }
                                     steer(q.inputId);
@@ -484,7 +558,7 @@ export function ComposerQueuedMessages({
                                 <ComposerBanner.Dismiss
                                   aria-label={webT("composer.queued.deleteAria")}
                                   onClick={() => {
-                                    void run({
+                                    void runQueue({
                                       type: "cancel_queued",
                                       threadId,
                                       ...scope,

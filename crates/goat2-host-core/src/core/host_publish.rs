@@ -261,7 +261,19 @@ impl Host {
         let _publication = self.inner.secrets.approval_values().publication();
         self.reseal_tool_outputs(&mut events, sealed);
         self.redact_approval_events(&mut events);
+        let touches_queue = events.iter().any(|e| {
+            matches!(
+                e,
+                LogEvent::InputAccepted(_)
+                    | LogEvent::InputChanged(_)
+                    | LogEvent::InputDelivered(_)
+                    | LogEvent::InputSteering(_)
+            )
+        });
         let appended = self.inner.store.append(id, events)?;
+        if touches_queue && let Ok(mut qs) = self.inner.held_queues.lock() {
+            let _ = qs.bump_revision(&self.inner.opts.data_dir, id, appended.card.applied_seq);
+        }
         self.publish_inner(id, &appended, ring);
         Ok(appended)
     }

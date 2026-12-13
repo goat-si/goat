@@ -1,0 +1,8 @@
+{
+  "clientRequestId": "example",
+  "force": false,
+  "reqId": "example",
+  "threadId": "example",
+  "title": "Forked checkpoint",
+  "type": "pre_compact_fork"
+}

@@ -1,0 +1,8 @@
+{
+  "clientRequestId": "example",
+  "prompt": "Explain the architecture",
+  "reqId": "example",
+  "threadId": "example",
+  "title": "Architecture side chat",
+  "type": "create_side_chat"
+}

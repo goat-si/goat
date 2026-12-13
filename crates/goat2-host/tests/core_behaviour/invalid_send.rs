@@ -193,6 +193,7 @@ async fn a_queue_edit_too_large_for_the_log_is_refused_and_the_thread_keeps_work
         thread_id: id.clone(),
         input_id: input_id.clone(),
         text,
+        expected_queue_revision: None,
     };
     let refused = t
         .host

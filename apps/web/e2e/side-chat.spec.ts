@@ -43,7 +43,11 @@ const sendInputs = (page: Page) => page.evaluate(() =>
     .flatMap((frame) => (frame.type === "send_input" ? [{ threadId: frame.threadId, text: frame.text, mode: frame.mode }] : [])));
 const sideChatStarts = (page: Page) => page.evaluate(() =>
   ((window as SideChatTestWindow).__goat2Fake?.received ?? [])
-    .flatMap((frame) => (frame.type === "start_thread" && frame.sideChatOf !== undefined ? [{ title: frame.title ?? null }] : [])));
+    .flatMap((frame) =>
+      frame.type === "create_side_chat" || (frame.type === "start_thread" && frame.sideChatOf !== undefined)
+        ? [{ title: frame.title ?? null }]
+        : [],
+    ));
 /** The demo host's side chats of a main thread: id, title and whether archived. */
 const sideChats = (page: Page, mainId: string) => page.evaluate((id) =>
   Object.values((window as SideChatTestWindow).__goat2Fake!.world.threads)

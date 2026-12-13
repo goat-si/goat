@@ -570,3 +570,36 @@ describe("U-17 composer usage threshold & 1-click recovery", () => {
     expect(document.querySelectorAll("[data-status-banner-action]")).toHaveLength(0);
   });
 });
+
+describe("PRD Part 2: 65% context fork pre-compaction action", () => {
+  it("hides pre-compact fork below 65% and shows interactive dialog button at >= 65%", () => {
+    const onPreCompactFork = vi.fn();
+    render(
+      createElement(ContextUsageRing, {
+        usage: { usedTokens: 64_000, maxTokens: 100_000 },
+        onPreCompactFork,
+      }),
+    );
+    const triggerBelow = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
+    act(() => triggerBelow!.click());
+    expect(document.querySelector("[data-context-precompact-fork-button]")).toBeNull();
+    expect(document.querySelector("[data-context-usage-popover]")?.getAttribute("role")).toBe("tooltip");
+    clearRendered();
+
+    render(
+      createElement(ContextUsageRing, {
+        usage: { usedTokens: 65_000, maxTokens: 100_000 },
+        onPreCompactFork,
+      }),
+    );
+    const triggerAt = document.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
+    act(() => triggerAt!.click());
+    const popover = document.querySelector("[data-context-usage-popover]");
+    expect(popover?.getAttribute("role")).toBe("dialog");
+    const forkBtn = document.querySelector<HTMLButtonElement>("[data-context-precompact-fork-button]");
+    expect(forkBtn).not.toBeNull();
+    expect(forkBtn?.textContent).toContain("Fork with checkpoint summary");
+    act(() => forkBtn!.click());
+    expect(onPreCompactFork).toHaveBeenCalledTimes(1);
+  });
+});

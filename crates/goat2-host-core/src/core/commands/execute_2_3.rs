@@ -856,7 +856,11 @@ pub(super) async fn execute_3(
                 ..thread_value(&thread_id)
             })
         }
-        Command::ResumeQueue { thread_id, .. } => {
+        Command::ResumeQueue {
+            thread_id,
+            expected_queue_revision,
+            ..
+        } => {
             if crate::bot::registry::bot_of_thread(host, &thread_id)
                 .is_some_and(|b| b.archived_at.is_some())
             {
@@ -866,8 +870,13 @@ pub(super) async fn execute_3(
                 )
                 .into());
             }
-            ask(host, &thread_id, Msg::ResumeQueue).await?;
-            Ok(thread_value(&thread_id))
+            ask(host, &thread_id, |reply| Msg::HoldQueue {
+                held: false,
+                expected_queue_revision,
+                reply,
+            })
+            .await?;
+            Ok(queue_command_value(host, &thread_id))
         }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }

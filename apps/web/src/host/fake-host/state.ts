@@ -115,6 +115,8 @@ export abstract class FakeHostState {
   protected terminalOpens = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
   /** P3-T TUI hand-off: the TUI terminal holding each thread's session (released when it ends or is closed). */
   protected tuiTerminals = new Map<string, string>();
+  protected queueHeldByThread = new Map<string, boolean>();
+  protected queueRevisionByThread = new Map<string, number>();
   protected readonly opts: Required<Omit<FakeOptions, "fleetUpdates">>;
   protected readonly fleetUpdates: FakeFleetUpdateController;
   protected closed = false;
@@ -451,13 +453,108 @@ export abstract class FakeHostState {
   }
 
   // ------------------------------------------------------------ log helpers
+  protected currentQueueRevision(t: FakeThread): number {
+    const applied = t.lines.at(-1)?.seq ?? 0;
+    const stored = this.queueRevisionByThread.get(t.card.id) ?? 0;
+    return Math.max(applied, stored);
+  }
+  protected bumpQueueRevision(t: FakeThread): number {
+    const next = this.currentQueueRevision(t) + 1;
+    this.queueRevisionByThread.set(t.card.id, next);
+    return next;
+  }
+  protected isQueueHeld(threadId: string): boolean {
+    return this.queueHeldByThread.get(threadId) === true;
+  }
+  protected setQueueHeld(t: FakeThread, held: boolean): number {
+    this.queueHeldByThread.set(t.card.id, held);
+    const rev = this.bumpQueueRevision(t);
+    this.touch(t, { queueHeld: held, queueRevision: rev });
+    return rev;
+  }
+  protected queueSnapshot(t: FakeThread): import("@goat2/contracts-rs").ThreadQueueSnapshot {
+    return {
+      threadId: t.card.id,
+      queueRevision: this.currentQueueRevision(t),
+      held: this.isQueueHeld(t.card.id),
+      queuedInputs: this.queuedItems(t),
+    };
+  }
+  protected queuedItems(t: FakeThread): import("@goat2/contracts-rs").QueuedInput[] {
+    const byId = new Map<string, import("@goat2/contracts-rs").QueuedInput>();
+    let order: string[] = [];
+    for (const l of t.lines) {
+      if (l.type === "checkpoint") {
+        byId.clear();
+        order = [];
+        for (const q of l.fold.queuedInputs) {
+          byId.set(q.inputId, q);
+          order.push(q.inputId);
+        }
+      } else if (l.type === "input.accepted") {
+        const q: import("@goat2/contracts-rs").QueuedInput = {
+          inputId: l.inputId,
+          text: l.text,
+          mode: l.mode,
+          source: l.from,
+          ...(l.attachments ? { attachments: l.attachments } : {}),
+          ...(l.contextRecords ? { contextRecords: l.contextRecords } : {}),
+        };
+        byId.set(l.inputId, q);
+        order.push(l.inputId);
+      } else if (l.type === "input.changed") {
+        if (l.cancelled) {
+          byId.delete(l.inputId);
+          order = order.filter((id) => id !== l.inputId);
+        } else {
+          const prev = byId.get(l.inputId);
+          if (prev) {
+            byId.set(l.inputId, {
+              ...prev,
+              ...(l.text !== undefined ? { text: l.text } : {}),
+              ...(l.mode !== undefined ? { mode: l.mode } : {}),
+            });
+          }
+          if (l.position !== undefined) {
+            const idx = order.indexOf(l.inputId);
+            if (idx !== -1) {
+              order.splice(idx, 1);
+              order.splice(Math.max(0, Math.min(order.length, l.position)), 0, l.inputId);
+            }
+          }
+        }
+      } else if (l.type === "input.delivered" && l.outcome === "accepted") {
+        byId.delete(l.inputId);
+        order = order.filter((id) => id !== l.inputId);
+      }
+    }
+    return order.map((id) => byId.get(id)).filter((x): x is import("@goat2/contracts-rs").QueuedInput => x !== undefined);
+  }
   protected append(t: FakeThread, ev: Ev) {
     const l = line((t.lines.at(-1)?.seq ?? 0) + 1, this.opts.now(), ev);
     t.lines.push(l);
+    const touchesQueue =
+      ev.type === "input.accepted" || ev.type === "input.changed" || ev.type === "input.delivered";
+    if (touchesQueue) {
+      const rev = this.bumpQueueRevision(t);
+      t.card = { ...t.card, queueRevision: rev, appliedSeq: l.seq, cardSeq: ++fakeHostCounters.cardSeq };
+      for (const sub of this.cardSubs) this.emit({ type: "card_changed", subId: sub, card: t.card });
+    }
     for (const [subId, threadId] of this.threadSubs) if (threadId === t.card.id) this.emit({ type: "thread_event", subId, threadId, line: l });
   }
   protected touch(t: FakeThread, patch: Partial<ThreadCard>) {
-    t.card = { ...t.card, ...patch, updatedAt: this.opts.now(), appliedSeq: t.lines.at(-1)?.seq ?? 0, cardSeq: ++fakeHostCounters.cardSeq };
+    const held = this.isQueueHeld(t.card.id);
+    const rev = this.currentQueueRevision(t);
+    const { queueHeld: _qh, ...baseCard } = t.card;
+    t.card = {
+      ...baseCard,
+      ...(held ? { queueHeld: true } : {}),
+      queueRevision: rev,
+      ...patch,
+      updatedAt: this.opts.now(),
+      appliedSeq: t.lines.at(-1)?.seq ?? 0,
+      cardSeq: ++fakeHostCounters.cardSeq,
+    };
     for (const sub of this.cardSubs) this.emit({ type: "card_changed", subId: sub, card: t.card });
   }
   protected activeRun(t: FakeThread): string | null {
@@ -480,8 +577,17 @@ export abstract class FakeHostState {
       this.starts.delete(t.card.id);
       for (const id of pending.inputIds) this.append(t, { type: "input.changed", inputId: id, startsRun: false });
     }
+    // Automatically pause an active goal on USER_STOP, matching host actor semantics.
+    let goalPatch: Partial<ThreadCard> = {};
+    if (t.card.goal?.status === "active") {
+      const pausedGoal = { ...t.card.goal, status: "paused" as const };
+      this.append(t, { type: "goal.updated", goal: pausedGoal });
+      goalPatch = { goal: pausedGoal };
+    }
+    this.queueHeldByThread.set(t.card.id, true);
+    this.bumpQueueRevision(t);
     // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
-    this.touch(t, { status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: "interrupted" } : {}) });
+    this.touch(t, { ...goalPatch, status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: "interrupted" } : {}) });
   }
   /** One stop_agents target (ClientFrame StopAgents rules). The demo has no native subagent stop; a thread target stops
    * only the run the client saw, then holds that child's queue like stop_thread. The demo's runs end at once, so it never

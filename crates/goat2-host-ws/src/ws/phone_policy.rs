@@ -242,6 +242,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListScheduledTasks { .. }
         | ClientFrame::ListBotProposals { .. }
         | ClientFrame::ListBotWork { .. }
+        | ClientFrame::ListQueued { .. }
         | ClientFrame::SurfaceIconUrl { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
         // A project script edit sets commands this machine runs: `settings:write` beside operate, as
@@ -272,6 +273,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ResolveRequest { .. }
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }
+        | ClientFrame::HoldQueue { .. }
+        | ClientFrame::CreateSideChat { .. }
+        | ClientFrame::PreCompactFork { .. }
         | ClientFrame::RetryThread { .. }
         | ClientFrame::ClearSession { machine: None, .. }
         | ClientFrame::ForkThread { .. }

@@ -1263,6 +1263,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
         req_id: "resume-after-cap".into(),
         client_request_id: "resume-after-cap".into(),
         thread_id: tid.clone(),
+        expected_queue_revision: None,
     })
     .await
     .unwrap();

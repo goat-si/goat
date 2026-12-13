@@ -216,6 +216,9 @@ impl Actor {
                         }
                     };
                     self.end_watches_and_bg_processes(false).await;
+                    if hold {
+                        self.auto_pause_goal_on_user_stop().await;
+                    }
                     if let Some(reply) = reply {
                         let _ = reply.send(Ok(stopped));
                     }
@@ -597,6 +600,29 @@ impl Actor {
                         self.apply_deferred_bot_switch().await;
                         self.maybe_start();
                     }
+                    let _ = reply.send(result);
+                }
+                Msg::HoldQueue {
+                    held,
+                    expected_queue_revision,
+                    reply,
+                } => {
+                    let result = match self.check_queue_cas(expected_queue_revision) {
+                        Err(refused) => Err(refused),
+                        Ok(()) if held => {
+                            self.set_held(true);
+                            Ok(())
+                        }
+                        Ok(()) => {
+                            let res = self.check_tui_free().await;
+                            if res.is_ok() {
+                                self.set_held(false);
+                                self.apply_deferred_bot_switch().await;
+                                self.maybe_start();
+                            }
+                            res
+                        }
+                    };
                     let _ = reply.send(result);
                 }
                 Msg::StartQueued(input_id, reply) => self.start_queued(input_id, reply).await,

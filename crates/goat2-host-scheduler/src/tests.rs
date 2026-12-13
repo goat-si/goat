@@ -1591,6 +1591,7 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
         machine: None,
         thread_id: bound_tid.clone(),
         input_id: task_b_input_id,
+        expected_queue_revision: None,
     })
     .await
     .unwrap();
@@ -1879,6 +1880,7 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
         machine: None,
         thread_id: bound_tid.clone(),
         input_id: in1,
+        expected_queue_revision: None,
     })
     .await
     .unwrap();
@@ -1900,6 +1902,7 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
         thread_id: bound_tid.clone(),
         input_id: in2,
         text: "Edited queued text".into(),
+        expected_queue_revision: None,
     })
     .await
     .unwrap();

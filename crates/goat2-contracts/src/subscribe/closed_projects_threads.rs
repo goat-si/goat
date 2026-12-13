@@ -240,6 +240,30 @@ closed_frame!(closed_goal_control, (String, String, ThreadId, crate::GoalControl
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, action: crate::GoalControlAction,
     #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.action, r.machine));
+closed_frame!(closed_hold_queue, (String, String, ThreadId, Option<crate::MachineRef>, Option<bool>, Option<u64>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] held: Option<bool>,
+    #[serde(default, with = "crate::serde_util::safe_u64_nonnull")] expected_queue_revision: Option<u64>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.held, r.expected_queue_revision));
+closed_frame!(closed_list_queued, (String, String, ThreadId, Option<crate::MachineRef>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine));
+closed_frame!(closed_create_side_chat, (String, String, ThreadId, Option<crate::MachineRef>, Option<String>, Option<String>, Option<ModelSelection>, Option<Vec<crate::ComposerContextRecord>>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] title: Option<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] prompt: Option<String>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] model_selection: Option<ModelSelection>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] context_records: Option<Vec<crate::ComposerContextRecord>>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.title, r.prompt, r.model_selection, r.context_records));
+closed_frame!(closed_pre_compact_fork, (String, String, ThreadId, Option<crate::MachineRef>, Option<bool>, Option<String>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] force: Option<bool>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] title: Option<String>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.machine, r.force, r.title));
 closed_frame!(closed_stop_agents, (String, String, ThreadId, Option<crate::MachineRef>, Vec<crate::StopAgentTarget>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId, #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>

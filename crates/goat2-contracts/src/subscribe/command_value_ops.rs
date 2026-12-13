@@ -632,6 +632,35 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::ThreadForceStopResult")]
             pub force_stop: Option<Box<crate::ThreadForceStopResult>>,
+            /// Result of queued-turn RPCs (`hold_queue`, `list_queued`, `edit_queued`,
+            /// `cancel_queued`, `reorder_queued`, `resume_queue`): queue items, hold flag, and
+            /// monotonic `queueRevision`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadQueueSnapshot")]
+            pub queue_state: Option<Box<crate::ThreadQueueSnapshot>>,
+            /// Result of `create_side_chat` / `thread.side_chat.create`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::ThreadSideChatCreateResult")]
+            pub side_chat: Option<Box<crate::ThreadSideChatCreateResult>>,
+            /// Result of `pre_compact_fork` / `thread.pre_compact_fork`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::PreCompactForkResult")]
+            pub pre_compact_fork: Option<Box<crate::PreCompactForkResult>>,
         }
     };
 }

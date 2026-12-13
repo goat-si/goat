@@ -61,6 +61,8 @@ import { useMainComposerBridge } from "./useMainComposerBridge.tsx";
 import { insertDroppedThreadContext, summarizeContext } from "./threadColumnHelpers.ts";
 import { NewChatOpenTerminal } from "../../mux/NewChatOpenTerminal.tsx";
 import { useComposerPromptSuggestion } from "../../composer/useComposerPromptSuggestion.ts";
+import { usePreCompactForkControl } from "../../composer/useQueueControl.ts";
+import { buildListQueuedCommand, isQueueRevisionMismatch, withExpectedQueueRevision } from "@goat2/client/queue-rpc";
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
@@ -424,8 +426,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   ) => {
     if (editing && card) {
       // P3-D: a queued message's line comments stay with it (they were set aside while its text was edited).
-      const r = await run({ type: "edit_queued", threadId: card.id, ...threadMachine, inputId: editing, text: lineComments.join(text, editingBlocks) });
+      const editFrame = withExpectedQueueRevision(
+        { type: "edit_queued" as const, threadId: card.id, ...threadMachine, inputId: editing, text: lineComments.join(text, editingBlocks) },
+        card.queueRevision,
+      );
+      const r = await run(editFrame);
       if (r.ok && mounted.current) { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }
+      else if (isQueueRevisionMismatch(r.error)) {
+        void run(buildListQueuedCommand({ threadId: card.id, machine: card.machine }));
+        if (mounted.current) setError(webT("composer.queued.revisionConflict", undefined, locale));
+      }
       return;
     }
     // Pasted text going inline (failed or no upload) must fit the host's message limit with everything appended to it:
@@ -512,6 +522,12 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     setError(remoteQueueReason);
     return { type: "command_result", reqId: "", ok: false, error: { code: "failed_precondition", reason: "remote_unsupported", message: remoteQueueReason, retryable: false } };
   };
+  const preCompactFork = usePreCompactForkControl({
+    card,
+    run,
+    onOpenThread: onOpenThreadKey ?? onStarted,
+    disabled: Boolean(remoteLocked || fenced),
+  });
   const queuedBanner =
     queued.length > 0 && card ? (
       <QueuedMessages
@@ -521,6 +537,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         machine={card.machine}
         running={running}
         canPromoteToSteer={card.canPromoteToSteer}
+        queueHeld={card.queueHeld}
+        queueRevision={card.queueRevision}
         run={queueRun}
         editingInputId={editing}
         onCancelEdit={() => {
@@ -844,7 +862,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: !keepsSideDraft && uploads.available, onRetryPasteUpload: uploads.retry } : {})} /></>}
-          picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
+          picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} preCompactionRecommended={card?.preCompactionRecommended} onPreCompactFork={preCompactFork.onPreCompactFork} preCompactForkBusy={preCompactFork.preCompactForkBusy} preCompactForkError={preCompactFork.preCompactForkError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
             {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></div>}
           voice={{ scopeKey: draftThreadId ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           runtimeMode={runtimeMode} onRuntimeModeChange={remoteLocked || openingThread ? null : changeRuntimeMode}

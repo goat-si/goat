@@ -39,6 +39,7 @@ pub(super) fn msg_part(msg: &Msg) -> u8 {
         | Msg::TuiReleased
         | Msg::OpenTui(..)
         | Msg::ResumeQueue(..)
+        | Msg::HoldQueue { .. }
         | Msg::StartQueued(..)
         | Msg::Queue(..)
         | Msg::Promote(..)

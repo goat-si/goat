@@ -94,6 +94,10 @@ pub fn execute_part(frame: &Command) -> u8 {
         Command::CancelQueued { .. }
         | Command::ChangeThread { .. }
         | Command::EditQueued { .. }
+        | Command::HoldQueue { .. }
+        | Command::ListQueued { .. }
+        | Command::CreateSideChat { .. }
+        | Command::PreCompactFork { .. }
         | Command::PromoteToSteer { .. }
         | Command::RenameThread { .. }
         | Command::ReorderQueued { .. } => 5,

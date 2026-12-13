@@ -2166,7 +2166,7 @@
       "type": "string"
     },
     "GoalControlAction": {
-      "description": "Non-chat 1-click thread goal control action (ChatGPT.app parity: `thread/goal/set` and\n`thread/goal/clear` without injecting chat messages).",
+      "description": "Non-chat 1-click thread goal control action (`thread/goal/set` and\n`thread/goal/clear` without injecting chat messages).",
       "enum": [
         "resume",
         "pause",
@@ -15519,7 +15519,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Direct non-chat 1-click control of a thread's native provider goal (ChatGPT.app parity:\n`thread/goal/set { origin: \"user\", status: \"active\" | \"paused\" }` and\n`thread/goal/clear { origin: \"user\" }`). Never injects a user chat message, never sends\nan empty `turn/start`, and never writes a synthetic assistant turn.",
+      "description": "Direct non-chat 1-click control of a thread's native provider goal\n(`thread/goal/set { origin: \"user\", status: \"active\" | \"paused\" }` and\n`thread/goal/clear { origin: \"user\" }`). Never injects a user chat message, never sends\nan empty `turn/start`, and never writes a synthetic assistant turn.",
       "properties": {
         "action": {
           "$ref": "#/$defs/GoalControlAction"
@@ -15605,6 +15605,13 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "expectedQueueRevision": {
+          "description": "Optional optimistic CAS revision (`queueRevision`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "machine": {
           "$ref": "#/$defs/ClosedMachineRef",
@@ -17057,6 +17064,13 @@
           "minLength": 1,
           "type": "string"
         },
+        "expectedQueueRevision": {
+          "description": "Optional optimistic CAS revision (`queueRevision`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
@@ -17098,6 +17112,13 @@
           "minLength": 1,
           "type": "string"
         },
+        "expectedQueueRevision": {
+          "description": "Optional optimistic CAS revision (`queueRevision`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "inputId": {
           "$ref": "#/$defs/InputId"
         },
@@ -17134,6 +17155,13 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "expectedQueueRevision": {
+          "description": "Optional optimistic CAS revision (`queueRevision`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "inputIds": {
           "items": {
@@ -20912,6 +20940,170 @@
         "cwd",
         "issue",
         "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Hold (pause) or release a thread's queued inputs with optional `expectedQueueRevision` CAS.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "expectedQueueRevision": {
+          "description": "Optimistic CAS revision from the caller's latest queue snapshot.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "held": {
+          "description": "`true` (default when omitted) holds the queue; `false` releases the hold.",
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "hold_queue",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Read the current ordered queue, hold flag, and monotonic `queueRevision` for a thread.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "list_queued",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Create a side chat beside a parent thread (`thread.side_chat.create`).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "contextRecords": {
+          "items": {
+            "$ref": "#/$defs/ComposerContextRecord"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "modelSelection": {
+          "$ref": "#/$defs/ModelSelection"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "const": "create_side_chat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Fork a thread into a clean context seeded with a 9-section structured checkpoint\nsummary once context usage reaches the 65% pre-compaction threshold (or `force: true`).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pre_compact_fork",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
       ],
       "type": "object"
     }

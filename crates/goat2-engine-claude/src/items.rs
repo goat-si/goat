@@ -591,6 +591,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "thread.diff",
     "thread.lifecycle_receipt",
     "thread.list",
+    "thread.queue.list",
     "thread.read",
     "thread.replies_inbox",
     "thread.search",

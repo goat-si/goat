@@ -625,18 +625,119 @@ pub(super) async fn execute_5(
             thread_id,
             input_id,
             text,
+            expected_queue_revision,
             ..
-        } => queue(host, &thread_id, QueueEdit::Edit { input_id, text }).await,
+        } => {
+            queue(
+                host,
+                &thread_id,
+                QueueEdit::Edit {
+                    input_id,
+                    text,
+                    expected_queue_revision,
+                },
+            )
+            .await
+        }
         Command::CancelQueued {
             thread_id,
             input_id,
+            expected_queue_revision,
             ..
-        } => queue(host, &thread_id, QueueEdit::Cancel { input_id }).await,
+        } => {
+            queue(
+                host,
+                &thread_id,
+                QueueEdit::Cancel {
+                    input_id,
+                    expected_queue_revision,
+                },
+            )
+            .await
+        }
         Command::ReorderQueued {
             thread_id,
             input_ids,
+            expected_queue_revision,
             ..
-        } => queue(host, &thread_id, QueueEdit::Reorder { input_ids }).await,
+        } => {
+            queue(
+                host,
+                &thread_id,
+                QueueEdit::Reorder {
+                    input_ids,
+                    expected_queue_revision,
+                },
+            )
+            .await
+        }
+        Command::HoldQueue {
+            thread_id,
+            held,
+            expected_queue_revision,
+            ..
+        } => {
+            let held = held.unwrap_or(true);
+            if !held
+                && crate::bot::registry::bot_of_thread(host, &thread_id)
+                    .is_some_and(|b| b.archived_at.is_some())
+            {
+                return Err(command_error(
+                    Reason::NotAllowed,
+                    "this bot is archived; restore it before resuming its queue",
+                )
+                .into());
+            }
+            ask(host, &thread_id, |reply| Msg::HoldQueue {
+                held,
+                expected_queue_revision,
+                reply,
+            })
+            .await?;
+            Ok(queue_command_value(host, &thread_id))
+        }
+        Command::ListQueued { thread_id, .. } => {
+            if store.card(&thread_id).is_none() {
+                return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
+            }
+            Ok(queue_command_value(host, &thread_id))
+        }
+        Command::CreateSideChat {
+            thread_id,
+            title,
+            prompt,
+            model_selection,
+            context_records,
+            client_request_id,
+            ..
+        } => {
+            execute_create_side_chat(
+                host,
+                thread_id,
+                title,
+                prompt,
+                model_selection,
+                context_records.unwrap_or_default(),
+                client_request_id,
+            )
+            .await
+        }
+        Command::PreCompactFork {
+            thread_id,
+            title,
+            force,
+            client_request_id,
+            ..
+        } => {
+            execute_pre_compact_fork(
+                host,
+                thread_id,
+                title,
+                force.unwrap_or(false),
+                client_request_id,
+            )
+            .await
+        }
         Command::PromoteToSteer {
             thread_id,
             input_id,
