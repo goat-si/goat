@@ -1,12 +1,12 @@
-// P15: a desktop thread popout window's page. The desktop app opens /popout/thread/<id> in its own window
-// (apps/desktop/src/window/threadPopoutWindow.ts); main.tsx loads this module only for that address, in its own chunk.
-// One thread with compact chrome: the breadcrumb, a status pill, the timeline and composer (ThreadColumn, as the split
-// pane draws it) and "Dock back to main window". None of the workspace's app-wide effects run here (notifications, the
-// tray feed, deep links, the persisted UI state): the main window keeps them, so a popout never shows a notification
-// twice or moves the main window's place.
-import type { ReactNode } from "react";
+// P15 + standalone surface popouts: route entry for /popout/thread/<id>[?surface=file|diff|terminal&...].
+// main.tsx loads this module only for /popout/thread/* in its own lazy chunk. Plain thread popouts draw one
+// thread with compact chrome; surface popouts lazy-load SurfacePopoutViews for dedicated File, Diff, and
+// Terminal windows. None of the main workspace's app-wide effects run here (notifications, tray feed, deep
+// links, persisted workspace layout).
+import { lazy, Suspense } from "react";
 import { WithProviders } from "../app/AppRoot.tsx";
 import { MinimizeIcon } from "../components/solar";
+import { threadPopoutRefOfKey, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
 import type { DesktopThreadPopoutRef } from "../env.d.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
@@ -19,21 +19,39 @@ import { ThreadHeaderBreadcrumb } from "../surfaces.threads.ts";
 import { useThreadFindShortcut } from "../threads/threadFindShortcut.ts";
 import { ThreadColumn } from "../threads/ThreadMode.tsx";
 import { threadProjectLabel } from "../threads/threadProject.ts";
-import { threadPopoutRefOfKey, threadPopoutsBridge } from "../desktop/threadPopouts.ts";
-import { parseThreadPopoutLocation } from "./threadPopoutLocation.ts";
+import { PopoutWindowFrame, SurfacePopoutState } from "./SurfacePopoutChrome.tsx";
+import { parsePopoutLocation, type PopoutSurfaceKind } from "./threadPopoutLocation.ts";
 
-/** The macOS traffic lights sit at x 16 in a 40px title bar (apps/desktop DesktopWindowAppearance.ts): content starts after them. */
-const MAC_TITLEBAR_INSET = 84;
+const SurfacePopoutViews = lazy(() =>
+  import("./SurfacePopoutViews.tsx").then((m) => ({ default: m.SurfacePopoutViews })),
+);
 
-export function ThreadPopoutRoute() {
-  const ref = parseThreadPopoutLocation(location.pathname, location.search);
+export interface ThreadPopoutRouteProps {
+  /** Optional location override for isolated browser tests. */
+  readonly locationOverride?: { readonly pathname: string; readonly search: string };
+}
+
+export function ThreadPopoutRoute({ locationOverride }: ThreadPopoutRouteProps = {}) {
+  const pathname = locationOverride?.pathname ?? location.pathname;
+  const search = locationOverride?.search ?? location.search;
+  const target = parsePopoutLocation(pathname, search);
   return (
     <V1TooltipProvider delay={120} closeDelay={0} timeout={400}>
       <V1I18n>
         <div data-host-shell="">
           <div data-host-app="">
             <WithProviders>
-              <V1AppRootOverlay>{ref ? <ThreadPopout popout={ref} /> : <PopoutMessage kind="unavailable" />}</V1AppRootOverlay>
+              <V1AppRootOverlay>
+                {target === null ? (
+                  <PopoutMessage kind="unavailable" onClose={() => window.close()} />
+                ) : target.kind === "surface" ? (
+                  <Suspense fallback={<SurfacePopoutLoadingFrame surface={target.surface} />}>
+                    <SurfacePopoutViews popout={target} />
+                  </Suspense>
+                ) : (
+                  <ThreadPopout popout={{ threadId: target.threadId, machineId: target.machineId }} />
+                )}
+              </V1AppRootOverlay>
             </WithProviders>
           </div>
         </div>
@@ -42,8 +60,22 @@ export function ThreadPopoutRoute() {
   );
 }
 
+function SurfacePopoutLoadingFrame({ surface }: { readonly surface: PopoutSurfaceKind }) {
+  return (
+    <PopoutWindowFrame surface={surface} header={null}>
+      <SurfacePopoutState kind="loading" surface={surface} />
+    </PopoutWindowFrame>
+  );
+}
+
 type PopoutStatus = "running" | "queued" | "needsYou" | "failed" | "idle";
-const STATUS_OF: Readonly<Record<string, PopoutStatus>> = { running: "running", queued: "queued", needs_you: "needsYou", failed: "failed", idle: "idle" };
+const STATUS_OF: Readonly<Record<string, PopoutStatus>> = {
+  running: "running",
+  queued: "queued",
+  needs_you: "needsYou",
+  failed: "failed",
+  idle: "idle",
+};
 // FE-COLOR-RESTRAINT-01 (DESIGN.md): needs-you is the one live signal colour; failed and the rest stay neutral ink.
 const STATUS_DOT: Readonly<Record<PopoutStatus, string>> = {
   running: "var(--fg-primary)",
@@ -62,7 +94,8 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
   const refused = useHostSelector((s) => Boolean(s.accessRefused), Object.is);
   const card: ThreadCard | undefined = cards[key];
   const sideChatOf = card?.sideChatOf ? cards[threadKey(card.sideChatOf, card.machine)] : undefined;
-  const unavailable = card === undefined || Boolean(card.archivedAt) || (Boolean(card.sideChatOf) && sideChatOf === undefined);
+  const unavailable =
+    card === undefined || Boolean(card.archivedAt) || (Boolean(card.sideChatOf) && sideChatOf === undefined);
   const { projects } = useHostProjects();
   const bridge = threadPopoutsBridge();
   const title = card?.title || t("popout.windowTitle");
@@ -78,7 +111,7 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
   };
   const status = card ? (STATUS_OF[card.status] ?? "idle") : null;
   return (
-    <PopoutFrame
+    <PopoutWindowFrame
       header={
         <>
           {/* The window's title (Window menu, task switcher) is the thread's: React hoists it into the document head. */}
@@ -87,15 +120,42 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
             {card ? <ThreadHeaderBreadcrumb project={threadProjectLabel(card, projects)} title={title} /> : null}
           </div>
           {status ? (
-            <span data-thread-popout-status={status} style={{ alignItems: "center", border: "1px solid var(--border-subtle)", borderRadius: 999, color: "var(--fg-secondary)", display: "inline-flex", flexShrink: 0, fontSize: 11.5, fontWeight: 500, gap: 6, height: 22, lineHeight: "16px", padding: "0 8px", whiteSpace: "nowrap" }}>
-              <span aria-hidden="true" style={{ backgroundColor: STATUS_DOT[status], borderRadius: 999, height: 6, width: 6 }} />
+            <span
+              data-thread-popout-status={status}
+              style={{
+                alignItems: "center",
+                border: "1px solid var(--border-subtle)",
+                borderRadius: 999,
+                color: "var(--fg-secondary)",
+                display: "inline-flex",
+                flexShrink: 0,
+                fontSize: 11.5,
+                fontWeight: 500,
+                gap: 6,
+                height: 22,
+                lineHeight: "16px",
+                padding: "0 8px",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <span
+                aria-hidden="true"
+                style={{ backgroundColor: STATUS_DOT[status], borderRadius: 999, height: 6, width: 6 }}
+              />
               {t(("popout.status." + status) as "popout.status.idle")}
             </span>
           ) : null}
           {dock ? (
             // An icon like the main header's Pop out thread, so the thread's title keeps the room in a narrow window.
             <HintTooltip label={t("popout.dock")}>
-              <button type="button" className="goat2-btn goat2-btn--icon" data-thread-popout-dock="" aria-label={t("popout.dock")} onClick={dock} style={{ flexShrink: 0 }}>
+              <button
+                type="button"
+                className="goat2-btn goat2-btn--icon"
+                data-thread-popout-dock=""
+                aria-label={t("popout.dock")}
+                onClick={dock}
+                style={{ flexShrink: 0 }}
+              >
                 <MinimizeIcon aria-hidden="true" size={16} />
               </button>
             </HintTooltip>
@@ -106,35 +166,52 @@ function ThreadPopout({ popout }: { readonly popout: DesktopThreadPopoutRef }) {
       {refused ? (
         <PopoutMessage kind="refused" />
       ) : card && !unavailable ? (
-        <ThreadColumn key={key} card={card} cards={cards} onStarted={showIdInMain} onOpenThreadKey={showKeyInMain} {...(sideChatOf ? { sideChatOf } : {})} />
+        <ThreadColumn
+          key={key}
+          card={card}
+          cards={cards}
+          onStarted={showIdInMain}
+          onOpenThreadKey={showKeyInMain}
+          {...(sideChatOf ? { sideChatOf } : {})}
+        />
       ) : !caughtUp ? (
         <PopoutMessage kind="loading" />
       ) : (
         <PopoutMessage kind="unavailable" onClose={() => window.close()} />
       )}
-    </PopoutFrame>
+    </PopoutWindowFrame>
   );
 }
 
-function PopoutFrame({ header, children }: { readonly header: ReactNode; readonly children: ReactNode }) {
-  const platform = threadPopoutsBridge() ? window.goat2Desktop?.platform : undefined;
-  return (
-    <div data-desktop={platform !== undefined ? "" : undefined} data-thread-popout="" style={{ backgroundColor: "var(--surface-shell)", color: "var(--fg-primary)", display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      <div data-topbar="" data-chat-header="" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 8, height: 40, paddingLeft: platform === "darwin" ? MAC_TITLEBAR_INSET : "max(16px, calc(var(--workspace-native-controls-left-inset, 0px) + 8px))", paddingRight: "max(12px, var(--workspace-native-controls-inset, 0px))" }}>
-        {header}
-      </div>
-      <div data-main-well="" style={{ backgroundColor: "var(--surface-well)", borderTop: "1px solid var(--well-rim)", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflow: "clip" }}>
-        {children}
-      </div>
-    </div>
-  );
-}
-
-function PopoutMessage({ kind, onClose }: { readonly kind: "loading" | "unavailable" | "refused"; readonly onClose?: () => void }) {
+function PopoutMessage({
+  kind,
+  onClose,
+}: {
+  readonly kind: "loading" | "unavailable" | "refused";
+  readonly onClose?: () => void;
+}) {
   const t = useWebT();
   return (
-    <div role="status" data-thread-popout-state={kind} style={{ alignItems: "center", color: "var(--fg-muted)", display: "flex", flex: 1, flexDirection: "column", fontSize: 13, gap: 12, justifyContent: "center", lineHeight: "18px", padding: 24, textAlign: "center" }}>
-      <p style={{ margin: 0, maxWidth: 360 }}>{t(kind === "loading" ? "popout.loading" : kind === "refused" ? "popout.refused" : "popout.unavailable")}</p>
+    <div
+      role="status"
+      data-thread-popout-state={kind}
+      style={{
+        alignItems: "center",
+        color: "var(--fg-muted)",
+        display: "flex",
+        flex: 1,
+        flexDirection: "column",
+        fontSize: 13,
+        gap: 12,
+        justifyContent: "center",
+        lineHeight: "18px",
+        padding: 24,
+        textAlign: "center",
+      }}
+    >
+      <p style={{ margin: 0, maxWidth: 360 }}>
+        {t(kind === "loading" ? "popout.loading" : kind === "refused" ? "popout.refused" : "popout.unavailable")}
+      </p>
       {onClose ? (
         <button type="button" className="goat2-btn goat2-btn--sm" onClick={onClose}>
           {t("popout.closeWindow")}

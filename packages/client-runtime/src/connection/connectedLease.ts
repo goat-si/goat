@@ -30,6 +30,13 @@ const QUIET_RESUME_NANOS = BigInt(QUIET_RESUME_MS) * 1_000_000n;
  * in background never answers, and waiting for the keepalive ping would take tens of seconds.
  */
 export const RESUME_PROBE_GRACE_MS = 150;
+/**
+ * How long a resumed Pen socket may stay silent on a wake (a return to the foreground, a network change) before it
+ * counts as dead. iOS and Android kill sockets in suspension without a close event; a live socket answers its
+ * in-band probe within a round trip. Without this cap a race whose replacement dial failed waited out the route's
+ * whole probe budget (15 s on a relay path) before the lease ended and the supervisor redialed.
+ */
+export const RESUME_SILENT_CUTOVER_MS = 2_000;
 const REPLACEMENT_OPEN_TIMEOUT = "15 seconds";
 /**
  * The Pen upgrade probe. A live Pen session a relay carries dials one more session beside it, with the
@@ -159,6 +166,13 @@ export function makeConnectedLeaseMonitor<
       return undefined;
     return route === "loopback" || route === "lan" ? "3 seconds" : "15 seconds";
   };
+  /**
+   * A wake race (foreground return, network change) waits for a silent old socket on its own at most
+   * RESUME_SILENT_CUTOVER_MS from the race's start: after a suspension it is usually dead, and a replacement that
+   * failed (or could not be dialed) must not leave the lease waiting out the route's probe budget. While a
+   * replacement still dials, the old socket keeps its full budget, so a live but slow one can still win.
+   */
+  const wakeSilentCutover = Duration.millis(RESUME_SILENT_CUTOVER_MS);
   const checkReplacement = Effect.fn("EnvironmentSupervisor.checkReplacement")(function* (
     lease: ConnectionDriver.EnvironmentConnectionLease,
     event: { readonly at: bigint; readonly frames: number },
@@ -196,9 +210,11 @@ export function makeConnectedLeaseMonitor<
   const resumeRace = Effect.fnUntraced(function* (
     lease: ConnectionDriver.EnvironmentConnectionLease,
     probeTimeout: Duration.Input,
+    silentCutover?: Duration.Duration,
   ) {
     const settle = (result: ProbeResult): ResumeRaceOutcome =>
       result === "answered" ? "kept" : result === "failed" ? "closing" : "dead";
+    const startedAt = yield* Clock.monotonicTimeNanos;
     const oldProbe = yield* Effect.forkChild(
       lease.session.probe.pipe(
         Effect.exit,
@@ -212,13 +228,21 @@ export function makeConnectedLeaseMonitor<
       Effect.timeoutOption(Duration.millis(RESUME_PROBE_GRACE_MS)),
     );
     if (Option.isSome(early)) return settle(early.value);
+    /** The old probe's result, waited for no longer than the wake cutover (counted from the race's start). */
+    const joinOldAlone = Effect.gen(function* () {
+      if (silentCutover === undefined) return yield* Fiber.join(oldProbe);
+      const elapsed = Duration.nanos((yield* Clock.monotonicTimeNanos) - startedAt);
+      const remaining = Duration.max(Duration.subtract(silentCutover, elapsed), Duration.zero);
+      const result = yield* Fiber.join(oldProbe).pipe(Effect.timeoutOption(remaining));
+      return Option.getOrElse(result, (): ProbeResult => "silent");
+    });
     const openReplacement = lease.openReplacement;
     if (
       openReplacement === undefined ||
       adoptReplacement === undefined ||
       (yield* currentNetwork) === "offline"
     ) {
-      return settle(yield* Fiber.join(oldProbe));
+      return settle(yield* joinOldAlone);
     }
     let handedOff = false;
     return yield* Effect.acquireUseRelease(
@@ -264,7 +288,7 @@ export function makeConnectedLeaseMonitor<
               );
               return "replaced" as ResumeRaceOutcome;
             }
-            return settle(oldResult ?? (yield* Fiber.join(oldProbe)));
+            return settle(oldResult ?? (yield* joinOldAlone));
           }
         }),
       (scope, exit) => (handedOff ? Effect.void : Scope.close(scope, exit)),
@@ -388,6 +412,8 @@ export function makeConnectedLeaseMonitor<
     let replacement: Fiber.Fiber<boolean> | undefined;
     let replacementFrames: number | undefined;
     let race: Fiber.Fiber<ResumeRaceOutcome> | undefined;
+    /** The race in flight was started by a wake (foreground return, network change), not by an unanswered request. */
+    let raceIsWake = false;
     const openUpgrade = lease.openUpgrade;
     const upgradable = penPath === "relay" && openUpgrade !== undefined && adoptReplacement !== undefined;
     const upgradeDue = yield* Queue.sliding<void>(1);
@@ -534,6 +560,7 @@ export function makeConnectedLeaseMonitor<
             }
             yield* Ref.set(probeUnanswered, true);
             race = yield* Effect.forkChild(resumeRace(lease, unansweredProbeTimeout));
+            raceIsWake = false;
           }
           continue;
         }
@@ -639,6 +666,20 @@ export function makeConnectedLeaseMonitor<
       const timeout =
         active && offlineProbe === undefined ? probeTimeoutFor(next, routeKind) : undefined;
       if (active && startsResumeRace(next) && (yield* currentNetwork) !== "offline") {
+        // A race already dialing may be dialing the path that just went away (a roam while the phone slept: the
+        // foreground return starts the race, the network change lands a moment later), or be a request race without
+        // the wake cutover. Restart it on the current path instead of waiting out its replacement's open timeout.
+        const networkMoved =
+          (next._tag === "NetworkChanged" && next.network === "online") ||
+          (next._tag === "Wakeup" && next.reason === "network-changed");
+        if (race !== undefined && (networkMoved || !raceIsWake)) {
+          const stopped = race;
+          race = undefined;
+          yield* Fiber.interrupt(stopped);
+          const exit = yield* Fiber.await(stopped);
+          // A replacement already handed off is adopted; one not handed off closed with the race's scope.
+          if (Exit.isSuccess(exit) && exit.value === "replaced") return true;
+        }
         if (race === undefined) {
           if (yield* stopUpgrade) return true;
           if (probe) {
@@ -646,7 +687,8 @@ export function makeConnectedLeaseMonitor<
             probe = undefined;
           }
           yield* Ref.set(probeUnanswered, true);
-          race = yield* Effect.forkChild(resumeRace(lease, timeout ?? "15 seconds"));
+          race = yield* Effect.forkChild(resumeRace(lease, timeout ?? "15 seconds", wakeSilentCutover));
+          raceIsWake = true;
         }
         continue;
       }

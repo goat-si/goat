@@ -1,16 +1,11 @@
-import { createContext, use, type ComponentProps } from "react";
+import { use, type ComponentProps } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../../components/ui/AppText";
 import { ListSection } from "../../../components/ui/ListSection";
+import { SettingsSidebarContext } from "./SettingsSidebarContext";
 
-/**
- * Set while the Settings list is a split view's sidebar, naming the page open beside it. Like the
- * system Settings app, the sidebar lists plain rows and highlights that page instead of cards.
- */
-export const SettingsSidebarContext = createContext<{ readonly selected: string | null } | null>(
-  null,
-);
+export { SettingsSidebarContext };
 
 export function SettingsSection(props: ComponentProps<typeof ListSection>) {
   if (!use(SettingsSidebarContext)) return <ListSection {...props} />;

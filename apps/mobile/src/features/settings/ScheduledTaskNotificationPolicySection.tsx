@@ -1,12 +1,8 @@
 import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
 import { SelectRow } from "./ScheduledTaskFormFields";
 import { offersImportantUpdates, type ScheduledTaskDraft } from "./scheduledTaskDraft";
 
-const choices = [
-  { id: "all_runs", title: "All runs" },
-  { id: "failed_runs_only", title: "Failed runs only" },
-  { id: "important_updates", title: "Important updates" },
-];
 export function ScheduledTaskNotificationPolicySection({
   draft,
   threadModes,
@@ -19,12 +15,18 @@ export function ScheduledTaskNotificationPolicySection({
   /** A chosen policy replaces the reset notice. */
   onChange: (draft: ScheduledTaskDraft) => void;
 }) {
+  const gt = useSafeGT();
+  const choices = [
+    { id: "all_runs", title: gt("All runs") },
+    { id: "failed_runs_only", title: gt("Failed runs only") },
+    { id: "important_updates", title: gt("Important updates") },
+  ];
   const label = choices.find((c) => c.id === draft.notificationPolicy)?.title;
   return (
     <>
       <SelectRow
-        label="Notifications"
-        value={label ?? "Unsupported policy (kept)"}
+        label={gt("Notifications")}
+        value={label ?? gt("Unsupported policy (kept)")}
         borderTop
         actions={
           disabled
@@ -41,12 +43,16 @@ export function ScheduledTaskNotificationPolicySection({
       />
       {draft.notificationPolicyReset ? (
         <Text className="px-4 pb-3 text-sm text-foreground-muted">
-          Notifications changed to All runs because Important updates requires an existing thread.
+          {gt(
+            "Notifications changed to All runs because Important updates requires an existing thread.",
+          )}
         </Text>
       ) : null}
       {label === undefined ? (
         <Text className="px-4 pb-3 text-sm text-foreground-muted">
-          This environment uses a newer policy. It stays saved unless you choose another option.
+          {gt(
+            "This environment uses a newer policy. It stays saved unless you choose another option.",
+          )}
         </Text>
       ) : null}
     </>

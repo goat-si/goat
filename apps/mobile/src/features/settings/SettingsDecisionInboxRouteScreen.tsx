@@ -19,6 +19,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useGT } from "../../i18n/I18nProvider";
 import { useFormattingLocale, type SafeGTFn } from "../../i18n/safeGT";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 
 function decisionStatusLabel(status: DecisionItem["status"], gt: SafeGTFn): string {
   switch (status) {
@@ -30,6 +31,30 @@ function decisionStatusLabel(status: DecisionItem["status"], gt: SafeGTFn): stri
       return gt("Expired");
     case "withdrawn":
       return gt("Withdrawn");
+  }
+}
+
+function decisionProfileLabel(profile: string, gt: SafeGTFn): string {
+  switch (profile.trim().toLowerCase()) {
+    case "owner":
+      return gt("Owner");
+    case "worker":
+      return gt("Worker");
+    case "operator":
+      return gt("Operator");
+    case "reviewer":
+      return gt("Reviewer");
+    case "admin":
+      return gt("Admin");
+    case "member":
+      return gt("Member");
+    case "maintainer":
+      return gt("Maintainer");
+    case "readonly":
+    case "read-only":
+      return gt("Read-only");
+    default:
+      return gt("Answer as: {profile}", { profile });
   }
 }
 
@@ -115,7 +140,7 @@ function EnvironmentDecisions({
         <Button label={gt("Refresh")} disabled={query.isPending} onPress={query.refresh} />
         {query.error ? (
           <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
-            {query.error}
+            {formatSettingsError(query.error, gt("Could not load decisions. Try Refresh."))}
           </Text>
         ) : null}
         {query.data?.unavailableHosts.map((failure) => (
@@ -128,13 +153,28 @@ function EnvironmentDecisions({
           </Text>
         ))}
         {!query.data ? (
-          <Text className="text-base text-foreground-muted">
-            {query.error ? gt("Could not load decisions. Try Refresh.") : gt("Loading decisions…")}
-          </Text>
+          query.error ? (
+            <Text className="text-base text-foreground-muted">
+              {gt("Could not load decisions. Try Refresh.")}
+            </Text>
+          ) : (
+            <View className="gap-2.5 py-1" accessibilityState={{ busy: true }}>
+              <View className="h-3.5 w-2/5 rounded-full bg-subtle" />
+              <View className="h-3 w-3/4 rounded-full bg-subtle" />
+              <Text className="text-sm text-foreground-muted">{gt("Loading decisions…")}</Text>
+            </View>
+          )
         ) : query.data.items.length === 0 ? (
-          <Text className="text-base text-foreground-muted">
-            {includeClosed ? gt("No decisions yet.") : gt("No open decisions.")}
-          </Text>
+          <View className="gap-1 py-1">
+            <Text className="text-base font-goat-medium text-foreground">
+              {includeClosed ? gt("No decisions yet.") : gt("No open decisions.")}
+            </Text>
+            <Text className="text-sm text-foreground-muted">
+              {includeClosed
+                ? gt("Decisions requested by agents on this machine will appear here.")
+                : gt("When an agent needs a choice or approval, it appears here and in the Inbox tab.")}
+            </Text>
+          </View>
         ) : (
           query.data.items.map((item) => (
             <View
@@ -148,7 +188,7 @@ function EnvironmentDecisions({
               <Text className="text-lg font-goat-medium text-foreground">{item.title}</Text>
               <Text className="text-sm text-foreground-muted">{item.context}</Text>
               <Text className="text-sm text-foreground-muted">
-                {decisionStatusLabel(item.status, gt)} · {item.requiredProfile}
+                {decisionStatusLabel(item.status, gt)} · {decisionProfileLabel(item.requiredProfile, gt)}
                 {item.humanRequired ? ` · ${gt("Human response required")}` : ""}
                 {item.from.host ? ` · ${item.from.host}` : ""}
               </Text>

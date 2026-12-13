@@ -47,8 +47,7 @@ export function SettingsClientStorageRouteScreen() {
 
   const confirmClearEnvironment = (environment: EnvironmentClientCacheSummary) => {
     const label =
-      savedConnectionsById[environment.environmentId]?.environmentLabel ??
-      environment.environmentId;
+      savedConnectionsById[environment.environmentId]?.environmentLabel ?? gt("Saved machine");
     Dialog.confirm({
       title: gt("Clear cache for {label}?", { label }),
       message: gt(
@@ -113,7 +112,7 @@ export function SettingsClientStorageRouteScreen() {
                 environment={environment}
                 environmentLabel={
                   savedConnectionsById[environment.environmentId]?.environmentLabel ??
-                  environment.environmentId
+                  gt("Saved machine")
                 }
                 machine={resolveEnvironmentMachineKind(
                   serverConfigs.get(environment.environmentId) ?? null,

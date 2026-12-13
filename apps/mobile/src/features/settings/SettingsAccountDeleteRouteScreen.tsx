@@ -8,7 +8,52 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { useSafeGT } from "../../i18n/safeGT";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
+import { formatSettingsError } from "./components/settingsErrorCopy";
+
+function deletionStepLabel(step: string, gt: SafeGTFn): string {
+  switch (step) {
+    case "cloud_account":
+    case "delete_cloud_account":
+    case "remote_delete":
+      return gt("Cloud account");
+    case "relay":
+    case "relay_revoke":
+    case "revoke_relay":
+      return gt("Relay access");
+    case "push_tokens":
+    case "revoke_push_tokens":
+      return gt("Push tokens");
+    case "mesh_unbind":
+    case "unbind_mesh":
+      return gt("Mesh binding");
+    case "local_logout":
+    case "sign_out":
+      return gt("Local session");
+    default:
+      return step.replace(/[_-]+/g, " ");
+  }
+}
+
+function deletionStepStatusLabel(status: string, gt: SafeGTFn): string {
+  switch (status) {
+    case "ok":
+    case "done":
+    case "completed":
+    case "succeeded":
+      return gt("Done");
+    case "skipped":
+      return gt("Skipped");
+    case "pending":
+    case "in_progress":
+      return gt("In progress");
+    case "failed":
+    case "error":
+      return gt("Failed");
+    default:
+      return status.replace(/[_-]+/g, " ");
+  }
+}
 import { useEnvironments } from "../../state/environments";
 import { isGoat2PenTarget } from "./SettingsRouteScreen.logic";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -132,11 +177,7 @@ export function SettingsAccountDeleteRouteScreen() {
     }
     if (!mountedRef.current) return;
     if (outcome === null) {
-      setError(
-        requestError instanceof Error
-          ? requestError.message
-          : gt("Could not reach your paired computer."),
-      );
+      setError(formatSettingsError(requestError, gt("Could not reach your paired computer.")));
       setBusy(false);
       return;
     }
@@ -173,7 +214,7 @@ export function SettingsAccountDeleteRouteScreen() {
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
-        className="flex-1 bg-screen"
+        className="flex-1"
         contentContainerClassName="gap-4 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 28 }}
       >
@@ -290,20 +331,24 @@ export function SettingsAccountDeleteRouteScreen() {
             <Text className="font-goat-semibold text-xs text-foreground">
               {gt("Deletion steps")}
             </Text>
-            {steps.map((step) => (
-              <View key={step.step} className="flex-row items-center justify-between gap-2">
-                <Text className="text-xs text-foreground">{step.step}</Text>
-                <Text
-                  className={
-                    step.status === "failed"
-                      ? "font-goat-semibold text-xs text-danger-foreground"
-                      : "text-xs text-foreground-muted"
-                  }
-                >
-                  {step.detail ? `${step.status} · ${step.detail}` : step.status}
-                </Text>
-              </View>
-            ))}
+            {steps.map((step) => {
+              const stepLabel = deletionStepLabel(step.step, gt);
+              const statusLabel = deletionStepStatusLabel(step.status, gt);
+              return (
+                <View key={step.step} className="flex-row items-center justify-between gap-2">
+                  <Text className="text-xs text-foreground">{stepLabel}</Text>
+                  <Text
+                    className={
+                      step.status === "failed"
+                        ? "font-goat-semibold text-xs text-danger-foreground"
+                        : "text-xs text-foreground-muted"
+                    }
+                  >
+                    {step.detail ? `${statusLabel} · ${step.detail}` : statusLabel}
+                  </Text>
+                </View>
+              );
+            })}
           </View>
         ) : null}
 
@@ -322,15 +367,15 @@ export function SettingsAccountDeleteRouteScreen() {
           onPress={() => void handleConfirmDelete()}
           className={
             canSubmit
-              ? "flex-row items-center justify-center gap-2 rounded-2xl bg-danger px-4 py-3.5 active:opacity-85"
-              : "flex-row items-center justify-center gap-2 rounded-2xl bg-subtle px-4 py-3.5"
+              ? "min-h-12 flex-row items-center justify-center gap-2 rounded-2xl border border-danger-border bg-danger px-4 py-3.5 active:opacity-85"
+              : "min-h-12 flex-row items-center justify-center gap-2 rounded-2xl bg-subtle px-4 py-3.5"
           }
         >
           {busy || inFlight ? <ActivityIndicator /> : null}
           <Text
             className={
               canSubmit
-                ? "font-goat-semibold text-base text-primary-foreground"
+                ? "font-goat-semibold text-base text-danger-foreground"
                 : "font-goat-semibold text-base text-foreground-muted"
             }
           >

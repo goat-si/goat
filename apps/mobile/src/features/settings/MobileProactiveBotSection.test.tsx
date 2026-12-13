@@ -13,6 +13,7 @@ vi.mock("../../lib/uuid", () => {
   return { uuidv4: () => `req-${++id}` };
 });
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Text: ({ children, accessibilityRole }: { children?: ReactNode; accessibilityRole?: string }) => (
     <span role={accessibilityRole}>{children}</span>

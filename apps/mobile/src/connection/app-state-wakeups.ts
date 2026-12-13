@@ -5,6 +5,53 @@ export { QUIET_RESUME_MS };
 export const MOBILE_LONG_BACKGROUND_AFTER_MS = 10_000;
 export const FOREGROUND_WAKE_WATCH_INTERVAL_MS = 2_000;
 export const FOREGROUND_CLOCK_JUMP_THRESHOLD_MS = 10_000;
+/**
+ * Deferrable housekeeping on a return to the foreground (retrying held-back cache writes) waits this long, so the
+ * first frames after a resume go to the visible screen, its cached reads and the reconnect dials.
+ */
+export const RESUME_DEFERRED_WORK_MS = 1_500;
+
+export interface ResumeDeferredRunner {
+  /** Feed every AppState change: "active" schedules one run, anything else cancels a pending one. */
+  readonly onAppStateChange: (state: string) => void;
+  readonly dispose: () => void;
+}
+
+/**
+ * Runs `run` once, RESUME_DEFERRED_WORK_MS after the app settles in "active". Rapid `active -> inactive -> active`
+ * bounces (Control Center, Face ID, the app switcher) fold into one run; leaving the foreground before it fires
+ * cancels it (the background flush hook covers that path).
+ */
+export function createResumeDeferredRunner(
+  run: () => void,
+  options: {
+    readonly delayMs?: number;
+    readonly setTimer?: (callback: () => void, delayMs: number) => unknown;
+    readonly clearTimer?: (handle: unknown) => void;
+  } = {},
+): ResumeDeferredRunner {
+  const delayMs = options.delayMs ?? RESUME_DEFERRED_WORK_MS;
+  const setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
+  const clearTimer =
+    options.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout> | undefined));
+  let pending: unknown = null;
+  const cancel = () => {
+    if (pending === null) return;
+    clearTimer(pending);
+    pending = null;
+  };
+  return {
+    onAppStateChange: (state) => {
+      cancel();
+      if (state !== "active") return;
+      pending = setTimer(() => {
+        pending = null;
+        run();
+      }, delayMs);
+    },
+    dispose: cancel,
+  };
+}
 
 export type MobileApplicationActiveWakeup = Extract<
   Wakeups.ConnectionWakeup,

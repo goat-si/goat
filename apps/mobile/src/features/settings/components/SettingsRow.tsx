@@ -8,7 +8,7 @@ import { RowPressable } from "../../../components/ui/RowPressable";
 import { cn } from "../../../lib/cn";
 import type { GoatSettingsPageTarget } from "./goat-settings-page-targets";
 import type { SettingsLegalDocumentTarget, SettingsPageTarget } from "./settings-page-targets";
-import { SettingsSidebarContext } from "./SettingsSection";
+import { SettingsSidebarContext } from "./SettingsSidebarContext";
 import { openSettings } from "../settings-navigation";
 
 export function SettingsRow(props: {

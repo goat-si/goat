@@ -14,6 +14,7 @@ import {
   type MemorySaveStatus,
 } from "@goat2/client-runtime/state/memory";
 import { useState } from "react";
+import { fallbackTranslate, useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { memoryEnvironment as memory } from "../../state/memory";
 
 type ActiveMemoryItem = Extract<MemoryItem, { status: "active" }>;
@@ -53,6 +54,7 @@ export function useMemoryEditSession({
   canWrite: boolean;
   refresh: () => void;
 }) {
+  const gt = useSafeGT();
   const exposure = useAtomValue(memory.exposureAtom({ environmentId, input: { memorySpaceId } }));
   const [seen, setSeen] = useState<MemoryExposure | null>(null);
   if (item && seen !== exposure) setSeen(exposure);
@@ -95,7 +97,11 @@ export function useMemoryEditSession({
     setSeeded(false);
     // Only an edit the person changed loses anything; an untouched one closes quietly.
     if (canWrite && draftLost && edited !== "no" && gap !== "forgotten" && gap !== "unavailable")
-      setNotice(MEMORY_EDIT_CLOSED);
+      setNotice(
+        gt(
+          "Edit closed because this memory is no longer the version you started from. Your unsaved text was not kept.",
+        ),
+      );
   }
   return {
     gap,
@@ -158,20 +164,21 @@ export function useMemoryEditSession({
 /** What the details show where the body was: a line, a Show again button, or both. */
 export function memoryBodyGapNotice(
   session: Pick<ReturnType<typeof useMemoryEditSession>, "gap" | "ownRequest">,
+  gt: SafeGTFn = fallbackTranslate,
 ): { readonly line: string | null; readonly showAgain: boolean } {
   if (session.ownRequest === "save") return { line: null, showAgain: false };
   // A read this view started, or the reread after a change, shows nothing new until it answers.
   if (session.ownRequest === "pending" || session.gap === "changed")
     return { line: null, showAgain: true };
   if (session.gap === "unchanged")
-    return { line: "Memory text hidden after a minute.", showAgain: true };
+    return { line: gt("Memory text hidden after a minute."), showAgain: true };
   if (session.gap === "unavailable")
     return {
-      line: "Memory details are unavailable right now. Visible details have been cleared.",
+      line: gt("Memory details are unavailable right now. Visible details have been cleared."),
       showAgain: false,
     };
   return {
-    line: "This memory is unavailable. Visible details have been cleared.",
+    line: gt("This memory is unavailable. Visible details have been cleared."),
     showAgain: false,
   };
 }

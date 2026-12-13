@@ -1,0 +1,17 @@
+/* Unscoped WCO variables for standalone popout windows (apps/web/src/popout/).
+   Combines CSS env(titlebar-area-*) with JS getTitlebarAreaRect() fallback vars (--wco-*) via max()
+   so popout chunks loaded after app.css preserve Linux WM fallback insets and left-button clearance. */
+html.wco {
+  --native-titlebar-height: max(env(titlebar-area-height, 0px), var(--wco-titlebar-height, 0px));
+  --workspace-native-controls-left-inset: max(
+    0px,
+    env(titlebar-area-x, 0px),
+    var(--wco-left-inset-px, 0px)
+  );
+  --workspace-native-controls-right-inset: max(
+    0px,
+    calc(100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px)),
+    var(--wco-right-inset-px, 0px)
+  );
+  --workspace-native-controls-inset: calc(var(--workspace-native-controls-right-inset) + 12px);
+}

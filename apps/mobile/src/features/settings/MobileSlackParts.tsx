@@ -13,7 +13,9 @@ import {
   type SlackManifestToolOptIns,
 } from "@goat2/client/slack-channel";
 import { useState } from "react";
-import { Linking, Pressable, Text, View } from "react-native";
+import { Linking, Pressable, View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
 
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { mobileSlackErrorText, type MobileSlackPhoneOp } from "./mobileSlackChannel";
@@ -113,7 +115,7 @@ export function MobileSlackManifestCard(props: { readonly toolOptIns?: SlackMani
   };
   const copy = () => {
     setFeedback(null);
-    void tryCopyTextWithHaptic(bundle.yaml, { target: "Slack manifest" }).then((done) =>
+    void tryCopyTextWithHaptic(bundle.yaml, { target: gt("Slack manifest") }).then((done) =>
       setFeedback(
         done
           ? { text: gt("Copied the manifest YAML."), error: false }
@@ -235,7 +237,7 @@ export function MobileSlackConnectionPanel(props: {
     });
   };
   const copyCommand = (command: string) => {
-    void tryCopyTextWithHaptic(command, { target: "Slack link command" }).then((done) =>
+    void tryCopyTextWithHaptic(command, { target: gt("Slack link command") }).then((done) =>
       setCopied(
         done
           ? { text: gt("Copied. Paste it in a DM to the bot."), error: false }
@@ -243,7 +245,7 @@ export function MobileSlackConnectionPanel(props: {
       ),
     );
   };
-  const error = mobileSlackErrorText(config.lastError);
+  const error = mobileSlackErrorText(config.lastError, gt);
   const working = busy !== null;
   return (
     <View className="gap-4">

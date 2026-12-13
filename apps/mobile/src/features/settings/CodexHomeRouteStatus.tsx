@@ -21,17 +21,20 @@ import {
 } from "@goat2/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useRef, useState } from "react";
-import { Alert, View } from "react-native";
+import { View } from "react-native";
 import * as Option from "effect/Option";
 import { runWithFinally } from "../../lib/asyncFinally";
 import { AsyncResult } from "effect/reactivity";
 import { AppText as Text } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
+import { useSafeGT } from "../../i18n/safeGT";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsActionRow } from "./components/SettingsActionRow";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 import type { SettingsTarget } from "./settings-environment-filter";
 
 type AccountProvider = Pick<
@@ -156,6 +159,7 @@ export function CodexHomeRouteStatus({
   /** False when the provider's account row above already names the instance. */
   readonly titled?: boolean;
 }) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const environmentId = environment.environmentId;
   const configAtom = serverEnvironment.configProjection({ environmentId, input: {} });
@@ -238,7 +242,10 @@ export function CodexHomeRouteStatus({
                   )
                 ) {
                   setNotice(
-                    `The saved key for ${resolveProviderInstanceDisplayName(provider)} was cleared because its address changed. Re-enter it in Settings on desktop or web.`,
+                    gt(
+                      "The saved key for {provider} was cleared because its address changed. Re-enter it in Settings on desktop or web.",
+                      { provider: resolveProviderInstanceDisplayName(provider) },
+                    ),
                   );
                 }
               },
@@ -248,10 +255,22 @@ export function CodexHomeRouteStatus({
             input: { instanceId: provider.instanceId, fresh: true, refreshModels: true },
           });
           if (result._tag === "Failure") {
-            setError(codexRouteErrorMessage(squashAtomCommandFailure(result)));
+            setError(
+              formatSettingsError(
+                codexRouteErrorMessage(squashAtomCommandFailure(result)),
+                gt("Could not check OpenCodex Home status."),
+              ),
+            );
           }
         } catch (failure) {
-          setError(codexRouteErrorMessage(failure));
+          const message = codexRouteErrorMessage(failure);
+          setError(
+            message === UPDATE_GOAT_FOR_HOME
+              ? gt("Update GOAT on this machine to change Home authentication.")
+              : message === "Settings changed on another device. Review them and try again."
+                ? gt("Settings changed on another device. Review them and try again.")
+                : formatSettingsError(message, gt("Could not update OpenCodex Home settings.")),
+          );
         }
       },
       () => {
@@ -270,15 +289,23 @@ export function CodexHomeRouteStatus({
       environmentLabel: environment.label,
       action: "disconnect",
     });
-    Alert.alert(
-      usesHome ? disconnect.title : "Use OpenCodex Home",
-      usesHome
-        ? disconnect.instruction
-        : `Codex on ${environment.label} will send model requests through OpenCodex Home and use its accounts and shared quota${homeAuth === "none" ? ", without a sign-in on this machine" : ""}. If Home is unavailable, this instance stops working instead of switching accounts.`,
+    const connectBody =
+      homeAuth === "none"
+        ? gt(
+            "Codex on {machine} will send model requests through OpenCodex Home and use its accounts and shared quota, without a sign-in on this machine. If Home is unavailable, this instance stops working instead of switching accounts.",
+            { machine: environment.label },
+          )
+        : gt(
+            "Codex on {machine} will send model requests through OpenCodex Home and use its accounts and shared quota. If Home is unavailable, this instance stops working instead of switching accounts.",
+            { machine: environment.label },
+          );
+    Dialog.alert(
+      usesHome ? disconnect.title : gt("Use OpenCodex Home"),
+      usesHome ? disconnect.instruction : connectBody,
       [
-        { text: "Cancel", style: "cancel" },
+        { text: gt("Cancel"), style: "cancel" },
         {
-          text: usesHome ? disconnect.title : "Use OpenCodex Home",
+          text: usesHome ? disconnect.title : gt("Use OpenCodex Home"),
           onPress: () => void run(change, instance),
         },
       ],
@@ -286,17 +313,18 @@ export function CodexHomeRouteStatus({
   };
   const summary = codex
     ? provider.codexRoute?.state === "not_running"
-      ? `OpenCodex isn't running on ${environment.label}.`
+      ? gt("OpenCodex isn't running on {machine}.", { machine: environment.label })
       : (openCodexRouteSummary(route) ??
-        (usesHome ? "OpenCodex Home status not checked. Check status." : undefined))
+        (usesHome ? gt("OpenCodex Home status not checked. Check status.") : undefined))
     : (providerHomeRouteSummary(provider) ??
-      (usesHome ? "OpenCodex Home route not checked. Check status." : undefined));
+      (usesHome ? gt("OpenCodex Home route not checked. Check status.") : undefined));
   // A default route with no action here adds nothing below the provider's own account row.
   if (!titled && !usesHome && !canManage) return null;
+  const updateForHomeLabel = gt("Update GOAT on this machine to change Home authentication.");
   return (
     <View className="gap-3 p-4">
       {titled ? (
-        <Text className="font-goat-bold text-base text-foreground">
+        <Text className="font-goat-semibold text-base text-foreground">
           {resolveProviderInstanceDisplayName(provider)}
         </Text>
       ) : null}
@@ -306,13 +334,13 @@ export function CodexHomeRouteStatus({
       {canManage ? (
         <SettingsActionRow
           icon={usesHome ? "xmark" : "globe"}
-          label={usesHome ? "Stop using OpenCodex Home" : "Use OpenCodex Home"}
+          label={usesHome ? gt("Stop using OpenCodex Home") : gt("Use OpenCodex Home")}
           description={
             !supportsPreconditions && instance !== undefined
-              ? UPDATE_GOAT_FOR_HOME
+              ? updateForHomeLabel
               : usesHome
                 ? undefined
-                : "Uses Home's accounts and shared quota."
+                : gt("Uses Home's accounts and shared quota.")
           }
           disabled={pending || !canWrite || !supportsPreconditions}
           onPress={changeRoute}
@@ -321,7 +349,7 @@ export function CodexHomeRouteStatus({
       {usesHome && providerHomeNeedsSetup(provider.driver, route) ? (
         <SettingsActionRow
           icon="desktopcomputer"
-          label="Open Hub devices"
+          label={gt("Open Hub devices")}
           description={
             openCodexHomeHandoff({ environmentLabel: environment.label, action: "connect" })
               .instruction
@@ -332,25 +360,33 @@ export function CodexHomeRouteStatus({
       {codex && usesHome && canManage && instance ? (
         <SettingsActionRow
           icon="person.crop.circle"
-          label="Home authentication"
+          label={gt("Home authentication")}
           description={
-            supportsPreconditions ? (homeAuth === "none" ? "None" : "OpenAI") : UPDATE_GOAT_FOR_HOME
+            supportsPreconditions
+              ? homeAuth === "none"
+                ? gt("None")
+                : gt("OpenAI")
+              : updateForHomeLabel
           }
           disabled={pending || !canWrite || !supportsPreconditions}
           onPress={() =>
-            Alert.alert(
-              "Home authentication",
+            Dialog.alert(
+              gt("Home authentication"),
               managed
-                ? "Managed Codex uses Home without a sign-in. OpenAI authentication for Home needs an instance that uses your Codex CLI."
-                : "None uses Home without a sign-in on this machine. OpenAI keeps this instance's own sign-in.",
+                ? gt(
+                    "Managed Codex uses Home without a sign-in. OpenAI authentication for Home needs an instance that uses your Codex CLI.",
+                  )
+                : gt(
+                    "None uses Home without a sign-in on this machine. OpenAI keeps this instance's own sign-in.",
+                  ),
               [
-                { text: "Cancel", style: "cancel" },
-                { text: "None", onPress: () => void run({ opencodexAuth: "none" }, instance) },
+                { text: gt("Cancel"), style: "cancel" },
+                { text: gt("None"), onPress: () => void run({ opencodexAuth: "none" }, instance) },
                 ...(managed
                   ? []
                   : [
                       {
-                        text: "OpenAI",
+                        text: gt("OpenAI"),
                         onPress: () => void run({ opencodexAuth: "openai" }, instance),
                       },
                     ]),
@@ -362,7 +398,7 @@ export function CodexHomeRouteStatus({
       {usesHome ? (
         <SettingsActionRow
           icon="arrow.clockwise"
-          label="Check status"
+          label={gt("Check status")}
           loading={pending}
           disabled={pending || !canRefresh}
           onPress={() => void run()}
@@ -370,7 +406,8 @@ export function CodexHomeRouteStatus({
       ) : null}
       {error || config.error ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">
-          {error ?? config.error}
+          {error ??
+            formatSettingsError(config.error, gt("Could not load OpenCodex Home settings."))}
         </Text>
       ) : null}
       {notice ? <Text className="text-sm text-foreground-muted">{notice}</Text> : null}

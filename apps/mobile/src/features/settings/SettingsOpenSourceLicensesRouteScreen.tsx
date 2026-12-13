@@ -238,7 +238,7 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
         showsVerticalScrollIndicator={false}
       >
         <View className="gap-2 px-1">
-          <Text className="text-2xl font-goat-bold text-foreground">{entry.name}</Text>
+          <Text className="text-2xl font-goat-semibold text-foreground">{entry.name}</Text>
           <Text className="text-base leading-normal text-foreground-muted">
             {[entry.version, entry.license, formatLocalizedLicenseBundles(entry.bundles, gt)]
               .filter((value): value is string => Boolean(value))

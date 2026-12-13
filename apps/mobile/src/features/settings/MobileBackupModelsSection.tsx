@@ -14,12 +14,16 @@ import {
 } from "@goat2/client/bot-model-policy";
 import type { EnvironmentId } from "@goat2/contracts";
 import { useState } from "react";
-import { Alert, Text } from "react-native";
 
+import { AppText as Text } from "../../components/ui/AppText";
+import * as Dialog from "../../components/ui/Dialog";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useMobileBotBackups } from "../goat-bot/useMobileBotModelPolicy";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
+import { SettingsDisclosure } from "./components/SettingsMotion";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 
 export interface BackupModelChoice {
   readonly key: string;
@@ -37,6 +41,7 @@ export function MobileBackupModelsSection(props: {
   readonly choices: ReadonlyArray<BackupModelChoice>;
   readonly allowed: boolean;
 }) {
+  const gt = useSafeGT();
   const { choices } = props;
   const backups = useMobileBotBackups(props.environmentId, props.botId);
   // The host's own record of the bot's model wins: it is what the host checks the list against.
@@ -47,20 +52,25 @@ export function MobileBackupModelsSection(props: {
   const supported = backups.backups?.supported === true;
   const list = backups.backups?.approvedFallbacks ?? [];
   const full = list.length >= APPROVED_FALLBACKS_LIMIT;
-  const choiceOf = (s: PolicyModelSelection) => choices.find((c) => c.instanceId === s.instanceId && c.model === s.model);
+  const choiceOf = (s: PolicyModelSelection) =>
+    choices.find((c) => c.instanceId === s.instanceId && c.model === s.model);
   const providerOf = (id: string) => choices.find((c) => c.instanceId === id)?.providerLabel ?? id;
   const allowed = props.allowed && supported && !saving;
   const save = (next: ReadonlyArray<PolicyApprovedFallback>) => {
     const problem = approvedFallbacksProblem(botSelection, next);
     if (problem) {
-      setError(problem === "too_many" ? "Up to " + APPROVED_FALLBACKS_LIMIT + " backup models." : "This backup can't be added.");
+      setError(
+        problem === "too_many"
+          ? gt("Up to {limit} backup models.", { limit: APPROVED_FALLBACKS_LIMIT })
+          : gt("This backup can't be added."),
+      );
       return;
     }
     setSaving(true);
     setError(null);
     void backups.save(next).then((r) => {
       setSaving(false);
-      if (!r.ok) setError(r.message);
+      if (!r.ok) setError(formatSettingsError(r.message, gt("Could not save backup models.")));
     });
   };
   const add = (choice: BackupModelChoice) => {
@@ -71,71 +81,122 @@ export function MobileBackupModelsSection(props: {
       return;
     }
     const to = choice.providerLabel;
-    Alert.alert(
-      "Let " + props.botName + " use " + choice.label + " on " + to + "?",
-      "When " + props.botName + "'s model can't run, this conversation would go to " + to + " instead of " +
-        providerOf(botSelection.instanceId) + ", and " + to + "'s data terms would apply to it. " +
-        "This host doesn't run a reply on another provider yet, so until it does GOAT asks you instead of switching.",
+    const from = providerOf(botSelection.instanceId);
+    Dialog.alert(
+      gt("Let {bot} use {model} on {provider}?", {
+        bot: props.botName,
+        model: choice.label,
+        provider: to,
+      }),
+      gt(
+        "When {bot}'s model can't run, this conversation would go to {toProvider} instead of {fromProvider}, and {toProvider}'s data terms would apply to it. This host doesn't run a reply on another provider yet, so until it does GOAT asks you instead of switching.",
+        {
+          bot: props.botName,
+          toProvider: to,
+          fromProvider: from,
+        },
+      ),
       [
-        { text: "Cancel", style: "cancel" },
-        { text: "Allow " + to, onPress: () => save([...list, { selection, consent: providerConsent(botSelection.instanceId, selection, "bot_fallback", new Date()) }]) },
+        { text: gt("Cancel"), style: "cancel" },
+        {
+          text: gt("Allow {provider}", { provider: to }),
+          onPress: () =>
+            save([
+              ...list,
+              {
+                selection,
+                consent: providerConsent(botSelection.instanceId, selection, "bot_fallback", new Date()),
+              },
+            ]),
+        },
       ],
     );
   };
   const open = choices.filter(
-    (c) => !sameSelection({ instanceId: c.instanceId, model: c.model }, { instanceId: botSelection.instanceId, model: botSelection.model }) &&
-      !list.some((e) => e.selection.instanceId === c.instanceId && e.selection.model === c.model),
+    (c) =>
+      !sameSelection(
+        { instanceId: c.instanceId, model: c.model },
+        { instanceId: botSelection.instanceId, model: botSelection.model },
+      ) && !list.some((e) => e.selection.instanceId === c.instanceId && e.selection.model === c.model),
   );
+  const footer = !backups.loaded
+    ? gt("If its model can't run, GOAT asks you before using another one.")
+    : supported
+      ? gt(
+          "Models {bot} may use, in this order, when its own model can't run. Each reply says which model answered.",
+          { bot: props.botName },
+        )
+      : gt(
+          "This host can't keep backup models. Update GOAT on it to choose models {bot} may use instead.",
+          { bot: props.botName },
+        );
   return (
     <>
-      <SettingsSection title="Backup models">
+      <SettingsSection title={gt("Backup models")} footer={footer}>
         {list.length === 0 ? (
-          <SettingsRow icon="cube" label="Ask before switching" value={props.botName + " never changes its model on its own"} valuePosition="below" />
-        ) : (
-          list.map((e, i) => (
-            <SettingsRow
-              key={e.selection.instanceId + "::" + e.selection.model}
-              icon="cube"
-              label={i + 1 + ". " + (choiceOf(e.selection)?.label ?? e.selection.model)}
-              value={providerOf(e.selection.instanceId) + (e.selection.instanceId !== botSelection.instanceId ? " · another provider" : "") + " · Remove"}
-              valuePosition="below"
-              disabled={!allowed}
-              onPress={() => save(list.filter((_, j) => j !== i))}
-            />
-          ))
-        )}
-        {supported ? (
           <SettingsRow
             icon="cube"
-            label="Add a backup model"
-            value={full ? "Up to " + APPROVED_FALLBACKS_LIMIT : saving ? "Saving…" : undefined}
-            disabled={!allowed || full || open.length === 0}
-            onPress={() => setPicking((p) => !p)}
+            label={gt("Ask before switching")}
+            value={gt("{bot} never changes its model on its own", { bot: props.botName })}
+            valuePosition="below"
           />
-        ) : null}
-        {picking && supported && !full
-          ? open.map((c) => (
+        ) : (
+          list.map((e, i) => {
+            const provider = providerOf(e.selection.instanceId);
+            const crossProvider = e.selection.instanceId !== botSelection.instanceId;
+            return (
+              <SettingsRow
+                key={e.selection.instanceId + "::" + e.selection.model}
+                icon="cube"
+                label={`${i + 1}. ${choiceOf(e.selection)?.label ?? e.selection.model}`}
+                value={
+                  crossProvider
+                    ? gt("{provider} · another provider · Remove", { provider })
+                    : gt("{provider} · Remove", { provider })
+                }
+                valuePosition="below"
+                disabled={!allowed}
+                onPress={() => save(list.filter((_, j) => j !== i))}
+              />
+            );
+          })
+        )}
+        {supported ? (
+          <SettingsDisclosure
+            icon="cube"
+            label={gt("Add a backup model")}
+            detail={
+              full
+                ? gt("Up to {limit}", { limit: APPROVED_FALLBACKS_LIMIT })
+                : saving
+                  ? gt("Saving…")
+                  : undefined
+            }
+            expanded={picking && !full}
+            disabled={!allowed || full || open.length === 0}
+            separated
+            onToggle={() => setPicking((p) => !p)}
+          >
+            {open.map((c, index) => (
               <SettingsChoiceRow
                 key={c.key}
                 label={c.label}
-                description={c.providerLabel + (c.instanceId === botSelection.instanceId ? "" : " (another provider)")}
+                description={
+                  c.instanceId === botSelection.instanceId
+                    ? c.providerLabel
+                    : gt("{provider} (another provider)", { provider: c.providerLabel })
+                }
                 selected={false}
-                separated
+                separated={index > 0}
                 disabled={!allowed}
                 onPress={() => add(c)}
               />
-            ))
-          : null}
+            ))}
+          </SettingsDisclosure>
+        ) : null}
       </SettingsSection>
-      <Text className="text-foreground-muted">
-        {!backups.loaded
-          ? "If its model can't run, GOAT asks you before using another one."
-          : supported
-            ? "Models " + props.botName + " may use, in this order, when its own model can't run. Each reply says which model answered."
-            : "This host can't keep backup models. Update GOAT on it to choose models " + props.botName + " may use instead."}
-      </Text>
       {error ? (
-        <Text accessibilityRole="alert" className="text-danger-foreground">
+        <Text accessibilityRole="alert" className="px-2 text-sm text-danger-foreground">
           {error}
         </Text>
       ) : null}

@@ -9,7 +9,7 @@ import { Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
-import { useSafeGT } from "../../i18n/safeGT";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { environmentSession } from "../../state/session";
 import {
   revokeMeshDevice,
@@ -17,6 +17,18 @@ import {
   type MobilePhoneRow as PhoneRow,
 } from "../qr-approval/qrApprovalClient";
 import { SettingsSection } from "./components/SettingsSection";
+import { formatSettingsError } from "./components/settingsErrorCopy";
+
+function phonePlatformLabel(platform: string, gt: SafeGTFn): string {
+  switch (platform.trim().toLowerCase()) {
+    case "ios":
+      return gt("iOS");
+    case "android":
+      return gt("Android");
+    default:
+      return platform.trim() || gt("Mobile");
+  }
+}
 
 export interface MeshDevicesRevokeDeps {
   readonly revokeMeshDevice: typeof revokeMeshDevice;
@@ -153,9 +165,9 @@ export function MeshDevicesRevokeSection(props: {
         ) : null}
 
         {error ? (
-          <View className="rounded-xl border border-danger-border bg-subtle p-3">
+          <View className="border-t border-border-subtle pt-3">
             <Text accessibilityRole="alert" className="text-xs text-danger-foreground">
-              {error}
+              {formatSettingsError(error, gt("Could not update paired devices."))}
             </Text>
           </View>
         ) : null}
@@ -165,15 +177,19 @@ export function MeshDevicesRevokeSection(props: {
             {gt("No other paired phones or mesh computers listed.")}
           </Text>
         ) : (
-          <View className="gap-2">
-            {remoteMachines.map((machine) => {
+          <View className="border-t border-border-subtle">
+            {remoteMachines.map((machine, index) => {
               const nodeId = machine.status.machine.nodeId;
-              const name = machine.status.machine.name || nodeId;
+              const name = machine.status.machine.name.trim() || gt("Unnamed device");
               const key = `node:${nodeId}`;
               return (
                 <View
                   key={key}
-                  className="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-subtle px-3 py-2.5"
+                  className={
+                    index > 0
+                      ? "flex-row items-center justify-between gap-3 border-t border-border-subtle py-3"
+                      : "flex-row items-center justify-between gap-3 py-3"
+                  }
                 >
                   <View className="min-w-0 flex-1 gap-0.5">
                     <Text numberOfLines={1} className="font-goat-medium text-xs text-foreground">
@@ -188,7 +204,7 @@ export function MeshDevicesRevokeSection(props: {
                     accessibilityLabel={gt("Revoke {name}", { name })}
                     disabled={revokingKey !== null}
                     onPress={() => confirmAndRevoke({ key, name, nodeId })}
-                    className="min-h-10 items-center justify-center rounded-xl border border-danger-border bg-card px-3 py-2 active:opacity-75"
+                    className="min-h-11 items-center justify-center rounded-xl border border-danger-border bg-card px-3.5 py-2 active:opacity-75"
                   >
                     <Text className="font-goat-medium text-xs text-danger-foreground">
                       {revokingKey === key ? gt("Revoking…") : gt("Revoke")}
@@ -198,19 +214,24 @@ export function MeshDevicesRevokeSection(props: {
               );
             })}
 
-            {phones.map((phone) => {
+            {phones.map((phone, index) => {
               const key = `phone:${phone.id}`;
+              const platformLabel = phonePlatformLabel(phone.platform, gt);
               return (
                 <View
                   key={key}
-                  className="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-subtle px-3 py-2.5"
+                  className={
+                    remoteMachines.length > 0 || index > 0
+                      ? "flex-row items-center justify-between gap-3 border-t border-border-subtle py-3"
+                      : "flex-row items-center justify-between gap-3 py-3"
+                  }
                 >
                   <View className="min-w-0 flex-1 gap-0.5">
                     <Text numberOfLines={1} className="font-goat-medium text-xs text-foreground">
                       {phone.name}
                     </Text>
                     <Text numberOfLines={1} className="text-xs text-foreground-muted">
-                      {phone.platform + " · " + (phone.connected ? gt("Connected") : gt("Paired phone"))}
+                      {platformLabel + " · " + (phone.connected ? gt("Connected") : gt("Paired phone"))}
                     </Text>
                   </View>
                   <Pressable
@@ -220,7 +241,7 @@ export function MeshDevicesRevokeSection(props: {
                     onPress={() =>
                       confirmAndRevoke({ key, name: phone.name, phoneId: phone.id })
                     }
-                    className="min-h-10 items-center justify-center rounded-xl border border-danger-border bg-card px-3 py-2 active:opacity-75"
+                    className="min-h-11 items-center justify-center rounded-xl border border-danger-border bg-card px-3.5 py-2 active:opacity-75"
                   >
                     <Text className="font-goat-medium text-xs text-danger-foreground">
                       {revokingKey === key ? gt("Revoking…") : gt("Revoke")}

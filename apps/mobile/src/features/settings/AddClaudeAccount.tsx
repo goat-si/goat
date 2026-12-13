@@ -11,6 +11,7 @@ import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { planClaudeAccount } from "./claude-account-plan";
+import { formatSettingsError } from "./components/settingsErrorCopy";
 import type { SettingsTarget } from "./settings-environment-filter";
 import { useSafeGT } from "../../i18n/safeGT";
 
@@ -45,7 +46,7 @@ export function AddClaudeAccount({ environment }: { readonly environment: Settin
       return;
     const settings = config.data?.config.settings;
     if (!settings) return;
-    const result = planClaudeAccount(name, directory, settings.providerInstances);
+    const result = planClaudeAccount(name, directory, settings.providerInstances, gt);
     if (result.error !== undefined) {
       setError(result.error);
       return;
@@ -60,9 +61,7 @@ export function AddClaudeAccount({ environment }: { readonly environment: Settin
       .then((saved) => {
         if (saved._tag === "Failure") {
           const failure = squashAtomCommandFailure(saved);
-          setError(
-            failure instanceof Error ? failure.message : gt("Could not add the Claude account."),
-          );
+          setError(formatSettingsError(failure, gt("Could not add the Claude account.")));
           return;
         }
         setAdding(false);

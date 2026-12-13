@@ -216,7 +216,9 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private fun update(before: List<String>, diff: FeedDiff) {
     if (diff.reset) {
       val after = model.rows.map { it.id }
-      before.filter { it !in after.toSet() }.forEach(::forget)
+      // One set for the whole reset: building it per row made a reset O(rows^2) on the main thread.
+      val kept = after.toHashSet()
+      before.filter { it !in kept }.forEach(::forget)
       after.forEach { markdownCaches.remove(it) }
       DiffUtil.calculateDiff(object : DiffUtil.Callback() {
         override fun getOldListSize() = before.size
