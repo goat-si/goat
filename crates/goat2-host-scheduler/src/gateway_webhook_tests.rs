@@ -54,6 +54,7 @@ mod tests {
                 creator_model_selection: None,
                 creator_runtime_mode: None,
                 creator_cwd: None,
+                ..Default::default()
             })
             .unwrap();
         let (router, gateway) = crate::gateway::production(&host, "test-token".into()).unwrap();
@@ -318,6 +319,7 @@ mod tests {
                 creator_model_selection: None,
                 creator_runtime_mode: None,
                 creator_cwd: None,
+                ..Default::default()
             })
             .unwrap();
         let second_id = "whdel-recovery";

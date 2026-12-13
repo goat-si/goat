@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 use tokio::time::Instant;
 
-mod agent_url;
+pub(in crate::screen) mod agent_url;
 mod annotate;
 mod args;
 mod auth_wall;

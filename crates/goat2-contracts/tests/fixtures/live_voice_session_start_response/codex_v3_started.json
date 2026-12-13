@@ -1,0 +1,14 @@
+{
+  "sessionId": "live-1",
+  "mode": "thread_live",
+  "transport": "codex_webrtc_v3_byos",
+  "state": "listening",
+  "turnId": 1,
+  "sdpAnswer": "v=0\r\n",
+  "realtimeSessionId": "rt_1",
+  "voices": [
+    "marin"
+  ],
+  "authPolicy": "official_app_server_only",
+  "consumerOauthProxyingAllowed": false
+}

@@ -217,4 +217,31 @@ describe("ThreadDetailsTelemetryStrip Option D rendering", () => {
     );
     expect(container.innerHTML).toBe("");
   });
+
+  it("includes quotaAccountLabel in the trigger aria-label when provided", async () => {
+    feed.snapshot = null;
+    const windows: QuotaWindowMetric[] = [
+      { id: "wk", label: "Gemini Models · Weekly", shortLabel: "7d", remaining: 94, resetsIn: "resets in 5d" },
+    ];
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        createElement(
+          V1I18n,
+          null,
+          createElement(ThreadDetailsTelemetryStrip, {
+            quotaWindows: windows,
+            quotaAccountLabel: "Mac Studio · Work Google",
+            machineNodeId: null,
+            showMachineLoad: false,
+          }),
+        ),
+      ),
+    );
+    const quotaTrigger = container.querySelector<HTMLElement>("[data-telemetry-quota]");
+    expect(quotaTrigger?.getAttribute("aria-label")).toContain("(Mac Studio · Work Google)");
+    expect(quotaTrigger?.textContent).toContain("94%");
+  });
 });

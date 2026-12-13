@@ -104,6 +104,7 @@ html[data-motion-rest="true"] .live-activity-focus,
 html[data-motion-rest="true"] .live-activity-focus-counter,
 html[data-motion-rest="true"] .visible-animate-spin,
 html[data-motion-rest="true"] .visible-animate-status-pulse,
+html[data-motion-rest="true"] [class*="animate-status-pulse"],
 html[data-motion-rest="true"] [data-spin],
 html[data-motion-rest="true"] .live-tool-shine {
   animation-play-state: paused !important;
@@ -118,7 +119,8 @@ html[data-motion-rest="true"] .live-tool-shine {
   }
 
   [data-goat-reveal-word],
-  [data-goat-media-shimmer] {
+  [data-goat-media-shimmer],
+  [class*="animate-status-pulse"] {
     animation: none;
     will-change: auto;
   }
@@ -134,7 +136,8 @@ html[data-reduced-motion="true"] [data-goat-media-layer] {
 }
 
 html[data-reduced-motion="true"] [data-goat-reveal-word],
-html[data-reduced-motion="true"] [data-goat-media-shimmer] {
+html[data-reduced-motion="true"] [data-goat-media-shimmer],
+html[data-reduced-motion="true"] [class*="animate-status-pulse"] {
   animation: none !important;
   will-change: auto !important;
 }

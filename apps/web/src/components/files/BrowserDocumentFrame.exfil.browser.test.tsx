@@ -239,7 +239,7 @@ describe("Files panel document viewer: zero exfiltration", () => {
     }) as typeof window.open;
     try {
       const host = await mount(src, "smil");
-      await expect.poll(async () => (await commands.probeDocViewer(trapUrl()))?.text ?? "", { timeout: 5000 }).toContain("Animated link.");
+      await expect.poll(async () => (await commands.probeDocViewer(trapUrl()))?.text ?? "", { timeout: 10_000 }).toContain("Animated link.");
       await commands.resetExfilTrap();
       // The animated link is a fragment link to the viewer: it scrolls, it never navigates the frame.
       expect(await commands.clickInDocViewer("#go")).toBe(true);

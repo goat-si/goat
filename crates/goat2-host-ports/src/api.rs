@@ -552,6 +552,10 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = request;
         None
     }
+    /// Redacts live/vault dynamic secret values held by this host (used by Support Share).
+    fn redact_dynamic_secrets(&self, text: &str) -> String {
+        text.to_owned()
+    }
     /// Resolves the bound device id for an authenticated Pen 2 `pen_node_id`, when known.
     fn peer_device_id(&self, _pen_node_id: &str) -> Option<String> {
         None
@@ -1104,6 +1108,13 @@ pub trait McpHost: Send + Sync + 'static {
     /// Whether bot proposal tools are enabled on this host.
     fn bot_proposals_enabled(&self) -> bool {
         false
+    }
+    /// Whether any screen surface (computer use, agent browser access or agent device access) is
+    /// on for agents. When all three are off, goat_screen_run leaves tools/list and goat_describe
+    /// hides screen.run, so an agent pays 0 bytes for surfaces it cannot use; a direct call keeps
+    /// its per-surface refusal. The default keeps the screen tools listed.
+    async fn screen_tools_enabled(&self) -> bool {
+        true
     }
     /// Whether the durable artifact store is open, which turns the `artifact.*` tools on (GOAT
     /// Artifacts P1-B; switch `GOAT2_ARTIFACTS_STORE`).

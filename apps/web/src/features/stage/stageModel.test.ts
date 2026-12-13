@@ -123,6 +123,16 @@ describe("AppLock rules", () => {
     expect(pickStageSurface([surface("stopped")], null)?.id).toBe("stopped");
     expect(pickStageSurface([], null)).toBeNull();
   });
+  it("keeps a surface the person picked, even stopped, and hands a stopped unpicked preference off to the agent's surface", () => {
+    const list = [surface("stopped"), surface("working")];
+    expect(pickStageSurface(list, "stopped")?.id).toBe("stopped");
+    expect(pickStageSurface(list, "stopped", true)?.id).toBe("stopped");
+    expect(pickStageSurface(list, "stopped", false)?.id).toBe("working");
+    // A held (yielded) or lone stopped preference stays.
+    expect(pickStageSurface([surface("stopped", true), surface("working")], "stopped", false)?.id).toBe("stopped");
+    expect(pickStageSurface([surface("stopped"), surface("paused")], "stopped", false)?.id).toBe("stopped");
+    expect(pickStageSurface([surface("paused"), surface("working")], "paused", false)?.id).toBe("paused");
+  });
   it("splits the main well 38 / 62", () => {
     expect(STAGE_SURFACE_SHARE).toBe(0.62);
   });

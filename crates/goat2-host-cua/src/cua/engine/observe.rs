@@ -72,6 +72,10 @@ impl CuaAppEngine {
         args: &Value,
         capture: bool,
     ) -> Result<AppReply, AppError> {
+        // Text-only mode: refused before any window lookup, driver launch or overlay change.
+        if capture && !self.screen_capture_enabled() {
+            return Err(Self::screen_capture_disabled_error());
+        }
         let (app, target_pid, target_window_id) = {
             let bound = Self::bound_window(inner, ctx)?;
             (

@@ -907,6 +907,35 @@ jobs:
           # Each rule must fail on a tree that breaks it.
           node --test apps/web/scripts/check-web-flat.test.mjs
 
+      # Part 10-01: diff discipline gate (AGENTS.md) on added lines, plus its own regression tests. Node built-ins only.
+      - name: Check diff discipline (scripts/check-discipline.ts)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced }}
+        run: |
+          set -euo pipefail
+          node --test scripts/check-discipline.test.ts
+          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify -q 'HEAD^1' >/dev/null; then
+            node scripts/check-discipline.ts 'HEAD^1' HEAD
+          elif [ "$EVENT_NAME" = "push" ]; then
+            base='HEAD^1'
+            if [ -n "${PUSH_BEFORE:-}" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+              if git merge-base --is-ancestor "$PUSH_BEFORE" HEAD 2>/dev/null; then
+                base="$PUSH_BEFORE"
+              elif [ "${PUSH_FORCED:-false}" = "true" ]; then
+                echo "discipline: forced push, the commit before it is not an ancestor; comparing with HEAD^1"
+              else
+                echo "discipline: the commit before this push is not in its history; cannot check every pushed commit" >&2
+                exit 1
+              fi
+            fi
+            if git rev-parse --verify -q "$base" >/dev/null; then
+              node scripts/check-discipline.ts "$base" HEAD
+            fi
+          fi
+
   # Lightweight change & PR-policy classifier for fast push/PR jobs (job-level filter rather than workflow-level
   # `paths:` so Repo Hygiene and PR Fast Gate always produce explicit green evidence on docs-only and Draft PRs and
   # required checks never stall Pending). Runs on ubuntu-latest with zero Rust toolchain download; fail-open on diff
@@ -924,6 +953,7 @@ jobs:
       rust: ${{ steps.detect.outputs.rust }}
       rust_full: ${{ steps.detect.outputs.rust_full }}
       rust_deps_changed: ${{ steps.detect.outputs.rust_deps_changed }}
+      mobile_changed: ${{ steps.detect.outputs.mobile_changed }}
       pr_rust_test: ${{ steps.detect.outputs.pr_rust_test }}
       pr_rust_shards: ${{ steps.pr_rust.outputs.shards || '["smoke"]' }}
       pr_rust_clippy: ${{ steps.detect.outputs.pr_rust_clippy }}
@@ -974,18 +1004,19 @@ jobs:
               echo "rust=$3"
               echo "rust_full=$HAS_CI_RUST_FULL"
               echo "rust_deps_changed=$4"
+              echo "mobile_changed=$5"
               echo "pr_rust_test=$HAS_CI_RUST_TEST"
               echo "pr_rust_clippy=$HAS_CI_RUST_FULL"
               echo "pr_web=$HAS_CI_WEB"
               echo "pr_mobile=$HAS_CI_MOBILE"
               echo "pr_pen=$HAS_CI_PEN"
             } >> "$GITHUB_OUTPUT"
-            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL web=$HAS_CI_WEB mobile=$HAS_CI_MOBILE pen=$HAS_CI_PEN)"
+            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 mobile=$5 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL web=$HAS_CI_WEB mobile=$HAS_CI_MOBILE pen=$HAS_CI_PEN)"
           }
 
           fail_open() {
             echo "changes: $1 -> running both fast checks (fail-open)"
-            emit_outputs "fail-open" "true" "true" "true"
+            emit_outputs "fail-open" "true" "true" "true" "true"
             exit 0
           }
 
@@ -993,7 +1024,7 @@ jobs:
           # Individual slice labels (ci:rust-test, ci:web, ci:mobile, ci:pen) still work standalone on a Draft PR!
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ] && \
              [ "$HAS_CI_RUN" != "true" ] && [ "$HAS_CI_FULL" != "true" ] && [ "$HAS_CI_RUST_FULL" != "true" ]; then
-            emit_outputs "draft-skip" "false" "false" "false"
+            emit_outputs "draft-skip" "false" "false" "false" "false"
             exit 0
           fi
 
@@ -1028,10 +1059,12 @@ jobs:
           # Workspace crates under an otherwise Rust-free folder (Cargo.toml members): the mobile Rust bridge.
           rust_member_re='^apps/mobile/modules/goat-pen-rs/'
           rust_deps_re='^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|crates/[^/]+/Cargo\.toml|apps/mobile/modules/goat-pen-rs/Cargo\.toml)$'
+          mobile_rc_re='^(apps/mobile/|pnpm-lock\.yaml$)'
 
           need_ts="false"
           need_rust="false"
           rust_deps_changed="false"
+          mobile_changed="false"
           while IFS= read -r path; do
             [ -n "$path" ] || continue
             if ! [[ "$path" =~ $docs_only_re ]]; then
@@ -1043,6 +1076,9 @@ jobs:
             if [[ "$path" =~ $rust_deps_re ]]; then
               rust_deps_changed="true"
             fi
+            if [[ "$path" =~ $mobile_rc_re ]]; then
+              mobile_changed="true"
+            fi
           done <<< "$diff_files"
 
           if [ "$HAS_CI_RUST_FULL" = "true" ]; then
@@ -1051,7 +1087,7 @@ jobs:
 
           mode="fast"
           [ "$EVENT_NAME" = "push" ] && mode="push"
-          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed"
+          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed" "$mobile_changed"
 
       # ci:rust-test: the lane=full rust-tests buckets (core, engines, host-crates, host-lib, host-it-<i>-of-<n>) that hold
       # a touched crate or goat2-host test target, or smoke for Cargo.lock/CI-only changes. Pure Python over the Cargo.toml
@@ -1122,6 +1158,14 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm check:ratchets
 
+      # Part 10-01 Desktop binary integrity: 4-plist minimal macOS entitlements (0% disable-library-validation),
+      # 6 @electron/fuses security locks + Decision B1 RunAsNode, and ASAR integrity verifier (~0.3 s).
+      - name: Verify Electron fuses and macOS entitlements (scripts/verify-electron-fuses.ts)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          node --test scripts/verify-electron-fuses.test.ts
+          node scripts/verify-electron-fuses.ts
+
       # The seven goat2 oxlint rules (tools/oxlint-plugin-goat2 and .oxlintrc.json, P13-PR3): the plugin's RuleTester
       # suite, then the rules over the repository. Code that broke a rule before the plugin landed is a per-file warn
       # override in .oxlintrc.json that only shrinks; any new finding is an error and fails the step (~4 s together).
@@ -1136,13 +1180,20 @@ jobs:
       # change to the client core, the contracts, the web or the phone that splits the two fails here (~5 s).
       # motionCoreParity pins mobile's @goat2/client/motion subset to @goat2/motion; the two motion tests are the
       # MotionClock delta and grapheme-safe reveal proofs (PRD Part 5-02 §2.5).
+      # Also runs mobile's i18n AST catalog + ICU placeholder suite (~1.3 s) for 4-surface Fast CI parity (Part 10-01).
       - name: Test @goat2/client and web/mobile core parity
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           pnpm --filter @goat2/client test
           pnpm --filter @goat2/motion test
           pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts src/motion/motionCoreParity.test.ts src/motion/motionClockDeltas.test.ts src/motion/streamingWordRevealGraphemes.test.tsx
-          pnpm --filter @goat/mobile exec vp test run --project unit src/lib/coreParity.test.ts src/lib/highlights.parity.test.ts
+          pnpm --filter @goat/mobile exec vp test run --project unit src/lib/coreParity.test.ts src/lib/highlights.parity.test.ts src/i18n/catalogs.test.ts src/i18n/localeCatalogs.test.ts
+
+      # Part 10-01: when a PR or push touches apps/mobile/ (or pnpm-lock.yaml), run Metro's exact Babel React Compiler
+      # coverage gate in Fast CI (0 s overhead on non-mobile PRs; lane=full already runs the full mobile job).
+      - name: Check mobile React Compiler coverage (when apps/mobile changes)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.changes.outputs.mobile_changed == 'true' }}
+        run: pnpm --filter @goat/mobile exec vp test run --project unit src/reactCompilerCoverage.test.ts
 
       # P14-4b: what the web app parses before its first frame. Builds apps/web and fails on a module the entry must not
       # hold (apps/web/entryIsolation.ts, with its import chain) or on entry and first-frame JS over the budgets in

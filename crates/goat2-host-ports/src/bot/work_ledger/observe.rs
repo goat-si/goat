@@ -366,6 +366,31 @@ impl WorkLedger {
         self.ended(thread, false, now_ms)
     }
 
+    /// The worker's work can never go on (#5893): its thread was archived, or its workspace
+    /// preparation failed for good (nothing reached the agent and no Retry is offered). Its live
+    /// entry leaves the ledger: its lane goes to the next queued piece and a new request for its
+    /// key starts afresh instead of joining it (JOINED_NOTE). An earlier run of it that ended and
+    /// still waits for its report keeps its own entry and its silent-death watch.
+    pub fn dismissed(&mut self, thread: &ThreadId, now_ms: i64) -> Option<Promotion> {
+        self.ended(thread, true, now_ms)
+    }
+
+    /// The local workers of `bot`'s queued or running work on `work_key`: the ones a new
+    /// request for that key would join, checked with [Self::dismissed] first.
+    pub fn live_workers(&self, bot: &BotId, work_key: &str) -> Vec<ThreadId> {
+        let key = normalize_work_key(work_key);
+        self.entries
+            .iter()
+            .filter(|e| {
+                &e.bot_id == bot
+                    && e.work_key == key
+                    && e.remote.is_none()
+                    && matches!(e.state, WorkState::Queued | WorkState::Running)
+            })
+            .filter_map(|e| e.thread_id.clone())
+            .collect()
+    }
+
     /// The person stopped work: its key is blocked for `config.stop_cooldown_ms`. With
     /// `thread`, only that worker's queued or running entry leaves the ledger (another worker
     /// on the same key stays tracked, and an earlier run of this worker that ended and still

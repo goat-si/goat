@@ -4,6 +4,7 @@
 // Recording.ts; no picture-in-picture), destroy :3292-3307, the returned operations :3309-3360 (the slice-1, 2a and
 // 2b subset of the v1 PreviewManager service :3362-3473, incl. startRecording / stopRecording / saveRecording /
 // subscribeRecordingInputs). GOAT 2: subscribeRecordingPrivate, and a closed tab's recording ends with the tab.
+import { redactAxTreePasswords } from "@goat2/browser-core";
 import { createAnnotationCapture } from "./AnnotationCapture.ts";
 import type { BeforeUnloadPrompt, JavaScriptDialogPresentation } from "./BrowserJavaScriptDialogs.ts";
 import { createControlSessions } from "./ControlSession.ts";
@@ -611,7 +612,8 @@ export const createPreviewManager = (
               includePaintOrder: true,
               includeDOMRects: true,
             }),
-            send("Accessibility.getFullAXTree"),
+            // Password glyph runs collapse to the fixed 8-bullet mask before the tree reaches the observation (Part 4-2 2.7).
+            send("Accessibility.getFullAXTree").then(redactAxTreePasswords),
             send("Page.getFrameTree"),
             readObservationCookies(send, topUrl),
             send("Page.getLayoutMetrics").catch(() => null),

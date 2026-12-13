@@ -10874,6 +10874,10 @@
           "description": "Allow agents with settings access to publish environment themes (v1\n`enableAgentThemeWrites`, `packages/contracts/src/settings.ts:1293` @916b5ccc1b2).",
           "type": "boolean"
         },
+        "enableComputerScreenCapture": {
+          "description": "Whether computer use may capture screen pixels (Part 90 G-01; default true). False keeps\ncomputer use to accessibility-tree observation and actions: screenshots and image capture\nare refused with `screen_capture_disabled` and no pixels reach the model. Left out of the\nJSON while true, so the default costs no settings bytes.",
+          "type": "boolean"
+        },
         "finalConfirm": {
           "default": false,
           "description": "Whether normal threads pause once via `request.ask` before externally visible sends, posts,\npurchases, deletions, or final submits not yet confirmed (default false = follow through).",

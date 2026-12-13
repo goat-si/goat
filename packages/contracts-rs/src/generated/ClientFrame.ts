@@ -339,6 +339,11 @@ automaticServerUpdates?: boolean,
  */
 computerUseEnabled?: boolean,
 /**
+ * Sets [crate::HostSettings::enable_computer_screen_capture]. Absent leaves it; null
+ * is invalid. A person's setting: when false, computer use never captures pixels.
+ */
+enableComputerScreenCapture?: boolean,
+/**
  * Sets [crate::HostSettings::cua_strict_input_guards]. Absent leaves it; null is invalid.
  * A person's setting (`DF-411`): controls whether strict input guards restrict agents.
  */

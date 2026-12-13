@@ -178,6 +178,8 @@
   "settings.computerUse.revealFailed": "No se pudo mostrar el asistente en Finder.",
   "settings.computerUse.safetyNote": "Los agentes solo interactúan con las apps que apruebes. Pulsa Esc en cualquier momento para detenerlos.",
   "settings.computerUse.saveFailed": "No se pudo guardar el ajuste de uso del ordenador.",
+  "settings.computerUse.screenCapture.description": "Activado por defecto. El uso del ordenador puede hacer capturas de las ventanas que controla. Desactivado lo limita al árbol de accesibilidad: las capturas se rechazan y ningún píxel llega al agente.",
+  "settings.computerUse.screenCapture.title": "Captura de pantalla",
   "settings.computerUse.setup.accessibility.detail": "Lee botones y campos, y hace clic o escribe en las apps que apruebes.",
   "settings.computerUse.setup.accessibility.title": "Accesibilidad",
   "settings.computerUse.setup.allSet": "Todo listo",

@@ -19,6 +19,7 @@ import type { AgentTabRef } from "./AutomationPort.ts";
 import { createAutomationPorts, runtimeTabIdFor } from "./AutomationPorts.ts";
 import { readyCdpStub } from "./testing/automationPorts.test.harness.ts";
 import { buildObservationDraft, type AxNode, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
+import { collectChildFrameAxNodes, createOopifRouter, type FlattenedDebugger } from "./OopifRouting.ts";
 
 /** A PDF's readable text, or null when it gives none (the contract the inline PDF read kept before PdfText.ts). */
 const extractInlinePdfText = (raw: string | Uint8Array): string | null => {
@@ -231,6 +232,12 @@ test("BD-201 (Manager + AutomationPorts + ScreenTabOps): per-child-frame AX role
   ], 500);
 
   let dbgAttached = false;
+  const mainAxTree: { nodes: Array<{ backendDOMNodeId: number; role: { value: string }; name: { value: string }; value?: { value: string }; properties?: unknown[] }> } = {
+    nodes: [
+      { backendDOMNodeId: 2, role: { value: "main" }, name: { value: "Map" } },
+      { backendDOMNodeId: 9_999, role: { value: "textbox" }, name: { value: "Password" }, value: { value: "\u25CF".repeat(6) }, properties: [{ name: "protected", value: { value: true } }] },
+    ],
+  };
   const fakeDebugger = {
     isAttached: () => dbgAttached,
     attach: () => { dbgAttached = true; },
@@ -344,7 +351,7 @@ test("BD-201 (Manager + AutomationPorts + ScreenTabOps): per-child-frame AX role
           };
         }
         // Main frame AX tree does NOT contain child frame nodes (just like real Chromium!).
-        return { nodes: [{ backendDOMNodeId: 2, role: { value: "main" }, name: { value: "Map" } }] };
+        return mainAxTree;
       }
       return {};
     },
@@ -373,6 +380,8 @@ test("BD-201 (Manager + AutomationPorts + ScreenTabOps): per-child-frame AX role
 
   const obs = await autoPort.observe(tabRef);
   assert.ok(!("kind" in obs), `observe must succeed, got ${JSON.stringify(obs)}`);
+  // Part 4-2 2.7: observe masks the main frame's { nodes } answer itself, before any node is copied.
+  assert.equal(mainAxTree.nodes[1]?.value?.value, "\u2022".repeat(8));
 
   // 1. Per-child-frame AX tree: F_INPROC div got real role "button" & name "Blank Child Button" (not generic!).
   const blankBtn = obs.elements.find((el) => el.frameId === "F_INPROC" && el.backendNodeId === 8);
@@ -736,4 +745,45 @@ test("BD-101: closeAgentTab synchronously removes closed tab before resolving so
   assert.equal(events.filter((e) => e.reset === "closed").length, 1, "delayed renderer cleanup must not double-emit closed");
 
   ports.destroy();
+});
+
+test("Part 4-2 2.7: OOPIF routing masks password glyph runs in every Accessibility.* answer, frozen answers included", async () => {
+  const MASK = "\u2022".repeat(8);
+  const protectedTree = (): unknown =>
+    Object.freeze({
+      nodes: Object.freeze([
+        Object.freeze({
+          nodeId: "1",
+          value: Object.freeze({ type: "string", value: "\u25CF".repeat(11) }),
+          properties: Object.freeze([{ name: "protected", value: { value: true } }]),
+        }),
+      ]),
+    });
+  const debuggerOf: FlattenedDebugger = {
+    sendCommand: async (method) => (method.startsWith("Accessibility.") || method === "DOM.describeNode" ? protectedTree() : {}),
+    on: () => undefined,
+    off: () => undefined,
+  };
+  const router = createOopifRouter();
+  router.setInProcessFrames("tab-1", ["child-1"]);
+  const valueOf = (res: unknown): unknown => (res as { nodes: Array<{ value: { value: string } }> }).nodes[0]?.value.value;
+  assert.equal(valueOf(await router.sendForFrame("tab-1", debuggerOf, "Accessibility.getFullAXTree", {}, undefined)), MASK);
+  assert.equal(valueOf(await router.sendForFrame("tab-1", debuggerOf, "Accessibility.queryAXTree", {}, "child-1")), MASK);
+  assert.equal(valueOf(await router.sendForFrame("tab-1", debuggerOf, "DOM.describeNode", {}, undefined)), "\u25CF".repeat(11));
+
+  const snapshot = {
+    strings: ["root", "https://a.test/", "child-1", "https://a.test/frame"],
+    documents: [
+      { frameId: 0, documentURL: 1, nodes: {} },
+      { frameId: 2, documentURL: 3, nodes: {} },
+    ],
+  } as unknown as DomSnapshot;
+  const frameTree: FrameTreeNode = {
+    frame: { id: "root", url: "https://a.test/" },
+    childFrames: [{ frame: { id: "child-1", parentId: "root", url: "https://a.test/frame" } }],
+  };
+  const childNodes = await collectChildFrameAxNodes(async () => protectedTree(), snapshot, frameTree);
+  assert.equal(childNodes.length, 1);
+  assert.equal(childNodes[0]?.frameId, "child-1");
+  assert.equal((childNodes[0] as { value?: { value?: unknown } } | undefined)?.value?.value, MASK);
 });

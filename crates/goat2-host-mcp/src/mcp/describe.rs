@@ -50,6 +50,9 @@ pub(crate) struct Switches {
     pub proposals: bool,
     /// `artifact.{create,update,read,list,delete,promote}` (GOAT Artifacts P1-B; the store switch).
     pub artifacts: bool,
+    /// `screen.run` (goat_screen_run): false when computer use, agent browser access and agent
+    /// device access are all off on this host.
+    pub screen_tools: bool,
 }
 
 impl Switches {
@@ -66,12 +69,18 @@ impl Switches {
             media: super::media_gen::MediaToolGate::all_for_tests(),
             proposals: true,
             artifacts: true,
+            screen_tools: true,
         }
     }
 
     /// Whether a Slack or Discord tool is held back by its host gate.
     pub(crate) fn channel_hides(&self, path: &str) -> bool {
         self.slack.hides(path) || self.discord.hides(path)
+    }
+
+    /// Whether the host's screen switch holds `screen.run` back for every caller.
+    pub(crate) fn screen_hides(&self, path: &str) -> bool {
+        !self.screen_tools && path == "screen.run"
     }
 
     pub(crate) async fn resolve(host: &dyn crate::api::McpHost) -> Self {
@@ -81,6 +90,7 @@ impl Switches {
             media: super::media_gen::MediaToolGate::resolve_for_host(host).await,
             proposals: host.bot_proposals_enabled(),
             artifacts: host.artifacts_enabled(),
+            screen_tools: host.screen_tools_enabled().await,
         }
     }
 }
@@ -396,6 +406,7 @@ pub(super) fn describe_with_proposals(
             if (!code_mode_exposed && path_str == "code.run")
                 || switches.channel_hides(path_str)
                 || switches.media.hides(path_str)
+                || switches.screen_hides(path_str)
             {
                 continue;
             }
