@@ -216,6 +216,14 @@
     "feature-imports-core-internal": {
       "max": 0,
       "description": "Imports in apps/web/src/slot-features/ beyond a feature's public surfaces (packages, its own folder, src/feature-sdk/, the kit and the shared modules scripts/lib/ratchet-features.ts lists; never src/app/, src/shell/, src/feature-slots/ or another feature), and value imports of app code in src/feature-sdk/ (P15-10)"
+    },
+    "macos-private-spi-symbols": {
+      "max": 0,
+      "description": "Private macOS SPI symbols (SkyLight, CGS/SLS/SLPS, _AXUIElementGetWindow, PrivateFrameworks/*.framework) in production Rust, Swift, ObjC/C and helper build scripts (REJ-06; scripts/lib/ratchet-private-spi.ts)"
+    },
+    "android-expoview-missing-layout": {
+      "max": 0,
+      "description": "Android ExpoView subclasses embedding RecyclerView/WebView/ViewPager2/NestedScrollView without override val shouldUseAndroidLayout = true (or manual onMeasure+onLayout) beyond scripts/android-expoview-layout-allowlist.json (custom subclasses of those views are outside the identifier scan; scripts/lib/ratchet-android-expoview.ts)"
     }
   }
 }
