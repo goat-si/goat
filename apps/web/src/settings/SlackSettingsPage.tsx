@@ -113,7 +113,11 @@ export function SlackSettingsPage({
   const [setupManifestOpen, setSetupManifestOpen] = useState<boolean>(false);
   const [byobOpen, setByobOpen] = useState<boolean>(() => config !== null && (config.hasAppToken || config.hasBotToken));
   const [addingNewByob, setAddingNewByob] = useState<boolean>(false);
+  const [editingByobId, setEditingByobId] = useState<string | null>(null);
   const slackByobConnections = (workspaces ?? []).filter((w) => w.mode === "byob");
+  const activeSlackByob = editingByobId
+    ? slackByobConnections.find((w) => w.connectionId === editingByobId) ?? null
+    : null;
 
   const nextConnectionId = config?.connectionId ?? null;
   const nextSettingsKey = settingsKeyFromConfig(config);
@@ -201,7 +205,8 @@ export function SlackSettingsPage({
     failureFallback: string,
     syncDraft: boolean,
   ): Promise<boolean> => {
-    if (!onSave && !(addingNewByob && botChannelPort)) {
+    const useUnifiedByob = botChannelPort !== null && botChannelPort !== undefined && (addingNewByob || editingByobId !== null);
+    if (!onSave && !useUnifiedByob) {
       setSaveError(t("settings.slack.save.notConnected"));
       return false;
     }
@@ -210,9 +215,10 @@ export function SlackSettingsPage({
     setSaving(true);
     return await (async () => {
       try {
-        if (addingNewByob && botChannelPort) {
+        if (useUnifiedByob && botChannelPort) {
           const snapshot = await botChannelPort.configureByob({
             platform: "slack",
+            ...(!addingNewByob && editingByobId ? { connectionId: editingByobId } : {}),
             enabled: payloadSettings.enabled,
             authMode: payloadSettings.authMode,
             unlinkedRuntimeModeCeiling: payloadSettings.unlinkedRuntimeModeCeiling,
@@ -235,9 +241,10 @@ export function SlackSettingsPage({
           });
           onUpsertWorkspace?.(snapshot.connection);
           setAddingNewByob(false);
+          setEditingByobId(snapshot.connection.connectionId);
         } else if (onSave) {
           await onSave({
-            ...(config && !addingNewByob ? { connectionId: config.connectionId } : {}),
+            ...(config ? { connectionId: config.connectionId } : {}),
             enabled: payloadSettings.enabled,
             authMode: payloadSettings.authMode,
             unlinkedRuntimeModeCeiling: payloadSettings.unlinkedRuntimeModeCeiling,
@@ -247,7 +254,9 @@ export function SlackSettingsPage({
             ...(credentialsPatch ? { credentials: credentialsPatch } : {}),
           });
         }
-        setSavedBaseline(payloadSettings);
+        if (!useUnifiedByob) {
+          setSavedBaseline(payloadSettings);
+        }
         if (syncDraft) setDraft(payloadSettings);
         else setDraft((current) => ({ ...current, enabled: payloadSettings.enabled }));
         setCreds(EMPTY_CREDS);
@@ -870,11 +879,24 @@ export function SlackSettingsPage({
             <ChannelByobConnectionsList
               platform="slack"
               connections={slackByobConnections}
-              selectedConnectionId={addingNewByob ? null : (config?.connectionId ?? slackByobConnections[0]?.connectionId ?? null)}
+              selectedConnectionId={addingNewByob ? null : (editingByobId ?? config?.connectionId ?? slackByobConnections[0]?.connectionId ?? null)}
               disabled={busy}
-              onSelectEdit={() => {
+              onSelectEdit={(connectionId) => {
                 setAddingNewByob(false);
-                setDraft(savedBaseline);
+                setEditingByobId(connectionId);
+                const picked = slackByobConnections.find((w) => w.connectionId === connectionId);
+                if (picked) {
+                  setDraft({
+                    enabled: picked.enabled,
+                    authMode: picked.authMode === "workspace" ? "workspace" : "linked",
+                    unlinkedRuntimeModeCeiling: picked.unlinkedRuntimeModeCeiling,
+                    channelScope: picked.channelScope === "listed" ? "listed" : "all",
+                    allowedChannelIds: [...picked.allowedScopeIds],
+                    botBindings: picked.botBindings.map((b) => ({ channelId: b.scopeId, botId: b.botId })),
+                  });
+                } else {
+                  setDraft(savedBaseline);
+                }
                 setCreds(EMPTY_CREDS);
                 setRevealed(EMPTY_REVEALED);
                 setSaveError(null);
@@ -882,6 +904,7 @@ export function SlackSettingsPage({
               }}
               onAddAnother={() => {
                 setAddingNewByob(true);
+                setEditingByobId(null);
                 setDraft(baselineFromConfig(null));
                 setCreds(EMPTY_CREDS);
                 setRevealed(EMPTY_REVEALED);
@@ -892,6 +915,7 @@ export function SlackSettingsPage({
                 await botChannelPort.removeConnection("slack", connectionId);
                 onRemoveWorkspace?.(connectionId);
                 if (addingNewByob) setAddingNewByob(false);
+                if (editingByobId === connectionId) setEditingByobId(null);
                 setSaveStatus(t("settings.channels.actions.removed"));
               }}
             />
@@ -901,7 +925,7 @@ export function SlackSettingsPage({
                   {addingNewByob
                     ? t("settings.channels.byob.addingBanner")
                     : t("settings.channels.byob.editingBanner", {
-                        name: config?.connectionId || slackByobConnections[0]?.displayName || slackByobConnections[0]?.connectionId || "Slack",
+                        name: activeSlackByob?.displayName || activeSlackByob?.connectionId || config?.connectionId || slackByobConnections[0]?.displayName || slackByobConnections[0]?.connectionId || "Slack",
                       })}
                 </span>
                 {!addingNewByob ? (
@@ -909,6 +933,7 @@ export function SlackSettingsPage({
                     disabled={busy}
                     onClick={() => {
                       setAddingNewByob(true);
+                      setEditingByobId(null);
                       setDraft(baselineFromConfig(null));
                       setCreds(EMPTY_CREDS);
                       setRevealed(EMPTY_REVEALED);

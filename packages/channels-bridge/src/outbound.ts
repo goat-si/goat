@@ -358,6 +358,13 @@ export async function handleTelegramOutboundSend(
 
   const upstreamPayload: Record<string, unknown> = { ...payloadRaw };
   if (method === "sendMessage" && isRecord(upstreamPayload["managed_bot_request"])) {
+    if (chatId.startsWith("-")) {
+      throw new BridgeError(
+        400,
+        "invalid_managed_bot_chat",
+        "KeyboardButtonRequestManagedBot is only supported in private chats",
+      );
+    }
     const req = upstreamPayload["managed_bot_request"];
     const requestId = req["request_id"];
     const buttonText = readStringField(req, "button_text")?.trim() ?? "";
@@ -387,6 +394,14 @@ export async function handleTelegramOutboundSend(
         "getManagedBotToken requires a positive integer payload.user_id",
       );
     }
+    // Enforce per-bot ownership recorded when Telegram delivered the managed_bot webhook.
+    await assertHostOwnsScope(
+      env,
+      "telegram",
+      `managed_bot:${userId}`,
+      identity.accountId,
+      identity.nodeId,
+    );
     delete upstreamPayload["chat_id"];
   } else if (method !== "answerCallbackQuery") {
     // Pin chat_id to the verified owned binding so payload cannot redirect to another chat.

@@ -204,8 +204,7 @@ describe("TelegramSettingsPage", () => {
     await act(async () =>
       host.querySelector<HTMLButtonElement>('[data-channel-disclosure-toggle="telegram-managed-bot"]')?.click(),
     );
-    expect(host.querySelector('[data-telegram-managed-bot-name]')).not.toBeNull();
-    expect(host.querySelector('[data-telegram-managed-bot-username]')).not.toBeNull();
+    expect(host.querySelector('[data-telegram-managed-bot-description]')).not.toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>('[data-telegram-managed-bot-launch]')?.click());
     expect(port.startOAuth).toHaveBeenCalledWith(expect.objectContaining({ platform: "telegram", clientSurface: "web" }));
 

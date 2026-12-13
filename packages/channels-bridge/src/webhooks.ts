@@ -10,6 +10,7 @@ import {
   verifyEd25519RawHexSignature,
 } from "./crypto.ts";
 import { verifyTelegramDeepLinkNonce } from "./oauth.ts";
+import { claimChannelBinding } from "./oauthState.ts";
 import {
   buildManagedBotInboundEvent,
   extractManagedBotServiceMessage,
@@ -684,6 +685,15 @@ export async function handleTelegramWebhook(
   if (managedBotPayload !== null) {
     const binding = await lookupActiveBinding(env.DB, "telegram", managedBotPayload.chatId);
     if (binding === null) return jsonResponse({ ok: true, routed: false });
+    await claimChannelBinding(
+      env.DB,
+      "telegram",
+      `managed_bot:${managedBotPayload.managedBotId}`,
+      binding.account_id,
+      binding.host_node_id,
+      binding.connection_id,
+      nowSec,
+    );
     const normalized = buildManagedBotInboundEvent(managedBotPayload, binding.connection_id, dedupKey, nowSec);
     const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
     return jsonResponse(delivery.duplicate ? { ok: true, duplicate: true } : { ok: true, delivered: delivery.delivered, queued: delivery.queued });
@@ -902,6 +912,15 @@ export async function handleTelegramWebhook(
 
     const managedBotMsg = extractManagedBotServiceMessage(messageObj, chatId, senderId, senderName, msgId);
     if (managedBotMsg !== null) {
+      await claimChannelBinding(
+        env.DB,
+        "telegram",
+        `managed_bot:${managedBotMsg.managedBotId}`,
+        binding.account_id,
+        binding.host_node_id,
+        binding.connection_id,
+        nowSec,
+      );
       const normalized = buildManagedBotInboundEvent(managedBotMsg, binding.connection_id, dedupKey, nowSec);
       const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
       return jsonResponse(delivery.duplicate ? { ok: true, duplicate: true } : { ok: true, delivered: delivery.delivered, queued: delivery.queued });

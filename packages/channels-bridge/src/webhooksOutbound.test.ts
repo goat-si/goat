@@ -970,8 +970,30 @@ describe("Pre-parse webhook cryptographic verification & 0 B egress outbound rel
       method: "getManagedBotToken",
       payload: { user_id: 111111 },
     });
-    expect(errRes.status).toBe(400);
-    const errJson = (await errRes.json()) as { detail: string };
+    // Unowned managed bot ID 111111 is rejected BEFORE calling Telegram (403 scope_not_owned)
+    expect(errRes.status).toBe(403);
+
+    // 4. Cross-account IDOR protection: another authenticated host with its own Telegram chat
+    //    cannot call getManagedBotToken for acct_mb's managed bot 987654!
+    await claimChannelBinding(ctx.db, "telegram", "554433", "acct_other", "node_other", "conn_other", ctx.nowSec);
+    const otherTok = await ctx.mintHostToken({ accountId: "acct_other", sub: "acct_other", nodeId: "node_other" });
+    const hijackTokRes = await postAuthedJson(ctx, "/v1/channels/telegram/send", otherTok, {
+      chatId: "554433",
+      method: "getManagedBotToken",
+      payload: { user_id: 987654 },
+    });
+    expect(hijackTokRes.status).toBe(403);
+    expect((await hijackTokRes.json() as { error: string }).error).toBe("scope_not_owned");
+
+    // 5. Upstream Telegram error redacts manager token
+    await claimChannelBinding(ctx.db, "telegram", "managed_bot:111111", "acct_mb", "node_mb", "conn_mb", ctx.nowSec);
+    const upstreamErrRes = await postAuthedJson(ctx, "/v1/channels/telegram/send", tok, {
+      chatId: "778899",
+      method: "getManagedBotToken",
+      payload: { user_id: 111111 },
+    });
+    expect(upstreamErrRes.status).toBe(400);
+    const errJson = (await upstreamErrRes.json()) as { detail: string };
     expect(errJson.detail).not.toContain(ctx.env.TELEGRAM_BOT_TOKEN ?? "NEVER");
     expect(errJson.detail).toContain("[REDACTED]");
   });

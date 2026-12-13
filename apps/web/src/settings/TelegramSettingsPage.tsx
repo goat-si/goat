@@ -73,8 +73,6 @@ export function TelegramSettingsPage({
   const [pageStatus, setPageStatus] = useState<string | null>(null);
 
   const [managedBotOpen, setManagedBotOpen] = useState(false);
-  const [managedBotName, setManagedBotName] = useState("");
-  const [managedBotUsername, setManagedBotUsername] = useState("");
 
   const [byobOpen, setByobOpen] = useState<boolean>(() => byobConnections.length > 0);
   const [botToken, setBotToken] = useState("");
@@ -305,42 +303,9 @@ export function TelegramSettingsPage({
               onToggle={() => setManagedBotOpen((o) => !o)}
               dataAttr="telegram-managed-bot"
             >
-              <p style={{ ...text(12, MUTED), margin: 0 }}>
+              <p data-telegram-managed-bot-description="" style={{ ...text(12, MUTED), margin: 0 }}>
                 {t("settings.channels.telegram.managedBotDescription", { handle: activeHandle })}
               </p>
-              <div style={colGap(6)}>
-                <label htmlFor={`${idPrefix}-telegram-managed-name`} style={text(13, INK, 500)}>
-                  {t("settings.channels.telegram.managedBotNameLabel")}
-                </label>
-                <input
-                  id={`${idPrefix}-telegram-managed-name`}
-                  data-telegram-managed-bot-name=""
-                  type="text"
-                  autoComplete="off"
-                  disabled={startingLink || completingLink}
-                  value={managedBotName}
-                  placeholder={t("settings.channels.telegram.managedBotNamePlaceholder")}
-                  onChange={(e) => setManagedBotName(e.target.value)}
-                  style={inputStyle(startingLink || completingLink)}
-                />
-              </div>
-              <div style={colGap(6)}>
-                <label htmlFor={`${idPrefix}-telegram-managed-username`} style={text(13, INK, 500)}>
-                  {t("settings.channels.telegram.managedBotUsernameLabel")}
-                </label>
-                <input
-                  id={`${idPrefix}-telegram-managed-username`}
-                  data-telegram-managed-bot-username=""
-                  type="text"
-                  autoComplete="off"
-                  spellCheck={false}
-                  disabled={startingLink || completingLink}
-                  value={managedBotUsername}
-                  placeholder={t("settings.channels.telegram.managedBotUsernamePlaceholder")}
-                  onChange={(e) => setManagedBotUsername(e.target.value)}
-                  style={{ ...inputStyle(startingLink || completingLink), fontFamily: MONO }}
-                />
-              </div>
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
                 <ChannelPrimaryButton
                   disabled={startingLink || completingLink}
