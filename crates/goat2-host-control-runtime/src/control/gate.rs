@@ -748,7 +748,7 @@ pub async fn fence_and_authorize_write(
 }
 
 /// Pre-key authorization check for control-plane mutations.
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err)] // reason: the SurfaceResult goes back to the MCP caller unchanged
 pub async fn authorize_control_write(
     host: &Host,
     caller: &Caller,
