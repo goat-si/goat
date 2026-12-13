@@ -229,7 +229,7 @@ function BotsChannelsInner({
               }}
             />
           </div>
-        ) : (
+        ) : online && caughtUp ? (
           <section data-bot-not-found="" style={CARD_STYLE}>
             <CardHeader
               title={tr("settings.bot.notFoundTitle")}
@@ -241,7 +241,7 @@ function BotsChannelsInner({
               </Button>
             </div>
           </section>
-        )}
+        ) : null}
       </SettingsPageShell>
     );
   }

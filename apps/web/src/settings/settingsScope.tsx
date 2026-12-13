@@ -553,9 +553,6 @@ export function SettingsScopeSentence({
         onClick={() => setOpen((prev) => !prev)}
         style={{
           alignItems: "center",
-          backgroundColor: "var(--surface-bevel-inner, var(--goat2-surface, #FFFFFF))",
-          border: `1px solid ${LINE}`,
-          borderRadius: 6,
           cursor: "pointer",
           display: "inline-flex",
           gap: 6,
@@ -604,11 +601,7 @@ export function SettingsScopeSentence({
                 setOpen(false);
               }}
               style={{
-                all: "unset",
                 alignItems: "center",
-                backgroundColor:
-                  scope.kind === "all" ? "var(--goat2-row-selected, #E9E9E9)" : "transparent",
-                borderRadius: 6,
                 boxSizing: "border-box",
                 cursor: "pointer",
                 display: "flex",
@@ -636,10 +629,7 @@ export function SettingsScopeSentence({
                   setOpen(false);
                 }}
                 style={{
-                  all: "unset",
                   alignItems: "center",
-                  backgroundColor: checked ? "var(--goat2-row-selected, #E9E9E9)" : "transparent",
-                  borderRadius: 6,
                   boxSizing: "border-box",
                   cursor: "pointer",
                   display: "flex",

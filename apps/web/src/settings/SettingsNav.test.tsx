@@ -458,6 +458,14 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
     });
     expect(onReturn).not.toHaveBeenCalled();
     expect(ownedEsc.defaultPrevented).toBe(false);
+
+    // Search shortcuts (Cmd/Ctrl+K) still work while focus is inside a dismissible diagnostics banner.
+    const ownedCmdK = new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true });
+    act(() => {
+      diagBtn.dispatchEvent(ownedCmdK);
+    });
+    expect(ownedCmdK.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input);
     ownerWrap.remove();
   });
 });

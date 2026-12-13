@@ -21,13 +21,14 @@
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
   :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn) {
+  background-color: transparent;
   transition: background-color 90ms ease-out, border-color 90ms ease-out, color 90ms ease-out, transform 90ms ease-out;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
   :is(.memory-tab, .memory-tree-btn, .memory-chip-btn, .memory-icon-btn):hover:not(:disabled) {
   transition-duration: 0ms;
-  background-color: var(--goat2-surface-muted, #F3F3F3);
+  background-color: var(--goat2-surface-muted, #F3F3F3) !important;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
@@ -37,13 +38,14 @@
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
   .memory-danger-btn {
+  background-color: transparent;
   transition: background-color 90ms ease-out, opacity 90ms ease-out, transform 90ms ease-out;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
   .memory-danger-btn:hover:not(:disabled) {
   transition-duration: 0ms;
-  background-color: color-mix(in srgb, var(--goat2-danger, #D83A3A) 8%, transparent);
+  background-color: color-mix(in srgb, var(--goat2-danger, #D83A3A) 8%, transparent) !important;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])

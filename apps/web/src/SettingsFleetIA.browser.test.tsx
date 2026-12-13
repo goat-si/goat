@@ -164,5 +164,30 @@ describe("Settings IA browser integration (Fleet, Machines, Devices inside Setti
     expect(Math.round(rect.width)).toBe(window.innerWidth);
     expect(Math.round(rect.height)).toBe(window.innerHeight);
     fixedProbe.remove();
+
+    // 7. Verify Settings chrome :focus-visible outline and :hover background actually apply in real Chromium
+    // (never defeated by inline `all: unset` or inline backgroundColor declarations).
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-section="/settings/bots-channels"]')!);
+    await expect.poll(() => document.querySelector<HTMLButtonElement>("[data-settings-drilldown-row]"), LAZY_PAGE).not.toBeNull();
+    const drilldown = document.querySelector<HTMLButtonElement>("[data-settings-drilldown-row]")!;
+    await userEvent.hover(drilldown);
+    await expect.poll(() => getComputedStyle(drilldown).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+
+    // Drive keyboard focus onto the drilldown row via Tab so :focus-visible matches natively.
+    const prevFocusable = document.createElement("button");
+    prevFocusable.type = "button";
+    prevFocusable.textContent = "probe";
+    drilldown.parentElement?.insertBefore(prevFocusable, drilldown);
+    prevFocusable.focus();
+    await userEvent.tab();
+    expect(document.activeElement).toBe(drilldown);
+    expect(getComputedStyle(drilldown).outlineStyle).toBe("solid");
+    prevFocusable.remove();
+
+    await userEvent.click(document.querySelector<HTMLButtonElement>('[data-settings-section="/settings/general"]')!);
+    await expect.poll(() => document.querySelector<HTMLButtonElement>('[data-settings-tab][aria-selected="false"]'), LAZY_PAGE).not.toBeNull();
+    const inactiveTab = document.querySelector<HTMLButtonElement>('[data-settings-tab][aria-selected="false"]')!;
+    await userEvent.hover(inactiveTab);
+    await expect.poll(() => getComputedStyle(inactiveTab).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   });
 });

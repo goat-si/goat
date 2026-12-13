@@ -341,11 +341,14 @@ function SectionLineList({
                   : { "data-memory-forget-current-line": "" })}
                 onClick={() => onForgetLine(line.text)}
                 style={{
-                  all: "unset",
+                  appearance: "none",
+                  border: "none",
                   boxSizing: "border-box",
                   display: "inline-flex",
                   alignItems: "center",
                   height: 24,
+                  margin: 0,
+                  paddingBlock: 0,
                   paddingInline: 8,
                   borderRadius: 6,
                   cursor: "pointer",

@@ -114,10 +114,6 @@ export function SettingsSubpageBackButton({
         onClick={onBack}
         style={{
           alignItems: "center",
-          backgroundColor: "var(--surface-bevel-inner, var(--goat2-surface, #FFFFFF))",
-          border: "1px solid var(--border-bevel-inner, var(--goat2-border-strong, #DADADA))",
-          borderRadius: 8,
-          boxShadow: "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.6)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.03))",
           cursor: "pointer",
           display: "inline-flex",
           gap: 6,
@@ -204,15 +200,11 @@ export function SettingsSegmentTabs<T extends string>({
             onKeyDown={(event) => handleKeyDown(event, index)}
             onClick={() => onSelect(tab.id)}
             style={{
-              backgroundColor: active ? "var(--surface-bevel-inner, var(--goat2-seg-active, #FFFFFF))" : "transparent",
-              border: active ? "1px solid var(--border-bevel-inner, var(--goat2-border, #ECECEC))" : "1px solid transparent",
-              borderRadius: 6,
-              boxShadow: active
-                ? "inset 0 1px 0 var(--bevel-highlight, rgba(255,255,255,0.6)), 0 1px 2px var(--bevel-contact-shadow, rgba(0,0,0,0.04))"
-                : "none",
               cursor: "pointer",
+              fontFamily: "var(--font-sans, system-ui, -apple-system, sans-serif)",
+              fontSize: 12,
+              lineHeight: "16px",
               padding: "5px 12px",
-              ...text(12, active ? INK : MUTED, active ? 600 : 500),
             }}
           >
             {tab.label}
@@ -243,7 +235,6 @@ export function SettingsDrilldownRow({
   readonly ariaLabel?: string;
 }) {
   const rowStyle: CSSProperties = {
-    all: "unset",
     boxSizing: "border-box",
     alignItems: "center",
     borderTop: first ? undefined : `1px solid ${LINE}`,

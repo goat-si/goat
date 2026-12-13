@@ -398,9 +398,9 @@ export function RoutinesGlobalSettingsMain({
 
   if (embedded) {
     return (
-      <div data-routines-global-settings="" aria-label={copy.globalTitle}>
+      <section data-routines-global-settings="" aria-label={copy.globalTitle}>
         {innerContent}
-      </div>
+      </section>
     );
   }
 

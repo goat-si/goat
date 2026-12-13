@@ -272,8 +272,9 @@ export function SettingsNav({
         Boolean(target.closest("input, textarea, select, [contenteditable=true]"));
       const hasOpenOverlay =
         escapeOwnedAbove(target) ||
-        (target instanceof Element && target.closest('[data-settings-escape-owner="true"]') !== null) ||
         Boolean(document.querySelector('[data-sidebar-overlay="true"]'));
+      const escapeOwnedBySettingsBanner =
+        target instanceof Element && target.closest('[data-settings-escape-owner="true"]') !== null;
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k" && !hasOpenOverlay) {
         e.preventDefault();
         e.stopPropagation();
@@ -294,6 +295,7 @@ export function SettingsNav({
         !e.shiftKey &&
         !inEditable &&
         !hasOpenOverlay &&
+        !escapeOwnedBySettingsBanner &&
         returnRef.current
       ) {
         e.preventDefault();
@@ -469,10 +471,8 @@ export function SettingsNav({
               aria-label={webT("botSidebar.returnDismiss")}
               onClick={returnControl.onDismiss}
               style={{
-                all: "unset",
                 alignItems: "center",
                 borderRadius: 6,
-                color: FAINT,
                 cursor: "pointer",
                 display: "inline-flex",
                 flexShrink: 0,
@@ -532,7 +532,7 @@ export function SettingsNav({
               clearSearch();
               input.current?.focus();
             }}
-            style={{ all: "unset", alignItems: "center", borderRadius: 4, color: FAINT, cursor: "pointer", display: "inline-flex", height: 18, justifyContent: "center", width: 18 }}
+            style={{ alignItems: "center", borderRadius: 4, cursor: "pointer", display: "inline-flex", height: 18, justifyContent: "center", width: 18 }}
           >
             <XIcon size={12} />
           </button>

@@ -9,6 +9,7 @@ import {
   type OnboardingErrorCode,
 } from "@goat2/client";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 
 export interface OnboardingDiagnosticsBannerProps {
@@ -180,10 +181,10 @@ export function OnboardingDiagnosticsBanner({
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Escape" || isImeComposingEvent(event)) return;
     if (expanded) {
-      event.stopPropagation();
+      consumeEscape(event);
       setExpanded(false);
     } else if (onDismiss) {
-      event.stopPropagation();
+      consumeEscape(event);
       onDismiss();
     }
   };

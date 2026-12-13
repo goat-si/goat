@@ -521,15 +521,19 @@ export function MemoryFileTree({
                             data-memory-folder-toggle={monthToggleKey}
                             onClick={handleToggleMonth}
                             style={{
-                              all: "unset",
+                              appearance: "none",
+                              border: "none",
                               boxSizing: "border-box",
                               display: "flex",
                               alignItems: "center",
                               justifyContent: "space-between",
                               gap: 6,
+                              margin: 0,
                               padding: "4px 8px",
                               borderRadius: 6,
                               cursor: "pointer",
+                              textAlign: "left",
+                              width: "100%",
                             }}
                           >
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}>
@@ -564,15 +568,19 @@ export function MemoryFileTree({
                             aria-expanded={open}
                             onClick={() => onToggleFolder(botPrefix)}
                             style={{
-                              all: "unset",
+                              appearance: "none",
+                              border: "none",
                               boxSizing: "border-box",
                               display: "flex",
                               alignItems: "center",
                               justifyContent: "space-between",
                               gap: 6,
+                              margin: 0,
                               padding: "4px 8px",
                               borderRadius: 6,
                               cursor: "pointer",
+                              textAlign: "left",
+                              width: "100%",
                             }}
                           >
                             <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}>

@@ -44,6 +44,9 @@ const SCOPED_STYLES = `
 [data-settings-page="slack"] :is(button, input, select, a, pre, [role="switch"], [role="radio"]):focus-visible {
   outline: 2px solid var(--goat2-focus-ring, var(--signal-needs, #0169CC)) !important; outline-offset: 2px !important;
 }
+[data-settings-page="slack"] button:hover:not(:disabled):not([data-danger-button]) {
+  background-color: var(--surface-row-hover, rgba(0, 0, 0, 0.038));
+}
 [data-settings-page="slack"] [data-danger-button]:hover:not(:disabled) {
   background-color: color-mix(in srgb, var(--goat2-danger, #D83A3A) 8%, transparent);
 }`;
