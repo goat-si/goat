@@ -176,4 +176,20 @@ fn rejects_intermediate_parent_symlink_escape_in_workspace() {
     .err()
     .expect("intermediate symlink dir must fail closed");
     assert_eq!(err.code(), ERR_WORKFLOW_SYMLINK_REJECTED);
+
+    // A workspace FIFO must fail closed immediately without blocking (O_NONBLOCK).
+    let fifo = ws.path().join("pipe.sh");
+    let fifo_c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+    let err = verify_and_stage_workflow_in_workspace(
+        Some(ws.path()),
+        &WorkflowScriptSource::File {
+            path: PathBuf::from("pipe.sh"),
+            expected_sha256: "0".repeat(64),
+        },
+        &json!({}),
+    )
+    .err()
+    .expect("FIFO scriptPath must fail closed without blocking");
+    assert_eq!(err.code(), ERR_WORKFLOW_SYMLINK_REJECTED);
 }

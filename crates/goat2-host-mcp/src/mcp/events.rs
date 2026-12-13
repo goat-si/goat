@@ -374,18 +374,18 @@ impl McpEventBus {
         #[cfg(unix)]
         let _lock = {
             use std::os::fd::AsRawFd;
-            let fd = file.as_raw_fd();
-            // Shared advisory lock prevents reading mid-truncation/rotation while a writer holds LOCK_EX.
-            if unsafe { libc::flock(fd, libc::LOCK_SH) } != 0 {
+            // Hold a borrow of `file` so the borrow checker guarantees `LOCK_UN` runs BEFORE
+            // `file` drops and closes its descriptor (no use-after-close unlock on a recycled fd).
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH) } != 0 {
                 return 0;
             }
-            struct SharedFlock(i32);
-            impl Drop for SharedFlock {
+            struct SharedFlock<'a>(&'a std::fs::File);
+            impl Drop for SharedFlock<'_> {
                 fn drop(&mut self) {
-                    let _ = unsafe { libc::flock(self.0, libc::LOCK_UN) };
+                    let _ = unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
                 }
             }
-            SharedFlock(fd)
+            SharedFlock(&file)
         };
         let Ok(meta) = file.metadata() else {
             return 0;
@@ -421,7 +421,7 @@ impl McpEventBus {
         }
         use std::io::Read as _;
         const MAX_SPOOL_LINE_READ: usize = MAX_EVENT_PAYLOAD_BYTES + 1024;
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::new(&file);
         if reader.seek(SeekFrom::Start(cursor.offset)).is_err() {
             return 0;
         }

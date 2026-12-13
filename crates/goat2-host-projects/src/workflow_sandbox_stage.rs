@@ -170,7 +170,7 @@ fn open_workspace_script_nofollow(
         libc::openat(
             dir_fd.as_raw_fd(),
             leaf.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
         )
     };
     if file_raw < 0 {
@@ -319,7 +319,7 @@ fn open_regular_nofollow(path: &Path) -> Result<File, WorkflowError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     opts.open(path).map_err(|e| {
         #[cfg(unix)]

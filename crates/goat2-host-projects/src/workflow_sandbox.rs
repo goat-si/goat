@@ -622,6 +622,10 @@ pub async fn run_sandboxed_workflow(
     {
         Ok(pair) => pair,
         Err(_) => {
+            #[cfg(unix)]
+            if let Some(pgid) = child_pgid {
+                let _ = unsafe { libc::killpg(pgid, libc::SIGKILL) };
+            }
             stdout_task.abort();
             stderr_task.abort();
             if overflowed.load(Ordering::Acquire) {
