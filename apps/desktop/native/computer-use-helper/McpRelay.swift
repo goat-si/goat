@@ -77,7 +77,7 @@ func runMcp() -> Never {
     screenRecording: CGPreflightScreenCaptureAccess(),
     inputMonitoring: CGPreflightListenEventAccess(),
     nativeRecordingAvailable: NativeRecordingController.isAvailable,
-    extraFeatures: ["displayLayout", "ephemeralFrame", "axReliability"])
+    extraFeatures: ["displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts"])
   let launched: SessionDriver
   do {
     // Only the knobs a host may set come from this process's environment; the rest is fixed.

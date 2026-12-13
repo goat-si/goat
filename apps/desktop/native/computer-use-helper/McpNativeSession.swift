@@ -377,7 +377,7 @@ final class McpNativeSession {
           }
         }
       }
-      if method == "tools/call" && flags.compact && tool == "get_window_state",
+      if !recovering && method == "tools/call" && flags.compact && tool == "get_window_state",
         let params,
         let arguments = params.raw("arguments"),
         var args = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]

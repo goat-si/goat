@@ -35,7 +35,7 @@ impl CuaAppEngine {
             let h = d.helper()?;
             h.features
                 .iter()
-                .any(|f| f == "menubarShortcuts")
+                .any(|f| f == "menubarShortcuts" || f == "axReliability")
                 .then(|| h.bundle_id.clone())
         });
         let Some(bundle_id) = helper_bundle else {
@@ -151,6 +151,18 @@ impl CuaAppEngine {
             let admitted: Vec<String> = inner.admitted.iter().cloned().collect();
             (bundle, admitted)
         };
+        if admitted_apps.is_empty()
+            || bundle_id_hint.is_some_and(|hint| {
+                let want = app_key(hint);
+                !admitted_apps.iter().any(|a| app_key(a) == want)
+            })
+        {
+            return Err(not_sent(
+                "app_not_approved",
+                "Target application is not approved for structured text reads.",
+                "Bind and approve the application before reading structured text.",
+            ));
+        }
         let helper_bundle = helper_bundle.ok_or_else(|| {
             not_sent(
                 "computer_use_helper_unreachable",

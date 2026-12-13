@@ -3,7 +3,7 @@
 - **Date:** 2026-12-13
 - **Branch:** `goat/6f203976` (base `origin/goat2` @ `f5ffafa7251`)
 - **Class:** C4 (desktop computer use safety, macOS native Accessibility & ScreenCaptureKit helper, process ownership, MCP read-only/compact ceilings, ephemeral capture, native recording)
-- **Status:** Phase C (Check) — implementation complete, verification green, entering Dual C-Gate review
+- **Status:** Phase D (Done — Ready PR under merge freeze, `merge=false`)
 
 ## Scope & Hard Invariants
 
@@ -32,18 +32,24 @@
 ## Audit & Review Log
 
 - 2026-12-13: Phase P plan written; Dual A-Gate reviews (`antigravity / gemini-4-neon`, `full-access`) completed and all P0/P1 findings folded into Phase B implementation.
-- 2026-12-13: Phase B completed across Swift helper (`apps/desktop/native/computer-use-helper/`), Rust CUA (`crates/goat2-host-cua/`), and Rust CLI (`crates/goat2-host-cli/`).
+- 2026-12-13: Phase B committed at `32ff52fbe7`; Dual C-Gate Round 1 (`antigravity / gemini-4-neon`, `full-access`) verified public-API purity, clean-room hygiene, `WindowAXWindowMatch`/`WindowAXObserver`, `Overlay`/`OverlayOrder`, and non-overlap invariants, and surfaced 2 P0 + 8 P1 findings.
+- 2026-12-13: Fixed all Round 1 findings in `2701b40e1d` (`SCRecordingOutput` `discard: true` + `stopCapture` wait + `on_emergency_stop` abort + multi-generation sweep; `menu_bar_extras` duplicate-key JSON sanitization & rewrite; `readStructuredText` `selectedText` ordering + detached `AXParent` / nil session / lock / excluded-app gates; `PidOwnership` `SameBundleFamily` host check; pre-read & post-capture `snapshot_deltas`/`ephemeral_frames` purges; `goat2 computer-use snapshot` CLI target resolution, privacy gates, error handling & persisted `0600` `SnapshotDeltaStore`; stale-element recovery `browser_surface` + clipboard re-check + `pre_write_ax` token update; menubar shortcut auto-refresh & virtual-key canonicalization; stable non-token `SnapshotRowDigest` keys + `set_value` fingerprint readback fallback; `requests_ephemeral_screenshot` & 2 MiB ephemeral JPEG cap).
+- 2026-12-13: Dual C-Gate Round 2 (`antigravity / gemini-4-neon`, `full-access`) confirmed **0 P0** across both reviews and surfaced 3 final P1 items, all fixed immediately:
+  1. Fail-closed `readStructuredText` `apps` allowlist check on empty/missing `apps` and nil/unapproved target bundle (`main.swift`, `engine/reliability_rpc.rs`).
+  2. Advertised `"menubarShortcuts"` in `extraFeatures` (`main.swift`, `McpRelay.swift`) and accepted `"menubarShortcuts" | "axReliability"` in `engine/reliability_rpc.rs`.
+  3. Preserved `McpNativeSession` stale-token recovery full-read rewrite when `--compact` is active (`McpNativeSession.swift`).
 
-## Verification Proofs (Pre-C-Gate)
+## Verification Proofs
 
-- `bash scripts/test-computer-use-helper.sh`: **PASS** — 15 Swift test suites (407 checks) + full helper compile (`-O -target arm64-apple-macos13.0`) + `nm -u` private SPI audit (0 private symbols) + source audit (0 forbidden references).
+- `bash scripts/test-computer-use-helper.sh`: **PASS** — 15 Swift test suites (410 checks) + full helper compile (`-O -target arm64-apple-macos13.0`) + `nm -u` private SPI audit (0 private symbols) + source audit (0 forbidden references).
 - `cargo fmt --check`: **PASS**.
 - `cargo clippy -p goat2-host-cua -p goat2-host-cli --all-targets -- -D warnings`: **PASS** (0 warnings, 0 errors).
-- `cargo test -p goat2-host-cua`: **PASS** (911 passed, 0 failed).
+- `cargo test -p goat2-host-cua`: **PASS** (905 passed, 0 failed, 7 ignored).
 - `cargo test -p goat2-host-cli`: **PASS** (112 passed, 0 failed).
 - `cargo check --workspace --all-targets --locked`: **PASS**.
 - `nm -u target/debug/deps/goat2_host_cua-*`: **PASS** (0 private SPI symbols).
 - `ls target/debug/deps/*.dSYM | wc -l`: `0`.
 - `pnpm run check:ratchets`: **PASS** (`rust-file-lines-over-1000`: 133/134, `rust-production-unwrap-expect`: 1943/1943, 0 regressions).
-- `git diff --stat HEAD -- crates/goat2-host-core/src/`: empty (0 lines touched).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: **PASS** (`discipline: 0 finding(s)`).
+- `git diff --name-only f5ffafa7251..HEAD` check: **0** files touched in `crates/goat2-host-core/src/`, `guards/open_file.rs`, or `desktop/launch.rs`.
 - `NOT RUN:` `pnpm -r typecheck` / `check:i18n` (no TypeScript/UI/i18n files modified).

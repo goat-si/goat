@@ -482,11 +482,14 @@ final class DriverService {
           throw HelperError(
             code: "app_excluded", message: "Target app is excluded from structured text reads.")
         }
-        if let approved = params["apps"] as? [String],
-          !approved.isEmpty,
-          let targetBundle,
-          !approved.contains(where: { $0.caseInsensitiveCompare(targetBundle) == .orderedSame })
-        {
+        guard let approved = params["apps"] as? [String], !approved.isEmpty else {
+          throw HelperError(
+            code: "app_not_approved",
+            message: "readStructuredText requires a non-empty approved apps allowlist.")
+        }
+        guard let targetBundle, !targetBundle.isEmpty,
+          approved.contains(where: { $0.caseInsensitiveCompare(targetBundle) == .orderedSame })
+        else {
           throw HelperError(
             code: "app_not_approved", message: "Target app is not approved for structured text.")
         }
@@ -1123,7 +1126,7 @@ func runService() -> Never {
       screenRecording: CGPreflightScreenCaptureAccess(),
       inputMonitoring: CGPreflightListenEventAccess(),
       nativeRecordingAvailable: NativeRecordingController.isAvailable,
-      extraFeatures: ["displayLayout", "ephemeralFrame", "axReliability"]))
+      extraFeatures: ["displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts"]))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {
     var buffer = Data()
