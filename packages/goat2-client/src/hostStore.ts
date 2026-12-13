@@ -770,6 +770,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "terminal_output":
     case "terminal_exited":
     case "terminal_resized":
+    case "terminal_status":
+    case "terminal_resume":
     case "providers":
       // Terminal and provider subscriptions are handled directly by HostClient.
       return none(state);

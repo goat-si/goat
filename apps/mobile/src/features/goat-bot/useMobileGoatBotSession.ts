@@ -83,6 +83,7 @@ import type { MobileBotChatTabAction } from "./mobileBotChatTabs";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileTaskChips } from "./useMobileTaskChips";
+import { goatBotOutboxStore } from "./goatBotOutboxStore";
 import {
   settleMobileGoatBotEnsure,
   goatBotSessionKey,
@@ -188,16 +189,32 @@ const subscribe = (listener: () => void) => {
   };
 };
 function update(environmentId: EnvironmentId, session: Session) {
+  const couldSend = sessionCanSend(sessions.get(environmentId));
   sessions.set(environmentId, session);
+  // Messages held while the computer could not take them go by themselves once it can (H-36).
+  if (!couldSend && sessionCanSend(session)) session.queue.resume();
   for (const listener of listeners) listener();
+}
+
+function sessionCanSend(session: Session | undefined): boolean {
+  return (
+    session !== undefined &&
+    session.connected &&
+    session.canOperate &&
+    session.bot !== null &&
+    session.machine.ensure.state === "confirmed"
+  );
 }
 
 export async function disposeMobileGoatBotEnvironment(environmentId: EnvironmentId): Promise<void> {
   const session = sessions.get(environmentId);
-  if (!session) return;
-  session.dispose();
-  sessions.delete(environmentId);
-  for (const listener of listeners) listener();
+  if (session) {
+    session.dispose();
+    sessions.delete(environmentId);
+    for (const listener of listeners) listener();
+  }
+  // A removed or revoked computer keeps no unsent messages on this phone, with or without a session.
+  await goatBotOutboxStore.clear(environmentId);
 }
 
 /** A member's conversation, before the main bot is confirmed on this connection too. */
@@ -305,9 +322,22 @@ function newSession(environmentId: EnvironmentId): Session {
         .catch((error) => console.warn("[goat-bot] could not release attachment files", error));
     }
   };
+  // Saves wait for the kept messages to be read back and then write the newest list (merged with them),
+  // so a list taken before the read never overwrites them. A save after a failed read reads again first
+  // and writes nothing until a read succeeds; a removed computer's session saves nothing more.
+  let restoring: Promise<void> = Promise.resolve();
+  let readKept: () => Promise<void> = () => Promise.resolve();
+  let newestRecords: Parameters<typeof goatBotOutboxStore.save>[1] = [];
   const queue = createGoatBotSendQueue<DraftComposerAttachment>({
     onForget: forget,
     makeKey: uuidv4,
+    persist: (records) => {
+      newestRecords = records;
+      restoring = restoring.catch(() => readKept());
+      return restoring.then(() =>
+        disposed ? undefined : goatBotOutboxStore.save(environmentId, newestRecords),
+      );
+    },
     onChange: () => {
       const current = sessions.get(environmentId);
       if (current) update(environmentId, { ...current, pending: current.queue.pendingInputs() });
@@ -412,7 +442,7 @@ function newSession(environmentId: EnvironmentId): Session {
       };
     },
   });
-  return {
+  const session: Session = {
     machine: initialGoatBotEnsure,
     notHome: null,
     bot: null,
@@ -442,6 +472,25 @@ function newSession(environmentId: EnvironmentId): Session {
       queue.dispose();
     },
   };
+  readKept = () => {
+    const read = goatBotOutboxStore.load(environmentId).then((records) => {
+      if (disposed || records.length === 0) return;
+      const before = new Set(queue.pendingInputs().map((input) => input.clientKey));
+      queue.restore(records);
+      const held = new Set(queue.pendingInputs().map((input) => input.clientKey));
+      for (const record of records) {
+        if (!before.has(record.clientKey) && held.has(record.clientKey) && record.attachments.length > 0)
+          session.retain(record.clientKey, record.attachments);
+      }
+      if (sessionCanSend(sessions.get(environmentId))) queue.resume();
+    });
+    read.catch((error: unknown) =>
+      console.warn("[goat-bot] could not read kept messages; nothing is saved over them", error),
+    );
+    return read;
+  };
+  restoring = readKept();
+  return session;
 }
 
 /** A stable snapshot and a single ensure/send queue per destination environment. */

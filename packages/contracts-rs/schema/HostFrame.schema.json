@@ -3862,6 +3862,292 @@
       ],
       "type": "object"
     },
+    "CodexHookErrorInfo": {
+      "description": "One error reported by Codex while loading hooks for a working directory.",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "message"
+      ],
+      "type": "object"
+    },
+    "CodexHookMetadata": {
+      "description": "One discovered Codex lifecycle hook with host-redacted display fields and an opaque `hookId`.",
+      "oneOf": [
+        {
+          "properties": {
+            "async": {
+              "default": false,
+              "type": "boolean"
+            },
+            "command": {
+              "type": "string"
+            },
+            "handlerType": {
+              "const": "command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "handlerType",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "handlerType": {
+              "const": "mcpTool",
+              "type": "string"
+            },
+            "server": {
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "handlerType",
+            "server",
+            "tool"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "handlerType": {
+              "const": "prompt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "handlerType"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "handlerType": {
+              "const": "agent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "handlerType"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "additionalContextLimit": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "currentHash": {
+          "description": "Exact opaque declaration/content hash from Codex; required to approve or re-approve trust.",
+          "type": "string"
+        },
+        "displayOrder": {
+          "format": "int32",
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "environmentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "eventName": {
+          "description": "Lifecycle event name in camelCase (e.g. `preToolUse`, `userPromptSubmit`, `stop`).",
+          "type": "string"
+        },
+        "hookId": {
+          "description": "Host-scoped opaque identifier (`codex_hook_<hex>`); raw Codex keys never cross the wire.",
+          "type": "string"
+        },
+        "isManaged": {
+          "type": "boolean"
+        },
+        "matcher": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pluginId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/CodexHookSource"
+        },
+        "sourcePath": {
+          "description": "Redacted file path of the hook declaration.",
+          "type": "string"
+        },
+        "statusMessage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeoutSec": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trustStatus": {
+          "$ref": "#/$defs/CodexHookTrustStatus"
+        }
+      },
+      "required": [
+        "hookId",
+        "eventName",
+        "timeoutSec",
+        "sourcePath",
+        "source",
+        "displayOrder",
+        "enabled",
+        "isManaged",
+        "currentHash",
+        "trustStatus"
+      ],
+      "type": "object"
+    },
+    "CodexHookSource": {
+      "description": "Where a discovered Codex hook originated (mirrors `codex-rs` v2 `HookSource`).",
+      "enum": [
+        "system",
+        "user",
+        "project",
+        "mdm",
+        "sessionFlags",
+        "plugin",
+        "cloudRequirements",
+        "cloudManagedConfig",
+        "legacyManagedConfigFile",
+        "legacyManagedConfigMdm",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "CodexHookTrustStatus": {
+      "description": "Trust state of a discovered Codex hook (mirrors `codex-rs` v2 `HookTrustStatus`).",
+      "enum": [
+        "managed",
+        "untrusted",
+        "trusted",
+        "modified"
+      ],
+      "type": "string"
+    },
+    "CodexHooksListEntry": {
+      "description": "Discovered Codex hooks, warnings, and errors for one working directory.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "errors": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CodexHookErrorInfo"
+          },
+          "type": "array"
+        },
+        "hooks": {
+          "items": {
+            "$ref": "#/$defs/CodexHookMetadata"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "cwd",
+        "hooks"
+      ],
+      "type": "object"
+    },
+    "CodexHooksResult": {
+      "description": "Answer returned in `CommandValue.codexHooks` for both `list` and `update`.",
+      "properties": {
+        "bypassHookTrust": {
+          "default": false,
+          "description": "True only if the owning Codex instance's launch arguments explicitly pass `--dangerously-bypass-hook-trust`.",
+          "type": "boolean"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/CodexHooksListEntry"
+          },
+          "type": "array"
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/CodexHooksStatus"
+        }
+      },
+      "required": [
+        "status",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "CodexHooksStatus": {
+      "description": "Outcome status of a `codex_hooks` list or update command.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "Listing or update succeeded cleanly.",
+          "type": "string"
+        },
+        {
+          "const": "unsupported",
+          "description": "Installed Codex CLI predates `hooks/list` (`-32601`) or Codex is unavailable.",
+          "type": "string"
+        },
+        {
+          "const": "overridden",
+          "description": "`config/batchWrite` returned `okOverridden`: another config layer overrides `hooks.state`.",
+          "type": "string"
+        },
+        {
+          "const": "conflict",
+          "description": "One or more hooks changed on disk or disappeared since the person reviewed them (TOCTOU).",
+          "type": "string"
+        }
+      ]
+    },
     "CommandAction": {
       "description": "v1 `OrchestrationV2CommandAction`: what a read-only shell command does.",
       "oneOf": [
@@ -4118,6 +4404,10 @@
         "codeJoinStarted": {
           "$ref": "#/$defs/CodeJoinStarted",
           "description": "Result of `code_join_start`."
+        },
+        "codexHooks": {
+          "$ref": "#/$defs/CodexHooksResult",
+          "description": "Result of `codex_hooks` (`list` or `update`)."
         },
         "computerUseApps": {
           "$ref": "#/$defs/ComputerUseApps",
@@ -29980,6 +30270,16 @@
       ],
       "type": "object"
     },
+    "TerminalWireStatus": {
+      "description": "Lifecycle of one terminal, as the host tells a subscriber. Distinct from the output stream.",
+      "enum": [
+        "starting",
+        "running",
+        "exited",
+        "error"
+      ],
+      "type": "string"
+    },
     "ThreadCapabilities": {
       "description": "v1 `OrchestrationV2ThreadCapabilities`.",
       "properties": {
@@ -36135,6 +36435,10 @@
           "maxItems": 4,
           "type": "array"
         },
+        "codexHooks": {
+          "description": "This host serves `codex_hooks` (`list` and `update`) for Codex hook approval and management.\nOmitted when false, which is also what a host before this field sends.",
+          "type": "boolean"
+        },
         "computerUseApps": {
           "description": "True when this host runs the real computer-use engine.",
           "type": "boolean"
@@ -38143,6 +38447,78 @@
         "terminalId",
         "cols",
         "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The terminal's lifecycle (`terminal_status`). Sent when a subscription starts and again\nwhen that attach ends. Output frames stay `terminal_output`.",
+      "properties": {
+        "exitCode": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "live": {
+          "type": "boolean"
+        },
+        "signal": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/TerminalWireStatus"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "status",
+        "live"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The subscription continued an existing attach (`terminal_resume`). `resumed` is false\nwhen this view did not already hold that attach's cursor.",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/TerminalCursor"
+        },
+        "resumed": {
+          "type": "boolean"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_resume",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cursor",
+        "resumed"
       ],
       "type": "object"
     },

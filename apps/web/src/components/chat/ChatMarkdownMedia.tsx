@@ -18,7 +18,7 @@ import {
 } from "react";
 import type { Element as HastElement } from "hast";
 import type { AtomCommandResult } from "~/lib/atomCommands.ts";
-import { mediaFileReference, mediaUrlReference } from "../../../../../packages/client-runtime/src/mediaReference.ts";
+import { mediaFileReference, mediaUrlReference } from "@goat2/client/runtime/mediaReference";
 import type { AssetResource, EnvironmentId } from "@goat2/contracts";
 import {
   classifyMarkdownImageSource,

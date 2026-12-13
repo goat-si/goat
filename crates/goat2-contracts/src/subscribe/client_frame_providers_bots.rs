@@ -1480,6 +1480,25 @@ macro_rules! client_frame_providers_bots {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// List or update Codex lifecycle hook trust and enablement (`hooks/list` + `config/batchWrite`).
+            CodexHooks {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                request: crate::CodexHooksRequest,
+                /// Target another Pen-linked machine (settings-scoped via `UiSettings`, thread-scoped via `UiThreadPanel`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "closed_optional_machine_ref"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
+            },
 
         }
     };

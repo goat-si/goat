@@ -177,6 +177,28 @@ macro_rules! host_frame_vcs_runtime {
                 cols: u16,
                 rows: u16,
             },
+            /// The terminal's lifecycle (`terminal_status`). Sent when a subscription starts and again
+            /// when that attach ends. Output frames stay `terminal_output`.
+            TerminalStatus {
+                sub_id: String,
+                terminal_id: String,
+                status: crate::terminal::TerminalWireStatus,
+                live: bool,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                exit_code: Option<i32>,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                signal: Option<i32>,
+            },
+            /// The subscription continued an existing attach (`terminal_resume`). `resumed` is false
+            /// when this view did not already hold that attach's cursor.
+            TerminalResume {
+                sub_id: String,
+                terminal_id: String,
+                cursor: crate::terminal::TerminalCursor,
+                resumed: bool,
+            },
             /// `subscribe_workspace`: these folders are now watched (v1 `fileWatchResync` ready signal).
             /// A folder listed before this frame may have changed in between, so the client reads each
             /// one again. `failed` names folders that could not be watched (gone, or not a folder).

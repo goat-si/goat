@@ -326,6 +326,15 @@ pub(in crate::ws) fn handle_ui_frame(
         } | ClientFrame::ForgeProviders {
             thread_id: None,
             ..
+        } | ClientFrame::CodexHooks {
+            request: goat2_contracts::CodexHooksRequest::List {
+                thread_id: None,
+                ..
+            } | goat2_contracts::CodexHooksRequest::Update {
+                thread_id: None,
+                ..
+            },
+            ..
         }
     ) {
         return Some(frame);

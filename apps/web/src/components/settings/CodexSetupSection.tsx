@@ -7,10 +7,6 @@ export function CodexSetupSection(_props: CodexSetupSectionProps): null {
   return null;
 }
 
-export function CodexManagedRuntimeFields(_props: { readonly [prop: string]: unknown }): null {
-  return null;
-}
-
 export function AddManagedCodexAccountDialog(_props: { readonly [prop: string]: unknown }): null {
   return null;
 }

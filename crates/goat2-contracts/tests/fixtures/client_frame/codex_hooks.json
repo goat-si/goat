@@ -1,0 +1,10 @@
+{
+  "type": "codex_hooks",
+  "reqId": "req-codex-hooks-1",
+  "clientRequestId": "ui-codex-hooks-1",
+  "request": {
+    "op": "list",
+    "instanceId": "codex",
+    "cwd": "/workspace/app"
+  }
+}

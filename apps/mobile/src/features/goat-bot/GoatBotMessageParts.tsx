@@ -263,16 +263,27 @@ export function GoatBotPersonCaption(props: {
       props.onEdit !== undefined &&
       props.row.text.length > 0 &&
       (props.row.attachments?.length ?? 0) === 0;
+    // Held while offline: it goes by itself once the computer is back, so this is not an error (H-36).
+    const waiting =
+      delivery.waitingForConnection === true &&
+      delivery.rejectionReason === undefined &&
+      !props.canSend;
     return (
       <View className="flex-row flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
-        <Text
-          accessibilityRole="alert"
-          className="flex-shrink text-right text-danger-foreground"
-          style={caption}
-        >
-          {localizedGoatBotRejectionText(delivery.rejectionReason, props.botName, gt)}
-        </Text>
-        {delivery.rejectionReason === undefined ? (
+        {waiting ? (
+          <Text className="flex-shrink text-right text-foreground-muted" style={caption}>
+            {gt("Sends when back online")}
+          </Text>
+        ) : (
+          <Text
+            accessibilityRole="alert"
+            className="flex-shrink text-right text-danger-foreground"
+            style={caption}
+          >
+            {localizedGoatBotRejectionText(delivery.rejectionReason, props.botName, gt)}
+          </Text>
+        )}
+        {delivery.rejectionReason === undefined && !waiting ? (
           <Pressable
             accessibilityRole="button"
             disabled={!props.canSend}

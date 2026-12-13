@@ -126,6 +126,17 @@ pub trait WsHost: Send + Sync + 'static {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Whether this host serves `codex_hooks` (`list` and `update`) for Codex hook approval.
+    fn codex_hooks_served(&self) -> bool {
+        false
+    }
+    /// Serve a `codex_hooks` UI request (`list` or `update`). Returns `None` when not served.
+    async fn codex_hooks(
+        &self,
+        _request: goat2_contracts::CodexHooksRequest,
+    ) -> Option<Result<goat2_contracts::CodexHooksResult, CommandError>> {
+        None
+    }
     /// Restore and expire origin-owned remote card subscriptions for this Pen session.
     fn reconcile_remote_card_holds(&self, _links: &Arc<crate::pen_links::PenLinks>) {}
     /// The UI bearer token (`GOAT2_HOST_TOKEN` or generated).

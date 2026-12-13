@@ -157,6 +157,7 @@ mod auth;
 pub mod binary_identity;
 pub mod capability_manifest;
 pub mod catalog_cache;
+pub mod codex_hooks;
 mod entries;
 pub mod install_recipes;
 mod instances;
@@ -542,6 +543,8 @@ pub struct Providers {
     removing: Mutex<std::collections::HashSet<String>>,
     /// Host settings store attached on startup for live `allowedModelProviders` enforcement.
     settings: OnceLock<Arc<goat2_host_kit::settings::SettingsStore>>,
+    /// Host-side Codex hooks cache, single-flight table, and per-home write locks.
+    codex_hooks: Arc<codex_hooks::CodexHooksState>,
 }
 
 impl Providers {
@@ -647,6 +650,7 @@ impl Providers {
             auth_gates: Mutex::default(),
             removing: Mutex::default(),
             settings: OnceLock::new(),
+            codex_hooks: Arc::new(codex_hooks::CodexHooksState::default()),
             homes: data_dir.join(HOMES),
             factories,
             registry: OnceLock::new(),

@@ -643,6 +643,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
 
   const adapter = createElectronUpdaterAdapter({
     currentVersion: options.appVersion,
+    ...(options.log !== undefined ? { log: options.log } : {}),
     cacheDir,
     feedBaseUrl,
     isPackaged: options.isPackaged,
