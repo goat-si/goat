@@ -395,3 +395,35 @@ describe("HostClientCore on its platform", () => {
     expect(client.getSnapshot().state.cards["t1"]?.activeBackgroundProcesses).toEqual([]);
   });
 });
+
+describe("project card paging", () => {
+  it("requests a bounded bootstrap and does not treat omitted cards as cursor deltas", async () => {
+    const { client, sent, deliver } = setup();
+    expect(sent[0]).toMatchObject({ type: "subscribe_cards", projectPage: { kind: "initial" } });
+    const cursor = { epoch: "initial", cardSeq: 1000 };
+    const page = { projectId: "alpha", totalCount: 1000, remaining: 990, before: "after-ten" };
+    const bootstrap = { subId: "cards-1" };
+    for (let i = 0; i < 10; i++) deliver({ ...bootstrap, type: "card_changed", card: card(String(i)) });
+    deliver({ ...bootstrap, type: "card_page", pages: [page] });
+    deliver({ ...bootstrap, type: "cards_caught_up", cursor });
+    const pager = client.projectPages;
+    const first = pager.next(page);
+    const duplicate = pager.next(page);
+    const reads = sent.filter(f => f.type === "subscribe_cards");
+    expect(reads).toHaveLength(2);
+    expect(reads[1]).toMatchObject({ after: null, projectPage: { kind: "next", before: page.before, projectId: "alpha" } });
+    const subId = reads[1]!.subId;
+    for (let i = 10; i < 30; i++) deliver({ subId, type: "card_changed", card: card(String(i)) });
+    deliver({ ...bootstrap, type: "card_removed", threadId: "22", cardSeq: 1001 });
+    deliver({ ...bootstrap, type: "card_changed", card: { ...card("23"), title: "promoted", cardSeq: 1002 } });
+    deliver({ subId, type: "card_page", pages: [{ ...page, remaining: 970, before: "after-thirty" }] });
+    expect(await Promise.all([first, duplicate])).toEqual([true, true]);
+    const state = client.getSnapshot().state;
+    expect(Object.keys(state.cards)).toHaveLength(29);
+    expect(state.cards["22"]).toBeUndefined();
+    expect(state.cards["23"]?.title).toBe("promoted");
+    expect(state.cardCursor).toEqual(cursor);
+    expect(pager.getSnapshot()[0]?.remaining).toBe(970);
+    expect(sent).toContainEqual({ type: "unsubscribe", subId });
+  });
+});
