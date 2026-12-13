@@ -175,6 +175,14 @@ pub(crate) async fn settle_interrupted_runs(host: &Host, settled: &[ThreadId]) -
             );
         }
     }
+    if let Some(desk) = host.cua_desk().cloned() {
+        let s = host.inner.store.clone();
+        if let Ok(Err(e)) =
+            tokio::task::spawn_blocking(move || desk.reconcile_interrupted_audit(s.as_ref())).await
+        {
+            tracing::warn!(io_kind = ?e.kind(), "computer-use audit restart reconciliation failed");
+        }
+    }
     Ok(())
 }
 

@@ -56,6 +56,17 @@ impl HostDesk {
             .map(|failure| failure.diagnostic_message())
     }
 
+    pub fn reconcile_interrupted_audit(
+        &self,
+        store: &dyn crate::store::ThreadStore,
+    ) -> std::io::Result<usize> {
+        let log = match &*self.audit.lock().unwrap_or_else(|e| e.into_inner()) {
+            DeskAuditState::Open(log) => std::sync::Arc::clone(log),
+            _ => return Ok(0),
+        };
+        log.reconcile_interrupted_attempts_from_store(store)
+    }
+
     /// The apps a person always-allowed in `thread` and has not revoked (C5-47
     /// list_computer_use_apps). Blocking: reads the thread's log.
     pub fn always_allowed_apps(&self, thread: &ThreadId) -> Result<Vec<String>, DeskError> {
