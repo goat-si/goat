@@ -33,6 +33,8 @@ export interface Transport {
   readonly state: ConnectionState;
   /** Optional: the host refused this device. Told before the state turns closed; reconnecting goes on as before. */
   onRefusal?(cb: (reason: AccessRefusal) => void): () => void;
+  /** Optional: reset backoff and reconnect immediately (H-41). */
+  reconnectNow?(): void;
   close(): void;
 }
 
@@ -365,6 +367,25 @@ export class WebSocketTransport implements Transport {
     }
     this.probedWs = ws;
     this.probe.start();
+  }
+
+  /** Resets backoff and immediately reconnects when disconnected or waiting on a timer (H-41). */
+  reconnectNow() {
+    if (this.closed || this.url === null) return;
+    this.suspended = false;
+    this.backoff.reset();
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.ws?.readyState === WebSocket.OPEN) return;
+    this.connectGen++;
+    this.cancelPendingTicket();
+    this.stopProbe();
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
+    this.open();
   }
 
   private stopProbe() {

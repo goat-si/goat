@@ -57,6 +57,8 @@
   "search.palette.loadingFolders": "Ordner werden geladen...",
   "search.palette.lookup": "Nachschlagen",
   "search.palette.needsSourceControl": "Diese Verbindung braucht die Berechtigung, in die Versionsverwaltung zu schreiben und Projekte hinzuzufügen.",
+  "search.palette.openInlineDiff": "Inline-Diff öffnen",
+  "search.palette.pointAndAsk": "Zeigen und fragen (SnapShot)",
   "search.palette.projectName": "Projektname",
   "search.palette.relativeNeedsProject": "Relative Pfade erfordern ein aktives Projekt.",
   "search.palette.repoPathHint": "Repository-Pfad eingeben und mit Enter nachschlagen.",

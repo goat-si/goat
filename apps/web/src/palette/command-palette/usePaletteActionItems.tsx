@@ -4,6 +4,8 @@ import { railSlotElement, railSlotEntries } from "../../ui-state/sidebarJump.ts"
 import { webThreadFollowPaletteItems } from "../../components/goatBot/goatBotThreadFollowMenu";
 import { browserClaimPaletteItem } from "../../components/preview/browserClaimPaletteItem";
 import { stagePaletteItems } from "../stagePaletteItems";
+import { diffPaletteItems } from "../diffPaletteItems";
+import { snapShotPaletteItems } from "../snapShotPaletteItems";
 import { rightPanelPaletteItems } from "../../components/commandPaletteRightPanelItem";
 import { validateMemorySettingsSearch } from "../../components/settings/MemorySettings.logic";
 import { threadPullRequestLinkMode } from "@goat2/client-runtime/thread-pull-request-compatibility";
@@ -201,6 +203,8 @@ export function usePaletteActionItems(ctx: PaletteActionItemsInput) {
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [
     browserClaimPaletteItem(),
     ...stagePaletteItems(),
+    ...diffPaletteItems(routeThreadRef),
+    ...snapShotPaletteItems(),
     ...rightPanelPaletteItems(routeThreadRef !== null),
   ];
   actionItems.push({

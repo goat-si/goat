@@ -57,6 +57,8 @@
   "search.palette.loadingFolders": "Chargement des dossiers...",
   "search.palette.lookup": "Rechercher",
   "search.palette.needsSourceControl": "Cette connexion doit pouvoir écrire dans le contrôle de source et ajouter des projets.",
+  "search.palette.openInlineDiff": "Ouvrir le diff en ligne",
+  "search.palette.pointAndAsk": "Pointer et demander (SnapShot)",
   "search.palette.projectName": "Nom du projet",
   "search.palette.relativeNeedsProject": "Les chemins relatifs nécessitent un projet actif.",
   "search.palette.repoPathHint": "Saisissez un chemin de dépôt et appuyez sur Entrée pour le rechercher.",

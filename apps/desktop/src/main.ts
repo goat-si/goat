@@ -748,8 +748,7 @@ ipcMain.handle(PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, (event, payload) => mainIp
 ipcMain.handle(PREVIEW_PERMISSION_RESPOND_CHANNEL, (event, payload) => mainIpc.respondPermission(event, payload));
 ipcMain.handle(PREVIEW_PERMISSION_LIST_CHANNEL, (event) => mainIpc.listPermissions(event));
 ipcMain.handle(IPC_CHANNELS.REVEAL_WINDOW, (event) => mainIpc.revealWindowIpc(event));
-mainIpc.installNotificationIpc(ipcMain);
-mainIpc.installThreadPopoutIpc(ipcMain);
+mainIpc.installWindowIpc(ipcMain);
 ipcMain.on(IPC_CHANNELS.DEEP_LINK_READY, (event) => mainIpc.onDeepLinkReady(event));
 ipcMain.on(IPC_CHANNELS.OPEN_FILE_READY, (event) => mainIpc.onOpenFileReady(event));
 ipcMain.handle(IPC_CHANNELS.GET_AVAILABLE_EDITORS, (event) => mainIpc.getAvailableEditors(event));

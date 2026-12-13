@@ -62,6 +62,11 @@ const { rightPanelThreadRef, V1ThreadRightPanel } = await import("../rightPanel/
 const { BrowserEnginePill } = await import("./BrowserEnginePill");
 const { Goat2BrowserHost, goat2RuntimeTabId } = await import("./Goat2BrowserHost");
 const { openGoat2BrowserTab, readGoat2ThreadBrowser } = await import("../previewStateStore");
+// Pre-load the right panel's lazy tab modules before any test runs so expect.poll never races cold Vite transforms under CI load.
+await import("./V1BrowserTab");
+await import("../device/V1DeviceTab");
+
+const MOD = /mac/i.test(navigator.platform) ? "Meta" : "Control";
 
 const THREAD = "p3b-browser-tab";
 const ref = rightPanelThreadRef(THREAD);
@@ -232,9 +237,9 @@ it("shows the v1 address row with Ask last, turns a new tab into a real one on s
   const pasteTarget = document.createElement("input");
   document.body.append(pasteTarget);
   try {
-    await userEvent.keyboard("{Control>}c{/Control}");
+    await userEvent.keyboard(`{${MOD}>}c{/${MOD}}`);
     pasteTarget.focus();
-    await userEvent.keyboard("{Control>}v{/Control}");
+    await userEvent.keyboard(`{${MOD}>}v{/${MOD}}`);
     expect(pasteTarget.value === destination).toBe(true);
   } finally {
     pasteTarget.remove();
@@ -276,7 +281,6 @@ it("reloads the page, never the app, on the browser reload keys pressed in the p
 
   // Real key events in Chromium: the app-root listener consumes them (so the desktop's View > Reload / Force Reload
   // accelerators, which run only for unhandled keys, never fire) and reloads the panel's page instead.
-  const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
   const prevented: boolean[] = [];
   const watch = (event: KeyboardEvent) => {
     if (event.code === "KeyR") prevented.push(event.defaultPrevented);
@@ -285,9 +289,9 @@ it("reloads the page, never the app, on the browser reload keys pressed in the p
   cleanups.push(() => window.removeEventListener("keydown", watch));
   addressInput()!.focus();
   calls.length = 0;
-  await userEvent.keyboard(`{${mod}>}{Shift>}R{/Shift}{/${mod}}`);
+  await userEvent.keyboard(`{${MOD}>}{Shift>}R{/Shift}{/${MOD}}`);
   await expect.poll(() => calls.filter(([name]) => name === "hardReload" || name === "refresh")).toEqual([["hardReload", runtimeTabId]]);
-  await userEvent.keyboard(`{${mod}>}r{/${mod}}`);
+  await userEvent.keyboard(`{${MOD}>}r{/${MOD}}`);
   await expect.poll(() => calls.filter(([name]) => name === "hardReload" || name === "refresh")).toEqual([
     ["hardReload", runtimeTabId],
     ["refresh", runtimeTabId],

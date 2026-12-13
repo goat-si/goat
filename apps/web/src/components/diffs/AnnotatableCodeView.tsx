@@ -8,7 +8,7 @@ import type {
 } from "@pierre/diffs";
 import type { CodeViewHandle, CodeViewProps } from "@pierre/diffs/react";
 import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
-import { useState, type ReactNode, type Ref } from "react";
+import { useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { fnv1a32, resolveFileDiffPath, resolveFileDiffPreviousPath } from "~/lib/diffRendering";
@@ -256,7 +256,26 @@ export function AnnotatableCodeView({
     });
   };
 
+  const handleDiffKeyDownCapture = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (draft !== null || selectedLines === null) return;
+    if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+    if (event.key.toLowerCase() !== "k") return;
+    // Cmd+K inline Diff: open inline comment/ask composer directly at the selected diff lines
+    // without stealing global Cmd+K when no diff lines are selected.
+    const targetItem = items.find((entry) => entry.id === selectedLines.id);
+    if (!targetItem) return;
+    event.preventDefault();
+    event.stopPropagation();
+    beginComment(selectedLines.range, { item: targetItem });
+  };
+
   return (
+    <div
+      data-diff-annotatable-surface=""
+      onKeyDownCapture={handleDiffKeyDownCapture}
+      style={{ display: "contents" }}
+    >
     <StyledDiffCodeView<DiffCommentAnnotationGroup>
       key={codeViewKey}
       {...(viewerRef ? { viewerRef } : {})}
@@ -311,5 +330,6 @@ export function AnnotatableCodeView({
         );
       }}
     />
+    </div>
   );
 }

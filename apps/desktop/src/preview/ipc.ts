@@ -38,6 +38,15 @@ export interface PreviewSessionsIpcPort {
   }): Promise<unknown>;
   clearCookies(partitions?: ReadonlyArray<string>): Promise<void>;
   clearCache(partitions?: ReadonlyArray<string>): Promise<void>;
+  listCertificateApprovals?(): Promise<
+    ReadonlyArray<{ readonly partition: string; readonly origin: string; readonly fingerprint: string; readonly error: string }>
+  >;
+  revokeCertificateApproval?(input: {
+    readonly partition: string;
+    readonly origin: string;
+    readonly fingerprint: string;
+  }): Promise<boolean>;
+  revokeAllCertificateApprovals?(): Promise<void>;
 }
 
 export interface PreviewDownloadsIpcPort {
@@ -468,6 +477,47 @@ const handlers = (
         if (ports.sessions === undefined) return;
         const partitions = await resolveClearPartitions(channel, ports.sessions, input);
         await ports.sessions.clearCache(partitions);
+      },
+    ],
+    [
+      Channels.PREVIEW_CERT_TRUST_LIST_CHANNEL,
+      async (payload) => {
+        if (payload !== undefined) {
+          throw new PreviewIpcPayloadError(Channels.PREVIEW_CERT_TRUST_LIST_CHANNEL, "expected no payload");
+        }
+        if (!ports.sessions?.listCertificateApprovals) return [];
+        return [...(await ports.sessions.listCertificateApprovals())];
+      },
+    ],
+    [
+      Channels.PREVIEW_CERT_TRUST_REVOKE_CHANNEL,
+      async (payload) => {
+        const channel = Channels.PREVIEW_CERT_TRUST_REVOKE_CHANNEL;
+        const input = record(channel, payload);
+        const partition = input["partition"];
+        const origin = input["origin"];
+        const fingerprint = input["fingerprint"];
+        if (
+          typeof partition !== "string" ||
+          partition.trim().length === 0 ||
+          typeof origin !== "string" ||
+          origin.trim().length === 0 ||
+          typeof fingerprint !== "string" ||
+          fingerprint.trim().length === 0
+        ) {
+          throw new PreviewIpcPayloadError(channel, "partition, origin, and fingerprint must be non-empty strings");
+        }
+        if (!ports.sessions?.revokeCertificateApproval) return false;
+        return await ports.sessions.revokeCertificateApproval({ partition, origin, fingerprint });
+      },
+    ],
+    [
+      Channels.PREVIEW_CERT_TRUST_REVOKE_ALL_CHANNEL,
+      async (payload) => {
+        if (payload !== undefined) {
+          throw new PreviewIpcPayloadError(Channels.PREVIEW_CERT_TRUST_REVOKE_ALL_CHANNEL, "expected no payload");
+        }
+        await ports.sessions?.revokeAllCertificateApprovals?.();
       },
     ],
     [

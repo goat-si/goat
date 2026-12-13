@@ -1,0 +1,14 @@
+{
+  "genui.actionSent": "Action envoyée",
+  "genui.collapse": "Réduire",
+  "genui.commandProposalPrefix": "Commande proposée (vérifier avant exécution) :",
+  "genui.copied": "Copié",
+  "genui.copy": "Copier",
+  "genui.dismiss": "Masquer",
+  "genui.dismissed": "Carte interactive masquée",
+  "genui.expand": "Développer",
+  "genui.openFileUnavailable": "Aperçu du fichier indisponible dans ce contexte",
+  "genui.reset": "Réinitialisé",
+  "genui.restore": "Afficher la carte",
+  "genui.streaming": "Rendu de la carte interactive..."
+}

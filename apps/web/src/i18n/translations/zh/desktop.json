@@ -239,6 +239,7 @@
   "desktop.trayRecentThreads": "最近的线程",
   "desktop.trayRunningOne": "{name} · {count} 个运行中",
   "desktop.trayRunningOther": "{name} · {count} 个运行中",
+  "desktop.trayRunningThreads": "运行中的对话",
   "desktop.trayStopComputerUseOne": "停止所有电脑操作（{count}）",
   "desktop.trayStopComputerUseOther": "停止所有电脑操作（{count}）",
   "desktop.trayStopFailed": "无法停止计算机使用",

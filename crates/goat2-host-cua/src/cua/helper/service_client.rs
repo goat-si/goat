@@ -332,28 +332,33 @@ impl HelperServiceClient {
             .await
     }
 
-    pub(super) async fn open_session(
+    pub(super) async fn open_session_with_flags(
         &mut self,
         session_id: &str,
         token: &str,
         manifest_path: &Path,
         environment: &[(String, String)],
+        mcp_flags: crate::cua::driver::McpSessionFlags,
     ) -> Result<AgentSessionDescriptor, String> {
         let env_list: Vec<Value> = environment
             .iter()
             .map(|(name, value)| json!({ "name": name, "value": value }))
             .collect();
-        let result = self
-            .request(
-                "openSession",
-                json!({
-                    "sessionId": session_id,
-                    "token": token,
-                    "capabilityManifestPath": manifest_path.to_string_lossy(),
-                    "environment": env_list,
-                }),
-            )
-            .await?;
+        let mut params = serde_json::Map::new();
+        params.insert("sessionId".into(), json!(session_id));
+        params.insert("token".into(), json!(token));
+        params.insert(
+            "capabilityManifestPath".into(),
+            json!(manifest_path.to_string_lossy()),
+        );
+        params.insert("environment".into(), Value::Array(env_list));
+        if mcp_flags.compact {
+            params.insert("compact".into(), json!(true));
+        }
+        if mcp_flags.read_only {
+            params.insert("readOnly".into(), json!(true));
+        }
+        let result = self.request("openSession", Value::Object(params)).await?;
         let socket_path = result
             .get("socketPath")
             .and_then(Value::as_str)

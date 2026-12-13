@@ -80,6 +80,10 @@ async fn spool_file_and_labels_redact_secrets_including_split_writes() {
         !output.contains(secret),
         "snapshot output leaked secret: {output}"
     );
+    assert!(
+        output.contains("token="),
+        "non-secret snapshot output preserved: {output}"
+    );
 
     let log_path = snap.log_path.expect("log path created");
     let on_disk = std::fs::read_to_string(&log_path).expect("spool file readable");

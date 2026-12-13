@@ -132,6 +132,8 @@ mod menu_select_wait;
 mod observe;
 mod press_key_batch;
 mod readiness_wedge;
+mod reliability;
+mod reliability_rpc;
 mod secret_fill;
 mod session;
 mod settings_overlay;
@@ -497,6 +499,9 @@ struct Inner {
     clipboard_copy_before: Option<Option<i64>>,
     observations: HashMap<ThreadId, ScreenObservations>,
     epoch: u64,
+    snapshot_deltas: crate::cua::desktop::snapshot_delta::SnapshotDeltaStore,
+    ephemeral_frames: crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore,
+    active_recordings: crate::cua::native_recording::ActiveNativeRecordingTracker,
 }
 
 impl Inner {
@@ -515,6 +520,9 @@ impl Inner {
     ) -> Option<BoundWindow> {
         let removed = self.bound.remove(&(thread.clone(), target_id.to_owned()));
         if let Some(bound) = removed.as_ref() {
+            self.snapshot_deltas
+                .purge_window(thread.as_str(), bound.pid, bound.window_id);
+            self.ephemeral_frames.purge_window(thread, bound.window_id);
             self.foreground_window_leases
                 .retain(|(t, _, wid)| !(t == thread && *wid == bound.window_id));
             self.stale_targets
@@ -776,6 +784,11 @@ pub struct CuaAppEngine {
     live_frames_signal: Arc<super::live_frames::LiveStateSignal>,
     /// Shared synchronous takeover lease table for paired-person desktop live-view control.
     live_control_state: Arc<super::live_control::DesktopLiveControlState>,
+    /// Bitmask of `--compact` / `--read-only` MCP mode flags (`McpSessionFlags`).
+    mcp_flags: std::sync::atomic::AtomicU8,
+    /// Injectable macOS Stage Manager / `<1280pt` display layout probe.
+    display_probe:
+        std::sync::RwLock<Arc<dyn crate::cua::desktop::display_guard::DisplayLayoutProbe>>,
 }
 
 fn now_ms() -> i64 {

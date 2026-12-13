@@ -435,23 +435,97 @@ pub(super) fn parse_machines(args: &[String], json: bool) -> Result<CliCommand, 
 }
 
 pub(super) fn parse_computer_use(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let usage = "usage: goat2 computer-use on|off|install-driver|snapshot --pid <pid> --window-id <id> [--app <bundle_id_or_path>] [--since <snapshot_id>] [--compact] [--read-only]";
     match args {
         [mode] => match mode.as_str() {
             "on" => Ok(CliCommand::ComputerUse { enabled: true }),
             "off" => Ok(CliCommand::ComputerUse { enabled: false }),
             "install-driver" => Ok(CliCommand::ComputerUseInstallDriver),
-            _ => Err(ParseError::new(
-                "invalid_arguments",
-                "usage: goat2 computer-use on|off|install-driver",
-                json,
-            )),
+            _ => Err(ParseError::new("invalid_arguments", usage, json)),
         },
-        _ => Err(ParseError::new(
-            "invalid_arguments",
-            "usage: goat2 computer-use on|off|install-driver",
-            json,
-        )),
+        [mode, rest @ ..] if mode == "snapshot" => parse_computer_use_snapshot(rest, json),
+        _ => Err(ParseError::new("invalid_arguments", usage, json)),
     }
+}
+
+fn parse_computer_use_snapshot(args: &[String], json: bool) -> Result<CliCommand, ParseError> {
+    let usage = "usage: goat2 computer-use snapshot --pid <pid> --window-id <id> [--app <bundle_id_or_path>] [--since <snapshot_id>] [--compact] [--read-only]";
+    let mut pid: Option<u64> = None;
+    let mut window_id: Option<u64> = None;
+    let mut app: Option<String> = None;
+    let mut since: Option<String> = None;
+    let mut compact = false;
+    let mut read_only = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pid" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    return Err(ParseError::new("invalid_arguments", usage, json));
+                };
+                let parsed = raw.parse::<u64>().ok().filter(|&v| v > 1).ok_or_else(|| {
+                    ParseError::new(
+                        "invalid_arguments",
+                        "--pid must be a positive process id (> 1)",
+                        json,
+                    )
+                })?;
+                pid = Some(parsed);
+            }
+            "--window-id" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    return Err(ParseError::new("invalid_arguments", usage, json));
+                };
+                let parsed = raw.parse::<u64>().ok().filter(|&v| v > 0).ok_or_else(|| {
+                    ParseError::new(
+                        "invalid_arguments",
+                        "--window-id must be a positive window id",
+                        json,
+                    )
+                })?;
+                window_id = Some(parsed);
+            }
+            "--app" => {
+                i += 1;
+                let Some(raw) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--app requires a non-empty bundle id or executable path",
+                        json,
+                    ));
+                };
+                app = Some(raw.to_owned());
+            }
+            "--since" => {
+                i += 1;
+                let Some(raw) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--since requires a non-empty snapshot id",
+                        json,
+                    ));
+                };
+                since = Some(raw.to_owned());
+            }
+            "--compact" => compact = true,
+            "--read-only" => read_only = true,
+            _ => return Err(ParseError::new("invalid_arguments", usage, json)),
+        }
+        i += 1;
+    }
+    let (Some(pid), Some(window_id)) = (pid, window_id) else {
+        return Err(ParseError::new("invalid_arguments", usage, json));
+    };
+    Ok(CliCommand::ComputerUseSnapshot {
+        pid,
+        window_id,
+        app,
+        since,
+        compact,
+        read_only,
+    })
 }
 
 pub(super) fn parse_usage_window(raw: &str, json: bool) -> Result<UsageLedgerWindow, ParseError> {
