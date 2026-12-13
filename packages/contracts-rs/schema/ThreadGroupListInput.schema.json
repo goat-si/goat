@@ -13,6 +13,21 @@
   "additionalProperties": false,
   "description": "`thread_group.list`: every group on this machine, or those in a project or holding a thread.",
   "properties": {
+    "cursor": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "limit": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "projectId": {
       "anyOf": [
         {

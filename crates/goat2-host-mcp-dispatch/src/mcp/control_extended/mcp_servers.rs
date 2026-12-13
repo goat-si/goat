@@ -305,6 +305,71 @@ pub(super) async fn handle_mcp_server_status(host: &Host, args: Value) -> Surfac
     SurfaceResult::ok(out)
 }
 
+pub(super) async fn handle_mcp_events(host: &Host, args: Value) -> SurfaceResult {
+    use goat2_host_mcp::events::{
+        MAX_EVENT_POLL_LIMIT, MAX_EVENT_WAIT_MS, McpEventKind, McpEventsQuery,
+        global_mcp_event_bus, is_valid_event_server_name,
+    };
+
+    let args: McpEventsArgs = match serde_json::from_value(args) {
+        Ok(v) => v,
+        Err(err) => return invalid_params(err.to_string()),
+    };
+    if let Some(limit) = args.limit
+        && (limit == 0 || limit as usize > MAX_EVENT_POLL_LIMIT)
+    {
+        return invalid_params(format!(
+            "limit must be between 1 and {MAX_EVENT_POLL_LIMIT}"
+        ));
+    }
+    if let Some(wait_ms) = args.wait_ms
+        && wait_ms > MAX_EVENT_WAIT_MS
+    {
+        return invalid_params(format!("waitMs must be at most {MAX_EVENT_WAIT_MS}"));
+    }
+    if let Some(ref srv) = args.server
+        && !is_valid_event_server_name(srv)
+    {
+        return invalid_params("server must be a valid MCP server name");
+    }
+    let kinds = match args.kinds {
+        Some(raw) => {
+            if raw.len() > 16 {
+                return invalid_params("kinds accepts at most 16 items");
+            }
+            let mut parsed = Vec::with_capacity(raw.len());
+            for item in raw {
+                let Some(kind) = McpEventKind::parse(&item) else {
+                    return invalid_params(format!("unsupported MCP event kind: {item}"));
+                };
+                parsed.push(kind);
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let bus = global_mcp_event_bus();
+    bus.attach_data_dir(&host.options().data_dir);
+    let query = McpEventsQuery {
+        after_seq: args.after_seq.unwrap_or(0),
+        limit: args.limit.map(|n| n as usize),
+        server: args.server,
+        kinds,
+        max_bytes: None,
+    };
+    let wait_ms = args.wait_ms.unwrap_or(0);
+    let page = if wait_ms > 0 {
+        bus.wait(&query, std::time::Duration::from_millis(wait_ms))
+            .await
+    } else {
+        bus.poll(&query)
+    };
+    let mut out = json!(page);
+    crate::control::redact_host_value(host, &mut out);
+    SurfaceResult::ok(out)
+}
+
 // ------------------------------------------------------------------ 4. Part 2 §4 + §5 Dispatch Enforcement
 
 /// Runtime approval decision for an external MCP tool invocation in `goat2-host-mcp-dispatch`.
@@ -355,6 +420,20 @@ pub fn evaluate_external_mcp_tool_approval(
             category,
             reason,
         } => {
+            goat2_host_mcp::events::global_mcp_event_bus().publish(
+                goat2_host_mcp::events::McpEventInput {
+                    server_name: ctx.server_id.to_owned(),
+                    kind: goat2_host_mcp::events::McpEventKind::ToolApprovalBlocked,
+                    method: Some(ctx.tool_name.to_owned()),
+                    uri: None,
+                    payload: json!({
+                        "code": code,
+                        "category": category,
+                        "reason": reason,
+                    }),
+                    at_ms: None,
+                },
+            );
             return ExternalMcpDispatchVerdict::Blocked {
                 code,
                 category,
@@ -382,6 +461,16 @@ pub fn evaluate_external_mcp_tool_approval(
             ignored_grant_reason: None,
         },
         RuntimeGrantCheck::IgnoredFailClosed { reason } => {
+            goat2_host_mcp::events::global_mcp_event_bus().publish(
+                goat2_host_mcp::events::McpEventInput {
+                    server_name: ctx.server_id.to_owned(),
+                    kind: goat2_host_mcp::events::McpEventKind::ToolApprovalBlocked,
+                    method: Some(ctx.tool_name.to_owned()),
+                    uri: None,
+                    payload: json!({ "ignoredGrantReason": reason }),
+                    at_ms: None,
+                },
+            );
             ExternalMcpDispatchVerdict::RequireExplicitApproval {
                 ignored_grant_reason: Some(reason),
             }

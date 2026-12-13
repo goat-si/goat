@@ -1,7 +1,5 @@
 //! Recall query terms: low-signal and generic-term lexicons, signal ranking and the skip checks.
 
-use goat2_contracts::MemoryAccessCeiling;
-
 use super::render::is_hangul_syllable;
 use super::{
     MEMORY_RECALL_PREV_MSG_MAX_CHARS, META_TURN_SKIP_MAX_CHARS, META_TURN_SKIP_MAX_TERMS,
@@ -335,11 +333,7 @@ fn term_signal_priority(term: &str) -> u8 {
 
 /// Returns `true` when per-turn recall MUST be skipped with zero disk/index overhead (§4.2 #1).
 pub fn should_skip_recall(req: &TurnRecallRequest) -> bool {
-    if !req.memory_enabled || req.incognito || req.is_continuation || req.is_bare_slash_command {
-        return true;
-    }
-    let effective = req.ceiling.resolve(req.memory_enabled, &req.thread_kind);
-    if effective == MemoryAccessCeiling::None {
+    if !req.resolved_policy().allows_read() || req.is_continuation || req.is_bare_slash_command {
         return true;
     }
     let trimmed = req.current_user_message.trim();

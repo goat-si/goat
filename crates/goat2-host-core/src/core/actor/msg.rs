@@ -29,36 +29,8 @@ pub struct NewInput {
     pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
 }
 
-/// Why an actor refused a request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal {
-    pub code: Reason,
-    pub message: String,
-    /// Set only by [Refusal::passing]: a refusal of a passing condition, given before the
-    /// request wrote or sent anything, that the command dedupe lets a repeat run again
-    /// (`core::commands::Refused`). A refusal made with [Refusal::new] is replayed.
-    pub passing: bool,
-}
-
-impl Refusal {
-    pub fn new(code: Reason, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            message: message.into(),
-            passing: false,
-        }
-    }
-
-    /// A refusal of a passing condition (the terminal UI holds the thread, a service is
-    /// momentarily unavailable), given before anything was written or sent. Use it only where
-    /// both hold: the command dedupe then runs a repeat again instead of replaying it.
-    pub fn passing(code: Reason, message: impl Into<String>) -> Self {
-        Self {
-            passing: true,
-            ..Self::new(code, message)
-        }
-    }
-}
+/// Why an actor refused a request (defined in `goat2-host-api`).
+pub use crate::api::Refusal;
 
 pub type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 
@@ -72,10 +44,22 @@ pub struct InputAck {
 /// Queue edits (`input.changed`).
 #[derive(Debug, Clone)]
 pub enum QueueEdit {
-    Edit { input_id: InputId, text: String },
-    Cancel { input_id: InputId },
-    Reorder { input_ids: Vec<InputId> },
-    PromoteToSteer { input_id: InputId },
+    Edit {
+        input_id: InputId,
+        text: String,
+        expected_queue_revision: Option<u64>,
+    },
+    Cancel {
+        input_id: InputId,
+        expected_queue_revision: Option<u64>,
+    },
+    Reorder {
+        input_ids: Vec<InputId>,
+        expected_queue_revision: Option<u64>,
+    },
+    PromoteToSteer {
+        input_id: InputId,
+    },
 }
 
 /// A person's answer to an open request.
@@ -239,6 +223,11 @@ pub enum Msg {
         reply: Reply<CancelTaskOutcome>,
     },
     ResumeQueue(Reply<()>),
+    HoldQueue {
+        held: bool,
+        expected_queue_revision: Option<u64>,
+        reply: Reply<()>,
+    },
     /// `queued_run.start`: start this queued input now, alone, while the thread is stopped.
     /// Answered with the run once its run.started is written, or with none when the start waits
     /// or does not happen ([Actor::answer_queued_start]).
@@ -418,6 +407,7 @@ impl std::fmt::Debug for Msg {
             Msg::CancelTask { .. } => "cancel_task",
             Msg::Interrupt { .. } | Msg::InterruptWithCeiling { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
+            Msg::HoldQueue { .. } => "hold_queue",
             Msg::StartQueued(..) => "start_queued",
             Msg::Resolve(..) | Msg::ResolveEscalation(..) => "resolve",
             Msg::ResolveWithCeiling(..) => "resolve",

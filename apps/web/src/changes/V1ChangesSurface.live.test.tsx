@@ -609,4 +609,170 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
       stopHost();
     }
   });
+
+  it("applies the previewed checkpoint_restore planHash (not legacy revert_checkpoint) when confirmed from the Changes panel", async () => {
+    const h = makeHarness();
+    const threadId = "t-changes-plan-restore";
+    const cwd = "/wt/changes-plan-1";
+    const { installReviewHost, goat2DiffPreviewInput, reviewEnvironment } = await import("../state/review.ts");
+    const { appAtomRegistry } = await import("../rpc/atomRegistry.ts");
+    const { useCheckpointRollbackStore } = await import("../state/checkpointRollback.ts");
+    const { demoWorld } = await import("../host/demoWorld.ts");
+
+    const baseCard = Object.values(demoWorld().threads)[0]!.card;
+    const idleCard = {
+      ...baseCard,
+      id: threadId,
+      kind: "user" as const,
+      status: "idle" as const,
+      activeRunId: undefined,
+      machine: undefined,
+      workspace: { mode: "worktree", root: "/repo", worktreePath: cwd, branch: "feat", baseRef: "main", managed: true, preparation: "ready" },
+    };
+
+    const stopHost = installReviewHost(h.client);
+    try {
+      useDiffPanelStore
+        .getState()
+        .selectTurn(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), LATEST_TURN);
+
+      await act(async () => {
+        root.render(
+          <HostProvider value={{ client: h.client, now: () => new Date(), desktop: false, build: null }}>
+            <V1ChangesSurface threadId={threadId} cwd={cwd} visible />
+          </HostProvider>,
+        );
+      });
+      await flush();
+
+      const statusSub = h.sent.find((f) => f.type === "subscribe_host_status");
+      expect(statusSub?.type).toBe("subscribe_host_status");
+      if (statusSub?.type === "subscribe_host_status") {
+        await act(async () => h.emit({ type: "host_status", subId: statusSub.subId, checkpointRestorePlan: true } as HostFrame));
+      }
+      const cardSub = h.sent.find((f) => f.type === "subscribe_cards");
+      const baseCardSeq = idleCard.cardSeq ?? 1;
+      if (cardSub?.type === "subscribe_cards") {
+        await act(async () => {
+          h.emit({ type: "card_changed", subId: cardSub.subId, card: { ...idleCard, cardSeq: baseCardSeq + 1 } as unknown as ThreadCard });
+          h.emit({
+            type: "cards_caught_up",
+            subId: cardSub.subId,
+            cursor: { epoch: 1, cardSeq: baseCardSeq + 1 },
+          } as unknown as HostFrame);
+        });
+        await flush();
+      }
+
+      const input = goat2DiffPreviewInput({ cwd, threadId, scope: "turn", ignoreWhitespace: true });
+      const atom = reviewEnvironment.diffPreview({ environmentId: GOAT2_ENVIRONMENT_ID, input });
+      const unmountAtom = appAtomRegistry.mount(atom);
+      const diffReq = [...h.sent].reverse().find((f) => f.type === "vcs_diff" && f.scope === "turn");
+      expect(diffReq?.type).toBe("vcs_diff");
+      if (diffReq?.type === "vcs_diff") {
+        await act(async () => {
+          h.emit({
+            type: "vcs_diff",
+            reqId: diffReq.reqId,
+            threadId,
+            diff: {
+              scope: "turn",
+              state: "ready",
+              turn: 2,
+              runId: "r-plan-2",
+              from: "1".repeat(40),
+              to: "2".repeat(40),
+              files: FILES,
+              totals: { count: 2, additions: 19, deletions: 2 },
+              turns: [{ turn: 2, runId: "r-plan-2", status: "ready", capturedAt: "2026-12-13T00:00:00Z" }],
+              restoreSafety: { externalEditCount: 0, externalEditPaths: [], truncated: false },
+            },
+          });
+        });
+      }
+      await flush();
+
+      const restoreBtn = container.querySelector<HTMLButtonElement>('[data-changes-rollback-turn="2"]');
+      expect(restoreBtn).not.toBeNull();
+      await act(async () => {
+        restoreBtn?.click();
+      });
+      await flush();
+
+      const previewReq = [...h.sent].reverse().find((f) => f.type === "checkpoint_restore" && f.dryRun === true);
+      expect(previewReq?.type).toBe("checkpoint_restore");
+      if (previewReq?.type === "checkpoint_restore") {
+        await act(async () => {
+          h.emit({
+            type: "checkpoint_restore",
+            reqId: previewReq.reqId,
+            threadId,
+            answer: {
+              status: "planned",
+              plan: {
+                checkpointId: "turn:2",
+                targetCommit: "a".repeat(40),
+                created: [],
+                modified: [{ path: "src/a.ts" }],
+                deleted: [],
+                unifiedDiff: "--- a/src/a.ts\n+++ b/src/a.ts\n",
+                dirtyConflicts: [],
+                planHash: "b".repeat(64),
+              },
+            },
+          } as HostFrame);
+        });
+      }
+      await flush();
+
+      const confirmBtn = document.querySelector<HTMLButtonElement>("[data-checkpoint-confirm-restore]");
+      expect(confirmBtn).not.toBeNull();
+      expect(confirmBtn?.disabled).toBe(false);
+      await act(async () => {
+        confirmBtn?.click();
+      });
+      await flush();
+
+      const applyReq = [...h.sent].reverse().find((f) => f.type === "checkpoint_restore" && f.dryRun === false);
+      expect(applyReq).toMatchObject({
+        type: "checkpoint_restore",
+        threadId,
+        checkpointId: "turn:2",
+        dryRun: false,
+        expectedPlanHash: "b".repeat(64),
+      });
+      expect(h.sent.some((f) => f.type === "revert_checkpoint")).toBe(false);
+
+      if (applyReq?.type === "checkpoint_restore") {
+        await act(async () => {
+          h.emit({
+            type: "checkpoint_restore",
+            reqId: applyReq.reqId,
+            threadId,
+            answer: {
+              status: "restored",
+              redoId: "c".repeat(40),
+              planHash: "b".repeat(64),
+              created: 0,
+              modified: 1,
+              deleted: 0,
+            },
+          } as HostFrame);
+        });
+      }
+      await flush();
+
+      expect(document.querySelector("[data-checkpoint-rollback-dialog]")).toBeNull();
+      expect(useCheckpointRollbackStore.getState().undoByThread[threadId]).toMatchObject({
+        redoId: "c".repeat(40),
+        redoPhase: "restored",
+        targetTurn: 2,
+      });
+
+      unmountAtom();
+      useCheckpointRollbackStore.getState().resetForTests();
+    } finally {
+      stopHost();
+    }
+  });
 });

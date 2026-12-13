@@ -1,3 +1,4 @@
+import { markdownImageSources } from "../../lib/markdownImageSources";
 import { splitLiveVisualBlocks } from "../threads/liveVisualBlocks";
 
 /**
@@ -7,4 +8,13 @@ import { splitLiveVisualBlocks } from "../threads/liveVisualBlocks";
  */
 export function hasGoatBotLiveVisual(text: string): boolean {
   return splitLiveVisualBlocks(text).some((segment) => segment.kind !== "markdown");
+}
+
+/**
+ * Whether bot text holds an inline Markdown image or video embed (`![alt](url)` outside code).
+ * Such a bubble takes the chat's width so media-only replies never collapse inside `self-start`
+ * and never fold mid-frame under "Show more".
+ */
+export function hasGoatBotInlineMedia(text: string): boolean {
+  return markdownImageSources(text).length > 0;
 }

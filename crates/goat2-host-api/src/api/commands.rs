@@ -22,6 +22,43 @@ pub use goat2_contracts::{
 
 pub type CommandReply = Result<CommandValue, CommandError>;
 
+/// Why an actor or thread action refused a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: Reason,
+    pub message: String,
+    /// Set only by [Refusal::passing]: a refusal of a passing condition, given before the
+    /// request wrote or sent anything, that the command dedupe lets a repeat run again.
+    pub passing: bool,
+    /// Optional structured wire details forwarded to `CommandError::details`.
+    pub details: Option<serde_json::Value>,
+}
+
+impl Refusal {
+    pub fn new(code: Reason, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            passing: false,
+            details: None,
+        }
+    }
+
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
+    }
+
+    /// A refusal of a passing condition (the terminal UI holds the thread, a service is
+    /// momentarily unavailable), given before anything was written or sent.
+    pub fn passing(code: Reason, message: impl Into<String>) -> Self {
+        Self {
+            passing: true,
+            ..Self::new(code, message)
+        }
+    }
+}
+
 /// The domain reasons a command can fail with (contracts R7), each with its v1 code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reason {
@@ -46,6 +83,8 @@ pub enum Reason {
     /// The thread received another run before settlement.
     StaleRun,
     IdempotencyConflict,
+    /// The caller's optimistic `expectedQueueRevision` does not match the thread's current queue revision.
+    QueueRevisionMismatch,
     NotQueued,
     /// `queued_run.start` on a thread that is not stopped (no Stop hold, or a run active or
     /// starting).
@@ -128,6 +167,7 @@ impl Reason {
             Self::SteerRefused => "steer_refused",
             Self::StaleRun => "stale_run",
             Self::IdempotencyConflict => "idempotency_conflict",
+            Self::QueueRevisionMismatch => "queue_revision_mismatch",
             Self::NotQueued => "not_queued",
             Self::ThreadRunning => "thread_running",
             Self::ResendHeld => "resend_held",
@@ -188,6 +228,7 @@ impl Reason {
             }
             Self::ThreadRunning | Self::ResendHeld => AgentSurfaceErrorCode::FailedPrecondition,
             Self::IdempotencyConflict
+            | Self::QueueRevisionMismatch
             | Self::NotQueued
             | Self::StaleRun
             | Self::NotesChanged
@@ -219,6 +260,7 @@ impl Reason {
         matches!(
             self,
             Self::ChildBudget
+                | Self::QueueRevisionMismatch
                 | Self::PhonesNotRevokedAtNode
                 | Self::SearchBusy
                 | Self::ScheduledTaskBusy

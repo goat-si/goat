@@ -363,6 +363,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goat_machine_status",
     "goat_mailbox_read",
     "goat_mailbox_wait",
+    "goat_mcp_events",
     "goat_mcp_server_list",
     "goat_mcp_server_status",
     "goat_memory_binding_read",
@@ -400,6 +401,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goat_process_read",
     "goat_project_list",
     "goat_project_read",
+    "goat_project_secrets_check",
     "goat_provider_addable_list",
     "goat_provider_diagnose",
     "goat_provider_host_matrix",
@@ -486,6 +488,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "machine.status",
     "mailbox.read",
     "mailbox.wait",
+    "mcp.events",
     "mcp_server.list",
     "mcp_server.status",
     "memory.binding_read",
@@ -541,6 +544,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "process.read",
     "project.list",
     "project.read",
+    "project.secrets_check",
     "provider.addable_list",
     "provider.diagnose",
     "provider.host_matrix",
@@ -591,6 +595,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "thread.diff",
     "thread.lifecycle_receipt",
     "thread.list",
+    "thread.queue.list",
     "thread.read",
     "thread.replies_inbox",
     "thread.search",
@@ -664,6 +669,8 @@ pub fn is_goat_run_mcp_call(tool_name: &str, input: &Value) -> bool {
 pub fn goat_call_target(arguments: &Value) -> Value {
     goat2_contracts::goat_call_target(arguments)
 }
+
+pub use patch::read_not_text_reason;
 
 /// The output v1 stored for a finished Claude tool call (`claudeNativeToolOutputValue`,
 /// ClaudeToolFrames.ts:302-312, 660-683): the user frame's structured `tool_use_result` when the

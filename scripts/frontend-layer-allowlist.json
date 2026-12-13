@@ -801,7 +801,7 @@
     "layer apps/web/src/components/ui/toast.tsx -> web:shell": 3,
     "layer apps/web/src/components/ui/toastHelpers.ts -> web:shell": 1,
     "layer apps/web/src/components/ui/tooltip.tsx -> web:shell": 1,
-    "layer apps/web/src/components/ui/wizard.tsx -> web:shell": 2,
+    "layer apps/web/src/components/ui/wizard.tsx -> web:shell": 1,
     "layer apps/web/src/hooks/localFontsFallback.ts -> web:shell": 1,
     "layer apps/web/src/hooks/useAddProjectTargets.ts -> web:shell": 1,
     "layer apps/web/src/hooks/useAppearancePrefs.ts -> web:shell": 6,

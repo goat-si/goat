@@ -18,6 +18,12 @@ import {
   refreshThreadCheckpoints,
   type CheckpointRestoreSafety,
 } from "../state/checkpointRollback.ts";
+import {
+  checkpointPlanSupported,
+  previewCheckpointRestore,
+  type CheckpointPreview,
+} from "../state/checkpointPlanRestore.ts";
+import { CheckpointRestorePreview } from "./CheckpointRestorePreview.tsx";
 
 export interface CheckpointRollbackDialogRequest {
   readonly threadId: string;
@@ -39,7 +45,9 @@ export interface CheckpointRollbackDialogProps {
   readonly isWorking: boolean;
   readonly busy: boolean;
   readonly onClose: () => void;
-  readonly onConfirmRestore: () => void;
+  /** Called with the previewed plan's hash when the host previews checkpoint restores (part 2-02 §3.1); a plan the
+   * working tree no longer matches answers `{ stale: true }` and the dialog previews again. */
+  readonly onConfirmRestore: (planHash?: string) => void | Promise<{ readonly stale?: boolean } | void>;
   readonly onCopyToComposerOnly?: (() => void) | undefined;
   readonly onInspectDiff?: (() => void) | undefined;
 }
@@ -65,10 +73,17 @@ export function CheckpointRollbackDialog({
     readonly status: "checking" | "error" | "ready";
     readonly safety: CheckpointRestoreSafety | null;
   } | null>(null);
+  const [planCheck, setPlanCheck] = useState<{
+    readonly request: CheckpointRollbackDialogRequest;
+    readonly retry: number;
+    readonly preview: CheckpointPreview | "loading";
+  } | null>(null);
+  const [staleRequest, setStaleRequest] = useState<CheckpointRollbackDialogRequest | null>(null);
 
   const requestKey =
     request !== null ? `${request.threadId}:${request.turn}:${request.source}` : null;
   const requestThreadId = request?.threadId ?? null;
+  const planActive = requestThreadId !== null && checkpointPlanSupported(client, requestThreadId);
 
   // ratchet-allow react-effect-hooks -- fetches fresh external-edit restoreSafety when the rollback dialog opens
   useEffect(() => {
@@ -77,10 +92,17 @@ export function CheckpointRollbackDialog({
     }
     if (!client || client.getSnapshot().connection !== "open") {
       setFreshCheck({ request, retry, status: "error", safety: null });
+      if (planActive) setPlanCheck({ request, retry, preview: { status: "error", message: "" } });
       return;
     }
     let cancelled = false;
     setFreshCheck({ request, retry, status: "checking", safety: null });
+    if (planActive) {
+      setPlanCheck({ request, retry, preview: "loading" });
+      void previewCheckpointRestore(client, requestThreadId, request.turn).then((preview) => {
+        if (!cancelled) setPlanCheck({ request, retry, preview });
+      });
+    }
     void refreshThreadCheckpoints({ client, threadId: requestThreadId, isCurrent: () => !cancelled }).then(
       (safety) => {
         if (cancelled) return;
@@ -94,7 +116,7 @@ export function CheckpointRollbackDialog({
     return () => {
       cancelled = true;
     };
-  }, [client, request, requestKey, requestThreadId, retry]);
+  }, [client, planActive, request, requestKey, requestThreadId, retry]);
 
   if (request === null || requestKey === null) return null;
 
@@ -113,7 +135,26 @@ export function CheckpointRollbackDialog({
 
   const activeFreshCheck = freshCheck?.request === request && freshCheck.retry === retry ? freshCheck : null;
   const checkingSafety = !activeFreshCheck || activeFreshCheck.status === "checking";
-  const safety = activeFreshCheck?.status === "ready" ? activeFreshCheck.safety : null;
+  const preview = planActive ? (planCheck?.request === request && planCheck.retry === retry ? planCheck.preview : "loading") : null;
+  const readyPlan = preview !== null && preview !== "loading" && preview.status === "ready" ? preview.plan : null;
+  // A previewed plan names the files edited outside GOAT itself; the older summary is for the revert flow.
+  const safety = activeFreshCheck?.status === "ready" && !planActive ? activeFreshCheck.safety : null;
+  const canConfirm = planActive
+    ? readyPlan !== null && !readyPlan.restoreBlocked
+    : activeFreshCheck?.status === "ready";
+  const confirm = () => {
+    if (!planActive) {
+      void onConfirmRestore();
+      return;
+    }
+    if (readyPlan === null) return;
+    void Promise.resolve(onConfirmRestore(readyPlan.planHash)).then((outcome) => {
+      if (outcome && outcome.stale) {
+        setStaleRequest(request);
+        setRetry((value) => value + 1);
+      }
+    });
+  };
   const externalCount = safety?.externalEditCount ?? 0;
   const externalPaths = safety?.externalEditPaths ?? [];
   const omittedExternalCount =
@@ -135,7 +176,7 @@ export function CheckpointRollbackDialog({
         if (!open && !busy) onClose();
       }}
     >
-      <AlertDialogPopup data-checkpoint-rollback-dialog="" className="max-w-md">
+      <AlertDialogPopup data-checkpoint-rollback-dialog="" className={planActive ? "max-w-lg" : "max-w-md"}>
         <AlertDialogHeader>
           <AlertDialogTitle className="text-base">{targetTitle}</AlertDialogTitle>
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 text-xs text-foreground">
@@ -152,7 +193,10 @@ export function CheckpointRollbackDialog({
           <AlertDialogDescription className="text-sm">
             {tr("rollback.dialog.description")}
           </AlertDialogDescription>
-          {checkingSafety && externalCount === 0 ? (
+          {preview !== null ? (
+            <CheckpointRestorePreview preview={preview} stale={staleRequest === request} onRetry={() => setRetry((value) => value + 1)} />
+          ) : null}
+          {!planActive && checkingSafety && externalCount === 0 ? (
             <p
               data-checkpoint-external-edits-checking=""
               className="text-xs text-muted-foreground"
@@ -160,7 +204,7 @@ export function CheckpointRollbackDialog({
               {tr("rollback.externalEdits.checking")}
             </p>
           ) : null}
-          {activeFreshCheck?.status === "error" ? (
+          {!planActive && activeFreshCheck?.status === "error" ? (
             <p role="alert" className="text-xs text-muted-foreground">
               {tr("rollback.dialog.checkFailed")} · <button type="button" data-checkpoint-safety-retry="" className="underline" onClick={() => setRetry((value) => value + 1)}>{tr("rollback.dialog.retry")}</button>
             </p>
@@ -250,9 +294,9 @@ export function CheckpointRollbackDialog({
             type="button"
             variant="default"
             size="sm"
-            disabled={isWorking || busy || activeFreshCheck?.status !== "ready"}
+            disabled={isWorking || busy || !canConfirm}
             data-checkpoint-confirm-restore=""
-            onClick={onConfirmRestore}
+            onClick={confirm}
           >
             {busy
               ? tr("rollback.dialog.restoring")

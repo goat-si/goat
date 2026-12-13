@@ -83,6 +83,8 @@ pub(super) fn test_inner_with_events(
             prompt_effort: None,
             reported_windows: HashMap::new(),
             auto_memory: crate::auto_memory::Journal::default(),
+            cache_misses: VecDeque::new(),
+            cache_miss_seen_ids: VecDeque::new(),
         }),
         events,
         controls: Mutex::new(HashMap::new()),

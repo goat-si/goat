@@ -46,7 +46,7 @@ pub struct ForgeState {
     project_clones: Arc<crate::projects::ProjectCloneTracker>,
     /// Project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` observed check ledger, lane P5-P).
     project_scripts: Arc<crate::projects::ProjectScripts>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     adoption_done: Arc<tokio::sync::Notify>,
 }
 
@@ -82,7 +82,7 @@ impl ForgeState {
             projects,
             project_clones,
             project_scripts,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             adoption_done: Arc::new(tokio::sync::Notify::new()),
         }
     }
@@ -202,13 +202,13 @@ impl ForgeState {
     }
 
     /// Project lifecycle scripts.
-    pub(crate) fn project_scripts(&self) -> &Arc<crate::projects::ProjectScripts> {
+    pub fn project_scripts(&self) -> &Arc<crate::projects::ProjectScripts> {
         &self.project_scripts
     }
 
     /// Notified when worktree adoption at start has finished (tests only).
-    #[cfg(test)]
-    pub(crate) fn adoption_done(&self) -> &Arc<tokio::sync::Notify> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn adoption_done(&self) -> &Arc<tokio::sync::Notify> {
         &self.adoption_done
     }
 }

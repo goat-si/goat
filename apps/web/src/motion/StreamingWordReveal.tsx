@@ -5,7 +5,7 @@ import {
   splitRevealSegments,
   type StreamingTextRevealSnapshot,
   type TextRevealRange,
-} from "@goat2/client/motion";
+} from "@goat2/motion";
 import { useEffect, useRef, useState } from "react";
 import { isDocumentReducedMotion } from "./motionClock.ts";
 
@@ -16,12 +16,41 @@ export interface StreamingWordRevealProps {
   readonly onSelectionHoldChange?: ((held: boolean) => void) | undefined;
 }
 
+const OFFSET_ATTRIBUTE = "data-goat-reveal-offset";
+
+/**
+ * Offset of a selection boundary inside the revealed text (the HAST text value the paragraph renders). Every text node the reveal renders sits in an element that
+ * carries its text offset (the settled prefix, each word span, or the container for plain text), so a boundary in a
+ * text node costs one attribute read; only an element boundary (a triple-click) falls back to measuring a Range.
+ */
+function boundaryOffset(root: HTMLElement, node: Node, offset: number): number | null {
+  if (node.nodeType !== Node.TEXT_NODE) return null;
+  const holder = node.parentElement;
+  if (holder !== root) {
+    const base = holder?.parentElement === root ? holder.getAttribute(OFFSET_ATTRIBUTE) : null;
+    return base === null || base === undefined ? null : Number(base) + offset;
+  }
+  // A bare text node: the settled prefix (first child) or plain text right after a word span.
+  const previous = node.previousSibling;
+  if (previous === null) return offset;
+  if (previous instanceof Element) {
+    const base = previous.getAttribute(OFFSET_ATTRIBUTE);
+    return base === null ? null : Number(base) + (previous.textContent?.length ?? 0) + offset;
+  }
+  return previous.previousSibling === null ? (previous.textContent?.length ?? 0) + offset : null;
+}
+
 function readSelectionRangeWithin(root: HTMLElement | null): TextRevealRange | null {
   if (!root || typeof window === "undefined") return null;
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
   const range = selection.getRangeAt(0);
   if (!root.contains(range.commonAncestorContainer)) return null;
+  const startOffset = boundaryOffset(root, range.startContainer, range.startOffset);
+  const endOffset = boundaryOffset(root, range.endContainer, range.endOffset);
+  if (startOffset !== null && endOffset !== null) {
+    return endOffset > startOffset ? { start: startOffset, end: endOffset } : null;
+  }
   const prefix = document.createRange();
   prefix.selectNodeContents(root);
   prefix.setEnd(range.startContainer, range.startOffset);
@@ -31,9 +60,10 @@ function readSelectionRangeWithin(root: HTMLElement | null): TextRevealRange | n
 }
 
 /**
- * Renders live streaming plain text with one-shot opacity fades on newly appended Latin words and
- * CJK characters while keeping already-settled text as plain text nodes, protecting active drag
- * selections, and degrading automatically under reduced motion or sustained slow frames.
+ * Renders live streaming plain text with one-shot opacity fades on newly appended Latin words and CJK grapheme
+ * clusters while keeping already-settled text as one plain text node, protecting active drag selections, and
+ * degrading automatically under reduced motion or sustained slow frames. A token append never reads the DOM; a
+ * selection change reads one offset attribute per boundary.
  */
 export function StreamingWordReveal({
   text,
@@ -79,9 +109,12 @@ export function StreamingWordReveal({
     readonly snapshot: StreamingTextRevealSnapshot;
     /** True when an active reveal step produced this view (false for plain or reset text). */
     readonly live: boolean;
+    /** Highest offset already painted as settled plain text; clusters that grow behind it stay at opacity 1. */
+    readonly settledBefore: number;
   }>(() => ({
     text,
     live: false,
+    settledBefore: text.length,
     snapshot: {
       fadeFrom: text.length,
       drawsWhole: true,
@@ -99,6 +132,7 @@ export function StreamingWordReveal({
       setView({
         text,
         live: false,
+        settledBefore: text.length,
         snapshot: {
           fadeFrom: text.length,
           drawsWhole: true,
@@ -119,7 +153,15 @@ export function StreamingWordReveal({
     const next = controller.snapshot(text, nowMs, false);
     const endMs = typeof performance === "undefined" ? nowMs : performance.now();
     controller.recordStepDuration(endMs - startMs);
-    setView({ text, snapshot: next, live: true });
+    setView((prev) => ({
+      text,
+      snapshot: next,
+      live: true,
+      settledBefore:
+        prev.live && text.startsWith(prev.text)
+          ? Math.max(prev.settledBefore, next.fadeFrom)
+          : next.fadeFrom,
+    }));
 
     if (next.drawsWhole) return;
     const settleTimer = window.setTimeout(() => {
@@ -128,11 +170,16 @@ export function StreamingWordReveal({
         typeof performance === "undefined"
           ? nowMs + MOTION_TOKENS.governance.wordFadeWindowMs + 16
           : performance.now();
-      setView({
+      const settled = controller.snapshot(text, settleNow, isDocumentReducedMotion());
+      setView((prev) => ({
         text,
-        snapshot: controller.snapshot(text, settleNow, isDocumentReducedMotion()),
+        snapshot: settled,
         live: true,
-      });
+        settledBefore:
+          prev.live && text.startsWith(prev.text)
+            ? Math.max(prev.settledBefore, settled.fadeFrom)
+            : settled.fadeFrom,
+      }));
     }, MOTION_TOKENS.governance.wordFadeWindowMs + 16);
 
     return () => window.clearTimeout(settleTimer);
@@ -202,7 +249,12 @@ export function StreamingWordReveal({
         segment.kind === "plain" ? (
           segment.text
         ) : (
-          <span key={segment.offset} data-goat-reveal-word="">
+          <span
+            key={segment.offset}
+            data-goat-reveal-word=""
+            data-goat-reveal-offset={segment.offset}
+            data-goat-reveal-settled={segment.offset < view.settledBefore ? "" : undefined}
+          >
             {segment.text}
           </span>
         ),

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{MediaCapabilitiesResponse, MediaProviderStatus, MediaRouteKind};
+use goat2_contracts::{
+    MediaCapabilitiesResponse, MediaProviderCircuitStatus, MediaProviderStatus, MediaRouteKind,
+};
 use tokio::sync::Mutex;
 
 use crate::byos::{
@@ -132,6 +134,18 @@ pub fn merge_capabilities(
     live: &LiveRoutesSnapshot,
     prefs: &MediaProviderPrefs,
 ) -> MediaCapabilitiesResponse {
+    merge_capabilities_with_circuits(has_secret, has_vault_secret, live, prefs, |_| None)
+}
+
+/// Merge BYOK secret readiness, persisted ON/OFF preferences, live BYOS CLI availability, and
+/// live BYOK circuit breaker operator status into the wire [MediaCapabilitiesResponse].
+pub fn merge_capabilities_with_circuits(
+    has_secret: impl Fn(&str) -> bool,
+    has_vault_secret: impl Fn(&str) -> bool,
+    live: &LiveRoutesSnapshot,
+    prefs: &MediaProviderPrefs,
+    circuit_status: impl Fn(&str) -> Option<MediaProviderCircuitStatus>,
+) -> MediaCapabilitiesResponse {
     let mut models = build_capabilities(&has_secret).models;
     for model in &mut models {
         if !prefs.is_enabled(&model.provider) {
@@ -161,6 +175,7 @@ pub fn merge_capabilities(
         secret_name: None,
         has_stored_key: false,
         route_detail: Some("codex CLI".to_owned()),
+        circuit: None,
     });
     let agy_enabled = prefs.is_enabled(antigravity_cli::ANTIGRAVITY_CLI_PROVIDER);
     providers.push(MediaProviderStatus {
@@ -173,6 +188,7 @@ pub fn merge_capabilities(
         secret_name: None,
         has_stored_key: false,
         route_detail: Some("agy CLI".to_owned()),
+        circuit: None,
     });
     let grok_enabled = prefs.is_enabled(grok_cli::GROK_CLI_PROVIDER);
     providers.push(MediaProviderStatus {
@@ -185,6 +201,7 @@ pub fn merge_capabilities(
         secret_name: None,
         has_stored_key: false,
         route_detail: Some("grok CLI".to_owned()),
+        circuit: None,
     });
     for (prov, display, secret) in [
         ("openai", "OpenAI", SECRET_OPENAI_API_KEY),
@@ -203,6 +220,7 @@ pub fn merge_capabilities(
             secret_name: Some(secret.to_owned()),
             has_stored_key: has_vault_secret(secret),
             route_detail: Some(secret.to_owned()),
+            circuit: circuit_status(prov),
         });
     }
 

@@ -85,6 +85,13 @@ pub struct GetWindowStateInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "string_schema")]
     pub query: Option<String>,
+    /// Optional server-side role filter pushed down into the accessibility
+    /// walker (e.g. `AXTextArea`, `button`, `checkbox`), avoiding truncation on
+    /// deep trees when searching by role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "string_schema")]
+    #[uniffi(default = None)]
+    pub query_role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "bool_schema")]
     pub include_accessibility_tree: Option<bool>,

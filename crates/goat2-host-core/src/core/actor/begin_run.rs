@@ -43,6 +43,15 @@ impl Actor {
             self.fail_before_send(permit, &reason).await;
             return;
         }
+        if let Err(v) = self
+            .host
+            .inner
+            .providers
+            .check_model_provider_allowed(card.engine.provider_instance_id.as_str())
+        {
+            self.fail_before_send(permit, &v.to_string()).await;
+            return;
+        }
         // Bot model policy: this reply's model (the thread's, a one-reply override or an approved
         // backup), checked right before the send; nothing is sent when it cannot run.
         let turn_model_result = self.turn_model(&card).await;
@@ -165,6 +174,21 @@ impl Actor {
         // dropped before it clears it below (the host shutting down drops the actor mid-start),
         // the guard clears it, so the session cannot keep the host alive.
         let mut start_watch = helpers::StartWatchGuard::new(&self.host, &self.id, &run_id);
+        let native_compact = is_native_compaction(&driver, &batch, continuation.is_some());
+        let raw_user_query = batch.first().map(|q| q.text.clone());
+        let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
+        // Turn-start parallel memory prewarming: capture P0-01.8 policy generation/ceiling once
+        // and overlap recall + Bekko prewarm with pre-run checkpoint, fork, skills, and handoff.
+        let (turn_memory_generation, turn_memory_ceiling, memory_prewarm) = self
+            .start_turn_memory_prewarm(
+                &card,
+                &run_id,
+                &batch,
+                continuation.is_none(),
+                native_compact,
+                raw_user_query.as_deref(),
+                &cwd,
+            );
         // The folder before the run, when its checkpoint is missing (lane P3-D, v1
         // RunExecutionBaseline.ts): bounded by v1's 5 s budget, never fails the run. It runs on its
         // own task, after any checkpoint an earlier stopped start left running, so checkpoints of
@@ -220,9 +244,6 @@ impl Actor {
                 goat2_contracts::ProviderInteractionMode::Default
             },
         };
-        // Native compaction has no prompt payload. Keep a pending bot/worker brief for
-        // the next regular turn instead of turning the command into ordinary model text.
-        let native_compact = is_native_compaction(&driver, &batch, continuation.is_some());
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
         let portable = self.portable_fork_payload(&card).await;
@@ -235,15 +256,11 @@ impl Actor {
         )
         .await;
         classify_engine_inputs(&driver, &batch, &mut inputs);
-        let cwd = crate::worktree::wiring::engine_in_workspace(&card).cwd;
         self.apply_turn_skills_and_sender(&cwd, &batch, &mut inputs)
             .await;
         if let Ok(Some(input)) = &portable {
             inputs.insert(0, input.clone());
         }
-        // Capture the raw user query before any handoff/brief wrapping so bot BM25 note recall
-        // always matches the person's actual message rather than wrapped context.
-        let raw_user_query = batch.first().map(|q| q.text.clone());
         // G16 H2: deliver a pending provider-switch context handoff on the first run on the new
         // provider instance (v1 ContextHandoffDelivery / ProviderTurnDeliverySession). Deferred on
         // bare `/compact` so the slash command reaches the engine unchanged and the handoff waits
@@ -255,15 +272,6 @@ impl Actor {
         let (handoff_completed, bot_handoff_ctx, fallback_handoff_prompt) = self
             .prepare_turn_handoff(handoff_eligible, &card, &run_id, &input_ids, &mut inputs)
             .await;
-        // P0-01.8: the memory policy this turn's memory (the bot brief's notes, the recalled
-        // block) is gathered under; checked again right before the send.
-        let turn_memory_generation = self
-            .host
-            .inner
-            .secrets
-            .memory()
-            .policy_generation_for(&self.id);
-        let turn_memory_ceiling = self.host.inner.secrets.memory().thread_ceiling(&self.id);
         let personal_memory_allowed =
             crate::bot::capabilities::personal_memory_access(&self.host, &self.id);
         let mut brief = (!native_compact)
@@ -379,25 +387,17 @@ impl Actor {
             self.continuations
                 .push((batch[0].input_id.clone(), key.clone()));
         }
-        // Memory v2 §4.1 + §4.2: perform universal per-turn `<recalled_memories>` append-only
-        // input injection (120ms hard deadline) right before `session.start_turn(inputs, &settings)`.
-        // Both `Provided` and `Recalled` turn receipts are recorded ONLY after `TurnStartResult::Accepted`
-        // so declined or refused turns never leave phantom receipts (F9).
         let TurnRecall {
-            mut newly_recalled_keys,
             pending_provided_l1,
             mut pending_recall_receipt,
+            mut pending_recalled_dedup,
             mut recall_fence,
         } = self
-            .recall_turn_memory(
+            .finish_turn_memory_prewarm(
+                memory_prewarm,
                 portable.is_ok() && continuation.is_none(),
                 &card,
-                &run_id,
-                &batch,
-                native_compact,
                 brief.is_some(),
-                raw_user_query.as_deref(),
-                &cwd,
                 &mut inputs,
                 &stopped_during_start,
                 &start_stop_notify,
@@ -405,18 +405,7 @@ impl Actor {
             .await;
         #[cfg(any(test, feature = "test-support"))]
         crate::core::commands::pause_test_memory(&format!("recall-pause:{}", self.id)).await;
-        // P0-01.8 (v1 #3973): memory turned off, or this thread's ceiling changed, after this
-        // turn's memory was gathered (the bot brief's notes; the recalled block, an await of up
-        // to 120 ms): the turn goes without it, and nothing of it counts as delivered. Nothing
-        // awaits between this check and start_turn below.
-        // Still allowed: an engine that supports it passes its real provider write through a gate
-        // that checks the same policy again under the memory send fence (the engine half of
-        // P0-01.8); for the others this check is the last one.
         let mut memory_gate: Option<Arc<dyn crate::engine::SendGate>> = None;
-        // The session's own frozen memory (coordinator decision 2026-12-04): withdrawn since the
-        // session started, this turn does not go on it (the run ends unsent, its inputs go back to
-        // the queue, and a fresh session without that memory takes them); still allowed, a
-        // supporting engine passes it through the gate with the turn.
         let session_policy = self
             .session
             .as_ref()
@@ -429,15 +418,12 @@ impl Actor {
             turn_memory_ceiling,
         );
         if !turn_memory_allowed {
-            if let Some((before, prior_chunks)) = recall_fence.take() {
+            if let Some(before) = recall_fence.take() {
                 if let Some(last_input) = inputs.last_mut() {
                     last_input.text = before;
                 }
-                newly_recalled_keys.clear();
                 pending_recall_receipt = None;
-                if let Some(live) = self.session.as_mut() {
-                    live.recalled_chunks = prior_chunks;
-                }
+                pending_recalled_dedup = None;
             }
             if let Some((_, pending)) = brief.as_mut()
                 && let Some(first) = inputs.first_mut()
@@ -561,15 +547,12 @@ impl Actor {
                             if memory_gate.is_some() && crate::engine::is_send_refused(&reason) =>
                         {
                             let mut inputs = sent;
-                            if let Some((before, prior_chunks)) = recall_fence.take() {
+                            if let Some(before) = recall_fence.take() {
                                 if let Some(last_input) = inputs.last_mut() {
                                     last_input.text = before;
                                 }
-                                newly_recalled_keys.clear();
                                 pending_recall_receipt = None;
-                                if let Some(live) = self.session.as_mut() {
-                                    live.recalled_chunks = prior_chunks;
-                                }
+                                pending_recalled_dedup = None;
                             }
                             if let Some((_, pending)) = brief.as_mut()
                                 && let Some(first) = inputs.first_mut()
@@ -637,11 +620,6 @@ impl Actor {
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
         if !matches!(result, TurnStartResult::Accepted { .. }) {
             self.host.refuse_start_gate(&self.id, &run_id);
-            if let Some(live) = self.session.as_mut() {
-                for key in &newly_recalled_keys {
-                    live.recalled_chunks.remove(key);
-                }
-            }
         }
         match result {
             TurnStartResult::Accepted { turn_id } => {
@@ -681,6 +659,7 @@ impl Actor {
                     &run_id,
                     &pending_provided_l1,
                     &pending_recall_receipt,
+                    pending_recalled_dedup,
                     &raw_user_query,
                 );
                 let mut digest_capture = RunDigestCapture::default();

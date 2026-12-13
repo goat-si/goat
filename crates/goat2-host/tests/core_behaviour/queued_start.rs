@@ -101,6 +101,7 @@ async fn a_queued_start_needs_a_stop_hold_and_a_still_queued_input() {
             client_request_id: "qs-cancel-x".into(),
             thread_id: id.clone(),
             input_id: a.clone(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap();
@@ -153,6 +154,7 @@ async fn cancel(t: &T, id: &ThreadId, input: &InputId, key: &str) {
             client_request_id: key.into(),
             thread_id: id.clone(),
             input_id: input.clone(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap();

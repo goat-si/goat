@@ -4,7 +4,7 @@
 // screen receipts and todo list, and DeviceServiceState.bootedBy. Loaded only while a thread's stage is open
 // (V1StartedThreadCanvas deferredSurface; apps/web/entryIsolation.ts keeps it out of the entry chunk), so a closed stage
 // costs no subscription, timer or frame.
-import { useId, useState, useSyncExternalStore } from "react";
+import { useId, useRef, useState, useSyncExternalStore } from "react";
 import type { LogLine, TurnItem } from "@goat2/contracts-rs";
 import {
   StageRail,
@@ -116,6 +116,9 @@ function useStageCopy(): StageCopy {
     actions: t("stageMode.actions"),
     noActions: t("stageMode.noActions"),
     typing: t("screenCell.live.typing"),
+    tileLeft: t("stageMode.tileLeft"),
+    tileRight: t("stageMode.tileRight"),
+    tileRestore: t("stageMode.tileRestore"),
     status: {
       working: t("previewSessions.working"),
       waiting: t("previewSessions.waiting"),
@@ -155,6 +158,54 @@ export function StageModeRail({ threadId }: { readonly threadId: string }) {
   return <StageRail copy={copy} plan={plan} actions={stageActionRows(lines, running)} />;
 }
 
+type ActiveTilePreset = "split-left" | "split-right" | "focus-stage" | null;
+let sharedTilePreset: ActiveTilePreset = null;
+let hydratedTileBridge: unknown = null;
+const tileListeners = new Set<() => void>();
+
+function setSharedTilePreset(next: ActiveTilePreset) {
+  if (sharedTilePreset === next) return;
+  sharedTilePreset = next;
+  for (const fn of tileListeners) fn();
+}
+
+function subscribeDesktopTiling(listener: () => void): () => void {
+  tileListeners.add(listener);
+  const bridge = typeof window !== "undefined" ? window.goat2Desktop : undefined;
+  const getter = bridge?.getStageModeTilingState;
+  if (getter && hydratedTileBridge !== bridge) {
+    hydratedTileBridge = bridge;
+    void getter()
+      .then((res) => {
+        if (typeof window === "undefined" || window.goat2Desktop !== bridge) return;
+        setSharedTilePreset(res.active && res.preset && res.preset !== "restore" ? res.preset : null);
+      })
+      .catch(() => undefined);
+  }
+  return () => {
+    tileListeners.delete(listener);
+  };
+}
+
+function getDesktopTilingSnapshot(): ActiveTilePreset {
+  return sharedTilePreset;
+}
+
+async function applyDesktopTilePreset(preset: "split-left" | "split-right" | "focus-stage" | "restore"): Promise<boolean> {
+  const desktopTile = typeof window !== "undefined" ? window.goat2Desktop?.setStageModeTiling : undefined;
+  if (!desktopTile) return false;
+  try {
+    const res = await desktopTile(preset);
+    if (res.applied) {
+      setSharedTilePreset(res.active && res.preset && res.preset !== "restore" ? res.preset : null);
+      return true;
+    }
+  } catch {
+    // Ignore transient desktop IPC failure; tile indicator remains unchanged.
+  }
+  return false;
+}
+
 /** The right 62%: the thread's live surfaces with the Glow HUD, AppLock yield, Resume, Stop and Exit. */
 export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
@@ -168,6 +219,27 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const { lines, running } = useThreadActivity(client, threadId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [appLock, setAppLock] = useState(true);
+  const tilePreset = useSyncExternalStore(subscribeDesktopTiling, getDesktopTilingSnapshot, () => null);
+  const ownedTilingRef = useRef(false);
+  const desktopTile = typeof window !== "undefined" ? window.goat2Desktop?.setStageModeTiling : undefined;
+  const applyTile = (preset: "split-left" | "split-right" | "focus-stage" | "restore") => {
+    if (!desktopTile) return;
+    if (preset === "restore") {
+      ownedTilingRef.current = false;
+    } else {
+      ownedTilingRef.current = true;
+    }
+    void applyDesktopTilePreset(preset);
+  };
+  const [tilingUnmountRef] = useState(() => (node: HTMLElement | null) => {
+    if (!node) return undefined;
+    return () => {
+      if (ownedTilingRef.current) {
+        ownedTilingRef.current = false;
+        void applyDesktopTilePreset("restore");
+      }
+    };
+  });
   // This stage's own pane: one thread can show in two panes, each with its own chosen surface.
   const paneKey = useId();
 
@@ -268,17 +340,19 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
     },
   });
   return (
-    <StageViewport
-      paneKey={paneKey}
-      copy={copy}
-      icons={STAGE_ICONS}
-      surfaces={surfaces}
-      selectedId={picked?.id ?? null}
-      onSelect={setSelectedId}
-      hud={hud}
-      appLock={appLock}
-      onAppLockChange={setAppLock}
-      paneRef={client ? cursorSubscriptionRef(client) : undefined}
+    <div ref={tilingUnmountRef} style={{ display: "contents" }}>
+      <StageViewport
+        paneKey={paneKey}
+        copy={copy}
+        icons={STAGE_ICONS}
+        surfaces={surfaces}
+        selectedId={picked?.id ?? null}
+        onSelect={setSelectedId}
+        hud={hud}
+        appLock={appLock}
+        onAppLockChange={setAppLock}
+        paneRef={client ? cursorSubscriptionRef(client) : undefined}
+      tiling={desktopTile ? { activePreset: tilePreset, onTile: applyTile } : undefined}
       renderPicture={(surface) => {
         const card = cardFor(surface);
         if (!card) return null;
@@ -328,7 +402,14 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
         const card = cardFor(surface);
         if (card) controls.stop(card);
       }}
-      onExit={() => setStage(threadId, false)}
-    />
+      onExit={() => {
+        if (ownedTilingRef.current) {
+          ownedTilingRef.current = false;
+          void applyDesktopTilePreset("restore");
+        }
+        setStage(threadId, false);
+      }}
+      />
+    </div>
   );
 }

@@ -98,7 +98,8 @@ export const REMOTE_THREAD_OPS = {
   create_attachment_upload_url: no("Attaching files to"), change_thread: cmd("Changing the model or mode of"),
   edit_queued: cmd("Editing queued messages of"), cancel_queued: cmd("Deleting queued messages of"),
   reorder_queued: cmd("Reordering queued messages of"), promote_to_steer: cmd("Steering a queued message of"),
-  resume_queue: cmd("Resuming the queue of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
+  resume_queue: cmd("Resuming the queue of"), hold_queue: cmd("Holding the queue of"),
+  list_queued: cmd("Listing queued messages of"), retry_thread: cmd("Retrying"), stop_agents: cmd("Stopping agents of"),
   // Approve & Run for a thread on another machine: that machine takes it from an owner-trusted peer only and records
   // the approval only for the refusal's run and the digest it showed (ui_thread_control.worktree_scripts/1; a paired
   // phone never approves, goat2-host-ws phone.rs).
@@ -112,6 +113,9 @@ export const REMOTE_THREAD_OPS = {
   answer_secret_request: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
   mcp_app_request: { remote: "owner", since: "remoteProjects", what: "Using app views of" },
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: { remote: "owner", since: "remoteMergeAndReceipts", what: "Reading memory receipts of" },
+  // Part 2-02 §3.1-3.2: served by the machine that owns the thread; not forwarded yet (the frames carry no machine).
+  checkpoint_restore: { remote: "unsupported", what: "Previewing a checkpoint restore of" },
+  checkpoint_redo: { remote: "unsupported", what: "Bringing back the files of" },
   subscribe_preview_frames: { remote: "owner", since: "remotePreview", what: "Watching the live preview of" },
   live_view_take_control: { remote: "owner", since: "remotePreview", what: "Taking control of the live view of" },
   live_view_release_control: { remote: "owner", since: "remotePreview", what: "Releasing control of the live view of" },
@@ -126,7 +130,10 @@ export const REMOTE_THREAD_OPS = {
   // thread organization
   // Created on the thread's machine (goat2-host-peer thread_commands.rs SideChatFork, ui_thread_control.side_chat_fork/1);
   // a side chat start is start_thread {sideChatOf, machine}, which names no threadId.
-  fork_thread: { remote: "owner", since: "remoteSideChatFork", what: "Forking" }, merge_back: { remote: "owner", since: "remoteMergeAndReceipts", what: "Merging back" }, rename_thread: cmd("Renaming"),
+  fork_thread: { remote: "owner", since: "remoteSideChatFork", what: "Forking" },
+  create_side_chat: { remote: "owner", since: "remoteSideChatFork", what: "Starting a side chat for" },
+  pre_compact_fork: { remote: "owner", since: "remoteSideChatFork", what: "Forking with a checkpoint summary for" },
+  merge_back: { remote: "owner", since: "remoteMergeAndReceipts", what: "Merging back" }, rename_thread: cmd("Renaming"),
   regenerate_thread_title: cmd("Regenerating the title of"), archive_thread: OWNER, delete_thread: OWNER,
   clear_session: cmd("Clearing the session of"),
   settle_thread: cmd("Settling"), unsettle_thread: cmd("Unsettling"), set_auto_settle: cmd("Changing auto-settle of"),

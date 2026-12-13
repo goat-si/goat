@@ -117,6 +117,40 @@ it('normalizes labels without splitting unicode', () => {
   assert.equal(trayLabel('😀😀😀', 2), '😀…');
 });
 
+it('renders Running threads hub section before Recent threads with project and machine sublabel', () => {
+  const calls: string[] = [];
+  const items = trayMenuTemplate(
+    {
+      needsYou: 0,
+      running: 1,
+      recentThreads: [
+        { threadId: 't-run', title: 'Deploy', project: 'GOAT 2', status: 'running', machine: 'Mac Studio' },
+        { threadId: 't-idle', title: 'Review', project: 'Docs', status: 'idle' },
+      ],
+    },
+    {
+      inbox: () => calls.push('inbox'),
+      openThread: (t) => calls.push(t.threadId),
+      openBot: () => undefined,
+      stopAllComputerUse: () => undefined,
+      openApp: () => undefined,
+      newThread: () => undefined,
+      quit: () => undefined,
+    },
+    'darwin',
+  );
+  const runningHeaderIdx = items.findIndex((i) => i.label === 'Running threads');
+  const recentHeaderIdx = items.findIndex((i) => i.label === 'Recent threads');
+  assert.ok(runningHeaderIdx >= 0);
+  assert.ok(recentHeaderIdx > runningHeaderIdx);
+  assert.equal(items[runningHeaderIdx + 1]?.label, 'Deploy');
+  assert.equal(items[runningHeaderIdx + 1]?.sublabel, 'GOAT 2 · Mac Studio');
+  assert.equal(items[recentHeaderIdx + 1]?.label, 'Review');
+  assert.equal(items[recentHeaderIdx + 1]?.sublabel, 'Docs');
+  items[runningHeaderIdx + 1]?.click?.();
+  assert.deepEqual(calls, ['t-run']);
+});
+
 it('contains no banned raw stop glyph in trayMenu.ts', () => {
   const source = readFileSync(new URL('./trayMenu.ts', import.meta.url), 'utf8');
   assert.equal(source.includes('■'), false);

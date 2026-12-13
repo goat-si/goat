@@ -617,6 +617,20 @@ pub struct CuaDriver {
     win_lifecycle: Option<std::sync::Arc<win_process::WinChildLifecycle>>,
     _active_helper: Option<ActiveHelperGuard>,
     shared_session: Option<super::helper::SharedHelperSessionLease>,
+    mcp_flags: std::sync::atomic::AtomicU8,
+}
+
+impl CuaDriver {
+    /// Returns the active MCP session mode flags (`compact`, `read_only`).
+    pub fn mcp_flags(&self) -> McpSessionFlags {
+        McpSessionFlags::from_bits(self.mcp_flags.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Updates MCP session mode flags on this running driver instance.
+    pub fn set_mcp_flags(&self, flags: McpSessionFlags) {
+        self.mcp_flags
+            .store(flags.to_bits(), std::sync::atomic::Ordering::Release);
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

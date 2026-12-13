@@ -166,7 +166,9 @@ describe("DiscordSettingsPage", () => {
 
     await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-action="routing"]')?.click());
     await act(async () => host.querySelector<HTMLButtonElement>('[data-channel-generate-link-code]')?.click());
-    expect(host.querySelector('[data-channel-link-command]')?.textContent).toBe("link DISC-4422");
+    expect(host.querySelector('[data-channel-link-command]')?.textContent).toBe("/link DISC-4422");
+    expect(host.querySelector('[data-discord-link-hint]')?.textContent).toContain("/link");
+    expect(host.querySelector('[data-discord-link-hint]')?.textContent).toContain("BYOB");
 
     // 2-step remove confirmation
     const removeButtons = host.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove"]');

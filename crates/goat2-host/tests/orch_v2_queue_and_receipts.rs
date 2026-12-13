@@ -1087,6 +1087,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             thread_id: parent_id.clone(),
             input_id: human_1.clone(),
             text: "  \t\n ".into(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap_err()
@@ -1102,6 +1103,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             thread_id: parent_id.clone(),
             input_id: wake_1.clone(),
             text: "tampered".into(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap_err()
@@ -1115,6 +1117,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             client_request_id: "b5-cancel-child".into(),
             thread_id: parent_id.clone(),
             input_id: wake_1.clone(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap_err()
@@ -1149,6 +1152,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
                 human_1.clone(),
                 human_2.clone(),
             ],
+            expected_queue_revision: None,
         })
         .await
         .unwrap_err()
@@ -1168,6 +1172,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
                 human_1.clone(),
                 human_2.clone(),
             ],
+            expected_queue_revision: None,
         })
         .await
         .unwrap_err()
@@ -1182,6 +1187,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             client_request_id: "b5-reorder-partial-moves-child".into(),
             thread_id: parent_id.clone(),
             input_ids: vec![wake_1.clone()],
+            expected_queue_revision: None,
         })
         .await
         .unwrap_err()
@@ -1201,6 +1207,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             wake_1.clone(),
             wake_2.clone(),
         ],
+        expected_queue_revision: None,
     })
     .await
     .unwrap();
@@ -1356,6 +1363,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             client_request_id: "b5-reorder-human-ahead-of-child".into(),
             thread_id: parent_id.clone(),
             input_ids: vec![human_1.clone(), human_3.clone(), wake_3.clone()],
+            expected_queue_revision: None,
         })
         .await
         .unwrap_err()
@@ -1370,6 +1378,7 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             client_request_id: "b5-reorder-humans-across-child".into(),
             thread_id: parent_id.clone(),
             input_ids: vec![human_3.clone(), wake_3.clone(), human_1.clone()],
+            expected_queue_revision: None,
         })
         .await
         .unwrap_err()

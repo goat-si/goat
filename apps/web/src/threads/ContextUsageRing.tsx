@@ -5,6 +5,10 @@ import { HostErrorText } from "../i18n/HostErrorText";
 // both ThreadMode and BotChat without [data-v1] CSS dependencies.
 import { useEffect, useRef, useState } from "react";
 import { summarizeComposerContextBudget, type ComposerContextBudgetTier } from "@goat2/client";
+import {
+  PRE_COMPACTION_CONTEXT_RATIO_THRESHOLD,
+  isPreCompactionRecommended,
+} from "@goat2/client/pre-compaction";
 import { useWebT } from "../i18n/index.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import type { ThreadTokenUsageSnapshot } from "../host/wire.ts";
@@ -112,6 +116,11 @@ export function ContextUsageRing(props: {
   readonly compactBusy?: boolean | undefined;
   readonly compactDisabledReason?: string | null | undefined;
   readonly compactError?: string | null | undefined;
+  readonly preCompactionRecommended?: boolean | undefined;
+  readonly onPreCompactFork?: (() => void) | undefined;
+  readonly preCompactForkDisabled?: boolean | undefined;
+  readonly preCompactForkBusy?: boolean | undefined;
+  readonly preCompactForkError?: string | null | undefined;
 }) {
   const t = useWebT();
   const [open, setOpen] = useState(false);
@@ -119,12 +128,20 @@ export function ContextUsageRing(props: {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelClose = () => { if (timer.current !== null) clearTimeout(timer.current); timer.current = null; };
   const closeLater = () => { cancelClose(); timer.current = setTimeout(() => setOpen(false), 150); };
+  const preCompactEligible =
+    props.preCompactionRecommended ??
+    isPreCompactionRecommended(props.usage, props.fallbackMaxTokens);
+  const showPreCompactFork = Boolean(props.onPreCompactFork && preCompactEligible);
+  const interactivePopover = Boolean(props.onCompact || showPreCompactFork);
   const openAndFocus = () => {
     cancelClose();
     setOpen(true);
-    if (props.onCompact) {
+    if (interactivePopover) {
       requestAnimationFrame(() => {
-        document.querySelector<HTMLButtonElement>("[data-context-compact-button]")?.focus();
+        const target =
+          document.querySelector<HTMLButtonElement>("[data-context-precompact-fork-button]") ??
+          document.querySelector<HTMLButtonElement>("[data-context-compact-button]");
+        target?.focus();
       });
     }
   };
@@ -232,8 +249,8 @@ export function ContextUsageRing(props: {
         // Gap G33: the shared popup root, so the chat column's overflow clip never cuts the popover off.
         <AnchoredPopup anchor={anchor} placement={RING_POPOVER_PLACEMENT} zIndex={50}>
         <div
-          role={props.onCompact ? "dialog" : "tooltip"}
-          aria-label={props.onCompact ? t("context.title") : undefined}
+          role={interactivePopover ? "dialog" : "tooltip"}
+          aria-label={interactivePopover ? t("context.title") : undefined}
           onMouseEnter={cancelClose}
           onMouseLeave={closeLater}
           onFocus={cancelClose}
@@ -302,6 +319,45 @@ export function ContextUsageRing(props: {
             {props.compactDisabled && props.compactDisabledReason ? <div style={{ color: "var(--goat2-faint, #8A8A90)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}>{props.compactDisabledReason}</div> : null}
             {props.compactError ? <div role="alert" style={{ color: "var(--goat2-danger, #D83A3A)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}><HostErrorText message={props.compactError} /></div> : null}
           </div> : null}
+          {showPreCompactFork ? (
+            <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--goat2-border)" }}>
+              <div style={{ color: "var(--goat2-muted)", fontSize: 11, lineHeight: "15px", marginBottom: 6 }}>
+                {t("context.preCompactHint", { threshold: Math.round(PRE_COMPACTION_CONTEXT_RATIO_THRESHOLD * 100) })}
+              </div>
+              <button
+                type="button"
+                data-context-precompact-fork-button=""
+                disabled={props.preCompactForkDisabled || props.preCompactForkBusy}
+                onClick={props.onPreCompactFork}
+                style={{
+                  alignItems: "center",
+                  background: "transparent",
+                  border: "1px solid var(--goat2-border)",
+                  borderRadius: 6,
+                  color: "var(--goat2-ink)",
+                  cursor: "pointer",
+                  display: "flex",
+                  fontSize: 12,
+                  fontWeight: 500,
+                  gap: 6,
+                  height: 26,
+                  justifyContent: "center",
+                  opacity: props.preCompactForkDisabled || props.preCompactForkBusy ? 0.55 : 1,
+                  width: "100%",
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 3v12m12-9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                {props.preCompactForkBusy ? t("context.preCompactForking") : t("context.preCompactFork")}
+              </button>
+              {props.preCompactForkError ? (
+                <div role="alert" style={{ color: "var(--goat2-danger)", fontSize: 12, lineHeight: "15px", marginTop: 4 }}>
+                  <HostErrorText message={props.preCompactForkError} />
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
         </AnchoredPopup>
       ) : null}

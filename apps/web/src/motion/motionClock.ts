@@ -1,15 +1,18 @@
 import "./motion.css";
 import {
   MOTION_TOKENS,
-  createIdleMotionGovernor,
+  createMotionClock,
   type IdleMotionSnapshot,
+  type MotionClock,
+  type MotionFrameScheduler,
   type MotionTimerScheduler,
-} from "@goat2/client/motion";
+} from "@goat2/motion";
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focusin"] as const;
 
 export interface MotionController {
+  readonly clock: MotionClock;
   readonly markActivity: () => void;
   readonly getSnapshot: () => IdleMotionSnapshot;
   readonly subscribe: (listener: () => void) => () => void;
@@ -19,7 +22,8 @@ export interface MotionController {
 export interface MotionControllerOptions {
   readonly doc?: Document;
   readonly win?: Window;
-  readonly scheduler?: MotionTimerScheduler;
+  /** Timers, plus a frame source when it has one (else the window's requestAnimationFrame). */
+  readonly scheduler?: MotionTimerScheduler | MotionFrameScheduler;
   readonly idleFreezeMs?: number;
 }
 
@@ -36,22 +40,41 @@ export function isDocumentReducedMotion(
   return false;
 }
 
-function defaultScheduler(win: Window): MotionTimerScheduler {
+function hasFrames(scheduler: MotionTimerScheduler | MotionFrameScheduler): scheduler is MotionFrameScheduler {
+  return "requestFrame" in scheduler && "cancelFrame" in scheduler;
+}
+
+/** The injected timers (tests), else the window's; display frames from the injected scheduler or requestAnimationFrame. */
+function frameScheduler(
+  win: Window | undefined,
+  timers: MotionTimerScheduler | MotionFrameScheduler | undefined,
+): MotionFrameScheduler {
+  const base: MotionTimerScheduler | MotionFrameScheduler =
+    timers ??
+    (win
+      ? {
+          now: () => win.performance?.now() ?? 0,
+          setTimeout: (callback, delayMs) => win.setTimeout(callback, delayMs),
+          clearTimeout: (handle) => {
+            if (typeof handle === "number") win.clearTimeout(handle);
+          },
+        }
+      : { now: () => 0, setTimeout: () => 0, clearTimeout: () => undefined });
+  if (hasFrames(base)) return base;
   return {
-    now: () => win.performance?.now() ?? 0,
-    setTimeout: (callback, delayMs) => win.setTimeout(callback, delayMs),
-    clearTimeout: (handle) => {
-      if (typeof handle === "number") win.clearTimeout(handle);
+    ...base,
+    requestFrame: (callback) => (win ? win.requestAnimationFrame(callback) : 0),
+    cancelFrame: (handle) => {
+      if (win && typeof handle === "number") win.cancelAnimationFrame(handle);
     },
   };
 }
 
+/** Puts every running infinite CSS animation on the clock's startTime 0, so ambient loops share one phase. */
 function syncAmbientAnimationPhase(doc: Document): void {
-  if (typeof doc.getAnimations !== "function") return;
-  const animations = doc.getAnimations();
-  for (const animation of animations) {
+  if (typeof doc.getAnimations !== "function" || typeof CSSAnimation === "undefined") return;
+  for (const animation of doc.getAnimations()) {
     if (
-      typeof CSSAnimation !== "undefined" &&
       animation instanceof CSSAnimation &&
       animation.effect?.getTiming().iterations === Infinity &&
       animation.playState === "running" &&
@@ -63,25 +86,18 @@ function syncAmbientAnimationPhase(doc: Document): void {
 }
 
 /**
- * Coordinates the 20s idle animation freeze (`html[data-motion-rest="true"]`), reduced-motion
- * tracking (OS media query + `html[data-reduced-motion="true"]`), page visibility gating, and
- * single-rAF phase alignment for infinite CSS animations.
+ * Binds the shared @goat2/motion clock to the document: the 20s rest (html[data-motion-rest="true"] pauses every
+ * ambient animation) counts from the last motion delta (an animation starting, streamed markdown arriving through
+ * markMotionDelta) or user input,
+ * reduced motion (OS media query + html[data-reduced-motion="true"]) and page visibility pause it, and phase alignment
+ * of infinite CSS animations runs as one task in the clock's shared frame. A resting, hidden or reduced-motion
+ * document asks for no display frames.
  */
 export function createMotionController(options: MotionControllerOptions = {}): MotionController {
   const doc = options.doc ?? (typeof document === "undefined" ? undefined : document);
   const win = options.win ?? (typeof window === "undefined" ? undefined : window);
-  const scheduler =
-    options.scheduler ??
-    (win
-      ? defaultScheduler(win)
-      : {
-          now: () => 0,
-          setTimeout: () => 0,
-          clearTimeout: () => undefined,
-        });
-
-  const governor = createIdleMotionGovernor({
-    scheduler,
+  const clock = createMotionClock({
+    scheduler: frameScheduler(win, options.scheduler),
     idleFreezeMs: options.idleFreezeMs ?? MOTION_TOKENS.governance.idleFreezeMs,
     pageVisible: doc ? doc.visibilityState !== "hidden" : true,
     reducedMotion: isDocumentReducedMotion(doc, win),
@@ -90,7 +106,7 @@ export function createMotionController(options: MotionControllerOptions = {}): M
   const applyRestAttribute = () => {
     const root = doc?.documentElement;
     if (!root) return;
-    if (governor.getSnapshot().resting) {
+    if (clock.getSnapshot().resting) {
       root.setAttribute("data-motion-rest", "true");
     } else {
       root.removeAttribute("data-motion-rest");
@@ -98,26 +114,24 @@ export function createMotionController(options: MotionControllerOptions = {}): M
   };
 
   applyRestAttribute();
-  const unsubGovernor = governor.subscribe(applyRestAttribute);
+  const unsubClock = clock.subscribeState(applyRestAttribute);
 
   const mediaQuery =
     win && typeof win.matchMedia === "function" ? win.matchMedia(REDUCED_MOTION_QUERY) : null;
   const syncReducedMotion = () => {
-    governor.setReducedMotion(isDocumentReducedMotion(doc, win));
+    clock.setReducedMotion(isDocumentReducedMotion(doc, win));
   };
   mediaQuery?.addEventListener("change", syncReducedMotion);
 
   const onVisibilityChange = () => {
     if (!doc) return;
-    governor.setPageVisible(doc.visibilityState !== "hidden");
-    if (doc.visibilityState !== "hidden") {
-      governor.markActivity();
-    }
+    clock.setPageVisible(doc.visibilityState !== "hidden");
+    if (doc.visibilityState !== "hidden") clock.markActivity();
   };
   doc?.addEventListener("visibilitychange", onVisibilityChange);
 
   const onActivity = () => {
-    governor.markActivity();
+    clock.markActivity();
   };
   if (win) {
     for (const eventName of ACTIVITY_EVENTS) {
@@ -125,16 +139,13 @@ export function createMotionController(options: MotionControllerOptions = {}): M
     }
   }
 
-  let phaseFrameId: number | null = null;
+  const syncPhase = () => {
+    if (doc && !clock.getSnapshot().paused) syncAmbientAnimationPhase(doc);
+  };
   const onAnimationStart = (event: AnimationEvent) => {
-    if (event.animationName === "goat-word-reveal") return;
-    if (!doc || !win || phaseFrameId !== null || governor.getSnapshot().paused) return;
-    phaseFrameId = win.requestAnimationFrame(() => {
-      phaseFrameId = null;
-      if (!governor.getSnapshot().paused) {
-        syncAmbientAnimationPhase(doc);
-      }
-    });
+    clock.markDelta();
+    // Word fades are one-shot; only infinite ambient loops need a shared phase.
+    if (event.animationName !== "goat-word-reveal") clock.schedule(syncPhase);
   };
   doc?.addEventListener("animationstart", onAnimationStart, true);
 
@@ -148,11 +159,12 @@ export function createMotionController(options: MotionControllerOptions = {}): M
   }
 
   return {
-    markActivity: () => governor.markActivity(),
-    getSnapshot: () => governor.getSnapshot(),
-    subscribe: (listener) => governor.subscribe(listener),
+    clock,
+    markActivity: () => clock.markActivity(),
+    getSnapshot: () => clock.getSnapshot(),
+    subscribe: (listener) => clock.subscribeState(listener),
     dispose: () => {
-      unsubGovernor();
+      unsubClock();
       mediaQuery?.removeEventListener("change", syncReducedMotion);
       doc?.removeEventListener("visibilitychange", onVisibilityChange);
       doc?.removeEventListener("animationstart", onAnimationStart, true);
@@ -160,20 +172,21 @@ export function createMotionController(options: MotionControllerOptions = {}): M
         for (const eventName of ACTIVITY_EVENTS) {
           win.removeEventListener(eventName, onActivity, true);
         }
-        if (phaseFrameId !== null) {
-          win.cancelAnimationFrame(phaseFrameId);
-          phaseFrameId = null;
-        }
       }
       attrObserver?.disconnect();
       attrObserver = null;
       doc?.documentElement?.removeAttribute("data-motion-rest");
-      governor.dispose();
+      clock.dispose();
     },
   };
 }
 
 let activeController: MotionController | null = null;
+
+/** Streamed content changed on screen (a markdown tail grew): keeps ambient motion awake like an animation starting. */
+export function markMotionDelta(): void {
+  activeController?.clock.markDelta();
+}
 
 /** Installs the document-level motion controller once at app bootstrap. */
 export function installMotionController(): () => void {

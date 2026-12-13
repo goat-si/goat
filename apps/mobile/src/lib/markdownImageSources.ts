@@ -1,7 +1,7 @@
 import { parseMarkdownDocument, type MarkdownNode } from "./markdownDocument";
 
 export function markdownImageSources(markdown: string): string[] {
-  if (!markdown.includes("![") && !/<img[\s>]/i.test(markdown)) return [];
+  if (!markdown.includes("![") && !/<(?:img|video)\b/i.test(markdown)) return [];
   const root = parseMarkdownDocument(markdown);
   const definitions = new Map<string, string>();
   const collect = (node: MarkdownNode) => {

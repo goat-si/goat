@@ -135,6 +135,7 @@ impl MatchRules {
         let mut wildcards = vec![
             "/params/clientInfo/version".to_string(),
             "/params/cwd".to_string(),
+            "/params/clientTurnId".to_string(),
             "/params/clientUserMessageId".to_string(),
             // GOAT server settings newer than the recordings (v1 CodexThreadRuntimeParams.ts:85-101:
             // delegation tools on `goat-direct`, the hour-long tool timeout); unit tests in
@@ -418,6 +419,7 @@ const ID_KEYS: &[&str] = &[
     "itemId",
     "approvalId",
     "requestId",
+    "clientTurnId",
     "clientUserMessageId",
     "clientId",
     "expectedTurnId",

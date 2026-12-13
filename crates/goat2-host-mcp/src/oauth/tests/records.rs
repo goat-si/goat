@@ -293,3 +293,138 @@ async fn signing_in_again_at_the_same_url_keeps_the_registration_and_revokes_not
     assert_eq!(revocations(&e.fake), 0);
     assert_eq!(state_of(&e), McpOAuthState::Connected);
 }
+
+#[tokio::test]
+async fn revocation_retries_after_network_outage_and_host_restart_without_authenticating() {
+    use std::sync::atomic::AtomicUsize;
+
+    let e = env().await;
+    signed_in(&e).await;
+
+    // Reserve an ephemeral loopback port, then drop the listener so it is unreachable during
+    // removal (simulating a network outage on the revocation endpoint).
+    let probe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let revoke_addr = probe_listener.local_addr().unwrap();
+    drop(probe_listener);
+
+    let store = McpOAuthTokenStore::open(e.dir.path()).unwrap();
+    let mut rec = store.load("fake").unwrap().expect("signed in record");
+    rec.revocation_endpoint = Some(format!("http://{revoke_addr}/revoke"));
+    store.save(&rec).unwrap();
+
+    // Remove server while revocation endpoint is unreachable.
+    remove_server(&e);
+    assert_eq!(e.broker.reconcile_records().await, 1);
+
+    // Live record is gone (cannot authenticate), while pending revocation is durably queued.
+    assert!(record_of(&e).is_none());
+    let pending = store.list_pending_revocations().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].server, "fake");
+    assert!(pending[0].refresh_token.is_some());
+    assert!(pending[0].access_token.is_some());
+
+    // Restore the revocation endpoint on the same loopback address and simulate a host restart.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_route = Arc::clone(&hits);
+    let app = axum::Router::new().route(
+        "/revoke",
+        axum::routing::post(move || {
+            let hits = Arc::clone(&hits_route);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                axum::http::StatusCode::OK
+            }
+        }),
+    );
+    let restored_listener = tokio::net::TcpListener::bind(revoke_addr).await.unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(restored_listener, app).await;
+    });
+
+    let restarted_broker = Arc::new(McpOAuthBroker::new(
+        McpOAuthTokenStore::open(e.dir.path()).unwrap(),
+        Arc::new(SettingsStore::open(e.dir.path())),
+        NetGuard::system(),
+    ));
+    let mut changes = restarted_broker.watch_changes();
+    let reconcile_task = restarted_broker.spawn_record_reconcile();
+    tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed())
+        .await
+        .expect("reconcile task must complete pending revocation after restart")
+        .expect("change watcher open");
+    reconcile_task.abort();
+    server_task.abort();
+
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "both refresh_token and access_token must be revoked after restart and recovery"
+    );
+    assert!(
+        store.list_pending_revocations().unwrap().is_empty(),
+        "pending revocation must be removed once upstream accepts"
+    );
+    assert!(record_of(&e).is_none());
+}
+
+#[tokio::test]
+async fn crash_between_pending_persist_and_live_remove_never_authenticates_stale_or_deletes_newer()
+{
+    use goat2_host_secrets::mcp_oauth_store::PendingMcpRevocation;
+
+    let e = env().await;
+    signed_in(&e).await;
+    let store = McpOAuthTokenStore::open(e.dir.path()).unwrap();
+    let old_rec = store.load("fake").unwrap().expect("signed in record");
+
+    // Simulate crash AFTER save_pending_revocation and BEFORE store.remove("fake").
+    let pending = PendingMcpRevocation::from_record(&old_rec, "crash-id-1".into(), 1_000)
+        .expect("record has revocation endpoint");
+    store.save_pending_revocation(&pending).unwrap();
+
+    // Loading the live record must purge the stale matching record and refuse authentication.
+    assert!(
+        store.load("fake").unwrap().is_none(),
+        "stale live record matching a pending revocation must never authenticate"
+    );
+
+    // A newer sign-in with different tokens for the same server must NOT be deleted by the older
+    // pending revocation.
+    let mut newer_rec = old_rec.clone();
+    newer_rec.access_token = "brand-new-access-token".into();
+    newer_rec.refresh_token = Some("brand-new-refresh-token".into());
+    store.save(&newer_rec).unwrap();
+
+    let loaded = store
+        .load("fake")
+        .unwrap()
+        .expect("newer sign-in preserved");
+    assert_eq!(loaded.access_token, "brand-new-access-token");
+}
+
+#[tokio::test]
+async fn dns_resolution_failure_keeps_pending_revocation_for_retry() {
+    let e = env().await;
+    signed_in(&e).await;
+
+    let store = McpOAuthTokenStore::open(e.dir.path()).unwrap();
+    let mut rec = store.load("fake").unwrap().expect("signed in record");
+    // RFC 2606 `.invalid` TLD always fails DNS resolution (GuardRefusal::Resolve).
+    rec.revocation_endpoint = Some("https://oauth-offline.invalid/revoke".into());
+    store.save(&rec).unwrap();
+
+    remove_server(&e);
+    assert_eq!(e.broker.reconcile_records().await, 1);
+    assert!(record_of(&e).is_none());
+
+    let pending = store.list_pending_revocations().unwrap();
+    assert_eq!(
+        pending.len(),
+        1,
+        "DNS resolution failure during offline outage must keep pending revocation for retry"
+    );
+    assert_eq!(pending[0].attempts, 1);
+    assert!(pending[0].refresh_token.is_some());
+    assert!(pending[0].access_token.is_some());
+}

@@ -108,6 +108,66 @@ impl CodexSession {
             reason: "the Codex driver stopped before answering".into(),
         }))
     }
+
+    /// List paginated turn metadata records for this thread (or one turn) via Codex `0.177.4`'s
+    /// `thread/metadata/list` RPC. Uses a bounded 30s optional read so an older or silent server
+    /// never hangs or retires the session, maps `-32601` to [`EngineError::Unsupported`], and
+    /// scrubs both session-scoped secrets and shared credentials from every returned record.
+    pub async fn list_thread_metadata(
+        &self,
+        turn_id: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<crate::protocol::client::ThreadMetadataListResponse, EngineError> {
+        let turn_id = match turn_id {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(EngineError::Unsupported(
+                        "thread/metadata/list turn_id must not be blank".into(),
+                    ));
+                }
+                Some(trimmed)
+            }
+            None => None,
+        };
+        let cursor = cursor.map(str::trim).filter(|c| !c.is_empty());
+        let params = crate::protocol::client::ThreadMetadataListParams::new(
+            &self.codex_thread_id,
+            turn_id,
+            cursor,
+            limit,
+        );
+        let scrub_err = |msg: &str| {
+            self.output_redaction
+                .scrub_output_text(&self.redact.diagnostic(msg))
+        };
+        let value = self
+            .conn
+            .optional_read(
+                methods::THREAD_METADATA_LIST,
+                &params,
+                Duration::from_secs(30),
+            )
+            .await
+            .map_err(|err| match err {
+                CallError::Rpc(rpc) if rpc.code == crate::protocol::METHOD_NOT_FOUND => {
+                    EngineError::Unsupported(scrub_err(&rpc.message))
+                }
+                other => EngineError::Transport(scrub_err(&other.to_string())),
+            })?;
+        let mut response: crate::protocol::client::ThreadMetadataListResponse =
+            serde_json::from_value(value).map_err(|err| {
+                EngineError::Transport(scrub_err(&format!(
+                    "invalid thread/metadata/list response: {err}"
+                )))
+            })?;
+        for entry in &mut response.data {
+            self.output_redaction.value_in_place(&mut entry.record);
+            crate::output::redact_credentials(&mut entry.record);
+        }
+        Ok(response)
+    }
 }
 
 /// Continuations: Codex offers none (its goal turns continue inside the run), so

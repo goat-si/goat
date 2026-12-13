@@ -3,9 +3,16 @@
 import { memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { SortableThreadRow } from "../components/sidebar/SidebarThreadRow.tsx";
+import type { HostClient } from "../host/client.ts";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
+import { useUiStateStore } from "../uiStateStore.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
+
+function prewarmRowThread(client: HostClient, key: string): void {
+  void import("../host/threadPrewarm.ts").then((m) => m.prewarmSidebarThread(client, key));
+}
 
 /** One sidebar row with its hover preview, memoized on flat props (PERF-P0-05): a card frame for another thread hands
  * an unchanged row the same props, so neither the preview nor v1's SortableThreadRow renders again (the open-thread
@@ -16,10 +23,19 @@ export const SidebarRowItem = memo(function SidebarRowItem({ hoverCard, hoverKey
   readonly hoverDragging: boolean;
   readonly onOpenHoverThread: (threadKey: string) => void;
 }) {
+  const client = useOptionalHostClient();
+  const localVisitedAt = useUiStateStore((state) => (row.wokeAt == null ? undefined : state.threadLastVisitedAtById[hoverKey]));
+  const wokeAt =
+    row.wokeAt != null &&
+    localVisitedAt !== undefined &&
+    Number.isFinite(Date.parse(localVisitedAt)) &&
+    Date.parse(localVisitedAt) >= Date.parse(row.wokeAt)
+      ? null
+      : row.wokeAt;
   return (
     <SidebarThreadHoverPreview threadId={hoverCard.id} environmentId={row.thread.environmentId} threadKey={hoverKey} threadTitle={hoverCard.title} card={hoverCard}
-      isActive={row.isActive} dragging={hoverDragging} onOpenThread={(id) => onOpenHoverThread(threadKey(id, hoverCard.machine))}>
-      <SortableThreadRow {...row} />
+      isActive={row.isActive} dragging={hoverDragging} onPrewarm={client ? () => prewarmRowThread(client, hoverKey) : undefined} onOpenThread={(id) => onOpenHoverThread(threadKey(id, hoverCard.machine))}>
+      <SortableThreadRow {...row} wokeAt={wokeAt} />
     </SidebarThreadHoverPreview>
   );
 });

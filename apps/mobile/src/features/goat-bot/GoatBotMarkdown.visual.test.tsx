@@ -39,6 +39,13 @@ vi.mock("../settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({ fontSize: 16, lineHeight: 22 }),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/markdown/markdownMediaRenderer", () => ({
+  createMarkdownMediaRenderer: () => () => null,
+}));
+vi.mock("../../lib/environmentMediaUri", () => ({ readMobileMediaConnection: () => undefined }));
+vi.mock("../../native/useMarkdownImageSource", () => ({
+  useMarkdownImageSource: () => async () => null,
+}));
 vi.mock("../../state/atom-registry", () => ({ appAtomRegistry: { get: () => [] } }));
 vi.mock("../../state/threads", () => ({ environmentThreadShells: { threadRefsAtom: {} } }));
 vi.mock("../../lib/markdownLinkIcons", () => ({ markdownLinkIcon: () => null }));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { describe, it } from "node:test";
@@ -118,23 +118,25 @@ describe("main-process compile cache", () => {
     assert.equal(compileCacheWarmMode({}), null);
   });
 
-  it("prepares into <resources>/node-compile-cache, only in a packaged app without one, and not on macOS yet", () => {
+  it("prepares into <resources>/node-compile-cache on all 3 OSes, refusing unpackaged, already-prepared, and stapled bundles", () => {
     const fake = fakeApi({ status: STATUS.ENABLED, directory: "/r/node-compile-cache" });
-    const prepare = (over: { resourcesDir?: string | null; platform?: NodeJS.Platform; exists?: boolean } = {}) =>
+    const prepare = (over: { resourcesDir?: string | null; exists?: (path: string) => boolean } = {}) =>
       enablePreparingCompileCache({
         api: fake.api,
-        resourcesDir: over.resourcesDir === undefined ? join("/app", "resources") : over.resourcesDir,
-        platform: over.platform ?? "linux",
-        exists: () => over.exists ?? false,
+        resourcesDir: over.resourcesDir === undefined ? join("/app", "Contents", "Resources") : over.resourcesDir,
+        exists: over.exists ?? (() => false),
       });
     const outcome = prepare();
-    assert.deepEqual(fake.enabled, [{ directory: join("/app", "resources", COMPILE_CACHE_DIR_NAME), portable: true }]);
+    assert.deepEqual(fake.enabled, [{ directory: join("/app", "Contents", "Resources", COMPILE_CACHE_DIR_NAME), portable: true }]);
     assert.deepEqual([outcome.source, outcome.status, outcome.versionDir], ["prepare", "enabled", null]);
     assert.deepEqual([prepare({ resourcesDir: null }).status, prepare({ resourcesDir: null }).message], ["failed", "a prepare run needs a packaged app"]);
     // An installed app already has one: preparing again would rewrite files users' caches link to.
-    assert.match(prepare({ exists: true }).message ?? "", /already has a prepared cache/u);
-    assert.match(prepare({ platform: "darwin" }).message ?? "", /macOS app is not prepared yet/u);
-    assert.equal(fake.enabled.length, 1);
+    assert.match(prepare({ exists: (p) => p.endsWith(COMPILE_CACHE_DIR_NAME) }).message ?? "", /already has a prepared cache/u);
+    // A notarized macOS bundle carries Contents/CodeResources: never prepare an already-shipped bundle.
+    assert.match(prepare({ exists: (p) => p === join("/app", "Contents", "CodeResources") }).message ?? "", /notarization ticket/u);
+    // Every signed bundle has Contents/_CodeSignature/CodeResources: Stage 2 runs on a signed app.
+    assert.equal(prepare({ exists: (p) => p === join("/app", "Contents", "_CodeSignature", "CodeResources") }).status, "enabled");
+    assert.equal(fake.enabled.length, 2);
   });
 });
 
@@ -364,6 +366,160 @@ describe("prepared compile cache on Node itself", () => {
       if (seed.linked === 1) assert.equal(statSync(entry).ino, statSync(shipped).ino, "the entry still is the shipped file");
       assert.deepEqual(readdirSync(active).filter((name) => /^[0-9a-f]{8}$/u.test(name)), [compileCacheKey(active, join(dist, chunk))], "Node wrote no entry of its own");
       assert.deepEqual(readFileSync(shipped), shippedBytes, "the shipped file is unchanged");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("seeds ~/Library/Caches/<bundleId>/node-compile-cache from a read-only macOS .app with spaces/non-ASCII and writes .ready on GOAT2_WARM_COMPILE_CACHE=1 without writing a byte to the bundle", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "goat2-mac-ro-cache-")));
+    const setTreeMode = (dir: string, dirMode: number, fileMode: number) => {
+      const walk = (current: string) => {
+        for (const entry of readdirSync(current, { withFileTypes: true })) {
+          const full = join(current, entry.name);
+          if (entry.isDirectory()) {
+            chmodSync(full, 0o755);
+            walk(full);
+            chmodSync(full, dirMode);
+          } else if (entry.isFile()) {
+            chmodSync(full, fileMode);
+          }
+        }
+      };
+      chmodSync(dir, 0o755);
+      walk(dir);
+      chmodSync(dir, dirMode);
+    };
+    const snapshotTree = (dir: string): Record<string, string> => {
+      const out: Record<string, string> = {};
+      const walk = (current: string, rel: string) => {
+        for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+          const child = rel === "" ? entry.name : rel + "/" + entry.name;
+          const full = join(current, entry.name);
+          if (entry.isDirectory()) walk(full, child);
+          else out[child] = readFileSync(full).toString("hex");
+        }
+      };
+      walk(dir, "");
+      return out;
+    };
+    const appDir = join(root, "GOAT 2 (Nightly) \ube4c\ub4dc \u00e9.app");
+    try {
+      const resources = join(appDir, "Contents", "Resources");
+      const dist = join(resources, "app.asar", "dist");
+      mkdirSync(dist, { recursive: true });
+      writeFileSync(join(resources, "app.asar", "package.json"), '{"type":"module"}\n');
+      const chunk = "mainSubsystems-mac1.js";
+      writeFileSync(join(dist, chunk), "export function triple(n) { return n * 3; }\nexport const values = Array.from({ length: 64 }, (_, i) => triple(i));\n");
+      const runtime = JSON.stringify(TEST_RUNTIME);
+
+      // Prepare via enablePreparingCompileCache (simulating Stage 2 on a macOS .app layout).
+      const macPrepareScript = [
+        "process.umask(0o077);",
+        "import * as m from 'node:module'; import { existsSync } from 'node:fs'; import { join } from 'node:path'; import { pathToFileURL } from 'node:url';",
+        "const [resources, chunk, url, runtime] = process.argv.slice(1); const cc = await import(url);",
+        "const outcome = cc.enablePreparingCompileCache({ api: m, resourcesDir: resources, exists: existsSync });",
+        "if (outcome.status !== 'enabled') throw new Error('prepare refused: ' + outcome.message);",
+        "const dist = join(resources, 'app.asar', 'dist'); await import(pathToFileURL(join(dist, chunk)).href); m.flushCompileCache();",
+        "const res = await cc.finishPreparedCompileCache({ activeDir: m.getCompileCacheDir(), resourcesDir: resources, distDir: dist, chunks: [chunk], runtime: JSON.parse(runtime), versionKey: '1.0.0-test', fs: cc.nodePreparedFs });",
+        "console.log(JSON.stringify(res));",
+      ].join("\n");
+      assert.deepEqual(run(macPrepareScript, [resources, chunk, moduleUrl, runtime]), { ok: true, entries: 1 });
+
+      const preparedDir = join(resources, COMPILE_CACHE_DIR_NAME);
+      const manifest = parsePreparedManifest(readFileSync(join(preparedDir, PREPARED_MANIFEST_FILE), "utf8"));
+      assert.ok(typeof manifest !== "string", String(manifest));
+      const shipped = join(preparedDir, manifest.entries[0]?.file ?? "");
+      // Node writes its entries 0600 and the packager above runs with umask 077: whatever ships must still be
+      // readable by every account on the Mac.
+      if (process.platform !== "win32") {
+        assert.equal(statSync(shipped).mode & 0o777, 0o644, "the shipped entry is world-readable");
+        assert.equal(statSync(join(preparedDir, PREPARED_MANIFEST_FILE)).mode & 0o777, 0o644, "manifest.json is world-readable");
+        assert.equal(statSync(preparedDir).mode & 0o777, 0o755, "the prepared folder is world-readable");
+      }
+      const beforeBundle = snapshotTree(appDir);
+
+      // Simulate a signed, read-only .app bundle on macOS (restored in finally).
+      setTreeMode(appDir, 0o555, 0o444);
+
+      const fakeHome = join(root, "Jun Ho \uc0ac\uc6a9\uc790");
+      const macCacheRoot = compileCacheRoot({
+        platform: "darwin",
+        homeDir: fakeHome,
+        bundleId: "si.goat.goat2.nightly",
+        userDataDir: join(root, "ignored-user-data"),
+      });
+      assert.equal(macCacheRoot, join(fakeHome, "Library", "Caches", "si.goat.goat2.nightly", COMPILE_CACHE_DIR_NAME));
+
+      const warmUserScript = [
+        "import * as m from 'node:module'; import { readdir, rm, writeFile } from 'node:fs/promises'; import { join } from 'node:path'; import { pathToFileURL } from 'node:url';",
+        "const [cacheRoot, resources, url, runtime] = process.argv.slice(1); const cc = await import(url);",
+        "if (cc.compileCacheWarmMode({ GOAT2_WARM_COMPILE_CACHE: '1' }) !== 'user') throw new Error('bad warm mode');",
+        "const enabled = cc.enableMainCompileCache({ api: m, env: {}, root: cacheRoot, versionKey: '1.0.0-test' });",
+        "if (enabled.status !== 'enabled') throw new Error('enable failed: ' + enabled.message);",
+        "const active = m.getCompileCacheDir(); const dist = join(resources, 'app.asar', 'dist');",
+        "const seed = cc.seedPreparedCompileCache({ preparedDir: join(resources, 'node-compile-cache'), activeDir: active, distDir: dist, runtime: JSON.parse(runtime), versionKey: '1.0.0-test', fs: cc.nodeSeedFs(process.platform) });",
+        "const warm = await cc.warmCompileCache({ api: m, distDir: dist, entryFile: 'main.js', listDir: (d) => readdir(d), importChunk: (p) => import(pathToFileURL(p).href), writeFile: (p, t) => writeFile(p, t), removeFile: (p) => rm(p, { force: true }), clock: { now: () => performance.now(), setTimer: () => 0, clearTimer: () => undefined }, capMs: cc.COMPILE_CACHE_WARM_CAP_MS });",
+        "console.log(JSON.stringify({ active, seed, warm }));",
+      ].join("\n");
+      const warmOut = run(warmUserScript, [macCacheRoot, resources, moduleUrl, runtime]);
+      const seed = warmOut["seed"] as { linked: number; copied: number; present: number; failed: number };
+      const warm = warmOut["warm"] as { ready: boolean; loaded: string[]; failed: string[] };
+      const active = String(warmOut["active"]);
+      assert.equal(seed.linked + seed.copied, 1);
+      assert.equal(seed.failed, 0);
+      assert.equal(warm.ready, true);
+      assert.deepEqual(warm.loaded, [chunk]);
+      assert.deepEqual(warm.failed, []);
+
+      // Verify seeded entry and .ready live under ~/Library/Caches/<bundleId>/node-compile-cache/<version>/<runtime>.
+      assert.ok(active.startsWith(join(macCacheRoot, "1.0.0-test")), active);
+      const entry = join(active, compileCacheKey(active, join(dist, chunk)));
+      if (process.platform !== "win32") {
+        assert.equal(lstatSync(entry).isSymbolicLink(), true, "POSIX seeds a symlink into ~/Library/Caches");
+        assert.equal(realpathSync(entry), realpathSync(shipped));
+      }
+      if (seed.linked === 1) assert.equal(statSync(entry).ino, statSync(shipped).ino);
+      const ready = JSON.parse(readFileSync(join(active, COMPILE_CACHE_READY_FILE), "utf8")) as { loaded: string[] };
+      assert.deepEqual(ready.loaded, [chunk]);
+
+      // Zero bytes written into the read-only .app bundle (including no .ready inside Contents/Resources/node-compile-cache).
+      assert.deepEqual(snapshotTree(appDir), beforeBundle, "0 bytes written into the signed .app bundle");
+    } finally {
+      try {
+        setTreeMode(appDir, 0o755, 0o644);
+      } catch {
+        // Directory may not have been created yet.
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("a packaging run through a linked resources folder prepares under the real path its chunks load from", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "goat2-prepare-link-")));
+    try {
+      const resources = join(root, "real", "resources");
+      const dist = join(resources, "app.asar", "dist");
+      mkdirSync(dist, { recursive: true });
+      writeFileSync(join(resources, "app.asar", "package.json"), '{"type":"module"}\n');
+      writeFileSync(join(dist, "main.js"), "export {};\n");
+      writeFileSync(join(dist, "linked-chunk.js"), "export const four = 2 + 2;\n");
+      const linked = join(root, "linked");
+      symlinkSync(join(root, "real"), linked, process.platform === "win32" ? "junction" : "dir");
+      const script = [
+        "import { join } from 'node:path';",
+        "const [linkedResources, realDist, home, url] = process.argv.slice(1); const cc = await import(url);",
+        "const cache = cc.startMainCompileCache({ platform: process.platform, homeDir: home, bundleId: 'si.goat.goat2.test', userDataDir: join(home, 'data'), version: '1.0.0', commit: 'abc123def456', env: { GOAT2_WARM_COMPILE_CACHE: 'prepare' }, resourcesDir: linkedResources, distDir: realDist });",
+        "const logs = []; const code = await cache.warm(realDist, (line) => logs.push(line));",
+        "console.log(JSON.stringify({ code, logs }));",
+      ].join("\n");
+      // process.resourcesPath may name a link (/var -> /private/var, a Windows junction); the ESM loader hands the
+      // chunks their real path, so the prepare run must look for them under the real resources folder.
+      const out = run(script, [join(linked, "resources"), dist, join(root, "home"), moduleUrl]);
+      assert.equal(out["code"], 0, JSON.stringify(out["logs"]));
+      // Plain Node has no Electron version, so read the manifest as JSON (parsePreparedManifest wants a full runtime).
+      const manifest = JSON.parse(readFileSync(join(resources, COMPILE_CACHE_DIR_NAME, PREPARED_MANIFEST_FILE), "utf8")) as { entries: Array<{ module: string }> };
+      assert.deepEqual(manifest.entries.map((entry) => entry.module), ["app.asar/dist/linked-chunk.js"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

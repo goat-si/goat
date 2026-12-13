@@ -7,21 +7,45 @@ pub mod bot_reset_fence;
 pub mod command_lock;
 pub mod command_receipts;
 pub mod commands;
+/// Command dedupe cache and rebuilt-input matching (moved from goat2-host-core, host free).
+pub mod dedupe_cache;
 /// Disk free-space reads of the pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_reader;
 /// Sampling delays of the disk pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_schedule;
 pub mod fork;
+/// Engine-agnostic goal control helpers (`USER_STOP` auto-pause).
+pub mod goal_control;
 /// The GOAT 1 thread history import command, host free (#5518).
 pub mod goat1_import;
 /// Context handoff preparation and delivery across provider instances (moved from goat2-host-core, host free).
 pub mod handoff;
 pub mod inbox_feed;
 pub mod mcp_ops;
+/// Bounded PR discovery rechecks and fingerprint scheduling (moved from goat2-host-core, host free).
+pub mod pr_sync_rechecks;
+/// 65% context fork pre-compaction & 9-section structured checkpoint summaries.
+pub mod pre_compaction;
 /// Adaptive sampling schedule of the pressure readers (moved from goat2-host-core, host free).
 pub mod pressure_schedule;
 /// Provider wait and retry state of a run (moved from goat2-host-core, host free).
 pub mod provider_wait;
+/// Queue selection and mutation policy (moved from goat2-host-core, host free).
+pub mod queue_policy;
+/// Durable monotonic `queueRevision` CAS store and queue snapshots.
+pub mod queue_revision;
+/// Redaction of approval items and tool outputs (moved from goat2-host-core, host free).
+pub mod redaction;
+/// Pure repository-key cache and folder probes (moved from goat2-host-core, host free).
+pub mod repository_keys;
+/// Run admission scheduler with priority queue (moved from goat2-host-core, host free).
+pub mod sched;
+/// Pure side-chat parent context rendering and numbering (extracted from goat2-host-core).
+pub mod side_chat;
+/// Pure thread-list and thread-read pagination/filtering helpers (moved from goat2-host-core, host free).
+pub mod thread_list;
+/// Persisting base64 tool result images as thread attachments (moved from goat2-host-core, host free).
+pub mod tool_images;
 /// Pure rules of a thread's usage-limit request (moved from goat2-host-core, host free).
 pub mod usage_limit;
 /// The Files tab's writes in a thread's workspace and Add project's New folder (moved from goat2-host-core).

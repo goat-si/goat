@@ -243,10 +243,14 @@ impl Store {
             .cloned()
             .collect();
         let mut first_error = None;
+        let mut wrote = false;
         for slot in slots {
             let mut slot = lock(&slot);
             let result = match &slot.health {
-                Health::Ready if slot.stale => self.persist(&mut slot),
+                Health::Ready if slot.stale => {
+                    wrote = true;
+                    self.persist(&mut slot)
+                }
                 // A thread whose last write failed has an uncertain outcome: keep reporting it until
                 // the store is reopened and the tail is checked.
                 Health::Poisoned(detail) => Err(StoreError::Poisoned {
@@ -267,12 +271,33 @@ impl Store {
         }
         // A read-only store's index is never maintained (it is read as it is, or lives in memory).
         if self.read_only.is_none() {
-            lock(&self.shared).index.maybe_maintain();
+            if wrote {
+                lock(&self.shared).index.maybe_maintain();
+            } else {
+                self.idle_index_reclaim();
+            }
         }
         match first_error {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+
+    /// Idle freelist reclaim when this flush had nothing to write. At most 64 batches or 20 ms,
+    /// then the host flusher is asked to come back while pages remain above the budget.
+    fn idle_index_reclaim(&self) {
+        let started = std::time::Instant::now();
+        let budget = std::time::Duration::from_millis(20);
+        for _ in 0..64 {
+            let step = lock(&self.shared).index.idle_reclaim();
+            if step == crate::sqlite_space::IdleStep::Done {
+                return;
+            }
+            if started.elapsed() >= budget {
+                break;
+            }
+        }
+        self.want_flush();
     }
 
     /// Flush and release the store.

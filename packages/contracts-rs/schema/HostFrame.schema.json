@@ -2982,6 +2982,267 @@
       "description": "A turn checkpoint (v1 `CheckpointId`).",
       "type": "string"
     },
+    "CheckpointRedoPhase": {
+      "description": "Which side of the restore/undo toggle the thread's latest redo record holds:\n`restored` means files currently reflect the restore (clicking Undo brings back the pre-restore\nfiles); `undone` means an undo brought them back (clicking Redo re-applies the restore).",
+      "enum": [
+        "restored",
+        "undone"
+      ],
+      "type": "string"
+    },
+    "CheckpointRestoreAlternative": {
+      "anyOf": [
+        {
+          "enum": [
+            "transcriptOnlyRewind",
+            "isolatedWorktreeFork"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CheckpointRestoreAnswer": {
+      "description": "Answer to [crate::ClientFrame::CheckpointRestore] and [crate::ClientFrame::CheckpointRedo].",
+      "oneOf": [
+        {
+          "description": "`dryRun: true`: the plan; nothing was written.",
+          "properties": {
+            "plan": {
+              "$ref": "#/$defs/CheckpointRestorePlan"
+            },
+            "status": {
+              "const": "planned",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "plan"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The files were restored. `redoId` brings back the state from before; `planHash` is the\napplied plan's (absent for a redo).",
+          "properties": {
+            "created": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "deleted": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modified": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "planHash": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "redoId": {
+              "type": "string"
+            },
+            "status": {
+              "const": "restored",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "redoId",
+            "created",
+            "modified",
+            "deleted"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Refused before any workspace file changed.",
+          "properties": {
+            "refusal": {
+              "$ref": "#/$defs/CheckpointRestoreRefusal"
+            },
+            "status": {
+              "const": "refused",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "refusal"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CheckpointRestorePlan": {
+      "description": "What restoring a checkpoint would do to the working tree, computed without writing anything.",
+      "properties": {
+        "checkpointId": {
+          "description": "`turn:<n>` (`turn:0` is the thread start).",
+          "type": "string"
+        },
+        "created": {
+          "items": {
+            "$ref": "#/$defs/CheckpointRestorePlanFile"
+          },
+          "type": "array"
+        },
+        "deleted": {
+          "items": {
+            "$ref": "#/$defs/CheckpointRestorePlanFile"
+          },
+          "type": "array"
+        },
+        "dirtyConflicts": {
+          "description": "Plan paths edited outside GOAT since the thread's latest checkpoint or restore.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "modified": {
+          "items": {
+            "$ref": "#/$defs/CheckpointRestorePlanFile"
+          },
+          "type": "array"
+        },
+        "planHash": {
+          "description": "SHA-256 (lower hex) of the plan and the working-tree state it was computed from; send it\nback as `expectedPlanHash` to apply exactly this plan.",
+          "type": "string"
+        },
+        "restoreBlocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointRestoreRefusal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The restore safety gate refuses applying this plan (shown as a warning on a dry run)."
+        },
+        "targetCommit": {
+          "description": "The checkpoint commit the files come from.",
+          "type": "string"
+        },
+        "unifiedDiff": {
+          "description": "Unified diff from the current files to the checkpoint's, text files only.",
+          "type": "string"
+        },
+        "unifiedDiffTruncated": {
+          "description": "`unifiedDiff` was cut (1 MiB in all, 256 KiB per file side).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "checkpointId",
+        "targetCommit",
+        "created",
+        "modified",
+        "deleted",
+        "unifiedDiff",
+        "planHash"
+      ],
+      "type": "object"
+    },
+    "CheckpointRestorePlanFile": {
+      "description": "One file of a restore plan, repository-relative.",
+      "properties": {
+        "isBinary": {
+          "description": "Either side holds a NUL byte in its first 8000 bytes: listed, never diffed.",
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "CheckpointRestoreRefusal": {
+      "description": "A structured refusal: the reason, a sentence for the person and what to do instead.",
+      "properties": {
+        "actualPlanHash": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "alternatives": {
+          "items": {
+            "$ref": "#/$defs/CheckpointRestoreAlternative"
+          },
+          "type": "array"
+        },
+        "conflictingPaths": {
+          "description": "Repository-relative paths (`redoConflict`), at most 50.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "conflictingThreadIds": {
+          "description": "Threads whose folders overlap this thread's worktree (`sharedWorkspace`), at most 20.",
+          "items": {
+            "$ref": "#/$defs/ThreadId"
+          },
+          "type": "array"
+        },
+        "expectedPlanHash": {
+          "description": "`stalePlan`: the hash the caller sent and the fresh plan's hash.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/CheckpointRestoreRefusalReason"
+        }
+      },
+      "required": [
+        "reason",
+        "message"
+      ],
+      "type": "object"
+    },
+    "CheckpointRestoreRefusalReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "notIsolatedWorktree",
+            "sharedWorkspace",
+            "busy",
+            "stalePlan",
+            "planTooLarge",
+            "redoUnavailable",
+            "redoConflict",
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "CheckpointRestoreSafety": {
       "description": "Shared-folder external edit conflict summary for checkpoint rollback.",
       "properties": {
@@ -4372,6 +4633,10 @@
           "$ref": "#/$defs/PoolPrimaryResult",
           "description": "`pool_primary_set`: the primary computer the Pool's record now names."
         },
+        "preCompactFork": {
+          "$ref": "#/$defs/PreCompactForkResult",
+          "description": "Result of `pre_compact_fork` / `thread.pre_compact_fork`."
+        },
         "proactive": {
           "$ref": "#/$defs/ProactiveActionResult",
           "description": "Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome."
@@ -4506,6 +4771,10 @@
           "description": "Result of `purge_delete_receipt`: id of the permanently removed recovery receipt.",
           "type": "string"
         },
+        "queueState": {
+          "$ref": "#/$defs/ThreadQueueSnapshot",
+          "description": "Result of queued-turn RPCs (`hold_queue`, `list_queued`, `edit_queued`,\n`cancel_queued`, `reorder_queued`, `resume_queue`): queue items, hold flag, and\nmonotonic `queueRevision`."
+        },
         "registryPrepare": {
           "anyOf": [
             {
@@ -4618,6 +4887,10 @@
             }
           ],
           "description": "Result of `clear_session`."
+        },
+        "sideChat": {
+          "$ref": "#/$defs/ThreadSideChatCreateResult",
+          "description": "Result of `create_side_chat` / `thread.side_chat.create`."
         },
         "slackChannel": {
           "$ref": "#/$defs/SlackChannelResult",
@@ -6502,6 +6775,24 @@
             "string",
             "null"
           ]
+        },
+        "redoId": {
+          "description": "The thread's latest `checkpoint_restore` / `checkpoint_redo` record: send it as\n`checkpoint_redo`'s `redoId` to bring back the files from before (survives a reload).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "redoPhase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointRedoPhase"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which direction the thread's `redoId` moves next (`restored`: Undo brings back pre-restore\nfiles; `undone`: Redo re-applies the restore)."
         },
         "restoreSafety": {
           "anyOf": [
@@ -10481,6 +10772,14 @@
           "$ref": "#/$defs/AgentToolListing",
           "default": "core",
           "description": "What `tools/list` exposes to agents: `core` (default), `full`, or `core_eval` (v1\n`agentToolListing`, `packages/contracts/src/agentSurface/listing.ts:7-14` @916b5ccc1b2)."
+        },
+        "allowedModelProviders": {
+          "description": "Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this\nhost (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 128,
+          "type": "array"
         },
         "autoResumeLimitedThreads": {
           "default": false,
@@ -17043,6 +17342,58 @@
           "type": "string"
         }
       },
+      "type": "object"
+    },
+    "PreCompactForkResult": {
+      "description": "Result of `pre_compact_fork` / `thread.pre_compact_fork`: newly forked thread seeded with a\n9-section structured checkpoint summary handoff.",
+      "properties": {
+        "checkpointSummary": {
+          "$ref": "#/$defs/StructuredCheckpointSummary"
+        },
+        "maxTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "renderedMarkdown": {
+          "type": "string"
+        },
+        "sourceThreadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "thresholdRatio": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "usageRatio": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "usedTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "threadId",
+        "sourceThreadId",
+        "usedTokens",
+        "maxTokens",
+        "usageRatio",
+        "thresholdRatio",
+        "checkpointSummary",
+        "renderedMarkdown"
+      ],
       "type": "object"
     },
     "PreparationFailureReason": {
@@ -29124,6 +29475,76 @@
       ],
       "type": "object"
     },
+    "StructuredCheckpointSummary": {
+      "description": "Deterministic 9-section structured checkpoint summary generated for context fork pre-compaction\nand `HandoffStrategy::CheckpointSummary`.",
+      "properties": {
+        "allUserMessages": {
+          "description": "Section 6: All User Messages.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "currentWork": {
+          "description": "Section 8: Current Work.",
+          "type": "string"
+        },
+        "errorsAndFixes": {
+          "description": "Section 4: Errors and Fixes.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "filesAndCodeSections": {
+          "description": "Section 3: Files and Code Sections.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "keyTechnicalConcepts": {
+          "description": "Section 2: Key Technical Concepts.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "optionalNextStep": {
+          "description": "Section 9: Optional Next Step.",
+          "type": "string"
+        },
+        "pendingTasks": {
+          "description": "Section 7: Pending Tasks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "primaryRequestAndIntent": {
+          "description": "Section 1: Primary Request and Intent.",
+          "type": "string"
+        },
+        "problemSolving": {
+          "description": "Section 5: Problem Solving.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "primaryRequestAndIntent",
+        "keyTechnicalConcepts",
+        "filesAndCodeSections",
+        "errorsAndFixes",
+        "problemSolving",
+        "allUserMessages",
+        "pendingTasks",
+        "currentWork"
+      ],
+      "type": "object"
+    },
     "SubagentActivity": {
       "description": "Reply-only activity, oldest first. Unknown fields are ignored for version skew.",
       "properties": {
@@ -29877,6 +30298,10 @@
             "null"
           ]
         },
+        "preCompactionRecommended": {
+          "description": "Wire-only. True when context usage is at or above the 65% pre-compaction context fork\nthreshold. Projected by `serve_card`; omitted when false and stripped by the store.",
+          "type": "boolean"
+        },
         "projectId": {
           "anyOf": [
             {
@@ -29899,6 +30324,17 @@
           },
           "maxItems": 32,
           "type": "array"
+        },
+        "queueHeld": {
+          "description": "Wire-only. True while the thread's input queue is held (paused). Projected by `serve_card`\nfrom the host's durable queue hold store; omitted when false and stripped by the store.",
+          "type": "boolean"
+        },
+        "queueRevision": {
+          "description": "Wire-only. Monotonic queue revision for optimistic CAS (`expectedQueueRevision`). Projected\nby `serve_card`; omitted when None and stripped by the store.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
         },
         "repositoryKey": {
           "description": "The repository the thread's workspace belongs to, as the sidebar groups projects across\nmachines: GOAT 1's repository grouping key (`origin.canonicalKey ?? canonicalKey` of the\nfolder's [crate::RepositoryIdentity], v1 `repositoryGroupingKeyOf`, environment.ts:428-430;\nprojectGrouping.ts:120-167 @ 916b5ccc1b2), a normalized remote such as\n`github.com/owner/repo`, never a remote URL or its credentials. The owning host derives it\nfrom the workspace root (else the engine cwd) and serves it in memory on every published\ncard, as `providerWait`: never written to card.json, a checkpoint, goat.jsonl or the card\nindex; the card is republished at the same cardSeq when it is first known. A client on\nanother machine matches it against its own projects' repository identities, since a\nrelayed card's `projectId` names a project on the owning machine. Absent when the folder\nhas no git remote, is not known yet, or the card comes from an older host; null is invalid.",
@@ -30918,6 +31354,39 @@
       ],
       "type": "object"
     },
+    "ThreadQueueSnapshot": {
+      "description": "Snapshot of a thread's pending input queue, hold flag, and monotonic CAS revision.",
+      "properties": {
+        "held": {
+          "description": "Whether the thread's input queue is currently held (paused).",
+          "type": "boolean"
+        },
+        "queueRevision": {
+          "description": "Monotonically increasing queue revision used for optimistic CAS (`expectedQueueRevision`).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queuedInputs": {
+          "description": "Pending queued inputs in execution order (excluding inputs carried by the active run).",
+          "items": {
+            "$ref": "#/$defs/QueuedInput"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "queueRevision",
+        "held",
+        "queuedInputs"
+      ],
+      "type": "object"
+    },
     "ThreadReport": {
       "properties": {
         "outcome": {
@@ -31197,6 +31666,29 @@
           "type": "string"
         }
       ]
+    },
+    "ThreadSideChatCreateResult": {
+      "description": "Result of creating a side chat thread (`create_side_chat` / `thread.side_chat.create`).",
+      "properties": {
+        "inputId": {
+          "$ref": "#/$defs/InputId"
+        },
+        "parentThreadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "parentThreadId",
+        "title"
+      ],
+      "type": "object"
     },
     "ThreadStatus": {
       "anyOf": [
@@ -35619,6 +36111,10 @@
           "description": "True when this host keeps the bot work ledger (`GOAT2_BOT_WATCHDOG`) and serves its rows\n(`list_bot_work`, `bot_work_changed`). Omitted when false.",
           "type": "boolean"
         },
+        "checkpointRestorePlan": {
+          "description": "This host answers `checkpoint_restore` (dry-run plan and apply) and `checkpoint_redo`\nfor its own threads (part 2-02 §3.1-3.2). Omitted when false.",
+          "type": "boolean"
+        },
         "checkpointRevertMarkers": {
           "description": "This host marks the turns a checkpoint file restore undid (`TurnCheckpoint.reverted` in\n`vcs_diff` turns), so the UI reads them from the host instead of browser storage. Omitted\nwhen false, as a host before this field sends.",
           "type": "boolean"
@@ -36234,13 +36730,31 @@
       "type": "object"
     },
     {
-      "description": "Every thread group this host keeps, for `subscribe_thread_groups`: sent on subscribe and after each\nchange to a group (never on member progress; a member's status is on its card).",
+      "description": "Every thread group this host keeps, for `subscribe_thread_groups`: sent on subscribe and after each\nchange to a group (never on member progress; a member's status is on its card).\nLarge snapshots are paginated in bounded chunks: `cursor` is absent on page 0 (replace client state)\nand present on continuation pages (append/dedup) until `has_more` is false.",
       "properties": {
+        "cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "groups": {
           "items": {
             "$ref": "#/$defs/ThreadGroup"
           },
           "type": "array"
+        },
+        "hasMore": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "nextCursor": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "subId": {
           "type": "string"
@@ -37245,6 +37759,56 @@
         "reqId",
         "threadId",
         "contents"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::CheckpointRestore].",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/CheckpointRestoreAnswer"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "checkpoint_restore",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "answer"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::CheckpointRedo].",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/CheckpointRestoreAnswer"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "checkpoint_redo",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "answer"
       ],
       "type": "object"
     },

@@ -10,7 +10,7 @@ import { searchFakeThreads } from "../fakeSearch.ts";
 import { demoProjectListing, demoSearchEntries } from "../fakeWorkspace.ts";
 import type { CommandResult,ThreadCard,ThreadDeleteReceipt } from "../wire.ts";
 import { TUI_HOLDS,type FakeThread,type RunFrame } from "./types.ts";
-import { fakeHostCounters,cascadeStamp,demoWorkspace } from "./helpers.ts";
+import { fakeHostCounters,cascadeStamp,demoWorkspace,blankCard } from "./helpers.ts";
 import { FakeHostStartCommands,type StartCommandType } from "./commands-start.ts";
 
 /** Demo preset phone-scan: how long the pairing QR shows before the demo phone scans it. */
@@ -27,6 +27,7 @@ export type ThreadCommandType =
   | "retry_machine" | "terminal_open_tui" | "terminal_list" | "terminal_close" | "terminal_clear" | "terminal_restart"
   | "list_refs" | "search_threads" | "locate_thread" | "send_input" | "resolve_request" | "work_stall_stop"
   | "work_stall_wait" | "stop_thread" | "stop_held_turn" | "goal_control" | "stop_agents" | "resume_queue"
+  | "hold_queue" | "list_queued" | "create_side_chat" | "pre_compact_fork"
   | "edit_queued" | "cancel_queued" | "promote_to_steer" | "reorder_queued" | "change_thread" | "delete_thread"
   | "list_delete_receipts" | "restore_deleted_thread" | "purge_delete_receipt" | "create_project" | "update_project"
   | "delete_project" | "open_project_folder" | "regenerate_thread_title" | "rename_thread" | "archive_thread" | "clear_session"
@@ -204,7 +205,7 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
           return this.fail("not_available", "Installing the computer use driver is not available in this demo.");
         }
         this.computerUsePermissionsFixture = { ...fixture, driverState: "installed", nextStep: null };
-        return this.ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.12", source: "installed" } });
+        return this.ok({ computerUseDriverInstall: { driverVersion: "0.73.1-goat.13", source: "installed" } });
       }
       case "live_view_take_control":
       case "live_view_release_control":
@@ -487,20 +488,82 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         if (!this.world.threads[frame.threadId]) return this.fail("thread_not_found", "No such thread.");
         return this.ok({ stopAgents: frame.targets.map((target) => this.stopAgent(frame.threadId, target)) });
       }
+      case "list_queued": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        return this.ok({ threadId: t.card.id, queueState: this.queueSnapshot(t) });
+      }
+      case "hold_queue": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const currentRev = this.currentQueueRevision(t);
+        if (frame.expectedQueueRevision !== undefined && frame.expectedQueueRevision !== currentRev) {
+          return {
+            type: "command_result",
+            ok: false,
+            error: {
+              code: "conflict",
+              reason: "queue_revision_mismatch",
+              message: `queue revision mismatch: expected ${frame.expectedQueueRevision}, current ${currentRev}`,
+              retryable: true,
+              details: { expectedQueueRevision: frame.expectedQueueRevision, currentQueueRevision: currentRev },
+            },
+          };
+        }
+        const held = frame.held ?? true;
+        if (!held && this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
+        this.setQueueHeld(t, held);
+        if (!held) {
+          const oldest = this.queued(t)[0];
+          if (!this.activeRun(t) && oldest !== undefined) this.startDemoRun(t, [oldest]);
+        }
+        return this.ok({ threadId: t.card.id, queueState: this.queueSnapshot(t) });
+      }
       case "resume_queue": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        const currentRev = this.currentQueueRevision(t);
+        if (frame.expectedQueueRevision !== undefined && frame.expectedQueueRevision !== currentRev) {
+          return {
+            type: "command_result",
+            ok: false,
+            error: {
+              code: "conflict",
+              reason: "queue_revision_mismatch",
+              message: `queue revision mismatch: expected ${frame.expectedQueueRevision}, current ${currentRev}`,
+              retryable: true,
+              details: { expectedQueueRevision: frame.expectedQueueRevision, currentQueueRevision: currentRev },
+            },
+          };
+        }
         // goat2-host keeps the queue held while the session's TUI runs (core/actor.rs ResumeQueue: check_tui_free).
         if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
+        this.setQueueHeld(t, false);
         const oldest = this.queued(t)[0];
         if (!this.activeRun(t) && oldest !== undefined) this.startDemoRun(t, [oldest]);
-        return this.ok({ threadId: t.card.id });
+        return this.ok({ threadId: t.card.id, queueState: this.queueSnapshot(t) });
       }
       case "edit_queued":
       case "cancel_queued":
       case "promote_to_steer": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (frame.type !== "promote_to_steer" && frame.expectedQueueRevision !== undefined) {
+          const currentRev = this.currentQueueRevision(t);
+          if (frame.expectedQueueRevision !== currentRev) {
+            return {
+              type: "command_result",
+              ok: false,
+              error: {
+                code: "conflict",
+                reason: "queue_revision_mismatch",
+                message: `queue revision mismatch: expected ${frame.expectedQueueRevision}, current ${currentRev}`,
+                retryable: true,
+                details: { expectedQueueRevision: frame.expectedQueueRevision, currentQueueRevision: currentRev },
+              },
+            };
+          }
+        }
         if (!this.queued(t).includes(frame.inputId)) return this.fail("not_queued", "That message already left the queue.");
         if (frame.type === "edit_queued") this.append(t, { type: "input.changed", inputId: frame.inputId, text: frame.text });
         if (frame.type === "cancel_queued") this.append(t, { type: "input.changed", inputId: frame.inputId, cancelled: true });
@@ -510,11 +573,25 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
           if (run) this.append(t, { type: "input.delivered", inputId: frame.inputId, runId: run, as: "steer", outcome: "accepted" });
         }
         this.touch(t, {});
-        return this.ok({ threadId: t.card.id, inputId: frame.inputId });
+        return this.ok({ threadId: t.card.id, inputId: frame.inputId, queueState: this.queueSnapshot(t) });
       }
       case "reorder_queued": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        const currentRev = this.currentQueueRevision(t);
+        if (frame.expectedQueueRevision !== undefined && frame.expectedQueueRevision !== currentRev) {
+          return {
+            type: "command_result",
+            ok: false,
+            error: {
+              code: "conflict",
+              reason: "queue_revision_mismatch",
+              message: `queue revision mismatch: expected ${frame.expectedQueueRevision}, current ${currentRev}`,
+              retryable: true,
+              details: { expectedQueueRevision: frame.expectedQueueRevision, currentQueueRevision: currentRev },
+            },
+          };
+        }
         const q = this.queued(t);
         // As the host (actor.rs Reorder): screens list only waiting inputs, so an input starting the next run that the
         // reorder does not name keeps its place at the front.
@@ -523,7 +600,130 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         if (order.length !== q.length || order.some((id) => !q.includes(id))) return this.fail("not_queued", "The queue changed; reload it.");
         order.forEach((id, position) => { if (q[position] !== id) this.append(t, { type: "input.changed", inputId: id, position }); });
         this.touch(t, {});
-        return this.ok({ threadId: t.card.id });
+        return this.ok({ threadId: t.card.id, queueState: this.queueSnapshot(t) });
+      }
+      case "create_side_chat": {
+        const parent = this.world.threads[frame.threadId];
+        if (!parent) return this.fail("thread_not_found", "No such main thread.");
+        if (parent.card.sideChatOf) return this.fail("not_allowed", "A side chat must be an independent user thread beside a main thread.");
+        if (parent.card.archivedAt) return this.fail("not_allowed", "Unarchive the main thread before opening a new side chat.");
+        const id = `t-${frame.clientRequestId}`;
+        const title = frame.title?.trim() || `Side ${Object.values(this.world.threads).filter((x) => x.card.sideChatOf === parent.card.id).length + 1}`;
+        const modelSelection = frame.modelSelection ?? parent.card.engine.modelSelection;
+        const card = blankCard(id, "user", title, now, {
+          botId: null,
+          parent: null,
+          model: modelSelection.model,
+          cwd: effectiveThreadCwd(parent.card) ?? parent.card.engine.cwd,
+        });
+        if (parent.card.projectId) card.projectId = parent.card.projectId;
+        card.sideChatOf = parent.card.id;
+        card.engine = {
+          ...parent.card.engine,
+          providerInstanceId: modelSelection.instanceId,
+          modelSelection,
+        };
+        if (parent.card.workspace) card.workspace = parent.card.workspace;
+        const created: FakeThread = { card, lines: [] };
+        this.world.threads[id] = created;
+        this.append(created, {
+          type: "thread.created",
+          kind: "user",
+          title,
+          botId: null,
+          parent: null,
+          sideChatOf: parent.card.id,
+          engine: card.engine,
+          followUpMode: "steer",
+          projectId: card.projectId ?? null,
+          ...(card.workspace ? { workspace: card.workspace } : {}),
+        });
+        if (frame.prompt?.trim()) {
+          const inputId = `in-${frame.clientRequestId}`;
+          this.append(created, {
+            type: "input.accepted",
+            inputId,
+            from: { kind: "user" },
+            mode: "followup",
+            text: frame.prompt,
+            clientRequestId: frame.clientRequestId,
+            ...(frame.contextRecords?.length ? { contextRecords: frame.contextRecords } : {}),
+          });
+          this.startDemoRun(created, [inputId]);
+        } else {
+          this.touch(created, {});
+        }
+        return this.ok({ threadId: id, sideChat: { threadId: id, parentThreadId: parent.card.id, title } });
+      }
+      case "pre_compact_fork": {
+        const source = this.world.threads[frame.threadId];
+        if (!source) return this.fail("thread_not_found", "No such thread.");
+        const usage = source.card.contextUsage;
+        const maxTokens = usage?.maxTokens ?? 0;
+        const usedTokens = usage?.lastUsedTokens ?? usage?.usedTokens ?? 0;
+        const usageRatio = maxTokens > 0 ? Math.min(1, usedTokens / maxTokens) : 0;
+        if (!frame.force && usageRatio < 0.65) {
+          return this.fail("not_allowed", "context usage is below the 65% pre-compaction threshold; pass force=true to fork anyway");
+        }
+        const id = `thr-fork-${++fakeHostCounters.cardSeq}`;
+        const title = frame.title?.trim() || `${source.card.title} (checkpoint)`;
+        const { contextUsage: _cu, ...sourceRest } = source.card;
+        const forkedFrom = { threadId: source.card.id, epoch: source.card.epoch, seq: source.card.appliedSeq, runId: null };
+        const card: ThreadCard = {
+          ...sourceRest,
+          id,
+          title,
+          status: "idle",
+          appliedSeq: 1,
+          cardSeq: ++fakeHostCounters.cardSeq,
+          updatedAt: now,
+          createdAt: now,
+          handoffPending: { contextHandoffId: `ch-${id}` },
+          forkedFrom,
+        };
+        const forked: FakeThread = {
+          card,
+          lines: [{
+            v: 1,
+            seq: 1,
+            at: now,
+            type: "thread.created",
+            kind: "user",
+            title,
+            botId: null,
+            parent: null,
+            forkedFrom,
+            engine: card.engine,
+            followUpMode: card.followUpMode,
+            projectId: card.projectId ?? null,
+            ...(card.workspace ? { workspace: card.workspace } : {}),
+          }],
+        };
+        this.world.threads[id] = forked;
+        for (const sub of this.cardSubs) this.emit({ type: "card_changed", subId: sub, card });
+        const checkpointSummary = {
+          primaryRequestAndIntent: source.card.title,
+          keyTechnicalConcepts: [],
+          filesAndCodeSections: [],
+          errorsAndFixes: [],
+          problemSolving: [],
+          allUserMessages: [],
+          pendingTasks: [],
+          currentWork: source.card.title,
+        };
+        return this.ok({
+          threadId: id,
+          preCompactFork: {
+            threadId: id,
+            sourceThreadId: source.card.id,
+            usedTokens,
+            maxTokens,
+            usageRatio,
+            thresholdRatio: 0.65,
+            checkpointSummary,
+            renderedMarkdown: `## 1. Primary Request and Intent\n${source.card.title}`,
+          },
+        });
       }
       case "change_thread": {
         const t = this.world.threads[frame.threadId];

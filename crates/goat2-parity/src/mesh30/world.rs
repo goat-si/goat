@@ -189,6 +189,9 @@ impl World {
                 };
                 cards.push(ThreadCard {
                     can_promote_to_steer: None,
+                    queue_held: false,
+                    queue_revision: None,
+                    pre_compaction_recommended: false,
                     active_background_processes: None,
                     has_delivered_conversation: None,
                     goal: None,

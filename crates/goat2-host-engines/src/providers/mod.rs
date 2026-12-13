@@ -540,6 +540,8 @@ pub struct Providers {
     /// outlives its caller still finishes before the next change ([Providers::auth_gate]).
     auth_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     removing: Mutex<std::collections::HashSet<String>>,
+    /// Host settings store attached on startup for live `allowedModelProviders` enforcement.
+    settings: OnceLock<Arc<goat2_host_kit::settings::SettingsStore>>,
 }
 
 impl Providers {
@@ -644,6 +646,7 @@ impl Providers {
             lifecycle_gates: Mutex::default(),
             auth_gates: Mutex::default(),
             removing: Mutex::default(),
+            settings: OnceLock::new(),
             homes: data_dir.join(HOMES),
             factories,
             registry: OnceLock::new(),
@@ -927,6 +930,9 @@ impl Providers {
         if !instance.enabled {
             return Err(format!("provider {instance_id} is turned off in settings"));
         }
+        if let Err(violation) = self.check_instance_allowed(&instance) {
+            return Err(violation.message);
+        }
         let factory = self
             .factory_of(&instance)
             .ok_or_else(|| format!("this host has no {} driver", instance.driver))?;
@@ -950,6 +956,11 @@ impl Providers {
         }
     }
 }
+
+pub mod policy;
+pub use policy::{
+    ERR_MODEL_PROVIDER_NOT_ALLOWED, ModelProviderPolicy, ModelProviderPolicyViolation,
+};
 
 #[cfg(test)]
 mod retain_inventory_tests;

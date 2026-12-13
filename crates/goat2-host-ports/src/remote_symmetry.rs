@@ -10,7 +10,8 @@ use serde_json::Value;
 
 use crate::api::QueuedRunStartArgs;
 use crate::mcp::extra_dispatch::{
-    QueueCancelArgs, QueueEditArgs, QueueListArgs, QueueReadArgs, QueueReorderArgs, QueueResumeArgs,
+    QueueCancelArgs, QueueEditArgs, QueueHoldArgs, QueueListArgs, QueueReadArgs, QueueReorderArgs,
+    QueueResumeArgs,
 };
 use crate::mcp::part5_ops::QueuePromoteToSteerArgs;
 
@@ -60,6 +61,7 @@ pub enum RemoteQueueCall {
     Cancel(QueueCancelArgs),
     Reorder(QueueReorderArgs),
     Resume(QueueResumeArgs),
+    Hold(QueueHoldArgs),
     PromoteToSteer(QueuePromoteToSteerArgs),
     Start(QueuedRunStartArgs),
 }
@@ -72,11 +74,16 @@ impl RemoteQueueCall {
     /// Whether `path` is a remote queue path, and a write (`Some(true)`) or a read.
     pub fn path_is_write(path: &str) -> Option<bool> {
         match path {
-            "queue.list" | "queue.read" => Some(false),
+            "queue.list" | "thread.queue.list" | "queue.read" => Some(false),
             "queue.edit"
+            | "thread.queue.edit"
             | "queue.cancel"
+            | "thread.queue.cancel"
             | "queue.reorder"
+            | "thread.queue.reorder"
             | "queue.resume"
+            | "queue.hold"
+            | "thread.queue.hold"
             | "queue.promote_to_steer"
             | "queued_run.start" => Some(true),
             _ => None,
@@ -87,12 +94,13 @@ impl RemoteQueueCall {
     /// `host` (a peer never forwards to a third machine), a missing `threadId`.
     pub fn decode(path: &str, args: Value) -> Result<Self, String> {
         let call = match path {
-            "queue.list" => Self::List(decode(args)?),
+            "queue.list" | "thread.queue.list" => Self::List(decode(args)?),
             "queue.read" => Self::Read(decode(args)?),
-            "queue.edit" => Self::Edit(decode(args)?),
-            "queue.cancel" => Self::Cancel(decode(args)?),
-            "queue.reorder" => Self::Reorder(decode(args)?),
+            "queue.edit" | "thread.queue.edit" => Self::Edit(decode(args)?),
+            "queue.cancel" | "thread.queue.cancel" => Self::Cancel(decode(args)?),
+            "queue.reorder" | "thread.queue.reorder" => Self::Reorder(decode(args)?),
             "queue.resume" => Self::Resume(decode(args)?),
+            "queue.hold" | "thread.queue.hold" => Self::Hold(decode(args)?),
             "queue.promote_to_steer" => Self::PromoteToSteer(decode(args)?),
             "queued_run.start" => Self::Start(decode(args)?),
             other => return Err(format!("{other} is not a remote queue path")),
@@ -104,6 +112,7 @@ impl RemoteQueueCall {
             Self::Cancel(a) => (a.thread_id.as_ref(), &a.host),
             Self::Reorder(a) => (a.thread_id.as_ref(), &a.host),
             Self::Resume(a) => (a.thread_id.as_ref(), &a.host),
+            Self::Hold(a) => (a.thread_id.as_ref(), &a.host),
             Self::PromoteToSteer(a) => (a.thread_id.as_ref(), &a.host),
             Self::Start(a) => (Some(&a.thread_id), &a.host),
         };
@@ -125,6 +134,7 @@ impl RemoteQueueCall {
             Self::Cancel(a) => a.thread_id.as_ref(),
             Self::Reorder(a) => a.thread_id.as_ref(),
             Self::Resume(a) => a.thread_id.as_ref(),
+            Self::Hold(a) => a.thread_id.as_ref(),
             Self::PromoteToSteer(a) => a.thread_id.as_ref(),
             Self::Start(a) => Some(&a.thread_id),
         };

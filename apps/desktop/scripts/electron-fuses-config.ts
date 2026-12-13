@@ -17,6 +17,7 @@ import {
   pathToFuseFile,
   type FuseV1Config,
 } from "@electron/fuses";
+import { COOKIE_ENCRYPTION_FUSE_REQUIRED } from "../src/electron/cookieEncryptionPolicy.ts";
 
 export { FuseState, FuseV1Options, FuseVersion };
 export const ELECTRON_FUSE_SENTINEL = "dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX";
@@ -31,6 +32,7 @@ export interface ElectronFusePolicyOptions {
 export interface ResolvedElectronFusePolicy {
   readonly allowDevInspect: boolean;
   readonly runAsNode: boolean;
+  readonly enableCookieEncryption: true;
 }
 
 export interface ElectronFuseSpec {
@@ -53,7 +55,7 @@ export const ELECTRON_FUSE_SPECS: readonly ElectronFuseSpec[] = [
     option: FuseV1Options.EnableCookieEncryption,
     name: "EnableCookieEncryption",
     category: "security-lock",
-    expected: () => true,
+    expected: (policy) => policy.enableCookieEncryption,
     rationale: "Lock 1/6: encrypt Chromium cookies with OS key storage",
   },
   {
@@ -99,10 +101,11 @@ export function resolveElectronFusePolicy(
   return {
     allowDevInspect: options.allowDevInspect ?? false,
     runAsNode: options.runAsNode ?? false,
+    enableCookieEncryption: COOKIE_ENCRYPTION_FUSE_REQUIRED,
   };
 }
 
-/** Parses GOAT2_DEV_INSPECT and GOAT2_ELECTRON_RUN_AS_NODE from process env (fails closed on invalid values). */
+/** Parses fuse policy env vars from process env (fails closed on invalid or downgrade values). */
 export function parseElectronFuseEnv(env: NodeJS.ProcessEnv): ResolvedElectronFusePolicy {
   const inspect = env.GOAT2_DEV_INSPECT ?? "";
   if (inspect !== "" && inspect !== "1") {
@@ -112,9 +115,18 @@ export function parseElectronFuseEnv(env: NodeJS.ProcessEnv): ResolvedElectronFu
   if (runAsNodeRaw !== "" && runAsNodeRaw !== "0") {
     throw new Error("GOAT2_ELECTRON_RUN_AS_NODE must be unset or 0");
   }
+  const cookieEncryptionRaw = env.GOAT2_ELECTRON_COOKIE_ENCRYPTION ?? "";
+  if (cookieEncryptionRaw !== "" && cookieEncryptionRaw !== "1") {
+    throw new Error("GOAT2_ELECTRON_COOKIE_ENCRYPTION must be unset or 1");
+  }
+  const disableCookieEncryptionRaw = env.GOAT2_DISABLE_COOKIE_ENCRYPTION ?? "";
+  if (disableCookieEncryptionRaw !== "" && disableCookieEncryptionRaw !== "0") {
+    throw new Error("GOAT2_DISABLE_COOKIE_ENCRYPTION must be unset or 0");
+  }
   return {
     allowDevInspect: inspect === "1",
     runAsNode: false,
+    enableCookieEncryption: COOKIE_ENCRYPTION_FUSE_REQUIRED,
   };
 }
 
@@ -127,7 +139,7 @@ export function buildElectronFuseConfig(
     version: FuseVersion.V1,
     resetAdHocDarwinSignature: false,
     [FuseV1Options.RunAsNode]: policy.runAsNode,
-    [FuseV1Options.EnableCookieEncryption]: true,
+    [FuseV1Options.EnableCookieEncryption]: policy.enableCookieEncryption,
     [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
     [FuseV1Options.EnableNodeCliInspectArguments]: policy.allowDevInspect,
     [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,

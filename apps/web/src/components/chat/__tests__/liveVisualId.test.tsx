@@ -6,7 +6,7 @@
 // virtualized scroll-away gets the same id back.
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { EnvironmentId, type ScopedThreadRef } from "@goat2/contracts";
 import ChatMarkdown from "../../ChatMarkdown.tsx";
 import { ChatMarkdownVisualScopeContext } from "../chatMarkdownVisualScope.ts";
@@ -16,6 +16,8 @@ import {
 } from "../../../timeline/widgetViewportLru.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeAll(() => ChatMarkdown.preloadVisuals(), 30_000);
 
 const THREAD = { environmentId: EnvironmentId.make("goat2-local"), threadId: "thr-visual-ids" } as unknown as ScopedThreadRef;
 const mounted: Array<{ root: Root; host: HTMLElement }> = [];
@@ -36,6 +38,7 @@ interface Options {
   readonly scope?: string;
   readonly visualScopeKey?: string;
   readonly streamingId?: string;
+  readonly isStreaming?: boolean;
 }
 
 function element(text: string, options: Options): ReactNode {
@@ -43,7 +46,7 @@ function element(text: string, options: Options): ReactNode {
     text,
     cwd: undefined,
     threadRef: THREAD,
-    isStreaming: false,
+    isStreaming: options.isStreaming ?? false,
     ...(options.streamingId ? { streamingId: options.streamingId } : {}),
     ...(options.visualScopeKey ? { visualScopeKey: options.visualScopeKey } : {}),
   });
@@ -61,7 +64,8 @@ async function mount(text: string, options: Options = {}) {
   await act(async () => root.render(element(text, options)));
   return {
     host,
-    rerender: (next: string) => act(async () => root.render(element(next, options))),
+    rerender: (next: string, nextOptions: Options = options) =>
+      act(async () => root.render(element(next, nextOptions))),
     unmount: () => {
       act(() => root.unmount());
       mounted.splice(mounted.indexOf(entry), 1);
@@ -159,5 +163,31 @@ describe("live-html visual ids", () => {
   it("keeps the thread-and-offset id for a document with no scope", async () => {
     const { host } = await mount(PLAN);
     expect(ids(host)[0]).toBe(`live-html:thr-visual-ids:0:${PLAN.indexOf("```live-html")}`);
+  });
+
+  it("gives a visual in a later block the same id in whole finalized, streaming split, and post-stream renders", async () => {
+    const multiBlock = [
+      "First paragraph before the visual.",
+      "",
+      "Second paragraph so the visual sits in block 2.",
+      "",
+      "```live-html",
+      "<div class='card'>later block</div>",
+      "```",
+      "",
+      "Closing paragraph.",
+    ].join("\n");
+    const expected = `live-html:turn-9:assistant:0:${multiBlock.indexOf("```live-html")}`;
+
+    // Whole finalized render (never streamed this session).
+    const whole = await mount(multiBlock, { streamingId: "turn-9:assistant", isStreaming: false });
+    expect(ids(whole.host)).toEqual([expected]);
+    whole.unmount();
+
+    // Streaming split render, then finalized (still split via streamedThisSession).
+    const streamed = await mount(multiBlock, { streamingId: "turn-9:assistant", isStreaming: true });
+    expect(ids(streamed.host)).toEqual([expected]);
+    await streamed.rerender(multiBlock, { streamingId: "turn-9:assistant", isStreaming: false });
+    expect(ids(streamed.host)).toEqual([expected]);
   });
 });

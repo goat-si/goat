@@ -120,6 +120,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "askama"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -351,6 +357,19 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+
+[[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+ "cpufeatures 0.3.1",
+]
 
 [[package]]
 name = "block-buffer"
@@ -729,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.73.1-goat.12"
+version = "0.73.1-goat.13"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -1296,6 +1315,7 @@ dependencies = [
 name = "goat2-acp-mcp-bridge"
 version = "0.0.0"
 dependencies = [
+ "goat2-secret-redaction",
  "libc",
  "reqwest",
  "serde_json",
@@ -1400,6 +1420,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "toml 1.2.3+spec-1.1.0",
  "url",
  "uuid",
  "zip",
@@ -1414,6 +1435,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-secret-redaction",
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -1572,6 +1594,7 @@ dependencies = [
  "goat2-host-channels",
  "goat2-host-checkpoint",
  "goat2-host-cli",
+ "goat2-host-control-runtime",
  "goat2-host-core",
  "goat2-host-cua",
  "goat2-host-device",
@@ -1600,6 +1623,7 @@ dependencies = [
  "goat2-host-terminal",
  "goat2-host-testkit",
  "goat2-host-worktree",
+ "goat2-host-worktree-runtime",
  "goat2-host-ws",
  "goat2-memory",
  "goat2-mesh",
@@ -1771,8 +1795,12 @@ dependencies = [
  "goat2-engine-api",
  "goat2-host-testkit",
  "goat2-thread-store",
+ "ignore",
+ "libc",
  "serde",
  "serde_json",
+ "sha1",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1811,6 +1839,44 @@ dependencies = [
  "tokio-tungstenite 0.28.0",
  "tracing",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-control-runtime"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-control",
+ "goat2-engine-api",
+ "goat2-fleet",
+ "goat2-host-core",
+ "goat2-host-cua",
+ "goat2-host-diagnostics",
+ "goat2-host-engines",
+ "goat2-host-kit",
+ "goat2-host-mesh",
+ "goat2-host-peer",
+ "goat2-host-ports",
+ "goat2-host-secrets",
+ "goat2-host-service",
+ "goat2-host-store",
+ "goat2-host-testkit",
+ "goat2-mesh",
+ "goat2-secret-redaction",
+ "goat2-thread-store",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "tracing",
  "uuid",
 ]
 
@@ -1911,6 +1977,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-store",
  "goat2-host-testkit",
+ "image",
  "libc",
  "regex",
  "rmcp",
@@ -1960,6 +2027,7 @@ dependencies = [
 name = "goat2-host-diagnostics"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "chrono",
  "flate2",
  "goat2-contracts",
@@ -2131,6 +2199,7 @@ dependencies = [
  "goat2-host-search",
  "goat2-host-secrets",
  "goat2-mesh",
+ "goat2-sandbox",
  "hmac",
  "jsonschema",
  "libc",
@@ -2171,7 +2240,6 @@ dependencies = [
  "futures-util",
  "goat2-contracts",
  "goat2-control",
- "goat2-engine-acp",
  "goat2-engine-api",
  "goat2-engine-claude",
  "goat2-engine-codex",
@@ -2182,6 +2250,7 @@ dependencies = [
  "goat2-host-bot",
  "goat2-host-channels",
  "goat2-host-checkpoint",
+ "goat2-host-control-runtime",
  "goat2-host-core",
  "goat2-host-cua",
  "goat2-host-device",
@@ -2204,6 +2273,7 @@ dependencies = [
  "goat2-host-terminal",
  "goat2-host-testkit",
  "goat2-host-worktree",
+ "goat2-host-worktree-runtime",
  "goat2-memory",
  "goat2-thread-store",
  "libc",
@@ -2415,6 +2485,7 @@ dependencies = [
  "chrono",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-host-api",
  "goat2-host-assets",
  "goat2-host-secrets",
  "goat2-host-service",
@@ -2553,6 +2624,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2594,6 +2666,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "libc",
+ "rand 0.9.5",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -2658,6 +2731,7 @@ version = "0.0.0"
 dependencies = [
  "chrono",
  "goat2-contracts",
+ "goat2-host-kit",
  "goat2-thread-store",
  "libc",
  "rusqlite",
@@ -2724,6 +2798,39 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-worktree-runtime"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-api",
+ "goat2-host-checkpoint",
+ "goat2-host-core",
+ "goat2-host-forge",
+ "goat2-host-kit",
+ "goat2-host-ports",
+ "goat2-host-projects",
+ "goat2-host-service",
+ "goat2-host-store",
+ "goat2-host-terminal",
+ "goat2-host-testkit",
+ "goat2-host-worktree",
+ "goat2-thread-store",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

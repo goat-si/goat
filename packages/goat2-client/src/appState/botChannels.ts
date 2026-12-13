@@ -8,6 +8,8 @@ import {
   slackLinkCommand,
   type BotChannelOp,
   type BotChannelResult,
+  type ChannelConnectionMode,
+  type ChannelPlatform,
 } from "@goat2/contracts-rs";
 
 export { redactSlackSecrets, slackLinkCommand };
@@ -81,6 +83,17 @@ export function redactBotChannelSecrets(raw: string): string {
 }
 
 /** Formats the one-time user link command for Slack/Discord/Telegram. */
-export function botChannelLinkCommand(code: string): string {
+export function botChannelLinkCommand(
+  code: string,
+  platform?: ChannelPlatform,
+  mode?: ChannelConnectionMode,
+): string {
+  const clean = code.trim();
+  if (platform === "telegram") {
+    return `/start ${clean}`;
+  }
+  if (platform === "discord" && mode === "oauthManaged") {
+    return `/link ${clean}`;
+  }
   return slackLinkCommand(code);
 }

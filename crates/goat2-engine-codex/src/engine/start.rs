@@ -23,14 +23,21 @@ pub(super) fn goat_instructions(spec: &SessionSpec) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
-pub(super) async fn start_session(
+pub(super) async fn start_codex_session(
     options: CodexEngineOptions,
     spec: SessionSpec,
     rejected: Arc<crate::auth::Rejections>,
     strict_mcp_only_tools: Option<Vec<String>>,
-) -> Result<EngineHandle, EngineError> {
+) -> Result<
+    (
+        CodexSession,
+        mpsc::UnboundedReceiver<EngineEvent>,
+        EngineRef,
+    ),
+    EngineError,
+> {
     let (launch, redact) = launch_for(&options, &spec)?;
-    start_launched(
+    start_launched_codex(
         options,
         spec,
         launch,
@@ -42,14 +49,36 @@ pub(super) async fn start_session(
     .map_err(|e| redact_error(&redact, e))
 }
 
-pub(super) async fn start_launched(
+pub(super) async fn start_session(
+    options: CodexEngineOptions,
+    spec: SessionSpec,
+    rejected: Arc<crate::auth::Rejections>,
+    strict_mcp_only_tools: Option<Vec<String>>,
+) -> Result<EngineHandle, EngineError> {
+    let (session, events, engine_ref) =
+        start_codex_session(options, spec, rejected, strict_mcp_only_tools).await?;
+    Ok(EngineHandle {
+        session: Box::new(session),
+        events,
+        engine_ref,
+    })
+}
+
+pub(super) async fn start_launched_codex(
     options: CodexEngineOptions,
     spec: SessionSpec,
     mut launch: Launch,
     redact: Redactor,
     rejected: Arc<crate::auth::Rejections>,
     strict_mcp_only_tools: Option<Vec<String>>,
-) -> Result<EngineHandle, EngineError> {
+) -> Result<
+    (
+        CodexSession,
+        mpsc::UnboundedReceiver<EngineEvent>,
+        EngineRef,
+    ),
+    EngineError,
+> {
     // PERF-P1-07: the session's app-server gets its own memory-limited scope.
     launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
     // The zone this Codex process prints its reset times in: from the launch it really gets
@@ -231,8 +260,8 @@ pub(super) async fn start_launched(
     )
     .await;
     tokio::spawn(actor.run());
-    Ok(EngineHandle {
-        session: Box::new(CodexSession {
+    Ok((
+        CodexSession {
             commands,
             busy,
             goal_delivery,
@@ -243,13 +272,13 @@ pub(super) async fn start_launched(
             cwd: spec.engine.cwd.clone(),
             thread_id: spec.thread_id.clone(),
             codex_thread_id: codex_thread_id.clone(),
-        }),
-        events: event_rx,
-        engine_ref: EngineRef {
+        },
+        event_rx,
+        EngineRef {
             driver: EngineDriver::Codex,
             id: codex_thread_id,
         },
-    })
+    ))
 }
 
 /// Extracts `/config/mcp_servers` from a Codex `config/read` response (v1

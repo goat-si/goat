@@ -1,6 +1,5 @@
 //! UI commands (`ClientFrame` command variants) and the [WsHost] implementation.
 
-use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -46,6 +45,7 @@ mod execute_6_7;
 pub use execute_6_7::STALL_STOP_HOOK;
 mod execute_8_9_14;
 mod merge_back;
+mod part2_ops;
 mod providers;
 mod refresh;
 pub(super) mod reset_bot_memory;
@@ -70,6 +70,7 @@ use self::execute_8_9_14::*;
 use self::execute_10_16::*;
 use self::execute_11_13::*;
 use self::merge_back::*;
+use self::part2_ops::*;
 pub use self::providers::patch_existing_provider_instance_idempotent;
 pub(crate) use self::providers::*;
 #[cfg(not(any(test, feature = "test-support")))]
@@ -87,14 +88,13 @@ use goat2_host_channels::bot_address::{addresses_a_bot, route_bot_target, same_l
 
 // The command core, by topic, re-exported at its old paths.
 mod admission;
-mod dedupe_cache;
 mod execute;
 mod helpers;
 mod ws_host;
 mod ws_host_reads;
 use admission::*;
-pub use dedupe_cache::*;
 pub use execute::*;
+pub use goat2_host_ports::core::dedupe_cache::*;
 pub use helpers::*;
 
 #[cfg(any(test, feature = "test-support"))]

@@ -519,3 +519,65 @@ it("channel.listBotThreads lists the work a bot's chat tab started (#4246)", asy
   );
   expect(titles).toEqual(["Tab work", "Weekly report"]);
 });
+
+it("channel.ingest preserves payload_too_large reason as non-retryable delivery_failed with deliverableProblem (#5823)", async () => {
+  const host = cardsHost(CARDS, (frame) => {
+    if (frame.type !== "send_input") return { type: "command_result", ok: true };
+    return {
+      type: "command_result",
+      ok: false,
+      error: {
+        code: "invalid_request",
+        reason: "payload_too_large",
+        message: "message is larger than 64 KB",
+        retryable: false,
+      },
+    };
+  });
+  const error = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+        const ingest = session.client[CHANNEL_GATEWAY_WS_METHODS.ingest];
+        return yield* Effect.flip(ingest(ingestInput("t-bot-main", "k-huge", "x".repeat(70_000))));
+      }),
+    ),
+  );
+  expect(error).toMatchObject({
+    _tag: "ChannelGatewayError",
+    reason: "delivery_failed",
+    deliveryOutcome: "not_sent",
+    deliverableProblem: "message is larger than 64 KB",
+  });
+});
+
+it("channel.ingest also preserves resource_exhausted payload_too_large as delivery_failed with deliverableProblem (#5823)", async () => {
+  const host = cardsHost(CARDS, (frame) => {
+    if (frame.type !== "send_input") return { type: "command_result", ok: true };
+    return {
+      type: "command_result",
+      ok: false,
+      error: {
+        code: "resource_exhausted",
+        reason: "payload_too_large",
+        message: "message is larger than 64 KB",
+        retryable: false,
+      },
+    };
+  });
+  const error = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+        const ingest = session.client[CHANNEL_GATEWAY_WS_METHODS.ingest];
+        return yield* Effect.flip(ingest(ingestInput("t-bot-main", "k-huge-2", "x".repeat(70_000))));
+      }),
+    ),
+  );
+  expect(error).toMatchObject({
+    _tag: "ChannelGatewayError",
+    reason: "delivery_failed",
+    deliveryOutcome: "not_sent",
+    deliverableProblem: "message is larger than 64 KB",
+  });
+});

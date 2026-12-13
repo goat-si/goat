@@ -18,7 +18,7 @@ use serde_json::json;
 
 use crate::data;
 use crate::gate::{self, Row};
-use crate::host::{self, BudgetHost, Frame, bytes, send, texts, until};
+use crate::host::{self, BudgetHost, Frame, bytes, send, texts, until, wire_bytes};
 
 /// The feed side of the host: its store; the person's changes are not part of this scenario.
 struct StoreOnly(Arc<ThreadGroupStore>);
@@ -90,7 +90,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
     let mut options = host::options();
     options.orchestration = Some(Arc::new(StoreOnly(groups.clone())));
     let (url, server) = host::serve(host.clone(), options).await;
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     let up = send(
         &mut ws,
         json!({"type": "subscribe_thread_groups", "subId": "groups"}),
@@ -141,7 +141,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
         name: "thread-groups-progress-60s-panel-closed",
         bucket: "B5",
         ring: "B",
-        wire: bytes(&measured) + up,
+        wire: wire_bytes(&measured) + up,
         decoded: bytes(&measured) + up,
         frames: measured.len(),
         projected: gate::projected_ws(&texts(&measured)) + up,

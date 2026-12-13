@@ -26,11 +26,14 @@ export * from "./mediaGen.ts";
 export * from "./mediaLibrary.ts";
 export * from "./mediaStudioStore.ts";
 export * from "./mediaStudioDraft.ts";
+export * from "./chunkedCow.ts";
+export * from "./reactiveStore.ts";
 export * from "./prWatchWake.ts";
 export * from "./exhaustive.ts";
 export * from "./artifactPins.ts";
 export * from "./protectedSecret.ts";
 export * from "./sandboxHardening.ts";
+export * from "./docViewerSandbox.ts";
 export * from "./usageLimitRecovery.ts";
 export * from "./proactive.ts";
 export type {
@@ -46,3 +49,7 @@ export type {
   TimerPort,
 } from "./ports.ts";
 export * from "./threadGroups.ts";
+export * from "./queueRpc.ts";
+export * from "./goalControl.ts";
+export * from "./sideChatRpc.ts";
+export * from "./preCompaction.ts";

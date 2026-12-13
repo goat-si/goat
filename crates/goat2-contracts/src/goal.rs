@@ -75,7 +75,7 @@ crate::open_enum! {
     }
 }
 
-/// Non-chat 1-click thread goal control action (ChatGPT.app parity: `thread/goal/set` and
+/// Non-chat 1-click thread goal control action (`thread/goal/set` and
 /// `thread/goal/clear` without injecting chat messages).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]

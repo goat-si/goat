@@ -14,6 +14,7 @@
 //! - [goat_file]: `apps/server/src/project/GoatProjectFileLoader.ts` and v1's lenient JSON reader
 //!   (`packages/shared/src/schemaJson.ts:159-178`).
 
+pub mod auto_pull;
 pub mod clone;
 pub mod clone_cleanup;
 #[cfg(not(unix))]
@@ -23,6 +24,7 @@ pub mod clone_tracker;
 #[cfg(unix)]
 pub mod clone_unix_fd;
 pub mod commands;
+pub mod frames;
 pub use goat2_host_worktree::projects::goat_file;
 mod goat1;
 pub mod named;

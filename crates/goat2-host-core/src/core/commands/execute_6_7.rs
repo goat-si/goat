@@ -29,23 +29,10 @@ pub(super) async fn execute_6(
                 return Err(command_error(Reason::InvalidRequest, "a bot needs a model").into());
             }
             let wanted = model_selection.instance_id.to_string();
-            match host.inner.providers.instance(&wanted) {
-                None => {
-                    return Err(command_error(
-                        Reason::InvalidRequest,
-                        format!("No provider instance {wanted}."),
-                    )
-                    .into());
-                }
-                Some(instance) if !instance.enabled => {
-                    return Err(command_error(
-                        Reason::InvalidRequest,
-                        format!("provider {wanted} is turned off in settings"),
-                    )
-                    .into());
-                }
-                Some(_) => {}
-            }
+            goat2_host_ports::control::settings::validate_provider_enabled_and_allowed_cmd(
+                &host.inner.providers,
+                &wanted,
+            )?;
             if let Some(other) = host
                 .inner
                 .providers

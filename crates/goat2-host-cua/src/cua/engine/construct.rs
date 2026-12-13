@@ -129,6 +129,11 @@ impl CuaAppEngine {
                 clipboard_copy_before: None,
                 observations: HashMap::new(),
                 epoch: 0,
+                snapshot_deltas: crate::cua::desktop::snapshot_delta::SnapshotDeltaStore::default(),
+                ephemeral_frames:
+                    crate::cua::desktop::ephemeral_screenshot::EphemeralScreenshotStore::default(),
+                active_recordings:
+                    crate::cua::native_recording::ActiveNativeRecordingTracker::default(),
             })),
             ready: Arc::new(std::sync::Mutex::new(None)),
             active_kill: Arc::new(std::sync::Mutex::new(None)),
@@ -205,6 +210,12 @@ impl CuaAppEngine {
             live_person_runs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_frames_signal,
             live_control_state,
+            mcp_flags: std::sync::atomic::AtomicU8::new(0),
+            display_probe: std::sync::RwLock::new(if uses_helper {
+                Arc::new(crate::cua::desktop::display_guard::SystemDisplayLayoutProbe)
+            } else {
+                Arc::new(crate::cua::desktop::display_guard::DefaultOkDisplayProbe)
+            }),
         };
         engine.ensure_idle_reclaim_task();
         engine
@@ -567,6 +578,7 @@ impl CuaAppEngine {
             .insert(session_key.to_owned(), turn_rank);
 
         let thread = ThreadId(session_key.to_owned());
+        inner.ephemeral_frames.purge_thread(&thread);
         inner.leases.release_thread(&thread);
         inner
             .foreground_window_leases

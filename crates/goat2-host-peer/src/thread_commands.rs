@@ -84,6 +84,8 @@ macro_rules! forwarded {
             | ClientFrame::ReorderQueued { machine: $bind, .. }
             | ClientFrame::PromoteToSteer { machine: $bind, .. }
             | ClientFrame::ResumeQueue { machine: $bind, .. }
+            | ClientFrame::HoldQueue { machine: $bind, .. }
+            | ClientFrame::ListQueued { machine: $bind, .. }
             | ClientFrame::RetryThread { machine: $bind, .. }
             | ClientFrame::ClearSession { machine: $bind, .. }
             | ClientFrame::StopAgents { machine: $bind, .. }
@@ -123,7 +125,9 @@ macro_rules! forwarded {
                 side_chat_of: Some(_),
                 ..
             }
-            | ClientFrame::ForkThread { machine: $bind, .. } => {
+            | ClientFrame::ForkThread { machine: $bind, .. }
+            | ClientFrame::CreateSideChat { machine: $bind, .. }
+            | ClientFrame::PreCompactFork { machine: $bind, .. } => {
                 $body(ThreadCommandKind::SideChatFork)
             }
             ClientFrame::ReorderPinnedThread { machine: $bind, .. }

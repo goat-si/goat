@@ -9,6 +9,7 @@
 //! `goat2_host::remote_links`, `goat2_host::pen_service`).
 
 pub mod access;
+pub mod framing;
 pub mod hello;
 pub mod overflow;
 pub mod peer;

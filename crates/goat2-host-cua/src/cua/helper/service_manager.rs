@@ -303,6 +303,24 @@ impl HelperServiceManager {
         manifest_path: &Path,
         environment: &[(String, String)],
     ) -> Result<SharedHelperSessionLease, String> {
+        self.open_agent_session_with_flags(
+            app,
+            manifest_path,
+            environment,
+            crate::cua::driver::McpSessionFlags::default(),
+        )
+        .await
+    }
+
+    /// Opens an authenticated agent session with explicit `--compact` / `--read-only` MCP mode
+    /// flags propagated to the helper's `openSession` handler (`McpNativeSession`).
+    pub async fn open_agent_session_with_flags(
+        &self,
+        app: &HelperApp,
+        manifest_path: &Path,
+        environment: &[(String, String)],
+        mcp_flags: crate::cua::driver::McpSessionFlags,
+    ) -> Result<SharedHelperSessionLease, String> {
         let entry = {
             let mut state = self.state.lock().await;
             let reuse = match state.by_bundle.get(&app.bundle_id) {
@@ -358,7 +376,13 @@ impl HelperServiceManager {
                 Some(client) => {
                     if client.is_alive() {
                         client
-                            .open_session(&session_id, &token, manifest_path, environment)
+                            .open_session_with_flags(
+                                &session_id,
+                                &token,
+                                manifest_path,
+                                environment,
+                                mcp_flags,
+                            )
                             .await
                     } else {
                         Err("shared helper service closed before openSession".to_owned())
@@ -400,6 +424,72 @@ impl HelperServiceManager {
     pub async fn current_generation(&self, bundle_id: &str) -> Option<u64> {
         let state = self.state.lock().await;
         state.by_bundle.get(bundle_id).map(|e| e.generation)
+    }
+
+    /// Invokes a bounded JSON-RPC method on an already-running shared helper service for
+    /// `bundle_id` (`displayLayout`, `readStructuredText`, `menubarShortcuts`,
+    /// `captureEphemeralFrame`, `startRecording`, `stopRecording`, `recordingStatus`).
+    /// Never spawns a new helper process when no service is running.
+    pub async fn call_active_service_rpc(
+        &self,
+        bundle_id: &str,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let entry = {
+            let state = self.state.lock().await;
+            state.by_bundle.get(bundle_id).cloned()
+        };
+        let Some(entry) = entry else {
+            return Err(format!(
+                "no active shared helper service for bundle {bundle_id}"
+            ));
+        };
+        let mut guard = entry.client.lock().await;
+        if let Some(client) = guard.as_mut()
+            && client.is_alive()
+        {
+            client.request_with_timeout(method, params, timeout).await
+        } else {
+            Err(format!(
+                "shared helper service for bundle {bundle_id} is not alive"
+            ))
+        }
+    }
+
+    /// Best-effort abort + unlink of any active `SCRecordingOutput` recordings across every live
+    /// shared helper service generation (called on emergency stop, lock, disable, and shutdown).
+    pub async fn abort_all_recordings(&self, reason: &str) {
+        let entries: Vec<std::sync::Arc<SharedServiceEntry>> = {
+            let state = self.state.lock().await;
+            let mut entries: Vec<_> = state.by_bundle.values().cloned().collect();
+            for weak in &state.generations {
+                if let Some(entry) = weak.upgrade()
+                    && !entries
+                        .iter()
+                        .any(|known| std::sync::Arc::ptr_eq(known, &entry))
+                {
+                    entries.push(entry);
+                }
+            }
+            entries
+        };
+        for entry in entries {
+            let mut guard = entry.client.lock().await;
+            if let Some(client) = guard.as_mut()
+                && !client.is_invalidated()
+                && client.is_alive()
+            {
+                let _ = client
+                    .request_with_timeout(
+                        "stopRecording",
+                        json!({ "discard": true, "reason": reason }),
+                        Duration::from_secs(1),
+                    )
+                    .await;
+            }
+        }
     }
 
     /// Stops every helper service this manager started, every generation, and the process tree

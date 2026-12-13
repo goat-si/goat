@@ -658,5 +658,25 @@ describe("the Windows helper launcher (#4764)", () => {
     );
     await assert.rejects(startIndependentWindowsHelper("C:\\p.exe", [], env, fakeSpawn("")), /without reporting an update helper PID/u);
   });
+
+  it("joins split stdout chunks before parsing the helper pid and handles EOF without a trailing newline", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { PassThrough } = await import("node:stream");
+    const fakeChunkedSpawn = (chunks: readonly string[]) =>
+      (() => {
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() });
+        setImmediate(() => {
+          for (const chunk of chunks) {
+            child.stdout.write(chunk);
+          }
+          child.stdout.end();
+          child.emit("close", 0);
+        });
+        return child;
+      }) as unknown as Parameters<typeof startIndependentWindowsHelper>[3];
+    const env = { SystemRoot: "C:\\Windows" };
+    assert.equal(await startIndependentWindowsHelper("C:\\p.exe", [], env, fakeChunkedSpawn(["pi", "d ", "77", "\r\n"])), 77);
+    assert.equal(await startIndependentWindowsHelper("C:\\p.exe", [], env, fakeChunkedSpawn(["pid ", "88"])), 88);
+  });
 });
 

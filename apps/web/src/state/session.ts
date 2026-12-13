@@ -49,14 +49,6 @@ export function useEnvironmentsWithScope(
   return new Set(environments.map((e) => e.environmentId).filter((id) => grants(id, scope)));
 }
 
-export function useEnvironmentSessionState(environmentId: EnvironmentId) {
-  return {
-    data: environmentId === GOAT2_ENVIRONMENT_ID ? GOAT2_OWNER_SESSION : null,
-    hasError: false,
-    isPending: false,
-  };
-}
-
 /** wp7: no v1 prepared connection in GOAT 2 (the host WebSocket is GOAT 2's own). */
 export function readPreparedConnection(environmentId: EnvironmentId): { readonly target: { readonly label: string }; readonly httpBaseUrl: string } | null {
   const client = appAtomRegistry.get(timelineHostAtom);

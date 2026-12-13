@@ -231,6 +231,15 @@ macro_rules! client_frame_thread_edits_memory {
                 machine: Option<crate::MachineRef>,
                 input_id: InputId,
                 text: String,
+                /// Optional optimistic CAS revision (`queueRevision`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::serde_util::safe_u64_nonnull"
+                )]
+                #[ts(optional, type = "number")]
+                #[schemars(with = "u64")]
+                expected_queue_revision: Option<u64>,
             },
             /// Remove a queued input (`input.changed {cancelled: true}`).
             CancelQueued {
@@ -252,6 +261,15 @@ macro_rules! client_frame_thread_edits_memory {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
                 input_id: InputId,
+                /// Optional optimistic CAS revision (`queueRevision`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::serde_util::safe_u64_nonnull"
+                )]
+                #[ts(optional, type = "number")]
+                #[schemars(with = "u64")]
+                expected_queue_revision: Option<u64>,
             },
             /// Set the queue order; `inputIds` lists every queued input in the new order.
             ReorderQueued {
@@ -273,6 +291,15 @@ macro_rules! client_frame_thread_edits_memory {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
                 input_ids: Vec<InputId>,
+                /// Optional optimistic CAS revision (`queueRevision`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::serde_util::safe_u64_nonnull"
+                )]
+                #[ts(optional, type = "number")]
+                #[schemars(with = "u64")]
+                expected_queue_revision: Option<u64>,
             },
             /// Steer a queued input into the running turn (`input.changed {mode: steer}`).
             PromoteToSteer {

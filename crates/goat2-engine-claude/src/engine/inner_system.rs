@@ -533,21 +533,23 @@ impl Inner {
         };
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => {
-                let message_id = event
-                    .get("message")
+                let message_body = event.get("message");
+                let message_id = message_body
                     .and_then(|m| m.get("id"))
                     .and_then(Value::as_str)
                     .map(str::to_owned);
                 turn.stream_message = message_id.clone();
                 // v1: message_start begins a new measurement.
                 turn.last_usage = None;
-                let usage = event
-                    .get("message")
+                let usage = message_body
                     .and_then(|m| m.get("usage"))
                     .filter(|u| !u.is_null())
                     .cloned()
                     .unwrap_or_else(|| json!({}));
                 turn.stream_usage = Some((message_id.unwrap_or_default(), Some(usage.clone())));
+                if let Some(body) = message_body {
+                    self.record_cache_miss(state, body);
+                }
                 self.emit_usage(state, UsageSample::Message(usage), None);
             }
             Some("message_delta") => {

@@ -260,6 +260,7 @@ pub(super) fn update_settings_frame(
         remote_live_access: None,
         notifications: None,
         proactive_bot: None,
+        allowed_model_providers: None,
         machine: None,
     }
 }

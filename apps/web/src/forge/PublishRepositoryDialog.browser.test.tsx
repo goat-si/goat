@@ -70,3 +70,23 @@ it("clears the pending state after a failed publish and offers to resume", async
   expect(onPublished).toHaveBeenCalledTimes(1);
   expect(publishRepository).toHaveBeenCalledTimes(1);
 });
+
+it("folds the advanced options open and closed with DisclosureFold, no height measuring", async () => {
+  mount(vi.fn<NonNullable<ForgePort["publishRepository"]>>(), vi.fn());
+  await expect.element(page.getByRole("button", { name: "Next" })).toBeEnabled();
+  await userEvent.click(page.getByRole("button", { name: "Next" }));
+  const toggle = page.getByRole("button", { name: "Advanced" });
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect.element(toggle).toHaveAttribute("aria-controls", "publish-advanced-options");
+  const fold = document.getElementById("publish-advanced-options");
+  expect(fold?.getAttribute("data-goat-disclosure")).toBe("closed");
+  expect(fold?.hasAttribute("inert")).toBe(true);
+  expect(getComputedStyle(fold as HTMLElement).transitionProperty).toContain("grid-template-rows");
+  expect(page.getByLabelText("Remote").query()).toBeNull();
+
+  await userEvent.click(toggle);
+  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(fold?.getAttribute("data-goat-disclosure")).toBe("open");
+  expect(fold?.hasAttribute("inert")).toBe(false);
+  await expect.element(page.getByLabelText("Remote")).toBeVisible();
+});

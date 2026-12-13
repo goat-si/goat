@@ -25,19 +25,26 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
+use crate::mcp_oauth_sealed::SealedMcpOAuthStore;
 use crate::store::{FileSecretStore, SecretStore, StoreError};
 
 /// Store name of the sealing key.
 pub const MCP_OAUTH_KEY_NAME: &str = "mcp-oauth-seal-key";
 /// Prefix of every sealed record name.
 pub const MCP_OAUTH_RECORD_PREFIX: &str = "mcp-oauth-record-";
+/// Prefix of every sealed pending-revocation entry (#5822). Kept disjoint from
+/// [`MCP_OAUTH_RECORD_PREFIX`] so no authentication path can ever load a pending revocation as a
+/// live OAuth connection.
+pub const MCP_OAUTH_REVOKE_PREFIX: &str = "mcp-oauth-revoke-";
 /// Every name this module owns starts with this; other secret writers must leave it alone.
 pub const MCP_OAUTH_RESERVED_PREFIX: &str = "mcp-oauth-";
 /// Store name of the sealed index of the servers that have a record.
 pub const MCP_OAUTH_INDEX_NAME: &str = "mcp-oauth-index";
 const SEAL_VERSION: u8 = 1;
 const AAD_DOMAIN: &[u8] = b"goat2-mcp-oauth-record-v1\0";
+const REVOKE_AAD_DOMAIN: &[u8] = b"goat2-mcp-oauth-revoke-v1\0";
 const INDEX_AAD: &[u8] = b"goat2-mcp-oauth-index-v1\0";
 
 /// How GOAT authenticates its client at the token endpoint.
@@ -147,6 +154,103 @@ impl McpOAuthRecord {
     }
 }
 
+/// Sealed, non-authenticating pending RFC 7009 revocation record (#5822).
+///
+/// Persisted under [`MCP_OAUTH_REVOKE_PREFIX`] *before* deleting the live [`McpOAuthRecord`] so
+/// upstream revocation survives network outages and host restarts without ever being usable as a
+/// live connection.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingMcpRevocation {
+    pub id: String,
+    pub server: String,
+    pub revocation_endpoint: String,
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    #[serde(default)]
+    pub token_endpoint_auth: TokenEndpointAuth,
+    #[serde(default)]
+    pub access_token: Option<String>,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub allow_private_endpoints: bool,
+    #[serde(default)]
+    pub allow_loopback_endpoints: bool,
+    pub created_at_ms: i64,
+    #[serde(default)]
+    pub record_updated_at_ms: i64,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub next_retry_at_ms: i64,
+}
+
+impl std::fmt::Debug for PendingMcpRevocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingMcpRevocation")
+            .field("id", &self.id)
+            .field("server", &self.server)
+            .field("has_access_token", &self.access_token.is_some())
+            .field("has_refresh_token", &self.refresh_token.is_some())
+            .field("has_client_secret", &self.client_secret.is_some())
+            .field("attempts", &self.attempts)
+            .field("next_retry_at_ms", &self.next_retry_at_ms)
+            .finish()
+    }
+}
+
+impl PendingMcpRevocation {
+    /// Builds a pending revocation from a live record when the authorization server advertised an
+    /// RFC 7009 revocation endpoint.
+    pub fn from_record(record: &McpOAuthRecord, id: String, now_ms: i64) -> Option<Self> {
+        let revocation_endpoint = record.revocation_endpoint.clone()?;
+        let access_token = (!record.access_token.is_empty()).then(|| record.access_token.clone());
+        let refresh_token = record
+            .refresh_token
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if access_token.is_none() && refresh_token.is_none() {
+            return None;
+        }
+        Some(Self {
+            id,
+            server: record.server.clone(),
+            revocation_endpoint,
+            client_id: record.client_id.clone(),
+            client_secret: record.client_secret.clone(),
+            token_endpoint_auth: record.token_endpoint_auth,
+            access_token,
+            refresh_token,
+            allow_private_endpoints: record.allow_private_endpoints,
+            allow_loopback_endpoints: record.allow_loopback_endpoints,
+            created_at_ms: now_ms,
+            record_updated_at_ms: record.updated_at_ms,
+            attempts: 0,
+            next_retry_at_ms: now_ms,
+        })
+    }
+
+    pub fn has_remaining_tokens(&self) -> bool {
+        self.refresh_token.is_some() || self.access_token.is_some()
+    }
+
+    /// True when `live` is the exact pre-crash record queued in this pending revocation
+    /// (matching server, `updated_at_ms`, and `access_token`), closing the crash window between
+    /// persisting the pending entry and removing the live record without ever touching a newer
+    /// sign-in for the same server (even if the provider reuses a refresh token).
+    pub fn matches_live_record(&self, live: &McpOAuthRecord) -> bool {
+        live.server == self.server
+            && live.updated_at_ms == self.record_updated_at_ms
+            && self
+                .access_token
+                .as_deref()
+                .is_some_and(|t| !t.is_empty() && t == live.access_token)
+    }
+}
+
 /// Sealed per-server OAuth records in the host secret store.
 pub struct McpOAuthTokenStore {
     secrets: Arc<dyn SecretStore>,
@@ -185,6 +289,16 @@ fn aad_for(server: &str) -> Vec<u8> {
     aad
 }
 
+fn revoke_name(id: &str) -> String {
+    format!("{MCP_OAUTH_REVOKE_PREFIX}{id}")
+}
+
+fn revoke_aad_for(id: &str) -> Vec<u8> {
+    let mut aad = REVOKE_AAD_DOMAIN.to_vec();
+    aad.extend_from_slice(id.as_bytes());
+    aad
+}
+
 /// A record's store name exactly: the prefix and 64 lowercase hex digits.
 fn is_record_name(name: &str) -> bool {
     name.strip_prefix(MCP_OAUTH_RECORD_PREFIX)
@@ -214,27 +328,39 @@ impl McpOAuthTokenStore {
         }
     }
 
+    fn master_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+        let bytes = Zeroizing::new(self.secrets.get_or_create_random(MCP_OAUTH_KEY_NAME, 32)?);
+        if bytes.len() != 32 {
+            return Err(corrupt());
+        }
+        Ok(bytes)
+    }
+
     fn key(&self) -> Result<&LessSafeKey, StoreError> {
         if let Some(key) = self.key.get() {
             return Ok(key);
         }
-        let bytes = self.secrets.get_or_create_random(MCP_OAUTH_KEY_NAME, 32)?;
-        if bytes.len() != 32 {
-            return Err(corrupt());
-        }
+        let bytes = self.master_key_bytes()?;
         let unbound = UnboundKey::new(&AES_256_GCM, &bytes).map_err(|_| corrupt())?;
         Ok(self.key.get_or_init(|| LessSafeKey::new(unbound)))
     }
 
+    fn sealed_store(&self) -> Option<SealedMcpOAuthStore> {
+        self.secrets
+            .directory()
+            .map(SealedMcpOAuthStore::in_secrets_dir)
+    }
+
     /// Seals `body` under the additional data `aad`.
-    fn seal_with(&self, aad: Vec<u8>, mut body: Vec<u8>) -> Result<Vec<u8>, StoreError> {
+    fn seal_with(&self, aad: Vec<u8>, body: Vec<u8>) -> Result<Vec<u8>, StoreError> {
+        let mut body = Zeroizing::new(body);
         let key = self.key()?;
         let mut nonce = [0u8; NONCE_LEN];
         self.rng.fill(&mut nonce).map_err(|_| corrupt())?;
         key.seal_in_place_append_tag(
             Nonce::assume_unique_for_key(nonce),
             Aad::from(aad),
-            &mut body,
+            &mut *body,
         )
         .map_err(|_| corrupt())?;
         let mut out = Vec::with_capacity(1 + NONCE_LEN + body.len());
@@ -245,14 +371,14 @@ impl McpOAuthTokenStore {
     }
 
     /// Opens what [Self::seal_with] sealed under `aad`.
-    fn open_with(&self, aad: Vec<u8>, sealed: &[u8]) -> Result<Vec<u8>, StoreError> {
+    fn open_with(&self, aad: Vec<u8>, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, StoreError> {
         let key = self.key()?;
         if sealed.len() < 1 + NONCE_LEN || sealed[0] != SEAL_VERSION {
             return Err(corrupt());
         }
         let mut nonce = [0u8; NONCE_LEN];
         nonce.copy_from_slice(&sealed[1..1 + NONCE_LEN]);
-        let mut body = sealed[1 + NONCE_LEN..].to_vec();
+        let mut body = Zeroizing::new(sealed[1 + NONCE_LEN..].to_vec());
         let plain = key
             .open_in_place(
                 Nonce::assume_unique_for_key(nonce),
@@ -260,7 +386,7 @@ impl McpOAuthTokenStore {
                 &mut body,
             )
             .map_err(|_| corrupt())?;
-        Ok(plain.to_vec())
+        Ok(Zeroizing::new(plain.to_vec()))
     }
 
     /// Seals `record` for its server name.
@@ -301,11 +427,27 @@ impl McpOAuthTokenStore {
     }
 
     /// The server's record, or None when it has never signed in (or signed out).
+    ///
+    /// Serialized under `index_lock` with `save`/`remove` so a crash-recovery purge can never
+    /// race with and delete a newer sign-in. Fails closed if the pending-revocation list cannot
+    /// be read (#5822).
     pub fn load(&self, server: &str) -> Result<Option<McpOAuthRecord>, StoreError> {
-        match self.secrets.get(&record_name(server))? {
-            None => Ok(None),
-            Some(sealed) => self.unseal(server, &sealed).map(Some),
+        let _index = self.lock_index();
+        let Some(sealed) = self.secrets.get(&record_name(server))? else {
+            return Ok(None);
+        };
+        let record = self.unseal(server, &sealed)?;
+        let pending = self.list_pending_revocations()?;
+        if pending.iter().any(|p| p.matches_live_record(&record)) {
+            let _ = self.secrets.remove_present(&record_name(server));
+            if let Ok(mut servers) = self.read_index()
+                && servers.remove(server)
+            {
+                let _ = self.write_index(servers);
+            }
+            return Ok(None);
         }
+        Ok(Some(record))
     }
 
     /// Replaces the server's record (atomically: on an error the old record stays), naming the server in the index
@@ -327,7 +469,17 @@ impl McpOAuthTokenStore {
                 );
             }
         }
-        self.secrets.set(&record_name(&record.server), &sealed)
+        self.secrets.set(&record_name(&record.server), &sealed)?;
+        if let Some(bundle) = self.sealed_store()
+            && let Ok(master_key) = self.master_key_bytes()
+            && let Err(error) = bundle.upsert(&master_key, record)
+        {
+            tracing::warn!(
+                kind = error.kind(),
+                "mcp-oauth.sealed bundle not updated on save"
+            );
+        }
+        Ok(())
     }
 
     /// Deletes the server's record and its index entry; true when a record was there. An index entry that could not
@@ -335,6 +487,16 @@ impl McpOAuthTokenStore {
     pub fn remove(&self, server: &str) -> Result<bool, StoreError> {
         let _index = self.lock_index();
         let removed = self.secrets.remove_present(&record_name(server))?;
+        if let Some(bundle) = self.sealed_store()
+            && bundle.path().exists()
+            && let Ok(master_key) = self.master_key_bytes()
+            && let Err(error) = bundle.remove(&master_key, server)
+        {
+            tracing::warn!(
+                kind = error.kind(),
+                "mcp-oauth.sealed bundle not updated after removal"
+            );
+        }
         if let Ok(mut servers) = self.read_index()
             && servers.remove(server)
             && let Err(error) = self.write_index(servers)
@@ -397,7 +559,68 @@ impl McpOAuthTokenStore {
                 removed += 1;
             }
         }
+        if let Some(bundle) = self.sealed_store()
+            && let Ok(master_key) = self.master_key_bytes()
+            && let Ok(mut map) = bundle.load_all(&master_key)
+        {
+            let before = map.len();
+            map.retain(|server, _| indexed.contains(server) || keep.contains(server));
+            if map.len() != before {
+                let _ = bundle.save_all(&master_key, &map);
+            }
+        }
         Ok(removed)
+    }
+
+    /// Seals and persists a pending RFC 7009 revocation record (#5822).
+    pub fn save_pending_revocation(
+        &self,
+        pending: &PendingMcpRevocation,
+    ) -> Result<(), StoreError> {
+        let body = serde_json::to_vec(pending).map_err(|_| corrupt())?;
+        let sealed = self.seal_with(revoke_aad_for(&pending.id), body)?;
+        self.secrets.set(&revoke_name(&pending.id), &sealed)
+    }
+
+    /// Removes a completed or expired pending revocation record.
+    pub fn remove_pending_revocation(&self, id: &str) -> Result<bool, StoreError> {
+        self.secrets.remove_present(&revoke_name(id))
+    }
+
+    /// Lists all sealed pending revocation records, ordered oldest first.
+    pub fn list_pending_revocations(&self) -> Result<Vec<PendingMcpRevocation>, StoreError> {
+        let mut out = Vec::new();
+        for name in self.secrets.names()? {
+            let Some(id) = name.strip_prefix(MCP_OAUTH_REVOKE_PREFIX) else {
+                continue;
+            };
+            if id.is_empty() {
+                continue;
+            }
+            let sealed = match self.secrets.get(&name) {
+                Ok(Some(sealed)) => sealed,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        kind = error.kind(),
+                        "unreadable pending MCP OAuth revocation entry skipped"
+                    );
+                    continue;
+                }
+            };
+            match self
+                .open_with(revoke_aad_for(id), &sealed)
+                .and_then(|plain| {
+                    serde_json::from_slice::<PendingMcpRevocation>(&plain).map_err(|_| corrupt())
+                }) {
+                Ok(entry) if entry.id == id => out.push(entry),
+                Ok(_) | Err(_) => {
+                    tracing::warn!("unreadable pending MCP OAuth revocation entry skipped");
+                }
+            }
+        }
+        out.sort_by_key(|e| (e.next_retry_at_ms, e.created_at_ms));
+        Ok(out)
     }
 }
 
@@ -575,5 +798,47 @@ mod tests {
         store.save(&record("new")).unwrap();
         assert!(store.load("new").unwrap().is_some());
         assert!(store.remove("new").unwrap());
+    }
+
+    #[test]
+    fn sealed_bundle_tracks_saves_and_removals_while_corrupt_bin_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (secrets, store) = file_store(dir.path());
+        let rec = record("linear");
+        store.save(&rec).unwrap();
+
+        let sealed_path = dir
+            .path()
+            .join("secrets")
+            .join(crate::mcp_oauth_sealed::MCP_OAUTH_SEALED_FILENAME);
+        assert!(sealed_path.is_file(), "mcp-oauth.sealed must be created");
+
+        let raw_sealed = std::fs::read(&sealed_path).unwrap();
+        let text = String::from_utf8_lossy(&raw_sealed);
+        for canary in ["CANARY-access", "CANARY-refresh", "CANARY-client", "linear"] {
+            assert!(
+                !text.contains(canary),
+                "{canary} leaked into mcp-oauth.sealed"
+            );
+        }
+
+        // Corrupting the per-server .bin record must still fail closed (never fall back to .sealed).
+        secrets
+            .set(&record_name("linear"), &[SEAL_VERSION; 64])
+            .unwrap();
+        assert!(
+            store.load("linear").is_err(),
+            "corrupt .bin record must fail closed rather than falling back to mcp-oauth.sealed"
+        );
+
+        // Removing the record clears it from mcp-oauth.sealed as well.
+        assert!(store.remove("linear").unwrap());
+        let bundle = store.sealed_store().expect("file store has sealed bundle");
+        let master_key = store.master_key_bytes().unwrap();
+        let all = bundle.load_all(&master_key).unwrap();
+        assert!(
+            !all.contains_key("linear"),
+            "removed server must be pruned from mcp-oauth.sealed"
+        );
     }
 }

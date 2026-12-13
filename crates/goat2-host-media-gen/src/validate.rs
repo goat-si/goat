@@ -160,6 +160,7 @@ fn resolve_image_candidate(
     has_secret: &impl Fn(&str) -> bool,
     live: &LiveRoutesSnapshot,
     prefs: &MediaProviderPrefs,
+    is_circuit_open: &impl Fn(&str) -> bool,
 ) -> Result<ResolvedImageCandidate, MediaGenError> {
     if let Some(MediaProviderChoice::LocalCli) = provider {
         return Err(MediaGenError::UnsupportedCapability(
@@ -410,6 +411,11 @@ fn resolve_image_candidate(
         ));
     }
 
+    // Deprioritize open-circuit BYOK providers behind healthy candidates without dropping them,
+    // so `Auto` routes around tripped vendors when a healthy fallback exists and still surfaces an
+    // honest `circuit_open` error if only tripped providers are configured.
+    ready_candidates.sort_by_key(|c| is_circuit_open(&c.cap.provider));
+
     let trimmed_ar = aspect_ratio.map(str::trim).filter(|s| !s.is_empty());
     let trimmed_res = resolution.map(str::trim).filter(|s| !s.is_empty());
     if let Some(matched) = ready_candidates.into_iter().find(|c| {
@@ -437,6 +443,7 @@ fn resolve_video_profile(
     has_secret: &impl Fn(&str) -> bool,
     live: &LiveRoutesSnapshot,
     prefs: &MediaProviderPrefs,
+    is_circuit_open: &impl Fn(&str) -> bool,
 ) -> Result<&'static ModelProfile, MediaGenError> {
     if matches!(
         provider,
@@ -559,6 +566,7 @@ fn resolve_video_profile(
             format!("Unsupported media provider '{other}'."),
         )),
         None | Some(MediaProviderChoice::Auto) => {
+            let mut open_circuit_fallback: Option<&'static ModelProfile> = None;
             for prov in ["xai", "google"] {
                 if !prefs.is_enabled(prov) {
                     continue;
@@ -566,11 +574,19 @@ fn resolve_video_profile(
                 if let Some(profile) = default_model_for(prov, MediaKindSpec::Video)
                     && byok_has_secret(profile, has_secret)
                 {
-                    return Ok(profile);
+                    if !is_circuit_open(prov) {
+                        return Ok(profile);
+                    }
+                    if open_circuit_fallback.is_none() {
+                        open_circuit_fallback = Some(profile);
+                    }
                 }
             }
             if !has_source_video && live.grok_cli_logged_in && prefs.is_enabled(GROK_CLI_PROVIDER) {
                 return Ok(&GROK_CLI_VIDEO_PROFILE);
+            }
+            if let Some(fallback) = open_circuit_fallback {
+                return Ok(fallback);
             }
             Err(MediaGenError::AuthMissing(
                 "No enabled media video provider is ready. Sign in to Grok CLI or add XAI_API_KEY / GEMINI_API_KEY in Media Studio."
@@ -602,6 +618,17 @@ pub fn validate_generate_image_live(
     live: &LiveRoutesSnapshot,
     prefs: &MediaProviderPrefs,
 ) -> Result<ValidatedImageRequest, MediaGenError> {
+    validate_generate_image_live_with_circuit(args, policy, has_secret, live, prefs, |_| false)
+}
+
+pub fn validate_generate_image_live_with_circuit(
+    args: &MediaGenerateImageArgs,
+    policy: &SavePathPolicy,
+    has_secret: impl Fn(&str) -> bool,
+    live: &LiveRoutesSnapshot,
+    prefs: &MediaProviderPrefs,
+    is_circuit_open: impl Fn(&str) -> bool,
+) -> Result<ValidatedImageRequest, MediaGenError> {
     let prompt = validate_prompt(&args.prompt)?;
     let transparent = args.transparent_background.unwrap_or(false);
     let resolved = resolve_image_candidate(
@@ -615,6 +642,7 @@ pub fn validate_generate_image_live(
         &has_secret,
         live,
         prefs,
+        &is_circuit_open,
     )?;
     validate_image_common(
         resolved,
@@ -652,6 +680,17 @@ pub fn validate_edit_image_live(
     live: &LiveRoutesSnapshot,
     prefs: &MediaProviderPrefs,
 ) -> Result<ValidatedImageRequest, MediaGenError> {
+    validate_edit_image_live_with_circuit(args, policy, has_secret, live, prefs, |_| false)
+}
+
+pub fn validate_edit_image_live_with_circuit(
+    args: &MediaEditImageArgs,
+    policy: &SavePathPolicy,
+    has_secret: impl Fn(&str) -> bool,
+    live: &LiveRoutesSnapshot,
+    prefs: &MediaProviderPrefs,
+    is_circuit_open: impl Fn(&str) -> bool,
+) -> Result<ValidatedImageRequest, MediaGenError> {
     let prompt = validate_prompt(&args.prompt)?;
     if args.reference_images.is_empty() {
         return Err(MediaGenError::InvalidRequest(
@@ -675,6 +714,7 @@ pub fn validate_edit_image_live(
         &has_secret,
         live,
         prefs,
+        &is_circuit_open,
     )?;
     validate_image_common(
         resolved,
@@ -823,6 +863,17 @@ pub fn validate_generate_video_live(
     live: &LiveRoutesSnapshot,
     prefs: &MediaProviderPrefs,
 ) -> Result<ValidatedVideoRequest, MediaGenError> {
+    validate_generate_video_live_with_circuit(args, policy, has_secret, live, prefs, |_| false)
+}
+
+pub fn validate_generate_video_live_with_circuit(
+    args: &MediaGenerateVideoArgs,
+    policy: &SavePathPolicy,
+    has_secret: impl Fn(&str) -> bool,
+    live: &LiveRoutesSnapshot,
+    prefs: &MediaProviderPrefs,
+    is_circuit_open: impl Fn(&str) -> bool,
+) -> Result<ValidatedVideoRequest, MediaGenError> {
     let prompt = validate_prompt(&args.prompt)?;
     let has_source_video = args
         .source_video_path
@@ -836,6 +887,7 @@ pub fn validate_generate_video_live(
         &has_secret,
         live,
         prefs,
+        &is_circuit_open,
     )?;
 
     let duration = args.duration_seconds.unwrap_or_else(|| {

@@ -138,6 +138,9 @@ pub struct ThreadOutline {
     pub assistant_message_count: usize,
     pub tool_outcomes: Vec<ToolOutcomeSummary>,
     pub recent_stop_reasons: Vec<String>,
+    /// Classes of abnormal exits named by [recent_stop_reasons].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crash_classes: Vec<crate::crash_class::CrashClass>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -727,6 +730,10 @@ pub fn extract_thread_report_data(
         })
         .collect();
 
+    let crash_classes = recent_stop_reasons
+        .iter()
+        .filter_map(|reason| crate::crash_class::classify_crash(reason))
+        .collect();
     let outline = ThreadOutline {
         thread_kind: thread_kind.to_owned(),
         turn_count,
@@ -734,6 +741,7 @@ pub fn extract_thread_report_data(
         assistant_message_count,
         tool_outcomes,
         recent_stop_reasons,
+        crash_classes,
     };
     (outline, kept_rev)
 }
@@ -781,6 +789,7 @@ pub fn build_problem_report(input: ProblemReportInput) -> ProblemReportBundle {
                 .into_iter()
                 .map(|r| scrubber.scrub_text(&r, &mut counts))
                 .collect(),
+            crash_classes: outline.crash_classes,
         })
     } else {
         None
@@ -875,6 +884,21 @@ fn render_markdown(bundle: &ProblemReportBundle) -> String {
     md.push_str(&format!("# GOAT Problem Report ({report_id})\n\n"));
     md.push_str(&format!("- **Created:** {created_at}\n"));
     md.push_str(&format!("- **Category:** {}\n", category.label()));
+    if let Some(outline) = outline
+        && !outline.crash_classes.is_empty()
+    {
+        let names: Vec<&str> = outline
+            .crash_classes
+            .iter()
+            .map(|class| class.as_str())
+            .collect();
+        md.push_str(&format!("- **Crash class:** {}\n", names.join(", ")));
+    } else if let Some(latest) = diagnostics
+        .and_then(|diag| diag.pointer("/crashes/latest"))
+        .and_then(|value| value.as_str())
+    {
+        md.push_str(&format!("- **Crash class:** {latest}\n"));
+    }
     md.push_str(&format!(
         "- **Automatic redactions:** {} item(s) scrubbed (secrets: {}, paths: {}, emails: {}, URL params: {}, private context: {})\n\n",
         redactions.total_redactions,

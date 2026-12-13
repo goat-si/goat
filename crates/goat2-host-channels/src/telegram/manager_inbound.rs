@@ -19,7 +19,7 @@ use super::config_store::{
 };
 use super::format::{
     build_conversation_key, markdown_to_telegram_html, normalize_message_thread_id, parse_chat_id,
-    parse_link_command, parse_start_payload,
+    parse_createbot_command, parse_link_command, parse_new_command, parse_start_payload,
 };
 use super::manager::{
     MANAGED_ATTACHMENT_INBOUND_NOTICE, TelegramChannelManager, TelegramManagerError,
@@ -131,6 +131,16 @@ pub enum TelegramIngestOutcome {
         reply_chat_id: String,
         reply_message_thread_id: Option<i64>,
     },
+    ConversationReset {
+        reply_chat_id: String,
+        reply_message_thread_id: Option<i64>,
+    },
+    ManagedBotRequested {
+        reply_chat_id: String,
+        suggested_name: Option<String>,
+        suggested_username: Option<String>,
+    },
+    EmptyMessage,
     Duplicate,
     Denied {
         reason: TelegramAuthDenyReason,
@@ -396,6 +406,10 @@ impl TelegramChannelManager {
             };
         }
 
+        if event.text.trim().is_empty() && event.attachments.is_empty() {
+            return Ok(TelegramIngestOutcome::EmptyMessage);
+        }
+
         let conversation_key = build_conversation_key(chat_id, normalized_thread_id);
         if !event.is_direct_message
             && stored.persisted.channel_scope == ChannelScope::Listed
@@ -440,6 +454,47 @@ impl TelegramChannelManager {
                     ),
                 ),
             };
+
+        let bot_username = stored.persisted.bot_username.as_deref();
+        let mut effective_text = event.text;
+        if (event.is_direct_message || linked)
+            && let Some(trailing) = parse_new_command(&effective_text, bot_username)
+        {
+            self.store
+                .delete_conversation_by_key(&event.connection_id, &conversation_key)?;
+            if trailing.is_empty() && event.attachments.is_empty() {
+                self.store.record_dedup_keys(
+                    &event.connection_id,
+                    event.update_id,
+                    event.callback_query_id.as_deref(),
+                    now_ms,
+                )?;
+                return Ok(TelegramIngestOutcome::ConversationReset {
+                    reply_chat_id: chat_id.to_owned(),
+                    reply_message_thread_id: normalized_thread_id,
+                });
+            }
+            effective_text = trailing.to_owned();
+        }
+
+        if event.is_direct_message
+            && linked
+            && effective_runtime_mode == RuntimeMode::FullAccess
+            && let Some((suggested_name, suggested_username)) =
+                parse_createbot_command(&effective_text, bot_username)
+        {
+            self.store.record_dedup_keys(
+                &event.connection_id,
+                event.update_id,
+                event.callback_query_id.as_deref(),
+                now_ms,
+            )?;
+            return Ok(TelegramIngestOutcome::ManagedBotRequested {
+                reply_chat_id: chat_id.to_owned(),
+                suggested_name,
+                suggested_username,
+            });
+        }
 
         let existing_conv = self
             .store
@@ -506,7 +561,7 @@ impl TelegramChannelManager {
                 conversation_key,
                 suggested_thread_id_prefix,
                 input_source,
-                text: event.text,
+                text: effective_text,
                 goat_account_id,
                 linked,
                 effective_runtime_mode,

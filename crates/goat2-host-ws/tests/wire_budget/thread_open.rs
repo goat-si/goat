@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::data;
 use crate::gate::{self, Row, lossless};
-use crate::host::{self, BudgetHost, Frame, bytes, send, texts, until};
+use crate::host::{self, BudgetHost, Frame, bytes, send, texts, until, wire_bytes};
 
 /// The subscribe frame the current client sends (packages/goat2-client commandDispatch.ts).
 fn client_subscribe(thread: &str, after: Option<Value>) -> Value {
@@ -130,7 +130,7 @@ fn row(
         name,
         bucket: if id == 26 { "B6" } else { "B3" },
         ring,
-        wire: bytes(frames),
+        wire: wire_bytes(frames),
         decoded: bytes(frames),
         frames: frames.len(),
         projected: gate::projected_ws(&texts(frames)),
@@ -171,8 +171,8 @@ pub async fn rows(rows: &mut Vec<Row>) {
         integrity,
     ));
 
-    // #11: the current client's cold open (folded, batched).
-    let mut ws = host::connect(&url).await;
+    // #11: the current client's cold open (folded, batched, client_ws.zstd/1).
+    let mut ws = host::connect_zstd(&url).await;
     send(&mut ws, client_subscribe("wire", None)).await;
     let folded = until(&mut ws, caught_up).await;
     let (integrity, digests) = rebuild_integrity(&folded, host.store.as_ref(), &id, Some(1));
@@ -269,7 +269,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
         away.push(data::item("wire", run, &format!("{run}_c{step}"), json!({"type": "command_execution", "input": format!("rg -n 'after' crates/goat2-host-ws/src/ws/replay.rs --step {step}"), "exitCode": 0})));
     }
     host.store.append(&id, away).expect("append");
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     send(&mut ws, client_subscribe("wire", Some(cursor.clone()))).await;
     let resumed = until(&mut ws, caught_up).await;
     let got: Vec<LogLine> = lines_of(&resumed).into_values().collect();
@@ -309,7 +309,7 @@ pub async fn rows(rows: &mut Vec<Row>) {
             .expect("append");
     }
     let (url, server) = host::serve(long_host.clone(), host::options()).await;
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     send(&mut ws, client_subscribe("long", None)).await;
     let open = until(&mut ws, caught_up).await;
     let (integrity, _) = rebuild_integrity(&open, long_host.store.as_ref(), &long, None);
