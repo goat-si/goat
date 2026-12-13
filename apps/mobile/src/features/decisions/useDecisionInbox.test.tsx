@@ -459,7 +459,7 @@ it("holds a synchronous double-tap lock through receipt until projection removal
   const receipt = deferred();
   fixture.approval.mockReturnValueOnce(receipt.promise);
   await mount();
-  let pending: Promise<void> | undefined;
+  let pending: Promise<unknown> | undefined;
   await act(async () => {
     pending = inbox().onRespond(requestId, "accept");
     void inbox().onRespond(requestId, "accept");
@@ -604,7 +604,7 @@ it("ignores late failures after another device removed the submitting request", 
   const receipt = deferred();
   fixture.approval.mockReturnValueOnce(receipt.promise);
   await mount();
-  let pending: Promise<void> | undefined;
+  let pending: Promise<unknown> | undefined;
   await act(async () => {
     pending = inbox().onRespond(requestId, "accept");
   });
@@ -800,7 +800,7 @@ it("keeps the draft, skip order and in-flight guard when covering Thread blurs D
     inbox().skip();
   });
   await act(async () => inbox().onChangeCustomAnswer(requestId, "q", "B saved"));
-  let pending: Promise<void> | undefined;
+  let pending: Promise<unknown> | undefined;
   await act(async () => {
     pending = inbox().onSubmit();
   });

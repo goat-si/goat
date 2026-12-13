@@ -499,6 +499,25 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 PhoneFramePolicy::LocalUiOnly
             }
         }
+        // Codex hooks: remote-machine requests, arbitrary folder probes (`cwd`), and all
+        // trust/enablement writes stay LocalUiOnly; local global/thread list stays orchestration:read.
+        ClientFrame::CodexHooks {
+            machine, request, ..
+        } => {
+            if machine.is_some() {
+                PhoneFramePolicy::LocalUiOnly
+            } else {
+                match request {
+                    goat2_contracts::CodexHooksRequest::List { cwd: Some(_), .. }
+                    | goat2_contracts::CodexHooksRequest::Update { .. } => {
+                        PhoneFramePolicy::LocalUiOnly
+                    }
+                    goat2_contracts::CodexHooksRequest::List { cwd: None, .. } => {
+                        PhoneFramePolicy::Scope("orchestration:read")
+                    }
+                }
+            }
+        }
 
         // Host-local settings: paired phones may ONLY update notification preferences (`notifications`
         // and/or `goat_bot_alerts`) for this host (`machine: None`) under `settings:write`. Every field

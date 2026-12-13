@@ -87,6 +87,7 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::SubscribeVcsBranch { machine, .. }
         | ClientFrame::VcsRefreshUpstream { machine, .. }
         | ClientFrame::RescanGlobalSkills { machine, .. }
+        | ClientFrame::CodexHooks { machine, .. }
         | ClientFrame::SubscribePreviewFrames { machine, .. }
         | ClientFrame::LiveViewTakeControl { machine, .. }
         | ClientFrame::LiveViewReleaseControl { machine, .. }
@@ -101,6 +102,13 @@ pub fn clear_panel_machine(frame: &mut ClientFrame) -> bool {
 
 pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::IssueWrite { input, .. } if input.is_mutation())
+        || matches!(
+            frame,
+            ClientFrame::CodexHooks {
+                request: goat2_contracts::CodexHooksRequest::Update { .. },
+                ..
+            }
+        )
         || matches!(
             frame,
             ClientFrame::WorkspaceWriteFile { .. }
@@ -146,6 +154,13 @@ pub fn is_mutating_panel_frame(frame: &ClientFrame) -> bool {
 /// Forge mutations must never be automatically retried after an ambiguous peer reply.
 pub fn is_forge_write_panel_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::IssueWrite { input, .. } if input.is_mutation())
+        || matches!(
+            frame,
+            ClientFrame::CodexHooks {
+                request: goat2_contracts::CodexHooksRequest::Update { .. },
+                ..
+            }
+        )
         || matches!(
             frame,
             ClientFrame::GitRunAction { .. }

@@ -77,6 +77,8 @@ const ALLOWED_PANEL_TYPES: &[&str] = &[
     "watch_thread_pull_request",
     // ui_remote_panels.skills/1: the thread's own skill roots (the owner ignores any cwd).
     "rescan_global_skills",
+    // ui_remote_settings.codex_hooks/1: thread-scoped Codex hooks (the owner ignores any cwd).
+    "codex_hooks",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiThreadPanel`: accepts only thread-scoped panel frames
@@ -172,7 +174,13 @@ pub fn panel_thread_id(frame: &ClientFrame) -> Option<&ThreadId> {
         | ClientFrame::SubscribeVcsStatus { thread_id, .. }
         | ClientFrame::SubscribeVcsBranch { thread_id, .. }
         | ClientFrame::VcsRefreshUpstream { thread_id, .. }
-        | ClientFrame::RescanGlobalSkills { thread_id, .. } => thread_id.as_ref(),
+        | ClientFrame::RescanGlobalSkills { thread_id, .. }
+        | ClientFrame::CodexHooks {
+            request:
+                goat2_contracts::CodexHooksRequest::List { thread_id, .. }
+                | goat2_contracts::CodexHooksRequest::Update { thread_id, .. },
+            ..
+        } => thread_id.as_ref(),
         ClientFrame::WorkspaceWriteFile { thread_id, .. }
         | ClientFrame::WorkspaceCreateDirectory { thread_id, .. }
         | ClientFrame::TerminalOpen { thread_id, .. }
@@ -274,6 +282,7 @@ pub fn panel_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::SubscribeVcsBranch { machine, .. }
         | ClientFrame::VcsRefreshUpstream { machine, .. }
         | ClientFrame::RescanGlobalSkills { machine, .. }
+        | ClientFrame::CodexHooks { machine, .. }
         | ClientFrame::SubscribePreviewFrames { machine, .. }
         | ClientFrame::LiveViewTakeControl { machine, .. }
         | ClientFrame::LiveViewReleaseControl { machine, .. }

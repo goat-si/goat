@@ -89,6 +89,9 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     "create_secret",
     "rotate_secret",
     "revoke_secret",
+    // Settings > Providers > Codex hooks on the target (MESH_CAP_UI_REMOTE_CODEX_HOOKS):
+    // global/provider-level hooks only (cwd and threadId are refused by skills_mcp_refusal).
+    "codex_hooks",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -137,6 +140,14 @@ pub fn skills_mcp_refusal(frame: &ClientFrame) -> Option<&'static str> {
             if thread_id.is_some() || cwd.is_some() =>
         {
             Some("a remote Source Control check names no thread or folder")
+        }
+        ClientFrame::CodexHooks {
+            request:
+                goat2_contracts::CodexHooksRequest::List { thread_id, cwd, .. }
+                | goat2_contracts::CodexHooksRequest::Update { thread_id, cwd, .. },
+            ..
+        } if thread_id.is_some() || cwd.is_some() => {
+            Some("a remote Codex hooks settings request names no thread or folder")
         }
         _ => None,
     }
@@ -212,7 +223,18 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::ListSecrets { machine, .. }
         | ClientFrame::CreateSecret { machine, .. }
         | ClientFrame::RotateSecret { machine, .. }
-        | ClientFrame::RevokeSecret { machine, .. } => machine.as_ref(),
+        | ClientFrame::RevokeSecret { machine, .. }
+        | ClientFrame::CodexHooks {
+            machine,
+            request:
+                goat2_contracts::CodexHooksRequest::List {
+                    thread_id: None, ..
+                }
+                | goat2_contracts::CodexHooksRequest::Update {
+                    thread_id: None, ..
+                },
+            ..
+        } => machine.as_ref(),
         _ => None,
     }
 }
@@ -287,7 +309,18 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::ListSecrets { machine, .. }
         | ClientFrame::CreateSecret { machine, .. }
         | ClientFrame::RotateSecret { machine, .. }
-        | ClientFrame::RevokeSecret { machine, .. } => {
+        | ClientFrame::RevokeSecret { machine, .. }
+        | ClientFrame::CodexHooks {
+            machine,
+            request:
+                goat2_contracts::CodexHooksRequest::List {
+                    thread_id: None, ..
+                }
+                | goat2_contracts::CodexHooksRequest::Update {
+                    thread_id: None, ..
+                },
+            ..
+        } => {
             *machine = None;
             true
         }
@@ -333,6 +366,12 @@ pub fn is_skills_mcp_frame(frame: &ClientFrame) -> bool {
 /// [crate::peer::MESH_CAP_UI_REMOTE_MCP_EDIT] accepts (older peers decode the allowlist closed).
 pub fn is_mcp_edit_frame(frame: &ClientFrame) -> bool {
     matches!(frame, ClientFrame::UpsertMcpServer { .. })
+}
+
+/// True for `codex_hooks`, which only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS] accepts.
+pub fn is_codex_hooks_frame(frame: &ClientFrame) -> bool {
+    matches!(frame, ClientFrame::CodexHooks { .. })
 }
 
 /// A change of the owner's remote live access needs a peer advertising
@@ -541,6 +580,12 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
     ) || matches!(
         frame,
         ClientFrame::DeviceSettings { request, .. } if request.changes_setup()
+    ) || matches!(
+        frame,
+        ClientFrame::CodexHooks {
+            request: goat2_contracts::CodexHooksRequest::Update { .. },
+            ..
+        }
     ) || matches!(
         frame,
         ClientFrame::FleetRouting { request, .. } if request.changes_setup()

@@ -20,6 +20,7 @@ import ns_chart from "./ru/chart.json";
 import ns_chat from "./ru/chat.json";
 import ns_childApprovals from "./ru/childApprovals.json";
 import ns_codeCell from "./ru/codeCell.json";
+import ns_codexHooks from "./ru/codexHooks.json";
 import ns_composer from "./ru/composer.json";
 import ns_composerTasks from "./ru/composerTasks.json";
 import ns_computerUse from "./ru/computerUse.json";
@@ -157,6 +158,7 @@ const catalog = {
   ...ns_chat,
   ...ns_childApprovals,
   ...ns_codeCell,
+  ...ns_codexHooks,
   ...ns_composer,
   ...ns_composerTasks,
   ...ns_computerUse,

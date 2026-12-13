@@ -411,6 +411,11 @@ remoteArtifacts?: boolean,
  */
 threadGroups?: boolean,
 /**
+ * This host serves `codex_hooks` (`list` and `update`) for Codex hook approval and management.
+ * Omitted when false, which is also what a host before this field sends.
+ */
+codexHooks?: boolean,
+/**
  * Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
  * switch, as a host before this field sends; the UI shows the switch only when present.
  */

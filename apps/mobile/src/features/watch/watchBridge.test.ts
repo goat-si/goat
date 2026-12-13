@@ -7,7 +7,11 @@ import {
   utf8ByteLength,
   type WatchActivityItem,
 } from "./watchPayload";
-import { createWatchApprovalReplyHook, type WatchApprovalReply } from "./watchApprovalHook";
+import {
+  WatchApprovalClosedError,
+  createWatchApprovalReplyHook,
+  type WatchApprovalReply,
+} from "./watchApprovalHook";
 import { createWatchCompanionBridge } from "./watchCompanionBridge";
 
 function makeItem(overrides: Partial<WatchActivityItem> = {}): WatchActivityItem {
@@ -208,6 +212,19 @@ describe("watchApprovalHook (idempotent transferUserInfo approval replies)", () 
     const retried = await hook.handleReply(makeReply({ actionToken: "tok-retry-1" }));
     expect(retried.status).toBe("applied");
     expect(handler).toHaveBeenCalledTimes(2);
+  });
+
+  it("settles a reply another device answered first as closed, and a redelivery as a duplicate (first reply wins)", async () => {
+    const handler = vi.fn(() => Promise.reject(new WatchApprovalClosedError()));
+    const hook = createWatchApprovalReplyHook({
+      now: () => 1_700_000_005_000,
+      onApprovalDecision: handler,
+    });
+    const first = await hook.handleReply(makeReply({ actionToken: "tok-closed" }));
+    expect(first).toEqual({ status: "closed", approvalId: "apr-1" });
+    const again = await hook.handleReply(makeReply({ actionToken: "tok-closed" }));
+    expect(again.status).toBe("duplicate");
+    expect(handler).toHaveBeenCalledOnce();
   });
 });
 

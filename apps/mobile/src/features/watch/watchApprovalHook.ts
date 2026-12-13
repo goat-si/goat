@@ -16,7 +16,17 @@ export type WatchApprovalReplyOutcome =
   | { readonly status: "duplicate"; readonly approvalId: string }
   | { readonly status: "rejected_invalid"; readonly reason: string }
   | { readonly status: "rejected_expired"; readonly approvalId: string }
+  /** Another device or the agent settled the request first (first reply wins): final, never redelivered. */
+  | { readonly status: "closed"; readonly approvalId: string }
   | { readonly status: "failed"; readonly approvalId: string; readonly error: unknown };
+
+/** Thrown by `onApprovalDecision` when the machine says the request is no longer open. */
+export class WatchApprovalClosedError extends Error {
+  constructor() {
+    super("This request is no longer open.");
+    this.name = "WatchApprovalClosedError";
+  }
+}
 
 export interface WatchApprovalReplyHookDeps {
   readonly now?: () => number;
@@ -139,6 +149,12 @@ export function createWatchApprovalReplyHook(
         pruneApplied();
         return { status: "applied", approvalId: reply.approvalId, decision: reply.decision };
       } catch (error: unknown) {
+        if (error instanceof WatchApprovalClosedError) {
+          // Final like an applied answer: a redelivered reply is a duplicate, not a new attempt.
+          appliedTokens.set(key, now());
+          pruneApplied();
+          return { status: "closed", approvalId: reply.approvalId };
+        }
         return { status: "failed", approvalId: reply.approvalId, error };
       } finally {
         settled = true;
