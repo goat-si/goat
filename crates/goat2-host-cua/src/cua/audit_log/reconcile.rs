@@ -4,7 +4,7 @@
 //! thread store settles the owning run as `interrupted` / `unknown`, but the append-only audit log
 //! would otherwise leave the attempt dangling forever. This module scans rotated generations and
 //! the active audit file, finds `(thread, run, cell, call)` attempts with no terminal row whose
-//! owning run has durably settled as interrupted/unknown/cancelled, and appends one privacy-safe
+//! owning run has durably settled as interrupted or unknown, and appends one privacy-safe
 //! `Phase::Unknown` row (never mutating prior lines, never synthesizing `window`/`bundle`, and
 //! idempotent across repeated restarts).
 
@@ -42,16 +42,17 @@ fn scan_file(
     let Ok(file) = File::open(path) else {
         return;
     };
-    let reader = BufReader::new(file);
-    for line in reader.lines() {
+    // Split on raw bytes: a line torn by a crash (cut inside a multibyte character) is skipped
+    // without hiding the rows after it, so their attempts and unknown rows stay visible.
+    for line in BufReader::new(file).split(b'\n') {
         let Ok(line) = line else {
             break;
         };
-        let trimmed = line.trim();
+        let trimmed = line.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(row) = serde_json::from_str::<ScanRow>(trimmed) else {
+        let Ok(row) = serde_json::from_slice::<ScanRow>(trimmed) else {
             continue;
         };
         let key = (id(&row.thread), id(&row.run), id(&row.cell), row.call);
@@ -322,5 +323,33 @@ mod tests {
         assert!(closing["window"].is_null());
         assert!(closing["bundle"].is_null());
         assert!(closing["duration_ms"].is_null());
+    }
+
+    #[test]
+    fn a_torn_non_utf8_line_does_not_hide_later_attempts_or_their_unknown_rows() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = AuditLog::open(dir.path()).unwrap();
+        let t = "thr_11111111-1111-1111-1111-111111111111";
+        let r = "run_22222222-2222-2222-2222-222222222222";
+        let c = "cell_33333333-3333-3333-3333-333333333333";
+        let attempt =
+            |call| Record::new(&ctx(t, r, c, call), AppMethod::ListApps, None, false, None);
+
+        log.append(&attempt(1)).unwrap();
+        // A crash cut this line inside a multibyte character (the first two bytes of "가").
+        let mut active = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(ACTIVE))
+            .unwrap();
+        active.write_all(b"{\"thread\":\"\xea\xb0\n").unwrap();
+        drop(active);
+        log.append(&attempt(2)).unwrap();
+
+        let settled = |thread: &str, run: &str| thread == t && run == r;
+        assert_eq!(log.reconcile_interrupted_attempts(settled).unwrap(), 2);
+        // The unknown rows appended after the torn line are seen on the next restart.
+        assert_eq!(log.reconcile_interrupted_attempts(settled).unwrap(), 0);
     }
 }

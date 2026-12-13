@@ -553,8 +553,16 @@ impl McpOAuthTokenStore {
             if id.is_empty() {
                 continue;
             }
-            let Some(sealed) = self.secrets.get(&name)? else {
-                continue;
+            let sealed = match self.secrets.get(&name) {
+                Ok(Some(sealed)) => sealed,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        kind = error.kind(),
+                        "unreadable pending MCP OAuth revocation entry skipped"
+                    );
+                    continue;
+                }
             };
             match self
                 .open_with(revoke_aad_for(id), &sealed)
