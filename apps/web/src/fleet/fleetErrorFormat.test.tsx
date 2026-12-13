@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat.ts";
 import { FleetScreen } from "./FleetScreen.tsx";
@@ -85,10 +85,9 @@ describe("FleetScreen UX-STATE-01 loading, offline, and unavailable states", () 
     await act(async () => root.unmount());
   });
 
-  it("renders localized recoverable alert card with Retry button when unavailable", async () => {
+  it("renders localized alert card without duplicate status live region when unavailable", async () => {
     await loadWebLocale("ko");
     setWebLocaleForTest("ko");
-    const onRetry = vi.fn();
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
@@ -98,17 +97,13 @@ describe("FleetScreen UX-STATE-01 loading, offline, and unavailable states", () 
           {...baseProps}
           live
           unavailable="runtime status failed (503)"
-          onRetryControlPlane={onRetry}
         />,
       );
     });
     const alert = host.querySelector("[data-fleet-unavailable]");
     expect(alert?.getAttribute("role")).toBe("alert");
     expect(alert?.textContent).toContain("런타임 상태를 확인할 수 없습니다 (HTTP 503).");
-    const retryBtn = host.querySelector<HTMLButtonElement>("[data-fleet-unavailable-retry]");
-    expect(retryBtn).not.toBeNull();
-    await act(async () => retryBtn?.click());
-    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(host.querySelectorAll('[role="status"]').length).toBe(0);
     await act(async () => root.unmount());
   });
 });

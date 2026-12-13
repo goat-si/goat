@@ -538,7 +538,7 @@ export function FleetScreen(props: FleetScreenProps) {
         <div style={{ alignItems: "end", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 12, width: "100%" }}>
           <div style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 200 }}>
             <h1 style={{ ...text(20, 26, INK, 600), margin: 0 }}>{tr("fleet.title")}</h1>
-            <div role="status" style={text(13, 18, MUTED)}>
+            <div role={view !== null ? "status" : undefined} style={text(13, 18, MUTED)}>
               {view === null
                 ? (props.unavailable !== null
                     ? formatFleetErrorMessage(props.unavailable)
@@ -584,7 +584,7 @@ export function FleetScreen(props: FleetScreenProps) {
           <>
             {raftBanner}
             {props.unavailable !== null ? (
-              <FleetUnavailableCard reason={props.unavailable} onRetry={props.onRetryControlPlane} />
+              <FleetUnavailableCard reason={props.unavailable} />
             ) : props.live ? (
               <FleetLoadingSkeleton />
             ) : (

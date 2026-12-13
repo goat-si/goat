@@ -116,11 +116,16 @@ All Dual A-Gate P1/P2/P3 conditions were implemented strictly inside Polish-L7's
   - `apps/web/src/inbox/InboxStates.test.tsx` (3 tests)
   - `apps/web/src/bot-home/MainSurfacesPolish.browser.test.tsx` (2 Chromium tests covering `BotSidebar` skeleton/pinned-bot search/`Clear search`, localized `ThreadHeaderBreadcrumb`, `RemainingView` UX states, and reduced-motion in Light & Dark)
 
+## Dual C-Gate Review Log
+
+- **Opus 5.5 (`codex / anthropic/claude-opus-5-5`) on `813a3726c0`**: `GO with conditions` — **0 P0, 0 P1**, 1 P2 (`FleetScreen.tsx:587` `FleetUnavailableCard` wired `onRetryControlPlane` which refreshes control-plane state rather than `useFleetFeed` -> dropped misleading `onRetry` from `FleetUnavailableCard`), plus 2 P3 accessibility improvements applied (`FleetScreen.tsx:541` drops duplicate `role="status"` when `view === null`; `InboxStates.tsx:83` wraps only message+skeleton in `role="status" aria-busy="true"` so the `Open thread` button sits outside the live region).
+- **Gemini 4 Neon (`antigravity / gemini-4-neon`)**: initial run hit quota window; re-launching on the post-Opus-fix commit.
+
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/fd20d137` | Polish-L7 | Web & Desktop Main Surfaces polish | baseline `12d3a8cefa`, implementation commit pending (2026-12-13) |
+| `goat/fd20d137` | Polish-L7 | Web & Desktop Main Surfaces polish | baseline `12d3a8cefa`, impl `813a3726c0`, C-Gate fix commit pending (2026-12-13) |
 
 ## Verification Proofs
 

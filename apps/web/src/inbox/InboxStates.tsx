@@ -80,14 +80,14 @@ export function InboxInlineCardSkeleton({
   return (
     <section
       data-inbox-question-card={requestId}
-      role="status"
-      aria-busy="true"
       className="goat2-inbox-card"
     >
-      <p className="m-0 text-sm text-muted-foreground">{message}</p>
-      <div className="flex flex-col gap-2" data-goat-skeleton-delay="" aria-hidden="true">
-        <span className="goat2-skeleton-bar h-3.5 w-full" />
-        <span className="goat2-skeleton-bar h-3.5 w-4/5" />
+      <div role="status" aria-busy="true" className="flex flex-col gap-3">
+        <p className="m-0 text-sm text-muted-foreground">{message}</p>
+        <div className="flex flex-col gap-2" data-goat-skeleton-delay="" aria-hidden="true">
+          <span className="goat2-skeleton-bar h-3.5 w-full" />
+          <span className="goat2-skeleton-bar h-3.5 w-4/5" />
+        </div>
       </div>
       <div>
         <Button size="sm" variant="outline" onClick={onOpenThread}>

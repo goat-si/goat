@@ -114,12 +114,9 @@ export function FleetOfflineCard() {
 
 export function FleetUnavailableCard({
   reason,
-  onRetry,
 }: {
   readonly reason: string;
-  readonly onRetry?: (() => void) | undefined;
 }) {
-  const tr = useWebT();
   return (
     <div
       role="alert"
@@ -143,34 +140,6 @@ export function FleetUnavailableCard({
           {formatFleetErrorMessage(reason)}
         </span>
       </div>
-      {onRetry ? (
-        <button
-          type="button"
-          data-fleet-unavailable-retry=""
-          onClick={onRetry}
-          className="transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--goat2-focus-ring,#0169CC)]"
-          style={{
-            alignItems: "center",
-            backgroundColor: SURFACE,
-            border: "none",
-            borderRadius: 8,
-            boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-            boxSizing: "border-box",
-            color: INK,
-            cursor: "pointer",
-            display: "inline-flex",
-            flexShrink: 0,
-            fontFamily: FONT,
-            fontSize: 12,
-            fontWeight: 500,
-            height: 28,
-            lineHeight: "16px",
-            paddingInline: 10,
-          }}
-        >
-          {tr("fleet.raft.retry")}
-        </button>
-      ) : null}
     </div>
   );
 }
