@@ -14,7 +14,7 @@
 //!
 //! Safety invariants:
 //! - Only runs when effective `RuntimeMode` is `FullAccess` (defense-in-depth alongside MCP gates).
-//! - Spawns under [`goat2_engine_api::spawn_guard::spawn_locked`] with `.no_console_window()`
+//! - Spawns through [`goat2_engine_api::spawn_guard::OwnedChild`] with `.no_console_window()`
 //!   on Windows and `kill_on_drop(true)`.
 //! - Scrubs the child environment to a minimal safe allowlist (`PATH`, `HOME`, `TMPDIR`, `LANG`,
 //!   `TZ`, Windows system roots) plus `GOAT_SCHEDULE_TASK_ID` / `GOAT_SCHEDULE_FIRING_ID`.
@@ -24,7 +24,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use goat2_contracts::RuntimeMode;
-use goat2_engine_api::spawn_guard::{NoConsoleWindow as _, spawn_locked};
+use goat2_engine_api::spawn_guard::NoConsoleWindow as _;
 use goat2_host_ports::scheduled_tasks::{
     DEFAULT_GATE_TIMEOUT_MS, MAX_GATE_TIMEOUT_MS, MIN_GATE_TIMEOUT_MS,
 };
@@ -138,7 +138,9 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
         .clamp(MIN_GATE_TIMEOUT_MS, MAX_GATE_TIMEOUT_MS);
 
     let mut cmd = build_shell_command(script, req.cwd, req.task_id, req.firing_id);
-    let mut child = match spawn_locked(|| cmd.spawn()) {
+    // Windows: started suspended and put in a kill-on-close job before it runs, so nothing the
+    // shell starts escapes the job (goat2_engine_api::spawn_guard::OwnedChild).
+    let mut child = match goat2_engine_api::spawn_guard::OwnedChild::spawn(&mut cmd) {
         Ok(child) => child,
         Err(err) => {
             return GateDecision::Failed {
@@ -149,22 +151,9 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
             };
         }
     };
-    // The script's own process group (Unix) or kill-on-close job (Windows): a timeout, a wait
-    // failure or a normal exit ends every process the script started, not only the shell.
+    // The script's own process group (Unix): a timeout, a wait failure or a normal exit ends
+    // every process the script started, not only the shell.
     let mut group = goat2_engine_api::GroupGuard::new(child.id());
-    #[cfg(windows)]
-    let _job = match goat2_engine_api::windows_job::own(&child) {
-        Ok(job) => job,
-        Err(err) => {
-            let _ = child.kill().await;
-            return GateDecision::Failed {
-                error: format!(
-                    "gate_script job assignment failed: {}",
-                    redact_text(&err.to_string())
-                ),
-            };
-        }
-    };
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();

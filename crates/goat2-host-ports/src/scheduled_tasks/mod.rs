@@ -52,6 +52,10 @@ pub fn is_scheduled_firing_id(id: &str) -> bool {
     id.starts_with(SCHEDULED_FIRING_PREFIX) || id.starts_with(WEBHOOK_FIRING_PREFIX)
 }
 
+/// Request id prefix of a declarative team routine step's input
+/// (`team:<routine>:<firing>:<step>`): its run counts as scheduled for the recursion guard.
+pub const TEAM_STEP_PREFIX: &str = "team:";
+
 /// Maximum number of recent run records retained per task.
 pub const MAX_RECENT_RUNS: usize = 20;
 

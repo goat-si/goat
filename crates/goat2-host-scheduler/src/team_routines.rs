@@ -690,7 +690,11 @@ async fn execute_single_step(
         };
     }
 
-    let step_req_id = format!("team:{routine_id}:{firing_id}:{}", step.id);
+    let step_req_id = format!(
+        "{}{routine_id}:{firing_id}:{}",
+        goat2_host_ports::scheduled_tasks::TEAM_STEP_PREFIX,
+        step.id
+    );
     // Recursion guard: this step's run counts as a scheduled firing while it runs (and no longer
     // after), so it cannot create or fire schedules; the bot's session thread stays unmarked.
     let active_step = goat2_host_ports::scheduled_tasks::guards::ActiveRunGuard::register(
@@ -761,8 +765,8 @@ async fn execute_single_step(
         .timeout_ms
         .unwrap_or(DEFAULT_STEP_TIMEOUT_MS)
         .clamp(MIN_STEP_TIMEOUT_MS, MAX_STEP_TIMEOUT_MS);
+    let mut tracked_run = ack.run_id.clone();
     let wait_res = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-        let mut tracked_run = ack.run_id.clone();
         loop {
             match live_rx.recv().await {
                 Ok(ThreadLive::Line(line)) => match &line.event {
@@ -788,6 +792,35 @@ async fn execute_single_step(
         }
     })
     .await;
+    if wait_res.is_err() {
+        // The step stopped waiting but its run goes on: it stays a scheduled run (no schedule
+        // writes, marked children) until it finishes.
+        let input_id = ack.input_id.clone();
+        let task = tokio::spawn(async move {
+            let _active_step = active_step;
+            loop {
+                match live_rx.recv().await {
+                    Ok(ThreadLive::Line(line)) => match &line.event {
+                        LogEvent::RunStarted(rs)
+                            if tracked_run.is_none() && rs.input_ids.contains(&input_id) =>
+                        {
+                            _active_step.set_run_id(&rs.run_id);
+                            tracked_run = Some(rs.run_id.clone());
+                        }
+                        LogEvent::RunFinished(finished)
+                            if tracked_run.as_ref() == Some(&finished.run_id) =>
+                        {
+                            return;
+                        }
+                        _ => {}
+                    },
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        });
+        host.track(&task);
+    }
 
     match wait_res {
         Ok(Ok(RunOutcome::Completed)) => {

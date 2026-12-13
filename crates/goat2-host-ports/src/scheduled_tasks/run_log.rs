@@ -187,7 +187,8 @@ pub fn scheduled_ancestry(
             match &line.event {
                 LogEvent::InputAccepted(input) => {
                     let is_sched = input.from == InputSource::System
-                        && is_scheduled_firing_id(&input.client_request_id);
+                        && (is_scheduled_firing_id(&input.client_request_id)
+                            || input.client_request_id.starts_with(super::TEAM_STEP_PREFIX));
                     if first_input_is_scheduled.is_none() {
                         first_input_is_scheduled = Some(is_sched);
                     }

@@ -381,3 +381,84 @@ prompt = "Summarize metrics: {{steps.gather.output}}"
     assert_eq!(dag_out.dispatch_status, "accepted");
     assert_eq!(dag_out.task.last_run_status, LastRunStatus::Succeeded);
 }
+
+#[tokio::test]
+async fn a_team_step_that_timed_out_stays_a_scheduled_run_until_it_finishes() {
+    // Runs never finish on their own, so the 1 s step timeout fires while the run goes on.
+    let (dir, host, _fake) = open_test_host(false).await;
+    let cwd = dir.path().display().to_string();
+    let prompt = r#"goat-team-routine/v1
+id = "slow-step"
+name = "Slow Step"
+
+[schedule]
+type = "interval"
+everyMs = 300000
+
+[[steps]]
+id = "slow"
+prompt = "Take your time"
+timeoutMs = 1000
+"#;
+    let task = host
+        .scheduled_tasks()
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Slow Step".into(),
+            prompt: prompt.into(),
+            schedule: StoredSchedule::Interval { every_ms: 300_000 },
+            creator_runtime_mode: Some(RuntimeMode::FullAccess),
+            creator_cwd: Some(cwd),
+            ..Default::default()
+        })
+        .unwrap();
+    let err = host
+        .scheduled_tasks()
+        .run_now(&host, &task.scheduled_task_id, None)
+        .await
+        .expect_err("a timed-out step fails the routine");
+    assert!(err.to_string().contains("timed out"), "{err}");
+
+    let bot = host
+        .bots_snapshot()
+        .into_iter()
+        .find(|b| b.role == goat2_contracts::BotRole::Main)
+        .expect("main bot");
+    let tid = bot.session_thread_id.clone();
+    let lines = host.store().read_after(&tid, 0).unwrap();
+    let input_id = lines
+        .iter()
+        .find_map(|line| match &line.event {
+            goat2_contracts::LogEvent::InputAccepted(i)
+                if i.client_request_id.starts_with("team:slow-step:") =>
+            {
+                Some(i.input_id.clone())
+            }
+            _ => None,
+        })
+        .expect("step input admitted");
+    let run_id = lines
+        .iter()
+        .find_map(|line| match &line.event {
+            goat2_contracts::LogEvent::RunStarted(rs) if rs.input_ids.contains(&input_id) => {
+                Some(rs.run_id.clone())
+            }
+            _ => None,
+        })
+        .expect("step run started");
+    assert_eq!(
+        host.scheduled_tasks()
+            .is_scheduled_task_origin(&host, &tid, &run_id)
+            .await,
+        Ok(true),
+        "the still-running step run must stay under the recursive schedule guard"
+    );
+    // The bot's session thread itself is not marked for good.
+    let other = goat2_contracts::RunId::new("run_not_the_step".to_owned());
+    assert_eq!(
+        host.scheduled_tasks()
+            .is_scheduled_task_origin(&host, &tid, &other)
+            .await,
+        Ok(false)
+    );
+}

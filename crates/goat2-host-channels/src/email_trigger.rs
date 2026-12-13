@@ -126,7 +126,7 @@ pub enum EmailRejectReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmailTriggerDecision {
     Admit {
-        message: EmailTriggerMessage,
+        message: Box<EmailTriggerMessage>,
         framed_prompt_block: String,
     },
     Reject(EmailRejectReason),
@@ -210,7 +210,7 @@ impl EmailTriggerAdapter {
 
         let framed = format_untrusted_email_frame(&msg, nonce);
         EmailTriggerDecision::Admit {
-            message: msg,
+            message: Box::new(msg),
             framed_prompt_block: framed,
         }
     }
