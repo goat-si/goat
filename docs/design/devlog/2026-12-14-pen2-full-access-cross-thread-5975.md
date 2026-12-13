@@ -337,4 +337,5 @@ It returns `true` **if and only if ALL 9 conditions hold**:
   in `NeedsHumanApproval`; 1 P3: oversized text test in `thread_send_validation_tests.rs`). All
   addressed in `pen2_cross_thread_wait_tests.rs`, `pen2_cross_thread_tests.rs`, `thread_send.rs`,
   and `thread_send_validation_tests.rs`.
-- **Round 2:** (Pending)
+- **Round 2 — Security Reviewer (`antigravity / gemini-4-neon`, on `62d217021d7469ec22223fd9686346bef9a106a4`):** `APPROVE` (0 P0 / 0 P1).
+- **Round 2 — Correctness Reviewer (`antigravity / gemini-4-neon`, on `62d217021d7469ec22223fd9686346bef9a106a4`):** `APPROVE` (0 P0 / 0 P1 / 0 P2 / 0 P3).
