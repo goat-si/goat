@@ -601,7 +601,10 @@ export class DebuggerManager {
       } else if (method === "Page.frameNavigated") {
         const frame = isRecord(safeParams["frame"]) ? safeParams["frame"] : undefined;
         const mainFrameId =
-          frame !== undefined && frame["parentId"] === undefined && typeof frame["id"] === "string"
+          source.sessionId === undefined &&
+          frame !== undefined &&
+          frame["parentId"] === undefined &&
+          typeof frame["id"] === "string"
             ? frame["id"]
             : undefined;
         const isBfCacheRestore = safeParams["type"] === "BackForwardCacheRestore";

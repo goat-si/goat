@@ -2743,8 +2743,19 @@ const __target = (binding, note, owner, extraProps = {}) => {
         continue;
       }
       const merged = { ...baseArgs };
+      let hasConflictingShorthand = false;
       for (const shorthand of shorthands) {
-        if (shorthand in step && merged[shorthand] === undefined) merged[shorthand] = step[shorthand];
+        if (shorthand in step) {
+          if (merged[shorthand] !== undefined) {
+            hasConflictingShorthand = true;
+            break;
+          }
+          merged[shorthand] = step[shorthand];
+        }
+      }
+      if (hasConflictingShorthand) {
+        out.push(step);
+        continue;
       }
       out.push({ method: step.method, args: aimStepObj(merged) });
     }
