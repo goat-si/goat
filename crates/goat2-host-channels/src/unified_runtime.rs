@@ -3,11 +3,11 @@
 //! Managed `BridgeWsRunner` (nonce-correlated `telegram_deeplink_bound` + inbound events),
 //! and host inbound/outbound glue (`UnifiedChannelInboundSink`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
@@ -44,13 +44,15 @@ use crate::slack_oauth::{
     SlackOAuthTokenStore, build_slack_thread_spec, clear_inbound_auth_notice_cooldown,
     inbound_auth_notice, slack_conversation_key_and_address,
 };
-use crate::telegram::bot_api::{TelegramApiError, TelegramUpdate};
+use crate::telegram::bot_api::{
+    KeyboardButtonRequestManagedBot, SendMessageOutcome, TelegramApiError, TelegramUpdate,
+};
 use crate::telegram::config_store::{TelegramConversation, TelegramOutboxEnqueueRequest};
-use crate::telegram::format::parse_chat_id;
+use crate::telegram::format::{normalize_message_thread_id, parse_chat_id};
 use crate::telegram::{
-    AcceptedTelegramInput, TelegramChannelManager, TelegramCompleteDeeplinkRequest,
-    TelegramInboundAttachmentMeta, TelegramInboundEvent, TelegramIngestOutcome,
-    redact_telegram_error,
+    AcceptedTelegramInput, TelegramAuthDenyReason, TelegramChannelManager,
+    TelegramCompleteDeeplinkRequest, TelegramDedupKeys, TelegramInboundAttachmentMeta,
+    TelegramInboundEvent, TelegramIngestOutcome, redact_telegram_error,
 };
 
 #[path = "unified_outbox.rs"]
@@ -193,6 +195,9 @@ struct SupervisedTask {
     handles: Vec<JoinHandle<()>>,
 }
 impl SupervisedTask {
+    fn is_alive(&self) -> bool {
+        self.handles.iter().any(|h| !h.is_finished())
+    }
     fn signal_and_abort(self) {
         let _ = self.shutdown_tx.send(true);
         for h in self.handles {
@@ -257,13 +262,15 @@ struct RuntimeDeps {
     slack_agent: Arc<AgentState>,
     managed_slack_convs: Arc<Mutex<BTreeMap<String, ManagedSlackConv>>>,
     managed_slack_dm_epochs: Arc<Mutex<SlackDmEpochMap>>,
+    tg_notice_cooldown: Arc<Mutex<HashMap<(String, String), Instant>>>,
+    supervisor_state: Weak<Mutex<SupervisorState>>,
 }
 
 /// Supervises BYOB Discord Gateway loops, BYOB Telegram polling loops, outbox flushers,
 /// Managed `BridgeWsRunner`, and the host outbound-reply subscriber.
 pub struct UnifiedChannelSupervisor {
     deps: RuntimeDeps,
-    state: Mutex<SupervisorState>,
+    state: Arc<Mutex<SupervisorState>>,
 }
 
 impl UnifiedChannelSupervisor {
@@ -280,6 +287,7 @@ impl UnifiedChannelSupervisor {
         holder_id: String,
     ) -> Self {
         let (managed_flush_ticks, _) = watch::channel(0u64);
+        let state = Arc::new(Mutex::new(SupervisorState::default()));
         Self {
             deps: RuntimeDeps {
                 slack,
@@ -300,8 +308,10 @@ impl UnifiedChannelSupervisor {
                 slack_agent: Arc::new(AgentState::default()),
                 managed_slack_convs: Arc::new(Mutex::new(BTreeMap::new())),
                 managed_slack_dm_epochs: Arc::new(Mutex::new(BTreeMap::new())),
+                tg_notice_cooldown: Arc::new(Mutex::new(HashMap::new())),
+                supervisor_state: Arc::downgrade(&state),
             },
-            state: Mutex::new(SupervisorState::default()),
+            state,
         }
     }
     pub fn set_slack_api_base(&mut self, base: String) {
@@ -500,7 +510,10 @@ impl UnifiedChannelSupervisor {
             st.bridge_worker = None;
         }
         if need && let Some((_, nid)) = resolve_runtime_creds(&self.deps, sink.as_ref()) {
-            if st.bridge_worker.is_none() {
+            if st.bridge_worker.as_ref().is_none_or(|t| !t.is_alive()) {
+                if let Some(dead) = st.bridge_worker.take() {
+                    dead.signal_and_abort();
+                }
                 st.bridge_worker = Some(spawn_bridge_ws_worker(self.deps.clone(), sink, nid));
             }
         } else if let Some(prev) = st.bridge_worker.take() {
@@ -956,22 +969,89 @@ fn spawn_telegram_byob_worker(
                         let (d, s, c, tok) =
                             (d_p.clone(), sink.clone(), c_p.clone(), token.clone());
                         async move {
-                            let managed_bot_id =
-                                upd.managed_bot.as_ref().map(|m| m.bot.id).or_else(|| {
-                                    upd.message
-                                        .as_ref()
-                                        .and_then(|m| m.managed_bot_created.as_ref())
-                                        .map(|created| created.bot.id)
+                            let managed_bot_info = upd
+                                .managed_bot
+                                .as_ref()
+                                .map(|m| (m.bot.id, m.user.id.to_string(), m.user.id.to_string()))
+                                .or_else(|| {
+                                    let msg = upd.message.as_ref()?;
+                                    let created = msg.managed_bot_created.as_ref()?;
+                                    if msg.chat.chat_type != "private" {
+                                        return None;
+                                    }
+                                    let from = msg.from.as_ref()?;
+                                    if from.is_bot {
+                                        return None;
+                                    }
+                                    Some((
+                                        created.bot.id,
+                                        from.id.to_string(),
+                                        msg.chat.id.to_string(),
+                                    ))
                                 });
-                            if let Some(bot_id) = managed_bot_id {
-                                let _ = d
+                            if let Some((bot_id, owner_uid, reply_chat)) = managed_bot_info {
+                                let parent_enabled = d
                                     .telegram
-                                    .provision_managed_bot(
-                                        &tok,
-                                        bot_id,
-                                        Some(format!("telegram-managed-bot-{bot_id}")),
-                                    )
-                                    .await;
+                                    .get_connection(&c)
+                                    .ok()
+                                    .flatten()
+                                    .is_some_and(|(cfg, _)| cfg.enabled);
+                                let verified_link = if parent_enabled {
+                                    d.telegram
+                                        .store()
+                                        .lookup_linked_user(&c, &owner_uid)
+                                        .ok()
+                                        .flatten()
+                                        .filter(|l| {
+                                            l.runtime_mode_ceiling == RuntimeMode::FullAccess
+                                        })
+                                } else {
+                                    None
+                                };
+                                let new_cid = format!("telegram-managed-bot-{bot_id}");
+                                let already_provisioned = d
+                                    .telegram
+                                    .get_connection(&new_cid)
+                                    .ok()
+                                    .flatten()
+                                    .is_some();
+                                if let Some(link) = verified_link
+                                    && !already_provisioned
+                                    && let Ok(cfg) = d
+                                        .telegram
+                                        .provision_managed_bot_for_owner(
+                                            &tok,
+                                            bot_id,
+                                            Some(new_cid),
+                                            Some((
+                                                &owner_uid,
+                                                &link.account_id,
+                                                link.runtime_mode_ceiling,
+                                            )),
+                                            now_ms(),
+                                        )
+                                        .await
+                                {
+                                    activate_telegram_byob_worker(&d, &s, &cfg.connection_id);
+                                    let handle = cfg
+                                        .bot_handle
+                                        .as_deref()
+                                        .map(|h| format!("@{}", h.trim_start_matches('@')))
+                                        .unwrap_or_else(|| cfg.connection_id.clone());
+                                    enqueue_telegram_notice(
+                                        &d,
+                                        c.clone(),
+                                        format!("managed-bot-ready:{bot_id}"),
+                                        lease_seq,
+                                        reply_chat,
+                                        None,
+                                        Some(owner_uid),
+                                        format!(
+                                            "Your dedicated GOAT bot {handle} is ready! Open it in Telegram to start chatting."
+                                        ),
+                                        now_ms(),
+                                    );
+                                }
                                 return Ok::<(), String>(());
                             }
                             if let Some(ev) =
@@ -998,7 +1078,16 @@ fn spawn_telegram_byob_worker(
                         return;
                     }
                 }
-                Err(TelegramApiError::PollingConflict { .. }) => return,
+                Err(TelegramApiError::PollingConflict { description }) => {
+                    let _ = d_p.telegram.record_runtime_error(
+                        &c_p,
+                        &format!(
+                            "Telegram polling conflict (409): another poller or webhook is active ({description})"
+                        ),
+                        &[&token],
+                    );
+                    return;
+                }
                 Err(_) if !wait_backoff(&mut backoff, &rx_p).await => return,
                 Err(_) => {}
             }
@@ -1053,6 +1142,30 @@ fn telegram_update_to_event(
                 file_name: Some("photo.jpg".into()),
                 mime_type: Some("image/jpeg".into()),
                 file_size: p.file_size,
+            });
+        }
+        if let Some(audio) = m.audio {
+            attachments.push(TelegramInboundAttachmentMeta {
+                file_id: audio.file_id,
+                file_name: audio.file_name.or_else(|| Some("audio.mp3".into())),
+                mime_type: audio.mime_type.or_else(|| Some("audio/mpeg".into())),
+                file_size: audio.file_size,
+            });
+        }
+        if let Some(video) = m.video {
+            attachments.push(TelegramInboundAttachmentMeta {
+                file_id: video.file_id,
+                file_name: video.file_name.or_else(|| Some("video.mp4".into())),
+                mime_type: video.mime_type.or_else(|| Some("video/mp4".into())),
+                file_size: video.file_size,
+            });
+        }
+        if let Some(voice) = m.voice {
+            attachments.push(TelegramInboundAttachmentMeta {
+                file_id: voice.file_id,
+                file_name: Some("voice.ogg".into()),
+                mime_type: voice.mime_type.or_else(|| Some("audio/ogg".into())),
+                file_size: voice.file_size,
             });
         }
         let user_id = m
@@ -1169,27 +1282,249 @@ async fn resolve_telegram_attachments(
     )
 }
 
+fn activate_telegram_byob_worker(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    cid: &str,
+) {
+    let Some(state_arc) = deps.supervisor_state.upgrade() else {
+        return;
+    };
+    let mut st = state_arc.lock().unwrap_or_else(|p| p.into_inner());
+    if !st.started {
+        return;
+    }
+    if let Some(prev) = st.telegram_workers.remove(cid) {
+        prev.signal_and_abort();
+    }
+    if deps
+        .telegram
+        .get_connection(cid)
+        .ok()
+        .flatten()
+        .is_some_and(|(c, _)| c.enabled && c.mode == ChannelConnectionMode::Byob)
+        && let Some(task) = spawn_telegram_byob_worker(deps.clone(), sink.clone(), cid.to_owned())
+    {
+        st.telegram_workers.insert(cid.to_owned(), task);
+    }
+}
+
+async fn answer_telegram_callback_best_effort(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    cid: &str,
+    chat_id: &str,
+    callback_query_id: &str,
+) {
+    let mode = deps
+        .telegram
+        .get_connection(cid)
+        .ok()
+        .flatten()
+        .map(|(c, _)| c.mode);
+    match mode {
+        Some(ChannelConnectionMode::Byob) => {
+            if let Some(tok) = deps.telegram.load_bot_token(cid).ok().flatten() {
+                let _ = deps
+                    .telegram
+                    .api()
+                    .answer_callback_query(&tok, callback_query_id, None, false)
+                    .await;
+            }
+        }
+        Some(ChannelConnectionMode::OAuthManaged) => {
+            if let Some((jwt, nid)) = resolve_runtime_creds(deps, sink.as_ref()) {
+                let _ = deps
+                    .bridge_http
+                    .send_managed_outbound(
+                        &jwt,
+                        &nid,
+                        ChannelPlatform::Telegram,
+                        serde_json::json!({
+                            "chatId": chat_id,
+                            "method": "answerCallbackQuery",
+                            "payload": { "callback_query_id": callback_query_id },
+                        }),
+                    )
+                    .await;
+            }
+        }
+        None => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason explicit request parameters for Bot API 9.6 managed bot prompt
+async fn send_telegram_managed_bot_prompt(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+    cid: &str,
+    lease_seq: u64,
+    chat_id: &str,
+    sender_id: &str,
+    msg_key: &str,
+    suggested_name: Option<String>,
+    suggested_username: Option<String>,
+    now: u64,
+) {
+    let request_id = ((now % 2_000_000_000) as i32).max(1);
+    let prompt_text = "Tap the button below to create your dedicated GOAT bot in Telegram:";
+    let button_text = "Create GOAT Bot";
+    let mode = deps
+        .telegram
+        .get_connection(cid)
+        .ok()
+        .flatten()
+        .map(|(c, _)| c.mode);
+    let err_msg = match mode {
+        Some(ChannelConnectionMode::Byob) => {
+            match (
+                deps.telegram.load_bot_token(cid).ok().flatten(),
+                parse_chat_id(chat_id).ok(),
+            ) {
+                (Some(tok), Some(chat_i64)) => {
+                    let req = KeyboardButtonRequestManagedBot {
+                        request_id,
+                        suggested_name,
+                        suggested_username,
+                    };
+                    match deps
+                        .telegram
+                        .api()
+                        .send_managed_bot_request(&tok, chat_i64, prompt_text, button_text, &req)
+                        .await
+                    {
+                        SendMessageOutcome::Delivered { .. } => None,
+                        SendMessageOutcome::PermanentError { message, .. }
+                        | SendMessageOutcome::RateLimited { message, .. }
+                        | SendMessageOutcome::Ambiguous { message } => Some(message),
+                    }
+                }
+                _ => Some("Telegram bot token or chat_id unavailable".into()),
+            }
+        }
+        Some(ChannelConnectionMode::OAuthManaged) => {
+            if let Some((jwt, nid)) = resolve_runtime_creds(deps, sink.as_ref()) {
+                let mut mb_req = serde_json::json!({
+                    "request_id": request_id,
+                    "button_text": button_text,
+                });
+                if let Some(name) = suggested_name {
+                    mb_req["suggested_name"] = serde_json::json!(name);
+                }
+                if let Some(username) = suggested_username {
+                    mb_req["suggested_username"] = serde_json::json!(username);
+                }
+                deps.bridge_http
+                    .send_managed_outbound(
+                        &jwt,
+                        &nid,
+                        ChannelPlatform::Telegram,
+                        serde_json::json!({
+                            "chatId": chat_id,
+                            "method": "sendMessage",
+                            "payload": {
+                                "text": prompt_text,
+                                "managed_bot_request": mb_req,
+                            },
+                        }),
+                    )
+                    .await
+                    .err()
+                    .map(|e| redact_err(&e.to_string(), &[&jwt]))
+            } else {
+                Some("GOAT host entitlement unavailable".into())
+            }
+        }
+        None => Some("Telegram connection unavailable".into()),
+    };
+    if err_msg.is_some() {
+        enqueue_telegram_notice(
+            deps,
+            cid.to_owned(),
+            format!("createbot-err:{msg_key}"),
+            lease_seq,
+            chat_id.to_owned(),
+            None,
+            Some(sender_id.to_owned()),
+            "Could not open Telegram managed-bot creation. Make sure Bot Management Mode is enabled in @BotFather and try again.".into(),
+            now,
+        );
+    }
+}
+
+fn allow_telegram_notice_cooldown(deps: &RuntimeDeps, cid: &str, sender_id: &str) -> bool {
+    const COOLDOWN: Duration = Duration::from_secs(60);
+    const MAX_ENTRIES: usize = 2_048;
+    let now = Instant::now();
+    let mut map = deps
+        .tg_notice_cooldown
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let key = (cid.to_owned(), sender_id.to_owned());
+    if let Some(last) = map.get(&key)
+        && now.saturating_duration_since(*last) < COOLDOWN
+    {
+        return false;
+    }
+    if map.len() >= MAX_ENTRIES {
+        map.retain(|_, ts| now.saturating_duration_since(*ts) < COOLDOWN);
+        if map.len() >= MAX_ENTRIES {
+            map.clear();
+        }
+    }
+    map.insert(key, now);
+    true
+}
+
 async fn process_telegram_inbound(
     deps: &RuntimeDeps,
     sink: &Arc<dyn UnifiedChannelInboundSink>,
     lease_seq: u64,
     event: TelegramInboundEvent,
 ) -> Result<(), String> {
-    let (now, cid, chat_id, sender_id) = (
+    let (
+        now,
+        cid,
+        chat_id,
+        sender_id,
+        update_id,
+        callback_query_id,
+        normalized_thread_id,
+        is_direct_message,
+    ) = (
         now_ms(),
         event.connection_id.clone(),
         event.chat_id.clone(),
         event.user_id.clone(),
+        event.update_id,
+        event.callback_query_id.clone(),
+        normalize_message_thread_id(event.message_thread_id),
+        event.is_direct_message,
     );
-    let msg_key = event
-        .update_id
+    let msg_key = update_id
         .map(|u| u.to_string())
-        .or_else(|| event.callback_query_id.clone())
+        .or_else(|| callback_query_id.clone())
         .unwrap_or_else(|| event.message_id.clone());
     let outcome = deps
         .telegram
         .admit_event(event, now)
         .map_err(|e| e.to_string())?;
+    if let Some(ref cb_id) = callback_query_id
+        && !matches!(
+            outcome,
+            TelegramIngestOutcome::RejectedStaleLease { .. }
+                | TelegramIngestOutcome::OwnMessage
+                | TelegramIngestOutcome::Duplicate
+                | TelegramIngestOutcome::Denied {
+                    reason: TelegramAuthDenyReason::ConnectionDisabled
+                        | TelegramAuthDenyReason::EmptyChatId
+                        | TelegramAuthDenyReason::EmptyUserId
+                        | TelegramAuthDenyReason::ChatNotAllowed { .. }
+                }
+        )
+    {
+        answer_telegram_callback_best_effort(deps, sink, &cid, &chat_id, cb_id).await;
+    }
     match outcome {
         TelegramIngestOutcome::Accepted(acc) => {
             let existing = deps
@@ -1255,6 +1590,121 @@ async fn process_telegram_inbound(
                 "Your Telegram account is now linked to GOAT.".into(),
                 now,
             );
+        }
+        TelegramIngestOutcome::ConversationReset {
+            reply_chat_id,
+            reply_message_thread_id,
+        } => {
+            enqueue_telegram_notice(
+                deps,
+                cid,
+                format!("new-conv:{msg_key}"),
+                lease_seq,
+                reply_chat_id,
+                reply_message_thread_id,
+                Some(sender_id),
+                "Started a new GOAT conversation. Send a message to begin.".into(),
+                now,
+            );
+        }
+        TelegramIngestOutcome::ManagedBotRequested {
+            reply_chat_id,
+            suggested_name,
+            suggested_username,
+        } => {
+            send_telegram_managed_bot_prompt(
+                deps,
+                sink,
+                &cid,
+                lease_seq,
+                &reply_chat_id,
+                &sender_id,
+                &msg_key,
+                suggested_name,
+                suggested_username,
+                now,
+            )
+            .await;
+        }
+        TelegramIngestOutcome::LinkCodeRejected {
+            attempts_remaining,
+            reply_chat_id,
+            reply_message_thread_id,
+        } => {
+            let _ = deps.telegram.commit_admitted(
+                &TelegramDedupKeys {
+                    connection_id: cid.clone(),
+                    update_id,
+                    callback_query_id,
+                },
+                now,
+            );
+            enqueue_telegram_notice(
+                deps,
+                cid,
+                format!("link-rejected:{msg_key}"),
+                lease_seq,
+                reply_chat_id,
+                reply_message_thread_id,
+                Some(sender_id),
+                format!(
+                    "Invalid or expired link code ({attempts_remaining} attempts remaining). Generate a fresh code in GOAT Settings > Channels > Telegram."
+                ),
+                now,
+            );
+        }
+        TelegramIngestOutcome::LinkCodeLockedOut {
+            retry_after_ms,
+            reply_chat_id,
+            reply_message_thread_id,
+        } => {
+            let _ = deps.telegram.commit_admitted(
+                &TelegramDedupKeys {
+                    connection_id: cid.clone(),
+                    update_id,
+                    callback_query_id,
+                },
+                now,
+            );
+            let mins = retry_after_ms.div_ceil(60_000).max(1);
+            enqueue_telegram_notice(
+                deps,
+                cid,
+                format!("link-locked:{msg_key}"),
+                lease_seq,
+                reply_chat_id,
+                reply_message_thread_id,
+                Some(sender_id),
+                format!(
+                    "Too many failed link attempts. Wait {mins} minute(s) and try again with a fresh code from GOAT."
+                ),
+                now,
+            );
+        }
+        TelegramIngestOutcome::Denied {
+            reason: TelegramAuthDenyReason::AccountNotLinked,
+        } => {
+            let _ = deps.telegram.commit_admitted(
+                &TelegramDedupKeys {
+                    connection_id: cid.clone(),
+                    update_id,
+                    callback_query_id,
+                },
+                now,
+            );
+            if is_direct_message && allow_telegram_notice_cooldown(deps, &cid, &sender_id) {
+                enqueue_telegram_notice(
+                    deps,
+                    cid,
+                    format!("unlinked:{msg_key}"),
+                    lease_seq,
+                    chat_id,
+                    normalized_thread_id,
+                    Some(sender_id),
+                    "Link your Telegram account to GOAT first: in GOAT open Settings > Channels > Telegram, generate a link code, and send me link <code> in a DM.".into(),
+                    now,
+                );
+            }
         }
         TelegramIngestOutcome::PinnedBotDeleted {
             notice,
@@ -1341,12 +1791,11 @@ fn resolve_runtime_creds(
 struct RuntimeBridgeHandler {
     deps: RuntimeDeps,
     sink: Arc<dyn UnifiedChannelInboundSink>,
-    jwt: Arc<dyn BridgeJwtProvider>,
 }
 #[async_trait]
 impl BridgeInboundHandler for RuntimeBridgeHandler {
     async fn handle_frame(&self, frame: BridgeInboundFrame) -> Result<(), String> {
-        handle_bridge_frame(&self.deps, &self.sink, &self.jwt, frame).await
+        handle_bridge_frame(&self.deps, &self.sink, frame).await
     }
 }
 fn sync_managed_slack_status(deps: &RuntimeDeps, state: BridgeWsState) {
@@ -1384,7 +1833,6 @@ fn spawn_bridge_ws_worker(
     let handler: Arc<dyn BridgeInboundHandler> = Arc::new(RuntimeBridgeHandler {
         deps: deps.clone(),
         sink,
-        jwt: jwt.clone(),
     });
     let (runner, mut state_rx) =
         BridgeWsRunner::new(deps.bridge_http.config().clone(), node_id, jwt, handler);
@@ -1466,7 +1914,6 @@ fn extract_discord_frame_attachments(v: &Value) -> Vec<ChannelAttachmentRef> {
 async fn handle_bridge_frame(
     deps: &RuntimeDeps,
     sink: &Arc<dyn UnifiedChannelInboundSink>,
-    jwt_provider: &Arc<dyn BridgeJwtProvider>,
     frame: BridgeInboundFrame,
 ) -> Result<(), String> {
     match frame {
@@ -1498,12 +1945,15 @@ async fn handle_bridge_frame(
             let tg_user = id_str(&raw, "telegramUserId")
                 .or_else(|| id_str(&raw, "senderId"))
                 .or_else(|| id_str(&raw, "userId"));
+            let numeric_bot_id = bot_id
+                .or_else(|| id_str(&raw, "botId"))
+                .filter(|id| id.trim().parse::<i64>().is_ok_and(|n| n > 0));
             deps.telegram
                 .complete_deeplink_managed(TelegramCompleteDeeplinkRequest {
                     connection_id: Some(cid),
                     chat_id,
                     chat_title: jstr(&raw, "chatTitle"),
-                    bot_id: bot_id.or_else(|| id_str(&raw, "botId")),
+                    bot_id: numeric_bot_id,
                     bot_username: jstr(&raw, "botUsername"),
                     target_bot_id: pending.target_bot_id,
                     linked_external_user_id: tg_user.clone(),
@@ -1555,45 +2005,114 @@ async fn handle_bridge_frame(
                 .or_else(|| id_str(&v, "channelId"))
                 .unwrap_or_default();
             if v.get("kind").and_then(Value::as_str) == Some("managed_bot_created") {
+                let Some(parent_cid) =
+                    resolve_managed_telegram_cid(deps, jstr(&v, "connectionId"), &chat_id)
+                else {
+                    return Ok(());
+                };
+                let parent_enabled = deps
+                    .telegram
+                    .get_connection(&parent_cid)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|(cfg, _)| cfg.enabled);
+                let Some(owner_uid) = id_str(&v, "senderId").or_else(|| id_str(&v, "userId"))
+                else {
+                    return Ok(());
+                };
+                let Some(link) = (if parent_enabled {
+                    deps.telegram
+                        .store()
+                        .lookup_linked_user(&parent_cid, &owner_uid)
+                        .ok()
+                        .flatten()
+                        .filter(|l| l.runtime_mode_ceiling == RuntimeMode::FullAccess)
+                } else {
+                    None
+                }) else {
+                    return Ok(());
+                };
                 if let Some(managed_bot_id) = id_str(&v, "managedBotId")
                     .and_then(|s| s.parse::<i64>().ok())
                     .filter(|id| *id > 0)
-                    && let Some(jwt) = jwt_provider.current_jwt().await
-                    && let Ok(resp) = deps
-                        .bridge_http
-                        .send_managed_outbound(
-                            &jwt,
-                            &deps.holder_id,
-                            ChannelPlatform::Telegram,
-                            serde_json::json!({
-                                "chatId": chat_id,
-                                "method": "getManagedBotToken",
-                                "payload": { "user_id": managed_bot_id },
-                            }),
-                        )
-                        .await
-                    && let Some(bot_token) = jstr(&resp, "botToken")
                 {
-                    let _ = deps
+                    let new_cid = format!("telegram-managed-bot-{managed_bot_id}");
+                    if deps
                         .telegram
-                        .configure_byob(crate::telegram::TelegramConfigureByobRequest {
-                            connection_id: Some(format!("telegram-managed-bot-{managed_bot_id}")),
-                            enabled: true,
-                            auth_mode: None,
-                            unlinked_runtime_mode_ceiling: None,
-                            channel_scope: None,
-                            allowed_scope_ids: None,
-                            bot_bindings: None,
-                            credentials: Some(goat2_contracts::ChannelCredentialsInput {
-                                app_token: None,
-                                bot_token: Some(goat2_contracts::SecretPlaintext::new(bot_token)),
-                                signing_secret: None,
-                                user_token: None,
-                                public_key: None,
-                                clear_credentials: false,
-                            }),
-                        })
-                        .await;
+                        .get_connection(&new_cid)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                    {
+                        return Ok(());
+                    }
+                    if let Some((jwt, nid)) = resolve_runtime_creds(deps, sink.as_ref())
+                        && let Ok(resp) = deps
+                            .bridge_http
+                            .send_managed_outbound(
+                                &jwt,
+                                &nid,
+                                ChannelPlatform::Telegram,
+                                serde_json::json!({
+                                    "chatId": chat_id,
+                                    "method": "getManagedBotToken",
+                                    "payload": { "user_id": managed_bot_id },
+                                }),
+                            )
+                            .await
+                        && let Some(bot_token) = jstr(&resp, "botToken")
+                        && let Ok(cfg) = deps
+                            .telegram
+                            .configure_byob(crate::telegram::TelegramConfigureByobRequest {
+                                connection_id: Some(new_cid),
+                                enabled: true,
+                                auth_mode: None,
+                                unlinked_runtime_mode_ceiling: None,
+                                channel_scope: None,
+                                allowed_scope_ids: None,
+                                bot_bindings: None,
+                                credentials: Some(goat2_contracts::ChannelCredentialsInput {
+                                    app_token: None,
+                                    bot_token: Some(goat2_contracts::SecretPlaintext::new(
+                                        bot_token,
+                                    )),
+                                    signing_secret: None,
+                                    user_token: None,
+                                    public_key: None,
+                                    clear_credentials: false,
+                                }),
+                            })
+                            .await
+                    {
+                        let _ = deps.telegram.auto_link_verified_user(
+                            &cfg.connection_id,
+                            &owner_uid,
+                            &link.account_id,
+                            link.runtime_mode_ceiling,
+                            now_ms(),
+                        );
+                        activate_telegram_byob_worker(deps, sink, &cfg.connection_id);
+                        let handle = cfg
+                            .bot_handle
+                            .as_deref()
+                            .map(|h| format!("@{}", h.trim_start_matches('@')))
+                            .unwrap_or_else(|| cfg.connection_id.clone());
+                        let _ = deps
+                            .bridge_http
+                            .send_managed_outbound(
+                                &jwt,
+                                &nid,
+                                ChannelPlatform::Telegram,
+                                serde_json::json!({
+                                    "chatId": chat_id,
+                                    "method": "sendMessage",
+                                    "payload": {
+                                        "text": format!("Your dedicated GOAT bot {handle} is ready! Open it in Telegram to start chatting."),
+                                    },
+                                }),
+                            )
+                            .await;
+                    }
                 }
                 return Ok(());
             }

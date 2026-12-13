@@ -136,6 +136,87 @@ pub fn parse_link_command(text: &str) -> Option<&str> {
     Some(code)
 }
 
+/// Parses `/new` or `/new@BotUsername` (case-insensitive), returning the optional trailing prompt
+/// (`""` when bare `/new`). Rejects other commands like `/newbot` or `/newsletter`, and ignores
+/// commands explicitly addressed to a different `@BotUsername` when `bot_username` is known.
+pub fn parse_new_command<'a>(text: &'a str, bot_username: Option<&str>) -> Option<&'a str> {
+    let trimmed = text.trim();
+    let (cmd, rest) = match trimmed.find(char::is_whitespace) {
+        Some(idx) => (&trimmed[..idx], trimmed[idx..].trim()),
+        None => (trimmed, ""),
+    };
+    let cmd_base = match cmd.split_once('@') {
+        Some((prefix, bot)) if !bot.is_empty() => {
+            if let Some(expected) = bot_username.map(|u| u.trim().trim_start_matches('@'))
+                && !expected.is_empty()
+                && !bot.eq_ignore_ascii_case(expected)
+            {
+                return None;
+            }
+            prefix
+        }
+        Some(_) => return None,
+        None => cmd,
+    };
+    if !cmd_base.eq_ignore_ascii_case("/new") {
+        return None;
+    }
+    Some(rest)
+}
+
+/// Parses `/createbot` or `/createbot@BotUsername` with optional suggested name and optional
+/// trailing suggested username (must start with an ASCII letter, end with `bot`, 5..=32 ASCII
+/// `[A-Za-z0-9_]`).
+pub fn parse_createbot_command(
+    text: &str,
+    bot_username: Option<&str>,
+) -> Option<(Option<String>, Option<String>)> {
+    let trimmed = text.trim();
+    let (cmd, rest) = match trimmed.find(char::is_whitespace) {
+        Some(idx) => (&trimmed[..idx], trimmed[idx..].trim()),
+        None => (trimmed, ""),
+    };
+    let cmd_base = match cmd.split_once('@') {
+        Some((prefix, bot)) if !bot.is_empty() => {
+            if let Some(expected) = bot_username.map(|u| u.trim().trim_start_matches('@'))
+                && !expected.is_empty()
+                && !bot.eq_ignore_ascii_case(expected)
+            {
+                return None;
+            }
+            prefix
+        }
+        Some(_) => return None,
+        None => cmd,
+    };
+    if !cmd_base.eq_ignore_ascii_case("/createbot") {
+        return None;
+    }
+    if rest.is_empty() {
+        return Some((None, None));
+    }
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    let last = tokens.last().copied().unwrap_or("");
+    let last_clean = last.trim_start_matches('@');
+    let is_bot_username = last_clean.len() >= 5
+        && last_clean.len() <= 32
+        && last_clean
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+        && last_clean.to_ascii_lowercase().ends_with("bot")
+        && last_clean
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if is_bot_username {
+        let name_part = tokens[..tokens.len() - 1].join(" ");
+        let suggested_name = (!name_part.is_empty()).then_some(name_part);
+        Some((suggested_name, Some(last_clean.to_owned())))
+    } else {
+        Some((Some(rest.to_owned()), None))
+    }
+}
+
 /// Escapes `<`, `>`, `&`, and `"` for Telegram HTML text and attribute values.
 pub fn escape_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -260,6 +341,41 @@ pub fn chunk_telegram_text(text: &str) -> Vec<String> {
     chunk_telegram_text_with_limit(text, TELEGRAM_CHUNK_CODE_POINTS)
 }
 
+/// Splits Markdown `text` so every chunk's rendered [`markdown_to_telegram_html`] output stays
+/// within [`TELEGRAM_HARD_MESSAGE_LIMIT`] (`4,096` Unicode scalar values), re-splitting any
+/// entity-heavy chunk (e.g. `<`/`>`/`&` inside code blocks) safely.
+pub fn chunk_telegram_html_safe(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut queue: std::collections::VecDeque<(String, usize)> = chunk_telegram_text(text)
+        .into_iter()
+        .map(|chunk| (chunk, TELEGRAM_CHUNK_CODE_POINTS))
+        .collect();
+    while let Some((chunk, budget)) = queue.pop_front() {
+        let cur_len = chunk.chars().count();
+        if markdown_to_telegram_html(&chunk).chars().count() <= TELEGRAM_HARD_MESSAGE_LIMIT
+            || cur_len <= 64
+        {
+            out.push(chunk);
+            continue;
+        }
+        let next_budget = cur_len
+            .min(budget)
+            .saturating_mul(3)
+            .saturating_div(4)
+            .min(cur_len.saturating_sub(1))
+            .max(64);
+        let parts = chunk_telegram_text_with_limit(&chunk, next_budget);
+        if parts.len() <= 1 || parts.iter().any(|p| p.chars().count() >= cur_len) {
+            out.push(chunk);
+            continue;
+        }
+        for part in parts.into_iter().rev() {
+            queue.push_front((part, next_budget));
+        }
+    }
+    out
+}
+
 /// Splits `text` into fence-aware chunks each containing at most `max_code_points` Unicode scalar
 /// values (`<= 4,096`). Empty text produces an empty `Vec`.
 pub fn chunk_telegram_text_with_limit(text: &str, max_code_points: usize) -> Vec<String> {
@@ -295,6 +411,19 @@ pub fn chunk_telegram_text_with_limit(text: &str, max_code_points: usize) -> Vec
             } else {
                 let closing = format!("\n{}", fence.marker());
                 let closing_cp = closing.chars().count();
+                if closing_cp >= limit / 2 {
+                    // Pathological oversized fence marker: fall back to a plain hard cut so the
+                    // loop always makes strict forward progress.
+                    let plain_cut = find_best_cut(&current, limit);
+                    if plain_cut == 0 {
+                        chunks.push(current);
+                        break;
+                    }
+                    let (h2, t2) = current.split_at(plain_cut);
+                    chunks.push(h2.to_owned());
+                    current = t2.strip_prefix('\n').unwrap_or(t2).to_owned();
+                    continue;
+                }
                 let tighter_budget = limit.saturating_sub(closing_cp).max(1);
                 let tighter_cut = find_best_cut(&current, tighter_budget);
                 let (h2, t2) = current.split_at(tighter_cut);
@@ -310,7 +439,12 @@ pub fn chunk_telegram_text_with_limit(text: &str, max_code_points: usize) -> Vec
                 if t2_trimmed.is_empty() || tighter_cut == 0 {
                     break;
                 }
-                current = format!("{next_prefix}{t2_trimmed}");
+                let next_current = format!("{next_prefix}{t2_trimmed}");
+                if next_current.chars().count() >= current.chars().count() {
+                    current = t2_trimmed.to_owned();
+                } else {
+                    current = next_current;
+                }
                 continue;
             }
             let tail_trimmed = tail_raw.strip_prefix('\n').unwrap_or(tail_raw);

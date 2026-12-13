@@ -1,8 +1,8 @@
 //! Review round 5: every structure of a hostile PDF is read in bounded time and memory (4 MiB inputs), in the Rust
 //! copy; apps/desktop/src/screen/PdfTextBounds.test.ts checks the TypeScript copy alike.
 
-use super::extract;
-use super::parse::{Doc, Pv};
+use super::parse::{Doc, MAX_WORK, Pv};
+use super::{PdfStatus, extract, extract_inner};
 use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(3);
@@ -193,9 +193,19 @@ fn pages_that_share_one_large_contents_array_of_references_leading_nowhere_stop_
         pages,
     ]
     .join("\n");
-    let (took, truncated) = timed(&pdf(&body));
-    assert!(took < LIMIT, "{took:?}");
-    assert!(truncated);
+    let (out, work, pages_visited) = extract_inner(&pdf(&body), false);
+    assert!(out.truncated);
+    assert_eq!(out.pages, 1_000);
+    assert_eq!(out.status, PdfStatus::NoText);
+    assert_eq!(
+        work,
+        MAX_WORK + 1,
+        "must stop immediately at MAX_WORK ({MAX_WORK}), spent {work}"
+    );
+    assert_eq!(
+        pages_visited, 10,
+        "must stop on page 10 of 1000 instead of walking all pages: {pages_visited}"
+    );
 }
 
 #[test]

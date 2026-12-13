@@ -7,6 +7,28 @@ struct SettleRuntime {
   let schedule: (Int64, @escaping () -> Void) -> (() -> Void)
   let bundleID: (Int32) -> String?
   let watch: (Int32, UInt32, @escaping () -> Bool) -> SettleWatch
+  let readStructuredText: (Int32) -> [String: Any]
+  let listMenubarShortcuts: (Int32) -> [String: Any]
+
+  init(
+    now: @escaping () -> Int64,
+    schedule: @escaping (Int64, @escaping () -> Void) -> (() -> Void),
+    bundleID: @escaping (Int32) -> String?,
+    watch: @escaping (Int32, UInt32, @escaping () -> Bool) -> SettleWatch,
+    readStructuredText: @escaping (Int32) -> [String: Any] = { _ in
+      nativeToolFailure("unsupported", "Structured text read is not wired in this runtime.")
+    },
+    listMenubarShortcuts: @escaping (Int32) -> [String: Any] = { _ in
+      nativeToolFailure("unsupported", "Menubar shortcuts listing is not wired in this runtime.")
+    }
+  ) {
+    self.now = now
+    self.schedule = schedule
+    self.bundleID = bundleID
+    self.watch = watch
+    self.readStructuredText = readStructuredText
+    self.listMenubarShortcuts = listMenubarShortcuts
+  }
 
   static let live = SettleRuntime(
     now: { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) },
@@ -19,7 +41,32 @@ struct SettleRuntime {
       return { timer.cancel() }
     },
     bundleID: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier },
-    watch: makeWindowSettleWatch)
+    watch: makeWindowSettleWatch,
+    readStructuredText: { pid in
+      switch AXStructuredTextReader.readFocused(pid: pid) {
+      case .success(let res):
+        var structured = res.toDictionary()
+        structured["pid"] = Int(pid)
+        return [
+          "content": [["type": "text", "text": res.text]],
+          "structuredContent": structured,
+        ]
+      case .failure(let err):
+        return nativeToolFailure(err.rawValue, "Structured text read refused (\(err.rawValue)).")
+      }
+    },
+    listMenubarShortcuts: { pid in
+      switch AXMenubarShortcuts.list(pid: pid) {
+      case .success(let items):
+        let rows = items.map { $0.toDictionary() }
+        return [
+          "content": [["type": "text", "text": "Listed \(items.count) menubar shortcuts."]],
+          "structuredContent": ["pid": Int(pid), "items": rows, "count": items.count],
+        ]
+      case .failure(let err):
+        return nativeToolFailure(err.rawValue, "Menubar shortcuts read refused (\(err.rawValue)).")
+      }
+    })
 }
 
 private struct McpIdentity {
@@ -121,6 +168,7 @@ final class McpNativeSession {
   private let driver: any McpWriting
   private let provider: any McpWriting
   private let manifest: NativeManifest?
+  private let flags: McpModeFlags
   private let runtime: SettleRuntime
   private let fail: (Int32, String) -> Void
   private var serial: UInt64 = 0
@@ -135,10 +183,11 @@ final class McpNativeSession {
   private var undelivered: [String: (request: SettleRequest, invalidated: Set<String>)] = [:]
   private let namespace = "goat-native-settle:"
 
-  init(driver: any McpWriting, provider: any McpWriting, manifest: NativeManifest?, runtime: SettleRuntime = .live,
+  init(driver: any McpWriting, provider: any McpWriting, manifest: NativeManifest?,
+       flags: McpModeFlags = .default, runtime: SettleRuntime = .live,
        fail: @escaping (Int32, String) -> Void) {
     self.driver = driver; self.provider = provider; self.manifest = manifest
-    self.runtime = runtime; self.fail = fail
+    self.flags = flags; self.runtime = runtime; self.fail = fail
   }
 
   private func perform(_ body: () throws -> [Action]) throws {
@@ -194,11 +243,19 @@ final class McpNativeSession {
     try perform {
       guard generation.isActive else { return [] }
       guard let object = McpObject(frame) else {
+        if flags.readOnly { throw McpFrameError.invalidObject }
         return [{ try self.driver.write(frame, live: { self.generation.isActive }) }]
+      }
+      if flags.readOnly && object.count("method") > 1 {
+        throw McpFrameError.invalidObject
       }
       guard let method = object.string("method") else {
         if let raw = object.raw("id"), McpIdentity(raw).text?.hasPrefix(namespace) == true { return [] }
         return [{ try self.driver.write(frame, live: { self.generation.isActive }) }]
+      }
+      if flags.readOnly && method == "tools/call" && object.raw("id") == nil {
+        // Never allow notification-form tools/call to bypass read-only enforcement.
+        return []
       }
       if method == "notifications/cancelled", let raw = object.object("params")?.raw("requestId") {
         let id = McpIdentity(raw)
@@ -226,6 +283,51 @@ final class McpNativeSession {
       else { throw McpFrameError.invalidObject }
       let params = object.object("params")
       let tool = method == "tools/call" ? params?.string("name") : nil
+      var canonicalMenuBarArgs: [String: Any]? = nil
+      if flags.readOnly && method == "tools/call" {
+        guard object.count("method") == 1,
+          object.count("params") == 1,
+          let params,
+          params.count("name") == 1,
+          params.count("arguments") <= 1,
+          let toolName = tool,
+          McpReadOnlyPolicy.isAllowed(toolName: toolName, rawArguments: params.raw("arguments"))
+        else {
+          return try refusal(
+            id, code: "read_only_mode",
+            message: "This MCP session is running in --read-only mode; mutating tools are refused.")
+        }
+        if toolName == "menu_bar_extras" {
+          guard
+            let cleanArgs = McpReadOnlyPolicy.sanitizedMenuBarExtrasArguments(
+              rawArguments: params.raw("arguments"))
+          else {
+            return try refusal(
+              id, code: "read_only_mode",
+              message: "This MCP session is running in --read-only mode; mutating tools are refused.")
+          }
+          canonicalMenuBarArgs = cleanArgs
+        }
+      }
+      if tool == readStructuredTextToolName || tool == listMenubarShortcutsToolName {
+        guard generation.isActive else { return [] }
+        guard object.count("id") == 1, object.count("method") == 1, object.count("params") == 1,
+          params?.count("name") == 1, params?.count("arguments") == 1,
+          let arguments = params?.raw("arguments"), let pid = singlePidArgument(arguments)
+        else {
+          return try refusal(id, code: "invalid_arguments", message: "Expected a single positive pid.")
+        }
+        guard let app = runtime.bundleID(pid), manifest?.permits(bundleID: app) == true else {
+          return try refusal(
+            id, code: "app_not_approved",
+            message: "The native AX read is outside this helper's approved app ceiling.")
+        }
+        let result =
+          tool == readStructuredTextToolName
+          ? runtime.readStructuredText(pid)
+          : runtime.listMenubarShortcuts(pid)
+        return [try answer(id, result: result)]
+      }
       if tool == windowSettleToolName {
         guard generation.isActive else { return [] }
         guard object.count("id") == 1, object.count("method") == 1, object.count("params") == 1,
@@ -243,6 +345,9 @@ final class McpNativeSession {
         return try effects(op, op.state.begin())
       }
       var outgoing = frame
+      if let cleanArgs = canonicalMenuBarArgs, let params {
+        outgoing = params.replacing("arguments", with: try mcpJSON(cleanArgs))
+      }
       var recovering = false
       if method == "tools/call" {
         guard active == nil, samples.isEmpty else {
@@ -271,6 +376,14 @@ final class McpNativeSession {
             recovering = true
           }
         }
+      }
+      if !recovering && method == "tools/call" && flags.compact && tool == "get_window_state",
+        let params,
+        let arguments = params.raw("arguments"),
+        var args = try? JSONSerialization.jsonObject(with: arguments) as? [String: Any]
+      {
+        McpCompactPolicy.applyToGetWindowStateArgs(&args)
+        outgoing = params.replacing("arguments", with: try mcpJSON(args))
       }
       var forwardedID = id
       if id.text?.hasPrefix(namespace) == true {
@@ -306,12 +419,30 @@ final class McpNativeSession {
       pendingBytes -= call.original.raw.count
       var outgoing = object.replacing("id", with: call.original.raw)
       if call.catalog, let tools = object.object("result")?.span("tools"), frame[tools.lowerBound] == 0x5b {
-        var insertion = try mcpJSON(windowSettleTool)
-        let content = frame[(tools.lowerBound + 1)..<(tools.upperBound - 1)]
-        if content.contains(where: { ![UInt8(0x20), 0x09, 0x0d, 0x0a].contains($0) }) { insertion.insert(0x2c, at: 0) }
-        // Replace the id first, then find the array again because its offsets may move.
-        guard let revised = McpObject(outgoing), let array = revised.object("result")?.span("tools") else { throw McpFrameError.invalidObject }
-        outgoing.insert(contentsOf: insertion, at: array.upperBound - 1)
+        if flags.readOnly,
+          let resultData = McpObject(outgoing)?.raw("result"),
+          var resultObj = try? JSONSerialization.jsonObject(with: resultData) as? [String: Any],
+          let existing = resultObj["tools"] as? [[String: Any]]
+        {
+          var filtered = existing.filter { entry in
+            guard let name = entry["name"] as? String else { return false }
+            return McpReadOnlyPolicy.isToolListedInReadOnly(name)
+          }
+          filtered.append(windowSettleTool)
+          filtered.append(readStructuredTextTool)
+          filtered.append(listMenubarShortcutsTool)
+          resultObj["tools"] = filtered
+          if let revised = McpObject(outgoing) {
+            outgoing = revised.replacing("result", with: try mcpJSON(resultObj))
+          }
+        } else {
+          var insertion = try mcpJSON(windowSettleTool)
+          let content = frame[(tools.lowerBound + 1)..<(tools.upperBound - 1)]
+          if content.contains(where: { ![UInt8(0x20), 0x09, 0x0d, 0x0a].contains($0) }) { insertion.insert(0x2c, at: 0) }
+          // Replace the id first, then find the array again because its offsets may move.
+          guard let revised = McpObject(outgoing), let array = revised.object("result")?.span("tools") else { throw McpFrameError.invalidObject }
+          outgoing.insert(contentsOf: insertion, at: array.upperBound - 1)
+        }
       }
       if call.recovery, let resultData = McpObject(outgoing)?.raw("result"),
         var result = try? JSONSerialization.jsonObject(with: resultData) as? [String: Any] {
