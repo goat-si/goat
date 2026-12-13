@@ -408,6 +408,12 @@ export interface Goat2DesktopBridge {
   /** A menu action, or a chord the desktop forwarded out of a focused web page (preload.cts onMenuAction). */
   onMenuAction?(listener: (action: string) => void): () => void;
   readonly preview?: import("../../desktop/src/preview/previewContracts.ts").DesktopPreviewBridge;
+  /** Unified point-to-point MessagePort RPC bridge exposed only to trusted desktop windows. */
+  readonly rpc?: {
+    call<T = unknown>(method: string, params?: unknown): Promise<T>;
+    subscribe(topic: string, listener: (payload: unknown) => void): () => void;
+    isConnected(): boolean;
+  };
   getAvailableEditors?(): Promise<DesktopAvailableEditorsSnapshot>;
   openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
   revealInFinder?(path: string): Promise<void>;

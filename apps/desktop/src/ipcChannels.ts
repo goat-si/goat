@@ -37,6 +37,7 @@ export const IPC_CHANNELS = Object.freeze({
   RENDERER_MEMORY_SAMPLE: "goat2:renderer-memory-sample",
   REVEAL_WINDOW: "goat2:reveal-window",
   REQUEST_COMPUTER_USE_PERMISSION: "goat2:request-computer-use-permission",
+  RPC_PORT: "goat2:rpc-port",
   SET_NOTIFICATION_BADGE: "goat2:set-notification-badge",
   SET_POWER_SAVE_BLOCK: "goat2:set-power-save-block",
   SET_SECRET_CAPTURE: "goat2:set-secret-capture",

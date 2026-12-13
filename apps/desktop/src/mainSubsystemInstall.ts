@@ -10,6 +10,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  MessageChannelMain,
   nativeImage,
   powerMonitor,
   session,
@@ -54,6 +55,8 @@ export interface DesktopSubsystemInstallDeps {
   readonly checkMacAccessibilityAccess: () => boolean;
   readonly livePermissionDockContents: () => Electron.WebContents[];
   readonly livePromptContents: () => Electron.WebContents[];
+  readonly reclaimRenderersOnPressure: (severity: "warning" | "critical") => Promise<number>;
+  readonly getAvailableEditors: () => Promise<unknown>;
   readonly dataDir: string;
 }
 
@@ -460,6 +463,64 @@ export function buildLateDesktopSubsystems(
     }
   };
   const forwardExtras = { downloads: browserDownloads };
+  const rpc = m.createMainMessagePortRpc({
+    trustedInvoke,
+    createChannel: () => new MessageChannelMain(),
+    log,
+  });
+  const idleHeapReclaim = m.createMainIdleHeapReclaim({
+    enabled: m.mainIdleHeapReclaimEnabled(process.env),
+    log,
+  });
+  const watchdog = m.createLowMemoryWatchdog({
+    enabled: m.lowMemoryWatchdogEnabled(process.env),
+    readAppWorkingSetBytes: () => {
+      try {
+        return app.getAppMetrics().reduce((sum, metric) => sum + (metric.memory?.workingSetSize ?? 0) * 1024, 0);
+      } catch {
+        return null;
+      }
+    },
+    reclaimMainHeap: (reason) => idleHeapReclaim.reclaimNow(reason),
+    reclaimRenderers: deps.reclaimRenderersOnPressure,
+    publishEvent: (event) => {
+      rpc.publish("memory:watchdog", event);
+    },
+    log,
+  });
+  rpc.registerMethod("memory.reclaimNow", () => idleHeapReclaim.reclaimNow("rpc"));
+  rpc.registerMethod("memory.reclaimStats", () => idleHeapReclaim.stats());
+  rpc.registerMethod("memory.watchdogStatus", () => watchdog.status());
+  rpc.registerMethod("memory.watchdogCheck", () => watchdog.evaluateNow("rpc"));
+  rpc.registerMethod("desktop.availableEditors", () => deps.getAvailableEditors());
+
+  const onWindowBlur = (): void => {
+    idleHeapReclaim.noteCandidate("window-blur");
+    void watchdog.evaluateNow("window-blur");
+  };
+  const onWindowFocus = (): void => {
+    idleHeapReclaim.noteActivity();
+  };
+  const onPowerResume = (): void => {
+    void watchdog.evaluateNow("power-resume");
+  };
+  app.on("browser-window-blur", onWindowBlur);
+  app.on("browser-window-focus", onWindowFocus);
+  powerMonitor.on("resume", onPowerResume);
+
+  const desktopRuntime = {
+    rpc,
+    idleHeapReclaim,
+    watchdog,
+    dispose() {
+      app.removeListener("browser-window-blur", onWindowBlur);
+      app.removeListener("browser-window-focus", onWindowFocus);
+      powerMonitor.removeListener("resume", onPowerResume);
+      watchdog.dispose();
+      idleHeapReclaim.dispose();
+      rpc.dispose();
+    },
+  };
   return {
     localPreviewProtocol,
     permissionDock,
@@ -469,6 +530,7 @@ export function buildLateDesktopSubsystems(
     previewIpc,
     forwardEvents,
     forwardExtras,
+    desktopRuntime,
   };
 }
 

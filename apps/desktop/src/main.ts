@@ -173,6 +173,7 @@ let permissionDock!: ReturnType<Subsystems["createBrowserPermissionDockBridge"]>
 let promptBridge!: ReturnType<Subsystems["createBrowserPromptBridge"]>;
 let browserDownloads!: ReturnType<Subsystems["createBrowserDownloadManager"]>;
 let browserSessions!: ReturnType<typeof lazy.createBrowserSessionManager<Electron.Session>>;
+let desktopRuntime: ReturnType<Subsystems["buildLateDesktopSubsystems"]>["desktopRuntime"] | undefined;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // An app opened over SSH on macOS (`open -a` from an SSH login) still runs in the local GUI session:
@@ -703,10 +704,12 @@ const trustedInvoke = createTrustedInvoke({
 });
 // Perf-R1: idle memory reclaim of app windows, fed only by trusted top frames (window/idleMemoryReclaimWindow.ts).
 const idleReclaim = createIdleMemoryReclaim<Electron.IpcMainEvent>({ enabled: idleReclaimEnabled(process.env), log, trusted: trustedInvoke,
-  sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request) });
+  sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request),
+  onFullReclaim: () => desktopRuntime?.idleHeapReclaim.noteCandidate("renderer-reclaimed") });
 ipcMain.on(IPC_CHANNELS.RENDERER_ACTIVITY, (event, payload: unknown) => idleReclaim.activity(event, payload));
 ipcMain.on(IPC_CHANNELS.BENCH_RENDERER, (event, payload: unknown) => bench?.report(event, payload, trustedInvoke));
 ipcMain.on(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, (event, payload: unknown) => idleReclaim.sample(event, payload));
+ipcMain.on(IPC_CHANNELS.RPC_PORT, (event) => desktopRuntime?.rpc.handlePortRequest(event));
 const mainIpc = createMainIpcHandlers({
   trustedInvoke,
   log,
@@ -760,26 +763,13 @@ const checkMacAccessibilityAccess = (): boolean =>
   process.platform === "darwin" && systemPreferences.isTrustedAccessibilityClient(false);
 function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
   return {
-    log,
-    backgroundThrottling,
-    hostEnv,
-    powerGuard,
-    supervisor,
-    mainWindow,
-    getPromptBridge: () => promptBridge,
-    // Browser 4.1: undefined until the late subsystems install (the preview manager is built before them).
-    getBrowserSessions: () => browserSessions,
-    getBrowserDownloads: () => browserDownloads,
-    syncTrayComputerUseFromSafety,
-    isDevChannel: IS_DEV_CHANNEL,
-    channel: CHANNEL,
-    trustedInvoke,
-    liveAppWindows,
-    isAppUrl,
-    activateTrayWindow,
-    checkMacAccessibilityAccess,
-    livePermissionDockContents: () => mainIpc.livePermissionDockContents(),
-    livePromptContents: () => mainIpc.livePromptContents(),
+    log, backgroundThrottling, hostEnv, powerGuard, supervisor, mainWindow,
+    getPromptBridge: () => promptBridge, getBrowserSessions: () => browserSessions, getBrowserDownloads: () => browserDownloads,
+    syncTrayComputerUseFromSafety, isDevChannel: IS_DEV_CHANNEL, channel: CHANNEL,
+    trustedInvoke, liveAppWindows, isAppUrl, activateTrayWindow, checkMacAccessibilityAccess,
+    livePermissionDockContents: () => mainIpc.livePermissionDockContents(), livePromptContents: () => mainIpc.livePromptContents(),
+    reclaimRenderersOnPressure: (severity) => idleReclaim.reclaimOnMemoryPressure(severity),
+    getAvailableEditors: () => externalLauncher.getAvailableEditors(),
     dataDir: DATA_DIR,
   };
 }
@@ -811,6 +801,7 @@ function installSubsystems(m: Subsystems): void {
   promptBridge = late.promptBridge;
   browserDownloads = late.browserDownloads;
   browserSessions = late.browserSessions;
+  desktopRuntime = late.desktopRuntime;
   installPreviewIpc(late.previewIpc);
   installPreviewEventForwarding(previewManager, late.forwardEvents, late.forwardExtras);
   subsystemsInstalled = true;
@@ -958,6 +949,7 @@ const mainQuit = createMainQuit({
   macSnapShot: () => macSnapShotIpc,
   localPreview: () => localPreviewProtocol,
   previewManager: () => previewManager,
+  desktopRuntime: () => desktopRuntime,
 });
 mainQuit.registerBeforeQuit();
 app.on("will-quit", (event) => {

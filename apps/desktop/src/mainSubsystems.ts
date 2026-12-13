@@ -62,3 +62,6 @@ export {
   buildLateDesktopSubsystems,
   type DesktopSubsystemInstallDeps,
 } from "./mainSubsystemInstall.ts";
+export { createMainMessagePortRpc } from "./rpc/mainMessagePortRpc.ts";
+export { createMainIdleHeapReclaim, mainIdleHeapReclaimEnabled } from "./runtime/idleHeapReclaim.ts";
+export { createLowMemoryWatchdog, lowMemoryWatchdogEnabled } from "./runtime/lowMemoryWatchdog.ts";

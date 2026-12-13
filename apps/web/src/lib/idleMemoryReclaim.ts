@@ -35,6 +35,7 @@ const reclaimers = new Set<IdleReclaimer>();
 let busy = false;
 let queued: IdleReclaimCandidate | null = null;
 let listening = false;
+let rpcListening = false;
 
 function runPass(): void {
   const reason = queued;
@@ -55,12 +56,30 @@ function runPass(): void {
 }
 
 function listen(): void {
-  if (listening || typeof window === "undefined" || typeof document === "undefined") return;
-  listening = true;
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") noteIdleReclaimCandidate("window-hidden");
-  });
-  window.addEventListener("blur", () => noteIdleReclaimCandidate("window-blur"));
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  if (!listening) {
+    listening = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") noteIdleReclaimCandidate("window-hidden");
+    });
+    window.addEventListener("blur", () => noteIdleReclaimCandidate("window-blur"));
+  }
+  if (!rpcListening && typeof window.goat2Desktop?.rpc?.subscribe === "function") {
+    rpcListening = true;
+    // H-23: subscribe to desktop low-memory watchdog pushes over the unified MessagePort RPC bridge.
+    window.goat2Desktop.rpc.subscribe("memory:watchdog", (payload) => {
+      const severity =
+        typeof payload === "object" && payload !== null && "severity" in payload
+          ? (payload as { readonly severity?: unknown }).severity
+          : undefined;
+      if (severity === "critical") {
+        queued = "memory-watchdog";
+        runPass();
+      } else {
+        noteIdleReclaimCandidate("memory-watchdog");
+      }
+    });
+  }
 }
 
 /** Runs `reclaimer` on every pass until the returned function unregisters it. */

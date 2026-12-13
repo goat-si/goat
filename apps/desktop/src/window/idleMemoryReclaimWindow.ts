@@ -64,6 +64,8 @@ export interface IdleMemoryReclaimOptions<E extends ReclaimIpcEvent> {
   readonly trusted: (event: E) => boolean;
   /** Sends goat2:renderer-memory-probe to the window's page. */
   readonly sendProbe: (contents: ReclaimWebContentsLike, request: ReclaimProbeRequest) => void;
+  /** Optional hook fired after a renderer completes a full reclaim pass (coordinates main V8 reclaim). */
+  readonly onFullReclaim?: () => void;
   readonly clock?: IdleReclaimClock;
 }
 
@@ -73,6 +75,8 @@ export interface IdleMemoryReclaim<E extends ReclaimIpcEvent> {
   activity(event: E, payload: unknown): void;
   /** goat2:renderer-memory-sample */
   sample(event: E, payload: unknown): void;
+  /** Immediate pressure-driven reclaim across all live attached windows (H-23 watchdog). */
+  reclaimOnMemoryPressure(severity: "warning" | "critical"): Promise<number>;
   reclaimerFor(contents: unknown): IdleMemoryReclaimer | null;
 }
 
@@ -183,6 +187,7 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
           onOutcome: (outcome) => {
             const line = describeOutcome(outcome);
             if (line !== null) options.log(line);
+            if (outcome.kind === "full") options.onFullReclaim?.();
           },
           onError: (error) => options.log("idle reclaim failed: " + String(error)),
         }),
@@ -211,6 +216,19 @@ export function createIdleMemoryReclaim<E extends ReclaimIpcEvent>(options: Idle
       if (entry === null || typeof payload !== "object" || payload === null) return;
       const settle = entry.pending.get((payload as { readonly id?: unknown }).id as number);
       settle?.(parseMemorySample(payload));
+    },
+    async reclaimOnMemoryPressure(severity) {
+      if (!options.enabled) return 0;
+      let count = 0;
+      for (const entry of [...entries.values()]) {
+        if (entry.contents.isDestroyed()) continue;
+        await probe(entry, "clear-web-cache");
+        if (severity === "critical") {
+          await collectGarbage(entry.contents);
+        }
+        count += 1;
+      }
+      return count;
     },
     reclaimerFor: (contents) => entries.get(contents)?.reclaimer ?? null,
   };
