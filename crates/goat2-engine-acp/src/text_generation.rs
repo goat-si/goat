@@ -92,16 +92,38 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// Port of v1 `extractJsonObject` (`packages/shared/src/schemaJson.ts:187-233`).
+/// Port of v1 `extractJsonObject` (`packages/shared/src/schemaJson.ts:187-233`), hardened to:
+/// 1. Return the full trimmed response immediately when it already parses as a JSON object (so a
+///    markdown fence embedded inside a JSON string field is never misread as an outer wrapper).
+/// 2. Next inspect fenced code blocks (` ```json ` / ` ``` `) and return the first valid JSON object.
+/// 3. Finally scan top-level balanced `{...}` spans (skipping braces inside prose like `{ok}`) and
+///    return the first valid JSON object.
 pub(crate) fn extract_json_object(raw: &str) -> &str {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return trimmed;
     }
+    if trimmed.starts_with('{')
+        && matches!(serde_json::from_str::<Value>(trimmed), Ok(Value::Object(_)))
+    {
+        return trimmed;
+    }
+    if let Some(fenced) = extract_fenced_json_object(trimmed) {
+        return fenced;
+    }
+    if let Some(scanned) = scan_first_valid_json_object(trimmed) {
+        return scanned;
+    }
     let Some(start) = trimmed.find('{') else {
         return trimmed;
     };
-    let slice = &trimmed[start..];
+    balanced_brace_span(&trimmed[start..]).unwrap_or(&trimmed[start..])
+}
+
+fn balanced_brace_span(slice: &str) -> Option<&str> {
+    if !slice.starts_with('{') {
+        return None;
+    }
     let mut depth = 0usize;
     let mut in_string = false;
     let mut escaping = false;
@@ -122,13 +144,55 @@ pub(crate) fn extract_json_object(raw: &str) -> &str {
             '}' => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    return &slice[..=idx];
+                    return Some(&slice[..=idx]);
                 }
             }
             _ => {}
         }
     }
-    slice
+    None
+}
+
+fn extract_fenced_json_object(trimmed: &str) -> Option<&str> {
+    let mut cursor = 0usize;
+    while let Some(rel_open) = trimmed[cursor..].find("```") {
+        let open_idx = cursor + rel_open;
+        let after_ticks = open_idx + 3;
+        let Some(nl_rel) = trimmed[after_ticks..].find('\n') else {
+            break;
+        };
+        let body_start = after_ticks + nl_rel + 1;
+        let Some(close_rel) = trimmed[body_start..].find("```") else {
+            break;
+        };
+        let body = trimmed[body_start..body_start + close_rel].trim();
+        if body.starts_with('{')
+            && matches!(serde_json::from_str::<Value>(body), Ok(Value::Object(_)))
+        {
+            return Some(body);
+        }
+        if let Some(inner) = scan_first_valid_json_object(body) {
+            return Some(inner);
+        }
+        cursor = body_start + close_rel + 3;
+    }
+    None
+}
+
+fn scan_first_valid_json_object(text: &str) -> Option<&str> {
+    let mut offset = 0usize;
+    while let Some(rel) = text[offset..].find('{') {
+        let start = offset + rel;
+        if let Some(span) = balanced_brace_span(&text[start..]) {
+            if matches!(serde_json::from_str::<Value>(span), Ok(Value::Object(_))) {
+                return Some(span);
+            }
+            offset = start + 1;
+        } else {
+            break;
+        }
+    }
+    None
 }
 
 fn provider_label(driver: &str) -> &'static str {
@@ -231,7 +295,8 @@ async fn run(
     let mut guard = KillOnDrop::new(started.session);
     let mut events = started.events;
 
-    let prompt_text = factory.flavor().text_generation_prompt(request.prompt);
+    let prompt_with_schema = format_prompt_with_schema(&request.prompt, &request.output_schema);
+    let prompt_text = factory.flavor().text_generation_prompt(prompt_with_schema);
 
     let turn_result = guard
         .session()
@@ -408,6 +473,18 @@ fn classify_start_error(err: EngineError, label: &'static str) -> EngineError {
     }
 }
 
+fn format_prompt_with_schema(prompt: &str, output_schema: &Value) -> String {
+    if output_schema.as_object().is_some_and(|obj| !obj.is_empty())
+        && let Ok(schema_json) = serde_json::to_string(output_schema)
+    {
+        format!(
+            "{prompt}\n\nRequired JSON output schema (return ONLY a single valid JSON object conforming to this schema, with no extra keys):\n{schema_json}"
+        )
+    } else {
+        prompt.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +497,40 @@ mod tests {
             ),
             r#"{"title":"ACP {ok}","needsRefinement":false}"#
         );
+
+        // Raw JSON object whose string field contains a markdown ```json``` fence MUST return
+        // the outer JSON object intact, not the inner fence!
+        let raw_with_embedded_fence = r##"{"files":[{"path":"playbooks/a.md","proposed_content":"# Guide\n```json\n{\"inner\":1}\n```\n"}]}"##;
+        let extracted = extract_json_object(raw_with_embedded_fence);
+        let parsed: Value = serde_json::from_str(extracted).expect("outer JSON parses");
+        assert!(
+            parsed.get("files").is_some(),
+            "must keep outer object: {parsed}"
+        );
+
+        // Prose with an invalid `{brace}` noise before a valid fenced JSON block still extracts the block.
+        let prose_then_fence =
+            "I checked {some note} and produced:\n```json\n{\"files\":[]}\n```\nDone.";
+        assert_eq!(extract_json_object(prose_then_fence), r#"{"files":[]}"#);
+
+        // Prose followed by a bare JSON object (no fence) extracts the balanced JSON object.
+        let prose_then_bare = "Here is the output ({not json}):\n{\"files\":[{\"path\":\"USER.md\",\"proposed_content\":\"# User\"}]}";
+        let parsed_bare: Value =
+            serde_json::from_str(extract_json_object(prose_then_bare)).expect("bare JSON parses");
+        assert_eq!(parsed_bare["files"][0]["path"], "USER.md");
+    }
+
+    #[test]
+    fn prompt_embeds_output_schema_when_provided() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "required": ["files"]
+        });
+        let prompt = format_prompt_with_schema("Consolidate memory.", &schema);
+        assert!(prompt.contains("\"required\""));
+        assert!(prompt.contains("\"files\""));
+
+        let empty = format_prompt_with_schema("Plain prompt.", &serde_json::json!({}));
+        assert_eq!(empty, "Plain prompt.");
     }
 }

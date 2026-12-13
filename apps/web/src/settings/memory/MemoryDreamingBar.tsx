@@ -13,6 +13,7 @@ export interface MemoryDreamingBarProps {
   readonly disabled: boolean;
   readonly dreaming: boolean;
   readonly dreamNotice: string | null;
+  readonly dreamError?: string | null | undefined;
   readonly onUpdateDreamModel: (next: MemoryDreamModelConfig) => void;
   readonly onDreamNow: () => void;
   readonly onCancelDream: () => void;
@@ -42,9 +43,23 @@ function toDreamModelSelection(value: {
   };
 }
 
-function formatFallbackReason(reason: string, webT: ReturnType<typeof useWebT>): string {
+export function isNonBenignDreamFallback(reason: string | null | undefined): reason is string {
+  if (!reason) return false;
+  return (
+    reason !== "policy_deterministic_only" &&
+    reason !== "deterministic_only_selected" &&
+    reason !== "pressure_dream_tier0_only" &&
+    reason !== "no_clean_episodic_signal"
+  );
+}
+
+export function formatDreamFallbackReason(
+  reason: string,
+  webT: ReturnType<typeof useWebT>,
+): string {
   switch (reason) {
     case "policy_deterministic_only":
+    case "deterministic_only_selected":
       return webT("settings.memory.dreamBar.fallbackDeterministicOnly");
     case "no_authenticated_ready_provider":
       return webT("settings.memory.dreamBar.fallbackNoReadyProvider");
@@ -66,6 +81,8 @@ function formatFallbackReason(reason: string, webT: ReturnType<typeof useWebT>):
       return webT("settings.memory.dreamBar.fallbackAgenticTimeout");
     case "no_clean_episodic_signal":
       return webT("settings.memory.dreamBar.fallbackNoCleanSignal");
+    case "policy_violation:semantic_output_schema_mismatch":
+      return webT("settings.memory.dreamBar.fallbackSchemaMismatch");
     default:
       if (reason.startsWith("model_failure:")) {
         return webT("settings.memory.dreamBar.fallbackModelFailure");
@@ -77,12 +94,55 @@ function formatFallbackReason(reason: string, webT: ReturnType<typeof useWebT>):
   }
 }
 
+function formatActiveDreamStage(
+  stage: string | null,
+  resolvedDisplay: string | null,
+  isDeterministicOnly: boolean,
+  webT: ReturnType<typeof useWebT>,
+): string {
+  const normalized = stage?.trim().toLowerCase() ?? "";
+  switch (normalized) {
+    case "collect":
+      return webT("settings.memory.dreamBar.stageCollect");
+    case "consolidate":
+      return !isDeterministicOnly && resolvedDisplay
+        ? webT("settings.memory.dreamBar.stageConsolidateWithModel", { model: resolvedDisplay })
+        : webT("settings.memory.dreamBar.stageConsolidate");
+    case "gate":
+      return webT("settings.memory.dreamBar.stageGate");
+    case "commit":
+      return webT("settings.memory.dreamBar.stageCommit");
+    default:
+      return webT("settings.memory.dreamBar.stageStarting");
+  }
+}
+
+function SpinnerGlyph() {
+  return (
+    <svg
+      className="memory-dream-spinner"
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" opacity="0.22" />
+      <path d="M21 12a9 9 0 0 0-9-9" />
+    </svg>
+  );
+}
+
 export function MemoryDreamingBar({
   detail,
   remoteMachine = null,
   disabled,
   dreaming,
   dreamNotice,
+  dreamError = null,
   onUpdateDreamModel,
   onDreamNow,
   onCancelDream,
@@ -91,7 +151,7 @@ export function MemoryDreamingBar({
   const mode = detail.dreamModel.mode;
   const isAgentic = detail.dreamResolvedMode === "agentic";
   const isDeterministicOnly = mode === "deterministic_only";
-  const showCancel = dreaming || detail.dreamStage !== null;
+  const isRunning = dreaming || detail.dreamStage !== null;
 
   const chipSelection: ModelSelection | null =
     mode === "pinned" && detail.dreamModel.selection
@@ -105,17 +165,46 @@ export function MemoryDreamingBar({
       ? `${detail.dreamModel.selection.instanceId}/${detail.dreamModel.selection.model}`
       : detail.dreamResolvedModel;
 
-  const dotColor = isAgentic
-    ? "var(--goat2-status-ready, #1F9D55)"
-    : isDeterministicOnly
-      ? MUTED
-      : detail.dreamFallbackReason
-        ? "var(--goat2-status-warn, #C27A0E)"
-        : MUTED;
+  const lastRunFailed = detail.dreamLastRunTier === "failed";
+  const hasNonBenignFallback = isNonBenignDreamFallback(detail.dreamFallbackReason);
+  const lastRunFellBack =
+    !isDeterministicOnly &&
+    ((detail.dreamLastRunTier === "deterministic" && hasNonBenignFallback) ||
+      (!isAgentic && hasNonBenignFallback));
 
-  const modeBadgeLabel = isAgentic
-    ? webT("settings.memory.dreamBar.modeAgentic")
-    : webT("settings.memory.dreamBar.modeDeterministic");
+  const badgeState: "running" | "failed" | "fallback" | "agentic" | "deterministic" = isRunning
+    ? "running"
+    : lastRunFailed
+      ? "failed"
+      : lastRunFellBack
+        ? "fallback"
+        : isAgentic
+          ? "agentic"
+          : "deterministic";
+
+  const activeStageLabel = isRunning
+    ? formatActiveDreamStage(detail.dreamStage, resolvedDisplay, isDeterministicOnly, webT)
+    : null;
+
+  const dotColor =
+    badgeState === "agentic"
+      ? "var(--goat2-status-ready, #1F9D55)"
+      : badgeState === "failed"
+        ? "var(--goat2-danger, #D83A3A)"
+        : badgeState === "fallback"
+          ? "var(--goat2-status-warn, #C27A0E)"
+          : MUTED;
+
+  const modeBadgeLabel =
+    badgeState === "running"
+      ? webT("settings.memory.config.dreamRunning")
+      : badgeState === "failed"
+        ? webT("settings.memory.dreamBar.modeFailed")
+        : badgeState === "fallback"
+          ? webT("settings.memory.dreamBar.modeFallback")
+          : badgeState === "agentic"
+            ? webT("settings.memory.dreamBar.modeAgentic")
+            : webT("settings.memory.dreamBar.modeDeterministic");
 
   const statusLine = isDeterministicOnly
     ? webT("settings.memory.dreamBar.deterministicSummary")
@@ -124,27 +213,28 @@ export function MemoryDreamingBar({
       : resolvedDisplay
         ? webT("settings.memory.dreamBar.autoResolvedSummary", { model: resolvedDisplay })
         : webT("settings.memory.dreamBar.autoFallbackSummary", {
-            reason: formatFallbackReason(
+            reason: formatDreamFallbackReason(
               detail.dreamFallbackReason ?? "no_authenticated_ready_provider",
               webT,
             ),
           });
 
+  const lastRunTierLabel =
+    detail.dreamLastRunTier === "agentic"
+      ? webT("settings.memory.dreamBar.modeAgentic")
+      : detail.dreamLastRunTier === "failed"
+        ? webT("settings.memory.dreamBar.modeFailed")
+        : webT("settings.memory.dreamBar.modeDeterministic");
+
   const lastRunLabel =
     detail.dreamLastRunTier && detail.dreamLastRunModel
       ? webT("settings.memory.dreamBar.lastRunWithModel", {
-          tier:
-            detail.dreamLastRunTier === "agentic"
-              ? webT("settings.memory.dreamBar.modeAgentic")
-              : webT("settings.memory.dreamBar.modeDeterministic"),
+          tier: lastRunTierLabel,
           model: detail.dreamLastRunModel,
         })
       : detail.dreamLastRunTier
         ? webT("settings.memory.dreamBar.lastRunTierOnly", {
-            tier:
-              detail.dreamLastRunTier === "agentic"
-                ? webT("settings.memory.dreamBar.modeAgentic")
-                : webT("settings.memory.dreamBar.modeDeterministic"),
+            tier: lastRunTierLabel,
           })
         : null;
 
@@ -170,6 +260,7 @@ export function MemoryDreamingBar({
       data-memory-dream-bar=""
       data-memory-dream-mode={mode}
       data-memory-dream-resolved-mode={detail.dreamResolvedMode ?? "deterministic"}
+      data-memory-dream-badge-state={badgeState}
       style={{
         backgroundColor: "var(--goat2-surface, #FFFFFF)",
         border: "1px solid var(--goat2-border, #ECECEC)",
@@ -206,16 +297,20 @@ export function MemoryDreamingBar({
                 whiteSpace: "nowrap",
               }}
             >
-              <span
-                aria-hidden="true"
-                style={{
-                  width: 6,
-                  height: 6,
-                  borderRadius: "50%",
-                  backgroundColor: dotColor,
-                  flexShrink: 0,
-                }}
-              />
+              {badgeState === "running" ? (
+                <SpinnerGlyph />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: "50%",
+                    backgroundColor: dotColor,
+                    flexShrink: 0,
+                  }}
+                />
+              )}
               {modeBadgeLabel}
             </span>
           </div>
@@ -237,11 +332,20 @@ export function MemoryDreamingBar({
               }
             >
               <span>{statusLine}</span>
-              {detail.dreamFallbackReason && !isDeterministicOnly && resolvedDisplay ? (
+              {hasNonBenignFallback && !isDeterministicOnly && resolvedDisplay && detail.dreamFallbackReason ? (
                 <>
                   <span aria-hidden="true" style={text(12, FAINT)}>·</span>
-                  <span style={text(12, "var(--goat2-status-warn, #C27A0E)")}>
-                    {formatFallbackReason(detail.dreamFallbackReason, webT)}
+                  <span
+                    data-memory-dream-fallback-reason=""
+                    style={text(
+                      12,
+                      lastRunFailed
+                        ? "var(--goat2-danger, #D83A3A)"
+                        : "var(--goat2-status-warn, #C27A0E)",
+                      500,
+                    )}
+                  >
+                    {formatDreamFallbackReason(detail.dreamFallbackReason, webT)}
                   </span>
                 </>
               ) : null}
@@ -357,7 +461,7 @@ export function MemoryDreamingBar({
 
           <button
             type="button"
-            disabled={dreaming || disabled || !detail.hasV2Fields}
+            disabled={isRunning || disabled || !detail.hasV2Fields}
             data-memory-dream-bar-run=""
             onClick={onDreamNow}
             style={{
@@ -366,23 +470,25 @@ export function MemoryDreamingBar({
               display: "inline-flex",
               alignItems: "center",
               justifyContent: "center",
+              gap: 6,
               height: 28,
               paddingInline: 12,
               borderRadius: 8,
-              cursor: dreaming || disabled || !detail.hasV2Fields ? "default" : "pointer",
-              opacity: dreaming || disabled || !detail.hasV2Fields ? 0.5 : 1,
+              cursor: isRunning || disabled || !detail.hasV2Fields ? "default" : "pointer",
+              opacity: isRunning || disabled || !detail.hasV2Fields ? 0.5 : 1,
               backgroundColor: "var(--goat2-surface, #FFFFFF)",
               boxShadow: "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset",
               ...text(12, INK, 500),
               whiteSpace: "nowrap",
             }}
           >
-            {dreaming
+            {isRunning ? <SpinnerGlyph /> : null}
+            {isRunning
               ? webT("settings.memory.config.dreamRunning")
               : webT("settings.memory.config.dreamNow")}
           </button>
 
-          {showCancel ? (
+          {isRunning ? (
             <button
               type="button"
               disabled={disabled}
@@ -410,6 +516,44 @@ export function MemoryDreamingBar({
           ) : null}
         </div>
       </div>
+
+      {activeStageLabel ? (
+        <div
+          role="status"
+          aria-live="polite"
+          data-memory-dream-live-progress=""
+          data-memory-dream-stage={detail.dreamStage ?? "starting"}
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "7px 10px",
+            borderRadius: 8,
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            border: "1px solid var(--goat2-border, #ECECEC)",
+            ...text(12, INK, 500),
+          }}
+        >
+          <SpinnerGlyph />
+          <span>{activeStageLabel}</span>
+        </div>
+      ) : null}
+
+      {dreamError ? (
+        <div
+          role="alert"
+          data-memory-dream-bar-error=""
+          style={{
+            padding: "7px 10px",
+            borderRadius: 8,
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            border: "1px solid var(--goat2-danger, #D83A3A)",
+            ...text(12, "var(--goat2-danger, #D83A3A)", 500),
+          }}
+        >
+          {dreamError}
+        </div>
+      ) : null}
 
       {dreamNotice ? (
         <div role="status" data-memory-dream-bar-notice="" style={text(12, MUTED)}>

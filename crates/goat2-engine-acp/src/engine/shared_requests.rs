@@ -362,24 +362,28 @@ impl Shared {
         // lock: a refusal is recorded in the critical section that decided it (STEER-01).
         let (step, recorded) = {
             let mut state = self.state.lock().expect("state");
+            let extra_goat_tools = self.strict_mcp_only_tools.as_deref().unwrap_or(&[]);
             let call_id = text_field(&tool_call, "toolCallId");
-            let permission = approval_identity::claim_of_payload(&tool_call, |tool| {
-                self.flavor.normalize_tool_call(tool)
-            });
+            let permission = approval_identity::claim_of_payload_with_extra_goat_tools(
+                &tool_call,
+                extra_goat_tools,
+                |tool| self.flavor.normalize_tool_call(tool),
+            );
             let record = call_id
                 .as_deref()
                 .and_then(|id| state.call_records.view(&call_session, id));
             let tracked = match (&call_id, state.turn.as_ref()) {
-                (Some(id), Some(turn)) if root_session => {
-                    turn.projector.tool(id).map(approval_identity::claim_of)
-                }
+                (Some(id), Some(turn)) if root_session => turn.projector.tool(id).map(|t| {
+                    approval_identity::claim_of_with_extra_goat_tools(t, extra_goat_tools)
+                }),
                 _ => None,
             };
-            let resolution = approval_identity::resolve(
+            let resolution = approval_identity::resolve_with_extra_goat_tools(
                 call_id.as_deref(),
                 &permission,
                 record.as_ref(),
                 tracked.as_ref(),
+                extra_goat_tools,
             );
             let recorded = record.is_some();
             let step = match resolution {

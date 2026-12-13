@@ -3331,9 +3331,24 @@ async fn model_unpinned_3tier_zero_providers_consent_fallback_and_unsafe_proposa
     svc.dream_engine().set_provider_pool(pool.clone());
 
     let consent_store = svc.dream_engine().model_consent_store();
-    let resolved_unconsented = resolve_dream_model(
+    // Connected providers are authorized by default; revoking drops cleanly to Tier 0.
+    let resolved_default = resolve_dream_model(
         &DreamModelPolicy::Auto,
         &consent_store.load().unwrap(),
+        &pool.list_candidates(),
+        pool.active_provider_hint().as_ref(),
+    );
+    assert!(matches!(
+        resolved_default.tier,
+        DreamExecutionTier::Tier1AutoProvider { .. }
+    ));
+
+    let revoked_before_grant = consent_store
+        .revoke_provider_egress("primary-inst")
+        .unwrap();
+    let resolved_unconsented = resolve_dream_model(
+        &DreamModelPolicy::Auto,
+        &revoked_before_grant,
         &pool.list_candidates(),
         pool.active_provider_hint().as_ref(),
     );

@@ -461,8 +461,8 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<MemoryDreamModelConfig>", optional)]
     pub memory_dream_model: MemoryDreamModelConfig,
-    /// Provider instance IDs explicitly authorized by a person to receive sanitized memory pages
-    /// for Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).
+    /// Provider instance IDs / opt-out rules (`!<id>`, `!*`) for Tier 1 / Tier 2 LLM dreaming
+    /// consolidation (default empty = connected authenticated ready providers authorized by default).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub memory_dream_authorized_providers: Vec<String>,
@@ -808,7 +808,10 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_dream_require_l1_approval: bool,
         #[serde(default)]
         memory_dream_model: MemoryDreamModelConfig,
-        #[serde(default)]
+        #[serde(
+            default,
+            deserialize_with = "dream_authorized_providers::deserialize_file"
+        )]
         memory_dream_authorized_providers: Vec<String>,
         #[serde(default = "default_true")]
         memory_semantic_enabled: bool,
@@ -967,6 +970,79 @@ pub mod provider_order {
     }
 }
 
+/// [HostSettings::memory_dream_authorized_providers]: positive provider instance ids (`codex`),
+/// per-provider opt-outs (`!codex`), or the wildcard opt-out-all marker (`!*`).
+pub mod dream_authorized_providers {
+    use serde::{Deserialize, Deserializer, de};
+
+    fn is_instance_id(id: &str) -> bool {
+        let mut chars = id.chars();
+        id.len() <= 64
+            && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    }
+
+    pub fn is_valid_entry(entry: &str) -> bool {
+        if entry == "!*" {
+            return true;
+        }
+        if let Some(rest) = entry.strip_prefix('!') {
+            return is_instance_id(rest);
+        }
+        is_instance_id(entry)
+    }
+
+    /// Validates and deduplicates at most [super::MAX_PROVIDER_ORDER] entries (`<id>`, `!<id>`, `!*`).
+    pub fn clean(ids: Vec<String>) -> Result<Vec<String>, &'static str> {
+        if ids.len() > super::MAX_PROVIDER_ORDER {
+            return Err("dream authorized providers lists more than 128 entries");
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::with_capacity(ids.len());
+        for raw in ids {
+            let trimmed = raw.trim();
+            if !is_valid_entry(trimmed) {
+                return Err("dream authorized providers holds an invalid provider entry");
+            }
+            if seen.insert(trimmed.to_owned()) {
+                out.push(trimmed.to_owned());
+            }
+        }
+        Ok(out)
+    }
+
+    /// For `ClientFrame::UpdateSettings`: absent stays absent, null is refused.
+    pub fn deserialize_present_boxed<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Box<Vec<String>>>, D::Error> {
+        clean(Vec::<String>::deserialize(d)?)
+            .map(|v| Some(Box::new(v)))
+            .map_err(de::Error::custom)
+    }
+
+    /// For `settings.json`: drops invalid/duplicate entries and caps length so hand-edited files load.
+    pub fn keep_valid(ids: Vec<String>) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for raw in ids {
+            if out.len() == super::MAX_PROVIDER_ORDER {
+                break;
+            }
+            let trimmed = raw.trim();
+            if is_valid_entry(trimmed) && seen.insert(trimmed.to_owned()) {
+                out.push(trimmed.to_owned());
+            }
+        }
+        out
+    }
+
+    pub(crate) fn deserialize_file<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<String>, D::Error> {
+        Vec::<String>::deserialize(d).map(keep_valid)
+    }
+}
+
 mod host_settings_file_version {
     use serde::{Deserialize, Deserializer, Serializer, de, ser};
     pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
@@ -1055,5 +1131,39 @@ mod tests {
         assert_eq!(encoded, r#"{"blockSensitiveApps":true}"#);
         let decoded: DeviceSettings = serde_json::from_str(&encoded).expect("deserialize");
         assert_eq!(decoded, opted_in);
+    }
+
+    #[test]
+    fn dream_authorized_providers_accepts_opt_out_and_wildcard_and_rejects_bad_entries() {
+        let cleaned = dream_authorized_providers::clean(vec![
+            " codex ".to_owned(),
+            "!antigravity".to_owned(),
+            "!*".to_owned(),
+            "!antigravity".to_owned(),
+        ])
+        .expect("valid opt-out tokens pass");
+        assert_eq!(cleaned, vec!["codex", "!antigravity", "!*"]);
+
+        for bad in ["!", "!123", "!codex/bad", "bad space", "!*", "\n"] {
+            if bad == "!*" {
+                continue;
+            }
+            assert!(
+                dream_authorized_providers::clean(vec![bad.to_owned()]).is_err(),
+                "must reject invalid dream provider token: {bad:?}"
+            );
+        }
+
+        let file = serde_json::json!({
+            "version": 1,
+            "settings": {
+                "memoryDreamAuthorizedProviders": ["!codex", "!*", "bad token", "claudeAgent", "!codex"]
+            }
+        });
+        let read: HostSettingsFile = serde_json::from_value(file).expect("settings file loads");
+        assert_eq!(
+            read.settings.memory_dream_authorized_providers,
+            vec!["!codex", "!*", "claudeAgent"]
+        );
     }
 }

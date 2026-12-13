@@ -43,9 +43,10 @@ use serde_json::{Map, Value, json};
 
 use super::{
     AgenticDreamOutput, AgenticDreamRequest, DreamExecutionTier, DreamMemorySandbox,
-    DreamSemanticError, DreamSemanticProposal, DreamSemanticRequest,
-    build_agentic_dream_system_prompt, build_agentic_dream_turn_prompt,
-    build_dream_semantic_prompt, dream_semantic_output_schema, parse_dream_semantic_response,
+    DreamSemanticError, DreamSemanticProposal, DreamSemanticRequest, MemoryMoveToHistory,
+    MemoryPatchRequest, MemoryTextEdit, build_agentic_dream_system_prompt,
+    build_agentic_dream_turn_prompt, build_dream_semantic_prompt, dream_semantic_output_schema,
+    normalize_dream_semantic_json, parse_dream_semantic_response,
 };
 
 const ALLOWED_DREAM_MCP_TOOLS: &[&str] =
@@ -104,12 +105,17 @@ pub async fn run_semantic_consolidation_with_factory(
         .map_err(|_| DreamSemanticError::ModelFailure {
             reason: "semantic_generation_failed".to_owned(),
         })?;
-    if !validate_schema(&schema, &answer) {
+    let normalized = normalize_dream_semantic_json(&answer).ok_or_else(|| {
+        DreamSemanticError::PolicyViolation {
+            reason: "semantic_output_schema_mismatch".to_owned(),
+        }
+    })?;
+    if !validate_schema(&schema, &normalized) {
         return Err(DreamSemanticError::PolicyViolation {
             reason: "semantic_output_schema_mismatch".to_owned(),
         });
     }
-    parse_dream_semantic_response(&answer)
+    parse_dream_semantic_response(&normalized)
 }
 
 /// Generates a 256-bit cryptographically random hex bearer token.
@@ -221,14 +227,46 @@ impl DreamSandboxMcpServer {
                 },
                 "content": {
                     "type": "string",
-                    "description": "Full updated markdown content for the target page."
+                    "description": "Full updated markdown content for creating a new page or condensing short L1 pages (USER.md / MEMORY.md). Mutually exclusive with append_current, edits, and move_to_history."
+                },
+                "append_current": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Preferred for existing pages: bullet lines to append into ## Current (or before ## History in L1 files), automatically skipping already-present bullets."
+                },
+                "edits": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_text": { "type": "string", "description": "Exact unique substring to replace." },
+                            "new_text": { "type": "string", "description": "Replacement text." }
+                        },
+                        "required": ["old_text", "new_text"],
+                        "additionalProperties": false
+                    },
+                    "description": "Preferred for targeted updates on existing pages: sequential exact unique search-and-replace patches."
+                },
+                "move_to_history": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_text": { "type": "string", "description": "Exact unique active bullet/line outside ## History to supersede." },
+                            "history_entry": { "type": "string", "description": "Optional dated bullet to append into ## History (defaults to old_text)." },
+                            "replacement": { "type": "string", "description": "Optional replacement bullet to keep in ## Current instead of deleting old_text." }
+                        },
+                        "required": ["old_text"],
+                        "additionalProperties": false
+                    },
+                    "description": "Atomically move a superseded ## Current fact into ## History (optionally replacing it in place)."
                 },
                 "summary": {
                     "type": "string",
                     "description": "Optional one-line summary of what changed."
                 }
             },
-            "required": ["path", "content"],
+            "required": ["path"],
             "additionalProperties": false
         });
 
@@ -253,7 +291,7 @@ impl DreamSandboxMcpServer {
             ),
             Tool::new(
                 "memory_edit",
-                "Stage a validated update to a memory page. Enforces taxonomy slugs, secret/PII scrubbing, forget tombstones, L1 char budgets, and the claim-level diff gate (zero silent Current drops or History deletions).",
+                "Stage a validated update to a memory page. For existing pages (especially large files), prefer partial patch mode (`append_current`, `edits`, `move_to_history`) over rewriting full `content` to save output tokens and prevent accidental SilentCurrentDrop rejections. Enforces taxonomy slugs, secret/PII scrubbing, forget tombstones, L1 char budgets, and the claim-level diff gate.",
                 to_obj(edit_schema),
             ),
         ]
@@ -337,16 +375,51 @@ impl ServerHandler for DreamSandboxMcpServer {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                let content = args
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
                 let summary = args
                     .get("summary")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                self.sandbox.propose_edit(path, content, summary).await
+                let has_content = args.contains_key("content");
+                let has_patch = args.contains_key("append_current")
+                    || args.contains_key("edits")
+                    || args.contains_key("move_to_history");
+                if has_content && has_patch {
+                    Err("memory_edit accepts either full 'content' OR partial patch fields ('append_current', 'edits', 'move_to_history'), not both".to_owned())
+                } else if has_patch {
+                    let parsed_patch: Result<MemoryPatchRequest, String> = (|| {
+                        let append_current: Vec<String> = match args.get("append_current") {
+                            None => Vec::new(),
+                            Some(v) => serde_json::from_value(v.clone())
+                                .map_err(|e| format!("invalid append_current: {e}"))?,
+                        };
+                        let edits: Vec<MemoryTextEdit> = match args.get("edits") {
+                            None => Vec::new(),
+                            Some(v) => serde_json::from_value(v.clone())
+                                .map_err(|e| format!("invalid edits: {e}"))?,
+                        };
+                        let move_to_history: Vec<MemoryMoveToHistory> =
+                            match args.get("move_to_history") {
+                                None => Vec::new(),
+                                Some(v) => serde_json::from_value(v.clone())
+                                    .map_err(|e| format!("invalid move_to_history: {e}"))?,
+                            };
+                        Ok(MemoryPatchRequest {
+                            append_current,
+                            edits,
+                            move_to_history,
+                        })
+                    })();
+                    match parsed_patch {
+                        Ok(patch) => self.sandbox.propose_patch(path, patch, summary).await,
+                        Err(err) => Err(err),
+                    }
+                } else if let Some(content) = args.get("content").and_then(Value::as_str) {
+                    self.sandbox
+                        .propose_edit(path, content.to_owned(), summary)
+                        .await
+                } else {
+                    Err("memory_edit requires either 'content' or at least one of 'append_current', 'edits', or 'move_to_history'".to_owned())
+                }
             }
             other => Err(format!(
                 "tool '{other}' is not permitted in the dreaming sandbox"
@@ -424,12 +497,16 @@ async fn spawn_ephemeral_dream_mcp_server(
 /// on the built-in `goat` MCP server (bare or provider-prefixed, and nothing else).
 pub fn matches_allowed_dream_tool_name(raw: &str) -> bool {
     let normalized = raw.trim().to_ascii_lowercase();
+    let normalized = normalized
+        .strip_prefix("default_api:")
+        .unwrap_or(&normalized);
     if normalized.is_empty() {
         return false;
     }
     for allowed in ALLOWED_DREAM_MCP_TOOLS {
         if normalized == *allowed
             || normalized == format!("mcp__goat__{allowed}")
+            || normalized == format!("mcp_goat_{allowed}")
             || normalized == format!("mcp:goat:{allowed}")
             || normalized == format!("goat__{allowed}")
             || normalized == format!("goat:{allowed}")
@@ -441,6 +518,18 @@ pub fn matches_allowed_dream_tool_name(raw: &str) -> bool {
         }
     }
     false
+}
+
+fn is_mcp_qualified_allowed_dream_tool(raw: &str) -> bool {
+    let normalized = raw.trim().to_ascii_lowercase();
+    let normalized = normalized
+        .strip_prefix("default_api:")
+        .unwrap_or(&normalized);
+    ALLOWED_DREAM_MCP_TOOLS.iter().any(|allowed| {
+        normalized == format!("mcp__goat__{allowed}")
+            || normalized == format!("mcp_goat_{allowed}")
+            || normalized == format!("mcp:goat:{allowed}")
+    })
 }
 
 /// Fail-closed permission gate for Dreaming engine approval requests (defense in depth behind
@@ -483,11 +572,29 @@ fn is_single_allowed_tool_text(text: &str) -> bool {
     if matches_allowed_dream_tool_name(trimmed) {
         return true;
     }
-    for prefix in ["use tool ", "run tool ", "call tool ", "mcp tool ", "tool "] {
-        if let Some(rest) = trimmed.to_ascii_lowercase().strip_prefix(prefix)
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in [
+        "use tool ",
+        "run tool ",
+        "call tool ",
+        "mcp tool: ",
+        "mcp tool ",
+        "tool ",
+    ] {
+        if let Some(rest) = lower.strip_prefix(prefix)
             && matches_allowed_dream_tool_name(rest.trim())
         {
             return true;
+        }
+    }
+    // Antigravity approval titles wrap MCP-qualified names as `Run mcp_goat_<tool>?` /
+    // `Running mcp_goat_<tool>` / `Ran mcp_goat_<tool>`. Never match bare `run memory_list`.
+    for prefix in ["running ", "run ", "ran "] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            let candidate = rest.trim().strip_suffix('?').unwrap_or(rest.trim()).trim();
+            if is_mcp_qualified_allowed_dream_tool(candidate) {
+                return true;
+            }
         }
     }
     false

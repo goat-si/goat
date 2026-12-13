@@ -264,10 +264,10 @@ pub(super) fn is_unsuitable_for_user_l1(text: &str) -> bool {
     if ASSISTANT_NARRATION.iter().any(|p| lower.contains(p)) {
         return true;
     }
-    // Colloquial chat vocatives / profanity / raw agent-directed prohibitions belong in chat (or
-    // curated MEMORY.md operating rules), never in USER.md.
+    // Colloquial chat vocatives / jamo slang / profanity belong in chat, never in L1.
     const RAW_CHAT_OR_PROFANITY: &[&str] = &[
-        "야 ", "야,", "씨발", "시발", "병신", "좆", "개새", "fuck", "wtf",
+        "야 ", "야,", "ㅇㅇ", "ㅇㅋ", "ㅋㅋ", "ㅎㅎ", "ㄴㄴ", "ㄱㄱ", "ㄷㄷ", "ㅠㅠ", "ㅜㅜ",
+        "ㅅㄱ", "씨발", "시발", "병신", "좆", "개새", "fuck", "wtf",
     ];
     if RAW_CHAT_OR_PROFANITY
         .iter()
@@ -285,11 +285,122 @@ pub(super) fn is_unsuitable_for_user_l1(text: &str) -> bool {
     false
 }
 
-pub(super) fn is_user_profile_fact(text: &str) -> bool {
-    if is_ephemeral_session_imperative(text) || is_unsuitable_for_user_l1(text) {
+/// Returns `true` when `text` starts with a numbered-list item prefix (`1. `, `2. `, `3) `)
+/// typical of assistant progress-report bullets rather than standalone L1 operating rules.
+fn has_numbered_list_prefix(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    let mut digits = 0usize;
+    while digits < bytes.len() && digits < 3 && bytes[digits].is_ascii_digit() {
+        digits += 1;
+    }
+    if digits == 0 || digits >= bytes.len() {
         return false;
     }
-    let lower = text.nfc().collect::<String>().to_lowercase();
+    matches!(bytes[digits], b'.' | b')')
+        && bytes
+            .get(digits + 1)
+            .is_some_and(|b| b.is_ascii_whitespace())
+}
+
+/// Returns `true` when `text` contains broken/unbalanced Markdown bold (`**`) outside backtick
+/// code spans and outside path globs (`/**`, `**/`), e.g. `3. goat2-host-core** 분할은...`.
+fn has_unbalanced_markdown_bold(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut in_code = false;
+    let mut bold_markers = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '`' {
+            in_code = !in_code;
+            i += 1;
+            continue;
+        }
+        if !in_code && i + 1 < chars.len() && chars[i] == '*' && chars[i + 1] == '*' {
+            let prev = i.checked_sub(1).map(|idx| chars[idx]);
+            let next = chars.get(i + 2).copied();
+            let is_glob = prev == Some('/') || next == Some('/') || next == Some('.');
+            if !is_glob {
+                bold_markers += 1;
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    bold_markers % 2 == 1
+}
+
+/// Returns `true` when `text` is unsuitable for L1 `MEMORY.md` promotion: numbered progress-report
+/// fragments, broken/unbalanced markdown emphasis, assistant status narration, or raw colloquial
+/// chat / task-dispatch chatter (without falsely rejecting genuine engineering rules or globs).
+pub(super) fn is_unsuitable_for_rules_l1(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || has_numbered_list_prefix(trimmed)
+        || has_unbalanced_markdown_bold(trimmed)
+    {
+        return true;
+    }
+    let lower: String = trimmed.nfc().collect::<String>().to_lowercase();
+
+    // Assistant progress reports & task-status fragments never belong in global MEMORY.md rules.
+    const PROGRESS_AND_NARRATION: &[&str] = &[
+        "방향 결정 대기",
+        "대기 후 착수",
+        "진행했습니다",
+        "구현했습니다",
+        "실행했습니다",
+        "테스트했습니다",
+        "커밋했습니다",
+        "푸시했습니다",
+        "확인했습니다",
+        "완료했습니다",
+        "완료되었습니다",
+        "수정했습니다",
+        "정리했습니다",
+        "대신하지 않고",
+        "이 턴에 쓸 수 없",
+        "i cleaned up",
+        "i stopped here",
+        "i have updated",
+        "i have fixed",
+        "i ran the",
+        "pending direction decision",
+        "all tests pass",
+    ];
+    if PROGRESS_AND_NARRATION.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+
+    // Raw colloquial Korean chat jamo, profanity, or ephemeral batch-dispatch chatter
+    // (e.g. `ㅇㅇ 그동안 원격 안티그래비티는 무제한 파견해라 앞으로 남은것들`).
+    const CHAT_JAMO_OR_PROFANITY: &[&str] = &[
+        "ㅇㅇ", "ㅇㅋ", "ㅋㅋ", "ㅎㅎ", "ㄴㄴ", "ㄱㄱ", "ㄷㄷ", "ㅠㅠ", "ㅜㅜ", "ㅅㄱ", "야 ",
+        "야,", "씨발", "시발", "병신", "좆", "개새", "fuck", "wtf",
+    ];
+    if CHAT_JAMO_OR_PROFANITY
+        .iter()
+        .any(|p| contains_token_start_marker(&lower, p))
+    {
+        return true;
+    }
+    const EPHEMERAL_DISPATCH_CHATTER: &[&str] = &["파견해라", "남은것들", "남은 것들"];
+    if EPHEMERAL_DISPATCH_CHATTER.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    false
+}
+
+pub(super) fn is_user_profile_fact(text: &str) -> bool {
+    let decoded = decode_safe_html_entities(text);
+    if is_low_signal_markdown_fragment(&decoded)
+        || is_ephemeral_session_imperative(&decoded)
+        || is_unsuitable_for_user_l1(&decoded)
+        || has_numbered_list_prefix(decoded.trim())
+    {
+        return false;
+    }
+    let lower = decoded.nfc().collect::<String>().to_lowercase();
     const BOUNDARY_MARKERS: &[&str] = &[
         "i prefer",
         "i use ",
@@ -308,7 +419,11 @@ pub(super) fn is_user_profile_fact(text: &str) -> bool {
 }
 
 pub(super) fn is_operating_rule_fact(text: &str) -> bool {
-    !is_ephemeral_session_imperative(text) && has_durable_signal(text)
+    let decoded = decode_safe_html_entities(text);
+    !is_low_signal_markdown_fragment(&decoded)
+        && !is_ephemeral_session_imperative(&decoded)
+        && !is_unsuitable_for_rules_l1(&decoded)
+        && has_durable_signal(&decoded)
 }
 
 #[derive(Debug, Clone)]

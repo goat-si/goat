@@ -305,6 +305,7 @@ pub fn build_agentic_dream_system_prompt(today: &str) -> String {
          CONSOLIDATION WORKFLOW:\n\
          1. ORIENT & SEARCH: Call `memory_list` and `memory_search`/`memory_read` on relevant existing pages so facts land in their canonical primary home (`entities/`, `playbooks/`, `projects/`, `work/`, `concepts/`, `tasks/`, `people/`, `companies/`, `sites/`, `agent/`, `machines/`).\n\
          2. SYNTHESIZE & RECONCILE: Call `memory_edit` to add concise, dated durable facts into `## Current` with provenance `(YYYY-MM-DD, thread:<id>)`, merge overlapping bullets losslessly, and move superseded `## Current` facts into `## History` (e.g. `- [2026-12-10] Old fact (superseded {today}, thread:t1)`).\n\
+            - **PREFER PARTIAL PATCHES ON EXISTING FILES**: When updating an existing page (especially large `projects/`, `entities/`, `playbooks/`, or `concepts/` files), ALWAYS use `append_current`, `edits`, and/or `move_to_history` instead of rewriting full `content`! This saves thousands of output tokens and prevents accidental `SilentCurrentDrop` rejections on untouched lines. Use full `content` only for brand-new pages or condensing short L1 files (`USER.md` / `MEMORY.md`).\n\
          3. PRESERVE INVARIANTS: Never delete `## History` lines, pinned bullets, or hand-written prose. Keep `USER.md` <= {MEMORY_USER_L1_MAX_CHARS} chars and `MEMORY.md` <= {MEMORY_RULES_L1_MAX_CHARS} chars. ONLY promote `src:user` globally durable facts to L1 (`USER.md` / `MEMORY.md`). For cross-file moves between topic pages, stage the destination page FIRST.\n\
          4. SELF-CORRECT & FINISH: Skip trivial chatter/junk slugs. If `memory_edit` returns an error, read it, fix the edit, and re-call `memory_edit` before finishing. Only finish with 0 edits when every entry is verified noise or already captured verbatim; reply with a 1-2 sentence summary of what changed (or why no edit was needed)."
     )
@@ -315,7 +316,7 @@ pub fn build_agentic_dream_turn_prompt(req: &AgenticDreamRequest) -> String {
     let mut prompt = format!(
         "Consolidate the following {} unprocessed episodic entries (today: {}).\n\
          Current L1 sizes: USER.md = {}/{} chars, MEMORY.md = {}/{} chars.\n\
-         Follow the 4-phase workflow: inspect existing pages first, reuse primary homes, reconcile Current vs History, and stage concrete edits via `memory_edit` for all durable decisions, rules, preferences, and project knowledge.\n\n\
+         Follow the 4-phase workflow: inspect existing pages first, reuse primary homes, prefer partial patches (`append_current`, `edits`, `move_to_history`) on existing files over rewriting full `content`, reconcile Current vs History, and stage concrete edits via `memory_edit` for all durable decisions, rules, preferences, and project knowledge.\n\n\
          <episodic_batch>\n",
         req.entries.len(),
         req.today,

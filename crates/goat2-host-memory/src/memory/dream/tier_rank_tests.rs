@@ -34,6 +34,7 @@ fn provider(id: &str, models: Vec<DreamModelDescriptor>) -> DreamProviderCandida
 fn consent(ids: &[&str]) -> DreamModelConsentConfig {
     DreamModelConsentConfig {
         authorized_providers: ids.iter().map(|s| (*s).to_owned()).collect(),
+        revoked_providers: std::iter::once("*".to_owned()).collect(),
         ..DreamModelConsentConfig::default()
     }
 }

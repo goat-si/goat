@@ -141,11 +141,17 @@ impl Shared {
                     (text_field(&params, "sessionId"), params.get("update"))
                 {
                     let flavor = Arc::clone(&self.flavor);
-                    self.state.lock().expect("state").call_records.observe(
-                        &session,
-                        update,
-                        |tool| flavor.normalize_tool_call(tool),
-                    );
+                    let extra_goat_tools = self.strict_mcp_only_tools.as_deref().unwrap_or(&[]);
+                    self.state
+                        .lock()
+                        .expect("state")
+                        .call_records
+                        .observe_with_extra_goat_tools(
+                            &session,
+                            update,
+                            extra_goat_tools,
+                            |tool| flavor.normalize_tool_call(tool),
+                        );
                 }
                 let params = self.flavor.normalize_update(params);
                 let active_update = self.on_session_update(&params);

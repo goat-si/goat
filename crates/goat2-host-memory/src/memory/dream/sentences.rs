@@ -714,6 +714,91 @@ pub fn extract_subject(text: &str) -> String {
     toks.join(" ")
 }
 
+/// Single-pass allowlist HTML entity decoder for episodic bullets promoted into L1/topic pages.
+///
+/// Decodes `&amp;`, `&quot;`, `&#39;`/`&apos;`, and `&lt;X&gt;` ONLY when `X` matches the strict
+/// placeholder allowlist `^[A-Za-z][A-Za-z0-9_-]{0,23}$` and is NOT a reserved prompt-framing,
+/// role, or active HTML tag (never decoding `/`, `!`, `?`, `|`, spaces, attributes, or zero-width
+/// chars). Single-pass scanning guarantees `&amp;lt;system&amp;gt;` decodes once to literal
+/// `&lt;system&gt;` and can never double-decode into an active tag.
+pub(crate) fn decode_safe_html_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_owned();
+    }
+    const FORBIDDEN_TAG_NAMES: &[&str] = &[
+        "system",
+        "developer",
+        "assistant",
+        "user",
+        "instructions",
+        "tool_call",
+        "function_calls",
+        "goat_memory",
+        "recalled_memories",
+        "runtime_info",
+        "memory_consolidation_data",
+        "episodic_batch",
+        "goat_capability_update",
+        "script",
+        "iframe",
+        "style",
+        "object",
+        "embed",
+        "img",
+        "svg",
+        "link",
+        "meta",
+        "form",
+        "input",
+        "a",
+    ];
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rest = &input[i..];
+        if let Some(after_lt) = rest.strip_prefix("&lt;")
+            && let Some(gt_pos) = after_lt.find("&gt;")
+            && (1..=24).contains(&gt_pos)
+        {
+            let inner = &after_lt[..gt_pos];
+            let mut chars = inner.chars();
+            let valid_ident = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if valid_ident
+                && !FORBIDDEN_TAG_NAMES
+                    .iter()
+                    .any(|&f| inner.eq_ignore_ascii_case(f))
+            {
+                out.push('<');
+                out.push_str(inner);
+                out.push('>');
+                i += 4 + gt_pos + 4;
+                continue;
+            }
+        }
+        if rest.starts_with("&amp;") {
+            out.push('&');
+            i += 5;
+        } else if rest.starts_with("&quot;") {
+            out.push('"');
+            i += 6;
+        } else if rest.starts_with("&#39;") {
+            out.push('\'');
+            i += 5;
+        } else if rest.starts_with("&apos;") {
+            out.push('\'');
+            i += 6;
+        } else if let Some(ch) = rest.chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 /// Neutralizes `<goat_memory` and `</goat_memory` boundary tags case-insensitively.
 pub fn neutralize_memory_tags(input: &str) -> String {
     let lower = input.to_ascii_lowercase();

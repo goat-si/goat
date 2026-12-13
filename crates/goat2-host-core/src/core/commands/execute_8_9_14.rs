@@ -402,14 +402,7 @@ pub(super) async fn execute_9(
                         next_dream_model = Some(s.memory_dream_model.clone());
                     }
                     if let Some(ref providers) = memory_dream_authorized_providers {
-                        let mut cleaned: Vec<String> = Vec::new();
-                        for p in providers.iter() {
-                            let trimmed = p.trim();
-                            if !trimmed.is_empty() && !cleaned.iter().any(|x| x == trimmed) {
-                                cleaned.push(trimmed.to_owned());
-                            }
-                        }
-                        s.memory_dream_authorized_providers = cleaned;
+                        s.memory_dream_authorized_providers = providers.as_ref().clone();
                     }
                     if let Some(next_notifications) = notifications {
                         s.notifications = next_notifications.normalized();

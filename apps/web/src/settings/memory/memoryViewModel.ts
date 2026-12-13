@@ -135,6 +135,7 @@ export interface MemoryPeerDisplay {
   readonly syncSummary: string;
   readonly lastSyncLabel: string;
   readonly errorText: string | null;
+  readonly remoteDisabled: boolean;
 }
 
 const MEMORY_GROUPS: readonly { id: string; prefix: string; paths: readonly string[]; label: WebTranslationKey }[] = [
@@ -524,6 +525,7 @@ export function derivePeerRows(
       syncSummary: describePeerSyncSummary(peer),
       lastSyncLabel: formatRelativeMemoryTime(peer.lastSyncedAt ?? peer.lastSeenAt, nowMs),
       errorText: !hideDuplicateDisabledError && trimmedError.length > 0 ? trimmedError : null,
+      remoteDisabled: hideDuplicateDisabledError,
     };
   });
 }

@@ -15,7 +15,7 @@ use super::*;
 use goat2_host_kit::lightweight_model::{AutoChoice, pick_auto};
 
 const DREAM_MODEL_POLICY_REL_PATH: &str = ".dream/model_policy.json";
-const MODEL_POLICY_SCHEMA_VERSION: u32 = 1;
+const MODEL_POLICY_SCHEMA_VERSION: u32 = 2;
 
 /// Maximum sanitized input characters sent to a semantic consolidator in one run.
 pub const DREAM_SEMANTIC_MAX_INPUT_CHARS: usize = 16_000;
@@ -127,11 +127,13 @@ pub struct DreamActiveProviderHint {
     pub model_id: Option<String>,
 }
 
-/// Persistent, explicit memory-egress consent and model policy stored at
+/// Persistent memory-egress consent and model policy stored at
 /// `<memory_root>/.dream/model_policy.json`.
 ///
-/// Defaults fail closed: `authorized_providers` is empty so private memory never leaves the local
-/// host until the user explicitly grants egress consent for one or more provider instances.
+/// Connected (authenticated, ready, sandboxed) providers are authorized for Dreaming by default
+/// (opt-out model): `revoked_providers` is empty by default so picking any connected provider/model
+/// works in 1 click. A person can explicitly opt out specific providers (or all providers via `"*"`
+/// in `revoked_providers`, keeping only explicit `authorized_providers` grants).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DreamModelConsentConfig {
@@ -140,6 +142,8 @@ pub struct DreamModelConsentConfig {
     pub policy: DreamModelPolicy,
     #[serde(default)]
     pub authorized_providers: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub revoked_providers: BTreeSet<String>,
 }
 
 impl Default for DreamModelConsentConfig {
@@ -148,13 +152,24 @@ impl Default for DreamModelConsentConfig {
             version: MODEL_POLICY_SCHEMA_VERSION,
             policy: DreamModelPolicy::Auto,
             authorized_providers: BTreeSet::new(),
+            revoked_providers: BTreeSet::new(),
         }
     }
 }
 
 impl DreamModelConsentConfig {
     pub fn is_provider_authorized(&self, provider_instance_id: &str) -> bool {
-        self.authorized_providers.contains(provider_instance_id)
+        let trimmed = provider_instance_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if self.revoked_providers.contains(trimmed) {
+            return false;
+        }
+        if self.revoked_providers.contains("*") {
+            return self.authorized_providers.contains(trimmed);
+        }
+        true
     }
 }
 
@@ -185,12 +200,23 @@ impl DreamModelConsentStore {
         if raw.trim().is_empty() {
             return Ok(DreamModelConsentConfig::default());
         }
-        let parsed: DreamModelConsentConfig = serde_json::from_str(&raw)?;
+        let mut parsed: DreamModelConsentConfig = serde_json::from_str(&raw)?;
         if parsed.version > MODEL_POLICY_SCHEMA_VERSION {
             return Err(MemoryError::InvalidRequest(format!(
                 "unsupported dream model policy schema version {}",
                 parsed.version
             )));
+        }
+        // Migrate legacy v1 files safely:
+        // - v1 with explicit non-empty allowlist stays allowlist (`revoked_providers: {"*"}`) so
+        //   no person silently starts sending memory to previously unconsented providers.
+        // - v1 with empty allowlist (commonly written by `set_policy` when picking a model before
+        //   visiting Configure) upgrades to v2 default-ON for connected providers.
+        if parsed.version <= 1 {
+            parsed.version = MODEL_POLICY_SCHEMA_VERSION;
+            if !parsed.authorized_providers.is_empty() {
+                parsed.revoked_providers.insert("*".to_owned());
+            }
         }
         Ok(parsed)
     }
@@ -208,7 +234,10 @@ impl DreamModelConsentStore {
         provider_instance_id: impl Into<String>,
     ) -> Result<DreamModelConsentConfig, MemoryError> {
         let mut cfg = self.load()?;
-        cfg.authorized_providers.insert(provider_instance_id.into());
+        let id = provider_instance_id.into();
+        cfg.version = MODEL_POLICY_SCHEMA_VERSION;
+        cfg.revoked_providers.remove(&id);
+        cfg.authorized_providers.insert(id);
         self.save(&cfg)?;
         Ok(cfg)
     }
@@ -219,12 +248,20 @@ impl DreamModelConsentStore {
         provider_instance_id: &str,
     ) -> Result<DreamModelConsentConfig, MemoryError> {
         let mut cfg = self.load()?;
+        cfg.version = MODEL_POLICY_SCHEMA_VERSION;
         cfg.authorized_providers.remove(provider_instance_id);
+        cfg.revoked_providers
+            .insert(provider_instance_id.to_owned());
         self.save(&cfg)?;
         Ok(cfg)
     }
 
-    /// Replaces the authorized provider instance set in `.dream/model_policy.json` atomically.
+    /// Replaces the provider consent rules in `.dream/model_policy.json` atomically.
+    ///
+    /// Supports opt-out syntax from `HostSettings::memory_dream_authorized_providers`:
+    /// - `[]` -> default-ON for all connected, authenticated, ready providers (`revoked_providers` empty).
+    /// - entries with `"!<id>"` / `"!*"` -> explicit opt-out / wildcard allowlist rules (`"!<id>"` wins on conflict).
+    /// - legacy positive-only non-empty lists (no `"!"` entries) -> explicit allowlist (`revoked_providers: {"*"}`).
     pub fn set_authorized_providers<I, S>(
         &self,
         providers: I,
@@ -234,12 +271,44 @@ impl DreamModelConsentStore {
         S: Into<String>,
     {
         let mut cfg = self.load()?;
-        cfg.authorized_providers = providers
+        cfg.version = MODEL_POLICY_SCHEMA_VERSION;
+        let tokens: Vec<String> = providers
             .into_iter()
             .map(Into::into)
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .collect();
+        let has_opt_out_syntax = tokens.iter().any(|t| t.starts_with('!'));
+        let mut authorized = BTreeSet::new();
+        let mut revoked = BTreeSet::new();
+        if tokens.is_empty() {
+            // Default-ON opt-out mode: no providers revoked.
+        } else if !has_opt_out_syntax {
+            // Preserve legacy positive-only allowlist semantics.
+            revoked.insert("*".to_owned());
+            for tok in tokens {
+                authorized.insert(tok);
+            }
+        } else {
+            for tok in tokens {
+                if let Some(neg) = tok.strip_prefix('!') {
+                    let target = neg.trim();
+                    if !target.is_empty() {
+                        revoked.insert(target.to_owned());
+                    }
+                } else {
+                    authorized.insert(tok);
+                }
+            }
+            // Explicit per-provider opt-out always wins over a conflicting positive entry.
+            for id in &revoked {
+                if id != "*" {
+                    authorized.remove(id);
+                }
+            }
+        }
+        cfg.authorized_providers = authorized;
+        cfg.revoked_providers = revoked;
         self.save(&cfg)?;
         Ok(cfg)
     }
@@ -843,7 +912,9 @@ pub fn build_dream_semantic_prompt(req: &DreamSemanticRequest) -> String {
          3. NEVER invent facts, URLs, numbers, or `provenance:core` markers.\n\
          4. Condense raw conversational wording, filler, or profanity into crisp factual/rule bullets without losing concrete facts.\n\
          5. Keep each proposed file concise and strictly within the output character limit (and L1 hard cap when specified).\n\
-         Return strict JSON matching the output schema.\n\n",
+         Return ONLY a single JSON object with this exact shape (no markdown fences, no commentary, no extra keys):\n\
+         {\"files\": [{\"path\": \"<one of the FILE PATH values above>\", \"proposed_content\": \"<full updated markdown content>\"}]}\n\
+         If no improvement is needed, return exactly: {\"files\": []}\n\n",
     );
     prompt.push_str(&format!(
         "Max output chars per file: {}\n\n",
@@ -924,6 +995,53 @@ pub async fn execute_dream_text_generation(
                 reason: format!("semantic_generation_failed:{bounded}"),
             }
         })
+}
+
+/// Normalizes minor model formatting drift on a structured semantic Dreaming JSON answer into the
+/// strict `{"files": [{"path": "...", "proposed_content": "..."}]}` shape before JSON Schema
+/// validation. Fails closed on missing/non-array `files`, non-string fields, or conflicting
+/// content alias keys (`proposed_content` vs `proposedContent` vs `content`) on the same entry.
+pub fn normalize_dream_semantic_json(raw: &serde_json::Value) -> Option<serde_json::Value> {
+    let owned_obj;
+    let obj = match raw {
+        serde_json::Value::Object(map) => map,
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            let parsed = serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
+            match parsed {
+                serde_json::Value::Object(map) => {
+                    owned_obj = map;
+                    &owned_obj
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let files_arr = obj.get("files")?.as_array()?;
+    let mut normalized_files = Vec::with_capacity(files_arr.len());
+    for item in files_arr {
+        let item_obj = item.as_object()?;
+        let path = item_obj.get("path")?.as_str()?;
+        let mut content_value: Option<&str> = None;
+        for key in ["proposed_content", "proposedContent", "content"] {
+            if let Some(val) = item_obj.get(key) {
+                let s = val.as_str()?;
+                if let Some(prev) = content_value
+                    && prev != s
+                {
+                    return None;
+                }
+                content_value = Some(s);
+            }
+        }
+        let proposed_content = content_value?;
+        normalized_files.push(serde_json::json!({
+            "path": path,
+            "proposed_content": proposed_content,
+        }));
+    }
+    Some(serde_json::json!({ "files": normalized_files }))
 }
 
 /// Decodes a schema-validated JSON value from one-shot text generation into a

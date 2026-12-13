@@ -189,11 +189,13 @@ impl MemoryService {
         semantic.indexed_chunks = vec_chunks;
         semantic.last_built_at = snap.semantic.last_built_at.clone();
 
-        let last_completed = self
-            .dream
-            .last_report()
-            .filter(|r| r.status == MemoryDreamStatus::Completed);
-        let last_completed_report_at = last_completed.as_ref().map(|r| r.finished_at.clone());
+        let last_finished = self.dream.last_report().filter(|r| {
+            matches!(
+                r.status,
+                MemoryDreamStatus::Completed | MemoryDreamStatus::Failed
+            )
+        });
+        let last_completed_report_at = last_finished.as_ref().map(|r| r.finished_at.clone());
         let dream_last_run_at = match (cursor.last_dream_at, last_completed_report_at) {
             (Some(a), Some(b)) => Some(if a >= b { a } else { b }),
             (Some(a), None) => Some(a),
@@ -216,6 +218,37 @@ impl MemoryService {
             } => Some(format!("{provider_instance_id}/{model_id}")),
         };
 
+        // Surface real last-run failure or non-benign fallback reasons honestly so the top bar
+        // never shows a misleading green Agentic badge after a failed/fallback run.
+        let last_run_fallback_reason = last_finished.as_ref().and_then(|r| {
+            if r.status == MemoryDreamStatus::Failed {
+                return r
+                    .fallback_reason
+                    .clone()
+                    .or_else(|| Some("model_failure:dream_failed".to_owned()));
+            }
+            let reason = r.fallback_reason.as_deref()?;
+            if r.executed_tier.as_deref() == Some("deterministic")
+                && !matches!(
+                    reason,
+                    "policy_deterministic_only"
+                        | "pressure_dream_tier0_only"
+                        | "no_clean_episodic_signal"
+                )
+            {
+                Some(reason.to_owned())
+            } else {
+                None
+            }
+        });
+        let dream_last_run_tier = last_finished.as_ref().and_then(|r| {
+            if r.status == MemoryDreamStatus::Failed {
+                Some("failed".to_owned())
+            } else {
+                r.executed_tier.clone()
+            }
+        });
+
         snap.memory_root_path = self.memory_root.display().to_string();
         snap.semantic = semantic;
         snap.episodic_retention = self.episodic_retention();
@@ -231,16 +264,12 @@ impl MemoryService {
         snap.dream_model = Some(dream_model);
         snap.dream_resolved_model = resolved_model;
         snap.dream_resolved_mode = Some(resolved_mode.to_owned());
-        snap.dream_fallback_reason = resolved.fallback_reason;
-        snap.dream_last_run_tier = last_completed
-            .as_ref()
-            .and_then(|r| r.executed_tier.clone());
-        snap.dream_last_run_model = last_completed
+        snap.dream_fallback_reason = resolved.fallback_reason.or(last_run_fallback_reason);
+        snap.dream_last_run_tier = dream_last_run_tier;
+        snap.dream_last_run_model = last_finished
             .as_ref()
             .and_then(|r| r.resolved_model.clone());
-        snap.dream_last_run_summary = last_completed
-            .as_ref()
-            .and_then(|r| r.usage_summary.clone());
+        snap.dream_last_run_summary = last_finished.as_ref().and_then(|r| r.usage_summary.clone());
         snap.tombstone_purge_progress = self.tombstone_purge_progress();
 
         self.status_tx.send_replace(snap.clone());

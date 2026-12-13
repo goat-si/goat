@@ -25,6 +25,9 @@ export interface MemorySyncPanelProps {
   readonly onCompact?: (() => void) | undefined;
   readonly onRebuildIndex?: (() => void) | undefined;
   readonly onOpenConflicts: () => void;
+  readonly canEnablePeerSync?: ((nodeId: string) => boolean) | undefined;
+  readonly enablingPeerNodeId?: string | null | undefined;
+  readonly onEnablePeerSync?: ((nodeId: string) => void) | undefined;
 }
 
 function peerToneColor(tone: MemoryPeerDisplay["tone"]): string {
@@ -88,6 +91,9 @@ export function MemorySyncPanel({
   onCompact,
   onRebuildIndex,
   onOpenConflicts,
+  canEnablePeerSync,
+  enablingPeerNodeId = null,
+  onEnablePeerSync,
 }: MemorySyncPanelProps) {
   const webT = useWebT();
   const peerRows = derivePeerRows(status.sync.peers, nowMs);
@@ -253,7 +259,9 @@ export function MemorySyncPanel({
                       </td>
                     </tr>
                   ) : (
-                    peerRows.map((peer) => (
+                    peerRows.map((peer) => {
+                      const peerNodeId = peer.nodeId;
+                      return (
                       <tr key={peer.key} data-memory-peer-row={peer.deviceId}>
                         <td style={{ padding: "9px 8px 9px 0", borderBottom: `1px solid ${LINE}`, verticalAlign: "top" }}>
                           <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
@@ -272,10 +280,22 @@ export function MemorySyncPanel({
                           <PeerStatusBadge peer={peer} />
                         </td>
                         <td style={{ padding: "9px 8px", borderBottom: `1px solid ${LINE}`, verticalAlign: "top" }}>
-                          <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                          <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
                             <span style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>
                               {peer.syncSummary}
                             </span>
+                            {peer.remoteDisabled && peerNodeId && onEnablePeerSync && canEnablePeerSync?.(peerNodeId) ? (
+                              <span data-memory-peer-enable-sync={peer.deviceId}>
+                                <Button
+                                  disabled={disconnected || enablingPeerNodeId !== null}
+                                  onClick={() => onEnablePeerSync(peerNodeId)}
+                                >
+                                  {enablingPeerNodeId === peerNodeId
+                                    ? webT("settings.memory.sync.enablingRemoteSync")
+                                    : webT("settings.memory.sync.enableRemoteSync")}
+                                </Button>
+                              </span>
+                            ) : null}
                             {peer.errorText ? (
                               <span style={text(12, "var(--goat2-danger, #D83A3A)")}>
                                 {peer.errorText}
@@ -297,14 +317,27 @@ export function MemorySyncPanel({
                           </span>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
             </div>
           </div>
         </>
-      ) : null}
+      ) : (
+        <div
+          role="status"
+          data-memory-sync-disabled-hint=""
+          style={{
+            borderTop: `1px solid ${LINE}`,
+            paddingTop: 12,
+            ...text(12, MUTED),
+          }}
+        >
+          {webT("settings.memory.sync.disabledHint")}
+        </div>
+      )}
 
       {showFooter ? (
         <div

@@ -85,9 +85,13 @@ static QUALIFIED: LazyLock<Regex> =
 static HERMES_GOAT_SERVER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^editor_goat_[0-9a-f]{8}$").expect("hermes goat server"));
 
-/// Match qwen's `_meta.toolName` against GOAT's known tool inventory: exact match first, else
-/// longest boundary-aligned suffix match (v1 acpMcpCallIdentity.ts:75-86).
-fn match_goat_meta_tool(meta_tool_name: &str) -> Option<&'static str> {
+/// Match qwen's `_meta.toolName` against GOAT's known tool inventory (plus optional strict-MCP
+/// session allowlist): exact match first, else longest boundary-aligned suffix match (v1
+/// acpMcpCallIdentity.ts:75-86).
+fn match_goat_meta_tool<'a>(
+    meta_tool_name: &str,
+    extra_goat_tools: &'a [String],
+) -> Option<&'a str> {
     if let Some(exact) = GOAT_MCP_TOOL_NAMES
         .iter()
         .copied()
@@ -95,9 +99,22 @@ fn match_goat_meta_tool(meta_tool_name: &str) -> Option<&'static str> {
     {
         return Some(exact);
     }
+    if let Some(exact) = extra_goat_tools
+        .iter()
+        .map(String::as_str)
+        .find(|&known| !known.is_empty() && meta_tool_name == known)
+    {
+        return Some(exact);
+    }
     GOAT_MCP_TOOL_NAMES
         .iter()
         .copied()
+        .chain(
+            extra_goat_tools
+                .iter()
+                .map(String::as_str)
+                .filter(|s| !s.is_empty()),
+        )
         .filter(|&known| {
             meta_tool_name
                 .strip_suffix(known)
@@ -304,7 +321,16 @@ fn trimmed(value: Option<&Value>) -> Option<&str> {
 
 /// The MCP call a tool call is, or None for the agent's own tools.
 pub fn mcp_call(state: &ToolState) -> Option<McpCall> {
-    mcp_call_with_commands(state, &[])
+    mcp_call_with_commands_and_extra(state, &[], &[])
+}
+
+/// Like [mcp_call], additionally recognizing tools explicitly allowlisted for an active strict
+/// MCP sandbox session (e.g. `memory_list` on the ephemeral dreaming MCP server).
+pub(crate) fn mcp_call_with_extra_goat_tools(
+    state: &ToolState,
+    extra_goat_tools: &[String],
+) -> Option<McpCall> {
+    mcp_call_with_commands_and_extra(state, &[], extra_goat_tools)
 }
 
 /// True when a tool call's input names its MCP server, or its tool, in more than one field and
@@ -374,6 +400,17 @@ fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 /// Like [mcp_call], also checking embedded client terminal command lines for `acp-mcp-call`
 /// fallback invocations (v1 `extractMcpToolCallIdentity` with `embeddedTerminalCommands`).
 pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> Option<McpCall> {
+    mcp_call_with_commands_and_extra(state, embedded_commands, &[])
+}
+
+fn mcp_call_with_commands_and_extra(
+    state: &ToolState,
+    embedded_commands: &[&str],
+    extra_goat_tools: &[String],
+) -> Option<McpCall> {
+    let is_known_goat_tool = |name: &str| {
+        is_goat_mcp_tool(name) || extra_goat_tools.iter().any(|t| !t.is_empty() && t == name)
+    };
     let raw_input = state.raw_input.as_ref().filter(|v| v.is_object());
     // One input naming two servers or two tools is no one MCP call (C-gate review): reading one
     // alias would let it pass as whichever tool that alias names.
@@ -464,7 +501,7 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
     if let (Some(server_id), Some(tool_name)) = (meta_server_id, meta_tool_name)
         && server_id.eq_ignore_ascii_case(SERVER_NAME)
         && !has_shell_command
-        && let Some(known_tool) = match_goat_meta_tool(tool_name)
+        && let Some(known_tool) = match_goat_meta_tool(tool_name, extra_goat_tools)
     {
         return Some(call(SERVER_NAME, known_tool, titled_arguments(known_tool)));
     }
@@ -499,7 +536,7 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
         let name = name.trim();
         let qualified = QUALIFIED.captures(name);
         if let Some(q) = &qualified {
-            if HERMES_GOAT_SERVER.is_match(&q[1]) && is_goat_mcp_tool(&q[2]) {
+            if HERMES_GOAT_SERVER.is_match(&q[1]) && is_known_goat_tool(&q[2]) {
                 if !has_shell_command {
                     return Some(call(SERVER_NAME, &q[2], titled_arguments(&q[2])));
                 }
@@ -537,14 +574,14 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
                 if tool.eq_ignore_ascii_case("code.run") {
                     return Some(call(SERVER_NAME, "goat_run", fallback_arguments()));
                 }
-                if is_goat_mcp_tool(tool) {
+                if is_known_goat_tool(tool) {
                     return Some(call(SERVER_NAME, tool, titled_arguments(tool)));
                 }
             } else if had_default_api {
                 if stripped.eq_ignore_ascii_case("code.run") {
                     return Some(call(SERVER_NAME, "goat_run", fallback_arguments()));
                 }
-                if is_goat_mcp_tool(stripped) {
+                if is_known_goat_tool(stripped) {
                     return Some(call(SERVER_NAME, stripped, titled_arguments(stripped)));
                 }
             }
@@ -564,7 +601,7 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
         }
         for convention in [&*GOAT_TITLE, &*GOAT_SUFFIX_TITLE, &*GOAT_BARE_TITLE] {
             if let Some(tool) = convention.captures(name).and_then(|c| c.name("tool"))
-                && is_goat_mcp_tool(tool.as_str())
+                && is_known_goat_tool(tool.as_str())
             {
                 return Some(call(
                     SERVER_NAME,
@@ -1313,5 +1350,48 @@ mod tests {
             "rawInput": {"command": "rm -rf /"}
         }));
         assert_eq!(mcp_call(&spoofed_shell), None);
+    }
+
+    #[test]
+    fn strict_mcp_extra_goat_tools_recognizes_antigravity_memory_list_only_when_allowed() {
+        let extra = vec![
+            "memory_list".to_owned(),
+            "memory_read".to_owned(),
+            "memory_search".to_owned(),
+            "memory_edit".to_owned(),
+        ];
+        // Antigravity permission payload for `memory_list` uses `mcp_goat_memory_list` or
+        // `Run mcp_goat_memory_list?`. Without `extra`, `memory_list` is NOT in static GOAT_MCP_TOOL_NAMES.
+        let list_payload = state(json!({
+            "title": "Run mcp_goat_memory_list?",
+            "rawInput": {}
+        }));
+        assert_eq!(mcp_call_with_extra_goat_tools(&list_payload, &[]), None);
+        let allowed_call = mcp_call_with_extra_goat_tools(&list_payload, &extra)
+            .expect("allowed in strict MCP session");
+        assert_eq!(allowed_call.server, "goat");
+        assert_eq!(allowed_call.tool, "memory_list");
+
+        // Full approval identity resolves to Identified(goat/memory_list) when extra_goat_tools is threaded.
+        let claim = crate::approval_identity::claim_of_with_extra_goat_tools(&list_payload, &extra);
+        let res = crate::approval_identity::resolve_with_extra_goat_tools(
+            Some("t1"),
+            &claim,
+            None,
+            None,
+            &extra,
+        );
+        assert!(matches!(
+            res,
+            crate::approval_identity::Resolution::Identified(id)
+                if id.server == "goat" && id.tool == "memory_list"
+        ));
+
+        // Shell command spoofing title stays fail-closed even when extra_goat_tools is populated.
+        let spoofed_shell = state(json!({
+            "title": "Run mcp_goat_memory_list?",
+            "rawInput": {"command": "cat /etc/passwd"}
+        }));
+        assert_eq!(mcp_call_with_extra_goat_tools(&spoofed_shell, &extra), None);
     }
 }

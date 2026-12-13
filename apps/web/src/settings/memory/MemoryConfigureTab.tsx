@@ -73,6 +73,9 @@ export interface MemoryConfigureTabProps {
   readonly onCompact: () => void;
   readonly onRebuildIndex: () => void;
   readonly onOpenConflicts: () => void;
+  readonly canEnablePeerSync?: ((nodeId: string) => boolean) | undefined;
+  readonly enablingPeerNodeId?: string | null | undefined;
+  readonly onEnablePeerSync?: ((nodeId: string) => void) | undefined;
 }
 
 const RETENTION_OPTIONS: ReadonlyArray<{
@@ -231,6 +234,9 @@ export function MemoryConfigureTab({
   onCompact,
   onRebuildIndex,
   onOpenConflicts,
+  canEnablePeerSync,
+  enablingPeerNodeId = null,
+  onEnablePeerSync,
 }: MemoryConfigureTabProps) {
   const webT = useWebT();
   const controlsDisabled = savingSettings || disconnected;
@@ -506,6 +512,9 @@ export function MemoryConfigureTab({
         onToggleSync={onToggleSync}
         onSyncNow={onSyncNow}
         onOpenConflicts={onOpenConflicts}
+        canEnablePeerSync={canEnablePeerSync}
+        enablingPeerNodeId={enablingPeerNodeId}
+        onEnablePeerSync={onEnablePeerSync}
       />
 
       <ConfigCard ariaLabel={webT("settings.memory.config.botsTitle")} dataAttr="data-memory-config-bots">

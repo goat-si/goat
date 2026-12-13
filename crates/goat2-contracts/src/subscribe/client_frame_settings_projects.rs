@@ -690,7 +690,7 @@ macro_rules! client_frame_settings_projects {
                 #[serde(
                     default,
                     skip_serializing_if = "Option::is_none",
-                    deserialize_with = "crate::serde_util::present_nonnull"
+                    deserialize_with = "crate::settings::dream_authorized_providers::deserialize_present_boxed"
                 )]
                 #[ts(as = "Option<Vec<String>>", optional)]
                 #[schemars(with = "Vec<String>")]

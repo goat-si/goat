@@ -413,4 +413,84 @@ describe("MemoryConfigureTab", () => {
       "No bots configured yet.",
     );
   });
+
+  it("shows disabled-sync hint when sync is off and exposes 1-click Enable sync only for online disabled remote peers", () => {
+    setWebLocaleForTest("en");
+    const { container: offContainer } = render(
+      <MemoryConfigureTab {...makeProps({ status: makeStatus({ syncEnabled: false }) })} />,
+    );
+    expect(offContainer.querySelector("[data-memory-sync-disabled-hint]")).not.toBeNull();
+
+    const onEnablePeerSync = vi.fn();
+    const status = makeStatus({
+      syncEnabled: true,
+      sync: {
+        enabled: true,
+        protocolVersion: 1,
+        localSeq: 12,
+        journalOps: 0,
+        journalBytes: 0,
+        inboxOps: 0,
+        snapshotNeeded: false,
+        peers: [
+          {
+            deviceId: "mac-studio",
+            nodeId: "node-mac-studio",
+            name: "Mac Studio",
+            state: "disabled",
+            pendingOps: 0,
+            snapshotNeeded: false,
+            lastError: "Remote machine has Memory Sync disabled",
+          },
+          {
+            deviceId: "offline-box",
+            nodeId: "node-offline",
+            name: "Offline Box",
+            state: "disabled",
+            pendingOps: 0,
+            snapshotNeeded: false,
+            lastError: "Remote machine has Memory Sync disabled",
+          },
+          {
+            deviceId: "no-node-box",
+            name: "No Node ID",
+            state: "disabled",
+            pendingOps: 0,
+            snapshotNeeded: false,
+            lastError: "Remote machine has Memory Sync disabled",
+          },
+          {
+            deviceId: "caught-up-box",
+            nodeId: "node-caught-up",
+            name: "Caught Up",
+            state: "caught_up",
+            pendingOps: 0,
+            snapshotNeeded: false,
+          },
+        ],
+      },
+    });
+    const { container } = render(
+      <MemoryConfigureTab
+        {...makeProps({
+          status,
+          canEnablePeerSync: (nodeId) => nodeId === "node-mac-studio",
+          onEnablePeerSync,
+        })}
+      />,
+    );
+
+    const enableWrappers = container.querySelectorAll<HTMLElement>(
+      "[data-memory-peer-enable-sync]",
+    );
+    expect(enableWrappers.length).toBe(1);
+    expect(enableWrappers[0]?.getAttribute("data-memory-peer-enable-sync")).toBe("mac-studio");
+    const enableBtn = enableWrappers[0]?.querySelector<HTMLButtonElement>("button");
+    expect(enableBtn).not.toBeNull();
+    act(() => {
+      enableBtn?.click();
+    });
+    expect(onEnablePeerSync).toHaveBeenCalledTimes(1);
+    expect(onEnablePeerSync).toHaveBeenCalledWith("node-mac-studio");
+  });
 });

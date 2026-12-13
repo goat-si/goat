@@ -242,7 +242,10 @@ impl AcpEngineFactory {
                 .first_message_preamble
                 .clone()
                 .filter(|s| !s.trim().is_empty()),
-            !self.probe && !self.text_generation && !spec.mcp.url.is_empty(),
+            !self.probe
+                && !self.text_generation
+                && self.strict_mcp_only_tools.is_none()
+                && !spec.mcp.url.is_empty(),
             flavor.tool_search(),
             has_bridge_call,
         );
@@ -259,7 +262,7 @@ impl AcpEngineFactory {
             preamble_parts.push(text);
         }
         let mut session_meta = flavor.session_meta(&init, append.as_deref());
-        if self.strict_mcp_only_tools.is_some() {
+        if self.strict_mcp_only_tools.is_some() || self.text_generation {
             let disabled = flavor.strict_mcp_disabled_tools();
             if !disabled.is_empty() {
                 let meta_map = session_meta.get_or_insert_with(Map::new);

@@ -13,7 +13,11 @@ import { ProvidersProvider } from "../../providers/context.tsx";
 import type { HostProviderPort } from "../../providers/hostProviderPort.ts";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import { MemoryDreamingBar } from "./MemoryDreamingBar.tsx";
-import { MemoryDreamProviderConsent } from "./MemoryDreamProviderConsent.tsx";
+import {
+  isProviderAuthorizedForDream,
+  MemoryDreamProviderConsent,
+  toggleProviderDreamConsent,
+} from "./MemoryDreamProviderConsent.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -261,7 +265,8 @@ describe("MemoryDreamingBar", () => {
       />,
     );
 
-    expect(container.querySelector("[data-memory-dream-mode-badge]")?.textContent).toContain("Deterministic");
+    expect(container.querySelector("[data-memory-dream-mode-badge]")?.textContent).toContain("Fallback");
+    expect(container.querySelector("[data-memory-dream-bar]")?.getAttribute("data-memory-dream-badge-state")).toBe("fallback");
     expect(container.querySelector("[data-memory-dream-bar-status]")?.textContent).toContain("Selected provider offline");
 
     const autoBtn = container.querySelector<HTMLButtonElement>('[data-memory-dream-mode-option="auto"]');
@@ -288,15 +293,137 @@ describe("MemoryDreamingBar", () => {
     expect(c2.querySelector("[data-memory-dream-bar-status]")?.textContent).toContain(
       "No sandboxed provider ready",
     );
+
+    // Deterministic-only mode shows grey Deterministic badge (not Fallback).
+    const { container: c3 } = render(
+      <MemoryDreamingBar
+        detail={makeDetail({
+          dreamModel: { mode: "deterministic_only" },
+          dreamResolvedModel: null,
+          dreamResolvedMode: "deterministic",
+          dreamFallbackReason: "deterministic_only_configured",
+        })}
+        disabled={false}
+        dreaming={false}
+        dreamNotice={null}
+        onUpdateDreamModel={vi.fn()}
+        onDreamNow={vi.fn()}
+        onCancelDream={vi.fn()}
+      />,
+    );
+    expect(c3.querySelector("[data-memory-dream-mode-badge]")?.textContent).toContain("Deterministic");
+    expect(c3.querySelector("[data-memory-dream-bar]")?.getAttribute("data-memory-dream-badge-state")).toBe("deterministic");
+  });
+
+  it("shows honest Fallback badge and localized reason when last run fell back even if next run resolves Agentic", () => {
+    const { container } = render(
+      <MemoryDreamingBar
+        detail={makeDetail({
+          dreamModel: { mode: "pinned", selection: { instanceId: "antigravity", model: "claude-sonnet-5-5" } },
+          dreamResolvedModel: "antigravity/claude-sonnet-5-5",
+          dreamResolvedMode: "agentic",
+          dreamLastRunTier: "deterministic",
+          dreamLastRunModel: null,
+          dreamFallbackReason: "policy_violation:semantic_output_schema_mismatch",
+        })}
+        disabled={false}
+        dreaming={false}
+        dreamNotice={null}
+        onUpdateDreamModel={vi.fn()}
+        onDreamNow={vi.fn()}
+        onCancelDream={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector("[data-memory-dream-bar]")?.getAttribute("data-memory-dream-badge-state")).toBe("fallback");
+    expect(container.querySelector("[data-memory-dream-mode-badge]")?.textContent).toContain("Fallback");
+    expect(container.querySelector("[data-memory-dream-fallback-reason]")?.textContent).toContain(
+      "Blocked by safety gate (output format mismatch)",
+    );
+  });
+
+  it("shows honest Failed badge and inline dreamError when last run failed", () => {
+    const { container } = render(
+      <MemoryDreamingBar
+        detail={makeDetail({
+          dreamLastRunTier: "failed",
+          dreamFallbackReason: "agentic_session_error",
+        })}
+        disabled={false}
+        dreaming={false}
+        dreamNotice={null}
+        dreamError="Dreaming failed: provider exited"
+        onUpdateDreamModel={vi.fn()}
+        onDreamNow={vi.fn()}
+        onCancelDream={vi.fn()}
+      />,
+    );
+
+    expect(container.querySelector("[data-memory-dream-bar]")?.getAttribute("data-memory-dream-badge-state")).toBe("failed");
+    expect(container.querySelector("[data-memory-dream-mode-badge]")?.textContent).toContain("Failed");
+    expect(container.querySelector("[data-memory-dream-bar-error]")?.textContent).toContain(
+      "Dreaming failed: provider exited",
+    );
+  });
+
+  it("shows active stage spinner, localized stage progress, disabled Dream now, and Cancel while dreamStage is active", () => {
+    const onCancelDream = vi.fn();
+    const { container } = render(
+      <MemoryDreamingBar
+        detail={makeDetail({
+          dreamStage: "consolidate",
+          dreamResolvedModel: "codex/gpt-6-luna",
+          dreamResolvedMode: "agentic",
+        })}
+        disabled={false}
+        dreaming={false}
+        dreamNotice={null}
+        onUpdateDreamModel={vi.fn()}
+        onDreamNow={vi.fn()}
+        onCancelDream={onCancelDream}
+      />,
+    );
+
+    expect(container.querySelector("[data-memory-dream-bar]")?.getAttribute("data-memory-dream-badge-state")).toBe("running");
+    expect(container.querySelector(".memory-dream-spinner")).not.toBeNull();
+    expect(container.querySelector("[data-memory-dream-stage]")?.textContent).toContain(
+      "Consolidating with codex/gpt-6-luna",
+    );
+    const dreamBtn = container.querySelector<HTMLButtonElement>("[data-memory-dream-bar-run]");
+    expect(dreamBtn?.disabled).toBe(true);
+    const cancelBtn = container.querySelector<HTMLButtonElement>("[data-memory-dream-bar-cancel]");
+    expect(cancelBtn).not.toBeNull();
+    act(() => cancelBtn?.click());
+    expect(onCancelDream).toHaveBeenCalledTimes(1);
   });
 });
 
 describe("MemoryDreamProviderConsent", () => {
+  it("handles opt-out, wildcard !*, and legacy allowlist rules cleanly", () => {
+    expect(isProviderAuthorizedForDream([], "codex")).toBe(true);
+    expect(toggleProviderDreamConsent([], "codex", false)).toEqual(["!codex"]);
+    expect(isProviderAuthorizedForDream(["!codex"], "codex")).toBe(false);
+    expect(isProviderAuthorizedForDream(["!codex"], "claudeAgent")).toBe(true);
+    expect(toggleProviderDreamConsent(["!codex"], "codex", true)).toEqual([]);
+
+    // Legacy positive-only allowlist keeps unlisted providers OFF and writes !* when modifying
+    expect(isProviderAuthorizedForDream(["codex"], "codex")).toBe(true);
+    expect(isProviderAuthorizedForDream(["codex"], "claudeAgent")).toBe(false);
+    expect(toggleProviderDreamConsent(["codex"], "claudeAgent", true)).toEqual(["!*", "codex", "claudeAgent"]);
+    expect(toggleProviderDreamConsent(["codex"], "codex", false)).toEqual(["!*"]);
+
+    // Wildcard !* opt-out-all requires explicit re-grant
+    expect(isProviderAuthorizedForDream(["!*"], "codex")).toBe(false);
+    expect(toggleProviderDreamConsent(["!*"], "codex", true)).toEqual(["!*", "codex"]);
+    expect(isProviderAuthorizedForDream(["!*", "codex"], "codex")).toBe(true);
+    expect(toggleProviderDreamConsent(["!*", "codex"], "codex", false)).toEqual(["!*"]);
+  });
+
   it.each([
     { name: "Claude", id: "claudeAgent", auth: { status: "authenticated" } },
     { name: "Codex", id: "codex", auth: { status: "unknown", endpoint: "http://127.0.0.1:10100" } },
   ] satisfies ReadonlyArray<{ name: string; id: string; auth: ServerProviderEntry["probe"]["auth"] }>)(
-    "grants and revokes $name access only on explicit action",
+    "defaults $name ON when connected and lets the user opt out and back in explicitly",
     async ({ name, id, auth }) => {
       const fake = new FakeHost(demoWorld(), { runStepMs: 60_000, now: () => DEMO_NOW.toISOString() });
       const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "demo" });
@@ -315,17 +442,21 @@ describe("MemoryDreamProviderConsent", () => {
       const providerSwitch = () =>
         container.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label*="${name}"]`);
       await act(async () => { await vi.waitFor(() => expect(client.getSnapshot().connection).toBe("open")); });
-      expect(providerSwitch()?.getAttribute("aria-checked")).toBe("false");
+      expect(providerSwitch()?.getAttribute("aria-checked")).toBe("true");
       expect(updateSettings).not.toHaveBeenCalled();
 
+      // Opt out
       await act(async () => { providerSwitch()?.click(); });
-      expect(updateSettings).toHaveBeenNthCalledWith(1, { memoryDreamAuthorizedProviders: [id] });
-      expect(providerSwitch()?.getAttribute("aria-checked")).toBe("true");
+      expect(updateSettings).toHaveBeenNthCalledWith(1, { memoryDreamAuthorizedProviders: [`!${id}`] });
+      expect(providerSwitch()?.getAttribute("aria-checked")).toBe("false");
+      // Raw !token must never render verbatim as a provider row label
+      expect(container.textContent).not.toContain(`!${id}`);
 
+      // Opt back in
       await act(async () => { providerSwitch()?.click(); });
       expect(updateSettings).toHaveBeenNthCalledWith(2, { memoryDreamAuthorizedProviders: [] });
       expect(updateSettings).toHaveBeenCalledTimes(2);
-      expect(providerSwitch()?.getAttribute("aria-checked")).toBe("false");
+      expect(providerSwitch()?.getAttribute("aria-checked")).toBe("true");
     },
   );
 });

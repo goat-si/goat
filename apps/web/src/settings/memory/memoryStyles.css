@@ -58,6 +58,23 @@
   }
 }
 
+@keyframes memory-dream-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.memory-dream-spinner {
+  animation: memory-dream-spin 850ms linear infinite;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .memory-dream-spinner {
+    animation: none;
+  }
+}
+
 :is([data-settings-page="memory"], [data-settings-page="memory-storage"], [data-memory-modal], [data-memory-drawer])
   .memory-skeleton {
   background-color: var(--goat2-surface-muted, #F3F3F3);

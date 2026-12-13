@@ -5,7 +5,7 @@ import { V1Boundary } from "../surfaces.ts";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import {
-  memoryCancelDream, memoryCompact, memoryDreamNow, memoryForget, memoryListFiles,
+  memoryCompact, memoryForget, memoryListFiles,
   memoryListHistoryRuns, memoryReadFile, memoryRebuildIndex, memoryRemoveFile,
   memoryRevertRun, memorySearch, memorySemanticAction, memorySyncNow, memoryWriteFile,
   readMemoryStatusDetail, updateBotMemoryIsolation, updateMemorySettings,
@@ -37,6 +37,7 @@ import {
 import "./memory/memoryStyles.css";
 import { MemoryDreamReviewCard } from "./memory/MemoryDreamReviewCard.tsx";
 import { MemoryDreamingBar } from "./memory/MemoryDreamingBar.tsx";
+import { useMemoryDreamActions } from "./memory/useMemoryDreamActions.ts";
 import { useMemoryDreamReview } from "./memory/useMemoryDreamReview.ts";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 
@@ -138,9 +139,6 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const [detailOverrides, setDetailOverrides] = useState<LocalDetailOverrides>({});
   const [botExclusionOverrides, setBotExclusionOverrides] = useState<Readonly<Record<string, boolean>>>({});
   const [savingSettings, setSavingSettings] = useState(false);
-  const [dreaming, setDreaming] = useState(false);
-  const [cancellingDream, setCancellingDream] = useState(false);
-  const [dreamNotice, setDreamNotice] = useState<string | null>(null);
   const [semanticBusy, setSemanticBusy] = useState(false);
   const [semanticNotice, setSemanticNotice] = useState<string | null>(null);
   const [togglingBotId, setTogglingBotId] = useState<string | null>(null);
@@ -152,6 +150,37 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [compactMessage, setCompactMessage] = useState<string | null>(null);
   const [syncActionError, setSyncActionError] = useState<string | null>(null);
+
+  const {
+    dreaming,
+    dreamNotice,
+    dreamError,
+    enablingPeerNodeId,
+    canEnablePeerSync,
+    handleDreamNow,
+    handleCancelDream,
+    handleEnablePeerSync,
+  } = useMemoryDreamActions({
+    homeClient: hostCtx.client,
+    client,
+    transport: memoryTransport,
+    scopeCtx,
+    onDreamSettled: () => {
+      setFilesReloadNonce((n) => n + 1);
+      setHistoryReloadNonce((n) => n + 1);
+      void dreamReview.reload();
+    },
+    onSyncStatusUpdated: (nextStatus) => {
+      setFeed((prev) => ({
+        state: prev.state === "disconnected" ? prev.state : "ready",
+        status: nextStatus,
+        message: null,
+      }));
+      setFilesReloadNonce((n) => n + 1);
+    },
+    onSyncNotice: setSyncNotice,
+    onSyncActionError: setSyncActionError,
+  });
 
   const filesReqSeq = useRef(0);
   const fileReqSeq = useRef(0);
@@ -543,43 +572,6 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     });
   };
 
-  const handleDreamNow = () => {
-    if (dreaming) return;
-    setDreaming(true);
-    setSyncActionError(null);
-    setDreamNotice(null);
-    void memoryDreamNow(client, {}, memoryTransport).then((outcome) => {
-      setDreaming(false);
-      if (!outcome.ok) {
-        setSyncActionError(outcome.message);
-        return;
-      }
-      const report = outcome.value;
-      setDreamNotice(
-        report.status === "completed"
-          ? webT("settings.memory.config.dreamFinished", { count: report.factsWritten })
-          : webT("settings.memory.config.dreamRunning"),
-      );
-      setFilesReloadNonce((n) => n + 1);
-      setHistoryReloadNonce((n) => n + 1);
-    });
-  };
-
-  const handleCancelDream = () => {
-    if (cancellingDream) return;
-    setCancellingDream(true);
-    setSyncActionError(null);
-    void memoryCancelDream(client, memoryTransport).then((outcome) => {
-      setCancellingDream(false);
-      setDreaming(false);
-      if (!outcome.ok) {
-        setSyncActionError(outcome.message);
-        return;
-      }
-      setDreamNotice(null);
-    });
-  };
-
   const handleSemanticAction = (action: MemorySemanticActionKind) => {
     if (semanticBusy) return;
     setSemanticBusy(true);
@@ -773,7 +765,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
 
         {status && detail ? (
           <>
-            <MemoryDreamingBar detail={detail} remoteMachine={remote?.machine ?? null} disabled={savingSettings || feed.state !== "ready"} dreaming={dreaming} dreamNotice={dreamNotice} onUpdateDreamModel={(memoryDreamModel) => handleUpdateV2Settings({ memoryDreamModel })} onDreamNow={handleDreamNow} onCancelDream={handleCancelDream} />
+            <MemoryDreamingBar detail={detail} remoteMachine={remote?.machine ?? null} disabled={savingSettings || feed.state !== "ready"} dreaming={dreaming} dreamNotice={dreamNotice} dreamError={dreamError} onUpdateDreamModel={(memoryDreamModel) => handleUpdateV2Settings({ memoryDreamModel })} onDreamNow={handleDreamNow} onCancelDream={handleCancelDream} />
             {activeTab === "overview" ? <MemoryDreamReviewCard review={dreamReview} /> : null}
             {activeTab === "overview" ? (
               <MemoryOverviewTab
@@ -959,6 +951,9 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                   onCompact={handleCompact}
                   onRebuildIndex={handleRebuildIndex}
                   onOpenConflicts={handleOpenConflicts}
+                  canEnablePeerSync={canEnablePeerSync}
+                  enablingPeerNodeId={enablingPeerNodeId}
+                  onEnablePeerSync={handleEnablePeerSync}
                 />
               </div>
             ) : null}

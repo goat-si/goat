@@ -702,8 +702,14 @@ mod dream_tier_wiring_tests {
         )
         .unwrap();
 
-        // 1. Default fail-closed: without explicit consent in `.dream/model_policy.json`,
-        //    Dreaming runs Tier0Deterministic and NEVER calls `generate_text`.
+        // 1. Revoking all providers (`*`) forces Tier0Deterministic and NEVER calls `generate_text`.
+        let mut all_revoked = crate::memory::dream::DreamModelConsentConfig::default();
+        all_revoked.revoked_providers.insert("*".to_owned());
+        memory
+            .dream_engine()
+            .model_consent_store()
+            .save(&all_revoked)
+            .unwrap();
         let dream_opts = crate::memory::dream::TransactionalDreamOptions {
             force: true,
             require_l1_approval: false,
@@ -721,9 +727,9 @@ mod dream_tier_wiring_tests {
         );
         assert!(factory.requests.lock().unwrap().is_empty());
 
-        // 1b. Authorizing ONLY `codex` stays fail-closed (Tier 0) because codex text_generation
-        //     keeps built-in read tools enabled and is NOT in the tool-disabled allowlist.
-        let mut codex_only = crate::memory::dream::DreamModelConsentConfig::default();
+        // 1b. Authorizing ONLY `codex` (while `*` is revoked) stays fail-closed (Tier 0) because
+        //     codex text_generation is NOT in the tool-disabled allowlist.
+        let mut codex_only = all_revoked;
         codex_only.authorized_providers.insert("codex".to_owned());
         memory
             .dream_engine()
@@ -750,13 +756,9 @@ mod dream_tier_wiring_tests {
         );
         assert!(codex_factory.requests.lock().unwrap().is_empty());
 
-        // 2. Grant explicit consent for `claudeAgent` (verified tool-disabled) and seed another
-        //    episodic entry: HostDreamProviderPool + HostDreamSemanticConsolidator run Tier 1
+        // 2. Default-ON connected consent (with `claudeAgent` verified tool-disabled) runs Tier 1
         //    via `generate_text` inside an empty private temp cwd (never `memory_root`).
-        let mut consent = crate::memory::dream::DreamModelConsentConfig::default();
-        consent
-            .authorized_providers
-            .insert("claudeAgent".to_owned());
+        let consent = crate::memory::dream::DreamModelConsentConfig::default();
         memory
             .dream_engine()
             .model_consent_store()

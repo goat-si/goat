@@ -37,7 +37,7 @@ use serde_json::{Map, Value};
 
 use crate::items::ToolState;
 use crate::mcp::SERVER_NAME;
-use crate::mcp_tool::{goat_call_target, mcp_call};
+use crate::mcp_tool::{goat_call_target, mcp_call_with_extra_goat_tools};
 
 /// Calls the record keeps per session (that session's oldest dropped first), so a busy subagent
 /// cannot push out the root session's calls. A dropped call falls back to the other two sources
@@ -312,13 +312,20 @@ fn cell_signal(
 
 /// What a (merged, normalized) tool state says about its identity.
 pub fn claim_of(state: &ToolState) -> Claim {
+    claim_of_with_extra_goat_tools(state, &[])
+}
+
+pub(crate) fn claim_of_with_extra_goat_tools(
+    state: &ToolState,
+    extra_goat_tools: &[String],
+) -> Claim {
     let mut claim = Claim {
         screen: state.is_screen || state.is_code_run,
         unresolved: state.is_unresolved_goat_call,
         alias_conflict: crate::mcp_tool::call_identity_conflict(state),
         ..Claim::default()
     };
-    if let Some(call) = mcp_call(state) {
+    if let Some(call) = mcp_call_with_extra_goat_tools(state, extra_goat_tools) {
         let target_value = goat_call_target(&call);
         let target = (call.tool == "goat_call")
             .then(|| {
@@ -386,12 +393,20 @@ pub fn claim_of(state: &ToolState) -> Claim {
 
 /// The claim of a lone `toolCall` / update payload, normalized as the flavor normalizes a call.
 pub fn claim_of_payload(payload: &Value, normalize: impl FnOnce(ToolState) -> ToolState) -> Claim {
+    claim_of_payload_with_extra_goat_tools(payload, &[], normalize)
+}
+
+pub(crate) fn claim_of_payload_with_extra_goat_tools(
+    payload: &Value,
+    extra_goat_tools: &[String],
+    normalize: impl FnOnce(ToolState) -> ToolState,
+) -> Claim {
     let mut state = ToolState::default();
     state.merge(payload);
     // A flavor may rebuild the input (Grok's use_tool split): judge the aliases as the agent sent
     // them too.
     let sent_conflict = crate::mcp_tool::call_identity_conflict(&state);
-    let mut claim = claim_of(&normalize(state));
+    let mut claim = claim_of_with_extra_goat_tools(&normalize(state), extra_goat_tools);
     claim.alias_conflict |= sent_conflict;
     claim
 }
@@ -456,6 +471,16 @@ impl CallRecords {
         update: &Value,
         normalize: impl FnOnce(ToolState) -> ToolState,
     ) {
+        self.observe_with_extra_goat_tools(session, update, &[], normalize);
+    }
+
+    pub(crate) fn observe_with_extra_goat_tools(
+        &mut self,
+        session: &str,
+        update: &Value,
+        extra_goat_tools: &[String],
+        normalize: impl FnOnce(ToolState) -> ToolState,
+    ) {
         if !matches!(
             update.get("sessionUpdate").and_then(Value::as_str),
             Some("tool_call" | "tool_call_update")
@@ -510,7 +535,8 @@ impl CallRecords {
         }
         entry.state.merge(&Value::Object(relevant));
         let sent_conflict = crate::mcp_tool::call_identity_conflict(&entry.state);
-        let mut claim = claim_of(&normalize(entry.state.clone()));
+        let mut claim =
+            claim_of_with_extra_goat_tools(&normalize(entry.state.clone()), extra_goat_tools);
         claim.alias_conflict |= sent_conflict;
         entry.screen |= claim.screen;
         entry.unresolved |= claim.unresolved;
@@ -571,6 +597,16 @@ pub fn resolve(
     record: Option<&RecordView>,
     tracked: Option<&Claim>,
 ) -> Resolution {
+    resolve_with_extra_goat_tools(call_id, permission, record, tracked, &[])
+}
+
+pub(crate) fn resolve_with_extra_goat_tools(
+    call_id: Option<&str>,
+    permission: &Claim,
+    record: Option<&RecordView>,
+    tracked: Option<&Claim>,
+    extra_goat_tools: &[String],
+) -> Resolution {
     let record_claim = record.map(|r| &r.claim);
     let claims: Vec<&Claim> = [Some(permission), record_claim, tracked]
         .into_iter()
@@ -627,9 +663,12 @@ pub fn resolve(
                         .as_deref()
                         .is_some_and(|s| s.eq_ignore_ascii_case(SERVER_NAME))
                         || (server.is_none()
-                            && tool.as_deref().is_some_and(
-                                crate::agents::antigravity_goat_tools::is_goat_mcp_tool,
-                            ))
+                            && tool.as_deref().is_some_and(|t| {
+                                crate::agents::antigravity_goat_tools::is_goat_mcp_tool(t)
+                                    || extra_goat_tools
+                                        .iter()
+                                        .any(|extra| !extra.is_empty() && extra == t)
+                            }))
                 });
         return if goat_partial {
             Resolution::Refused("a GOAT tool call without a complete tool identity")

@@ -198,9 +198,27 @@ fn routing_enforces_cross_provider_egress_consent_and_follows_exact_lightweight_
     ]);
     let session = model_sel("claudeAgent", "claude-opus-5-5");
 
-    // Without cross-provider consent, NEVER egress to codex/antigravity even when
+    // When cross-provider egress is opted out (`!*`), NEVER egress to codex/antigravity even when
     // configured_text_gen_instance defaults to "codex".
+    let opted_out_all = DreamModelConsentConfig {
+        revoked_providers: std::iter::once("*".to_owned()).collect(),
+        ..DreamModelConsentConfig::default()
+    };
     let no_consent = resolve_stage1_extraction_routes(
+        Some(&session),
+        Some(150_000),
+        &all,
+        &opted_out_all,
+        Some("codex"),
+        |_| true,
+        |_| (None, None),
+    );
+    assert_eq!(no_consent.len(), 1);
+    assert_eq!(no_consent[0].instance_id, "claudeAgent");
+    assert_eq!(no_consent[0].model, "claude-haiku-5-5");
+
+    // With default-ON connected consent, all ready providers are eligible.
+    let default_on = resolve_stage1_extraction_routes(
         Some(&session),
         Some(150_000),
         &all,
@@ -209,9 +227,7 @@ fn routing_enforces_cross_provider_egress_consent_and_follows_exact_lightweight_
         |_| true,
         |_| (None, None),
     );
-    assert_eq!(no_consent.len(), 1);
-    assert_eq!(no_consent[0].instance_id, "claudeAgent");
-    assert_eq!(no_consent[0].model, "claude-haiku-5-5");
+    assert_eq!(default_on.len(), 4);
 
     // With full consent and no session model, Priority 2b follows exact lightweight chain:
     // codex/gpt-6-luna -> claudeAgent/claude-haiku-5-5 -> antigravity/gemini-4-hydrogen -> lowest-tier lightweight.
