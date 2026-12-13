@@ -418,8 +418,21 @@ export function HomeRouteScreen() {
         <ThreadUndoNotice visible={visible} />
         <MobileThreadGroupsSection
           groups={[]}
-          cards={[]}
-          onOpenThread={() => {}}
+          cards={threads.map((t) => ({
+            id: String(t.id),
+            title: t.title,
+            status: t.runtime?.status === "running" ? "running" : "idle",
+            machineId: String(t.environmentId),
+          }))}
+          onOpenThread={(threadId) => {
+            const match = threads.find((t) => String(t.id) === threadId);
+            if (match) {
+              selectThreadRoute({
+                environmentId: String(match.environmentId),
+                threadId: String(match.id),
+              });
+            }
+          }}
         />
       </>
     </AndroidHomeFabLayout>

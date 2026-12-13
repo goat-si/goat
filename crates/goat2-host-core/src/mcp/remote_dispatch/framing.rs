@@ -80,7 +80,9 @@ impl PeerDialer for PenPeerDialer {
 
 // ------------------------------------------------------------------ Untrusted remote report framing
 
-pub use goat2_host_peer::framing::{frame_literal, quote_remote_text};
+pub use goat2_host_peer::framing::{
+    OriginReportReceipt, frame_literal, quote_remote_text, report_replay,
+};
 
 /// Frame one remote report inside `<remote_reports>...</remote_reports>` as untrusted quoted data
 /// that grants no authority. Lifted from GOAT v1 `apps/server/src/remoteReports/reportFrame.ts`.
@@ -103,55 +105,6 @@ pub fn frame_remote_report_block(
         matches!(source, OriginReportSource::Runtime),
         REMOTE_DATA_NOTICE,
     )
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OriginReportReceipt {
-    pub status: OriginReportStatus,
-    pub summary: String,
-    pub sequence: u64,
-    pub correlation_id: String,
-    pub delivery: String,
-    /// The attachment paths the report was first sent with (lane AT): a keyed retry with others
-    /// is a mismatch, and the first answer is given again without reading the files.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attachments: Option<Vec<String>>,
-    /// Reserved before the report was delivered, not yet answered (lane AT PR 3 review r1): a
-    /// retry with the same report finishes it under the same sequence, any other is a mismatch.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub pending: bool,
-}
-
-/// The answer a keyed `origin.report` already has: a mismatch when the status, summary or
-/// attachment paths differ, else its first receipt again; `None` for a reservation of the same
-/// report (the retry finishes it).
-pub(super) fn report_replay(
-    receipt: &OriginReportReceipt,
-    status: OriginReportStatus,
-    summary: &str,
-    paths: &Option<Vec<String>>,
-) -> Option<SurfaceResult> {
-    if receipt.status != status || receipt.summary != summary || &receipt.attachments != paths {
-        return Some(SurfaceResult::err(
-            ErrorCode::Conflict,
-            "idempotency_mismatch",
-            "clientRequestId already used with a different origin report",
-            false,
-        ));
-    }
-    if receipt.pending {
-        return None;
-    }
-    Some(SurfaceResult::ok(json!({
-        "recorded": true,
-        "delivered": true,
-        "deduplicated": true,
-        "delivery": receipt.delivery,
-        "correlationId": receipt.correlation_id,
-        "sequence": receipt.sequence,
-        "status": receipt.status,
-    })))
 }
 
 /// The id a launched card's `launched_by.environment_id` names its launching machine by: the device id this host has

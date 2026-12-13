@@ -108,10 +108,87 @@ pub struct StageChunkReceipt {
     pub complete: bool,
 }
 
+/// Confines a caller-supplied path to one of `allowed_roots` (registered projects, member roots,
+/// or the host's managed worktrees directory), refusing arbitrary filesystem reads/writes.
+fn confine_path_to_roots(
+    candidate: &Path,
+    allowed_roots: &[PathBuf],
+    must_exist: bool,
+) -> Result<PathBuf, (String, String)> {
+    let canonical_roots: Vec<PathBuf> = allowed_roots
+        .iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .collect();
+    if canonical_roots.is_empty() {
+        return Err((
+            "path_not_allowed".into(),
+            "no registered project or worktree roots are available for pack handoff".into(),
+        ));
+    }
+    let resolved = if must_exist {
+        std::fs::canonicalize(candidate).map_err(|e| {
+            (
+                "path_not_allowed".into(),
+                format!("pack handoff path is not accessible: {e}"),
+            )
+        })?
+    } else {
+        // For a fresh worktree target that does not yet exist, canonicalize its nearest existing
+        // ancestor and reject any `..` traversal components in the tail.
+        let mut tail = Vec::new();
+        let mut cursor = candidate;
+        while !cursor.exists() {
+            let Some(name) = cursor.file_name() else {
+                return Err((
+                    "path_not_allowed".into(),
+                    "pack handoff target has no existing ancestor directory".into(),
+                ));
+            };
+            if name == ".." {
+                return Err((
+                    "path_not_allowed".into(),
+                    "pack handoff target may not contain '..' components".into(),
+                ));
+            }
+            tail.push(name.to_os_string());
+            let Some(parent) = cursor.parent() else {
+                return Err((
+                    "path_not_allowed".into(),
+                    "pack handoff target has no parent directory".into(),
+                ));
+            };
+            cursor = parent;
+        }
+        let mut base = std::fs::canonicalize(cursor).map_err(|e| {
+            (
+                "path_not_allowed".into(),
+                format!("pack handoff ancestor is not accessible: {e}"),
+            )
+        })?;
+        for seg in tail.into_iter().rev() {
+            base.push(seg);
+        }
+        base
+    };
+    if canonical_roots
+        .iter()
+        .any(|root| resolved.starts_with(root))
+    {
+        Ok(resolved)
+    } else {
+        Err((
+            "path_not_allowed".into(),
+            "pack handoff path must lie within a registered project or managed worktree root"
+                .into(),
+        ))
+    }
+}
+
 /// Executes one `PeerRpcBody::PackHandoff` action (`offer`, `stage_chunk`, or `restore`)
-/// inside `data_dir`'s bounded staging root.
+/// inside `data_dir`'s bounded staging root, confining all repo/worktree paths to `allowed_roots`.
 pub async fn handle_pack_handoff_rpc(
     data_dir: &Path,
+    allowed_roots: &[PathBuf],
     action: &str,
     handoff_id: &str,
     payload: Option<Value>,
@@ -136,10 +213,11 @@ pub async fn handle_pack_handoff_rpc(
         "offer" => {
             let req: OfferPayload = serde_json::from_value(payload_val)
                 .map_err(|e| ("invalid_handoff".into(), format!("bad offer payload: {e}")))?;
+            let repo_root = confine_path_to_roots(Path::new(&req.repo_root), allowed_roots, true)?;
             let offer = capture_pack(
                 &git,
                 CaptureRequest {
-                    source: Path::new(&req.repo_root),
+                    source: &repo_root,
                     destination_haves: &req.destination_haves,
                     transcript: &req.transcript,
                     policy: &policy,
@@ -196,14 +274,19 @@ pub async fn handle_pack_handoff_rpc(
             let verified = staging
                 .finish(now)
                 .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
+            let dest_repo =
+                confine_path_to_roots(Path::new(&req.destination_repo), allowed_roots, true)?;
             let target = match req.worktree_dir {
-                Some(wt) => RestoreTarget::FreshWorktree {
-                    repository: PathBuf::from(req.destination_repo),
-                    path: PathBuf::from(wt),
-                    branch: req.branch,
-                },
+                Some(wt) => {
+                    let wt_path = confine_path_to_roots(Path::new(&wt), allowed_roots, false)?;
+                    RestoreTarget::FreshWorktree {
+                        repository: dest_repo,
+                        path: wt_path,
+                        branch: req.branch,
+                    }
+                }
                 None => RestoreTarget::InPlace {
-                    worktree: PathBuf::from(req.destination_repo),
+                    worktree: dest_repo,
                     branch: req.branch,
                 },
             };
@@ -221,5 +304,52 @@ pub async fn handle_pack_handoff_rpc(
             "invalid_handoff".into(),
             format!("unsupported pack handoff action '{other}'"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_offer_outside_allowed_roots() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let allowed = tmp.path().join("registered");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&allowed).expect("mkdir allowed");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+
+        let err = handle_pack_handoff_rpc(
+            tmp.path(),
+            &[allowed],
+            "offer",
+            "handoff-1",
+            Some(json!({
+                "repoRoot": outside.display().to_string(),
+                "destinationHaves": [],
+            })),
+        )
+        .await
+        .expect_err("outside repo must be refused");
+        assert_eq!(err.0, "path_not_allowed");
+    }
+
+    #[test]
+    fn confines_existing_and_fresh_worktree_targets() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let allowed = tmp.path().join("worktrees");
+        let outside = tmp.path().join("escape");
+        std::fs::create_dir_all(&allowed).expect("mkdir allowed");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+
+        let ok_fresh = confine_path_to_roots(&allowed.join("wt-1"), &[allowed.clone()], false);
+        assert!(ok_fresh.is_ok());
+
+        let err_traversal =
+            confine_path_to_roots(&allowed.join("../escape/wt-2"), &[allowed.clone()], false);
+        assert_eq!(err_traversal.expect_err("traversal").0, "path_not_allowed");
+
+        let err_outside = confine_path_to_roots(&outside, &[allowed], true);
+        assert_eq!(err_outside.expect_err("outside").0, "path_not_allowed");
     }
 }

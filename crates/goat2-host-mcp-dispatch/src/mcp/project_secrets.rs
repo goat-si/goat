@@ -43,6 +43,11 @@ pub(crate) async fn handle_host(
             ));
         }
     };
+    let host: &crate::core::Host = surface;
+    let _fenced = match host.fence(caller).await {
+        Ok(guard) => guard,
+        Err(e) => return Some(*e),
+    };
     if let Ok(Some(peer)) =
         crate::mcp::remote_dispatch::resolve_target_host(surface, parsed.host.as_deref())
     {

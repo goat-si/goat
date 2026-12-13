@@ -445,7 +445,6 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         | PeerRpcBody::WaitThread { .. }
         | PeerRpcBody::StopThread { .. }
         | PeerRpcBody::ForceStopThread { .. }
-        | PeerRpcBody::PackHandoff { .. }
         | PeerRpcBody::CancelThread { .. }
         | PeerRpcBody::InterruptThread { .. }
         | PeerRpcBody::OrganizeThread { .. }
@@ -466,6 +465,7 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
         // here, which can already run any command on this machine.
         | PeerRpcBody::HostDiagnostics { .. }
         | PeerRpcBody::DeliverOriginReport { .. } => PeerCapability::RemoteDispatch,
+        PeerRpcBody::PackHandoff { .. } => PeerCapability::RemoteThreads,
     }
 }
 

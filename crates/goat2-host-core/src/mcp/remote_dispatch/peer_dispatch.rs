@@ -714,20 +714,46 @@ pub async fn handle_peer_rpc_body(
             .await
         }
         PeerRpcBody::PackHandoff {
+            caller_thread_id,
             action,
             handoff_id,
             payload,
         } => {
-            match goat2_host_worktree::handle_pack_handoff_rpc(
-                &host.inner.opts.data_dir,
-                &action,
-                &handoff_id,
-                payload,
-            )
-            .await
+            if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+                e
+            } else if !access
+                .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads))
             {
-                Ok(val) => SurfaceResult::ok(val),
-                Err((code, msg)) => SurfaceResult::err(ErrorCode::InvalidRequest, code, msg, false),
+                SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "not_authorized",
+                    "Peer caller is not authorized for cross-machine pack handoff",
+                    false,
+                )
+            } else {
+                let mut roots = vec![host.inner.opts.data_dir.join("worktrees")];
+                if let Ok(projects) = host.inner.forge.projects() {
+                    for p in projects.list(false) {
+                        roots.push(std::path::PathBuf::from(p.workspace_root.as_str()));
+                        for m in p.member_roots {
+                            roots.push(std::path::PathBuf::from(m.path));
+                        }
+                    }
+                }
+                match goat2_host_worktree::handle_pack_handoff_rpc(
+                    &host.inner.opts.data_dir,
+                    &roots,
+                    &action,
+                    &handoff_id,
+                    payload,
+                )
+                .await
+                {
+                    Ok(val) => SurfaceResult::ok(val),
+                    Err((code, msg)) => {
+                        SurfaceResult::err(ErrorCode::InvalidRequest, code, msg, false)
+                    }
+                }
             }
         }
         PeerRpcBody::QueueRead {

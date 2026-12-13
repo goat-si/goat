@@ -47,7 +47,7 @@ pub fn classify_prompt_error(error: &PromptError) -> Option<AntigravityRecoveryP
     if is_corrupted_thinking_signature(&lower) {
         return Some(AntigravityRecoveryPlan {
             failure: AntigravityMidTurnFailure::CorruptedThinkingSignature {
-                message: error.message.clone(),
+                message: crate::stderr::sanitize_error_text(&error.message, &[]),
             },
             restart_process: true,
             user_message: Some(
@@ -71,7 +71,7 @@ pub fn classify_prompt_error(error: &PromptError) -> Option<AntigravityRecoveryP
         return Some(AntigravityRecoveryPlan {
             failure: AntigravityMidTurnFailure::QuotaExhausted {
                 reset_timestamp: reset_ts,
-                message: error.message.clone(),
+                message: crate::stderr::sanitize_error_text(&error.message, &[]),
             },
             restart_process: false,
             user_message: Some(user_message),
@@ -80,14 +80,14 @@ pub fn classify_prompt_error(error: &PromptError) -> Option<AntigravityRecoveryP
 
     // 3. Transient transport drop mid-turn (gRPC UNAVAILABLE, HTTP2 stream reset, EOF).
     if is_transient_transport_drop(&lower) {
+        let sanitized = crate::stderr::sanitize_error_text(error.message.trim(), &[]);
         return Some(AntigravityRecoveryPlan {
             failure: AntigravityMidTurnFailure::TransientTransportDrop {
-                reason: error.message.clone(),
+                reason: sanitized.clone(),
             },
             restart_process: true,
             user_message: Some(format!(
-                "Antigravity connection dropped mid-turn ({}); restarting the session for the next turn.",
-                error.message.trim()
+                "Antigravity connection dropped mid-turn ({sanitized}); restarting the session for the next turn."
             )),
         });
     }
@@ -112,7 +112,10 @@ pub fn classify_stderr_line(line: &str) -> StderrLine {
         return StderrLine::Fail(format!("Antigravity quota exhausted (resets at {ts})."));
     }
     if is_transient_transport_drop(&lower) {
-        return StderrLine::Fail(format!("Antigravity transport dropped mid-turn: {trimmed}"));
+        let sanitized = crate::stderr::sanitize_error_text(trimmed, &[]);
+        return StderrLine::Fail(format!(
+            "Antigravity transport dropped mid-turn: {sanitized}"
+        ));
     }
     StderrLine::Ignore
 }
@@ -153,6 +156,7 @@ fn is_transient_transport_drop(lower: &str) -> bool {
         || lower.contains("broken pipe")
         || lower.contains("connection reset")
         || lower.contains("transport closing")
+        || lower.contains("transport is closing")
         || lower.contains("status::unavailable")
         || lower.contains("code = unavailable")
         || lower.contains("grpc unavailable")
@@ -341,5 +345,31 @@ mod tests {
             StderrLine::Fail(_)
         ));
         assert_eq!(classify_stderr_line("INFO ready"), StderrLine::Ignore);
+    }
+
+    #[test]
+    fn transport_recovery_sanitizes_secrets_in_error_and_stderr() {
+        let secret_err = prompt_err(
+            -32603,
+            "transport is closing Authorization: Bearer sk-live-secret-token-1234567890",
+            None,
+        );
+        let plan = classify_prompt_error(&secret_err).expect("transport drop");
+        let msg = plan.user_message.expect("user message");
+        assert!(
+            !msg.contains("sk-live-secret-token-1234567890"),
+            "secret must be redacted from user_message: {msg}"
+        );
+
+        let stderr_res = classify_stderr_line(
+            "transport is closing Authorization: Bearer sk-live-secret-token-1234567890",
+        );
+        match stderr_res {
+            StderrLine::Fail(msg) => assert!(
+                !msg.contains("sk-live-secret-token-1234567890"),
+                "secret must be redacted from stderr Fail: {msg}"
+            ),
+            other => panic!("expected Fail, got {other:?}"),
+        }
     }
 }

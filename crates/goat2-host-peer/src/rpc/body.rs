@@ -367,6 +367,7 @@ pub enum PeerRpcBody {
     /// Cross-machine worktree pack handoff over Pen 2 (`P15-PR6`): `PackOffer::chunk` ->
     /// `HandoffStaging` -> `restore_pack`.
     PackHandoff {
+        caller_thread_id: ThreadId,
         action: String,
         handoff_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
