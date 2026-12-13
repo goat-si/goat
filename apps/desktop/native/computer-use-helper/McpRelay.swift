@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Darwin
 import Foundation
@@ -71,6 +72,8 @@ func runMcp() -> Never {
     frameCaptureAvailable: frameCaptureAvailable,
     version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
       ?? "",
+    accessibility: AXIsProcessTrusted(),
+    screenRecording: CGPreflightScreenCaptureAccess(),
     inputMonitoring: CGPreflightListenEventAccess())
   let launched: SessionDriver
   do {

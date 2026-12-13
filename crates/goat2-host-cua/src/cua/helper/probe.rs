@@ -159,6 +159,8 @@ pub(super) fn parse_greeting_line(
                 pid,
                 bundle_id: bundle_id.to_owned(),
                 features: hello_features(&value),
+                accessibility: value.get("accessibility").and_then(Value::as_bool),
+                screen_recording: value.get("screenRecording").and_then(Value::as_bool),
                 input_monitoring: value.get("inputMonitoring").and_then(Value::as_bool),
             })
         }

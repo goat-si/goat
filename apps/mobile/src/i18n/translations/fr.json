@@ -3786,5 +3786,7 @@
   "138db1629c59a68a": "GOAT n’a pas pu mettre à jour ses réglages Labs au démarrage ; les fonctionnalités Labs sont donc désactivées jusqu’au prochain démarrage.",
   "b60ef0a6a84c7814": "Affiche les conversations dans la vue de liste native du téléphone pour un défilement plus fluide. Les conversations dont elle ne peut pas encore afficher le contenu gardent la liste standard.",
   "416aa9c2ac694d85": "Affiche les discussions GOAT Bot dans la vue de liste native du téléphone. Les discussions dont elle ne peut pas encore afficher le contenu gardent la liste standard.",
-  "f06c85816552a6b0": "Ouvre une connexion sécurisée dans le navigateur et vous ramène à GOAT une fois terminée. Les nouveaux téléphones nécessitent une approbation en 1 clic sur Desktop. Le jumelage par code QR ci-dessous fonctionne toujours sans compte."
+  "f06c85816552a6b0": "Ouvre une connexion sécurisée dans le navigateur et vous ramène à GOAT une fois terminée. Les nouveaux téléphones nécessitent une approbation en 1 clic sur Desktop. Le jumelage par code QR ci-dessous fonctionne toujours sans compte.",
+  "08edb0dc001ce135": "Arrêter le tour actuel de {title}",
+  "a7e42e3b7cd67a47": "Arrêt du tour actuel de {title}"
 }

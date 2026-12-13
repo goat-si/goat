@@ -514,6 +514,74 @@ async fn finalize_probe_status(
     .await
 }
 
+/// Reconciles child `cua-driver` `check_permissions` false negatives on macOS with the
+/// disclaimed helper bundle's own preflight reported in its `hello` greeting (`#5637`).
+///
+/// Only applies when the driver's `source` proves it ran as an embedded child of this exact
+/// accepted GOAT helper bundle (`responsible_pid == helper.pid`, `responsible_pid != pid`,
+/// `responsible_bundle_id` agrees when present). Host attribution (`host_attributed`) is still
+/// enforced independently before any grant is treated as valid.
+fn reconcile_helper_grants(status: &mut PermissionStatus) {
+    let Some(helper) = status.helper.as_ref() else {
+        return;
+    };
+    if helper.pid == 0 || !super::driver::HELPER_BUNDLE_IDS.contains(&helper.bundle_id.as_str()) {
+        return;
+    }
+    let Some(source) = status.source.as_ref() else {
+        return;
+    };
+    let pid = source.get("pid").and_then(serde_json::Value::as_u64);
+    let responsible = source
+        .get("responsible_pid")
+        .and_then(serde_json::Value::as_u64);
+    let driver_bundle_agrees = match source.get("responsible_bundle_id") {
+        None | Some(serde_json::Value::Null) => true,
+        Some(serde_json::Value::String(id)) => id == &helper.bundle_id,
+        Some(_) => false,
+    };
+    let attributed_to_helper = source.get("embedded").and_then(serde_json::Value::as_bool)
+        == Some(true)
+        && source
+            .get("attribution")
+            .and_then(serde_json::Value::as_str)
+            == Some("host")
+        && matches!((pid, responsible), (Some(p), Some(r)) if r == u64::from(helper.pid) && r != p)
+        && driver_bundle_agrees;
+    tracing::debug!(
+        target: "goat2_host::cua::status",
+        bundle_id = %helper.bundle_id,
+        helper_pid = helper.pid,
+        attributed_to_helper,
+        helper_accessibility = ?helper.accessibility,
+        helper_screen_recording = ?helper.screen_recording,
+        driver_accessibility = status.accessibility,
+        driver_screen_recording = status.screen_recording,
+        "helper vs driver permission preflight comparison"
+    );
+    if !attributed_to_helper {
+        return;
+    }
+    if !status.accessibility && helper.accessibility == Some(true) {
+        tracing::info!(
+            target: "goat2_host::cua::status",
+            bundle_id = %helper.bundle_id,
+            "reconciled false-negative driver accessibility=false using disclaimed helper preflight=true"
+        );
+        status.accessibility = true;
+        status.accessibility_grant = Some(true);
+    }
+    if !status.screen_recording && helper.screen_recording == Some(true) {
+        tracing::info!(
+            target: "goat2_host::cua::status",
+            bundle_id = %helper.bundle_id,
+            "reconciled false-negative driver screen_recording=false using disclaimed helper preflight=true"
+        );
+        status.screen_recording = true;
+        status.screen_recording_grant = Some(true);
+    }
+}
+
 /// [finalize_probe_status] on a given Automation check slot: the check answers within the soft
 /// deadline or reads as pending (past the hard deadline: timed out), never as granted.
 async fn finalize_probe_status_in(
@@ -526,6 +594,9 @@ async fn finalize_probe_status_in(
     automation_probe: impl FnOnce() -> super::permissions::AutomationDiagnostics + Send + 'static,
 ) -> PermissionStatus {
     status.helper = helper;
+    if os == "macos" {
+        reconcile_helper_grants(&mut status);
+    }
     if should_probe_host_automation_tcc(has_helper, status.automation.is_some(), os) {
         use super::permissions::AutomationDiagnostics;
         let answer = slot

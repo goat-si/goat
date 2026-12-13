@@ -110,6 +110,8 @@ fn through_the_helper_only_the_helper_service_counts() {
         pid,
         bundle_id: id.into(),
         features: Vec::new(),
+        accessibility: None,
+        screen_recording: None,
         input_monitoring: None,
     };
     let mut status = answer(true, true, 900);
@@ -1026,6 +1028,8 @@ fn host_tcc_and_attribution_enforce_team_pin_for_release_nightly_and_strict_mode
         pid: 900,
         bundle_id: "si.goat.goat2.computer-use".into(),
         features: Vec::new(),
+        accessibility: None,
+        screen_recording: None,
         input_monitoring: None,
     });
     assert!(via_helper.host_attributed_with_mode(&prod_signed, BundleTrustMode::StrictTeamPin));

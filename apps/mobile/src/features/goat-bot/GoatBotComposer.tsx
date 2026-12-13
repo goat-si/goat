@@ -40,6 +40,7 @@ import {
 } from "./goatBotComposerTriggers";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
 import { useGoatBotDictation, type GoatBotVoiceTarget } from "./useGoatBotDictation";
+import type { GoatBotComposerStopControl } from "./useGoatBotTurnStop";
 
 /**
  * The bot chat's message box: a compact 1-row glass pill (`[ +  Message  [Provider v]  [Mic]  (↑) ]`)
@@ -60,6 +61,8 @@ export function GoatBotComposer(props: {
   readonly editable: boolean;
   readonly canSend: boolean;
   readonly onSend: () => void;
+  /** Interrupts the bot's active turn when the composer draft is empty. */
+  readonly turnStop?: GoatBotComposerStopControl | null | undefined;
   /** The chat's +: its menu, or a task's attach button; null when nothing can be added. */
   readonly plus: ReactNode;
   readonly modelMenu: GoatBotModelPillMenu | null;
@@ -101,7 +104,14 @@ export function GoatBotComposer(props: {
   });
   const { voice, presentation, presented } = dictation;
   const voiceAvailable = voice.isAvailable && props.voice !== null;
-  const canSubmit = props.canSend && !voice.blocksSubmission;
+  const hasDraft = props.text.trim().length > 0 || props.attachments.length > 0;
+  const turnStop = props.turnStop ?? null;
+  const showStopAction = !hasDraft && turnStop !== null && turnStop.showStop;
+  const stopAccessibilityLabel = turnStop?.pending
+    ? gt("Stopping {title}'s current turn", { title: props.title })
+    : gt("Stop {title}'s current turn", { title: props.title });
+  const canSubmit =
+    props.canSend && !voice.blocksSubmission && !(turnStop?.replacementBlocked ?? false);
   // Hardware Return follows Settings > Keyboard, as in a coding thread's composer.
   const preferences = useAtomValue(mobilePreferencesAtom);
   const enterBehavior = AsyncResult.isSuccess(preferences)
@@ -336,14 +346,25 @@ export function GoatBotComposer(props: {
                   onStart={voice.start}
                   onCancel={voice.cancel}
                 />
-                <ComposerActionButton
-                  size={controlSize}
-                  accessibilityLabel="Send message"
-                  icon="arrow.up"
-                  variant="primary"
-                  disabled={!canSubmit}
-                  onPress={props.onSend}
-                />
+                {showStopAction ? (
+                  <ComposerActionButton
+                    size={controlSize}
+                    accessibilityLabel={stopAccessibilityLabel}
+                    icon="stop.fill"
+                    variant="danger"
+                    disabled={turnStop.disabled}
+                    onPress={turnStop.onStop}
+                  />
+                ) : (
+                  <ComposerActionButton
+                    size={controlSize}
+                    accessibilityLabel="Send message"
+                    icon="arrow.up"
+                    variant="primary"
+                    disabled={!canSubmit}
+                    onPress={props.onSend}
+                  />
+                )}
               </View>
             </View>
           </ComposerDictationDraftContent>
@@ -380,7 +401,16 @@ export function GoatBotComposer(props: {
                   onConfirm={voice.stop}
                   onCancel={voice.cancel}
                 />
-                {presentation.showsSend ? (
+                {showStopAction ? (
+                  <ComposerActionButton
+                    size={controlSize}
+                    accessibilityLabel={stopAccessibilityLabel}
+                    icon="stop.fill"
+                    variant="danger"
+                    disabled={turnStop.disabled}
+                    onPress={turnStop.onStop}
+                  />
+                ) : presentation.showsSend ? (
                   <ComposerActionButton
                     size={controlSize}
                     accessibilityLabel="Send message"

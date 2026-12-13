@@ -211,6 +211,7 @@ vi.mock("../voice-input/useVoiceInputController", () => ({
 import { GoatBotComposer } from "./GoatBotComposer";
 import type { GoatBotTriggerSources } from "./goatBotComposerTriggers";
 import type { GoatBotVoiceTarget } from "./useGoatBotDictation";
+import type { GoatBotComposerStopControl } from "./useGoatBotTurnStop";
 
 const target: GoatBotVoiceTarget = {
   ownerKey: "goat-bot:goat2-mbp:bot-session:",
@@ -263,6 +264,7 @@ async function draw(
     onPasteImages?: (uris: ReadonlyArray<string>) => void;
     triggerSources?: GoatBotTriggerSources | null;
     onOpenModelSettings?: () => void;
+    turnStop?: GoatBotComposerStopControl | null;
   } = {},
 ) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -284,6 +286,7 @@ async function draw(
         editable={options.editable ?? true}
         canSend={text.trim().length > 0 || props.attachments.length > 0}
         onSend={sent}
+        turnStop={options.turnStop}
         plus={<button aria-label="Add to message" />}
         modelMenu={menu}
         voice={options.voice === undefined ? target : options.voice}
@@ -727,4 +730,40 @@ it("keeps caret tracking on repeated selection moves after external text replace
     editor.props?.onSelectionChange?.({ start: 9, end: 9 });
   });
   expect(trayRows(chat.container)).toEqual(["Insert $dev-design"]);
+});
+
+it("keeps Stop reachable during voice dictation and blocks Return submit during the post-stop guard", async () => {
+  const onStop = vi.fn();
+  const chat = await draw({
+    turnStop: {
+      showStop: true,
+      disabled: false,
+      pending: false,
+      replacementBlocked: false,
+      onStop,
+    },
+  });
+  // While recording (showsSend === false), Stop remains visible in the dictation toolbar.
+  voice.state = { phase: "recording", error: null, errorAction: null };
+  await chat.rerender();
+  const stopBtn = chat.button("Stop GOAT Bot's current turn");
+  expect(stopBtn).not.toBeNull();
+  await act(async () => stopBtn?.click());
+  expect(onStop).toHaveBeenCalledTimes(1);
+  await unmount?.();
+
+  // During the 500ms post-stop tap guard, both Send and hardware Return onSubmit are blocked.
+  voice.state = { phase: "idle", error: null, errorAction: null };
+  const guarded = await draw({
+    initial: "Follow-up",
+    turnStop: {
+      showStop: false,
+      disabled: true,
+      pending: false,
+      replacementBlocked: true,
+      onStop,
+    },
+  });
+  expect(guarded.button("Send message")?.disabled).toBe(true);
+  expect(editor.props?.onSubmit).toBeUndefined();
 });
