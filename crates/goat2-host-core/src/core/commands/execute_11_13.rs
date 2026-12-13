@@ -329,7 +329,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 )
                 .into());
             };
-            svc.purge_wakes(host, &scheduled_task_id, wakes).await;
+            host.purge_scheduled_task_wakes(&scheduled_task_id, wakes).await;
             Ok(CommandValue {
                 scheduled_task_deleted: Some(true),
                 ..CommandValue::default()
@@ -343,8 +343,8 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
             {
                 return Err(command_error(Reason::InvalidRequest, msg).into());
             }
-            let outcome = svc
-                .run_now(host, &scheduled_task_id, None)
+            let outcome = host
+                .run_scheduled_task_now(&scheduled_task_id, None)
                 .await
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             Ok(CommandValue {

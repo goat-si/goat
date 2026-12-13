@@ -1,6 +1,7 @@
 //! Deterministic simulations (fake `ScheduleClock`) for routine quiet endings, failure backoff,
 //! the top-of-hour stagger and `activeHours` (W3-Routines S3a).
 
+use crate::runner::ServiceRunnerTestExt as _;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -92,7 +93,8 @@ async fn open_host(auto_finish: bool) -> (tempfile::TempDir, Host, FakeEngine) {
             1,
             "tok".into(),
             dir.path().display().to_string(),
-        ),
+        )
+        .with_scheduler_runner(Arc::new(crate::SchedulerDispatch)),
         Arc::new(store),
         Arc::new(fake.clone()),
         StallRecorder::open(dir.path()).unwrap(),
@@ -158,8 +160,8 @@ async fn wait_settled(svc: &ScheduledTaskService, id: &str) -> TaskView {
 }
 
 fn notified_texts(host: &Host, thread: &ThreadId) -> Vec<String> {
-    host.inner
-        .store
+    host
+        .store()
         .read_after(thread, 0)
         .unwrap()
         .into_iter()
@@ -171,7 +173,7 @@ fn notified_texts(host: &Host, thread: &ThreadId) -> Vec<String> {
 }
 
 fn unread(host: &Host, thread: &ThreadId) -> bool {
-    crate::bot::attention::serve(host, host.inner.store.card(thread).unwrap()).unread
+    crate::bot::attention::serve(host, host.store().card(thread).unwrap()).unread
 }
 
 // ① [SILENT] / nothing_to_do ------------------------------------------------------------------
@@ -371,7 +373,7 @@ async fn person_says(host: &Host, thread: &ThreadId, key: &str, text: &str, mode
 
 /// The scheduled firing inputs still waiting in the thread's queue.
 fn queued_firings(host: &Host, thread: &ThreadId) -> usize {
-    let ids: HashSet<_> = (host.inner.store.read_after(thread, 0).unwrap().into_iter())
+    let ids: HashSet<_> = (host.store().read_after(thread, 0).unwrap().into_iter())
         .filter_map(|line| match line.event {
             LogEvent::InputAccepted(i) if super::is_scheduled_firing_id(&i.client_request_id) => {
                 Some(i.input_id)
@@ -379,7 +381,7 @@ fn queued_firings(host: &Host, thread: &ThreadId) -> usize {
             _ => None,
         })
         .collect();
-    let fold = host.inner.store.fold(thread).unwrap();
+    let fold = host.store().fold(thread).unwrap();
     fold.queued_inputs
         .iter()
         .filter(|q| ids.contains(&q.input_id))

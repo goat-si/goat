@@ -1,3 +1,4 @@
+use crate::runner::ServiceRunnerTestExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -1261,7 +1262,7 @@ async fn notification_policy_emits_or_suppresses_user_notified_end_to_end() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
 
-        let lines = host.inner.store.read_after(&bound_tid, 0).unwrap();
+        let lines = host.store().read_after(&bound_tid, 0).unwrap();
         let notified_count = lines
             .iter()
             .filter(|l| matches!(l.event, LogEvent::UserNotified(_)))
@@ -1380,8 +1381,8 @@ async fn unbound_task_picks_enabled_non_codex_provider_and_refuses_zero_provider
         .await
         .unwrap();
     let card = host1
-        .inner
-        .store
+        
+        .store()
         .card(&goat2_contracts::ThreadId::new(outcome.thread_id.clone()))
         .unwrap();
     assert_eq!(card.engine.provider_instance_id.as_str(), "claudeAgent");
@@ -1501,8 +1502,8 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
         .unwrap();
 
     let count_started_runs = || {
-        host.inner
-            .store
+        host
+            .store()
             .read_after(&bound_tid, 0)
             .unwrap()
             .iter()
@@ -1511,7 +1512,7 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
     };
     let wait_for_active_turn = |expected_turn_count: usize| {
         let fake = fake.clone();
-        let store = host.inner.store.clone();
+        let store = host.store().clone();
         let tid = bound_tid.clone();
         async move {
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -1567,7 +1568,7 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
     assert_eq!(third.run_id, None);
     assert_eq!(third.task.run_count, 1);
     assert_eq!(third.task.recent_runs.len(), 1);
-    let fold = host.inner.store.fold(&bound_tid).unwrap();
+    let fold = host.store().fold(&bound_tid).unwrap();
     assert_eq!(fold.queued_inputs.len(), 1);
 
     // Different task bound to the same busy thread must NOT coalesce into task_a.
@@ -1581,7 +1582,7 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
         .await
         .unwrap();
     assert_ne!(other.firing_id, first.firing_id);
-    let fold = host.inner.store.fold(&bound_tid).unwrap();
+    let fold = host.store().fold(&bound_tid).unwrap();
     assert_eq!(fold.queued_inputs.len(), 2);
 
     // Cancel task_b's queued input so only task_a's single coalesced firing runs next.
@@ -1655,7 +1656,7 @@ async fn manual_run_now_coalesces_unstarted_firing_behind_busy_bound_thread() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
-    let lines = host.inner.store.read_after(&bound_tid, 0).unwrap();
+    let lines = host.store().read_after(&bound_tid, 0).unwrap();
     let accepted_task_a: Vec<String> = lines
         .iter()
         .filter_map(|l| match &l.event {
@@ -1761,8 +1762,8 @@ async fn concurrent_manual_run_now_burst_coalesces_on_busy_bound_thread() {
     assert_eq!(o1.firing_id, o2.firing_id);
     assert_eq!(o1.firing_id, o3.firing_id);
     assert_eq!(
-        host.inner
-            .store
+        host
+            .store()
             .fold(&bound_tid)
             .unwrap()
             .queued_inputs
@@ -1775,8 +1776,8 @@ async fn concurrent_manual_run_now_burst_coalesces_on_busy_bound_thread() {
     // Finish busy turn, then confirm exactly one scheduled turn runs.
     assert!(fake.finish_turn(&bound_tid, "busy done"));
     let count_runs = || {
-        host.inner
-            .store
+        host
+            .store()
             .read_after(&bound_tid, 0)
             .unwrap()
             .iter()
@@ -1877,7 +1878,7 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
         .run_now(&host, &task.scheduled_task_id, None)
         .await
         .unwrap();
-    let in1 = host.inner.store.fold(&bound_tid).unwrap().queued_inputs[0]
+    let in1 = host.store().fold(&bound_tid).unwrap().queued_inputs[0]
         .input_id
         .clone();
     host.command(ClientFrame::CancelQueued {
@@ -1897,7 +1898,7 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
     assert_ne!(f2.firing_id, f1.firing_id);
 
     // 2. Edit the queued input's text in place -> next run_now must NOT coalesce into edited text.
-    let in2 = host.inner.store.fold(&bound_tid).unwrap().queued_inputs[0]
+    let in2 = host.store().fold(&bound_tid).unwrap().queued_inputs[0]
         .input_id
         .clone();
     host.command(ClientFrame::EditQueued {
@@ -1917,8 +1918,8 @@ async fn manual_run_now_dispatches_fresh_after_cancel_or_edit_and_wakes_on_shutd
         .unwrap();
     assert_ne!(f3.firing_id, f2.firing_id);
     assert_eq!(
-        host.inner
-            .store
+        host
+            .store()
             .fold(&bound_tid)
             .unwrap()
             .queued_inputs

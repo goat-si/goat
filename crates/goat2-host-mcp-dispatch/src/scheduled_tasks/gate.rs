@@ -246,7 +246,7 @@ fn check_preconditions(host: &Host, caller: &Caller) -> Result<ThreadCard, Surfa
             false,
         ));
     }
-    let Some(card) = host.inner.store.card(&caller.thread_id) else {
+    let Some(card) = host.store().card(&caller.thread_id) else {
         return Err(SurfaceResult::err(
             ErrorCode::NotFound,
             "thread_not_found",
@@ -281,7 +281,7 @@ fn check_task_scope_and_ceiling(
         .as_ref()
         .map(|p| p.as_str().to_owned())
         .unwrap_or_else(|| "default".to_owned());
-    let existing = match host.inner.bot.scheduled_tasks().get_task(task_id) {
+    let existing = match host.scheduled_tasks().get_task(task_id) {
         Ok(Some(task)) => task,
         Ok(None) => return Ok(()),
         Err(_) => return Ok(()),
@@ -297,8 +297,7 @@ fn check_task_scope_and_ceiling(
     if path == "schedule.update" && mutates_execution {
         let caller_mode = normalize_runtime_mode(&card.engine.runtime_mode);
         let effective_mode = if let Some(bound_id) = existing.bound_thread_id.as_deref() {
-            host.inner
-                .store
+            host.store()
                 .card(&ThreadId::new(bound_id.to_owned()))
                 .map(|c| normalize_runtime_mode(&c.engine.runtime_mode))
                 .unwrap_or(RuntimeMode::FullAccess)
@@ -331,9 +330,8 @@ fn standing_or_open(
 ) -> Result<Standing, ()> {
     let cell_scope = active_code_cell.map(crate::control::gate::CodeCellGateScope::from_active);
     let (standing, person_run) = host
-        .inner
-        .gate_logs
-        .with_events(host.inner.store.as_ref(), thread, |events| {
+        .gate_logs()
+        .with_events(host.store().as_ref(), thread, |events| {
             (
                 standing_in(events, thread, run, cell_scope.as_ref()),
                 person_runs(events.iter().copied()).contains(run),
@@ -454,8 +452,6 @@ pub async fn fence_and_authorize_schedule_write(
     // an idempotency key. Fail closed if lineage logs cannot be read.
     if matches!(path, "schedule.create" | "schedule.run") {
         match host
-            .inner
-            .bot
             .scheduled_tasks()
             .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
             .await

@@ -12,6 +12,7 @@ pub mod edit;
 pub mod guards;
 pub mod quiet_endings;
 pub mod run_log;
+pub mod service;
 pub mod store;
 pub mod time;
 pub mod timing;
@@ -23,6 +24,7 @@ use goat2_contracts::{ModelSelection, RuntimeMode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub use service::ScheduledTaskService;
 pub use store::{RunSettlement, ScheduleStore};
 pub use time::{compute_next_run_ms, format_rfc3339_ms, parse_time_of_day};
 pub use timing::{

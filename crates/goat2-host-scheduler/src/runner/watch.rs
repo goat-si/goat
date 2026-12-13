@@ -3,7 +3,7 @@
 
 use super::*;
 
-impl ScheduledTaskService {
+impl Runner {
     #[allow(clippy::too_many_arguments)] // reason: one watcher task owns the firing, its input, run id and both live receivers; a struct would only rename them
     pub(super) fn spawn_run_watcher(
         &self,
@@ -15,8 +15,8 @@ impl ScheduledTaskService {
         mut card_rx: broadcast::Receiver<CardUpdate>,
         active_run_guard: ActiveRunGuard,
     ) {
-        let store = Arc::clone(&self.store);
-        let clock = Arc::clone(&self.clock);
+        let store = Arc::clone(self.store());
+        let clock = Arc::clone(self.clock());
         let watch_host = host.clone();
         let thread_id = firing.thread_id.clone();
         let handle = tokio::spawn(async move {
@@ -26,7 +26,7 @@ impl ScheduledTaskService {
 
             // Check immediately in case the run already settled before this task was polled.
             if let Some((succeeded, error)) = check_already_settled(
-                watch_host.inner.store.as_ref(),
+                watch_host.store().as_ref(),
                 &thread_id,
                 &input_id,
                 tracked_run_id.as_ref(),
@@ -135,7 +135,7 @@ impl ScheduledTaskService {
                             Ok(_) => {}
                             Err(broadcast::error::RecvError::Lagged(_)) => {
                                 if let Some((succeeded, error)) = check_already_settled(
-                                    watch_host.inner.store.as_ref(),
+                                    watch_host.store().as_ref(),
                                     &thread_id,
                                     &input_id,
                                     tracked_run_id.as_ref(),
@@ -156,7 +156,7 @@ impl ScheduledTaskService {
                             Err(broadcast::error::RecvError::Closed) => {
                                 // Thread live channel closed; fall back to card/store inspection.
                                 if let Some((succeeded, error)) = check_already_settled(
-                                    watch_host.inner.store.as_ref(),
+                                    watch_host.store().as_ref(),
                                     &thread_id,
                                     &input_id,
                                     tracked_run_id.as_ref(),
@@ -198,7 +198,7 @@ impl ScheduledTaskService {
                             {
                                 if card.active_run_id.is_some()
                                     && tracked_run_id.is_none()
-                                    && let Some(fold) = watch_host.inner.store.fold(&thread_id)
+                                    && let Some(fold) = watch_host.store().fold(&thread_id)
                                     && fold.active_run_input_ids.contains(&input_id)
                                 {
                                     if let Some(ref rid) = fold.active_run_id {
@@ -257,7 +257,7 @@ pub(super) async fn finish_watched_run(
         should_notify_for_run(firing.notification_policy, succeeded, reply_text.as_deref());
     let notification_suppressed = Some(!notify);
 
-    if notify && !already_notified && host.inner.store.card(thread_id).is_some() {
+    if notify && !already_notified && host.store().card(thread_id).is_some() {
         let text = if succeeded {
             reply_text
                 .as_deref()
@@ -323,7 +323,7 @@ pub(super) async fn read_run_reply_and_notified(
     let Some(rid) = run_id.cloned() else {
         return (None, false);
     };
-    let thread_store = host.inner.store.clone();
+    let thread_store = host.store().clone();
     let tid = thread_id.clone();
     tokio::task::spawn_blocking(move || run_reply_and_notified(thread_store.as_ref(), &tid, &rid))
         .await

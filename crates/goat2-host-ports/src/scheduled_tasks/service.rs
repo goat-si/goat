@@ -1,82 +1,35 @@
-//! Background ticker loop, CRUD service API, and non-blocking Host dispatch runner
-//! for scheduled tasks.
-
-mod dispatch;
-mod watch;
-mod webhook;
+//! Pure store-backed scheduled task service (CRUD, persistence, origin checks, and shared
+//! in-memory coordination state). The background ticker, dispatch runner, and webhook consumer
+//! live above `goat2-host-core` in `goat2-host-scheduler` (P16-1 C1.4).
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::time::Duration;
 
-use goat2_contracts::limits::CARD_TITLE_MAX_CHARS;
-use goat2_contracts::text::clamp_chars;
-use goat2_contracts::{
-    BotRole, DeliveryOutcome, InputId, InputMode, InputSource, LogEvent, ModelSelection,
-    NotificationSource, NotifyKind, ProjectId, RunId, RunOutcome, ThreadId, ThreadKind,
-    ThreadStatus, UserNotified,
-};
-use tokio::sync::{Notify, broadcast, oneshot};
+use goat2_contracts::{InputId, RunId, ThreadId};
+use tokio::sync::Notify;
 
-use crate::api::{CardUpdate, ThreadLive};
-use crate::core::Host;
-use crate::core::actor::{InputAck, Msg, NewInput};
-use crate::core::commands::{DEFAULT_RUNTIME_MODE, NewThread, create_thread, engine_config};
-
-use super::quiet::{self, should_notify_for_run};
-use super::store::ScheduleStore;
-use super::time::format_rfc3339_ms;
-use super::{
-    CreateTaskRequest, DEFAULT_DELIVERIES_LIMIT, LastRunRecord, NewWebhookDelivery, RunNowOutcome,
-    RunSettlement, ScheduleClock, ScheduleError, StoredSchedule, StoredTiming, TaskRecord,
-    TaskView, UpdateTaskRequest, WebhookDeliveryRecord, WebhookDeliveryView, compute_next_run_for,
-    system_clock,
-};
-
-// Request validation, the guards and the log reads live in goat2-host-ports (Wave F).
-use goat2_host_ports::scheduled_tasks::edit::{new_task_record, updated_task_record};
-use goat2_host_ports::scheduled_tasks::guards::{
-    ActiveRunGuard, ActiveScheduledRun, MAX_TICK_SLEEP, RunningGuard, add_wake, next_tick_backoff,
-};
-pub(crate) use goat2_host_ports::scheduled_tasks::guards::{DispatchGuard, ScheduleWakes};
-pub(crate) use goat2_host_ports::scheduled_tasks::run_log::run_reply_and_notified;
-use goat2_host_ports::scheduled_tasks::run_log::{
-    WatchedFiring, active_run_matches, check_already_settled, outcome_from_card, scheduled_ancestry,
-};
-
-/// Interval between periodic non-blocking SQLite vacuum + WAL checkpoint passes.
-const STORE_MAINTENANCE_INTERVAL_MS: i64 = 5 * 60 * 1000;
-
+use crate::api::WsHost;
+use crate::scheduled_tasks::edit::{new_task_record, updated_task_record};
+#[cfg(any(test, feature = "test-support"))]
+use crate::scheduled_tasks::guards::DispatchGuard;
+use crate::scheduled_tasks::guards::{ActiveScheduledRun, ScheduleWakes, add_wake};
 #[cfg(test)]
-mod test_hooks {
-    use super::*;
+use crate::scheduled_tasks::guards::{ActiveRunGuard, MAX_TICK_SLEEP, next_tick_backoff};
+use crate::scheduled_tasks::run_log::{active_run_matches, scheduled_ancestry};
+use crate::scheduled_tasks::store::ScheduleStore;
+use crate::scheduled_tasks::{
+    CreateTaskRequest, DEFAULT_DELIVERIES_LIMIT, NewWebhookDelivery, ScheduleClock, ScheduleError,
+    StoredTiming, TaskRecord, TaskView, UpdateTaskRequest, WebhookDeliveryRecord,
+    WebhookDeliveryView, compute_next_run_for, system_clock,
+};
 
-    impl ScheduledTaskService {
-        /// The ticker's dispatch of a task it claimed earlier (`claimed` is that claim's
-        /// record): the dispatch guard is taken only now, after the claim.
-        pub(crate) async fn dispatch_claimed_for_test(
-            &self,
-            host: &Host,
-            claimed: TaskRecord,
-        ) -> Result<RunNowOutcome, ScheduleError> {
-            let guard = DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, &claimed.id)
-                .expect("no other dispatch of this task");
-            self.dispatch_task_with_guard(host, claimed, self.now_ms(), None, guard, true)
-                .await
-        }
-
-        pub(crate) fn task_record_for_test(&self, id: &str) -> TaskRecord {
-            let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-            store.get_task(id).unwrap().unwrap()
-        }
-    }
-}
-
-/// Host-owned scheduled task registry, persistence facade, and background runner.
+/// Host-owned scheduled task registry, persistence facade, and shared runner state.
 pub struct ScheduledTaskService {
     store: Arc<Mutex<ScheduleStore>>,
     clock: ScheduleClock,
@@ -86,13 +39,59 @@ pub struct ScheduledTaskService {
     running: Arc<AtomicBool>,
     active_runs: Arc<Mutex<HashMap<String, ActiveScheduledRun>>>,
     scheduled_descendants: Arc<Mutex<HashSet<ThreadId>>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     tick_claim_attempts: Arc<AtomicU64>,
 }
 
 impl ScheduledTaskService {
+    /// Underlying SQLite schedule store.
+    pub fn store(&self) -> &Arc<Mutex<ScheduleStore>> {
+        &self.store
+    }
+
+    /// Configured schedule clock.
+    pub fn clock(&self) -> &ScheduleClock {
+        &self.clock
+    }
+
+    /// Background ticker wakeup notifier.
+    pub fn wake(&self) -> &Arc<Notify> {
+        &self.wake
+    }
+
+    /// Set of task IDs currently being dispatched.
+    pub fn dispatching(&self) -> &Arc<Mutex<HashSet<String>>> {
+        &self.dispatching
+    }
+
+    /// Notifier fired whenever a dispatch guard releases.
+    pub fn dispatch_done(&self) -> &Arc<Notify> {
+        &self.dispatch_done
+    }
+
+    /// Flag indicating whether the background ticker loop is active.
+    pub fn running(&self) -> &Arc<AtomicBool> {
+        &self.running
+    }
+
+    /// In-memory active scheduled runs keyed by firing ID.
+    pub fn active_runs(&self) -> &Arc<Mutex<HashMap<String, ActiveScheduledRun>>> {
+        &self.active_runs
+    }
+
+    /// Descendant threads spawned by scheduled runs.
+    pub fn scheduled_descendants(&self) -> &Arc<Mutex<HashSet<ThreadId>>> {
+        &self.scheduled_descendants
+    }
+
+    /// Counter of ticker claim attempts in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tick_claim_attempts(&self) -> &Arc<AtomicU64> {
+        &self.tick_claim_attempts
+    }
+
     /// Whether one of the captured system inputs belongs to an active webhook firing.
-    pub(crate) fn memory_is_webhook_input(&self, thread: &ThreadId, inputs: &[InputId]) -> bool {
+    pub fn memory_is_webhook_input(&self, thread: &ThreadId, inputs: &[InputId]) -> bool {
         self.active_runs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -103,6 +102,7 @@ impl ScheduledTaskService {
                     && run.input_id.as_ref().is_some_and(|id| inputs.contains(id))
             })
     }
+
     /// Open a persistent service backed by `<data_dir>/scheduled-tasks.sqlite`.
     pub fn open(data_dir: &Path, clock: Option<ScheduleClock>) -> Result<Arc<Self>, ScheduleError> {
         let clock = clock.unwrap_or_else(system_clock);
@@ -117,7 +117,7 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             tick_claim_attempts: Arc::new(AtomicU64::new(0)),
         }))
     }
@@ -134,7 +134,7 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             tick_claim_attempts: Arc::new(AtomicU64::new(0)),
         }))
     }
@@ -145,25 +145,31 @@ impl ScheduledTaskService {
     }
 
     /// Wake any waiters (ticker loop or serialized `run_now` callers) when the host shuts down.
-    pub(crate) fn notify_shutdown(&self) {
+    pub fn notify_shutdown(&self) {
         self.dispatch_done.notify_waiters();
         self.wake.notify_waiters();
     }
 
-    #[cfg(test)]
-    pub(crate) fn acquire_dispatch_guard_for_test(&self, task_id: &str) -> DispatchGuard {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn acquire_dispatch_guard_for_test(&self, task_id: &str) -> DispatchGuard {
         DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, task_id)
             .expect("dispatch guard should be available in test")
     }
 
-    #[cfg(test)]
-    pub(crate) fn tick_claim_attempts_for_test(&self) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tick_claim_attempts_for_test(&self) -> u64 {
         self.tick_claim_attempts.load(Ordering::SeqCst)
     }
 
-    #[cfg(test)]
-    pub(crate) fn reset_tick_claim_attempts_for_test(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reset_tick_claim_attempts_for_test(&self) {
         self.tick_claim_attempts.store(0, Ordering::SeqCst);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn task_record_for_test(&self, id: &str) -> TaskRecord {
+        let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        store.get_task(id).unwrap().unwrap()
     }
 
     /// Mark a child or launched thread spawned during a scheduled task run so it cannot bypass
@@ -181,7 +187,7 @@ impl ScheduledTaskService {
     /// Returns `Err(())` if thread logs cannot be read so callers fail closed.
     pub async fn is_scheduled_task_origin(
         &self,
-        host: &Host,
+        host: &dyn WsHost,
         thread_id: &ThreadId,
         run_id: &RunId,
     ) -> Result<bool, ()> {
@@ -202,18 +208,13 @@ impl ScheduledTaskService {
             let active = self.active_runs.lock().unwrap_or_else(|p| p.into_inner());
             active.values().cloned().collect()
         };
-        if active_run_matches(
-            host.inner.store.as_ref(),
-            &active_snapshot,
-            thread_id,
-            Some(run_id),
-        ) {
+        let store = host.store();
+        if active_run_matches(store.as_ref(), &active_snapshot, thread_id, Some(run_id)) {
             return Ok(true);
         }
 
         // Durable check: inspect the thread log and walk `parent` / `launched_by` ancestry
         // (fail-closed on any log read error).
-        let store = host.inner.store.clone();
         let descendants_snapshot: HashSet<ThreadId> = {
             let descendants = self
                 .scheduled_descendants
@@ -328,21 +329,6 @@ impl ScheduledTaskService {
         Ok(updated.to_view())
     }
 
-    /// One ticker pass at `now_ms` for deterministic tests: claim due tasks and dispatch each,
-    /// awaiting admission. Returns how many firings were dispatched.
-    #[cfg(test)]
-    pub(crate) async fn fire_due_for_test(&self, host: &Host, now_ms: i64) -> usize {
-        let claimed = {
-            let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
-            store.claim_due_tasks(now_ms).expect("claim due tasks")
-        };
-        let count = claimed.len();
-        for task in claimed {
-            let _ = self.dispatch_task(host, task, now_ms).await;
-        }
-        count
-    }
-
     /// Delete a scheduled task by ID, enforcing `caller_project_id` match when provided.
     /// Returns `Ok(true)` if deleted, `Ok(false)` if not found.
     pub fn delete_task(
@@ -371,7 +357,7 @@ impl ScheduledTaskService {
     }
 
     /// [Self::delete_task] that also returns the stored, unfinished firings of the deleted task
-    /// (its records go with it); the caller hands them to [Self::purge_wakes] after letting go of
+    /// (its records go with it); the caller hands them to `purge_wakes` after letting go of
     /// any thread fence it holds.
     pub fn delete_task_with_wakes(
         &self,
@@ -396,42 +382,6 @@ impl ScheduledTaskService {
             }
         }
         Ok(Some(wakes))
-    }
-
-    /// Cancels the deleted task's firings still waiting in a thread's queue, so a deleted schedule
-    /// leaves no ghost wake. A dispatch that claimed the task before the delete finishes first, so
-    /// its firing is among the live ones read here; no new dispatch starts for a deleted task.
-    pub(crate) async fn purge_wakes(&self, host: &Host, task_id: &str, mut wakes: ScheduleWakes) {
-        loop {
-            let notified = self.dispatch_done.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, task_id).is_some()
-                || host.is_shutting_down()
-            {
-                break;
-            }
-            notified.await;
-        }
-        for (firing, run) in self
-            .active_runs
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-        {
-            if run.task_id == task_id {
-                add_wake(&mut wakes, run.thread_id.clone(), firing);
-            }
-        }
-        for (thread, ids) in wakes {
-            let cancelled =
-                crate::core::commands::ask(host, &thread, |tx| Msg::CancelWatchWakes(ids, tx));
-            if let Err(error) = cancelled.await
-                && error.code != crate::api::Reason::ThreadNotFound
-            {
-                tracing::warn!(thread = %thread, task = task_id, reason = %error.message, "a deleted schedule's queued wake was not cancelled");
-            }
-        }
     }
 
     /// Pause all currently enabled scheduled tasks bound to `thread_id`.
@@ -533,7 +483,7 @@ impl ScheduledTaskService {
         Ok(rows.iter().map(WebhookDeliveryRecord::to_view).collect())
     }
 
-    /// Record a webhook delivery for a task (used by tests and future webhook ingress).
+    /// Record a webhook delivery for a task (used by tests and webhook ingress).
     pub fn record_delivery(
         &self,
         delivery: NewWebhookDelivery,
@@ -564,51 +514,8 @@ impl ScheduledTaskService {
         Ok(record.to_view())
     }
 
-    /// Trigger a non-webhook scheduled task immediately without waiting for the agent turn to finish.
-    ///
-    /// When the task targets a bound thread that already has a dispatched but unstarted firing for
-    /// this same task and prompt queued behind a busy turn, coalesces into that pending firing and
-    /// returns its existing `firing_id` instead of queueing duplicate prompts.
-    pub async fn run_now(
-        &self,
-        host: &Host,
-        task_id: &str,
-        caller_project_id: Option<&str>,
-    ) -> Result<RunNowOutcome, ScheduleError> {
-        // Validate upfront so missing, unauthorized, or webhook tasks fail fast without waiting.
-        self.load_manual_task(task_id, caller_project_id)?;
-
-        loop {
-            // Register wakeup interest BEFORE checking `is_shutting_down()` or trying to acquire
-            // `DispatchGuard` so neither host shutdown nor a concurrent guard drop can slip
-            // between the check and awaiting.
-            let notified = self.dispatch_done.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-
-            if host.is_shutting_down() {
-                return Err(ScheduleError::Internal("host is shutting down".to_owned()));
-            }
-
-            let Some(guard) =
-                DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, task_id)
-            else {
-                notified.await;
-                continue;
-            };
-
-            let task = self.load_manual_task(task_id, caller_project_id)?;
-            if let Some(coalesced) = self.find_pending_bound_firing(host, &task) {
-                return Ok(coalesced);
-            }
-
-            return self
-                .dispatch_task_with_guard(host, task, self.now_ms(), None, guard, false)
-                .await;
-        }
-    }
-
-    fn load_manual_task(
+    /// Load and validate a non-webhook task for manual execution (`run_now`).
+    pub fn load_manual_task(
         &self,
         task_id: &str,
         caller_project_id: Option<&str>,
@@ -631,66 +538,8 @@ impl ScheduledTaskService {
         }
         Ok(task)
     }
-
-    /// Return the existing firing if `task` already has a dispatched, unstarted firing for the
-    /// same bound thread and prompt sitting in the thread's input queue.
-    fn find_pending_bound_firing(&self, host: &Host, task: &TaskRecord) -> Option<RunNowOutcome> {
-        let bound_id = task.bound_thread_id.as_deref()?;
-        let bound_tid = ThreadId::new(bound_id.to_owned());
-        let card = host.inner.store.card(&bound_tid)?;
-        if crate::bot::registry::bot_of_thread(host, &bound_tid)
-            .is_some_and(|b| b.archived_at.is_some())
-        {
-            return None;
-        }
-        let fold = host.inner.store.fold(&bound_tid)?;
-
-        let existing_firing_id = {
-            let active = self.active_runs.lock().unwrap_or_else(|p| p.into_inner());
-            fold.queued_inputs.iter().find_map(|queued| {
-                if queued.text != task.prompt
-                    || fold.active_run_input_ids.contains(&queued.input_id)
-                {
-                    return None;
-                }
-                active.iter().find_map(|(firing_id, entry)| {
-                    (entry.task_id == task.id
-                        && entry.thread_id == bound_tid
-                        && entry.run_id.is_none()
-                        && entry.input_id.as_ref() == Some(&queued.input_id))
-                    .then(|| firing_id.clone())
-                })
-            })
-        }?;
-
-        let link = Some(format!("[{}](goat-thread://v1/{})", card.title, card.id));
-        Some(RunNowOutcome {
-            scheduled_task_id: task.id.clone(),
-            firing_id: existing_firing_id,
-            thread_id: bound_id.to_owned(),
-            link,
-            run_id: None,
-            dispatch_status: "accepted".to_owned(),
-            task: task.to_view(),
-        })
-    }
-
-    /// Spawn the background ticker loop tracked by `host.track(...)`.
-    pub fn start_background(self: &Arc<Self>, host: &Host) {
-        if host.is_shutting_down() {
-            return;
-        }
-        self.running.store(true, Ordering::SeqCst);
-        let running_guard = RunningGuard(Arc::clone(&self.running));
-        let service = Arc::clone(self);
-        let host_clone = host.clone();
-        let handle = tokio::spawn(async move {
-            let _running_guard = running_guard;
-            service.ticker_loop(host_clone).await;
-        });
-        host.track(&handle);
-    }
 }
+
 #[cfg(test)]
 mod memory_origin_tests {
     use super::*;

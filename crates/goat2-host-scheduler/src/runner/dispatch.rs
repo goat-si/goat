@@ -3,32 +3,32 @@
 
 use super::*;
 
-impl ScheduledTaskService {
+impl Runner {
     pub(super) async fn ticker_loop(self: Arc<Self>, host: Host) {
         let mut last_maintenance_ms = self.now_ms();
         let mut error_backoff: Option<Duration> = None;
         loop {
             if host.is_shutting_down() {
-                let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
                 store.maintain(true);
                 return;
             }
 
             // Register wakeup interest BEFORE querying the store so a concurrent create/update/poke
             // cannot slip between the query and sleeping.
-            let notified = self.wake.notified();
+            let notified = self.wake().notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
 
             let now_ms = self.now_ms();
             if now_ms.saturating_sub(last_maintenance_ms) >= STORE_MAINTENANCE_INTERVAL_MS {
-                let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
                 store.maintain(true);
                 last_maintenance_ms = now_ms;
             }
 
             let earliest = {
-                let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
                 store.earliest_next_run_ms()
             };
 
@@ -51,9 +51,9 @@ impl ScheduledTaskService {
                 && next_ms <= now_ms
             {
                 #[cfg(test)]
-                self.tick_claim_attempts.fetch_add(1, Ordering::SeqCst);
+                self.tick_claim_attempts().fetch_add(1, Ordering::SeqCst);
                 let claim_result = {
-                    let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
                     store.claim_due_tasks(now_ms)
                 };
 
@@ -140,7 +140,7 @@ impl ScheduledTaskService {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
         }
 
-        let guard = DispatchGuard::acquire(&self.dispatching, &self.dispatch_done, &task.id)
+        let guard = DispatchGuard::acquire(self.dispatching(), self.dispatch_done(), &task.id)
             .ok_or_else(|| {
                 ScheduleError::Conflict(format!(
                     "scheduled task '{}' is already dispatching",
@@ -161,7 +161,7 @@ impl ScheduledTaskService {
         err_msg: &str,
         automatic: bool,
     ) {
-        let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
         let _ = store.record_dispatch_failed(&task.id, now_ms, failed_run, err_msg);
         if automatic {
             quiet::apply_failure_backoff(
@@ -186,7 +186,7 @@ impl ScheduledTaskService {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
         }
         // A task deleted after its claim never fires (checked under the guard purge_wakes awaits).
-        if (self.store.lock().unwrap_or_else(|p| p.into_inner()))
+        if (self.store().lock().unwrap_or_else(|p| p.into_inner()))
             .get_task(&task.id)?
             .is_none()
         {
@@ -206,7 +206,7 @@ impl ScheduledTaskService {
         let (target_tid, bound_thread_id_update) = match &task.bound_thread_id {
             Some(bound_id) => {
                 let tid = ThreadId::new(bound_id.clone());
-                if host.inner.store.card(&tid).is_none() {
+                if host.store().card(&tid).is_none() {
                     let err_msg = "bound thread not found";
                     let failed_run = LastRunRecord {
                         firing_id: firing_id.clone(),
@@ -324,7 +324,7 @@ impl ScheduledTaskService {
         };
 
         if let Some(delivery_id) = webhook_id {
-            self.store
+            self.store()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .webhook_target(delivery_id, target_tid.as_str())?;
@@ -333,7 +333,7 @@ impl ScheduledTaskService {
         // Track this firing before sending `Msg::Input` so any immediate tool call on a fresh
         // scheduled thread is immediately recognized as a scheduled task run.
         let active_run_guard = ActiveRunGuard::register(
-            &self.active_runs,
+            self.active_runs(),
             task.id.clone(),
             firing_id.clone(),
             target_tid.clone(),
@@ -343,7 +343,7 @@ impl ScheduledTaskService {
 
         // Subscribe to thread events and card updates BEFORE sending Msg::Input so we cannot
         // miss a fast completion.
-        let card_rx = host.inner.cards_tx.subscribe();
+        let card_rx = host.cards_tx().subscribe();
         let (live_rx, _) = host.watch(&target_tid);
 
         let input = NewInput {
@@ -443,7 +443,7 @@ impl ScheduledTaskService {
         };
 
         let updated_task = {
-            let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+            let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
             store.record_dispatch_started(&task.id, now_ms, bound_thread_id_update, last_run)?
         };
 
@@ -470,9 +470,7 @@ impl ScheduledTaskService {
             .map(|t| t.to_view())
             .unwrap_or_else(|| task.to_view());
 
-        let link = host
-            .inner
-            .store
+        let link = host.store()
             .card(&target_tid)
             .map(|card| format!("[{}](goat-thread://v1/{})", card.title, card.id));
 
@@ -507,8 +505,7 @@ pub(crate) fn resolve_new_thread_defaults(
     };
 
     let project = project_id_opt.as_ref().and_then(|pid| {
-        host.inner
-            .forge
+        host.forge_state()
             .projects()
             .as_ref()
             .ok()
@@ -524,9 +521,9 @@ pub(crate) fn resolve_new_thread_defaults(
                 .as_ref()
                 .map(|p| p.workspace_root.as_str().to_owned())
         })
-        .unwrap_or_else(|| host.inner.opts.default_cwd.clone());
+        .unwrap_or_else(|| host.options().default_cwd.clone());
 
-    let catalog = host.inner.providers.current();
+    let catalog = host.provider_registry().current();
     let provider_enabled = |instance_id: &str| -> bool {
         if let Some(list) = catalog.as_ref() {
             return list
@@ -534,8 +531,7 @@ pub(crate) fn resolve_new_thread_defaults(
                 .find(|e| e.instance_id.as_str() == instance_id)
                 .is_some_and(|e| e.enabled);
         }
-        host.inner
-            .providers
+        host.provider_registry()
             .instance(instance_id)
             .is_some_and(|i| i.enabled)
     };

@@ -130,6 +130,11 @@ impl Host {
         &self.inner.appearance
     }
 
+    /// Per-thread gate log cache (used by `scheduled_tasks::gate` in `goat2-host-mcp-dispatch`).
+    pub fn gate_logs(&self) -> &crate::gate_log::GateLogs {
+        &self.inner.gate_logs
+    }
+
     /// MCP grants, Code Mode probes, reply inboxes and mailboxes, cell recovery, MCP servers,
     /// telemetry and keyed records ([host_mcp]).
     pub fn mcp_state(&self) -> &host_mcp::McpState {

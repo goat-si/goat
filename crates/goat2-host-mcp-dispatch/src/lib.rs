@@ -12,19 +12,24 @@
 
 pub(crate) use goat2_host_core::{
     api, assets, auth, channels, checkpoint, device, diagnostics, files, forge, grants,
-    html_render, mcp_servers, memory, pen_links, projects, providers, scheduled_tasks, secrets,
+    html_render, mcp_servers, memory, pen_links, projects, providers, secrets,
     skills, ssh, ssh_connect, thread_actions, util, vcs_refs, ws,
 };
 
 // Paths the moved tests and mcp::extra_dispatch::test_support name.
 #[cfg(test)]
-pub(crate) use goat2_host_core::{control_plane, http_guard, pressure, push, terminal};
+pub(crate) use goat2_host_core::{control_plane, gate_log, http_guard, pressure, push, terminal};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use goat2_host_core::{engine, stall, store};
 
 pub mod appearance {
     pub use goat2_host_core::appearance::*;
     pub mod mcp;
+}
+
+pub mod scheduled_tasks {
+    pub use goat2_host_core::scheduled_tasks::*;
+    pub mod gate;
 }
 
 pub mod core;

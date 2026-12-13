@@ -3,10 +3,10 @@
 
 use super::*;
 
-impl ScheduledTaskService {
+impl Runner {
     /// Drain the durable gateway outbox. The host owns this task and restarts it on startup.
     pub fn start_webhook_consumer(
-        self: &Arc<Self>,
+        &self,
         host: &Host,
         gateway: Arc<crate::gateway::store::GatewayStore>,
     ) {
@@ -49,7 +49,7 @@ impl ScheduledTaskService {
         delivery: &crate::gateway::store::PendingWebhook,
     ) -> Result<(), ScheduleError> {
         let Some(mut task) = self.get_task(&delivery.webhook_id)? else {
-            self.store
+            self.store()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .fail_orphan_webhook(&delivery.delivery_id, &delivery.webhook_id)?;
@@ -73,7 +73,7 @@ impl ScheduledTaskService {
             error: None,
         };
         let (state, target) = self
-            .store
+            .store()
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .intake_webhook(&record)?;
@@ -81,7 +81,7 @@ impl ScheduledTaskService {
             return Ok(());
         }
         if !task.enabled || !task.schedule.is_webhook() {
-            self.store
+            self.store()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .finish_webhook(
@@ -96,13 +96,13 @@ impl ScheduledTaskService {
             _ => unreachable!(),
         };
         let filtered =
-            crate::scheduled_tasks::webhook_template::failed_filter(filters, delivery).is_some();
-        let (prompt, missing) = crate::scheduled_tasks::webhook_template::render(
+            goat2_host_ports::scheduled_tasks::webhook_template::failed_filter(filters, delivery).is_some();
+        let (prompt, missing) = goat2_host_ports::scheduled_tasks::webhook_template::render(
             &task.prompt,
             delivery,
             &uuid::Uuid::new_v4().simple().to_string(),
         );
-        self.store
+        self.store()
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .prepare_webhook(
@@ -117,12 +117,12 @@ impl ScheduledTaskService {
         task.prompt = prompt;
         if let Some(target) = target {
             let tid = ThreadId::new(target.clone());
-            if host.inner.store.card(&tid).is_some() {
-                let lines = host.inner.store.read_after(&tid, 0).map_err(|_| {
+            if host.store().card(&tid).is_some() {
+                let lines = host.store().read_after(&tid, 0).map_err(|_| {
                     ScheduleError::Internal("cannot inspect prior webhook admission".into())
                 })?;
                 if lines.iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id == delivery.delivery_id)) {
-                    let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut store = self.store().lock().unwrap_or_else(|p| p.into_inner());
                     let current = store.get_task(&task.id)?;
                     if current.as_ref().is_some_and(|current| !current.recent_runs.iter().any(|run| run.firing_id == delivery.delivery_id)) {
                         let now = self.now_ms();
@@ -141,7 +141,7 @@ nothing_to_do: None,
                 }
                 task.bound_thread_id = Some(target);
             } else if task.bound_thread_id.is_some() {
-                self.store
+                self.store()
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .finish_webhook(
@@ -155,13 +155,11 @@ nothing_to_do: None,
             // The target id is deterministic and committed before creation, closing the crash
             // window between a new thread's durable creation and recording its identity.
             let target = format!("thr-{}", delivery.delivery_id);
-            self.store
+            self.store()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .webhook_target(&delivery.delivery_id, &target)?;
-            if host
-                .inner
-                .store
+            if host.store()
                 .card(&ThreadId::new(target.clone()))
                 .is_some()
             {
@@ -179,7 +177,7 @@ nothing_to_do: None,
             .await;
         match result {
             Ok(_) => self
-                .store
+                .store()
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .finish_webhook(&delivery.delivery_id, true, None)?,
@@ -192,7 +190,7 @@ nothing_to_do: None,
                 if matches!(&err, ScheduleError::Internal(_)) {
                     return Err(err);
                 }
-                self.store
+                self.store()
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .finish_webhook(
