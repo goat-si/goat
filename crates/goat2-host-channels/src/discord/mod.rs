@@ -16,6 +16,7 @@ pub mod rest;
 #[cfg(test)]
 mod tests;
 pub mod tools;
+pub mod voice_rejoin;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -44,6 +45,13 @@ pub use self::gateway::{
     DiscordMessageAttachment, GatewayAction, GatewayDispatch, GatewayError, GatewayFrame,
     GatewayLoopEvent, GatewaySessionState, INTENT_DIRECT_MESSAGES, INTENT_GUILD_MESSAGES,
     INTENT_GUILDS, INTENT_MESSAGE_CONTENT, parse_gateway_frame, run_gateway_loop,
+    run_gateway_loop_with_voice,
+};
+pub use self::voice_rejoin::{
+    DiscordVoiceServerUpdate, DiscordVoiceStateUpdate, INTENT_GUILD_VOICE_STATES,
+    MAX_CONSECUTIVE_REJOIN_ATTEMPTS, OP_VOICE_STATE_UPDATE, VoiceChannelTarget,
+    VoiceCloseRecovery, VoiceCommand, VoiceMembershipState, VoiceRejoinEvent, VoiceRejoinManager,
+    VoiceSessionCredentials, classify_voice_close_code,
 };
 pub use self::manager::{
     AcceptedDiscordInput, DiscordAuthDenyReason, DiscordBotCatalog, DiscordBridgeUnbinder,

@@ -154,29 +154,18 @@ impl Host {
     ) -> Result<goat2_host_ports::scheduled_tasks::TaskView, crate::scheduled_tasks::ScheduleError>
     {
         let (creator_model_selection, creator_runtime_mode, creator_cwd) = creator;
-        let title = args
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| derive_schedule_title(&args.prompt));
-
-        let (schedule, webhook_secret, webhook_signature_secret_ref) =
-            convert_schedule_trigger(&args.schedule);
-
-        let policy = args
-            .notification_policy
-            .map(convert_notification_policy)
-            .unwrap_or(crate::scheduled_tasks::StoredNotificationPolicy::AllRuns);
-
+        if let Err(msg) = args.check_gate_script_mode(creator_runtime_mode.as_ref().unwrap_or(&goat2_contracts::RuntimeMode::ApprovalRequired)) {
+            return Err(crate::scheduled_tasks::ScheduleError::PermissionDenied(msg.to_owned()));
+        }
+        let title = args.title.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| derive_schedule_title(&args.prompt));
+        let (schedule, webhook_secret, webhook_signature_secret_ref) = convert_schedule_trigger(&args.schedule);
+        let policy = args.notification_policy.map(convert_notification_policy).unwrap_or(crate::scheduled_tasks::StoredNotificationPolicy::AllRuns);
         let req = crate::scheduled_tasks::CreateTaskRequest {
             project_id,
             title,
             prompt: args.prompt,
             enabled: args.enabled.unwrap_or(true),
             bound_thread_id,
-            fresh_session: false,
             schedule,
             notification_policy: policy,
             webhook_secret,
@@ -184,6 +173,9 @@ impl Host {
             creator_model_selection,
             creator_runtime_mode,
             creator_cwd,
+            gate_script: args.gate_script,
+            gate_timeout_ms: args.gate_timeout_ms,
+            ..Default::default()
         };
         self.inner.bot.scheduled_tasks().create_task(req)
     }
@@ -241,11 +233,10 @@ impl Host {
                 .unwrap_or(goat2_contracts::RuntimeMode::FullAccess)
         };
 
-        let mutates_execution = args.prompt.is_some()
-            || args.schedule.is_some()
-            || args.bind_to_current_thread.is_some()
-            || args.enabled == Some(true);
-        if mutates_execution && runtime_mode_rank(&caller_mode) < runtime_mode_rank(&effective_mode)
+        if let Err(msg) = args.check_gate_script_mode(&caller_mode) {
+            return err(ErrorCode::PermissionDenied, "not_allowed", msg);
+        }
+        if args.mutates_execution() && runtime_mode_rank(&caller_mode) < runtime_mode_rank(&effective_mode)
         {
             return err(
                 ErrorCode::PermissionDenied,
@@ -339,12 +330,14 @@ impl Host {
             fresh_session: args.fresh_session,
             schedule,
             notification_policy: args.notification_policy.map(convert_notification_policy),
-            webhook_filters: None,
             preserve_webhook_filters,
             preserve_webhook_dedupe,
             webhook_secret,
             webhook_signature_secret_ref,
             creator_runtime_mode: updated_creator_runtime_mode,
+            gate_script: args.gate_script,
+            gate_timeout_ms: args.gate_timeout_ms,
+            ..Default::default()
         };
         match self.inner.bot.scheduled_tasks().update_task(req) {
             Ok(view) => SurfaceResult::ok(view),

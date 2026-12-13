@@ -747,7 +747,11 @@ fn spawn_discord_byob_worker(
                         process_discord_inbound(&d_in, &sink, lease_seq, inbound, Vec::new()).await;
                 }
                 GatewayLoopEvent::FatalError { .. } | GatewayLoopEvent::Disconnected => break,
-                GatewayLoopEvent::Ready { .. } | GatewayLoopEvent::Reconnecting { .. } => {}
+                GatewayLoopEvent::Ready { .. }
+                | GatewayLoopEvent::Reconnecting { .. }
+                | GatewayLoopEvent::VoiceSessionReady(_)
+                | GatewayLoopEvent::VoiceRejoinScheduled { .. }
+                | GatewayLoopEvent::VoiceRejoinExhausted { .. } => {}
             }
         }
     });

@@ -11,6 +11,10 @@ use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::SecretToken;
+use super::voice_rejoin::{
+    DiscordVoiceServerUpdate, DiscordVoiceStateUpdate, VoiceCommand, VoiceRejoinManager,
+    VoiceSessionCredentials, dispatch_voice_events, gateway_now_ms,
+};
 
 /// Discord Gateway intent: `GUILDS` (1 << 0).
 pub const INTENT_GUILDS: u64 = 1 << 0;
@@ -112,6 +116,8 @@ pub enum GatewayDispatch {
     Resumed,
     MessageCreate(DiscordGatewayMessage),
     InteractionCreate(DiscordGatewayInteraction),
+    VoiceStateUpdate(DiscordVoiceStateUpdate),
+    VoiceServerUpdate(DiscordVoiceServerUpdate),
     Other {
         event_name: String,
     },
@@ -157,6 +163,9 @@ pub enum GatewayAction {
     },
     InboundMessage(DiscordGatewayMessage),
     InboundInteraction(DiscordGatewayInteraction),
+    VoiceStateUpdate(DiscordVoiceStateUpdate),
+    VoiceServerUpdate(DiscordVoiceServerUpdate),
+    Resumed,
     DroppedSelfEcho,
     Reconnect {
         resume: bool,
@@ -172,6 +181,18 @@ pub enum GatewayLoopEvent {
     },
     InboundMessage(DiscordGatewayMessage),
     InboundInteraction(DiscordGatewayInteraction),
+    VoiceSessionReady(VoiceSessionCredentials),
+    VoiceRejoinScheduled {
+        guild_id: String,
+        channel_id: String,
+        attempt: u32,
+    },
+    VoiceRejoinExhausted {
+        guild_id: String,
+        channel_id: String,
+        attempts: u32,
+        reason: String,
+    },
     Reconnecting {
         reason: String,
     },
@@ -275,6 +296,8 @@ fn parse_dispatch_event(
         "RESUMED" => Ok(GatewayDispatch::Resumed),
         "MESSAGE_CREATE" => parse_message_create(d).map(GatewayDispatch::MessageCreate),
         "INTERACTION_CREATE" => parse_interaction_create(d).map(GatewayDispatch::InteractionCreate),
+        "VOICE_STATE_UPDATE" => super::voice_rejoin::parse_voice_state_update(d).map(GatewayDispatch::VoiceStateUpdate),
+        "VOICE_SERVER_UPDATE" => super::voice_rejoin::parse_voice_server_update(d).map(GatewayDispatch::VoiceServerUpdate),
         _ => Ok(GatewayDispatch::Other {
             event_name: event_name.to_owned(),
         }),
@@ -591,7 +614,10 @@ impl GatewaySessionState {
                             bot_user_id,
                         }
                     }
-                    GatewayDispatch::Resumed | GatewayDispatch::Other { .. } => GatewayAction::None,
+                    GatewayDispatch::Resumed => GatewayAction::Resumed,
+                    GatewayDispatch::VoiceStateUpdate(v) => GatewayAction::VoiceStateUpdate(v),
+                    GatewayDispatch::VoiceServerUpdate(v) => GatewayAction::VoiceServerUpdate(v),
+                    GatewayDispatch::Other { .. } => GatewayAction::None,
                     GatewayDispatch::MessageCreate(msg) => {
                         if self.should_drop_message(&msg) {
                             GatewayAction::DroppedSelfEcho
@@ -658,9 +684,33 @@ pub async fn run_gateway_loop(
     intents: u64,
     initial_bot_user_id: Option<String>,
     events_tx: mpsc::Sender<GatewayLoopEvent>,
+    shutdown_rx: watch::Receiver<bool>,
+) {
+    run_gateway_loop_with_voice(
+        initial_gateway_url,
+        token,
+        intents,
+        initial_bot_user_id,
+        events_tx,
+        None,
+        shutdown_rx,
+    )
+    .await;
+}
+
+/// Runs the Discord Gateway v10 loop with optional outbound [`VoiceCommand`] control and
+/// automatic [`VoiceRejoinManager`] resilience across gateway reconnects and voice drops.
+pub async fn run_gateway_loop_with_voice(
+    initial_gateway_url: String,
+    token: SecretToken,
+    intents: u64,
+    initial_bot_user_id: Option<String>,
+    events_tx: mpsc::Sender<GatewayLoopEvent>,
+    mut voice_cmd_rx: Option<mpsc::Receiver<VoiceCommand>>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let mut state = GatewaySessionState::new(initial_bot_user_id);
+    let mut voice = VoiceRejoinManager::new();
     let mut backoff_ms = INITIAL_RECONNECT_BACKOFF_MS;
 
     loop {
@@ -706,12 +756,49 @@ pub async fn run_gateway_loop(
 
         let mut should_resume = true;
         loop {
+            let next_voice_wait = voice.next_rejoin_at_ms().map(|at| {
+                Duration::from_millis(at.saturating_sub(gateway_now_ms()))
+            });
             tokio::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
                         let _ = sink.send(Message::Close(None)).await;
                         let _ = events_tx.send(GatewayLoopEvent::Disconnected).await;
                         return;
+                    }
+                }
+                () = async {
+                    if let Some(d) = next_voice_wait {
+                        tokio::time::sleep(d).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    let due = voice.take_due_rejoins(gateway_now_ms());
+                    if !dispatch_voice_events(due, &mut sink, &events_tx).await {
+                        break;
+                    }
+                }
+                cmd = async {
+                    match voice_cmd_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(cmd) = cmd {
+                        let jitter: f64 = rand::rng().random();
+                        let evs = match cmd {
+                            VoiceCommand::Join(target) => vec![voice.join(target)],
+                            VoiceCommand::Leave { guild_id } => voice.leave(&guild_id).into_iter().collect(),
+                            VoiceCommand::VoiceWsClosed { guild_id, close_code } => {
+                                voice.on_voice_ws_closed(&guild_id, close_code, gateway_now_ms(), jitter)
+                            }
+                        };
+                        if !dispatch_voice_events(evs, &mut sink, &events_tx).await {
+                            break;
+                        }
+                    } else {
+                        voice_cmd_rx = None;
                     }
                 }
                 () = &mut heartbeat_sleep, if heartbeat_interval_ms.is_some() => {
@@ -764,6 +851,33 @@ pub async fn run_gateway_loop(
                                     let _ = events_tx
                                         .send(GatewayLoopEvent::Ready { session_id, bot_user_id })
                                         .await;
+                                    let evs = voice.on_gateway_ready();
+                                    if !dispatch_voice_events(evs, &mut sink, &events_tx).await {
+                                        break;
+                                    }
+                                }
+                                GatewayAction::Resumed => {
+                                    let evs = voice.on_gateway_resumed();
+                                    if !dispatch_voice_events(evs, &mut sink, &events_tx).await {
+                                        break;
+                                    }
+                                }
+                                GatewayAction::VoiceStateUpdate(v) => {
+                                    let evs = voice.on_voice_state_update(
+                                        state.bot_user_id.as_deref(),
+                                        &v,
+                                        gateway_now_ms(),
+                                        jitter,
+                                    );
+                                    if !dispatch_voice_events(evs, &mut sink, &events_tx).await {
+                                        break;
+                                    }
+                                }
+                                GatewayAction::VoiceServerUpdate(v) => {
+                                    let evs = voice.on_voice_server_update(&v);
+                                    if !dispatch_voice_events(evs, &mut sink, &events_tx).await {
+                                        break;
+                                    }
                                 }
                                 GatewayAction::InboundMessage(msg) => {
                                     let _ = events_tx.send(GatewayLoopEvent::InboundMessage(msg)).await;

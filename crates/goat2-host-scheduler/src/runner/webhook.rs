@@ -98,11 +98,28 @@ impl Runner {
         let filtered =
             goat2_host_ports::scheduled_tasks::webhook_template::failed_filter(filters, delivery)
                 .is_some();
-        let (prompt, missing) = goat2_host_ports::scheduled_tasks::webhook_template::render(
-            &task.prompt,
-            delivery,
-            &uuid::Uuid::new_v4().simple().to_string(),
-        );
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let (mut prompt, missing) = if crate::email_trigger::is_email_webhook_delivery(delivery) {
+            match crate::email_trigger::adapt_email_webhook_delivery(delivery, &nonce) {
+                crate::email_trigger::EmailWebhookOutcome::Admitted { framed_block, .. } => {
+                    (format!("{}\n\n{framed_block}", task.prompt), Vec::new())
+                }
+                crate::email_trigger::EmailWebhookOutcome::Rejected { reason } => {
+                    self.store()
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .finish_webhook(&delivery.delivery_id, false, Some(&reason))?;
+                    return Ok(());
+                }
+            }
+        } else {
+            goat2_host_ports::scheduled_tasks::webhook_template::render(
+                &task.prompt,
+                delivery,
+                &nonce,
+            )
+        };
+        let _ = &mut prompt;
         self.store()
             .lock()
             .unwrap_or_else(|p| p.into_inner())

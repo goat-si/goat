@@ -552,6 +552,10 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = request;
         None
     }
+    /// Redacts live/vault dynamic secret values held by this host (used by Support Share).
+    fn redact_dynamic_secrets(&self, text: &str) -> String {
+        text.to_owned()
+    }
     /// Resolves the bound device id for an authenticated Pen 2 `pen_node_id`, when known.
     fn peer_device_id(&self, _pen_node_id: &str) -> Option<String> {
         None

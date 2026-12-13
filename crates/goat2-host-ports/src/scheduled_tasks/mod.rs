@@ -37,6 +37,12 @@ pub const SCHEDULED_TASKS_DB_FILE: &str = "scheduled-tasks.sqlite";
 
 /// Minimum allowed interval cadence in milliseconds (1 minute).
 pub const MIN_INTERVAL_MS: u64 = 60_000;
+/// Maximum allowed length (in chars) for an optional 0-token `gate_script` pre-check.
+pub const GATE_SCRIPT_MAX_CHARS: usize = 8_192;
+/// Default, minimum, and maximum timeout (in ms) for a `gate_script` pre-check.
+pub const DEFAULT_GATE_TIMEOUT_MS: u64 = 15_000;
+pub const MIN_GATE_TIMEOUT_MS: u64 = 100;
+pub const MAX_GATE_TIMEOUT_MS: u64 = 120_000;
 
 /// Prefix used for scheduled task firing client request IDs.
 pub const SCHEDULED_FIRING_PREFIX: &str = "fire_";
@@ -368,6 +374,10 @@ pub struct TaskRecord {
     pub creator_model_selection: Option<ModelSelection>,
     pub creator_runtime_mode: Option<RuntimeMode>,
     pub creator_cwd: Option<String>,
+    /// Optional 0-token shell pre-check command; no-op exit skips LLM turn.
+    pub gate_script: Option<String>,
+    /// Optional timeout (ms) for `gate_script` (`100..=120_000`, default `15_000`).
+    pub gate_timeout_ms: Option<u64>,
     /// Stagger opt-out and `activeHours` window for automatic firings.
     pub timing: StoredTiming,
     pub created_at_ms: i64,
@@ -451,6 +461,8 @@ impl TaskRecord {
             webhook_url_unavailable_reason,
             webhook_signature,
             webhook_signature_secret_ref: secret_ref,
+            gate_script: self.gate_script.clone(),
+            gate_timeout_ms: self.gate_timeout_ms,
             timing: (self.timing != StoredTiming::default()).then(|| self.timing.clone()),
         }
     }
@@ -483,6 +495,11 @@ pub struct TaskView {
     /// `"none"` | `"set"` for webhook tasks; `None` for non-webhook tasks (GOAT 1 parity).
     pub webhook_signature: Option<String>,
     pub webhook_signature_secret_ref: Option<String>,
+    /// Optional 0-token pre-check command; omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_timeout_ms: Option<u64>,
     /// Stagger opt-out and `activeHours`, present only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<StoredTiming>,
@@ -606,6 +623,30 @@ pub struct CreateTaskRequest {
     pub creator_model_selection: Option<ModelSelection>,
     pub creator_runtime_mode: Option<RuntimeMode>,
     pub creator_cwd: Option<String>,
+    pub gate_script: Option<String>,
+    pub gate_timeout_ms: Option<u64>,
+}
+
+impl Default for CreateTaskRequest {
+    fn default() -> Self {
+        Self {
+            project_id: String::new(),
+            title: String::new(),
+            prompt: String::new(),
+            enabled: true,
+            bound_thread_id: None,
+            fresh_session: false,
+            schedule: StoredSchedule::Interval { every_ms: MIN_INTERVAL_MS },
+            notification_policy: StoredNotificationPolicy::AllRuns,
+            webhook_secret: None,
+            webhook_signature_secret_ref: None,
+            creator_model_selection: None,
+            creator_runtime_mode: None,
+            creator_cwd: None,
+            gate_script: None,
+            gate_timeout_ms: None,
+        }
+    }
 }
 
 impl std::fmt::Debug for CreateTaskRequest {
@@ -659,6 +700,10 @@ pub struct UpdateTaskRequest {
     pub webhook_signature_secret_ref: Option<Option<String>>,
     /// Optional updated runtime mode (never escalates above caller's mode when unbinding).
     pub creator_runtime_mode: Option<RuntimeMode>,
+    /// Optional 0-token pre-check script (`None` = keep, `Some(None)` = clear, `Some(Some(s))` = set).
+    pub gate_script: Option<Option<String>>,
+    /// Optional gate script timeout ms (`None` = keep, `Some(None)` = clear, `Some(Some(ms))` = set).
+    pub gate_timeout_ms: Option<Option<u64>>,
 }
 
 impl std::fmt::Debug for UpdateTaskRequest {

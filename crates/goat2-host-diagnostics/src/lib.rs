@@ -16,6 +16,7 @@ pub mod problem_report_zip;
 pub mod storage;
 pub mod storage_measure;
 pub mod strays;
+pub mod support_share;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
@@ -48,6 +49,12 @@ pub use problem_report::{
 pub use problem_report_zip::{
     PROBLEM_REPORT_ZIP_CONTENT_TYPE, ProblemReportZipError, build_problem_report_zip,
     problem_report_zip_file_name,
+};
+pub use support_share::{
+    BotAutonomyDiagnostics, MAX_SUPPORT_SHARE_ZIP_BYTES, SUPPORT_SHARE_SCHEMA_VERSION,
+    SUPPORT_SHARE_ZIP_CONTENT_TYPE, SupportShareBundle, SupportShareEntryDigest,
+    SupportShareError, SupportShareManifest, SupportShareRedactionProof, SupportShareRequest,
+    build_support_share, support_share_zip_file_name, verify_no_residual_leaks,
 };
 pub use storage::{
     CONSENT_TICKETS_FILENAME, DEFAULT_TICKET_TTL_SECS, StorageCleanItemResult,

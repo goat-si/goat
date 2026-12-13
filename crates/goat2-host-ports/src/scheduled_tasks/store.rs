@@ -81,7 +81,9 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
     creator_cwd TEXT,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
-    timing_json TEXT
+    timing_json TEXT,
+    gate_script TEXT,
+    gate_timeout_ms INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_project
@@ -150,7 +152,9 @@ const SELECT_TASK_COLUMNS: &str = "
     creator_cwd,
     created_at_ms,
     updated_at_ms,
-    timing_json
+    timing_json,
+    gate_script,
+    gate_timeout_ms
 ";
 
 /// Add columns introduced after a database was created (SQLite has no
@@ -162,6 +166,12 @@ fn migrate_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
         .collect::<Result<Vec<_>, _>>()?;
     if !names.iter().any(|n| n == "timing_json") {
         conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN timing_json TEXT;")?;
+    }
+    if !names.iter().any(|n| n == "gate_script") {
+        conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN gate_script TEXT;")?;
+    }
+    if !names.iter().any(|n| n == "gate_timeout_ms") {
+        conn.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN gate_timeout_ms INTEGER;")?;
     }
     Ok(())
 }
@@ -329,14 +339,14 @@ impl ScheduleStore {
                     last_run_json, recent_runs_json, last_run_error, run_count, last_run_at_ms,
                     webhook_token, webhook_secret_digest, webhook_signature_secret_ref,
                     creator_model_selection_json, creator_runtime_mode, creator_cwd,
-                    created_at_ms, updated_at_ms, timing_json
+                    created_at_ms, updated_at_ms, timing_json, gate_script, gate_timeout_ms
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                     ?8, ?9, ?10, ?11,
                     ?12, ?13, ?14, ?15, ?16,
                     ?17, ?18, ?19,
                     ?20, ?21, ?22,
-                    ?23, ?24, ?25
+                    ?23, ?24, ?25, ?26, ?27
                 )",
                 params![
                     task.id,
@@ -364,6 +374,8 @@ impl ScheduleStore {
                     task.created_at_ms,
                     task.updated_at_ms,
                     timing_json,
+                    task.gate_script,
+                    task.gate_timeout_ms.and_then(|v| i64::try_from(v).ok()),
                 ],
             )
             .map_err(db_err)?;
@@ -459,7 +471,9 @@ impl ScheduleStore {
                     creator_runtime_mode = ?21,
                     creator_cwd = ?22,
                     updated_at_ms = ?23,
-                    timing_json = ?24
+                    timing_json = ?24,
+                    gate_script = ?25,
+                    gate_timeout_ms = ?26
                  WHERE id = ?1",
                 params![
                     task.id,
@@ -486,6 +500,8 @@ impl ScheduleStore {
                     task.creator_cwd,
                     task.updated_at_ms,
                     timing_json,
+                    task.gate_script,
+                    task.gate_timeout_ms.and_then(|v| i64::try_from(v).ok()),
                 ],
             )
             .map_err(db_err)?;
@@ -713,6 +729,67 @@ impl ScheduleStore {
                 last_run_json,
                 recent_runs_json,
                 task.last_run_error,
+                task.run_count as i64,
+                task.last_run_at_ms,
+                task.updated_at_ms,
+            ],
+        )
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(Some(task))
+    }
+
+    /// Record a 0-token `gate_script` no-op firing without creating a thread or starting an LLM
+    /// turn. Preserves `next_run_at_ms` and records `last_run_status = Succeeded`.
+    pub fn record_gate_noop(
+        &mut self,
+        task_id: &str,
+        now_ms: i64,
+        last_run: LastRunRecord,
+    ) -> Result<Option<TaskRecord>, ScheduleError> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let sql = format!("SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks WHERE id = ?1");
+        let existing = tx
+            .query_row(&sql, params![task_id], |r| Ok(row_to_task_raw(r)))
+            .optional()
+            .map_err(db_err)?
+            .transpose()?;
+        let Some(mut task) = existing else {
+            return Ok(None);
+        };
+
+        task.last_run_status = LastRunStatus::Succeeded;
+        task.last_run_error = None;
+        task.run_count = task.run_count.saturating_add(1);
+        task.last_run_at_ms = Some(now_ms);
+        task.last_run = Some(last_run.clone());
+        task.recent_runs.insert(0, last_run);
+        task.recent_runs.truncate(MAX_RECENT_RUNS);
+        task.updated_at_ms = now_ms;
+
+        let last_run_json = task
+            .last_run
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(ser_err)?;
+        let recent_runs_json = serde_json::to_string(&task.recent_runs).map_err(ser_err)?;
+
+        tx.execute(
+            "UPDATE scheduled_tasks SET
+                last_run_status = ?2,
+                last_run_json = ?3,
+                recent_runs_json = ?4,
+                last_run_error = NULL,
+                run_count = ?5,
+                last_run_at_ms = ?6,
+                updated_at_ms = ?7
+             WHERE id = ?1",
+            params![
+                task.id,
+                task.last_run_status.as_str(),
+                last_run_json,
+                recent_runs_json,
                 task.run_count as i64,
                 task.last_run_at_ms,
                 task.updated_at_ms,
@@ -1134,6 +1211,9 @@ fn row_to_task_raw(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
     let created_at_ms: i64 = row.get(22).map_err(db_err)?;
     let updated_at_ms: i64 = row.get(23).map_err(db_err)?;
     let timing_json: Option<String> = row.get(24).map_err(db_err)?;
+    let gate_script: Option<String> = row.get(25).map_err(db_err)?;
+    let gate_timeout_ms_raw: Option<i64> = row.get(26).map_err(db_err)?;
+    let gate_timeout_ms = gate_timeout_ms_raw.and_then(|v| u64::try_from(v).ok());
 
     let schedule: StoredSchedule = serde_json::from_str(&schedule_json).map_err(de_err)?;
     let notification_policy = StoredNotificationPolicy::parse(&notification_policy_raw)?;
@@ -1184,6 +1264,8 @@ fn row_to_task_raw(row: &Row<'_>) -> Result<TaskRecord, ScheduleError> {
         creator_model_selection,
         creator_runtime_mode,
         creator_cwd,
+        gate_script,
+        gate_timeout_ms,
         timing,
         created_at_ms,
         updated_at_ms,
@@ -1283,6 +1365,8 @@ mod tests {
             creator_model_selection: None,
             creator_runtime_mode: None,
             creator_cwd: None,
+            gate_script: None,
+            gate_timeout_ms: None,
             timing: StoredTiming::default(),
             created_at_ms: due_at_ms - 60_000,
             updated_at_ms: due_at_ms - 60_000,

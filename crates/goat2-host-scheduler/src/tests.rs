@@ -35,6 +35,7 @@ fn base_interval_request(project_id: &str, title: &str) -> CreateTaskRequest {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        ..Default::default()
     }
 }
 
@@ -599,6 +600,8 @@ fn store_claim_due_tasks_advances_next_run_atomically_and_caps_recent_runs() {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        gate_script: None,
+        gate_timeout_ms: None,
         timing: Default::default(),
         created_at_ms: t0,
         updated_at_ms: t0,
@@ -1007,6 +1010,8 @@ fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        gate_script: None,
+        gate_timeout_ms: None,
         timing: Default::default(),
         created_at_ms: t0,
         updated_at_ms: t0,

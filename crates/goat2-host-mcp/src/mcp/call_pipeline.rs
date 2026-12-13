@@ -322,10 +322,7 @@ impl Service {
                 "schedule.update" => {
                     let decoded: schedule::ScheduleUpdateArgs =
                         decode_or_invalid!(args.clone(), e, std::convert::identity);
-                    let mutates = decoded.prompt.is_some()
-                        || decoded.schedule.is_some()
-                        || decoded.bind_to_current_thread.is_some()
-                        || decoded.enabled == Some(true);
+                    let mutates = decoded.mutates_execution();
                     (Some(decoded.scheduled_task_id), mutates)
                 }
                 "schedule.delete" => {

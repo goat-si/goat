@@ -2448,6 +2448,7 @@ dependencies = [
  "chrono",
  "goat2-contracts",
  "goat2-engine-api",
+ "goat2-host-channels",
  "goat2-host-core",
  "goat2-host-gateway",
  "goat2-host-kit",
@@ -2455,6 +2456,7 @@ dependencies = [
  "goat2-host-projects",
  "goat2-host-store",
  "goat2-host-testkit",
+ "goat2-secret-redaction",
  "goat2-thread-store",
  "reqwest",
  "rusqlite",
@@ -2462,6 +2464,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "uuid",
 ]

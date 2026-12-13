@@ -225,6 +225,11 @@ pub(crate) async fn receive_with(
             expected: main.bot_id.clone(),
         });
     }
+    let Some(_recv_permit) = host.bot_services().pool_backpressure.try_acquire_receive() else {
+        return Err(ReplicaRefusal::Unverified(
+            "pool replica receiver busy (backpressure)".into(),
+        ));
+    };
     let _one = host.bot_services().pool_sync.lock().await;
     let held = || pool_brain::held(host).map(|h| h.fence);
     let file = read_file(&data_dir).map_err(|e| ReplicaRefusal::Io(e.to_string()))?;
@@ -864,32 +869,45 @@ pub(crate) async fn sync_once(host: &Host, link: &impl ReplicaLink) -> SyncRepor
     };
     let mark = mark_of(&replica);
     report.published = Some(mark);
-    for target in link.targets(&me).await {
-        let settled = host
-            .bot_services()
-            .pool_publish
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .settled
-            .get(&target)
-            .copied();
-        if settled == Some(mark) {
-            continue;
-        }
-        let outcome = link.push(&target, &replica).await;
+    let bp = &host.bot_services().pool_backpressure;
+    let now = now_ms();
+    let pending: Vec<String> = link
+        .targets(&me)
+        .await
+        .into_iter()
+        .filter(|target| {
+            let settled = host
+                .bot_services()
+                .pool_publish
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .settled
+                .get(target)
+                .copied();
+            settled != Some(mark) && !bp.should_skip_peer(target, mark.fence, now)
+        })
+        .collect();
+    let outcomes = super::pool_backpressure::run_bounded(bp.push_semaphore(), pending, |target| {
+        let replica = &replica;
+        async move { link.push(&target, replica).await }
+    })
+    .await;
+    for (target, outcome) in outcomes {
         let settle = match &outcome {
-            Ok(_) => true,
-            Err(PushError::TooOld) => true,
+            Ok(_) | Err(PushError::TooOld) => true,
             Err(PushError::Refused { retryable, .. }) => !retryable,
             Err(PushError::Unreachable(_)) => false,
         };
         if settle {
+            bp.record_peer_success(&target);
             host.bot_services()
                 .pool_publish
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .settled
                 .insert(target.clone(), mark);
+        } else {
+            bp.record_peer_failure(&target, mark.fence, now_ms());
         }
         match outcome {
             Ok(_) => report.delivered.push(target),
@@ -964,19 +982,26 @@ pub(crate) async fn replicate_proactive_claims_quorum(
     let needed_acks = (total_desktops / 2) + 1;
     let mark = mark_of(&replica);
 
-    // Push directly and count ONLY explicit `Ok(PoolReplicaAck)` confirmations proving the peer
-    // accepted this fence/seq (never count `TooOld`, `Refused`, or `Unreachable`).
+    // Push concurrently under the bounded push semaphore and count ONLY explicit
+    // `Ok(PoolReplicaAck)` confirmations proving the peer accepted this fence/seq.
+    let bp = &host.bot_services().pool_backpressure;
+    let outcomes = super::pool_backpressure::run_bounded(bp.push_semaphore(), targets, |target| {
+        let replica = &replica;
+        async move { link.push(&target, replica).await }
+    })
+    .await;
     let mut confirmed_peers = 0usize;
-    for target in &targets {
-        match link.push(target, &replica).await {
+    for (target, outcome) in outcomes {
+        match outcome {
             Ok(_) => {
                 confirmed_peers += 1;
+                bp.record_peer_success(&target);
                 host.bot_services()
                     .pool_publish
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .settled
-                    .insert(target.clone(), mark);
+                    .insert(target, mark);
             }
             Err(err) => {
                 tracing::debug!(
@@ -1010,18 +1035,19 @@ pub(crate) fn kick(host: &Host) {
     if !state.pool_sync_worker.swap(true, Ordering::AcqRel) {
         let h = host.clone();
         let task = tokio::spawn(async move {
+            let s = h.bot_services();
+            let _worker_guard = super::pool_backpressure::SyncWorkerGuard::new(
+                &s.pool_sync_running,
+                &s.pool_sync_worker,
+                &s.pool_backpressure,
+            );
             loop {
-                h.bot_services().pool_sync_wake.notified().await;
-                h.bot_services()
-                    .pool_sync_running
-                    .store(true, Ordering::Release);
+                s.pool_sync_wake.notified().await;
+                let _step_guard = super::pool_backpressure::SyncStepGuard::enter(&s.pool_sync_running);
                 let report = sync_once(&h, &MeshLink(h.clone())).await;
                 if !report.failed.is_empty() {
                     tracing::debug!(target: "goat2_host_core::bot::pool_sync", ?report, "pool replica sync");
                 }
-                h.bot_services()
-                    .pool_sync_running
-                    .store(false, Ordering::Release);
             }
         });
         host.track(&task);

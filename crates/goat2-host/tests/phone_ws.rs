@@ -1314,6 +1314,7 @@ async fn paired_phone_can_list_toggle_and_run_scheduled_tasks_but_not_create_edi
             ),
             creator_runtime_mode: Some(serde_json::from_value(json!("full-access")).unwrap()),
             creator_cwd: Some("/tmp".into()),
+            ..Default::default()
         })
         .expect("seed scheduled task");
     let task_id = seeded.scheduled_task_id.clone();

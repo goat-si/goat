@@ -3124,6 +3124,8 @@ fn registry_schema_fields_match_structs() {
                     "bindToCurrentThread": true,
                     "freshSession": false,
                     "clientRequestId": "k1",
+                    "gateScript": "test -s /tmp/flag",
+                    "gateTimeoutMs": 5000,
                     "host": "m-b"
                 });
                 fields::<schedule::ScheduleCreateArgs>(&full);
@@ -3145,6 +3147,8 @@ fn registry_schema_fields_match_structs() {
                     "bindToCurrentThread": true,
                     "freshSession": false,
                     "clientRequestId": "k1",
+                    "gateScript": "test -s /tmp/flag",
+                    "gateTimeoutMs": 5000,
                     "host": "m-b"
                 });
                 fields::<schedule::ScheduleUpdateArgs>(&full);
