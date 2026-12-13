@@ -1,0 +1,106 @@
+//! Captured-stdio sandbox command builder for H-28 dynamic workflows.
+//!
+//! Kept alongside `sandbox.rs` so `sandbox.rs` stays under the 1,000-line file budget while
+//! re-exporting [`prepare_sandboxed_captured_tokio_command`] from `crate::sandbox`.
+
+use std::ffi::OsStr;
+use std::path::Path;
+
+#[cfg(unix)]
+use std::collections::BTreeMap;
+
+#[cfg(windows)]
+use goat2_sandbox::SandboxError;
+use goat2_sandbox::SandboxPolicy;
+#[cfg(unix)]
+use goat2_sandbox::is_dangerous_env_key;
+
+#[cfg(unix)]
+use crate::sandbox::{
+    DEFAULT_SANDBOX_ENV_ALLOW_KEYS, create_unlinked_policy_file, resolve_launcher_binary,
+};
+use crate::sandbox::{HostSandboxError, validate_platform_plan};
+
+/// Prepare a sandboxed [`tokio::process::Command`] executing `program` with `args` under `policy`
+/// while preserving piped `stdout` and `stderr` for bounded streaming capture (H-28 dynamic
+/// workflows).
+///
+/// Security invariants:
+/// - Eagerly validates the platform sandbox plan and resolves `goat2-sandbox-exec` fail-closed.
+/// - Applies `policy.block_exec_hijacking` (`validate_posix_exec_target`) before spawning.
+/// - Never uses `CommandExt::pre_exec` (zero macOS fork hazard, passes `production-pre-exec`).
+/// - Clears inherited host secrets before `/bin/sh` while preserving `HOME` (needed by
+///   `goat2-sandbox-exec` step-3 `$HOME` validation before it clears env again) and safe baseline
+///   keys plus non-dangerous `env_overrides`.
+/// - Delivers the serialized policy over a sealed unlinked fd moved to `--policy-fd 3`, sets
+///   child stdin to `/dev/null`, and leaves `stdout` and `stderr` piped for bounded capture.
+pub fn prepare_sandboxed_captured_tokio_command<S, I>(
+    program: &Path,
+    args: I,
+    cwd: &Path,
+    env_overrides: &[(String, String)],
+    policy: &SandboxPolicy,
+    launcher_bin: Option<&Path>,
+) -> Result<tokio::process::Command, HostSandboxError>
+where
+    S: AsRef<OsStr>,
+    I: IntoIterator<Item = S>,
+{
+    validate_platform_plan(policy)?;
+
+    #[cfg(unix)]
+    {
+        if policy.block_exec_hijacking {
+            let mut check_env: BTreeMap<String, String> = policy.env.set.clone();
+            for (k, v) in env_overrides {
+                if !is_dangerous_env_key(k) {
+                    check_env.insert(k.clone(), v.clone());
+                }
+            }
+            if !check_env.contains_key("PATH")
+                && let Ok(host_path) = std::env::var("PATH")
+            {
+                check_env.insert("PATH".to_owned(), host_path);
+            }
+            goat2_sandbox::validate_posix_exec_target(program, &check_env)?;
+        }
+        let launcher = resolve_launcher_binary(launcher_bin)?;
+        let payload = serde_json::to_vec(policy)
+            .map_err(|err| HostSandboxError::SerializePolicy(err.to_string()))?;
+        let policy_file = create_unlinked_policy_file(&payload)?;
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", r#"exec "$0" "$@" 3<&0 0</dev/null"#])
+            .arg(launcher)
+            .args(["--policy-fd", "3", "--"])
+            .arg(program)
+            .args(args)
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::from(policy_file))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .env_clear();
+        // Preserve only non-dangerous safe baseline keys (including HOME so goat2-sandbox-exec
+        // step-3 $HOME write-root protection validates before clearing env again).
+        for key in DEFAULT_SANDBOX_ENV_ALLOW_KEYS {
+            if !is_dangerous_env_key(key)
+                && let Some(val) = std::env::var_os(key)
+            {
+                cmd.env(key, val);
+            }
+        }
+        for (k, v) in env_overrides {
+            if !is_dangerous_env_key(k) {
+                cmd.env(k, v);
+            }
+        }
+        Ok(tokio::process::Command::from(cmd))
+    }
+
+    #[cfg(windows)]
+    {
+        let _ = (program, args, cwd, env_overrides, launcher_bin);
+        Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(
+            "Windows filesystem/network sandbox enforcement is not yet implemented; dynamic workflow execution fails closed",
+        )))
+    }
+}

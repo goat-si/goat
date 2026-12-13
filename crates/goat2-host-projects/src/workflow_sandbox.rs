@@ -442,6 +442,9 @@ pub fn build_workflow_sandbox_policy(
         allow_exec: true,
         allow_fork: true,
         working_dir: Some(workspace),
+        mask_credentials: true,
+        masked_paths: Vec::new(),
+        block_exec_hijacking: true,
     };
     policy
         .validate()
