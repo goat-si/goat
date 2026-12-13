@@ -22,6 +22,7 @@
   "settings.browser.bridge.check.ipcDir": "Lokale IPC-Verzeichnisrechte",
   "settings.browser.bridge.check.manifests": "Native-Messaging-Manifeste",
   "settings.browser.bridge.check.snap": "Linux-Snap-Sandbox",
+  "settings.browser.bridge.check.tombstonePolicy": "Chrome-Erweiterungs-Entfernungsrichtlinie",
   "settings.browser.bridge.check.wrapper": "Native-Host-Wrapper",
   "settings.browser.bridge.checkStatusError": "Einrichtung nötig",
   "settings.browser.bridge.checkStatusOk": "OK",

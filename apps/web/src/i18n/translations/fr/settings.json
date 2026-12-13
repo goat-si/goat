@@ -22,6 +22,7 @@
   "settings.browser.bridge.check.ipcDir": "Permissions du dossier IPC local",
   "settings.browser.bridge.check.manifests": "Manifestes Native Messaging",
   "settings.browser.bridge.check.snap": "Bac à sable Linux Snap",
+  "settings.browser.bridge.check.tombstonePolicy": "Politique de suppression des extensions Chrome",
   "settings.browser.bridge.check.wrapper": "Wrapper d'hôte natif",
   "settings.browser.bridge.checkStatusError": "Configuration requise",
   "settings.browser.bridge.checkStatusOk": "OK",

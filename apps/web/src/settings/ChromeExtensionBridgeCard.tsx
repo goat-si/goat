@@ -44,6 +44,7 @@ const DOCTOR_CHECK_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
   host_bridge_daemon: "settings.browser.bridge.check.daemon",
   linux_flatpak_sandbox: "settings.browser.bridge.check.flatpak",
   linux_snap_sandbox: "settings.browser.bridge.check.snap",
+  extension_tombstone_policy: "settings.browser.bridge.check.tombstonePolicy",
 };
 
 function shortExtensionId(id: string): string {
@@ -305,7 +306,7 @@ export function ChromeExtensionBridgeCard({
           data-chrome-bridge-takeover-alert=""
           style={{
             ...SUBTLE_BOX_STYLE,
-            border: "1px solid var(--goat2-warn-border, rgba(194, 122, 14, 0.35))",
+            border: "1px solid var(--goat2-status-warn, var(--border-subtle))",
           }}
         >
           <p style={{ ...text(12, INK, 500), margin: 0 }}>
@@ -336,7 +337,7 @@ export function ChromeExtensionBridgeCard({
       ) : null}
 
       {displayError ? (
-        <p role="alert" data-chrome-bridge-error="" style={{ ...text(12, "var(--goat2-danger, #C62828)"), margin: 0 }}>
+        <p role="alert" data-chrome-bridge-error="" style={{ ...text(12, "var(--goat2-status-danger, var(--destructive))"), margin: 0 }}>
           {displayError}
         </p>
       ) : null}

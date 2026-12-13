@@ -89,6 +89,7 @@ export function BrowserSettingsMain() {
       </div>
 
       <ChromeExtensionBridgeCard
+        key={`chrome-bridge-${scopeGeneration}`}
         remoteMachineId={remoteMachine?.nodeId ?? null}
         isAllEnvironments={isAllEnvironments}
         hostAvailable={settingsStatus !== "unavailable"}

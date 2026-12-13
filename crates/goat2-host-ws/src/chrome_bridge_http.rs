@@ -15,7 +15,7 @@
 //! - Serializes install/uninstall mutations with a router-scoped `tokio::sync::Mutex`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -47,6 +47,9 @@ const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_BROWSERS_LIST: usize = 32;
 const PEER_PROXY_TIMEOUT: Duration = Duration::from_secs(15);
 
+static GLOBAL_INSTALL_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 type EnvFactory = Arc<dyn Fn(&Path) -> Result<InstallEnv, String> + Send + Sync>;
 
 #[derive(Clone)]
@@ -56,7 +59,6 @@ struct ChromeBridgeHttpState {
     ui_token: Option<String>,
     http_guard: Option<HttpGuard>,
     is_peer: bool,
-    install_lock: Arc<tokio::sync::Mutex<()>>,
     env_factory: EnvFactory,
 }
 
@@ -136,7 +138,6 @@ pub fn router(
         ui_token: Some(ui_token),
         http_guard: Some(http_guard),
         is_peer: false,
-        install_lock: Arc::new(tokio::sync::Mutex::new(())),
         env_factory: factory,
     })
 }
@@ -150,7 +151,6 @@ pub fn peer_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
         ui_token: None,
         http_guard: None,
         is_peer: true,
-        install_lock: Arc::new(tokio::sync::Mutex::new(())),
         env_factory: factory,
     })
 }
@@ -170,7 +170,6 @@ pub(crate) fn router_with_env(
         ui_token: Some(ui_token),
         http_guard: Some(http_guard),
         is_peer: false,
-        install_lock: Arc::new(tokio::sync::Mutex::new(())),
         env_factory: Arc::new(env_factory),
     })
 }
@@ -269,6 +268,15 @@ fn finish_peer_json(
     resp: PeerHttpResponse,
     outdated_message: &str,
 ) -> Response {
+    if resp.status == StatusCode::FORBIDDEN {
+        return err_resp(
+            state,
+            headers,
+            StatusCode::FORBIDDEN,
+            "remote_forbidden",
+            "Remote settings management is not permitted on that machine.",
+        );
+    }
     if matches!(
         resp.status,
         StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
@@ -316,8 +324,9 @@ fn resolve_remote_machine(
 
 fn redact_home_path(raw: &str, home_dir: &Path) -> String {
     let home = home_dir.to_string_lossy();
-    if !home.is_empty()
-        && let Some(rest) = raw.strip_prefix(home.as_ref())
+    let trimmed_home = home.trim_end_matches(['/', '\\']);
+    if !trimmed_home.is_empty()
+        && let Some(rest) = raw.strip_prefix(trimmed_home)
     {
         if rest.is_empty() {
             return "~".to_owned();
@@ -364,12 +373,21 @@ fn push_unique_id(out: &mut Vec<String>, id: String) {
     }
 }
 
+fn redact_home_in_text(raw: &str, home_dir: &Path) -> String {
+    let home = home_dir.to_string_lossy();
+    let trimmed_home = home.trim_end_matches(['/', '\\']);
+    if trimmed_home.is_empty() {
+        raw.to_owned()
+    } else {
+        raw.replace(trimmed_home, "~")
+    }
+}
+
 fn collect_owned_and_default_extension_ids(
     env: &InstallEnv,
     channel: BridgeChannel,
     profiles: &[ConnectedProfileInfo],
 ) -> (Option<String>, Vec<String>) {
-    let wrapper_str = env.wrapper_path().to_string_lossy().into_owned();
     let manifest_file = channel.manifest_filename();
     let mut resolved = Vec::new();
 
@@ -379,11 +397,11 @@ fn collect_owned_and_default_extension_ids(
         push_unique_id(&mut resolved, trimmed);
     }
 
-    // 2) Origins from manifests owned by THIS host's wrapper only.
+    // 2) Origins from manifests owned by THIS host's wrapper (and Windows sidecar) only.
     for target in env.browser_targets(channel) {
         let manifest_path = target.manifest_dir.join(&manifest_file);
         if let Some(manifest) = parse_manifest_at(&manifest_path)
-            && manifest.path == wrapper_str
+            && installer::manifest_owned_by_env(env, &manifest.path)
         {
             for id in extract_valid_extension_ids(&manifest.allowed_origins) {
                 push_unique_id(&mut resolved, id);
@@ -422,11 +440,11 @@ fn build_status_payload(
         let (installed, wrapper_matches, owned_by_other_install, needs_repair, extension_ids) =
             match parsed {
                 Some(manifest) => {
-                    let path_matches = manifest.path == wrapper_str;
-                    let matches_live = path_matches && wrapper_exists;
-                    let other_install = !path_matches;
-                    let repair = path_matches && !wrapper_exists;
-                    let ids = if path_matches {
+                    let owned = installer::manifest_owned_by_env(env, &manifest.path);
+                    let matches_live = owned && wrapper_exists;
+                    let other_install = !owned;
+                    let repair = owned && !wrapper_exists;
+                    let ids = if owned {
                         extract_valid_extension_ids(&manifest.allowed_origins)
                     } else {
                         Vec::new()
@@ -652,7 +670,7 @@ async fn post_install(
         };
     }
 
-    let _guard = state.install_lock.lock().await;
+    let _guard = GLOBAL_INSTALL_LOCK.lock().await;
     let (broker_state, profiles) = broker_state_and_profiles(&*state.host);
     let data_dir = state.data_dir.clone();
     let factory = state.env_factory.clone();
@@ -684,8 +702,7 @@ async fn post_install(
             }
         }
 
-        // Check ownership of target manifests before overwriting.
-        let wrapper_str = env.wrapper_path().to_string_lossy().into_owned();
+        // Check ownership of target manifests (including Windows data-dir sidecar) before overwriting.
         let manifest_file = channel.manifest_filename();
         let mut conflicting_browsers = Vec::new();
         for target in &targets {
@@ -701,7 +718,7 @@ async fn post_install(
             }
             let manifest_path = target.manifest_dir.join(&manifest_file);
             if let Some(existing) = parse_manifest_at(&manifest_path)
-                && existing.path != wrapper_str
+                && !installer::manifest_owned_by_env(&env, &existing.path)
             {
                 conflicting_browsers.push(target.display_name.to_owned());
             }
@@ -733,7 +750,7 @@ async fn post_install(
             browsers: req.browsers,
         };
         if let Err(msg) = installer::install(&env, &opts) {
-            return InstallOutcome::Internal(msg);
+            return InstallOutcome::Internal(redact_home_in_text(&msg, &env.home_dir));
         }
         InstallOutcome::Ok(Box::new(build_status_payload(&env, broker_state, profiles)))
     })
@@ -828,7 +845,7 @@ async fn post_uninstall(
         };
     }
 
-    let _guard = state.install_lock.lock().await;
+    let _guard = GLOBAL_INSTALL_LOCK.lock().await;
     let (broker_state, profiles) = broker_state_and_profiles(&*state.host);
     let data_dir = state.data_dir.clone();
     let factory = state.env_factory.clone();
@@ -836,7 +853,8 @@ async fn post_uninstall(
     match tokio::task::spawn_blocking(move || {
         let env = factory(&data_dir)?;
         let channel = BridgeChannel::for_data_dir(&env.data_dir);
-        installer::uninstall_owned(&env, channel)?;
+        installer::uninstall_owned(&env, channel)
+            .map_err(|msg| redact_home_in_text(&msg, &env.home_dir))?;
         Ok::<_, String>(build_status_payload(&env, broker_state, profiles))
     })
     .await

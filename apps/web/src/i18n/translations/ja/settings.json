@@ -22,6 +22,7 @@
   "settings.browser.bridge.check.ipcDir": "ローカルIPCディレクトリの権限",
   "settings.browser.bridge.check.manifests": "Native Messaging マニフェスト",
   "settings.browser.bridge.check.snap": "Linux Snap サンドボックス",
+  "settings.browser.bridge.check.tombstonePolicy": "Chrome拡張の削除ポリシー",
   "settings.browser.bridge.check.wrapper": "ネイティブホストラッパー",
   "settings.browser.bridge.checkStatusError": "要設定",
   "settings.browser.bridge.checkStatusOk": "正常",

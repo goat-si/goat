@@ -389,3 +389,155 @@ async fn conflict_409_protects_other_goat_install_until_explicit_takeover_and_un
     assert_eq!(chrome_owned["ownedByOtherInstall"], false);
     server.abort();
 }
+
+#[tokio::test]
+async fn windows_shared_wrapper_uses_sidecar_for_ownership_409_and_safe_uninstall() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home_dir = tmp.path().join("home");
+    let local_app_data = home_dir.join("AppData").join("Local");
+    let data_dir = home_dir.join(".goat2-nightly");
+    let other_data_dir = home_dir.join(".goat2-release");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&other_data_dir).unwrap();
+    let fake_bin = tmp.path().join("goat2-host.exe");
+    std::fs::write(&fake_bin, b"MZ").unwrap();
+
+    let env = InstallEnv {
+        os: TargetOs::Windows,
+        home_dir: home_dir.clone(),
+        xdg_config_home: None,
+        local_app_data: Some(local_app_data),
+        data_dir: data_dir.clone(),
+        host_binary: fake_bin,
+    };
+
+    // Simulate another Windows GOAT install writing the shared wrapper + foreign data-dir sidecar.
+    let shared_wrapper = env.wrapper_path();
+    std::fs::create_dir_all(shared_wrapper.parent().unwrap()).unwrap();
+    std::fs::write(&shared_wrapper, b"MZ-foreign").unwrap();
+    let sidecar = shared_wrapper
+        .parent()
+        .unwrap()
+        .join(goat2_host_screen::chrome_bridge::shim::WRAPPER_DATA_DIR_SIDECAR);
+    std::fs::write(&sidecar, other_data_dir.to_string_lossy().as_bytes()).unwrap();
+
+    let target = env
+        .browser_targets(BridgeChannel::Stable)
+        .into_iter()
+        .find(|t| t.id == "chrome")
+        .unwrap();
+    std::fs::create_dir_all(&target.manifest_dir).unwrap();
+    let manifest_path = target
+        .manifest_dir
+        .join(BridgeChannel::Stable.manifest_filename());
+    let manifest = serde_json::json!({
+        "name": BridgeChannel::Stable.host_name(),
+        "description": "Windows Release GOAT install",
+        "path": shared_wrapper.to_string_lossy(),
+        "type": "stdio",
+        "allowed_origins": [format!("chrome-extension://{EXT_ID_A}/")]
+    });
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let (store, _) = goat2_host_store::LaneAStore::open(&data_dir).unwrap();
+    let host: Arc<dyn WsHost> = Arc::new(StubWsHost {
+        data_dir: data_dir.clone(),
+        store: Arc::new(store),
+        machine: MachineRef {
+            node_id: "win-node".into(),
+            name: "Win".into(),
+        },
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let guard = HttpGuard::new(HttpGuardConfig::for_server(Some(addr.port())));
+    let env_clone = env.clone();
+    let router = router_with_env(
+        host,
+        data_dir.clone(),
+        "secret-ui-token".into(),
+        guard,
+        move |_| Ok(env_clone.clone()),
+    );
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base = format!("http://{addr}");
+
+    // Status sees foreign sidecar -> ownedByOtherInstall: true, no foreign extension IDs leaked.
+    let (st, _, status_body) = send_json(
+        &base,
+        Method::GET,
+        "/api/browser/chrome-bridge/status",
+        Some("secret-ui-token"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let chrome = status_body["browsers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["browserId"] == "chrome")
+        .unwrap();
+    assert_eq!(chrome["ownedByOtherInstall"], true);
+    assert_eq!(chrome["wrapperMatches"], false);
+    assert!(chrome["extensionIds"].as_array().unwrap().is_empty());
+
+    // Uninstall preserves BOTH the foreign manifest AND the shared wrapper + foreign sidecar.
+    let (un_st, _, _) = send_json(
+        &base,
+        Method::POST,
+        "/api/browser/chrome-bridge/uninstall",
+        Some("secret-ui-token"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(un_st, StatusCode::OK);
+    assert!(manifest_path.exists());
+    assert!(shared_wrapper.exists());
+    assert_eq!(
+        std::fs::read_to_string(&sidecar).unwrap().trim(),
+        other_data_dir.to_string_lossy()
+    );
+
+    // Install without takeOver refuses with 409 owned_by_other_install.
+    let (conflict_st, _, conflict_body) = send_json(
+        &base,
+        Method::POST,
+        "/api/browser/chrome-bridge/install",
+        Some("secret-ui-token"),
+        Some(json!({"extensionId": EXT_ID_B})),
+    )
+    .await;
+    assert_eq!(conflict_st, StatusCode::CONFLICT);
+    assert_eq!(conflict_body["error"]["code"], "owned_by_other_install");
+
+    // Explicit takeOver: true succeeds and updates the sidecar to THIS data_dir.
+    let (takeover_st, _, takeover_body) = send_json(
+        &base,
+        Method::POST,
+        "/api/browser/chrome-bridge/install",
+        Some("secret-ui-token"),
+        Some(json!({"extensionId": EXT_ID_B, "takeOver": true})),
+    )
+    .await;
+    assert_eq!(takeover_st, StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(&sidecar).unwrap().trim(),
+        data_dir.to_string_lossy()
+    );
+    let chrome_now = takeover_body["browsers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["browserId"] == "chrome")
+        .unwrap();
+    assert_eq!(chrome_now["wrapperMatches"], true);
+    assert_eq!(chrome_now["ownedByOtherInstall"], false);
+    server.abort();
+}

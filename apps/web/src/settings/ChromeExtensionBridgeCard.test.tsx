@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { StrictMode, act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
@@ -202,5 +202,39 @@ describe("ChromeExtensionBridgeCard", () => {
     expect(JSON.parse(String(thirdCall?.[1]?.body))).toMatchObject({ takeOver: true });
     expect(container.querySelector("[data-chrome-bridge-takeover-alert]")).toBeNull();
     expect(container.textContent).toContain("Installed");
+  });
+
+  it("settles cleanly without re-subscribing in an infinite loop under React StrictMode", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => jsonResp(samplePayload()));
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(ChromeExtensionBridgeCard, {
+            remoteMachineId: null,
+            isAllEnvironments: false,
+            hostAvailable: true,
+            scopeGeneration: 99,
+          }),
+        ),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(container.textContent).toContain("Connected (1)");
   });
 });

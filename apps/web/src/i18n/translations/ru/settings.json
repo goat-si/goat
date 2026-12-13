@@ -22,6 +22,7 @@
   "settings.browser.bridge.check.ipcDir": "Права локального каталога IPC",
   "settings.browser.bridge.check.manifests": "Манифесты Native Messaging",
   "settings.browser.bridge.check.snap": "Песочница Linux Snap",
+  "settings.browser.bridge.check.tombstonePolicy": "Политика удаления расширений Chrome",
   "settings.browser.bridge.check.wrapper": "Обёртка нативного хоста",
   "settings.browser.bridge.checkStatusError": "Требуется настройка",
   "settings.browser.bridge.checkStatusOk": "OK",

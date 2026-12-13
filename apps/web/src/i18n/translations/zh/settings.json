@@ -22,6 +22,7 @@
   "settings.browser.bridge.check.ipcDir": "本地 IPC 目录权限",
   "settings.browser.bridge.check.manifests": "浏览器 Native Messaging 清单",
   "settings.browser.bridge.check.snap": "Linux Snap 沙盒",
+  "settings.browser.bridge.check.tombstonePolicy": "Chrome 扩展移除策略",
   "settings.browser.bridge.check.wrapper": "原生主机包装器",
   "settings.browser.bridge.checkStatusError": "需要配置",
   "settings.browser.bridge.checkStatusOk": "正常",
