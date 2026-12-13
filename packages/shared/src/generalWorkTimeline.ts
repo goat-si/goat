@@ -205,17 +205,20 @@ export function projectGeneralWork(input: {
     if (first != null && end != null) step.elapsedMs = Math.max(0, end - first);
     if (item.status === "failed" || (item.exitCode ?? 0) !== 0) step.state = "paused";
   }
-  if (plan[0]) {
-    const prior = steps.filter(s => s.count > 0);
-    const owner = plan.find(s => s.state === "active") ?? plan[0];
-    for (const s of prior) {
-      owner.count += s.count;
-      owner.details.push(...s.details);
-    }
-    steps.splice(1, steps.length - 1, ...steps.slice(1).filter(s => s.key === "report"), ...plan);
+  // A proposed checklist is not evidence that any planned step ran. Keep the
+  // independent phases unless a real step can own their disclosure.
+  const visiblePlan = live || state === "waiting" ? plan : plan.filter(s => s.state !== "upcoming");
+  const owner = visiblePlan.find(s => s.state === "active" || s.state === "paused")
+    ?? visiblePlan.find(s => s.state === "done");
+  if (owner) {
+    const unassigned = steps.filter(s => s.count > 0);
+    owner.count += unassigned.reduce((total, s) => total + s.count, 0);
+    owner.details = [...unassigned.flatMap(s => s.details), ...owner.details];
+    steps.splice(1, steps.length - 1, ...steps.slice(1).filter(s => s.key === "report"));
   }
+  steps.push(...visiblePlan);
   if (live && !steps.some(s => s.state === "active")) {
-    if (phase && !plan.length && phase.state === "done") {
+    if (phase && !owner && phase.state === "done") {
       phase.state = "active";
       const start = starts.get(phase.id);
       if (start != null) phase.elapsedMs = Math.max(0, now - start);
@@ -224,15 +227,7 @@ export function projectGeneralWork(input: {
       steps.splice(next < 0 ? steps.length : next, 0, node(steps.length === 1 ? "preparing" : "working", "active"));
     }
   }
-  if (!live) {
-    if (state !== "waiting") {
-      // Never claim a pending plan item ran or leave future work below a terminal status.
-      for (let i = steps.length - 1; i >= 0; --i) {
-        if (steps[i]?.state === "upcoming") steps.splice(i, 1);
-      }
-    }
-    steps.push(node(state, state === "completed" ? "done" : "paused"));
-  }
+  if (!live) steps.push(node(state, state === "completed" ? "done" : "paused"));
   for (const title of artifacts.values()) files.add(title);
   const text = answer || report;
   const result = state === "completed" && (text || files.size) ? { text, files: [...files] } : null;

@@ -71,3 +71,14 @@ it("shows only the latest saved version of a written artifact, never a read or a
   ] });
   expect(view?.result?.files).toEqual(["Kyoto guide"]);
 });
+
+it.each(["completed", "failed", "stopped"] as const)("preserves phase details when an unchecked plan ends %s", state => {
+  const view = projectGeneralWork({ kind: "general", runId: "r", now: 5000, state, items: [
+    { id: "p", runId: "r", type: "proposed_plan", markdown: "- [ ] Review notes" },
+    call("one", "cat notes.txt"),
+    call("two", "pandoc notes.txt -o guide.pdf"),
+  ] });
+  expect(view?.steps.map(step => step.key)).toEqual(["started", "research", "document", state]);
+  expect(view?.steps.flatMap(step => step.details)).toEqual(["cat notes.txt", "pandoc notes.txt -o guide.pdf"]);
+  expect(view?.steps.some(step => step.state === "upcoming")).toBe(false);
+});
