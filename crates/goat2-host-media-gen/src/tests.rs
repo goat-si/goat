@@ -1426,6 +1426,85 @@ async fn byok_circuit_breaker_trips_fails_fast_deprioritizes_auto_and_resets_on_
     assert_eq!(after_reset.provider, "google");
     assert_eq!(google_hits.load(Ordering::SeqCst), 3);
 
+    // 6. Deleting a provider API key also resets an open circuit so stale telemetry never lingers.
+    let breaker2 = svc.circuit_snapshot("google");
+    assert_eq!(
+        breaker2.map(|s| s.state),
+        Some(MediaProviderCircuitState::Closed)
+    );
+    // Trip OpenAI manually via breaker reset/delete check on a fresh service instance.
+    let (_tmp2, data_dir2, ws_dir2, thread_id2, assets2) = setup_host_dirs();
+    seed_vault_secret(&data_dir2, SECRET_OPENAI_API_KEY, "sk-bad-vault-key");
+    let breaker_del = ByokCircuitBreaker::new(ByokCircuitConfig {
+        failure_threshold: 1,
+        window: Duration::from_secs(60),
+        cooldown: Duration::from_secs(60),
+        half_open_max_probes: 1,
+        half_open_success_threshold: 1,
+        max_tracked_providers: 16,
+    })
+    .unwrap();
+    let app_401 = Router::new().route(
+        "/v1/images/generations",
+        post(|| async {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": {"message": "invalid api key"}})),
+            )
+        }),
+    );
+    let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url2 = format!("http://{}", listener2.local_addr().unwrap());
+    let server2 = tokio::spawn(async move {
+        let _ = axum::serve(listener2, app_401).await;
+    });
+    let svc_del = MediaGenService::with_endpoints(
+        assets2,
+        data_dir2,
+        ProviderEndpoints {
+            openai_base: base_url2,
+            download_policy: DownloadPolicy::for_loopback_test(),
+            ..Default::default()
+        },
+        false,
+    )
+    .with_circuit_breaker(breaker_del);
+    let ctx2 = MediaExecutionContext {
+        thread_id: Some(thread_id2),
+        workspace_root: Some(ws_dir2),
+        runtime_mode: RuntimeMode::FullAccess,
+        is_plan_mode: false,
+        is_phone_caller: false,
+    };
+    let oa_args = MediaGenerateImageArgs {
+        provider: Some(MediaProviderChoice::OpenAi),
+        model: Some("gpt-image-2.6-sunburst".into()),
+        ..google_args
+    };
+    let _ = svc_del.generate_image(&ctx2, &oa_args).await.unwrap_err();
+    assert_eq!(
+        svc_del.circuit_snapshot("openai").map(|s| s.state),
+        Some(MediaProviderCircuitState::Open)
+    );
+    let caps_after_del = svc_del
+        .delete_provider_api_key("openai")
+        .await
+        .expect("delete provider api key");
+    let oa_status = caps_after_del
+        .providers
+        .iter()
+        .find(|p| p.provider == "openai")
+        .expect("openai status");
+    assert!(
+        oa_status
+            .circuit
+            .as_ref()
+            .is_none_or(|c| c.state == MediaProviderCircuitState::Closed),
+        "delete_provider_api_key must reset open circuit telemetry: {:?}",
+        oa_status.circuit
+    );
+
+    server2.abort();
     server.abort();
 }
 

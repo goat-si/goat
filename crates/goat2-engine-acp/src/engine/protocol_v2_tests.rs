@@ -1836,6 +1836,99 @@ async fn a_later_steer_is_not_completed_by_an_earlier_steers_awaiting_tool() {
         vec![(vec![InputId::new("in-2")], SteerStatus::Completed)],
         "t2 finishing must complete only in-2, never in-3"
     );
+    // Once prompt 2 has finished, Step 2's subsequent reply MUST settle in-3 (not strand it
+    // waiting for an extra step boundary).
+    shared
+        .state
+        .lock()
+        .expect("state")
+        .turn
+        .as_mut()
+        .expect("turn")
+        .note_prompt_finished(2, true);
+    session_update(&shared, text_chunk("Now answering Steer 3."));
+    assert_eq!(
+        steer_statuses(&drain(&mut rx)),
+        vec![(vec![InputId::new("in-3")], SteerStatus::Completed)],
+        "Step 2 reply after t2 finished must settle in-3"
+    );
+}
+
+#[tokio::test]
+async fn schedule_tool_between_steps_reopens_step_boundary_before_trailing_text() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, text_chunk("Step 0."));
+    session_update(&shared, usage_update());
+    // Step 1 starts from BetweenSteps with a schedule tool (not a normal completing tool).
+    session_update(
+        &shared,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "sched-1",
+            "title": "Schedule reminder",
+            "kind": "other",
+            "status": "in_progress",
+            "rawInput": { "prompt": "check build", "durationSeconds": 30 },
+            "_meta": { "toolName": "schedule" }
+        }),
+    );
+    // Steer arrives while Step 1 is already open (before Step 1 emits trailing text + usage_update).
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+    }
+    // Step 1's trailing text must NOT prematurely complete in-2.
+    session_update(&shared, text_chunk("Scheduled."));
+    assert!(
+        steer_statuses(&drain(&mut rx)).is_empty(),
+        "pre-steer step opened by a schedule tool must not satisfy in-2 before usage_update"
+    );
+    session_update(&shared, usage_update());
+    // Step 2's reply after usage_update DOES satisfy in-2.
+    session_update(&shared, text_chunk("Read in-2."));
+    assert_eq!(
+        steer_statuses(&drain(&mut rx)),
+        vec![(vec![InputId::new("in-2")], SteerStatus::Completed)]
+    );
+}
+
+#[tokio::test]
+async fn interrupted_turn_quota_error_does_not_emit_usage_limited() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    {
+        let mut turn = antigravity_turn(&shared);
+        turn.interrupted = true;
+        shared.state.lock().expect("state").turn = Some(turn);
+    }
+    assert!(shared.settle_with_options(
+        "turn-1",
+        1,
+        Err("RESOURCE_EXHAUSTED".into()),
+        false,
+        Some((
+            "Antigravity quota reached".into(),
+            Some("2026-12-13T06:00:00Z".into()),
+        )),
+    ));
+    let events = drain(&mut rx);
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, EngineEvent::UsageLimited { .. })),
+        "interrupted turn must never emit spurious UsageLimited: {events:?}"
+    );
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        EngineEvent::TurnFinished {
+            outcome: TurnOutcome::Interrupted,
+            ..
+        }
+    )));
 }
 
 #[tokio::test]

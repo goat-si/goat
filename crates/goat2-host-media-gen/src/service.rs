@@ -295,6 +295,7 @@ impl MediaGenService {
                 MediaGenError::Storage("Could not remove API key from host secrets vault.".into())
             })?;
         }
+        self.circuit_breaker.reset(provider);
         Ok(self.capabilities_live().await)
     }
 

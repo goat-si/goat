@@ -219,28 +219,29 @@ impl AcpEngineFactory {
                 if let Some(run) = &sign_in {
                     run.stderr_line(line);
                 }
-                let event = flavor.stderr_line(line);
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                let event = flavor.stderr_line_with_secrets(line, &shared.extra_secrets);
                 if event == StderrLine::Ignore {
                     return;
                 }
-                if let Some(shared) = weak.upgrade() {
-                    match event {
-                        StderrLine::Ignore => {}
-                        StderrLine::AuthUrl(url) => shared.auth_required(Some(url), None),
-                        StderrLine::Fail(message) => {
-                            let safe =
-                                crate::stderr::sanitize_error_text(&message, &shared.extra_secrets);
-                            shared.fail_process(safe);
+                match event {
+                    StderrLine::Ignore => {}
+                    StderrLine::AuthUrl(url) => shared.auth_required(Some(url), None),
+                    StderrLine::Fail(message) => {
+                        let safe =
+                            crate::stderr::sanitize_error_text(&message, &shared.extra_secrets);
+                        shared.fail_process(safe);
+                    }
+                    StderrLine::FailAndRetire(message) => {
+                        let session_id = shared.session_id();
+                        if !session_id.is_empty() {
+                            shared.flavor.retire_session(&session_id);
                         }
-                        StderrLine::FailAndRetire(message) => {
-                            let session_id = shared.session_id();
-                            if !session_id.is_empty() {
-                                shared.flavor.retire_session(&session_id);
-                            }
-                            let safe =
-                                crate::stderr::sanitize_error_text(&message, &shared.extra_secrets);
-                            shared.fail_process(safe);
-                        }
+                        let safe =
+                            crate::stderr::sanitize_error_text(&message, &shared.extra_secrets);
+                        shared.fail_process(safe);
                     }
                 }
             }) as crate::process::StderrHook

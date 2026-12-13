@@ -1142,8 +1142,23 @@ impl AcpFlavor for Antigravity {
         antigravity_protocol::is_background_task_wake_notification(params)
     }
     fn stderr_line(&self, line: &str) -> StderrLine {
+        self.stderr_line_with_secrets(line, &[])
+    }
+    fn stderr_line_with_secrets(&self, line: &str, extra_secrets: &[String]) -> StderrLine {
         match antigravity_auth::stderr_line(line) {
-            StderrLine::Ignore => super::antigravity_recovery::classify_stderr_line(line),
+            StderrLine::Ignore => {
+                super::antigravity_recovery::classify_stderr_line_with_secrets(line, extra_secrets)
+            }
+            StderrLine::Fail(msg) => {
+                if super::antigravity_recovery::is_corrupted_thinking_signature_text(line) {
+                    StderrLine::FailAndRetire(
+                        "Antigravity hit a corrupted thinking signature in this session. The poisoned session was retired; send your message again to continue in a fresh session."
+                            .to_owned(),
+                    )
+                } else {
+                    StderrLine::Fail(crate::stderr::sanitize_error_text(&msg, extra_secrets))
+                }
+            }
             other => other,
         }
     }

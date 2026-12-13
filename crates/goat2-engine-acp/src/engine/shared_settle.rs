@@ -2,6 +2,13 @@
 
 use super::*;
 
+struct FinalizeOptions {
+    generation: Option<u64>,
+    mark_closing: bool,
+    detach: bool,
+    usage_limit: Option<(String, Option<String>)>,
+}
+
 impl Shared {
     // ---- turns ---------------------------------------------------------------------------
 
@@ -23,6 +30,17 @@ impl Shared {
         prompt_seq: u64,
         result: Result<Value, String>,
         mark_closing: bool,
+    ) -> bool {
+        self.settle_with_options(turn_id, prompt_seq, result, mark_closing, None)
+    }
+
+    pub(super) fn settle_with_options(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        result: Result<Value, String>,
+        mark_closing: bool,
+        usage_limit: Option<(String, Option<String>)>,
     ) -> bool {
         {
             let mut guard = self.state.lock().expect("state");
@@ -192,7 +210,17 @@ impl Shared {
                 }
             }
         }
-        self.finalize_with_closing(turn_id, prompt_seq, result, mark_closing)
+        self.finalize_with_options(
+            turn_id,
+            prompt_seq,
+            result,
+            FinalizeOptions {
+                generation: None,
+                mark_closing,
+                detach: false,
+                usage_limit,
+            },
+        )
     }
 
     /// v1 `makeRearmDeferredFinalize` / `makeDeferredFinalizeScheduler` (deferredBackground.ts:
@@ -756,6 +784,32 @@ impl Shared {
         mark_closing: bool,
         detach: bool,
     ) -> bool {
+        self.finalize_with_options(
+            turn_id,
+            prompt_seq,
+            result,
+            FinalizeOptions {
+                generation,
+                mark_closing,
+                detach,
+                usage_limit: None,
+            },
+        )
+    }
+
+    fn finalize_with_options(
+        self: &Arc<Self>,
+        turn_id: &str,
+        prompt_seq: u64,
+        result: Result<Value, String>,
+        options: FinalizeOptions,
+    ) -> bool {
+        let FinalizeOptions {
+            generation,
+            mark_closing,
+            detach,
+            usage_limit,
+        } = options;
         let mut out = Vec::new();
         let mut restart = false;
         let settled_tx = {
@@ -854,6 +908,16 @@ impl Shared {
             if interrupted && self.flavor.restart_after_interrupt() && !preserve_runtime {
                 restart = true;
                 self.closing.store(true, Ordering::SeqCst);
+            }
+            if !interrupted
+                && matches!(outcome, TurnOutcome::Failed { .. })
+                && let Some((message, reset_at)) = usage_limit
+            {
+                out.push(EngineEvent::UsageLimited {
+                    turn_id: Some(turn_id.to_owned()),
+                    message,
+                    reset_at,
+                });
             }
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),

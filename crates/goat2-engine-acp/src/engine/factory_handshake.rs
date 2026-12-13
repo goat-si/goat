@@ -522,11 +522,19 @@ impl AcpEngineFactory {
                 if !self.probe
                     && resume_id.is_some()
                     && flavor.transient_open_retries() > 0
-                    && is_stale_session_error(&error) =>
+                    && (is_stale_session_error(&error)
+                        || flavor.retire_session_after_prompt_error(&PromptError {
+                            code: i32::from(error.code),
+                            message: error.message.clone(),
+                            data: error.data.clone(),
+                        })) =>
             {
-                // Stale/missing resumed session (e.g. after hard process kill or account
-                // re-login): fall back cleanly to a fresh session so the thread is never trapped.
-                resume_id = None;
+                // Stale/missing or corrupted resumed session (e.g. after hard process kill,
+                // account re-login, or corrupted thinking signature after host restart): retire
+                // and fall back cleanly to a fresh session so the thread is never trapped.
+                if let Some(poisoned) = resume_id.take() {
+                    flavor.retire_session(&poisoned);
+                }
                 match setup_once(None).await {
                     Ok(setup) => setup,
                     Err(_) if was_refused() => {

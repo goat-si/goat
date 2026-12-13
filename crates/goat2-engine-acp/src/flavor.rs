@@ -688,6 +688,12 @@ pub trait AcpFlavor: Send + Sync + 'static {
             None => StderrLine::Ignore,
         }
     }
+    /// Variant of [Self::stderr_line] that receives the session's `extra_secrets` so flavors
+    /// scrub opaque secrets before truncating or surfacing any failure message.
+    fn stderr_line_with_secrets(&self, line: &str, extra_secrets: &[String]) -> StderrLine {
+        let _ = extra_secrets;
+        self.stderr_line(line)
+    }
     /// v1 `requiresSignIn`: what a failed eager `authenticate` means.
     fn auth_failure(&self, _code: i32, _message: &str) -> AuthFailure {
         AuthFailure::Default

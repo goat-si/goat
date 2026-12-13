@@ -550,6 +550,7 @@ impl Shared {
             // ACP: after session/cancel the agent may still report what it was doing until it
             // answers the prompt; those updates belong to the turn.
             let mut updated_tool_id: Option<String> = None;
+            let mut handled_root_tool: Option<(bool, Option<String>)> = None;
             let mut user_wake_text: Option<String> = None;
             let mut substantive_turn_output = false;
             let mut assistant_message_output = false;
@@ -661,11 +662,19 @@ impl Shared {
                                 &mut turn,
                                 &mut out,
                             );
-                            if let (ToolRoute::Project(update), Some(turn)) = (route, turn.as_mut())
-                            {
-                                updated_tool_id = text_field(&update, "toolCallId");
-                                turn.projector.apply(&update, &mut out);
-                                substantive_turn_output = true;
+                            match (route, turn.as_mut()) {
+                                (ToolRoute::Project(update), Some(turn)) => {
+                                    updated_tool_id = text_field(&update, "toolCallId");
+                                    turn.projector.apply(&update, &mut out);
+                                    substantive_turn_output = true;
+                                }
+                                (ToolRoute::Handled, Some(_)) => {
+                                    handled_root_tool = Some((
+                                        kind == "tool_call",
+                                        text_field(update, "toolCallId"),
+                                    ));
+                                }
+                                _ => {}
                             }
                         }
                         // v1 adapter.ts:4047-4111: injected user text carries background output (the
@@ -705,6 +714,11 @@ impl Shared {
             }
             let no_pending_request = state.pending.is_empty();
             if let Some(active) = state.turn.as_mut() {
+                if let Some((is_start, tool_id)) = handled_root_tool {
+                    active
+                        .steps
+                        .on_non_completing_root_tool(is_start, tool_id.as_deref());
+                }
                 // The agent's step message on this turn's root output: a fork from this turn
                 // forks at it (src/engine/fork.rs).
                 if !subagent_frame
@@ -847,14 +861,20 @@ impl Shared {
                                 .map(|c| (c.task_id, c.status)),
                         );
                     }
-                    if root_update
-                        && !is_schedule_tool
-                        && let Some(step_idx) = active
+                    if root_update {
+                        if is_schedule_tool {
+                            active.steps.on_non_completing_root_tool(
+                                kind == "tool_call",
+                                Some(&tool_call_id),
+                            );
+                        } else if let Some(step_idx) = active
                             .steps
                             .on_root_tool_update(&tool_call_id, tool_status.as_deref())
-                    {
-                        completed_tool_step =
-                            Some(completed_tool_step.map_or(step_idx, |prev| prev.max(step_idx)));
+                        {
+                            completed_tool_step = Some(
+                                completed_tool_step.map_or(step_idx, |prev| prev.max(step_idx)),
+                            );
+                        }
                     }
                 }
                 if let Some(step_idx) = completed_tool_step

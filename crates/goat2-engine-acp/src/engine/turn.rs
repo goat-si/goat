@@ -74,20 +74,17 @@ impl ActiveTurn {
     }
 
     /// The steer of `prompt_seq` was written to the agent. On an agent whose `usage_update` ends
-    /// each step, a steer written while a step may be producing output or while a pre-steer tool
-    /// is still running is read only by a later step ([PendingSteer::needs_step_end]); the
-    /// dispatched steer itself starts inference, so the step is open from here.
+    /// each step, a steer written while an LLM step is open is read only by a later step
+    /// ([PendingSteer::needs_step_end]); the dispatched steer itself starts inference, so the step
+    /// is open from here.
     pub(super) fn mark_steer_sent(&mut self, prompt_seq: u64) {
-        let has_running_tools = self
-            .projector
-            .has_running_tools_except(&self.schedule_tool_calls);
         let mut updated = false;
         let mut sent_at_step = self.steps.step_index;
         let mut needs_step_end = false;
         for steer in &mut self.steered_inputs {
             if steer.prompt_seq == prompt_seq && !steer.sent {
                 if !updated {
-                    let (step, needs) = self.steps.on_steer_sent(has_running_tools);
+                    let (step, needs) = self.steps.on_steer_sent();
                     sent_at_step = step;
                     needs_step_end = needs;
                     updated = true;

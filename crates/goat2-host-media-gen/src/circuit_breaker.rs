@@ -521,9 +521,12 @@ impl ByokCircuitBreaker {
         if entry.epoch != epoch {
             return;
         }
-        entry.last_activity = now;
         match &mut entry.state {
             EntryState::Closed { failures } => {
+                if is_half_open_probe {
+                    return;
+                }
+                entry.last_activity = now;
                 failures.clear();
                 entry.last_error_code = None;
                 entry.last_error_summary = None;
@@ -533,14 +536,17 @@ impl ByokCircuitBreaker {
                 consecutive_successes,
                 ..
             } => {
-                if is_half_open_probe {
-                    *in_flight = in_flight.saturating_sub(1);
+                if !is_half_open_probe {
+                    return;
                 }
+                entry.last_activity = now;
+                *in_flight = in_flight.saturating_sub(1);
                 *consecutive_successes = consecutive_successes.saturating_add(1);
                 if *consecutive_successes >= cfg.half_open_success_threshold {
                     entry.state = EntryState::Closed {
                         failures: VecDeque::new(),
                     };
+                    entry.epoch = entry.epoch.wrapping_add(1);
                     entry.last_error_code = None;
                     entry.last_error_summary = None;
                 }
@@ -566,11 +572,14 @@ impl ByokCircuitBreaker {
         if entry.epoch != epoch {
             return;
         }
-        entry.last_activity = now;
-        entry.last_error_code = Some(error_code.to_owned());
-        entry.last_error_summary = sanitize_summary(error_summary);
         match &mut entry.state {
             EntryState::Closed { failures } => {
+                if is_half_open_probe {
+                    return;
+                }
+                entry.last_activity = now;
+                entry.last_error_code = Some(error_code.to_owned());
+                entry.last_error_summary = sanitize_summary(error_summary);
                 prune_failures(failures, now, cfg.window);
                 failures.push_back(now);
                 let count = failures.len();
@@ -579,6 +588,7 @@ impl ByokCircuitBreaker {
                         opened_at: now,
                         failure_count: count,
                     };
+                    entry.epoch = entry.epoch.wrapping_add(1);
                 }
             }
             EntryState::HalfOpen {
@@ -586,14 +596,19 @@ impl ByokCircuitBreaker {
                 in_flight,
                 ..
             } => {
-                if is_half_open_probe {
-                    *in_flight = in_flight.saturating_sub(1);
+                if !is_half_open_probe {
+                    return;
                 }
+                entry.last_activity = now;
+                entry.last_error_code = Some(error_code.to_owned());
+                entry.last_error_summary = sanitize_summary(error_summary);
+                *in_flight = in_flight.saturating_sub(1);
                 let next_count = failure_count.saturating_add(1);
                 entry.state = EntryState::Open {
                     opened_at: now,
                     failure_count: next_count,
                 };
+                entry.epoch = entry.epoch.wrapping_add(1);
             }
             EntryState::Open { .. } => {}
         }
@@ -888,5 +903,75 @@ mod tests {
                 .failure_count,
             1
         );
+    }
+
+    #[test]
+    fn stale_pre_outage_permits_never_corrupt_open_half_open_or_recovered_state() {
+        let breaker = ByokCircuitBreaker::new(test_config()).unwrap();
+        let t0 = Instant::now();
+
+        // Long-running video jobs acquire permits while Closed (epoch 0).
+        let stale_ok = breaker.acquire_at("xai", t0).unwrap();
+        let stale_err_open = breaker.acquire_at("xai", t0).unwrap();
+        let stale_err_half_open = breaker.acquire_at("xai", t0).unwrap();
+        let stale_err_recovered = breaker.acquire_at("xai", t0).unwrap();
+
+        // Three other calls fail and open the circuit (epoch -> 1).
+        for i in 0..3 {
+            let ti = t0 + Duration::from_secs(i + 1);
+            breaker.acquire_at("xai", ti).unwrap().record_failure_at(
+                ti,
+                "provider_error",
+                "HTTP 503",
+            );
+        }
+        assert!(breaker.is_open_at("xai", t0 + Duration::from_secs(5)));
+
+        // Stale failure settling while Open must not overwrite last_error_summary or state.
+        stale_err_open.record_failure_at(
+            t0 + Duration::from_secs(6),
+            "stale_code",
+            "stale pre-outage error",
+        );
+        let snap_open = breaker
+            .snapshot_at("xai", t0 + Duration::from_secs(6))
+            .unwrap();
+        assert_eq!(snap_open.state, MediaProviderCircuitState::Open);
+        assert_eq!(snap_open.last_error_code.as_deref(), Some("provider_error"));
+
+        // After cooldown, acquire real HalfOpen probe.
+        let t_probe = t0 + Duration::from_secs(35);
+        let real_probe = breaker.acquire_at("xai", t_probe).unwrap();
+
+        // Stale pre-outage permits settling Ok or Err during HalfOpen must be ignored.
+        stale_ok.record_success_at(t_probe + Duration::from_secs(1));
+        stale_err_half_open.record_failure_at(
+            t_probe + Duration::from_secs(2),
+            "stale_code",
+            "stale error",
+        );
+        let snap_ho = breaker
+            .snapshot_at("xai", t_probe + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(
+            snap_ho.state,
+            MediaProviderCircuitState::HalfOpen,
+            "stale pre-outage permits must neither close nor reopen HalfOpen"
+        );
+
+        // Real probe succeeds -> Closed (epoch -> 2).
+        real_probe.record_success_at(t_probe + Duration::from_secs(3));
+        // Another stale pre-outage permit failing after recovery must not count against new window.
+        stale_err_recovered.record_failure_at(
+            t_probe + Duration::from_secs(4),
+            "stale_code",
+            "very late failure",
+        );
+        let snap_closed = breaker
+            .snapshot_at("xai", t_probe + Duration::from_secs(4))
+            .unwrap();
+        assert_eq!(snap_closed.state, MediaProviderCircuitState::Closed);
+        assert_eq!(snap_closed.failure_count, 0);
+        assert_eq!(snap_closed.last_error_code, None);
     }
 }

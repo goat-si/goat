@@ -88,28 +88,43 @@ impl SteerSteps {
         matches!(self.boundary, StepBoundary::InStep(_))
     }
 
-    fn ensure_in_step(&mut self) -> &mut StepActivity {
-        if !matches!(self.boundary, StepBoundary::InStep(_)) {
+    fn with_in_step(&mut self, f: impl FnOnce(&mut StepActivity)) {
+        if matches!(self.boundary, StepBoundary::BetweenSteps) {
             self.boundary = StepBoundary::InStep(StepActivity::default());
         }
-        match &mut self.boundary {
-            StepBoundary::InStep(activity) => activity,
-            StepBoundary::BetweenSteps => unreachable!("just set to InStep"),
+        if let StepBoundary::InStep(activity) = &mut self.boundary {
+            f(activity);
         }
     }
 
     /// Record a steer being written to the agent.
     ///
-    /// Returns `(sent_at_step, needs_step_end)`: a steer written while a step is in progress OR
-    /// while any pre-steer non-schedule tool is still running must wait for a step boundary
-    /// before subsequent output or tool completions count as reading it (`STEER-01`).
-    pub(super) fn on_steer_sent(&mut self, has_running_non_schedule_tools: bool) -> (u64, bool) {
-        let needs_step_end =
-            self.usage_update_ends_steps && (self.is_step_open() || has_running_non_schedule_tools);
+    /// Returns `(sent_at_step, needs_step_end)`: a steer written while an LLM step is currently
+    /// open must wait for a `usage_update` step boundary before subsequent output or tool
+    /// completions count as reading it (`STEER-01`). Pre-steer tools executing while `BetweenSteps`
+    /// are already tracked in `known_root_tools` and earlier `AwaitingToolStep`s, so they never
+    /// falsely satisfy the new steer while the next inference step (`step_index`) remains eligible.
+    pub(super) fn on_steer_sent(&mut self) -> (u64, bool) {
+        let needs_step_end = self.usage_update_ends_steps && self.is_step_open();
         let sent_at_step = self.step_index;
         self.steer_sent = true;
-        let _ = self.ensure_in_step();
+        self.with_in_step(|_| {});
         (sent_at_step, needs_step_end)
+    }
+
+    /// Record a root subagent (`ToolRoute::Handled`) or schedule tool start so `StepBoundary`
+    /// reopens to `InStep` without adding the tool to `started_tool_ids` (it cannot satisfy
+    /// tool-only `steer_read`, yet a steer arriving before trailing text in the same step waits
+    /// for `usage_update`).
+    pub(super) fn on_non_completing_root_tool(
+        &mut self,
+        is_start: bool,
+        tool_call_id: Option<&str>,
+    ) {
+        let is_new = tool_call_id.is_some_and(|id| self.known_root_tools.insert(id.to_owned()));
+        if is_start || is_new {
+            self.on_root_output(false, false, true);
+        }
     }
 
     /// Record non-tool root output (`agent_message*` or `agent_thought*`).
@@ -117,10 +132,11 @@ impl SteerSteps {
         if !saw_text && !saw_thought && !saw_tool {
             return;
         }
-        let act = self.ensure_in_step();
-        act.saw_text |= saw_text;
-        act.saw_thought |= saw_thought;
-        act.saw_tool |= saw_tool;
+        self.with_in_step(|act| {
+            act.saw_text |= saw_text;
+            act.saw_thought |= saw_thought;
+            act.saw_tool |= saw_tool;
+        });
     }
 
     /// Record a projected root non-schedule tool update.
@@ -137,14 +153,15 @@ impl SteerSteps {
         let is_failed = matches!(status, Some("failed" | "cancelled"));
 
         if is_new {
-            let act = self.ensure_in_step();
-            act.saw_tool = true;
-            act.started_tool_ids.insert(tool_call_id.to_owned());
-            if is_completed {
-                act.completed_tool_ids.insert(tool_call_id.to_owned());
-            } else if is_failed {
-                act.failed_tool_ids.insert(tool_call_id.to_owned());
-            }
+            self.with_in_step(|act| {
+                act.saw_tool = true;
+                act.started_tool_ids.insert(tool_call_id.to_owned());
+                if is_completed {
+                    act.completed_tool_ids.insert(tool_call_id.to_owned());
+                } else if is_failed {
+                    act.failed_tool_ids.insert(tool_call_id.to_owned());
+                }
+            });
             return None;
         }
 

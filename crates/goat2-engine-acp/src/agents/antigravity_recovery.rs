@@ -182,7 +182,7 @@ pub fn classify_prompt_error_with_secrets(
             .filter(|ts| is_valid_rfc3339_timestamp(ts))
             .map(str::to_owned);
 
-        let user_message = match reset_timestamp.as_deref() {
+        let user_message = match usage_limit_reset_at.as_deref() {
             Some(ts) => format!(
                 "Antigravity quota or rate limit reached (resets at {ts}). Wait until reset or switch models before retrying."
             ),
@@ -202,7 +202,7 @@ pub fn classify_prompt_error_with_secrets(
         });
     }
 
-    if is_transient_transport_drop(&lower) {
+    if is_transient_transport_drop(&lower, true) {
         let detail = if safe_msg.is_empty() {
             "transport stream interrupted".to_owned()
         } else {
@@ -224,17 +224,27 @@ pub fn classify_prompt_error_with_secrets(
     None
 }
 
+/// Returns true when `text` reports a corrupted/invalid thinking or thought signature failure.
+pub fn is_corrupted_thinking_signature_text(text: &str) -> bool {
+    let lower = bounded_slice(text, MAX_SCAN_BYTES).to_ascii_lowercase();
+    is_corrupted_thinking_signature(&lower)
+}
+
 /// Classifies a single Antigravity stderr line into an actionable [`StderrLine`] directive.
 pub fn classify_stderr_line(line: &str) -> StderrLine {
     classify_stderr_line_with_secrets(line, &[])
 }
 
-/// Classifies a single Antigravity stderr line, scrubbing `extra_secrets` before surfacing any
-/// failure message.
+/// Classifies a single Antigravity stderr line, scrubbing `extra_secrets` before any truncation
+/// or surfacing of failure messages.
+///
+/// Only error/fatal stderr lines are eligible to fail the live process. Quota exhaustion is
+/// intentionally NOT failed from stderr so `session/prompt` settles it cleanly with
+/// `EngineEvent::UsageLimited` without killing the process or bypassing steer rollback.
 pub fn classify_stderr_line_with_secrets(line: &str, extra_secrets: &[String]) -> StderrLine {
     let bounded = bounded_slice(line, MAX_SCAN_BYTES);
     let safe = sanitize_error_text(bounded, extra_secrets);
-    if safe.is_empty() {
+    if safe.is_empty() || !is_error_severity_stderr_line(bounded) {
         return StderrLine::Ignore;
     }
     let lower = safe.to_ascii_lowercase();
@@ -246,20 +256,7 @@ pub fn classify_stderr_line_with_secrets(line: &str, extra_secrets: &[String]) -
         );
     }
 
-    if is_quota_exhausted(&lower) {
-        let ts = extract_timestamp_from_text(bounded)
-            .and_then(|raw| sanitize_timestamp(&raw, extra_secrets));
-        let msg = match ts.as_deref() {
-            Some(ts) => format!(
-                "Antigravity quota or rate limit reached (resets at {ts}). Wait until reset or switch models before retrying."
-            ),
-            None => "Antigravity quota or rate limit reached. Wait a moment or switch models before retrying."
-                .to_owned(),
-        };
-        return StderrLine::Fail(msg);
-    }
-
-    if is_transient_transport_drop(&lower) {
+    if is_transient_transport_drop(&lower, false) {
         let detail = truncate_chars(&safe, 240);
         return StderrLine::Fail(format!(
             "Antigravity's connection dropped mid-turn ({detail}). The local agent process will restart on your next retry."
@@ -269,8 +266,54 @@ pub fn classify_stderr_line_with_secrets(line: &str, extra_secrets: &[String]) -
     StderrLine::Ignore
 }
 
+fn is_glog_severity_prefix(trimmed: &str, severities: &[u8]) -> bool {
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 6
+        && severities.contains(&bytes[0])
+        && bytes[1..5].iter().all(u8::is_ascii_digit)
+        && bytes[5] == b' '
+}
+
+fn is_error_severity_stderr_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    // Never fail a healthy process on glog INFO/WARN/DEBUG lines.
+    if is_glog_severity_prefix(trimmed, b"IWD") {
+        return false;
+    }
+    if is_glog_severity_prefix(trimmed, b"EF") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("info:")
+        || lower.starts_with("info ")
+        || lower.starts_with("[info]")
+        || lower.starts_with("debug:")
+        || lower.starts_with("debug ")
+        || lower.starts_with("[debug]")
+        || lower.starts_with("warn:")
+        || lower.starts_with("warning:")
+        || lower.starts_with("[warn]")
+    {
+        return false;
+    }
+    const ERROR_PREFIXES: &[&str] = &[
+        "error:",
+        "[error]",
+        "fatal:",
+        "[fatal]",
+        "panic:",
+        "thread '",
+        "unhandled",
+        "rpc error",
+        "agent run failed",
+        "stream failed",
+        "transport failed",
+    ];
+    ERROR_PREFIXES.iter().any(|marker| lower.contains(marker))
+}
+
 fn is_corrupted_thinking_signature(lower: &str) -> bool {
-    const EXACT_MARKERS: &[&str] = &[
+    const SIGNATURE_MARKERS: &[&str] = &[
         "thought_signature",
         "thought signature",
         "thoughtsignature",
@@ -278,7 +321,24 @@ fn is_corrupted_thinking_signature(lower: &str) -> bool {
         "thinking signature",
         "thinkingsignature",
     ];
-    if EXACT_MARKERS.iter().any(|m| lower.contains(m)) {
+    const FAILURE_CONTEXT: &[&str] = &[
+        "invalid",
+        "corrupt",
+        "mismatch",
+        "missing",
+        "malformed",
+        "failed",
+        "rejected",
+        "bad",
+        "error",
+        "expired",
+        "unexpected",
+        "cannot verify",
+        "verification",
+    ];
+    if SIGNATURE_MARKERS.iter().any(|m| lower.contains(m))
+        && FAILURE_CONTEXT.iter().any(|c| lower.contains(c))
+    {
         return true;
     }
     (lower.contains("corrupted signature") || lower.contains("signature mismatch"))
@@ -304,7 +364,7 @@ fn is_quota_exhausted(lower: &str) -> bool {
     if MARKERS.iter().any(|m| lower.contains(m)) {
         return true;
     }
-    has_standalone_status_code(lower, "429")
+    has_http_429_marker(lower)
         || (lower.contains("rate limit")
             && (lower.contains("exceed")
                 || lower.contains("reach")
@@ -312,10 +372,31 @@ fn is_quota_exhausted(lower: &str) -> bool {
                 || lower.contains("retry")))
 }
 
-fn is_transient_transport_drop(lower: &str) -> bool {
+fn has_http_429_marker(lower: &str) -> bool {
+    const HTTP_429_MARKERS: &[&str] = &[
+        "http 429",
+        "http/1.1 429",
+        "http/2 429",
+        "status 429",
+        "status: 429",
+        "status=429",
+        "statuscode 429",
+        "statuscode: 429",
+        "status_code 429",
+        "status_code: 429",
+        "code 429",
+        "code: 429",
+        "code=429",
+        "error 429",
+        "429 too many",
+        "429 resource_exhausted",
+    ];
+    HTTP_429_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+fn is_transient_transport_drop(lower: &str, include_goaway: bool) -> bool {
     const MARKERS: &[&str] = &[
         "rst_stream",
-        "goaway",
         "stream closed",
         "stream reset",
         "stream terminated",
@@ -335,24 +416,7 @@ fn is_transient_transport_drop(lower: &str) -> bool {
         "error reading a body from connection",
         "stream ended unexpectedly",
     ];
-    MARKERS.iter().any(|m| lower.contains(m))
-}
-
-fn has_standalone_status_code(lower: &str, code: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let needle = code.as_bytes();
-    let mut start = 0;
-    while let Some(pos) = lower[start..].find(code) {
-        let idx = start + pos;
-        let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
-        let right = idx + needle.len();
-        let right_ok = right == bytes.len() || !bytes[right].is_ascii_alphanumeric();
-        if left_ok && right_ok {
-            return true;
-        }
-        start = idx + 1;
-    }
-    false
+    MARKERS.iter().any(|m| lower.contains(m)) || (include_goaway && lower.contains("goaway"))
 }
 
 fn bounded_slice(text: &str, max_bytes: usize) -> &str {
@@ -393,12 +457,9 @@ fn collect_json_strings(value: &Value, depth: usize, budget: &mut usize, out: &m
             }
         }
         Value::Object(map) => {
-            for (k, v) in map {
+            for v in map.values() {
                 if *budget == 0 {
                     break;
-                }
-                if !k.trim().is_empty() {
-                    out.push(bounded_slice(k, 128).to_owned());
                 }
                 collect_json_strings(v, depth + 1, budget, out);
             }
@@ -490,6 +551,19 @@ fn sanitize_timestamp(raw: &str, extra_secrets: &[String]) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap =
+                (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+            if leap { 29 } else { 28 }
+        }
+        _ => 0,
+    }
+}
+
 /// Strict zero-dependency RFC 3339 timestamp validator (`YYYY-MM-DDTHH:MM:SS(.frac)?(Z|[+-]HH:MM)`).
 pub(crate) fn is_valid_rfc3339_timestamp(s: &str) -> bool {
     let bytes = s.as_bytes();
@@ -531,7 +605,8 @@ pub(crate) fn is_valid_rfc3339_timestamp(s: &str) -> bool {
     }
     if !(1970..=9999).contains(&year)
         || !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
+        || day < 1
+        || day > days_in_month(year, month)
         || hour > 23
         || minute > 59
         || second > 60
@@ -663,6 +738,19 @@ mod tests {
             bad_plan.usage_limit_reset_at, None,
             "malformed timestamps must not be emitted as UsageLimited.reset_at"
         );
+        assert!(
+            !bad_plan
+                .user_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("not-a-valid-date"),
+            "malformed reset_timestamp must not be interpolated into user_message"
+        );
+
+        assert!(!is_valid_rfc3339_timestamp("2026-02-31T00:00:00Z"));
+        assert!(!is_valid_rfc3339_timestamp("2026-04-31T00:00:00Z"));
+        assert!(is_valid_rfc3339_timestamp("2024-02-29T00:00:00Z"));
+        assert!(!is_valid_rfc3339_timestamp("2025-02-29T00:00:00Z"));
     }
 
     #[test]
@@ -685,6 +773,17 @@ mod tests {
                 .unwrap_or_default()
                 .contains("corrupted thinking signature")
         );
+
+        // Echoed JSON key without any failure/corruption context must NOT falsely retire a session.
+        let benign_key_err = prompt_err(
+            -32602,
+            "invalid parameter",
+            Some(json!({"thoughtSignature": ""})),
+        );
+        assert!(
+            classify_prompt_error(&benign_key_err).is_none(),
+            "benign JSON field key must not trigger CorruptedThinkingSignature"
+        );
     }
 
     #[test]
@@ -700,24 +799,53 @@ mod tests {
     }
 
     #[test]
-    fn stderr_classifier_detects_transport_drop_quota_and_corrupted_signature() {
+    fn stderr_classifier_gates_severity_ignores_quota_and_benign_logs_and_retires_corrupt_sig() {
         assert!(matches!(
-            classify_stderr_line("ERROR grpc unavailable: transport closing"),
+            classify_stderr_line("ERROR: grpc unavailable: transport closing"),
             StderrLine::Fail(_)
         ));
         assert!(matches!(
-            classify_stderr_line("quotaResetTimeStamp=2026-12-13T06:00:00Z"),
-            StderrLine::Fail(msg) if msg.contains("2026-12-13T06:00:00Z")
-        ));
-        assert!(matches!(
-            classify_stderr_line("invalid thought signature"),
+            classify_stderr_line(
+                "E1213 10:00:00.000000 12345 stream.cc:88] invalid thought signature"
+            ),
             StderrLine::FailAndRetire(_)
         ));
+        // Quota stderr lines must be ignored so session/prompt emits UsageLimited without killing.
+        assert_eq!(
+            classify_stderr_line(
+                "E1213 10:00:00.000000 12345 rpc.cc:12] RESOURCE_EXHAUSTED quotaResetTimeStamp=2026-12-13T06:00:00Z"
+            ),
+            StderrLine::Ignore
+        );
+        // Benign INFO/WARN/DEBUG lines mentioning 429, GOAWAY, or thought_signature must be ignored.
+        assert_eq!(
+            classify_stderr_line("I1213 10:00:00.000000 429 foo.rs:429] sent 429 bytes"),
+            StderrLine::Ignore
+        );
+        assert_eq!(
+            classify_stderr_line("WARN: HTTP/2 GOAWAY received, reconnecting"),
+            StderrLine::Ignore
+        );
+        assert_eq!(
+            classify_stderr_line("DEBUG: attached thought_signature to turn request"),
+            StderrLine::Ignore
+        );
         assert_eq!(classify_stderr_line("INFO ready"), StderrLine::Ignore);
+
+        // Fatal HARNESS_FAILURE_LOG carrying a corrupted thought signature upgrades to FailAndRetire.
+        use crate::flavor::AcpFlavor;
+        let flavor = crate::agents::antigravity::Antigravity::default();
+        assert!(matches!(
+            flavor.stderr_line_with_secrets(
+                "E1213 10:00:00.000000 1234 local_connection.py:88] harness stderr: Agent run failed: Invalid thought signature",
+                &[]
+            ),
+            StderrLine::FailAndRetire(_)
+        ));
     }
 
     #[test]
-    fn recovery_classifier_scrubs_secrets_and_extra_session_secrets() {
+    fn recovery_classifier_scrubs_secrets_and_extra_session_secrets_before_truncation() {
         let extra = vec!["my-opaque-mcp-token-xyz".to_owned()];
         let err = prompt_err(
             -32603,
@@ -729,15 +857,17 @@ mod tests {
         assert!(!msg.contains("sk-secret-1234567890abcdef"), "{msg}");
         assert!(!msg.contains("my-opaque-mcp-token-xyz"), "{msg}");
 
-        let stderr = classify_stderr_line_with_secrets(
-            "ERROR stream reset Bearer sk-secret-1234567890abcdef my-opaque-mcp-token-xyz",
-            &extra,
-        );
+        // Place the opaque secret straddling char 240 so pre-truncation redaction is proven.
+        let padding = "x".repeat(205);
+        let long_stderr = format!("ERROR: stream reset {padding} my-opaque-mcp-token-xyz tail");
+        let stderr = classify_stderr_line_with_secrets(&long_stderr, &extra);
         let StderrLine::Fail(smsg) = stderr else {
             panic!("expected StderrLine::Fail, got {stderr:?}");
         };
-        assert!(!smsg.contains("sk-secret-1234567890abcdef"), "{smsg}");
-        assert!(!smsg.contains("my-opaque-mcp-token-xyz"), "{smsg}");
+        assert!(
+            !smsg.contains("my-opaque-mcp-token"),
+            "partial secret leaked: {smsg}"
+        );
     }
 
     #[test]

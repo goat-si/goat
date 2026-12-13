@@ -409,41 +409,23 @@ impl Shared {
                                 &shared.extra_secrets,
                             )
                         });
-                    // Only emit UsageLimited when this prompt will actually settle the active turn
-                    // (never for a superseded or rolled-back steer prompt).
-                    let will_settle_turn = {
-                        let state = shared.state.lock().unwrap_or_else(|p| p.into_inner());
-                        state.turn.as_ref().is_some_and(|turn| {
-                            turn.turn_id == task_turn_id
-                                && turn.prompt_settled.is_none()
-                                && turn.prompt_seq == prompt_seq
-                                && turn.max_prior_active_prompt(prompt_seq).is_none()
-                        })
-                    };
-                    if will_settle_turn
-                        && let Some((usage_message, reset_at)) = shared
-                            .flavor
-                            .prompt_usage_limit(&prompt_error, &shared.extra_secrets)
-                    {
-                        emit(
-                            &shared,
-                            EngineEvent::UsageLimited {
-                                turn_id: Some(task_turn_id.clone()),
-                                message: usage_message,
-                                reset_at,
-                            },
-                        );
-                    }
+                    // Compute UsageLimited payload; settle_with_options emits it atomically inside
+                    // finalize_checked only when this prompt actually settles the turn as Failed
+                    // (never when interrupted, superseded, or rolled back to a prior prompt).
+                    let usage_limit = shared
+                        .flavor
+                        .prompt_usage_limit(&prompt_error, &shared.extra_secrets);
                     // v1 `restartRuntimeAfterPromptError` (adapter.ts:6982-6989).
                     let restart = shared.flavor.restart_after_prompt_error(&prompt_error);
                     let retire = shared
                         .flavor
                         .retire_session_after_prompt_error(&prompt_error);
-                    if shared.settle_with_closing(
+                    if shared.settle_with_options(
                         &task_turn_id,
                         prompt_seq,
                         Err(formatted),
                         restart,
+                        usage_limit,
                     ) {
                         if retire {
                             let session_id = shared.session_id();
