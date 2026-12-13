@@ -164,6 +164,7 @@ pub(crate) fn precheck_write(
             }
             Ok(())
         }
+        "workflow.run" => precheck_workflow_run(host, caller, args).map_err(|e| *e),
         _ => Ok(()),
     }
 }

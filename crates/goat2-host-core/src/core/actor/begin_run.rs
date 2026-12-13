@@ -43,6 +43,15 @@ impl Actor {
             self.fail_before_send(permit, &reason).await;
             return;
         }
+        if let Err(v) = self
+            .host
+            .inner
+            .providers
+            .check_model_provider_allowed(card.engine.provider_instance_id.as_str())
+        {
+            self.fail_before_send(permit, &v.to_string()).await;
+            return;
+        }
         // Bot model policy: this reply's model (the thread's, a one-reply override or an approved
         // backup), checked right before the send; nothing is sent when it cannot run.
         let turn_model_result = self.turn_model(&card).await;

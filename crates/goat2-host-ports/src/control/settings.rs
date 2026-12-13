@@ -15,7 +15,55 @@ use goat2_contracts::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::api::{ErrorCode, SurfaceError};
+use crate::api::{CommandError, ErrorCode, Reason, SurfaceError, SurfaceResult, command_error};
+
+/// Enforce `allowedModelProviders` and map policy violations to a [`CommandError`].
+#[allow(clippy::result_large_err)] // discipline-allow: suppression-reason matches host command CommandError boundary
+pub fn check_provider_allowed_cmd(
+    providers: &goat2_host_engines::providers::Providers,
+    instance_id: &str,
+) -> Result<(), CommandError> {
+    providers
+        .check_model_provider_allowed(instance_id)
+        .map_err(|v| command_error(Reason::NotAllowed, v.message))
+}
+
+/// Validate that `instance_id` exists, is enabled, and is allowed by `allowedModelProviders`.
+#[allow(clippy::result_large_err)] // discipline-allow: suppression-reason matches host command CommandError boundary
+pub fn validate_provider_enabled_and_allowed_cmd(
+    providers: &goat2_host_engines::providers::Providers,
+    instance_id: &str,
+) -> Result<(), CommandError> {
+    providers
+        .validate_instance_enabled_and_allowed(instance_id)
+        .map_err(|(denied, msg)| {
+            command_error(
+                if denied {
+                    Reason::NotAllowed
+                } else {
+                    Reason::InvalidRequest
+                },
+                msg,
+            )
+        })
+}
+
+/// Enforce `allowedModelProviders` and map policy violations to a typed MCP [`SurfaceResult`].
+pub fn check_provider_allowed_surface(
+    providers: &goat2_host_engines::providers::Providers,
+    instance_id: &str,
+) -> Result<(), Box<SurfaceResult>> {
+    providers
+        .check_model_provider_allowed(instance_id)
+        .map_err(|v| {
+            Box::new(SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                goat2_host_engines::providers::ERR_MODEL_PROVIDER_NOT_ALLOWED,
+                v.message,
+                false,
+            ))
+        })
+}
 
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;

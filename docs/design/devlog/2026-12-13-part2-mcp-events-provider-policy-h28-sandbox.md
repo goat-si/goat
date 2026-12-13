@@ -45,8 +45,27 @@ Baseline `origin/goat2` at `f5ffafa725` (2026-12-13).
 ## Decisions
 - **`crates/goat2-host-core/src/` net lines <= 0**: Extracted `default_selection_update_frame`
   (`-54` lines) from `crates/goat2-host-core/src/control/provider.rs` into
-  `crates/goat2-host-ports/src/control/settings.rs` (`text_generation_update_frame`), yielding `-9`
-  net production lines (`110,320 / 110,330`).
+  `crates/goat2-host-ports/src/control/settings.rs` (`text_generation_update_frame`) plus shared
+  provider-policy error mappers (`check_provider_allowed_cmd`, `validate_provider_enabled_and_allowed_cmd`,
+  `check_provider_allowed_surface`), yielding `-20` net production lines (`110,309 / 110,330`).
+- **Dual C-Gate R1 hardening fixes**:
+  - Added dedicated `"workflow.run"` approval gate scope (`workflow.run:<bound-target>`,
+    `allow_session: false`, exact interpreter/script/write/network/payload digest binding) in
+    `crates/goat2-host-ports/src/mcp/provider_lifecycle.rs`, `goat2-host-mcp`, and
+    `goat2-host-mcp-dispatch` (`precheck_workflow_run`), disjoint from `settings.write`.
+  - Moved `workflow.run` script opening strictly post-authorization using Unix
+    `openat(..., O_DIRECTORY | O_NOFOLLOW)` component traversal + `fstatat` TOCTOU verification in
+    `crates/goat2-host-projects/src/workflow_sandbox_stage.rs`, added RAII staging-dir cleanup guard,
+    and rejected `/`, `$HOME`, and credential store dirs as `workspace_root`.
+  - Bounded post-exit pipe draining to the remaining timeout deadline + `abort()` on timeout/overflow
+    + `Notify::notify_one()` so detached grandchildren cannot hang `run_sandboxed_workflow`.
+  - Wired `McpHost::redact_untrusted_value` (`redact_host_value`) into `resources/read("goat://mcp/events*")`,
+    redacted JSON object keys in `events.rs`, added static secret redaction before disk write in
+    `event_spool.rs`, and enforced `flock(LOCK_SH)` + bounded `.take()` line reads in `sync_spool_now`.
+  - Closed warm-session `allowedModelProviders` reuse in `permit.rs`, `begin_run.rs`, and `steer.rs`,
+    and added eager checks in WS `CreateBot`/`UpdateBot`.
+  - Gated Unix-only E2E test imports for Windows `-D warnings` and added a `#[cfg(windows)]`
+    fail-closed `ERR_WORKFLOW_SANDBOX_REQUIRED` test.
 - **Fail-closed on corrupt `settings.json`**: `ModelProviderPolicy::from_settings_store` treats any
   whole-file `SettingsStore` read issue (`read_issue.kind != McpServers`) as fail-closed, refusing
   all model provider launches rather than inheriting an empty unrestricted default.
@@ -80,7 +99,7 @@ Baseline `origin/goat2` at `f5ffafa725` (2026-12-13).
 - `pnpm run lint:oxlint` on touched TS files: 0 warnings, 0 errors.
 - `python3 scripts/check-frontend-layers.py`: 0 violations.
 - `pnpm run check:parity`: 0 findings.
-- `pnpm check:ratchets`: passed (`host-core-src-lines = 110,320 / 110,330`, `prompt-budget = 15,090 / 15,129`, `rust-file-lines-over-1000 = 133 / 134`, `production-pre-exec = 0 / 0`, `unlocked-spawns-and-pipes = 0 / 0`, `crate-layer-violations = 0 / 0`).
+- `pnpm check:ratchets`: passed (`host-core-src-lines = 110,309 / 110,330`, `prompt-budget = 15,090 / 15,129`, `rust-file-lines-over-1000 = 133 / 134`, `production-pre-exec = 0 / 0`, `unlocked-spawns-and-pipes = 0 / 0`, `crate-layer-violations = 0 / 0`).
 - `cargo fmt --all --check` and `cargo clippy --all-targets --no-deps -- -D warnings` on all 12 touched crates: verified on exact head SHA.
 - `NOT RUN:`: macOS native Seatbelt sandbox execution (this machine is Linux).
 - `NOT RUN:`: Windows native Job Object / AppContainer sandbox execution (this machine is Linux; Windows `prepare_sandboxed_captured_tokio_command` fails closed with `PlatformUnsupported`).

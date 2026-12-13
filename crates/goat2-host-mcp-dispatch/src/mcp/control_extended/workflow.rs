@@ -9,6 +9,7 @@ use goat2_host_core::sandbox::workflow_sandbox::{
     WorkflowRunRequest, WorkflowScriptSource, run_sandboxed_workflow,
 };
 use goat2_host_ports::mcp::control_extended::WorkflowRunArgs;
+use goat2_host_ports::mcp::provider_lifecycle::workflow_run_gate_target;
 use serde_json::{Value, json};
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
@@ -61,10 +62,7 @@ fn resolve_allowlisted_interpreter(name: &str) -> Result<PathBuf, Box<SurfaceRes
     )))
 }
 
-fn resolve_workspace_script_path(
-    workspace: &Path,
-    raw: &str,
-) -> Result<PathBuf, Box<SurfaceResult>> {
+fn validate_script_path_syntax(raw: &str) -> Result<PathBuf, Box<SurfaceResult>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
         return Err(Box::new(invalid_params(
@@ -83,58 +81,53 @@ fn resolve_workspace_script_path(
             false,
         )));
     }
-    let canonical_ws = std::fs::canonicalize(workspace).map_err(|_| {
-        Box::new(SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "workflow_invalid_input",
-            "thread workspace directory does not exist",
+    Ok(raw_path.to_path_buf())
+}
+
+pub(super) fn precheck_workflow_run(
+    host: &Host,
+    caller: &Caller,
+    args: &Value,
+) -> Result<(), Box<SurfaceResult>> {
+    let decoded: WorkflowRunArgs = serde_json::from_value(args.clone())
+        .map_err(|err| Box::new(invalid_params(err.to_string())))?;
+    if host.store().card(&caller.thread_id).is_none() {
+        return Err(Box::new(SurfaceResult::err(
+            ErrorCode::NotFound,
+            "thread_not_found",
+            "calling thread not found",
             false,
-        ))
-    })?;
-    let candidate = if raw_path.is_absolute() {
-        raw_path.to_path_buf()
-    } else {
-        canonical_ws.join(raw_path)
-    };
-    // Reject symlinks BEFORE canonicalizing so symlink escapes fail with workflow_symlink_rejected.
-    let meta = std::fs::symlink_metadata(&candidate).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Box::new(SurfaceResult::err(
-                ErrorCode::NotFound,
-                "workflow_invalid_input",
-                "workflow scriptPath was not found",
-                false,
-            ))
-        } else {
-            Box::new(SurfaceResult::err(
-                ErrorCode::InvalidRequest,
-                "workflow_invalid_input",
-                format!("unable to inspect scriptPath: {e}"),
-                false,
-            ))
+        )));
+    }
+    let _ = resolve_allowlisted_interpreter(&decoded.interpreter)?;
+    match (&decoded.script_path, &decoded.script) {
+        (Some(raw_path), None) => {
+            if decoded
+                .expected_sha256
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                return Err(Box::new(invalid_params(
+                    "expectedSha256 is required when running scriptPath",
+                )));
+            }
+            let _ = validate_script_path_syntax(raw_path)?;
         }
-    })?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "workflow_symlink_rejected",
-            "workflow scriptPath must be a regular non-symlink file",
-            false,
+        (None, Some(script)) if !script.is_empty() => {}
+        _ => {
+            return Err(Box::new(invalid_params(
+                "specify exactly one of scriptPath or script",
+            )));
+        }
+    }
+    if let Some(ref net) = decoded.network
+        && !matches!(net.as_str(), "deny" | "loopback_only")
+    {
+        return Err(Box::new(invalid_params(
+            "network must be 'deny' or 'loopback_only'",
         )));
     }
-    let canonical_parent = candidate
-        .parent()
-        .and_then(|p| std::fs::canonicalize(p).ok())
-        .ok_or_else(|| Box::new(invalid_params("scriptPath parent directory is invalid")))?;
-    if !canonical_parent.starts_with(&canonical_ws) {
-        return Err(Box::new(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "workflow_invalid_input",
-            "workflow scriptPath must reside inside this thread's workspace",
-            false,
-        )));
-    }
-    Ok(candidate)
+    Ok(())
 }
 
 fn map_workflow_error(err: WorkflowError) -> SurfaceResult {
@@ -181,7 +174,7 @@ pub(super) async fn handle_workflow_run(
             let Some(expected_sha256) = args.expected_sha256.clone() else {
                 return invalid_params("expectedSha256 is required when running scriptPath");
             };
-            let path = match resolve_workspace_script_path(&workspace_root, raw_path) {
+            let path = match validate_script_path_syntax(raw_path) {
                 Ok(p) => p,
                 Err(res) => return *res,
             };
@@ -209,11 +202,21 @@ pub(super) async fn handle_workflow_run(
         "loopback_only" => WorkflowNetworkMode::LoopbackOnly,
         _ => return invalid_params("network must be 'deny' or 'loopback_only'"),
     };
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(guard) => guard,
-            Err(res) => return res,
-        };
+    // Exact bound approval target (dedicated `workflow.run` scope, allow_session = false).
+    // Script resolution and `openat(..., O_NOFOLLOW)` happen AFTER authorization inside
+    // `run_sandboxed_workflow`, closing pre-approval TOCTOU and intermediate-symlink windows.
+    let gate_target = workflow_run_gate_target(&args);
+    let _fenced = match crate::control::gate::fence_and_authorize_write(
+        host,
+        caller,
+        PATH,
+        Some(&gate_target),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(res) => return res,
+    };
 
     let req = WorkflowRunRequest {
         interpreter,

@@ -371,6 +371,22 @@ impl McpEventBus {
         let Ok(file) = open_spool_readonly_nofollow(&cursor.path) else {
             return 0;
         };
+        #[cfg(unix)]
+        let _lock = {
+            use std::os::fd::AsRawFd;
+            let fd = file.as_raw_fd();
+            // Shared advisory lock prevents reading mid-truncation/rotation while a writer holds LOCK_EX.
+            if unsafe { libc::flock(fd, libc::LOCK_SH) } != 0 {
+                return 0;
+            }
+            struct SharedFlock(i32);
+            impl Drop for SharedFlock {
+                fn drop(&mut self) {
+                    let _ = unsafe { libc::flock(self.0, libc::LOCK_UN) };
+                }
+            }
+            SharedFlock(fd)
+        };
         let Ok(meta) = file.metadata() else {
             return 0;
         };
@@ -403,6 +419,8 @@ impl McpEventBus {
         if len == cursor.offset {
             return 0;
         }
+        use std::io::Read as _;
+        const MAX_SPOOL_LINE_READ: usize = MAX_EVENT_PAYLOAD_BYTES + 1024;
         let mut reader = BufReader::new(file);
         if reader.seek(SeekFrom::Start(cursor.offset)).is_err() {
             return 0;
@@ -414,19 +432,50 @@ impl McpEventBus {
         let mut read_budget = DEFAULT_MAX_BUFFER_BYTES + 64 * 1024;
         while read_budget > 0 {
             raw_buf.clear();
-            let Ok(n) = reader.read_until(b'\n', &mut raw_buf) else {
+            let line_cap = (MAX_SPOOL_LINE_READ + 1).min(read_budget);
+            let Ok(n) = reader
+                .by_ref()
+                .take(line_cap as u64)
+                .read_until(b'\n', &mut raw_buf)
+            else {
                 break;
             };
             if n == 0 {
                 break;
             }
             if !raw_buf.ends_with(b"\n") {
+                if n > MAX_SPOOL_LINE_READ {
+                    // Oversized/newline-free line: discard up to next '\n' in bounded chunks without
+                    // allocating unbounded RAM.
+                    consumed = consumed.saturating_add(n as u64);
+                    read_budget = read_budget.saturating_sub(n);
+                    let mut discard = [0u8; 4096];
+                    while read_budget > 0 {
+                        let to_read = discard.len().min(read_budget);
+                        let Ok(k) = reader.read(&mut discard[..to_read]) else {
+                            break;
+                        };
+                        if k == 0 {
+                            break;
+                        }
+                        if let Some(nl) = discard[..k].iter().position(|&b| b == b'\n') {
+                            let step = nl + 1;
+                            consumed = consumed.saturating_add(step as u64);
+                            read_budget = read_budget.saturating_sub(step);
+                            let _ = reader.seek(SeekFrom::Start(consumed));
+                            break;
+                        }
+                        consumed = consumed.saturating_add(k as u64);
+                        read_budget = read_budget.saturating_sub(k);
+                    }
+                    continue;
+                }
                 // Partial trailing line still being written by producer; retry on next sync.
                 break;
             }
             consumed = consumed.saturating_add(n as u64);
             read_budget = read_budget.saturating_sub(n);
-            if n > MAX_EVENT_PAYLOAD_BYTES + 1024 {
+            if n > MAX_SPOOL_LINE_READ {
                 continue;
             }
             if let Ok(line) = serde_json::from_slice::<SpoolLine>(&raw_buf)
@@ -658,12 +707,16 @@ fn sanitize_short_field(raw: &str, max_bytes: usize) -> String {
     trimmed[..end].to_owned()
 }
 
+fn redact_string_all(s: &str) -> String {
+    crate::auth::redact_remote_mcp_tokens(&crate::auth::redact_client_tokens(
+        &goat2_host_secrets::redact::redact_text(s),
+    ))
+}
+
 fn redact_value_in_place(val: &mut Value) {
     match val {
         Value::String(s) => {
-            *s = crate::auth::redact_remote_mcp_tokens(&crate::auth::redact_client_tokens(
-                &goat2_host_secrets::redact::redact_text(s),
-            ));
+            *s = redact_string_all(s);
         }
         Value::Array(items) => {
             for item in items {
@@ -671,8 +724,11 @@ fn redact_value_in_place(val: &mut Value) {
             }
         }
         Value::Object(map) => {
-            for (_, v) in map.iter_mut() {
-                redact_value_in_place(v);
+            let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+            for (k, mut v) in entries {
+                let safe_k = redact_string_all(&k);
+                redact_value_in_place(&mut v);
+                map.insert(safe_k, v);
             }
         }
         _ => {}
@@ -860,5 +916,27 @@ mod tests {
                 "O_NOFOLLOW must refuse symlink spool files"
             );
         }
+
+        // Oversized line (> 16 KiB) is discarded with bounded reads while subsequent valid lines ingest.
+        let huge = format!(
+            "{{\"serverName\":\"docs\",\"kind\":\"notification\",\"payload\":{{\"pad\":\"{}\"}}}}\n\
+             {{\"serverName\":\"docs\",\"kind\":\"prompts_list_changed\",\"payload\":{{\"sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890\":\"ok\"}}}}\n",
+            "Z".repeat(MAX_EVENT_PAYLOAD_BYTES + 4096)
+        );
+        std::fs::write(&spool, huge).expect("write oversized+valid");
+        let page3 = bus.poll(&McpEventsQuery {
+            after_seq: page2.next_after_seq,
+            ..Default::default()
+        });
+        assert_eq!(page3.events.len(), 1, "{page3:?}");
+        assert_eq!(page3.events[0].kind, McpEventKind::PromptsListChanged);
+        assert!(
+            !page3.events[0]
+                .payload
+                .to_string()
+                .contains("sk-ant-api03-1234567890"),
+            "object key secret must be redacted: {:?}",
+            page3.events[0].payload
+        );
     }
 }

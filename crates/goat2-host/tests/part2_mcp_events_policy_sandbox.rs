@@ -7,7 +7,9 @@
 use goat2_host_testkit as _;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -22,12 +24,15 @@ use goat2_host::engine::EngineFactory;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::http_guard::McpChallengeStore;
 use goat2_host::mcp::events::{McpEventInput, McpEventKind, global_mcp_event_bus};
+#[cfg(unix)]
 use goat2_host::sandbox::workflow_sandbox::{
     ERR_WORKFLOW_OUTPUT_CAP_EXCEEDED, ERR_WORKFLOW_PAYLOAD_TOO_LARGE,
-    ERR_WORKFLOW_SANDBOX_REQUIRED, ERR_WORKFLOW_SCRIPT_HASH_MISMATCH,
-    ERR_WORKFLOW_SYMLINK_REJECTED, WORKFLOW_MAX_OUTPUT_BYTES, WORKFLOW_MAX_PAYLOAD_BYTES,
-    WorkflowNetworkMode, WorkflowResourceLimits, WorkflowRunRequest, WorkflowScriptSource,
-    run_sandboxed_workflow, sha256_hex,
+    ERR_WORKFLOW_SCRIPT_HASH_MISMATCH, ERR_WORKFLOW_SYMLINK_REJECTED, WORKFLOW_MAX_OUTPUT_BYTES,
+    WORKFLOW_MAX_PAYLOAD_BYTES, sha256_hex,
+};
+use goat2_host::sandbox::workflow_sandbox::{
+    ERR_WORKFLOW_SANDBOX_REQUIRED, WorkflowNetworkMode, WorkflowResourceLimits, WorkflowRunRequest,
+    WorkflowScriptSource, run_sandboxed_workflow,
 };
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
@@ -294,14 +299,11 @@ async fn goat_call(url: &str, token: &str, path: &str, args: Value) -> Value {
     parse_tool_json(text)
 }
 
+#[cfg(unix)]
 fn find_sandbox_exec_bin() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let target_debug = exe.parent()?.parent()?;
-    let bin = target_debug.join(if cfg!(windows) {
-        "goat2-sandbox-exec.exe"
-    } else {
-        "goat2-sandbox-exec"
-    });
+    let bin = target_debug.join("goat2-sandbox-exec");
     bin.is_file().then_some(bin)
 }
 
@@ -453,6 +455,39 @@ async fn allowed_model_providers_enforced_across_settings_host_and_mcp() {
     .await;
     assert_eq!(bot_create["status"], "error", "{bot_create}");
     assert_eq!(bot_create["error"]["reason"], "model_provider_not_allowed");
+
+    // 8b. WS CreateBot targeting codex fails closed eagerly.
+    let ws_bot_create = ClientFrame::CreateBot {
+        req_id: "req-ws-bot-codex".into(),
+        client_request_id: "crid-ws-bot-codex".into(),
+        name: "WS Blocked Bot".into(),
+        purpose: "test".into(),
+        face: goat2_contracts::BotFace {
+            shape: "circle".into(),
+            color: "blue".into(),
+            goat: false,
+            image_url: None,
+            image_crop: None,
+        },
+        model_selection: ModelSelection {
+            instance_id: ProviderInstanceId::new("codex"),
+            model: "gpt-6-astra".into(),
+            options: None,
+        },
+        approved_fallbacks: None,
+        runtime_mode: None,
+        final_confirm: None,
+        machine: None,
+    };
+    let ws_bot_err = env
+        .host
+        .command(ws_bot_create)
+        .await
+        .expect_err("WS CreateBot targeting disallowed codex must fail closed");
+    assert!(
+        ws_bot_err.message.contains("allowedModelProviders"),
+        "expected allowedModelProviders refusal, got: {ws_bot_err:?}"
+    );
 
     // 9. provider.list surfaces canRunChildTask: false + policy constraint for codex.
     let plist = goat_call(&env.mcp_url, &grok_token, "provider.list", json!({})).await;
@@ -744,6 +779,27 @@ async fn workflow_run_mcp_tool_enforces_workspace_sha256_and_sandbox() {
     assert_eq!(bad_hash["status"], "error", "{bad_hash}");
     assert_eq!(bad_hash["error"]["reason"], "workflow_script_hash_mismatch");
 
+    // 3b. Intermediate symlink directory escape in scriptPath fails closed with workflow_symlink_rejected.
+    let outside_dir = tempfile::tempdir().unwrap();
+    let outside_script = outside_dir.path().join("escape.sh");
+    std::fs::write(&outside_script, "echo ESCAPE\n").unwrap();
+    let sub_link = env.workspace_dir.join("sub_escape");
+    std::os::unix::fs::symlink(outside_dir.path(), &sub_link).unwrap();
+    let sym_escape = goat_call(
+        &env.mcp_url,
+        &token,
+        "workflow.run",
+        json!({
+            "clientRequestId": "wf-sym-escape-1",
+            "interpreter": "sh",
+            "scriptPath": "sub_escape/escape.sh",
+            "expectedSha256": sha256_hex(b"echo ESCAPE\n")
+        }),
+    )
+    .await;
+    assert_eq!(sym_escape["status"], "error", "{sym_escape}");
+    assert_eq!(sym_escape["error"]["reason"], "workflow_symlink_rejected");
+
     // 4. Valid scriptPath + matching SHA-256 executes cleanly inside real OS sandbox when launcher is on PATH.
     if let Some(launcher) = find_sandbox_exec_bin() {
         let launcher_dir = launcher.parent().unwrap();
@@ -996,4 +1052,58 @@ async fn h28_dynamic_workflow_real_os_sandbox_toctou_and_1mib_cap() {
             assert!(!net_res.stdout.contains("CONNECTED"));
         }
     }
+
+    // 8. A detached grandchild holding stdout open cannot hang `run_sandboxed_workflow` past timeout.
+    let start_detach = Instant::now();
+    let detach_err = run_sandboxed_workflow(&WorkflowRunRequest {
+        interpreter: PathBuf::from("/bin/sh"),
+        interpreter_args: Vec::new(),
+        script: WorkflowScriptSource::Inline {
+            content: "(sleep 30) &\necho parent_exiting\n".into(),
+            expected_sha256: None,
+            extension: Some("sh".into()),
+        },
+        payload: json!({}),
+        workspace_root: ws.path().to_path_buf(),
+        allow_workspace_write: false,
+        network: WorkflowNetworkMode::Deny,
+        timeout: Duration::from_millis(600),
+        limits: WorkflowResourceLimits::default(),
+        launcher_bin: Some(find_sandbox_exec_bin().unwrap()),
+        env_overrides: Vec::new(),
+    })
+    .await
+    .expect_err("detached background sleep holding stdout open must time out promptly");
+    assert_eq!(detach_err.code(), "workflow_timeout");
+    assert!(
+        start_detach.elapsed() < Duration::from_secs(5),
+        "must not hang waiting on detached grandchild; elapsed={:?}",
+        start_detach.elapsed()
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn h28_dynamic_workflow_fails_closed_on_windows() {
+    let ws = tempfile::tempdir().unwrap();
+    let err = run_sandboxed_workflow(&WorkflowRunRequest {
+        interpreter: std::env::current_exe().unwrap(),
+        interpreter_args: Vec::new(),
+        script: WorkflowScriptSource::Inline {
+            content: "echo hi".into(),
+            expected_sha256: None,
+            extension: Some("sh".into()),
+        },
+        payload: json!({}),
+        workspace_root: ws.path().to_path_buf(),
+        allow_workspace_write: false,
+        network: WorkflowNetworkMode::Deny,
+        timeout: Duration::from_secs(5),
+        limits: WorkflowResourceLimits::default(),
+        launcher_bin: None,
+        env_overrides: Vec::new(),
+    })
+    .await
+    .expect_err("Windows must fail closed with ERR_WORKFLOW_SANDBOX_REQUIRED");
+    assert_eq!(err.code(), ERR_WORKFLOW_SANDBOX_REQUIRED);
 }

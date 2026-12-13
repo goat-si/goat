@@ -124,8 +124,9 @@ fn rejects_dangerous_env_override_keys_fail_closed() {
     )
     .expect("stage");
     let scratch = SandboxTempDir::create().expect("scratch");
+    let interp = std::env::current_exe().expect("absolute exe path");
     let req = WorkflowRunRequest {
-        interpreter: PathBuf::from("/bin/sh"),
+        interpreter: interp,
         interpreter_args: Vec::new(),
         script: WorkflowScriptSource::Inline {
             content: "echo ok".into(),
@@ -144,4 +145,35 @@ fn rejects_dangerous_env_override_keys_fail_closed() {
     let err = build_workflow_sandbox_policy(&req, &staged, &scratch)
         .expect_err("LD_PRELOAD must be rejected");
     assert_eq!(err.code(), ERR_WORKFLOW_INVALID_INPUT);
+    assert!(
+        err.to_string().contains("LD_PRELOAD"),
+        "expected LD_PRELOAD reason, got: {err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_intermediate_parent_symlink_escape_in_workspace() {
+    let ws = tempfile::tempdir().expect("ws");
+    let outside = tempfile::tempdir().expect("outside");
+    let secret_script = outside.path().join("outside.sh");
+    let content = b"echo ESCAPED\n";
+    std::fs::write(&secret_script, content).expect("write outside");
+    let hash = sha256_hex(content);
+
+    // Swap an intermediate workspace subdir for a symlink pointing outside the workspace.
+    let sub_link = ws.path().join("sub");
+    std::os::unix::fs::symlink(outside.path(), &sub_link).expect("symlink dir");
+
+    let err = verify_and_stage_workflow_in_workspace(
+        Some(ws.path()),
+        &WorkflowScriptSource::File {
+            path: PathBuf::from("sub/outside.sh"),
+            expected_sha256: hash,
+        },
+        &json!({}),
+    )
+    .err()
+    .expect("intermediate symlink dir must fail closed");
+    assert_eq!(err.code(), ERR_WORKFLOW_SYMLINK_REJECTED);
 }

@@ -148,6 +148,24 @@ impl Providers {
         self.model_provider_policy()
             .check(instance_id, driver, acp_agent_id)
     }
+
+    /// Validate that `instance_id` exists, is enabled in provider settings, and is allowed by
+    /// `allowedModelProviders`. Returns `Err((is_policy_denied, message))`.
+    pub fn validate_instance_enabled_and_allowed(
+        &self,
+        instance_id: &str,
+    ) -> Result<(), (bool, String)> {
+        match self.instance(instance_id) {
+            None => Err((false, format!("No provider instance {instance_id}."))),
+            Some(instance) if !instance.enabled => Err((
+                false,
+                format!("provider {instance_id} is turned off in settings"),
+            )),
+            Some(instance) => self
+                .check_instance_allowed(&instance)
+                .map_err(|v| (true, v.to_string())),
+        }
+    }
 }
 
 #[cfg(test)]

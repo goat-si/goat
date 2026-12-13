@@ -87,7 +87,9 @@ impl ServerHandler for CircuitGuardedService {
                         server,
                         ..Default::default()
                     });
-                    let mut raw = SurfaceResult::ok(json!(page));
+                    let mut page_json = json!(page);
+                    host.redact_untrusted_value(&mut page_json);
+                    let mut raw = SurfaceResult::ok(page_json);
                     redact_surface_result_client_tokens(&mut raw);
                     remote_mcp_policy::redact_surface_result_remote_tokens(&mut raw);
                     match raw {

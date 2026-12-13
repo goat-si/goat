@@ -304,16 +304,11 @@ impl Host {
                 Ok(sel) => sel,
                 Err(msg) => return err(ErrorCode::InvalidRequest, "invalid_params", msg),
             };
-        if let Err(v) = self
-            .inner
-            .providers
-            .check_model_provider_allowed(selection.instance_id.as_str())
-        {
-            return err(
-                ErrorCode::PermissionDenied,
-                crate::providers::ERR_MODEL_PROVIDER_NOT_ALLOWED,
-                v.message,
-            );
+        if let Err(r) = goat2_host_ports::control::settings::check_provider_allowed_surface(
+            &self.inner.providers,
+            selection.instance_id.as_str(),
+        ) {
+            return *r;
         }
         if (own_running_guard || card.active_run_id.is_some())
             && selection.instance_id != card.engine.provider_instance_id

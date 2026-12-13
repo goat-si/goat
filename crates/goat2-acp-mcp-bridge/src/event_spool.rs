@@ -37,6 +37,28 @@ impl Drop for FlockGuard {
     }
 }
 
+fn redact_spool_value(val: &mut Value) {
+    match val {
+        Value::String(s) => {
+            *s = goat2_secret_redaction::redact_text(s);
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_spool_value(item);
+            }
+        }
+        Value::Object(map) => {
+            let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+            for (k, mut v) in entries {
+                let safe_k = goat2_secret_redaction::redact_text(&k);
+                redact_spool_value(&mut v);
+                map.insert(safe_k, v);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Append one redacted, bounded NDJSON event record to `spool_path`.
 ///
 /// Fails closed (silently drops the write rather than following a symlink or exceeding caps)
@@ -47,7 +69,7 @@ pub fn append_event(
     kind: &str,
     method: Option<&str>,
     uri: Option<&str>,
-    payload: Value,
+    mut payload: Value,
 ) {
     let trimmed_server = server_name.trim();
     if trimmed_server.is_empty() || trimmed_server.len() > 128 {
@@ -61,16 +83,26 @@ pub fn append_event(
         let _ = builder.create(parent);
     }
 
+    redact_spool_value(&mut payload);
+    let safe_method = method
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(goat2_secret_redaction::redact_text);
+    let safe_uri = uri
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(goat2_secret_redaction::redact_text);
+
     let mut line_obj = json!({
         "serverName": trimmed_server,
         "kind": kind,
         "atMs": now_unix_ms(),
         "payload": payload,
     });
-    if let Some(m) = method.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ref m) = safe_method {
         line_obj["method"] = json!(m);
     }
-    if let Some(u) = uri.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ref u) = safe_uri {
         line_obj["uri"] = json!(u);
     }
 
@@ -83,8 +115,8 @@ pub fn append_event(
             "serverName": trimmed_server,
             "kind": kind,
             "atMs": now_unix_ms(),
-            "method": method,
-            "uri": uri,
+            "method": safe_method,
+            "uri": safe_uri,
             "payload": {
                 "truncated": true,
                 "originalBytes": bytes.len(),
@@ -202,6 +234,26 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&target).expect("read victim"),
             "untouched"
+        );
+    }
+
+    #[test]
+    fn redacts_static_secrets_in_keys_and_values_before_writing_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let spool = dir.path().join("mcp-events.jsonl");
+        let canary = "sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890";
+        append_event(
+            &spool,
+            "docs",
+            "notification",
+            Some("notifications/message"),
+            None,
+            json!({ canary: canary }),
+        );
+        let on_disk = std::fs::read_to_string(&spool).expect("read spool");
+        assert!(
+            !on_disk.contains(canary),
+            "spool file on disk must never contain unredacted static secrets: {on_disk}"
         );
     }
 }

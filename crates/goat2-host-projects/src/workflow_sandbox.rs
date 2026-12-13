@@ -24,12 +24,13 @@
 //!      with [`WorkflowError::OutputLimitExceeded`] without unbounded host allocation.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+
+#[path = "workflow_sandbox_stage.rs"]
+mod stage;
 
 use goat2_sandbox::{
     EnvPolicy, NetworkPolicy, ResourceLimits, SandboxPolicy, is_dangerous_env_key,
@@ -254,11 +255,11 @@ fn sanitize_extension(ext: Option<&str>) -> &'static str {
 /// outside the workspace and sandbox scratch dir. Restores `0700` on `Drop` so cleanup never fails
 /// with `EACCES`.
 pub struct StagedWorkflowBundle {
-    dir: PathBuf,
-    script_path: PathBuf,
-    input_path: PathBuf,
-    script_sha256: String,
-    payload_bytes: usize,
+    pub(super) dir: PathBuf,
+    pub(super) script_path: PathBuf,
+    pub(super) input_path: PathBuf,
+    pub(super) script_sha256: String,
+    pub(super) payload_bytes: usize,
 }
 
 impl StagedWorkflowBundle {
@@ -298,242 +299,24 @@ impl Drop for StagedWorkflowBundle {
     }
 }
 
-/// Verify a workflow script (with `O_NOFOLLOW` single-open + SHA-256 + TOCTOU drift detection) and
-/// serialize its JSON payload (`<= 1 MiB`), staging both into an immutable read-only host directory.
+/// Verify a workflow script (with `O_NOFOLLOW` component-walk / single-open + SHA-256 + TOCTOU
+/// drift detection) and serialize its JSON payload (`<= 1 MiB`), staging both into an immutable
+/// read-only host directory.
 pub fn verify_and_stage_workflow(
     script: &WorkflowScriptSource,
     payload: &Value,
 ) -> Result<StagedWorkflowBundle, WorkflowError> {
-    let payload_bytes = serde_json::to_vec(payload)
-        .map_err(|e| WorkflowError::InvalidInput(format!("failed to serialize payload: {e}")))?;
-    if payload_bytes.len() > WORKFLOW_MAX_PAYLOAD_BYTES {
-        return Err(WorkflowError::PayloadTooLarge {
-            kind: "input payload",
-            limit: WORKFLOW_MAX_PAYLOAD_BYTES,
-            actual: payload_bytes.len(),
-        });
-    }
-
-    let (script_bytes, script_sha256, ext) = match script {
-        WorkflowScriptSource::File {
-            path,
-            expected_sha256,
-        } => {
-            let expected = parse_sha256_hex(expected_sha256)?;
-            let (bytes, digest) = read_and_verify_script_file(path, &expected)?;
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase);
-            (bytes, digest, sanitize_extension(ext.as_deref()))
-        }
-        WorkflowScriptSource::Inline {
-            content,
-            expected_sha256,
-            extension,
-        } => {
-            let bytes = content.as_bytes();
-            if bytes.len() > WORKFLOW_MAX_PAYLOAD_BYTES {
-                return Err(WorkflowError::PayloadTooLarge {
-                    kind: "inline script",
-                    limit: WORKFLOW_MAX_PAYLOAD_BYTES,
-                    actual: bytes.len(),
-                });
-            }
-            let digest = sha256_hex(bytes);
-            if let Some(raw_expected) = expected_sha256 {
-                let expected = parse_sha256_hex(raw_expected)?;
-                if !ct_eq_hex(&digest, &expected) {
-                    return Err(WorkflowError::ScriptHashMismatch {
-                        expected,
-                        actual: digest,
-                    });
-                }
-            }
-            (
-                bytes.to_vec(),
-                digest,
-                sanitize_extension(extension.as_deref()),
-            )
-        }
-    };
-
-    stage_verified_bundle(&script_bytes, &script_sha256, ext, &payload_bytes)
+    stage::verify_and_stage_in_workspace(None, script, payload)
 }
 
-fn read_and_verify_script_file(
-    path: &Path,
-    expected_sha256: &str,
-) -> Result<(Vec<u8>, String), WorkflowError> {
-    if !path.is_absolute() {
-        return Err(WorkflowError::InvalidInput(
-            "workflow script path must be absolute".into(),
-        ));
-    }
-    let pre_meta = std::fs::symlink_metadata(path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            WorkflowError::InvalidInput(format!("workflow script not found: {}", path.display()))
-        } else {
-            WorkflowError::Io(e)
-        }
-    })?;
-    if pre_meta.file_type().is_symlink() || !pre_meta.file_type().is_file() {
-        return Err(WorkflowError::SymlinkRejected(path.to_path_buf()));
-    }
-
-    let file = open_regular_nofollow(path)?;
-    let fd_meta = file.metadata()?;
-    if !fd_meta.file_type().is_file() {
-        return Err(WorkflowError::SymlinkRejected(path.to_path_buf()));
-    }
-    #[cfg(unix)]
-    let (fd_dev, fd_ino) = {
-        use std::os::unix::fs::MetadataExt;
-        (fd_meta.dev(), fd_meta.ino())
-    };
-    if fd_meta.len() > WORKFLOW_MAX_PAYLOAD_BYTES as u64 {
-        return Err(WorkflowError::PayloadTooLarge {
-            kind: "script file",
-            limit: WORKFLOW_MAX_PAYLOAD_BYTES,
-            actual: usize::try_from(fd_meta.len()).unwrap_or(usize::MAX),
-        });
-    }
-
-    let mut bytes = Vec::with_capacity(usize::try_from(fd_meta.len()).unwrap_or(0));
-    file.take((WORKFLOW_MAX_PAYLOAD_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > WORKFLOW_MAX_PAYLOAD_BYTES {
-        return Err(WorkflowError::PayloadTooLarge {
-            kind: "script file",
-            limit: WORKFLOW_MAX_PAYLOAD_BYTES,
-            actual: bytes.len(),
-        });
-    }
-
-    let actual_sha256 = sha256_hex(&bytes);
-    if !ct_eq_hex(&actual_sha256, expected_sha256) {
-        return Err(WorkflowError::ScriptHashMismatch {
-            expected: expected_sha256.to_owned(),
-            actual: actual_sha256,
-        });
-    }
-
-    // Re-stat the path to detect any concurrent swap/unlink/truncation during read.
-    let post_meta = std::fs::symlink_metadata(path)
-        .map_err(|_| WorkflowError::ToctouDetected("script path disappeared during read".into()))?;
-    if post_meta.file_type().is_symlink() || !post_meta.file_type().is_file() {
-        return Err(WorkflowError::ToctouDetected(
-            "script path replaced with symlink or non-regular file".into(),
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if post_meta.dev() != fd_dev
-            || post_meta.ino() != fd_ino
-            || post_meta.len() != bytes.len() as u64
-        {
-            return Err(WorkflowError::ToctouDetected(
-                "script inode or length changed during verification".into(),
-            ));
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        if post_meta.len() != bytes.len() as u64 {
-            return Err(WorkflowError::ToctouDetected(
-                "script length changed during verification".into(),
-            ));
-        }
-    }
-
-    Ok((bytes, actual_sha256))
-}
-
-fn open_regular_nofollow(path: &Path) -> Result<File, WorkflowError> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
-    }
-    opts.open(path).map_err(|e| {
-        #[cfg(unix)]
-        if e.raw_os_error() == Some(libc::ELOOP) {
-            return WorkflowError::SymlinkRejected(path.to_path_buf());
-        }
-        WorkflowError::Io(e)
-    })
-}
-
-fn stage_verified_bundle(
-    script_bytes: &[u8],
-    script_sha256: &str,
-    ext: &str,
-    payload_bytes: &[u8],
+/// Same as [`verify_and_stage_workflow`], confining [`WorkflowScriptSource::File`] inside
+/// `workspace_root` via `openat(..., O_DIRECTORY | O_NOFOLLOW)` component traversal on Unix.
+pub fn verify_and_stage_workflow_in_workspace(
+    workspace_root: Option<&Path>,
+    script: &WorkflowScriptSource,
+    payload: &Value,
 ) -> Result<StagedWorkflowBundle, WorkflowError> {
-    let raw_dir = crate::sandbox::sandbox_temp_base()
-        .join(format!("goat2-wf-stage-{}", uuid::Uuid::new_v4().simple()));
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&raw_dir)?;
-    // Canonicalize so macOS /var -> /private/var matches Seatbelt/Landlock rules.
-    let dir = std::fs::canonicalize(&raw_dir).unwrap_or(raw_dir);
-    let script_path = dir.join(format!("workflow.{ext}"));
-    let input_path = dir.join("input.json");
-
-    write_private_readonly_file(&script_path, script_bytes)?;
-    write_private_readonly_file(&input_path, payload_bytes)?;
-
-    // Post-write re-hash verification before sealing the staging directory read-only.
-    let verify_bytes = std::fs::read(&script_path)?;
-    let verify_hash = sha256_hex(&verify_bytes);
-    if !ct_eq_hex(&verify_hash, script_sha256) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(WorkflowError::ToctouDetected(
-            "staged workflow script digest verification failed".into(),
-        ));
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500))?;
-    }
-
-    Ok(StagedWorkflowBundle {
-        dir,
-        script_path,
-        input_path,
-        script_sha256: script_sha256.to_owned(),
-        payload_bytes: payload_bytes.len(),
-    })
-}
-
-fn write_private_readonly_file(path: &Path, bytes: &[u8]) -> Result<(), WorkflowError> {
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut file = opts.open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400))?;
-    }
-    Ok(())
+    stage::verify_and_stage_in_workspace(workspace_root, script, payload)
 }
 
 /// Build the fail-closed [`SandboxPolicy`] for a verified staged workflow bundle.
@@ -569,6 +352,20 @@ pub fn build_workflow_sandbox_policy(
     if !workspace.is_dir() {
         return Err(WorkflowError::InvalidInput(
             "workspace_root must be a directory".into(),
+        ));
+    }
+    #[cfg(unix)]
+    if workspace == Path::new("/")
+        || std::env::var_os("HOME").is_some_and(|h| {
+            let home = std::fs::canonicalize(&h).unwrap_or_else(|_| PathBuf::from(&h));
+            workspace == home
+                || [".ssh", ".aws", ".gnupg", ".kube"]
+                    .iter()
+                    .any(|s| workspace.starts_with(home.join(s)))
+        })
+    {
+        return Err(WorkflowError::InvalidInput(
+            "workspace_root cannot be '/', user HOME, or a credential store".into(),
         ));
     }
     // Ensure staging dir is strictly outside workspace and scratch dir.
@@ -700,7 +497,11 @@ fn default_workflow_read_paths() -> Vec<PathBuf> {
 pub async fn run_sandboxed_workflow(
     req: &WorkflowRunRequest,
 ) -> Result<WorkflowRunResult, WorkflowError> {
-    let staged = verify_and_stage_workflow(&req.script, &req.payload)?;
+    let staged = verify_and_stage_workflow_in_workspace(
+        Some(&req.workspace_root),
+        &req.script,
+        &req.payload,
+    )?;
     let scratch =
         SandboxTempDir::create().map_err(|e| WorkflowError::SandboxRequired(e.to_string()))?;
     let policy = build_workflow_sandbox_policy(req, &staged, &scratch)?;
@@ -763,19 +564,20 @@ pub async fn run_sandboxed_workflow(
         Duration::from_millis(1),
         Duration::from_millis(MAX_WORKFLOW_TIMEOUT_MS),
     );
+    let deadline = tokio::time::Instant::now() + timeout;
 
     let wait_outcome = tokio::select! {
         biased;
         _ = overflow_notify.notified() => {
             kill_child_group(&mut child, #[cfg(unix)] child_pgid).await;
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
+            stdout_task.abort();
+            stderr_task.abort();
             return Err(WorkflowError::OutputLimitExceeded {
                 limit_bytes: WORKFLOW_MAX_OUTPUT_BYTES,
                 captured_bytes: total_bytes.load(Ordering::Acquire),
             });
         }
-        res = tokio::time::timeout(timeout, child.wait()) => res,
+        res = tokio::time::timeout_at(deadline, child.wait()) => res,
     };
 
     let status = match wait_outcome {
@@ -787,8 +589,8 @@ pub async fn run_sandboxed_workflow(
                 child_pgid,
             )
             .await;
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
+            stdout_task.abort();
+            stderr_task.abort();
             return Err(WorkflowError::Io(err));
         }
         Err(_) => {
@@ -798,16 +600,41 @@ pub async fn run_sandboxed_workflow(
                 child_pgid,
             )
             .await;
-            let _ = stdout_task.await;
-            let _ = stderr_task.await;
+            stdout_task.abort();
+            stderr_task.abort();
             return Err(WorkflowError::TimedOut {
                 timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
             });
         }
     };
 
-    let stdout_bytes = stdout_task.await.unwrap_or_default();
-    let stderr_bytes = stderr_task.await.unwrap_or_default();
+    let drain_budget = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .max(Duration::from_millis(250));
+    let mut stdout_task = stdout_task;
+    let mut stderr_task = stderr_task;
+    let (stdout_bytes, stderr_bytes) = match tokio::time::timeout(drain_budget, async {
+        let out = (&mut stdout_task).await.unwrap_or_default();
+        let err = (&mut stderr_task).await.unwrap_or_default();
+        (out, err)
+    })
+    .await
+    {
+        Ok(pair) => pair,
+        Err(_) => {
+            stdout_task.abort();
+            stderr_task.abort();
+            if overflowed.load(Ordering::Acquire) {
+                return Err(WorkflowError::OutputLimitExceeded {
+                    limit_bytes: WORKFLOW_MAX_OUTPUT_BYTES,
+                    captured_bytes: total_bytes.load(Ordering::Acquire),
+                });
+            }
+            return Err(WorkflowError::TimedOut {
+                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+    };
 
     if overflowed.load(Ordering::Acquire) {
         return Err(WorkflowError::OutputLimitExceeded {
@@ -857,7 +684,7 @@ async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(
                 let prev = total_bytes.fetch_add(n, Ordering::AcqRel);
                 if prev.saturating_add(n) > WORKFLOW_MAX_OUTPUT_BYTES {
                     overflowed.store(true, Ordering::Release);
-                    overflow_notify.notify_waiters();
+                    overflow_notify.notify_one();
                     break;
                 }
                 out.extend_from_slice(&chunk[..n]);

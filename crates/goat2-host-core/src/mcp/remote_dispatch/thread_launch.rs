@@ -432,17 +432,11 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             },
         },
     };
-    if let Err(v) = host
-        .inner
-        .providers
-        .check_model_provider_allowed(selection.instance_id.as_str())
-    {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            crate::providers::ERR_MODEL_PROVIDER_NOT_ALLOWED,
-            v.message,
-            false,
-        );
+    if let Err(r) = goat2_host_ports::control::settings::check_provider_allowed_surface(
+        &host.inner.providers,
+        selection.instance_id.as_str(),
+    ) {
+        return *r;
     }
     let plan_support = if prewarmed {
         crate::core::check_child_plan_support_now(host, &selection, &child_interaction_mode)

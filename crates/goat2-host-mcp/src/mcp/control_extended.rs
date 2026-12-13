@@ -36,6 +36,10 @@ pub fn write_gate_target(path: &str, args: &Value) -> Option<String> {
             }
             Some(bot_update_gate_target(&decoded))
         }
+        "workflow.run" => {
+            let decoded: WorkflowRunArgs = serde_json::from_value(args.clone()).ok()?;
+            Some(goat2_host_ports::mcp::provider_lifecycle::workflow_run_gate_target(&decoded))
+        }
         _ => None,
     }
 }
@@ -286,10 +290,21 @@ pub fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<SurfaceRes
             }
             match (&decoded.script_path, &decoded.script) {
                 (Some(path), None) => {
-                    if path.trim().is_empty() || path.len() > 4096 {
+                    if path.trim().is_empty() || path.contains('\0') || path.len() > 4096 {
                         return Some(super::invalid(
                             entry,
                             "scriptPath must be a non-empty path (<= 4096 bytes)".into(),
+                        ));
+                    }
+                    if std::path::Path::new(path)
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        return Some(SurfaceResult::err(
+                            ErrorCode::PermissionDenied,
+                            "workflow_invalid_input",
+                            "scriptPath must not contain parent-directory traversal ('..')",
+                            false,
                         ));
                     }
                     let Some(hash) = decoded.expected_sha256.as_deref() else {
