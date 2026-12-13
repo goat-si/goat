@@ -170,6 +170,8 @@ impl ScreenBindingHints {
                     // `seen_mention_ids` so a conflicting screen record cannot alias it.
                     let _ = machine;
                 }
+                // A bot record addresses the message; the host consumes it before any binding is derived.
+                ComposerContextRecord::Bot { .. } => {}
             }
         }
         hints
@@ -463,6 +465,8 @@ pub fn format_context_records_for_prompt_with_threads(
                     }
                 }
             }
+            // The host consumes a bot record (it addresses the message); it is never context for the agent.
+            ComposerContextRecord::Bot { .. } => {}
         }
     }
     out.push_str("</goat_context>");

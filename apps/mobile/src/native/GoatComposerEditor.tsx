@@ -11,7 +11,6 @@ export function ComposerEditor({
   ref,
   skills: _skills,
   appChipIconUris: _appChipIconUris,
-  botMentions: _botMentions,
   selection,
   replaceRevision: _replaceRevision,
   replaceKeepsTyping: _replaceKeepsTyping,

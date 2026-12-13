@@ -114,6 +114,8 @@ class RecordCollector {
     app: 0,
     window: 0,
     thread: 0,
+    // The web composer never addresses a message to a bot (a mobile bot-chat `@` pick does): no bot mention ids.
+    bot: 0,
   };
 
   private allocateMentionId(kind: ComposerContextRecord["kind"], preferred?: unknown): string {

@@ -3810,5 +3810,9 @@
   "c9518e8cdb32de93": "Segredo de assinatura (opcional)",
   "e6ed80acf64cfd7f": "Atualizar token do bot",
   "391c8871d6c40441": "Adicionar bot personalizado",
-  "9cefe78f8a3bfad8": "Desconectar e Remover ficam no app GOAT para desktop em {computer}: Configurações › Canais."
+  "9cefe78f8a3bfad8": "Desconectar e Remover ficam no app GOAT para desktop em {computer}: Configurações › Canais.",
+  "80c0360e4c9710cc": "Enviando para {name}",
+  "f64f693601878b3a": "Para {name}",
+  "61f85e15920f4df6": "Parar de enviar para {name}",
+  "6e242039d1553b4d": "Nenhum bot ativo se chama {handle}. Escolha um na lista @."
 }

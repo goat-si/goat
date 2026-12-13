@@ -1,4 +1,4 @@
-//! Structured context mentions (`tab`, `app`, `window`, `thread`) attached to composer inputs.
+//! Structured context mentions (`tab`, `app`, `window`, `thread`, `bot`) attached to composer inputs.
 
 use std::collections::HashMap;
 
@@ -93,6 +93,21 @@ pub enum ComposerContextRecord {
         #[schemars(with = "crate::MachineRef")]
         machine: Option<crate::MachineRef>,
     },
+    /// The bot a person's bot-chat message is addressed to (`@<bot>` picked in the composer). Not context: the host
+    /// consumes it on `send_input` and delivers the message, as the person's own input, to that bot's session thread
+    /// (or keeps it in the chat when it names the chat's own bot). An unknown or archived bot is refused and nothing is
+    /// written; at most one per message, and only `send_input` on a bot chat takes it. A host without this kind refuses
+    /// the frame, so a client never sends it to an older host by mistake into the current bot.
+    Bot {
+        #[serde(rename = "mentionId")]
+        mention_id: String,
+        #[serde(rename = "botId")]
+        bot_id: String,
+        /// Display snapshot of the bot's name when it was picked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        name: Option<String>,
+    },
 }
 
 impl ComposerContextRecord {
@@ -102,7 +117,16 @@ impl ComposerContextRecord {
             Self::Tab { mention_id, .. }
             | Self::App { mention_id, .. }
             | Self::Window { mention_id, .. }
-            | Self::Thread { mention_id, .. } => mention_id,
+            | Self::Thread { mention_id, .. }
+            | Self::Bot { mention_id, .. } => mention_id,
+        }
+    }
+
+    /// The bot this record addresses the message to, when it is a [Self::Bot] record.
+    pub fn bot_target(&self) -> Option<&str> {
+        match self {
+            Self::Bot { bot_id, .. } => Some(bot_id),
+            _ => None,
         }
     }
 }
@@ -253,6 +277,13 @@ pub fn validate_composer_context_records(records: &[ComposerContextRecord]) -> R
                         return Err(format!("contextRecords[{index}].machine.name is invalid"));
                     }
                 }
+            }
+            // The host consumes a person's `bot` record on send_input before validating the rest
+            // (goat2-host-channels bot_address::route_bot_target); one that is still here was not routed.
+            ComposerContextRecord::Bot { .. } => {
+                return Err(format!(
+                    "contextRecords[{index}] addresses a bot: only a person's send_input in a bot chat takes one"
+                ));
             }
         }
         if let Some(existing) = seen.insert(mention_id, record)
@@ -411,6 +442,19 @@ mod tests {
                     "kind": "thread",
                     "mentionId": "thr_min",
                     "threadId": "thread-xyz",
+                }),
+            ),
+            (
+                ComposerContextRecord::Bot {
+                    mention_id: "bot-target".into(),
+                    bot_id: "bot_shuffle".into(),
+                    name: Some("셔플".into()),
+                },
+                json!({
+                    "kind": "bot",
+                    "mentionId": "bot-target",
+                    "botId": "bot_shuffle",
+                    "name": "셔플",
                 }),
             ),
         ];
@@ -684,5 +728,21 @@ mod tests {
                 machine: None,
             }
         );
+    }
+
+    #[test]
+    fn a_bot_record_names_its_bot_and_is_never_valid_context() {
+        let bot = ComposerContextRecord::Bot {
+            mention_id: "bot-target".into(),
+            bot_id: "shuffle".into(),
+            name: None,
+        };
+        assert_eq!(bot.bot_target(), Some("shuffle"));
+        // The host consumes it before validating; one still here was not routed.
+        let refused = validate_composer_context_records(&[bot]).unwrap_err();
+        assert!(refused.contains("addresses a bot"), "{refused}");
+        // A host that predates the kind refuses the record outright (strict tag), never reads it as another kind.
+        let unknown = json!({ "kind": "future_kind", "mentionId": "x", "botId": "shuffle" });
+        assert!(serde_json::from_value::<ComposerContextRecord>(unknown).is_err());
     }
 }

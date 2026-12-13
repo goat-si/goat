@@ -698,6 +698,8 @@ pub(super) async fn execute_3(
             ..
         } => {
             let context_records = context_records.unwrap_or_default();
+            let (thread_id, context_records) =
+                route_bot_target(&host.bots_snapshot(), thread_id, context_records)?;
             if let Err(msg) = goat2_contracts::validate_composer_context_records(&context_records) {
                 return Err(command_error(Reason::InvalidRequest, msg).into());
             }

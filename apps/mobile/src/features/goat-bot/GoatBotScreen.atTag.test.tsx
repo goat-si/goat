@@ -25,6 +25,7 @@ import {
   setupComposer,
   triggers,
   typeInto,
+  workspaceDetail,
 } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 import { GoatBotSuggestTray } from "./GoatBotSuggestTray";
@@ -120,8 +121,9 @@ it("keeps the top area one line with no bot shortcut chip bar and no extra chat 
   }
 });
 
-it("inserts @bot inline from composer @ autocomplete with bot avatars and sends the tagged message verbatim", async () => {
+it("addresses the message to a bot picked from @: the box says To 셔플, the text keeps no @, and 셔플's chat opens", async () => {
   triggers.sources = { skills: [], threads: [], machines: [], providerCommands: [] };
+  workspaceDetail.select.mockClear();
   const view = await render(
     <GoatBotScreen visible main={mainBot} rosterBots={[mainBot, newBot, shuffleBot]} />,
   );
@@ -131,27 +133,84 @@ it("inserts @bot inline from composer @ autocomplete with bot avatars and sends 
       input.focus();
     });
     await typeInto(view.container, "@셔");
-
     const tray = view.container.querySelector('[data-testid="goat-bot-suggest-tray"]');
-    expect(tray).not.toBeNull();
-    // Bot avatar renders inside the @ suggestion tray row.
     expect(tray?.querySelector("[data-avatar]")).not.toBeNull();
-
-    const shuffleItem = view.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Tag bot @셔플"]',
-    );
-    expect(shuffleItem).not.toBeNull();
     await act(async () => {
-      shuffleItem?.click();
+      view.container.querySelector<HTMLButtonElement>('button[aria-label="Tag bot @셔플"]')?.click();
     });
 
-    // Picking @셔플 inserts "@셔플 " directly into the composer (no top tag bar stripping).
-    expect(input.value).toBe("@셔플 ");
-    await typeInto(view.container, "@셔플 보고서 정리해줘");
+    // The pick leaves no @handle in the text; the box names the recipient instead.
+    expect(input.value).toBe("");
+    expect(view.container.querySelector('[aria-label="Sending to 셔플"]')?.textContent).toBe("To 셔플");
+    await typeInto(view.container, "보고서 정리해줘");
     await act(async () => {
       view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click();
     });
-    expect(screenSession.send).toHaveBeenLastCalledWith("@셔플 보고서 정리해줘", []);
+    expect(screenSession.send).toHaveBeenLastCalledWith("보고서 정리해줘", [], {
+      botId: "shuffle",
+      threadId: "thr-shuffle",
+    });
+    expect(workspaceDetail.select).toHaveBeenLastCalledWith({ name: "GoatBot", params: { botId: "shuffle" } });
+    // Sent: the recipient goes back to the chat's own bot.
+    expect(view.container.querySelector('[aria-label="Sending to 셔플"]')).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("removing the recipient sends to the chat's own bot", async () => {
+  triggers.sources = { skills: [], threads: [], machines: [], providerCommands: [] };
+  workspaceDetail.select.mockClear();
+  const view = await render(
+    <GoatBotScreen visible main={mainBot} rosterBots={[mainBot, newBot, shuffleBot]} />,
+  );
+  try {
+    await act(async () => {
+      view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]')?.focus();
+    });
+    await typeInto(view.container, "@New");
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('button[aria-label="Tag bot @New-bot"]')?.click();
+    });
+    expect(view.container.querySelector('[aria-label="Sending to New-bot"]')).not.toBeNull();
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[aria-label="Stop sending to New-bot"]')?.click();
+    });
+    expect(view.container.querySelector('[aria-label="Sending to New-bot"]')).toBeNull();
+    await typeInto(view.container, "hi");
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click();
+    });
+    expect(screenSession.send).toHaveBeenLastCalledWith("hi", []);
+    expect(workspaceDetail.select).not.toHaveBeenCalled();
+  } finally {
+    await view.unmount();
+  }
+});
+
+it("a hand-typed @handle reaches that bot, and one no active bot answers to is refused in the box", async () => {
+  triggers.sources = { skills: [], threads: [], machines: [], providerCommands: [] };
+  const view = await render(
+    <GoatBotScreen visible main={mainBot} rosterBots={[mainBot, newBot, shuffleBot]} />,
+  );
+  try {
+    await typeInto(view.container, "@셔플 요약해줘");
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click();
+    });
+    expect(screenSession.send).toHaveBeenLastCalledWith("요약해줘", [], {
+      botId: "shuffle",
+      threadId: "thr-shuffle",
+    });
+
+    screenSession.send.mockClear();
+    await typeInto(view.container, "@ghost hi");
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click();
+    });
+    // Never delivered to the current bot: nothing is sent and the box says why.
+    expect(screenSession.send).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain("No active bot is named @ghost. Pick one from the @ list.");
   } finally {
     await view.unmount();
   }

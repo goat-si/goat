@@ -47,6 +47,16 @@ describe("createGoatBotSendQueue", () => {
     expect(queue.pendingInputs().map((entry) => entry.state)).toEqual(["sending", "sending"]);
   });
 
+  it("sends a message addressed to another bot from this chat and shows it pending in that bot's chat", () => {
+    const { queue, calls } = setup();
+    const routeTo = { botId: "shuffle", threadId: "t-shuffle" };
+    queue.submit("to shuffle", bot, [], undefined, undefined, routeTo);
+    expect(calls).toEqual([expect.objectContaining({ text: "to shuffle", bot, routeTo })]);
+    expect(queue.pendingInputs()).toEqual([expect.objectContaining({ text: "to shuffle", threadId: "t-shuffle" })]);
+    // A routed message is never a task's answer.
+    expect(() => queue.submit("x", bot, [], ChannelTaskId.make("task"), undefined, routeTo)).toThrow();
+  });
+
   it("treats the same thread in different environments as separate conversations", () => {
     const { queue, calls } = setup();
     queue.submit("A1", bot);

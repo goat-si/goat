@@ -46,15 +46,14 @@ impl DedupeEntry {
                     model_override,
                     ..
                 } => {
-                    *thread_id == rebuilt.thread_id
+                    (*thread_id == rebuilt.thread_id || addresses_a_bot(context_records))
                         && *text == rebuilt.text
                         && *model_override == rebuilt.model_override
                         && same_sent_attachments(
                             attachments.as_deref().unwrap_or(&[]),
                             &rebuilt.attachments,
                         )
-                        && context_records.as_deref().unwrap_or(&[])
-                            == rebuilt.context_records.as_slice()
+                        && same_logged_records(context_records, &rebuilt.context_records)
                 }
                 // C5-36: a resent start with other attachments is not this start (review P1)
                 Command::StartThread {
