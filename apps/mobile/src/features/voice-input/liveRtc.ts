@@ -36,13 +36,14 @@ export function runRtc(
   let hostSession: string | undefined;
   let socket: SpeechSocket | undefined;
   let offered = false;
+  let unsupported = false;
   let closed = false;
   let turn = 0;
   let partial = "";
   const subscriptions: { remove(): void }[] = [];
   const sessions = "/api/speech/live/sessions";
   const stopHost = (id: string) => io.post(`${sessions}/${id}/stop`, {});
-  const done = new Promise<void>((resolve, reject) => {
+  const done = new Promise<"unsupported" | "ended">((resolve, reject) => {
     const finish = () => {
       if (closed) return;
       closed = true;
@@ -53,7 +54,8 @@ export function runRtc(
       mount(null);
       const closing = socket?.close() ?? (hostSession ? stopHost(hostSession) : Promise.resolve());
       void closing.then(() => {
-        if (io.signal.aborted) resolve();
+        if (io.signal.aborted) resolve("ended");
+        else if (unsupported) resolve("unsupported");
         else reject(new Error("Realtime voice disconnected"));
       }, reject);
     };
@@ -157,6 +159,12 @@ export function runRtc(
           return finish();
         }
         if (message?.failed) return finish();
+        // No peer or microphone has been created. A denied request or an
+        // interrupted session must never be retried through another route.
+        if (!offered && message?.unsupported === true) {
+          unsupported = true;
+          return finish();
+        }
         if (!offered && typeof message?.offer === "string" && message.offer.length < 96_000) {
           offered = true;
           void negotiate(message.offer).catch(finish);

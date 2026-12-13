@@ -243,3 +243,21 @@ it("negotiates an official paired SDP answer, keeps captions out of chat and clo
   expect(h.socket.close).toHaveBeenCalledOnce();
   expect(mount).toHaveBeenLastCalledWith(null);
 });
+
+it("permits the paired PCM path only for a missing device RTC API before the offer", async () => {
+  const h = harness();
+  const mount = vi.fn();
+  const run = runRtc(h.io, mount, () => true);
+  const peer: RtcBridge = mount.mock.calls[0]![0];
+  peer.receive(JSON.stringify({ unsupported: true }));
+  await expect(run).resolves.toBe("unsupported");
+  expect(mount).toHaveBeenLastCalledWith(null);
+  expect(h.io.post).not.toHaveBeenCalled();
+  const denied = runRtc(
+    h.io,
+    (bridge) => bridge?.receive(JSON.stringify({ failed: true })),
+    () => true,
+  );
+  await expect(denied).rejects.toThrow("Realtime voice disconnected");
+  expect(h.io.post).not.toHaveBeenCalled();
+});

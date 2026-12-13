@@ -6,7 +6,7 @@ import type { RtcBridge } from "./liveRtc";
 const origin = "https://live-voice.invalid/";
 const source = {
   baseUrl: origin,
-  html: `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob:">
+  html: `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; webrtc 'allow'; script-src 'unsafe-inline'; media-src blob:">
 <audio autoplay playsinline></audio><script>
 const notify = data => window.ReactNativeWebView.postMessage(JSON.stringify(data));
 let peer, stream, meter, context, stopped = false;
@@ -30,6 +30,10 @@ document.addEventListener('message',receive);
 window.addEventListener('message',receive);
 window.addEventListener('pagehide',stop);
 async function start() {
+  if (typeof RTCPeerConnection !== 'function' || !navigator.mediaDevices?.getUserMedia) {
+    notify({unsupported:true});
+    return;
+  }
   peer = new RTCPeerConnection();
   peer.createDataChannel('oai-events');
   peer.onconnectionstatechange = () => {

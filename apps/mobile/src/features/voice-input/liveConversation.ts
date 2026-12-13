@@ -126,7 +126,7 @@ export function runLiveConversation(
       const owner = acquireAudioSession("recording", fail);
       try {
         if (!(await activateAudioSession(owner))) return fail();
-        await runRtc(
+        const result = await runRtc(
           io,
           (bridge) => {
             rtc = bridge;
@@ -134,10 +134,10 @@ export function runLiveConversation(
           },
           () => currentLiveCall()?.speaker === true,
         );
+        if (result !== "unsupported") return;
       } finally {
         await releaseAudioSession(owner);
       }
-      return;
     }
     let legacy = false;
     while (active) {
