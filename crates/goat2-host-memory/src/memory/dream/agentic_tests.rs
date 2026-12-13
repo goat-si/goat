@@ -1616,3 +1616,94 @@ async fn c_gate_p1_stage4_rejection_on_user_md_preserves_existing_valid_memory_m
     assert_eq!(pending[0].run_id, "dream-valid-mem");
     assert_eq!(pending[0].path.as_deref(), Some("MEMORY.md"));
 }
+
+#[tokio::test]
+async fn c_gate_r2_p1_stage3_concurrent_edit_preserves_existing_valid_memory_md_pending_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+    let root = svc.memory_root();
+    fs::write(root.join("MEMORY.md"), "# Memory\n\n- Keep CI green.\n").unwrap();
+
+    let mem_base = fs::read_to_string(root.join("MEMORY.md")).unwrap();
+    let valid_mem = PendingL1Approval {
+        run_id: "dream-valid-mem-r2".to_owned(),
+        at: "2026-12-13T09:00:00Z".to_owned(),
+        path: Some("MEMORY.md".to_owned()),
+        base_sha256: goat2_memory::io::sha256_hex(mem_base.as_bytes()),
+        proposed_content: format!(
+            "{mem_base}\n<!-- dream:l1 fact:keep1 -->\n- Always run cargo clippy before commit.\n"
+        ),
+        unified_diff: "+1".to_owned(),
+    };
+    svc.dream_engine()
+        .write_pending_l1_approvals(&[valid_mem], false)
+        .unwrap();
+
+    // Seed an episodic shard with a valid operating rule so Stage 2 stages a non-empty MEMORY.md pending approval.
+    let ep = root.join("episodic/2026-12-13/home-mac.md");
+    fs::create_dir_all(ep.parent().unwrap()).unwrap();
+    fs::write(
+        &ep,
+        "# Episodic Log — 2026-12-13 (device: home-mac)\n\n\
+         ## 11:30 UTC · thread:thr_p1_r2\n\
+         <!-- e:01JCGATER20000000000000001 src:user observed:2026-12-13 scope:shared -->\n\
+         - Always run pnpm check:i18n after editing translation files.\n",
+    )
+    .unwrap();
+
+    // Use a semantic-only pool (supports_agentic_sandbox = false) + consolidator that edits MEMORY.md
+    // concurrently right after Stage 2 staged pending_l1, causing Stage 3 to skip & empty pending_l1_list.
+    struct SemanticOnlyPool;
+    impl DreamProviderPool for SemanticOnlyPool {
+        fn list_candidates(&self) -> Vec<DreamProviderCandidate> {
+            let mut c = cand("claudeAgent", "claudeAgent", &["claude-haiku-5-5"]);
+            c.supports_agentic_sandbox = false;
+            vec![c]
+        }
+    }
+    struct ConcurrentEditConsolidator {
+        root: std::path::PathBuf,
+    }
+    #[async_trait]
+    impl DreamSemanticConsolidator for ConcurrentEditConsolidator {
+        async fn propose(
+            &self,
+            _req: DreamSemanticRequest,
+        ) -> Result<DreamSemanticProposal, DreamSemanticError> {
+            fs::write(
+                self.root.join("MEMORY.md"),
+                "# Memory\n\n- Keep CI green.\n- User concurrent edit during dream.\n",
+            )
+            .unwrap();
+            Ok(DreamSemanticProposal { files: Vec::new() })
+        }
+    }
+
+    svc.dream_engine()
+        .set_provider_pool(Arc::new(SemanticOnlyPool));
+    svc.dream_engine()
+        .set_semantic_consolidator(Arc::new(ConcurrentEditConsolidator {
+            root: root.to_path_buf(),
+        }));
+
+    let outcome = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: true,
+            episodic_retention: MemoryEpisodicRetention::Never,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.report.status, MemoryDreamStatus::Completed);
+
+    // Stage 3 skipped MEMORY.md due to concurrent edit; the prior valid pending approval MUST stay on disk!
+    let pending = svc.dream_engine().pending_l1_approvals().unwrap();
+    assert_eq!(
+        pending.len(),
+        1,
+        "Stage 3 concurrent-edit skip must NEVER delete prior valid MEMORY.md pending approval: {pending:?}"
+    );
+    assert_eq!(pending[0].run_id, "dream-valid-mem-r2");
+    assert_eq!(pending[0].path.as_deref(), Some("MEMORY.md"));
+}

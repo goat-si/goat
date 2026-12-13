@@ -796,6 +796,16 @@ impl MemoryDreamEngine {
             }
         }
 
+        // True ONLY when Stage 2 (deterministic/semantic) explicitly pruned every carried-over
+        // MEMORY.md pending candidate as stale/junk before Stage 3/4 gating begins.
+        // Never true when Stage 3 or Stage 4 later rejects/skips a valid MEMORY.md proposal.
+        let prior_memory_pending_pruned = executed_mode != "agentic"
+            && prior_pending_run_id.is_some()
+            && !skipped_paths_pre.contains("MEMORY.md")
+            && pending_l1_list
+                .iter()
+                .all(|p| p.path.as_deref().unwrap_or("MEMORY.md") != "MEMORY.md");
+
         // ---- Stage 3: GATE ----
         self.stage_tx.send_replace(Some(DreamStage::Gate));
         if self.cancel_flag.load(Ordering::SeqCst) {
@@ -1743,8 +1753,9 @@ impl MemoryDreamEngine {
                 )?;
             }
             pending_l1_list = surviving;
-        } else if let Some(ref prior_id) = prior_pending_run_id
-            && executed_mode != "agentic"
+        } else if prior_memory_pending_pruned
+            && !skipped_paths.contains("MEMORY.md")
+            && let Some(ref prior_id) = prior_pending_run_id
         {
             // All carried-over MEMORY.md pending candidates were pruned as stale/junk: remove
             // only that stale MEMORY.md entry while preserving any unrelated valid USER.md item.
