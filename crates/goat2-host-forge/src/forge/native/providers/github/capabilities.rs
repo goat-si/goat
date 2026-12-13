@@ -219,7 +219,11 @@ fn hold_reason(detail: &core::ChangeRequest) -> Option<&'static str> {
     if detail.is_draft {
         return Some("draft");
     }
-    if detail.labels.iter().any(|l| {
+    merge_hold(&detail.labels, &detail.body)
+}
+
+pub(super) fn merge_hold(labels: &[Value], body: &str) -> Option<&'static str> {
+    if labels.iter().any(|l| {
         let name = l["name"].as_str().unwrap_or_default().trim().to_lowercase();
         let mut normalized = String::new();
         for c in name.chars() {
@@ -239,16 +243,13 @@ fn hold_reason(detail: &core::ChangeRequest) -> Option<&'static str> {
     }) {
         return Some("label");
     }
-    if markdown::markdown_text_lines(&detail.body)
-        .iter()
-        .any(|line| {
-            line.strip_prefix("HOLD").is_some_and(|tail| {
-                tail.chars()
-                    .next()
-                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
-            })
+    if markdown::markdown_text_lines(body).iter().any(|line| {
+        line.strip_prefix("HOLD").is_some_and(|tail| {
+            tail.chars()
+                .next()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
         })
-    {
+    }) {
         return Some("description");
     }
     None

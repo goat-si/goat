@@ -14,6 +14,9 @@ use ts_rs::TS;
 #[serde(rename_all = "snake_case")]
 pub enum PullRequestMcpAction {
     Merge,
+    Restack,
+    Fold,
+    Retarget,
     Approve,
     RequestChanges,
     Comment,
@@ -29,13 +32,20 @@ pub enum PullRequestMcpAction {
 }
 
 impl PullRequestMcpAction {
-    /// Merge and close change a pull request for good and ask for a per-call approval.
+    pub fn is_stack(self) -> bool {
+        matches!(self, Self::Restack | Self::Fold | Self::Retarget)
+    }
+
+    /// These actions require an explicit target and a per-call grant.
     pub fn is_destructive(self) -> bool {
-        matches!(self, Self::Merge | Self::Close)
+        self.is_stack() || matches!(self, Self::Merge | Self::Close)
     }
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Merge => "merge",
+            Self::Restack => "restack",
+            Self::Fold => "fold",
+            Self::Retarget => "retarget",
             Self::Approve => "approve",
             Self::RequestChanges => "request_changes",
             Self::Comment => "comment",
@@ -117,6 +127,50 @@ pub struct PullRequestActionMcpInput {
     )]
     #[ts(optional)]
     pub head_sha: Option<String>,
+    /// Stack actions name both branches and the current child base explicitly.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String", length(min = 1, max = 255))]
+    #[ts(optional)]
+    pub head_ref_name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String", length(min = 1, max = 255))]
+    #[ts(optional)]
+    pub expected_base_ref_name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String", length(min = 1, max = 255))]
+    #[ts(optional)]
+    pub parent_ref_name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "std::num::NonZeroU32")]
+    #[ts(optional, type = "number")]
+    pub parent_number: Option<std::num::NonZeroU32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(
+        with = "String",
+        regex(pattern = "^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
+    )]
+    #[ts(optional)]
+    pub parent_head_sha: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -185,4 +239,55 @@ pub struct PullRequestActionMcpResult {
     #[schemars(with = "PullRequestSummary")]
     #[ts(optional)]
     pub summary: Option<PullRequestSummary>,
+}
+
+/// Internal projection of the required stack arguments. Used by the planner and
+/// checked again by the forge before it admits a write.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PullRequestStackAction {
+    pub action: PullRequestMcpAction,
+    pub head_sha: String,
+    pub head_ref_name: String,
+    pub expected_base_ref_name: String,
+    pub parent_number: std::num::NonZeroU32,
+    pub parent_head_sha: String,
+    pub parent_ref_name: String,
+}
+
+impl PullRequestStackAction {
+    pub fn valid_for(&self, child: std::num::NonZeroU32) -> bool {
+        let valid_ref = |name: &str| {
+            (1..=255).contains(&name.len())
+                && !name.starts_with(['-', '/'])
+                && !name.starts_with("refs/")
+                && !name.ends_with('.')
+                && !name.contains("..")
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b))
+                && name.split('/').all(|part| {
+                    !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock")
+                })
+        };
+        self.action.is_stack()
+            && child != self.parent_number
+            && [child, self.parent_number]
+                .iter()
+                .all(|n| n.get() <= i32::MAX as u32)
+            && [&self.head_sha, &self.parent_head_sha].iter().all(|sha| {
+                matches!(sha.len(), 40 | 64)
+                    && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    && !sha.bytes().all(|b| b == b'0')
+            })
+            && self.head_sha.len() == self.parent_head_sha.len()
+            && !self.head_sha.eq_ignore_ascii_case(&self.parent_head_sha)
+            && valid_ref(&self.head_ref_name)
+            && valid_ref(&self.parent_ref_name)
+            && valid_ref(&self.expected_base_ref_name)
+            && self.head_ref_name != self.parent_ref_name
+            && self.head_ref_name != self.expected_base_ref_name
+            && (self.action == PullRequestMcpAction::Retarget)
+                == (self.expected_base_ref_name != self.parent_ref_name)
+    }
 }

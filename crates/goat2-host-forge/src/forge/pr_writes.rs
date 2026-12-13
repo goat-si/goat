@@ -910,3 +910,6 @@ pub(crate) use watch_fingerprints::{
 #[cfg(test)]
 #[path = "pr_writes_tests.rs"]
 mod tests;
+
+#[path = "pr_writes_stack.rs"]
+mod stack;

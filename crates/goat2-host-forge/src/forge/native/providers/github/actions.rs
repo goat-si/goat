@@ -14,6 +14,8 @@ use crate::forge::ForgeError;
 
 #[path = "actions_ci.rs"]
 mod ci;
+#[path = "actions_layers.rs"]
+pub(super) mod layers;
 #[path = "actions_queue.rs"]
 mod queue;
 #[cfg(test)]
@@ -279,3 +281,7 @@ pub(crate) async fn rpc_run_action(cx: &Ctx, params: &Value) -> Result<Value, Fo
         _ => v1::run(cx, params, &input).await,
     }
 }
+
+#[cfg(test)]
+#[path = "actions_layers_tests.rs"]
+mod layers_tests;
