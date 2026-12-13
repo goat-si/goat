@@ -95,6 +95,7 @@ import {
 import { basenameForChipPath } from "./composerChipNodes.tsx";
 import {
   buildUnifiedAtMentionItems,
+  type MentionBotCandidate,
   type UnifiedMentionItem,
 } from "./composerUnifiedMentions.ts";
 import {
@@ -203,6 +204,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly pullRequestPort?: ComposerPullRequestPort | undefined;
   /** Optional overrides for deterministic unit/component tests. */
   readonly cardsOverride?: Readonly<Record<string, ThreadCard>> | null | undefined;
+  readonly mentionBots?: ReadonlyArray<MentionBotCandidate> | null | undefined;
   readonly globalSkillsOverride?: ReadonlyArray<GlobalSkillEntry> | null | undefined;
   readonly composerSkillsOverride?: ReadonlyArray<ComposerSkillEntry> | null | undefined;
   readonly computerUseTargetsOverride?: ComputerUseTargets | null | undefined;
@@ -278,6 +280,7 @@ export function useComposerTriggerSources(
     pullRequests,
     pullRequestPort,
     cardsOverride,
+    mentionBots,
     globalSkillsOverride,
     composerSkillsOverride,
     computerUseTargetsOverride,
@@ -468,6 +471,7 @@ export function useComposerTriggerSources(
           pathSearchTarget: pathResult.target,
           browserTabs,
           cards,
+          mentionBots,
           searchedThreads: threadSearch.matches,
           providers,
           catalogSkills: effectiveCatalogSkills,
@@ -528,6 +532,7 @@ export function useComposerTriggerSources(
     pathResult,
     browserTabs,
     cards,
+    mentionBots,
     threadSearch,
     threadQuery,
     threadId,

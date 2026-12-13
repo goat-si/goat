@@ -229,63 +229,43 @@ it("channel.ingest sends a GOAT Bot message as send_input on the bot's session t
   expect(sessionGrantsScope(result.state, AuthOrchestrationOperateScope)).toBe(true);
 });
 
-// A host that routes a message addressed to another bot the way goat2-host-core bot_target.rs does.
-const routingHost = () =>
-  cardsHost(CARDS, (frame) => {
-    if (frame.type !== "send_input") return { type: "command_result", ok: true };
-    const record = (frame.contextRecords ?? []).find((r) => r.kind === "bot");
-    if (record !== undefined && record.kind === "bot" && record.botId === "ghost") {
-      return {
-        type: "command_result",
-        ok: false,
-        error: {
-          code: "not_found",
-          reason: "bot_target_unavailable",
-          message: 'Bot "ghost" is not available. Reachable bots: GOAT Bot, Ops.',
-          retryable: false,
-        },
-      };
-    }
-    const threadId = record !== undefined && record.kind === "bot" && record.botId === "bot-ops" ? "t-bot-ops" : frame.threadId;
-    return { type: "command_result", ok: true, value: { threadId, inputId: `in-${frame.clientRequestId}` } };
-  });
-
-it("channel.ingest addresses a message to another bot with a bot record and answers with the chat it landed in", async () => {
-  const host = routingHost();
+it("channel.ingest attaches tagged bots as bot context records on the current bot's chat", async () => {
+  const host = sendHost();
   const result = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
         const ingest = session.client[CHANNEL_GATEWAY_WS_METHODS.ingest];
-        const routed = yield* ingest({ ...ingestInput("t-bot-main", "to-ops", "요약해줘"), targetBotId: "bot-ops" as never });
+        const tagged = yield* ingest({
+          ...ingestInput("t-bot-main", "tag-ops", "@Ops 요약해줘"),
+          mentionedBots: [
+            { botId: "bot-ops" as never, name: "Ops" },
+            { botId: "bot-ops" as never, name: "Ops" },
+            { botId: "ghost" as never },
+          ],
+        });
         const plain = yield* ingest(ingestInput("t-bot-main", "plain"));
-        const ghost = yield* Effect.flip(
-          ingest({ ...ingestInput("t-bot-main", "to-ghost"), targetBotId: "ghost" as never }),
-        );
-        const withTask = yield* Effect.flip(
-          ingest({ ...ingestInput("t-bot-main", "to-task"), targetBotId: "bot-ops" as never, taskId: "t-fix" as never }),
-        );
-        return { routed, plain, ghost, withTask };
+        return { tagged, plain };
       }),
     ),
   );
-  expect(result.routed).toMatchObject({ inputId: "in-to-ops", conversationId: "t-bot-ops", bindingId: "goat2-bot:bot-ops" });
-  expect(result.plain).toMatchObject({ conversationId: "t-bot-main", bindingId: "goat2-bot:main" });
-  // An unavailable bot fails visibly with the host's words; it is never delivered to the current bot.
-  expect(result.ghost).toMatchObject({
-    reason: "not_found",
-    deliverableProblem: 'Bot "ghost" is not available. Reachable bots: GOAT Bot, Ops.',
+  // Stays in the current bot's conversation; never redirected into the tagged bot's chat.
+  expect(result.tagged).toMatchObject({
+    conversationId: "t-bot-main",
+    bindingId: "goat2-bot:main",
   });
-  expect((result.withTask as { reason?: string }).reason).toBe("invalid_input");
+  expect(result.plain).toMatchObject({ conversationId: "t-bot-main", bindingId: "goat2-bot:main" });
   const sends = host.sent.filter((frame) => frame.type === "send_input");
   expect(sends).toEqual([
     expect.objectContaining({
       threadId: "t-bot-main",
-      text: "요약해줘",
-      contextRecords: [{ kind: "bot", mentionId: "bot-target", botId: "bot-ops", name: "Ops" }],
+      text: "@Ops 요약해줘",
+      contextRecords: [
+        { kind: "bot", mentionId: "bot_1", botId: "bot-ops", name: "Ops" },
+        { kind: "bot", mentionId: "bot_2", botId: "ghost" },
+      ],
     }),
     expect.not.objectContaining({ contextRecords: expect.anything() }),
-    expect.objectContaining({ contextRecords: [{ kind: "bot", mentionId: "bot-target", botId: "ghost" }] }),
   ]);
 });
 

@@ -24,21 +24,17 @@ import type Animated from "react-native-reanimated";
 import { useSafeGT } from "../../i18n/safeGT";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ComposerEditorHandle } from "../../native/GoatComposerEditor";
+import type { GoatBotMention } from "@goat2/client-runtime/goatBot";
 import {
   GoatBotAnsweringChip,
   type GoatBotAnswerTarget,
-  GoatBotTargetChip,
   useGoatBotAnswering,
 } from "./GoatBotAnsweringChip";
 import { GoatBotComposer } from "./GoatBotComposer";
 import type { GoatBotComposerStopControl } from "./useGoatBotTurnStop";
 import { GoatBotAttachButton, goatBotAttachmentPaste } from "./GoatBotComposerAttachments";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
-import {
-  type GoatBotComposerTarget,
-  pickComposerTarget,
-  readTypedBotAddress,
-} from "./goatBotComposerTarget";
+import { extractBotMentions } from "./goatBotComposerTarget";
 import type { GoatBotTriggerBot } from "./goatBotComposerTriggers";
 import { GOAT_BOT_NEW_ROUTINE_DRAFT } from "./goatBotDraftRequests";
 import { triggerGoatBotSelectionHaptic } from "./goatBotHaptics";
@@ -89,18 +85,14 @@ export interface GoatBotComposerPaneProps {
   readonly modelMenu: GoatBotModelPillMenu | null;
   readonly taskChips: Parameters<typeof useGoatBotAnswering>[0];
   readonly paddingStyle: ComponentProps<typeof Animated.View>["style"];
-  /** Active bots on this chat's machine, suggested first under `@`; a pick addresses the message to that bot. */
+  /** Active bots on this chat's machine, suggested first under `@`; a pick inserts `@<handle>` inline. */
   readonly triggerBots: ReadonlyArray<GoatBotTriggerBot>;
-  /** The chat's own bot: the default recipient, never a target. */
-  readonly currentBotId: string;
-  /** Sends the message; `target` set when it is addressed to another bot. */
+  /** Sends the message to the current chat, attaching any active bots tagged inline with `@<handle>`. */
   readonly onSend: (
     text: string,
     attachments: ReadonlyArray<DraftComposerAttachment>,
-    target?: GoatBotComposerTarget,
+    mentionedBots?: ReadonlyArray<GoatBotMention>,
   ) => boolean;
-  /** After a message addressed to another bot was queued: that bot's chat shows it and its reply. */
-  readonly onRouted?: ((target: GoatBotComposerTarget) => void) | undefined;
   readonly onAnswer: (
     text: string,
     taskId?: ChannelTaskId,
@@ -148,9 +140,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     taskChips,
     paddingStyle,
     triggerBots,
-    currentBotId,
     onSend,
-    onRouted,
     onAnswer,
     turnStop,
     onSent,
@@ -220,32 +210,6 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
   );
   const stopAnswering = answering.stop;
   const startAnsweringTarget = answering.start;
-  // The bot the message goes to when it is not this chat's own (a `@` pick), held for this draft only.
-  const [heldTarget, setHeldTarget] = useState<{
-    readonly target: GoatBotComposerTarget;
-    readonly owner: number;
-  } | null>(null);
-  const recipient =
-    heldTarget !== null &&
-    heldTarget.owner === draftOwner &&
-    taskId === undefined &&
-    triggerBots.some((bot) => bot.botId === heldTarget.target.botId)
-      ? heldTarget.target
-      : null;
-  const pickBot = useCallback(
-    (botId: string) => {
-      const next = pickComposerTarget(botId, triggerBots, currentBotId);
-      setHeldTarget(next === null ? null : { target: next, owner: draftOwner });
-    },
-    [triggerBots, currentBotId, draftOwner],
-  );
-  const clearTarget = useCallback(() => setHeldTarget(null), []);
-  // A typed leading `@handle` no active bot answers to, for the text it was read from; editing clears it.
-  const [unknownAddress, setUnknownAddress] = useState<{
-    readonly handle: string;
-    readonly text: string;
-  } | null>(null);
-  const unknownHandle = unknownAddress !== null && unknownAddress.text === text ? unknownAddress.handle : null;
 
   const draft = useCallback(
     (request: string) => {
@@ -325,7 +289,6 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     }
     if (intake > 0) return;
     if (
-      recipient === null &&
       taskId === undefined &&
       onClearSession !== undefined &&
       attachments.length === 0 &&
@@ -336,26 +299,17 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       onClearSession();
       return;
     }
-    // A hand-typed leading `@handle` addresses the message too; one no active bot answers to sends nothing.
-    const typed =
-      recipient === null && taskId === undefined
-        ? readTypedBotAddress(text, triggerBots, currentBotId, triggerSources?.machines ?? [])
-        : ({ kind: "none" } as const);
-    if (typed.kind === "unknown") {
-      setUnknownAddress({ handle: typed.handle, text });
-      return;
-    }
-    const to = recipient ?? (typed.kind === "bot" ? typed.target : null);
-    const body = typed.kind === "bot" ? typed.text : text;
-    if (to !== null && body.trim().length === 0 && attachments.length === 0) return;
-    if (onSend(body, attachments, to ?? undefined)) {
+    const mentionedBots = taskId === undefined ? extractBotMentions(text, triggerBots) : [];
+    if (
+      mentionedBots.length > 0
+        ? onSend(text, attachments, mentionedBots)
+        : onSend(text, attachments)
+    ) {
       onClearUnread();
       files.sent();
       clearSent();
-      setHeldTarget(null);
       triggerGoatBotSelectionHaptic();
       onSent();
-      if (to !== null) onRouted?.(to);
     }
   };
 
@@ -393,7 +347,6 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       modelMenu={modelMenu}
       onOpenModelSettings={openModelSettings}
       onClearSession={taskId === undefined && canSend ? onClearSession : undefined}
-      onPickBot={taskId === undefined && answering.target === null ? pickBot : undefined}
       voice={
         visible && sendEnvironmentId !== null && sendThreadId !== null
           ? {
@@ -432,9 +385,6 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       }
     >
       {children}
-      {answering.target === null ? (
-        <GoatBotTargetChip target={recipient} onClear={clearTarget} unknownHandle={unknownHandle} />
-      ) : null}
       {messageTooLarge ? (
         <View
           accessibilityRole="alert"

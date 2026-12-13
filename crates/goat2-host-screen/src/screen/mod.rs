@@ -2,6 +2,7 @@
 pub mod app_port;
 pub mod audit_error;
 pub mod binding_hints;
+pub mod bot_context;
 pub mod browser_policy;
 pub mod cell_images;
 pub mod child;
@@ -29,5 +30,8 @@ pub mod win_sandbox;
 pub use binding_hints::{
     AppBindingHint, ResolvedRemoteThreadContext, ScreenBindingHints, TabBindingHint,
     WindowBindingHint, format_context_records_for_prompt,
-    format_context_records_for_prompt_with_threads,
+    format_context_records_for_prompt_with_context, format_context_records_for_prompt_with_threads,
+};
+pub use bot_context::{
+    ResolvedBotContext, peer_bot_sender_addendum, resolve_bot_contexts_for_batch,
 };

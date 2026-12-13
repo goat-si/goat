@@ -1,29 +1,35 @@
-//! A person's bot-chat message addressed to another bot (`bot` composer record, core/commands/bot_target.rs):
-//! routed to that bot's session thread, kept in the chat for its own bot, refused visibly for an unknown or archived bot.
+//! Thread-tag `@bot` mentions (`ComposerContextRecord::Bot`) and peer-bot mutual conversation:
+//! tagging another bot keeps the person's message in the current chat, resolves the tagged bot's
+//! authoritative session thread into `<goat_context version="1">` (supporting multiple tags and
+//! failing closed on unknown/archived bots), and stamps peer-bot sender identity when one bot
+//! messages another via `thread.send`.
+
+use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    BotFace, BotId, BotRole, ClientFrame, CommandError, CommandValue, ComposerContextRecord,
-    InputMode, InputSource, LogEvent, ThreadId, ThreadKind,
+    Actor, BotFace, BotId, BotRole, ClientFrame, CommandError, CommandValue, ComposerContextRecord,
+    CreationSource, InputMode, InputSource, LogEvent, ThreadId,
 };
 
 use crate::api::WsHost;
 use crate::core::Host;
+use crate::core::actor::{Msg, NewInput};
+use crate::core::commands::ask;
 use crate::core::test_hosts::{make_host_with, selection};
-use crate::engine::fake::FakeScript;
+use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 
-async fn setup() -> (Host, tempfile::TempDir) {
-    let (host, dir, _fake) = make_host_with(
+async fn setup() -> (Host, tempfile::TempDir, FakeEngine) {
+    make_host_with(
         |_| {},
         FakeScript {
             auto_finish: false,
             ..FakeScript::default()
         },
     )
-    .await;
-    (host, dir)
+    .await
 }
 
-fn member(host: &Host, name: &str) -> (BotId, ThreadId) {
+fn member(host: &Host, name: &str, purpose: &str) -> (BotId, ThreadId) {
     let face = BotFace {
         shape: "circle".into(),
         color: "blue".into(),
@@ -34,7 +40,7 @@ fn member(host: &Host, name: &str) -> (BotId, ThreadId) {
     let bot = crate::bot::registry::create_bot(
         host,
         name.into(),
-        "test".into(),
+        purpose.into(),
         face,
         selection(),
         BotRole::Member,
@@ -43,11 +49,11 @@ fn member(host: &Host, name: &str) -> (BotId, ThreadId) {
     (bot.bot_id, bot.session_thread_id)
 }
 
-fn to_bot(bot: &BotId) -> ComposerContextRecord {
+fn bot_tag(mention_id: &str, bot: &BotId, name: Option<&str>) -> ComposerContextRecord {
     ComposerContextRecord::Bot {
-        mention_id: "bot-target".into(),
+        mention_id: mention_id.into(),
         bot_id: bot.as_str().into(),
-        name: None,
+        name: name.map(str::to_owned),
     }
 }
 
@@ -55,6 +61,7 @@ async fn send(
     host: &Host,
     thread: &ThreadId,
     key: &str,
+    text: &str,
     records: Option<Vec<ComposerContextRecord>>,
 ) -> Result<CommandValue, CommandError> {
     host.command(ClientFrame::SendInput {
@@ -63,13 +70,34 @@ async fn send(
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         thread_id: thread.clone(),
-        text: format!("hello from {key}"),
+        text: text.into(),
         mode: InputMode::Followup,
         attachments: None,
         workspace_strategy: None,
         model_override: None,
     })
     .await
+}
+
+async fn wait_for_turn_text(fake: &FakeEngine, needle: &str) -> String {
+    let start = Instant::now();
+    loop {
+        for call in fake.calls() {
+            if let FakeCall::Turn { texts, .. } = call {
+                let joined = texts.join("\n");
+                if joined.contains(needle) {
+                    return joined;
+                }
+            }
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for Turn containing {needle:?}; calls: {:?}",
+            fake.calls()
+        );
+        // discipline-allow: test-fixed-sleep bounded poll of in-memory fake engine calls (10s cap)
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// The person's inputs logged on `thread`: (client request id, records).
@@ -90,179 +118,147 @@ fn inputs(host: &Host, thread: &ThreadId) -> Vec<(String, Vec<ComposerContextRec
 }
 
 #[tokio::test]
-async fn a_message_addressed_to_another_bot_lands_in_that_bots_chat_as_the_persons_input() {
-    let (host, _dir) = setup().await;
-    let (_writer, writer_chat) = member(&host, "Writer");
-    let (shuffle, shuffle_chat) = member(&host, "셔플");
+async fn tagging_other_bots_stays_in_current_chat_and_resolves_their_threads_in_prompt() {
+    let (host, _dir, fake) = setup().await;
+    let (_writer, writer_chat) = member(&host, "Writer", "Drafts docs");
+    let (shuffle, shuffle_chat) = member(&host, "셔플", "Summarizes notes");
+    let (research, research_chat) = member(&host, "Researcher", "Checks sources");
 
-    let routed = send(&host, &writer_chat, "routed", Some(vec![to_bot(&shuffle)]))
-        .await
-        .expect("routed send");
-    assert_eq!(routed.thread_id.as_ref(), Some(&shuffle_chat));
-    assert!(routed.input_id.is_some());
-    // The record is consumed: the target logs the person's message without it; the source chat logs nothing.
-    assert_eq!(
-        inputs(&host, &shuffle_chat),
-        vec![("routed".into(), vec![])]
+    let tags = vec![
+        bot_tag("bot_1", &shuffle, Some("셔플")),
+        bot_tag("bot_2", &research, Some("Researcher")),
+    ];
+    let accepted = send(
+        &host,
+        &writer_chat,
+        "multi-tag",
+        "@셔플 @Researcher 같이 정리해줘",
+        Some(tags.clone()),
+    )
+    .await
+    .expect("tagged send stays in current chat");
+
+    assert_eq!(accepted.thread_id.as_ref(), Some(&writer_chat));
+    assert_eq!(inputs(&host, &writer_chat), vec![("multi-tag".into(), tags)]);
+    assert!(
+        inputs(&host, &shuffle_chat).is_empty(),
+        "tagged bot chat never receives a redirected user message"
     );
-    assert!(inputs(&host, &writer_chat).is_empty());
+    assert!(inputs(&host, &research_chat).is_empty());
+
+    let delivered = wait_for_turn_text(&fake, "@셔플 @Researcher 같이 정리해줘").await;
+    assert!(
+        delivered.contains(&format!(
+            "<context kind=\"bot\" mentionId=\"bot_1\" botId=\"{}\" threadId=\"{}\" name=\"셔플\" purpose=\"Summarizes notes\" />",
+            shuffle.as_str(),
+            shuffle_chat.as_str(),
+        )),
+        "expected resolved shuffle bot context in prompt:\n{delivered}"
+    );
+    assert!(
+        delivered.contains(&format!(
+            "<context kind=\"bot\" mentionId=\"bot_2\" botId=\"{}\" threadId=\"{}\" name=\"Researcher\" purpose=\"Checks sources\" />",
+            research.as_str(),
+            research_chat.as_str(),
+        )),
+        "expected resolved researcher bot context in prompt:\n{delivered}"
+    );
+    assert!(delivered.contains("waitForReply: true"), "{delivered}");
     host.shutdown().await;
 }
 
 #[tokio::test]
-async fn without_a_target_or_with_the_chats_own_bot_the_message_stays_in_the_chat() {
-    let (host, _dir) = setup().await;
-    let (writer, writer_chat) = member(&host, "Writer");
-    let (_shuffle, shuffle_chat) = member(&host, "셔플");
-
-    let plain = send(&host, &writer_chat, "plain", None).await.unwrap();
-    assert_eq!(plain.thread_id.as_ref(), Some(&writer_chat));
-    let own = send(&host, &writer_chat, "own", Some(vec![to_bot(&writer)]))
-        .await
-        .unwrap();
-    assert_eq!(own.thread_id.as_ref(), Some(&writer_chat));
-    let logged = inputs(&host, &writer_chat);
-    assert_eq!(logged.len(), 2);
-    assert!(logged.iter().all(|(_, records)| records.is_empty()));
-    assert!(inputs(&host, &shuffle_chat).is_empty());
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn an_unknown_or_archived_bot_is_refused_visibly_and_nothing_is_written() {
-    let (host, _dir) = setup().await;
-    let (_writer, writer_chat) = member(&host, "Writer");
-    let (old, old_chat) = member(&host, "Old bot");
+async fn archived_or_unknown_bot_tag_stays_in_chat_and_fails_closed_as_unavailable() {
+    let (host, _dir, fake) = setup().await;
+    let (writer, writer_chat) = member(&host, "Writer", "Drafts docs");
+    let (old, old_chat) = member(&host, "Old bot", "Retired");
     crate::bot::registry::update_bot(&host, &old, |b| {
         b.archived_at = Some("2026-12-13T00:00:00Z".into());
     })
     .unwrap();
 
-    let ghost = send(
+    let tags = vec![
+        bot_tag("bot_1", &old, Some("Old bot")),
+        bot_tag("bot_2", &BotId::new("ghost"), None),
+        bot_tag("bot_3", &writer, Some("Writer")),
+    ];
+    let accepted = send(
         &host,
         &writer_chat,
-        "ghost",
-        Some(vec![to_bot(&BotId::new("ghost"))]),
+        "mixed-tags",
+        "@Old @ghost @Writer 확인해줘",
+        Some(tags),
     )
     .await
-    .expect_err("an unknown bot is refused");
-    assert_eq!(ghost.reason, "bot_target_unavailable");
-    assert!(
-        ghost
-            .message
-            .starts_with("Bot \"ghost\" is not available. Reachable bots: "),
-        "{}",
-        ghost.message
-    );
-    assert!(ghost.message.contains("Writer"), "{}", ghost.message);
-
-    let archived = send(&host, &writer_chat, "archived", Some(vec![to_bot(&old)]))
-        .await
-        .expect_err("an archived bot is refused");
-    assert_eq!(archived.reason, "bot_target_unavailable");
-    assert!(
-        archived
-            .message
-            .starts_with("Bot \"Old bot\" is not available."),
-        "{}",
-        archived.message
-    );
-    assert!(
-        !archived.message.contains("Reachable bots: Old bot"),
-        "{}",
-        archived.message
-    );
-
-    assert!(
-        inputs(&host, &writer_chat).is_empty(),
-        "never falls back to the current bot"
-    );
+    .expect("message stays in current chat");
+    assert_eq!(accepted.thread_id.as_ref(), Some(&writer_chat));
     assert!(inputs(&host, &old_chat).is_empty());
+
+    let delivered = wait_for_turn_text(&fake, "@Old @ghost @Writer 확인해줘").await;
+    assert!(
+        delivered.contains("mentionId=\"bot_1\"") && delivered.contains("status=\"unavailable\""),
+        "{delivered}"
+    );
+    assert!(
+        !delivered.contains(old_chat.as_str()),
+        "archived bot threadId must not be exposed:\n{delivered}"
+    );
+    assert!(
+        delivered.contains("mentionId=\"bot_2\"") && delivered.contains("Reachable bots:"),
+        "{delivered}"
+    );
+    assert!(
+        delivered.contains(&format!(
+            "mentionId=\"bot_3\" botId=\"{}\" threadId=\"{}\" name=\"Writer\" purpose=\"Drafts docs\" self=\"true\"",
+            writer.as_str(),
+            writer_chat.as_str(),
+        )),
+        "self-mention should be marked self=true:\n{delivered}"
+    );
     host.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_bot_target_outside_a_persons_bot_chat_send_is_refused() {
-    let (host, _dir) = setup().await;
-    let (shuffle, shuffle_chat) = member(&host, "셔플");
-    let (_writer, writer_chat) = member(&host, "Writer");
+async fn peer_bot_message_stamps_sender_bot_identity_on_delivered_turn() {
+    let (host, _dir, fake) = setup().await;
+    let (writer, writer_chat) = member(&host, "Writer", "Drafts docs");
+    let (_shuffle, shuffle_chat) = member(&host, "셔플", "Summarizes notes");
 
-    // Two bots in one message.
-    let two = send(
-        &host,
-        &writer_chat,
-        "two",
-        Some(vec![
-            to_bot(&shuffle),
-            ComposerContextRecord::Bot {
-                mention_id: "bot-2".into(),
-                bot_id: "goat".into(),
-                name: None,
-            },
-        ]),
-    )
-    .await
-    .expect_err("one bot per message");
-    assert!(two.message.contains("one bot"), "{}", two.message);
-
-    // A coding thread is no bot chat.
-    let coding = host
-        .command(ClientFrame::StartThread {
-            context_records: None,
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "start-plain".into(),
-            kind: ThreadKind::User,
-            title: Some("coding".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(selection()),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: None,
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
+    let peer_input = NewInput {
+        context_records: Vec::new(),
+        caller_run: None,
+        from: InputSource::System,
+        created_by: Some(Actor::Agent),
+        sender_thread_id: Some(writer_chat.clone()),
+        creation_source: Some(CreationSource::Mcp),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+        text: "요약 포인트 3개만 알려줘".into(),
+        attachments: Vec::new(),
+        mode: Some(InputMode::Followup),
+        client_request_id: "peer-msg-1".into(),
+        model_override: None,
+    };
+    ask(&host, &shuffle_chat, |reply| Msg::Input(peer_input, reply))
         .await
-        .unwrap()
-        .thread_id
-        .unwrap();
-    let from_coding = send(&host, &coding, "coding", Some(vec![to_bot(&shuffle)]))
-        .await
-        .expect_err("only a bot chat addresses a bot");
-    assert_eq!(from_coding.reason, "invalid_request");
+        .expect("peer bot input accepted");
 
-    // start_thread never takes one.
-    let start = host
-        .command(ClientFrame::StartThread {
-            context_records: Some(vec![to_bot(&shuffle)]),
-            interaction_mode: None,
-            attachments: None,
-            machine: None,
-            req_id: "r".into(),
-            client_request_id: "start-bot".into(),
-            kind: ThreadKind::User,
-            title: Some("addressed".into()),
-            bot_id: None,
-            parent: None,
-            side_chat_of: None,
-            model_selection: Some(selection()),
-            runtime_mode: None,
-            cwd: Some("/tmp".into()),
-            text: Some("hi".into()),
-            mode: None,
-            workspace_strategy: None,
-            project_id: None,
-        })
-        .await
-        .expect_err("start_thread refuses a bot record");
-    assert_eq!(start.reason, "invalid_request");
-
-    assert!(inputs(&host, &writer_chat).is_empty());
-    assert!(inputs(&host, &shuffle_chat).is_empty());
+    let delivered = wait_for_turn_text(&fake, "요약 포인트 3개만 알려줘").await;
+    assert!(
+        delivered.contains(&format!(
+            "[GOAT: the agent in GOAT thread \"{}\" sent this message, not the user.]",
+            writer_chat.as_str()
+        )),
+        "base agent sender note missing:\n{delivered}"
+    );
+    assert!(
+        delivered.contains(&format!(
+            "[GOAT: this sender is bot \"Writer\" (botId \"{}\"). Reply directly and concisely; do not send empty acknowledgements back.]",
+            writer.as_str()
+        )),
+        "peer bot identity addendum missing:\n{delivered}"
+    );
     host.shutdown().await;
 }

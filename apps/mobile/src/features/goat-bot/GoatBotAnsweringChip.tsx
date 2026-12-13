@@ -3,9 +3,7 @@ import { useCallback, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { useSafeGT } from "../../i18n/safeGT";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
-import type { GoatBotComposerTarget } from "./goatBotComposerTarget";
 import type { MobileTaskChips } from "./mobileBotTaskStatus";
 
 /** The question a typed message answers, from its card's Something else. */
@@ -79,50 +77,6 @@ export function GoatBotAnsweringChip(props: {
       {props.blockedByFiles ? (
         <Text accessibilityRole="alert" className="text-danger-foreground" style={label}>
           An answer can't carry files. Remove them to send it.
-        </Text>
-      ) : null}
-    </View>
-  );
-}
-
-/**
- * Above the message box while it is addressed to another bot (picked with `@`): who gets the message, and a way back
- * to the chat's own bot. A typed `@handle` no bot answers to says so here instead of sending.
- */
-export function GoatBotTargetChip(props: {
-  readonly target: GoatBotComposerTarget | null;
-  readonly onClear: () => void;
-  /** A typed `@handle` that no active bot answers to; nothing was sent. */
-  readonly unknownHandle: string | null;
-}) {
-  const gt = useSafeGT();
-  const label = useScaledTextRole("label");
-  if (props.target === null && props.unknownHandle === null) return null;
-  return (
-    <View className="gap-1">
-      {props.target !== null ? (
-        <View className="flex-row items-center gap-1 self-start rounded-full border border-border pl-3">
-          <Text
-            numberOfLines={1}
-            accessibilityLabel={gt("Sending to {name}", { name: props.target.name })}
-            className="shrink text-foreground"
-            style={label}
-          >
-            {gt("To {name}", { name: props.target.name })}
-          </Text>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt("Stop sending to {name}", { name: props.target.name })}
-            onPress={props.onClear}
-            className="min-h-[44px] min-w-[44px] items-center justify-center"
-          >
-            <SymbolView name="xmark" size={11} tintColorClassName="accent-icon-muted" />
-          </Pressable>
-        </View>
-      ) : null}
-      {props.unknownHandle !== null ? (
-        <Text accessibilityRole="alert" className="text-danger-foreground" style={label}>
-          {gt("No active bot is named {handle}. Pick one from the @ list.", { handle: props.unknownHandle })}
         </Text>
       ) : null}
     </View>

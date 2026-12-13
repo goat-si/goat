@@ -305,7 +305,6 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
     currentBotId,
     environmentId: botAvatarEnvironmentId,
     send: session.onSend,
-    selectDetail,
   });
   const triggerBots = recipients.triggerBots;
   const chatTabsEnabled = Boolean(
@@ -1181,9 +1180,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           taskChips={session.taskChips}
           paddingStyle={composerPaddingStyle}
           triggerBots={triggerBots}
-          currentBotId={currentBotId}
           onSend={recipients.sendMessage}
-          onRouted={recipients.openRoutedChat}
           onAnswer={onAnswer}
           turnStop={turnStop.composer}
           onSent={showSent}

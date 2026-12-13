@@ -32,6 +32,7 @@ import type {
   SkillSourceKind,
 } from "./composerCatalogTypes.ts";
 import { parseMentionQuery } from "./mentionSections.ts";
+import type { MentionBotCandidate } from "./composerUnifiedMentions.ts";
 import { recordMentionPick } from "./mentionUsageStore.ts";
 import type {
   ComposerEditorHandle,
@@ -91,6 +92,7 @@ export interface UseComposerTriggersInput {
   readonly pullRequests?: ReadonlyArray<ComposerPullRequestSuggestion> | null | undefined;
   readonly pullRequestPort?: ComposerPullRequestPort | undefined;
   readonly cardsOverride?: Readonly<Record<string, ThreadCard>> | null | undefined;
+  readonly mentionBots?: ReadonlyArray<MentionBotCandidate> | null | undefined;
   readonly globalSkillsOverride?: ReadonlyArray<GlobalSkillEntry> | null | undefined;
   readonly composerSkillsOverride?: ReadonlyArray<ComposerSkillEntry> | null | undefined;
   readonly computerUseTargetsOverride?: ComputerUseTargets | null | undefined;
@@ -148,6 +150,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     pullRequests,
     pullRequestPort,
     cardsOverride,
+    mentionBots,
     globalSkillsOverride,
     composerSkillsOverride,
     computerUseTargetsOverride,
@@ -187,6 +190,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     ...(pullRequests !== undefined ? { pullRequests } : {}),
     ...(pullRequestPort ? { pullRequestPort } : {}),
     ...(cardsOverride !== undefined ? { cardsOverride } : {}),
+    ...(mentionBots !== undefined ? { mentionBots } : {}),
     ...(globalSkillsOverride !== undefined ? { globalSkillsOverride } : {}),
     ...(composerSkillsOverride !== undefined ? { composerSkillsOverride } : {}),
     ...(computerUseTargetsOverride !== undefined ? { computerUseTargetsOverride } : {}),

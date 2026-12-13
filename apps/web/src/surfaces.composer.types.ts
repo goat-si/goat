@@ -449,6 +449,12 @@ export declare function useV1ComposerTriggers(input: {
   readonly cwd: string | null;
   readonly pullRequestCwd?: string | null;
   readonly remoteThread?: boolean;
+  readonly mentionBots?: ReadonlyArray<{
+    readonly botId: string;
+    readonly threadId: string;
+    readonly name: string;
+    readonly purpose?: string | null | undefined;
+  }> | null | undefined;
   readonly pullRequestScope?:
     | { readonly kind: "local"; readonly cwd: string }
     | {

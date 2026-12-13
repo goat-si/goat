@@ -47,14 +47,13 @@ describe("createGoatBotSendQueue", () => {
     expect(queue.pendingInputs().map((entry) => entry.state)).toEqual(["sending", "sending"]);
   });
 
-  it("sends a message addressed to another bot from this chat and shows it pending in that bot's chat", () => {
+  it("keeps a message tagging another bot in the current chat and forwards mentionedBots", () => {
     const { queue, calls } = setup();
-    const routeTo = { botId: "shuffle", threadId: "t-shuffle" };
-    queue.submit("to shuffle", bot, [], undefined, undefined, routeTo);
-    expect(calls).toEqual([expect.objectContaining({ text: "to shuffle", bot, routeTo })]);
-    expect(queue.pendingInputs()).toEqual([expect.objectContaining({ text: "to shuffle", threadId: "t-shuffle" })]);
-    // A routed message is never a task's answer.
-    expect(() => queue.submit("x", bot, [], ChannelTaskId.make("task"), undefined, routeTo)).toThrow();
+    const mentionedBots = [{ botId: "shuffle", name: "셔플" }];
+    queue.submit("@셔플 요약해줘", bot, [], undefined, undefined, mentionedBots);
+    expect(calls).toEqual([expect.objectContaining({ text: "@셔플 요약해줘", bot, mentionedBots })]);
+    // Stays in the current bot's chat, never diverted to another thread.
+    expect(queue.pendingInputs()).toEqual([expect.objectContaining({ text: "@셔플 요약해줘", threadId: bot.threadId })]);
   });
 
   it("treats the same thread in different environments as separate conversations", () => {
@@ -627,22 +626,32 @@ describe("durable outbox (Part 7-02, H-36)", () => {
     expect(calls.map((call) => call.text)).toEqual(["live", "waiting"]);
   });
 
-  it("keeps a restored message addressed to another bot going to that bot (#5890)", () => {
+  it("preserves restored mentionedBots and migrates legacy routeTo outbox records to the current chat", () => {
     const { queue, calls } = setup();
     queue.restore([
       {
-        clientKey: "routed",
-        text: "for scout",
+        clientKey: "tagged",
+        text: "@scout check",
         attachments: [],
         createdAt: "2026-12-13T00:00:00Z",
+        bot,
+        mentionedBots: [{ botId: "scout", name: "Scout" }],
+        status: "waiting",
+      },
+      {
+        clientKey: "legacy",
+        text: "for scout",
+        attachments: [],
+        createdAt: "2026-12-13T00:00:01Z",
         bot,
         routeTo: { botId: "scout", threadId: "scout-thread" },
         status: "waiting",
       },
     ]);
-    expect(queue.pendingInputs()[0]?.threadId).toBe("scout-thread");
+    expect(queue.pendingInputs().map((e) => e.threadId)).toEqual([bot.threadId, bot.threadId]);
     queue.resume();
-    expect(calls[0]).toMatchObject({ clientKey: "routed", routeTo: { botId: "scout", threadId: "scout-thread" } });
+    expect(calls[0]).toMatchObject({ clientKey: "tagged", mentionedBots: [{ botId: "scout", name: "Scout" }] });
+    calls[0]!.reply.resolve({ requestKey: "req-1" });
   });
 
   it("writes nothing after dispose", async () => {

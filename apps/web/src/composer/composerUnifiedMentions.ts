@@ -219,6 +219,13 @@ const UNIFIED_CAPABILITY_CANDIDATES: ReadonlyArray<{
   },
 ];
 
+export interface MentionBotCandidate {
+  readonly botId: string;
+  readonly threadId: string;
+  readonly name: string;
+  readonly purpose?: string | null | undefined;
+}
+
 export interface BuildUnifiedAtMentionItemsInput {
   readonly rawQuery: string;
   readonly cwd: string | null;
@@ -227,6 +234,7 @@ export interface BuildUnifiedAtMentionItemsInput {
   readonly pathSearchTarget?: ComposerPathSearchTarget | null | undefined;
   readonly browserTabs: Readonly<Record<string, Goat2BrowserTab>> | null | undefined;
   readonly cards: Readonly<Record<string, ThreadCard>> | null | undefined;
+  readonly mentionBots?: ReadonlyArray<MentionBotCandidate> | null | undefined;
   readonly searchedThreads?: ReadonlyArray<PaletteThreadSearchMatch> | undefined;
   readonly providers: ReadonlyArray<ServerProviderEntry> | null | undefined;
   readonly catalogSkills: ReadonlyArray<ComposerSkillEntry> | null | undefined;
@@ -497,6 +505,37 @@ export function buildUnifiedAtMentionItems(
   for (const card of Object.values(input.cards ?? {})) {
     if (card.machine?.name.trim()) machineNameByHost.set(card.machine.nodeId, card.machine.name.trim());
   }
+  // 4a. Tagged bots (provided only in bot chats so coding-thread @thread search stays clean).
+  if (input.mentionBots && input.mentionBots.length > 0) {
+    for (const bot of input.mentionBots) {
+      if (bot.threadId === activeRawThreadId && !activeHost) continue;
+      const title = bot.name.trim() || bot.botId;
+      const purpose = bot.purpose?.trim() ?? "";
+      const threadItem: UnifiedThreadItem = {
+        id: `bot:${bot.botId}`,
+        kind: "thread",
+        category: "Threads",
+        threadId: bot.threadId,
+        title,
+        label: title,
+        description: purpose || webT("composer.thread"),
+      };
+      candidates.push({
+        id: threadItem.id,
+        kind: "thread",
+        primary: title,
+        aliases: bot.botId !== title ? [bot.botId] : undefined,
+        secondary: [
+          ...(purpose ? [{ text: purpose, weight: SECONDARY_WEIGHT_DESCRIPTION }] : []),
+          { text: bot.threadId, weight: SECONDARY_WEIGHT_PATH_OR_URL },
+        ],
+        label: title,
+        state: { threadInCurrentProject: true },
+        data: { itemType: "thread", item: threadItem },
+      });
+    }
+  }
+
   // 4. Threads (excluding active thread, bots, archived, side chats)
   if (input.cards) {
     const activeProjectId =

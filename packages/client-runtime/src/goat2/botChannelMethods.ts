@@ -327,15 +327,12 @@ export function ingestGoat2BotMessage(
     if (input.kind !== "goat" || address.kind !== "goat" || isTaskScopedChannelInput(input)) {
       return yield* Effect.fail(new ChannelGatewayError({ reason: "invalid_input" }));
     }
-    // A message addressed to another bot is a new message to that bot, never a task's answer.
-    if (input.targetBotId !== undefined && input.taskId !== undefined) {
-      return yield* Effect.fail(new ChannelGatewayError({ reason: "invalid_input" }));
-    }
     if (address.environmentId !== hello.environmentId) {
       return yield* Effect.fail(new ChannelGatewayError({ reason: "not_found" }));
     }
     yield* ensureGoat2BotsSnapshot(wire);
-    const bot = getGoat2CachedBots(wire).find(
+    const cachedBots = getGoat2CachedBots(wire);
+    const bot = cachedBots.find(
       (candidate) => isLiveBot(candidate) && (candidate.sessionThreadId === address.threadId ||
         candidate.chatTabs?.some((tab) => tab.threadId === address.threadId && !tab.closedAt)),
     );
@@ -346,23 +343,29 @@ export function ingestGoat2BotMessage(
       input.attachments,
       () => new ChannelGatewayError({ reason: "invalid_input" }),
     );
-    // The host routes a message addressed to another bot to that bot's session thread (composer `bot` record,
-    // crates/goat2-host-core/src/core/commands/bot_target.rs) and refuses one whose bot cannot take it.
-    const target =
-      input.targetBotId === undefined
-        ? undefined
-        : getGoat2CachedBots(wire).find((candidate) => candidate.botId === input.targetBotId);
-    const contextRecords =
-      input.targetBotId === undefined
-        ? undefined
-        : [
-            {
-              kind: "bot" as const,
-              mentionId: "bot-target",
-              botId: input.targetBotId,
-              ...(target?.name.trim() ? { name: target.name.trim() } : {}),
-            },
-          ];
+    // Inline `@<bot>` tags travel as structured `bot` context records on the current chat's
+    // `send_input` so the host resolves each tagged bot's session thread into `<goat_context>`.
+    const seenBotIds = new Set<string>();
+    const mentionRecords: Array<{
+      readonly kind: "bot";
+      readonly mentionId: string;
+      readonly botId: string;
+      readonly name?: string;
+    }> = [];
+    for (const mention of input.mentionedBots ?? []) {
+      const botId = String(mention.botId).trim();
+      if (botId.length === 0 || seenBotIds.has(botId)) continue;
+      seenBotIds.add(botId);
+      const cached = cachedBots.find((candidate) => candidate.botId === botId);
+      const name = mention.name?.trim() || cached?.name.trim() || undefined;
+      mentionRecords.push({
+        kind: "bot",
+        mentionId: `bot_${mentionRecords.length + 1}`,
+        botId,
+        ...(name !== undefined ? { name } : {}),
+      });
+    }
+    const contextRecords = mentionRecords.length > 0 ? mentionRecords : undefined;
     const value = yield* wire.command(
       {
         type: "send_input",
@@ -374,7 +377,6 @@ export function ingestGoat2BotMessage(
       },
       { clientRequestId: input.idempotencyKey },
     );
-    // The thread the message landed in: the addressed bot's chat when the host routed it.
     const landed =
       typeof value?.threadId === "string" && value.threadId.length > 0 ? value.threadId : address.threadId;
     if (attachments !== undefined) {
@@ -392,7 +394,7 @@ export function ingestGoat2BotMessage(
     return Schema.decodeUnknownSync(ChannelIngestResult)({
       inputId,
       conversationId: landed,
-      bindingId: `goat2-bot:${landed === address.threadId ? bot.botId : (target?.botId ?? input.targetBotId)}`,
+      bindingId: `goat2-bot:${bot.botId}`,
       duplicate: false,
       state: "accepted",
       acceptedAt: new Date().toISOString(),

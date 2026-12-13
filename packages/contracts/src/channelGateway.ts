@@ -57,6 +57,13 @@ import { GoatBotHomeClaim } from "./settings.ts";
  * A normalized inbound message. `kind`, `connectionId`, `actor`, and `replyAddress` are
  * checked against the caller's authenticated context; a caller cannot pick them freely.
  */
+/** One bot tagged inline with `@<bot>` in a GOAT bot chat message. */
+export const ChannelBotMention = Schema.Struct({
+  botId: BotId,
+  name: Schema.optional(TrimmedNonEmptyString),
+});
+export type ChannelBotMention = typeof ChannelBotMention.Type;
+
 export const ChannelInboundMessage = Schema.Struct({
   kind: ChannelKind,
   connectionId: TrimmedNonEmptyString,
@@ -73,11 +80,11 @@ export const ChannelInboundMessage = Schema.Struct({
   taskId: Schema.optional(ChannelTaskId),
   questionId: Schema.optional(ChannelQuestionId),
   /**
-   * GOAT bot chat only: the bot this message is addressed to (picked with `@` in the composer). The host delivers it,
-   * as the person's own message, to that bot's chat and answers with that chat as `conversationId`; a bot that cannot
-   * take it (unknown, archived) is refused with `not_found` and `deliverableProblem`, never sent to the current bot.
+   * GOAT bot chat only: bots tagged inline with `@<bot>` in this message. The message stays in
+   * the current bot's chat (`replyAddress.threadId`) and carries structured `bot` context records
+   * so the host resolves each tagged bot's session thread for bot-to-bot coordination.
    */
-  targetBotId: Schema.optional(BotId),
+  mentionedBots: Schema.optional(Schema.Array(ChannelBotMention)),
 });
 export type ChannelInboundMessage = typeof ChannelInboundMessage.Type;
 

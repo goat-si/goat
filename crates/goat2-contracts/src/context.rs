@@ -93,17 +93,16 @@ pub enum ComposerContextRecord {
         #[schemars(with = "crate::MachineRef")]
         machine: Option<crate::MachineRef>,
     },
-    /// The bot a person's bot-chat message is addressed to (`@<bot>` picked in the composer). Not context: the host
-    /// consumes it on `send_input` and delivers the message, as the person's own input, to that bot's session thread
-    /// (or keeps it in the chat when it names the chat's own bot). An unknown or archived bot is refused and nothing is
-    /// written; at most one per message, and only `send_input` on a bot chat takes it. A host without this kind refuses
-    /// the frame, so a client never sends it to an older host by mistake into the current bot.
+    /// A bot tagged in a message (`@<bot>` picked in the composer or typed inline). Like `thread`,
+    /// the message stays in the current conversation and the host resolves `botId` at prompt
+    /// delivery time against this machine's live bots, attaching that bot's conversation thread id
+    /// so the current bot can read or coordinate with it via `thread.read` / `thread.send`.
     Bot {
         #[serde(rename = "mentionId")]
         mention_id: String,
         #[serde(rename = "botId")]
         bot_id: String,
-        /// Display snapshot of the bot's name when it was picked.
+        /// Display snapshot of the bot's name when it was tagged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         name: Option<String>,
@@ -278,12 +277,9 @@ pub fn validate_composer_context_records(records: &[ComposerContextRecord]) -> R
                     }
                 }
             }
-            // The host consumes a person's `bot` record on send_input before validating the rest
-            // (goat2-host-channels bot_address::route_bot_target); one that is still here was not routed.
-            ComposerContextRecord::Bot { .. } => {
-                return Err(format!(
-                    "contextRecords[{index}] addresses a bot: only a person's send_input in a bot chat takes one"
-                ));
+            ComposerContextRecord::Bot { bot_id, name, .. } => {
+                validate_required_field("botId", bot_id, index)?;
+                validate_optional_label("name", name.as_deref(), index)?;
             }
         }
         if let Some(existing) = seen.insert(mention_id, record)
@@ -731,17 +727,33 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_record_names_its_bot_and_is_never_valid_context() {
+    fn a_bot_record_names_its_bot_and_validates_like_other_context_records() {
         let bot = ComposerContextRecord::Bot {
-            mention_id: "bot-target".into(),
+            mention_id: "bot_1".into(),
             bot_id: "shuffle".into(),
-            name: None,
+            name: Some("셔플".into()),
         };
         assert_eq!(bot.bot_target(), Some("shuffle"));
-        // The host consumes it before validating; one still here was not routed.
-        let refused = validate_composer_context_records(&[bot]).unwrap_err();
-        assert!(refused.contains("addresses a bot"), "{refused}");
-        // A host that predates the kind refuses the record outright (strict tag), never reads it as another kind.
+        assert!(validate_composer_context_records(&[bot]).is_ok());
+
+        // Blank botId and control-char names are refused.
+        assert!(
+            validate_composer_context_records(&[ComposerContextRecord::Bot {
+                mention_id: "bot_1".into(),
+                bot_id: "   ".into(),
+                name: None,
+            }])
+            .is_err()
+        );
+        assert!(
+            validate_composer_context_records(&[ComposerContextRecord::Bot {
+                mention_id: "bot_1".into(),
+                bot_id: "shuffle".into(),
+                name: Some("bad\nname".into()),
+            }])
+            .is_err()
+        );
+        // Unknown kind stays strictly refused.
         let unknown = json!({ "kind": "future_kind", "mentionId": "x", "botId": "shuffle" });
         assert!(serde_json::from_value::<ComposerContextRecord>(unknown).is_err());
     }

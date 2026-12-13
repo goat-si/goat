@@ -866,3 +866,26 @@ it("on a host that takes no task-scoped input (GOAT 2), a task screen sends noth
   expect(view.session.canSend).toBe(true);
   await botSessions.disposeMobileGoatBotEnvironment(env);
 });
+
+it("forwards mentionedBots from normal bot chat sends (where taskId is null) to goatBotIngestInput", async () => {
+  const env = EnvironmentId.make("env-mentions");
+  harness.environments = [environment(env)];
+  harness.botRef = bot(env);
+  const sent = Promise.withResolvers<unknown>();
+  harness.run.mockImplementation(async (_registry, _command, args) => {
+    if (args.input?.intent === "message") sent.resolve(args.input);
+    return { _tag: "Success", value: bot(env) };
+  });
+  await render();
+  await act(async () => {
+    expect(
+      view.session.onSend("@셔플 회의록 정리해줘", [], [{ botId: "shuffle", name: "셔플" }]),
+    ).toBe(true);
+  });
+  expect(await sent.promise).toMatchObject({
+    intent: "message",
+    text: "@셔플 회의록 정리해줘",
+    mentionedBots: [{ botId: "shuffle", name: "셔플" }],
+  });
+  await botSessions.disposeMobileGoatBotEnvironment(env);
+});

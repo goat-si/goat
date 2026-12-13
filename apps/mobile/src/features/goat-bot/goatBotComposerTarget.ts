@@ -1,68 +1,100 @@
+import type { GoatBotMention } from "@goat2/client-runtime/goatBot";
+
 import { formatGoatBotAtHandle } from "./goatBotAtTag";
-import type { GoatBotTriggerBot, GoatBotTriggerMachine } from "./goatBotComposerTriggers";
+import type { GoatBotTriggerBot } from "./goatBotComposerTriggers";
 
-/**
- * Who a bot chat message goes to when it is not the chat's own bot (owner decision 2026-12-13): picked with `@` in the
- * composer, shown above the box as "To <bot>", and sent as `targetBotId` so the host delivers it to that bot's chat
- * (crates/goat2-host-core/src/core/commands/bot_target.rs). The message itself carries no `@` or bot logo.
- */
-export interface GoatBotComposerTarget {
-  readonly botId: string;
-  readonly name: string;
-}
+const MENTION_TOKEN = /(^|[\s([{"'.,!?;:\u3001\u3002])@([\p{L}\p{N}_-]+)/gu;
 
-/** A leading `@handle` typed by hand, read at Send. */
-export type GoatBotTypedAddress =
-  /** No leading handle, the chat's own bot, or a machine (`@Mac-Studio` from the `@` list): sent as written. */
-  | { readonly kind: "none" }
-  /** Another active bot: the message goes to it, without the handle. */
-  | { readonly kind: "bot"; readonly target: GoatBotComposerTarget; readonly text: string }
-  /** A handle no active bot or machine answers to: nothing is sent, the box says so. */
-  | { readonly kind: "unknown"; readonly handle: string };
-
-const LEADING_HANDLE = /^@([\p{L}\p{N}_-]+)(?=[\s,:]|$)/u;
+const KOREAN_PARTICLES = [
+  "한테서",
+  "에게는",
+  "에게서",
+  "한테",
+  "에게",
+  "이랑",
+  "하고",
+  "에서",
+  "으로",
+  "부터",
+  "까지",
+  "보다",
+  "처럼",
+  "같이",
+  "랑",
+  "은",
+  "는",
+  "이",
+  "가",
+  "을",
+  "를",
+  "와",
+  "과",
+  "의",
+  "도",
+  "만",
+  "로",
+] as const;
 
 const mentionKey = (value: string) => value.normalize("NFC").trim().replace(/^@+/, "").toLowerCase();
 
-function answersTo(bot: GoatBotTriggerBot, key: string): boolean {
-  return (
-    mentionKey(formatGoatBotAtHandle(bot.name, bot.botId)) === key ||
-    mentionKey(bot.name) === key ||
-    mentionKey(bot.botId) === key
-  );
+function candidateKeys(bot: GoatBotTriggerBot): ReadonlyArray<string> {
+  const keys = [
+    mentionKey(formatGoatBotAtHandle(bot.name, bot.botId)),
+    mentionKey(bot.name),
+    mentionKey(bot.botId),
+  ].filter((k) => k.length > 0);
+  return [...new Set(keys)];
 }
 
-/** The bot a typed leading `@handle` addresses, so a hand-typed `@셔플 …` reaches 셔플 and never the current bot. */
-export function readTypedBotAddress(
+function matchBotForToken(
+  rawToken: string,
+  bots: ReadonlyArray<GoatBotTriggerBot>,
+): GoatBotTriggerBot | undefined {
+  const key = mentionKey(rawToken);
+  if (key.length === 0) return undefined;
+  // Exact handle / name / id match first.
+  const exact = bots.find((bot) => candidateKeys(bot).includes(key));
+  if (exact !== undefined) return exact;
+  // Korean postposition attached directly to a bot handle (e.g. `@셔플한테`, `@셔플에게`).
+  for (const particle of KOREAN_PARTICLES) {
+    if (!key.endsWith(particle) || key.length <= particle.length) continue;
+    const stem = key.slice(0, key.length - particle.length);
+    const matched = bots.find((bot) => candidateKeys(bot).includes(stem));
+    if (matched !== undefined) return matched;
+  }
+  return undefined;
+}
+
+/**
+ * Extracts active bots tagged inline with `@<handle>` in a bot chat message (order of appearance,
+ * deduplicated by `botId`). Unrecognized `@handles`, email addresses, and inline code spans are
+ * ignored so they remain ordinary text and never block sending.
+ */
+export function extractBotMentions(
   text: string,
   bots: ReadonlyArray<GoatBotTriggerBot>,
-  currentBotId: string,
-  machines: ReadonlyArray<GoatBotTriggerMachine> = [],
-): GoatBotTypedAddress {
-  const trimmed = text.trimStart();
-  const match = LEADING_HANDLE.exec(trimmed);
-  const handle = match?.[1];
-  if (match === null || handle === undefined) return { kind: "none" };
-  const key = mentionKey(handle);
-  const bot = bots.find((candidate) => answersTo(candidate, key));
-  if (bot !== undefined) {
-    if (bot.botId === currentBotId) return { kind: "none" };
-    const rest = trimmed.slice(match[0].length).replace(/^[\s,:]+/, "");
-    return { kind: "bot", target: { botId: bot.botId, name: bot.name.trim() || bot.botId }, text: rest };
+): ReadonlyArray<GoatBotMention> {
+  if (bots.length === 0 || !text.includes("@")) return [];
+  // Strip fenced and inline code spans so code tokens like `@decorator` or example `@bot` text
+  // inside code blocks are never extracted as bot tags.
+  const outsideCode = text
+    .replace(/```[\s\S]*?```/g, (block) => " ".repeat(block.length))
+    .replace(/`[^`\n]*`/g, (span) => " ".repeat(span.length));
+  const seen = new Set<string>();
+  const mentions: Array<GoatBotMention> = [];
+  MENTION_TOKEN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_TOKEN.exec(outsideCode)) !== null) {
+    const token = match[2];
+    if (token === undefined) continue;
+    const bot = matchBotForToken(token, bots);
+    if (bot === undefined || seen.has(bot.botId)) continue;
+    seen.add(bot.botId);
+    const name = bot.name.trim();
+    mentions.push({
+      botId: bot.botId,
+      ...(name.length > 0 ? { name } : {}),
+    });
   }
-  if (machines.some((machine) => mentionKey(machine.label.trim().replace(/\s+/g, "-")) === key)) {
-    return { kind: "none" };
-  }
-  return { kind: "unknown", handle: `@${handle}` };
-}
-
-/** The target a `@` pick sets: none for the chat's own bot (the default), the picked bot otherwise. */
-export function pickComposerTarget(
-  botId: string,
-  bots: ReadonlyArray<GoatBotTriggerBot>,
-  currentBotId: string,
-): GoatBotComposerTarget | null {
-  if (botId === currentBotId) return null;
-  const bot = bots.find((candidate) => candidate.botId === botId);
-  return bot === undefined ? null : { botId: bot.botId, name: bot.name.trim() || bot.botId };
+  return mentions;
 }

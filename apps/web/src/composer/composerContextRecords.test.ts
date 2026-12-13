@@ -765,4 +765,19 @@ describe("composerContextRecords (S4-03)", () => {
     act(() => root.unmount());
     host.remove();
   });
+
+  it("preserves and deduplicates structured bot context records when merging", () => {
+    const merged = mergeContextRecords(
+      [
+        { kind: "bot", mentionId: "bot_1", botId: "shuffle", name: "셔플" },
+        { kind: "bot", mentionId: "bot_2", botId: "shuffle", name: "셔플" },
+        { kind: "bot", mentionId: "bot_3", botId: "researcher", name: "Researcher" },
+      ],
+      [],
+    );
+    expect(merged).toEqual([
+      { kind: "bot", mentionId: "bot_1", botId: "shuffle", name: "셔플" },
+      { kind: "bot", mentionId: "bot_3", botId: "researcher", name: "Researcher" },
+    ]);
+  });
 });

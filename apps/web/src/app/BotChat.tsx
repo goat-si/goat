@@ -11,7 +11,7 @@ import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useV1ProviderCommands } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
 import { shallowEqual, useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { botChatCardsEqual } from "../bot-home/botChatCards.ts";
+import { botChatCardsEqual, selectBotMentionCandidates } from "../bot-home/botChatCards.ts";
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
 import { useRemoteThreadCommands } from "../host/remoteThreadCommands.ts";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
@@ -132,7 +132,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     everConnected: s.everConnected,
     disconnectCount: s.disconnectCount,
     intentionallyClosed: s.intentionallyClosed,
-    demo: s.demo,
+    demo: s.demo, bots: s.state.bots,
   }));
   const botOutbox = useHostSelector(
     (s) => s.outbox.filter((e) => (e.target.threadId ? e.target.threadId === bot.threadId : !bot.tabThreadId && e.target.botId === bot.botId)),
@@ -321,6 +321,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     cwd: providerCwd,
     ...pullRequestSearchContext(bot.card, null),
     threadId: bot.threadId,
+    mentionBots: selectBotMentionCandidates(snap.bots, bot.botId, Boolean(bot.card?.machine)),
     providers: providerEntries,
     providerDriver: activeProviderDriver,
     providerSlashCommands: workspaceCommands.commands,

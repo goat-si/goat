@@ -28,7 +28,7 @@ import {
   type GoatBotEnsureMachine,
   type GoatBotAvailability,
   type GoatBotPendingInput,
-  type GoatBotRouteTo,
+  type GoatBotMention,
 } from "@goat2/client-runtime/goatBot";
 import { goatBotIngestInput } from "@goat2/client-runtime/state/channels";
 import { hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
@@ -352,7 +352,7 @@ function newSession(environmentId: EnvironmentId): Session {
         sendTarget(current, bot) !== null
       );
     },
-    send: async ({ clientKey, text, attachments, receivedAt, bot, taskId, questionId, routeTo }) => {
+    send: async ({ clientKey, text, attachments, receivedAt, bot, taskId, questionId, mentionedBots }) => {
       const main = sendTarget(sessions.get(environmentId), bot);
       if (!main) throw new Error("GOAT Bot isn't available");
       // Each message goes to the bot it was written to, in the main bot's project.
@@ -415,19 +415,18 @@ function newSession(environmentId: EnvironmentId): Session {
           receivedAt,
           ...(taskId === undefined ? {} : { taskId }),
           ...(questionId === undefined ? {} : { questionId }),
-          // Addressed to another bot: the host delivers it to that bot's chat or refuses it (bot_target.rs).
-          ...(routeTo === undefined ? {} : { targetBotId: routeTo.botId as BotId }),
+          ...(mentionedBots === undefined || mentionedBots.length === 0
+            ? {}
+            : {
+                mentionedBots: mentionedBots.map((m) => ({
+                  botId: m.botId as BotId,
+                  ...(m.name === undefined ? {} : { name: m.name }),
+                })),
+              }),
         }),
       });
       if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        // A bot that cannot take the message: the row says so in the host's words and is never resent.
-        const problem =
-          routeTo !== undefined && typeof failure === "object" && failure !== null && "deliverableProblem" in failure
-            ? failure.deliverableProblem
-            : undefined;
-        if (typeof problem === "string" && problem.length > 0) return { requestKey: clientKey, rejected: problem };
-        throw failure;
+        throw squashAtomCommandFailure(result);
       }
       if (attachments.length > 0) {
         forget(clientKey, attachments);
@@ -1032,16 +1031,14 @@ export function useMobileGoatBotSession(
     (
       text: string,
       attachments: ReadonlyArray<DraftComposerAttachment> = [],
-      routeTo?: GoatBotRouteTo,
+      mentionedBots?: ReadonlyArray<GoatBotMention>,
     ) => {
       if (!canSend || !sendBot || (!text.trim() && attachments.length === 0)) return false;
       if (!queue || !session) return false;
-      // A message to another bot goes from this chat; it never answers this screen's task.
-      if (routeTo !== undefined && taskId) return false;
       const key =
-        routeTo === undefined
-          ? queue.submit(text.trim(), sendBot, attachments, taskId ?? undefined)
-          : queue.submit(text.trim(), sendBot, attachments, undefined, undefined, routeTo);
+        taskId === null && mentionedBots !== undefined && mentionedBots.length > 0
+          ? queue.submit(text.trim(), sendBot, attachments, undefined, undefined, mentionedBots)
+          : queue.submit(text.trim(), sendBot, attachments, taskId ?? undefined);
       session.retain(key, attachments);
       return true;
     },

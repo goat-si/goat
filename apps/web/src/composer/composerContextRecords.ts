@@ -114,7 +114,6 @@ class RecordCollector {
     app: 0,
     window: 0,
     thread: 0,
-    // The web composer never addresses a message to a bot (a mobile bot-chat `@` pick does): no bot mention ids.
     bot: 0,
   };
 
@@ -242,6 +241,28 @@ class RecordCollector {
     });
   }
 
+  addBot(input: {
+    readonly botId: unknown;
+    readonly name?: unknown;
+    readonly mentionId?: unknown;
+  }): void {
+    if (this.records.length >= MAX_COMPOSER_CONTEXT_RECORDS) return;
+    const botId = sanitizeContextField(input.botId);
+    if (!botId) return;
+    const key = `bot:${botId}`;
+    if (this.seenTargets.has(key)) return;
+    this.seenTargets.add(key);
+
+    const mentionId = this.allocateMentionId("bot", input.mentionId);
+    const name = sanitizeContextLabel(input.name);
+    this.records.push({
+      kind: "bot",
+      mentionId,
+      botId,
+      ...(name !== undefined ? { name } : {}),
+    });
+  }
+
   addRecord(record: ComposerContextRecord): void {
     switch (record.kind) {
       case "tab":
@@ -255,6 +276,9 @@ class RecordCollector {
         break;
       case "thread":
         this.addThread(record);
+        break;
+      case "bot":
+        this.addBot(record);
         break;
     }
   }

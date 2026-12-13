@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::ComposerContextRecord;
 
+use super::bot_context::ResolvedBotContext;
+
 /// Result of host-side cross-machine resolution for one remote `@thread` context record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedRemoteThreadContext {
@@ -294,6 +296,26 @@ pub fn format_context_records_for_prompt_with_threads(
     records: &[ComposerContextRecord],
     resolved_threads: &HashMap<String, ResolvedRemoteThreadContext>,
 ) -> Option<String> {
+    format_context_records_for_prompt_with_context(
+        records,
+        resolved_threads,
+        &HashMap::new(),
+        &HashMap::new(),
+    )
+}
+
+/// Formats structured [`ComposerContextRecord`]s into an escaped `<goat_context version="1">`
+/// prompt block using host-resolved cross-machine thread contexts and live bot contexts.
+///
+/// Any `@bot` record without an entry in `resolved_bots` fails closed as unavailable.
+/// A local `@thread` record whose `threadId` belongs to an active bot in `bots_by_thread`
+/// receives the same bot-coordination attributes and guidance.
+pub fn format_context_records_for_prompt_with_context(
+    records: &[ComposerContextRecord],
+    resolved_threads: &HashMap<String, ResolvedRemoteThreadContext>,
+    resolved_bots: &HashMap<String, ResolvedBotContext>,
+    bots_by_thread: &HashMap<String, ResolvedBotContext>,
+) -> Option<String> {
     if records.is_empty() {
         return None;
     }
@@ -375,6 +397,32 @@ pub fn format_context_records_for_prompt_with_threads(
                 machine,
             } => {
                 let Some(machine) = machine else {
+                    if let Some(ResolvedBotContext::Active {
+                        bot_id,
+                        name,
+                        purpose,
+                        is_self,
+                        ..
+                    }) = bots_by_thread.get(thread_id.as_str())
+                    {
+                        let esc_thread = escape_xml_attr(thread_id);
+                        let mut line = format!(
+                            "<context kind=\"thread\" mentionId=\"{}\" threadId=\"{esc_thread}\" botId=\"{}\"",
+                            escape_xml_attr(mention_id),
+                            escape_xml_attr(bot_id),
+                        );
+                        push_optional_attr(&mut line, "title", title.as_deref().or(Some(name.as_str())));
+                        push_optional_attr(&mut line, "purpose", purpose.as_deref());
+                        if *is_self {
+                            line.push_str(" self=\"true\" /> (this conversation's own bot)\n");
+                        } else {
+                            line.push_str(&format!(
+                                " /> (tagged bot thread on this machine; inspect with thread.read({{ threadId: \"{esc_thread}\" }}) or coordinate via thread.send({{ threadId: \"{esc_thread}\", text: \"...\", waitForReply: true }}))\n"
+                            ));
+                        }
+                        out.push_str(&line);
+                        continue;
+                    }
                     let mut line = format!(
                         "<context kind=\"thread\" mentionId=\"{}\" threadId=\"{}\"",
                         escape_xml_attr(mention_id),
@@ -465,8 +513,62 @@ pub fn format_context_records_for_prompt_with_threads(
                     }
                 }
             }
-            // The host consumes a bot record (it addresses the message); it is never context for the agent.
-            ComposerContextRecord::Bot { .. } => {}
+            ComposerContextRecord::Bot {
+                mention_id,
+                bot_id,
+                name,
+            } => {
+                let esc_mention = escape_xml_attr(mention_id);
+                match resolved_bots.get(mention_id.as_str()) {
+                    Some(ResolvedBotContext::Active {
+                        bot_id: resolved_id,
+                        thread_id,
+                        name: resolved_name,
+                        purpose,
+                        is_self,
+                    }) => {
+                        let esc_thread = escape_xml_attr(thread_id);
+                        let mut line = format!(
+                            "<context kind=\"bot\" mentionId=\"{esc_mention}\" botId=\"{}\" threadId=\"{esc_thread}\"",
+                            escape_xml_attr(resolved_id),
+                        );
+                        push_optional_attr(&mut line, "name", Some(resolved_name.as_str()));
+                        push_optional_attr(&mut line, "purpose", purpose.as_deref());
+                        if *is_self {
+                            line.push_str(" self=\"true\" /> (this conversation's own bot)\n");
+                        } else {
+                            line.push_str(&format!(
+                                " /> (tagged bot thread on this machine; inspect with thread.read({{ threadId: \"{esc_thread}\" }}) or coordinate via thread.send({{ threadId: \"{esc_thread}\", text: \"...\", waitForReply: true }}))\n"
+                            ));
+                        }
+                        out.push_str(&line);
+                    }
+                    Some(ResolvedBotContext::Unavailable {
+                        bot_id: resolved_id,
+                        name: resolved_name,
+                        reason,
+                    }) => {
+                        let mut line = format!(
+                            "<context kind=\"bot\" mentionId=\"{esc_mention}\" botId=\"{}\"",
+                            escape_xml_attr(resolved_id),
+                        );
+                        push_optional_attr(&mut line, "name", resolved_name.as_deref().or(name.as_deref()));
+                        line.push_str(" status=\"unavailable\">");
+                        line.push_str(&escape_xml_text(reason));
+                        line.push_str("</context>\n");
+                        out.push_str(&line);
+                    }
+                    None => {
+                        let mut line = format!(
+                            "<context kind=\"bot\" mentionId=\"{esc_mention}\" botId=\"{}\"",
+                            escape_xml_attr(bot_id),
+                        );
+                        push_optional_attr(&mut line, "name", name.as_deref());
+                        line.push_str(" status=\"unavailable\">bot context was not resolved</context>\n");
+                        out.push_str(&line);
+                    }
+                }
+            }
         }
     }
     out.push_str("</goat_context>");
@@ -734,5 +836,94 @@ mod tests {
         .expect("rendered");
         assert!(unavailable.contains("status=\"unavailable\""));
         assert!(unavailable.contains("thread on Mac Studio could not be read: peer is offline"));
+    }
+
+    #[test]
+    fn bot_context_records_and_bot_owned_thread_records_render_authoritative_coordination_hints() {
+        let bot_rec = ComposerContextRecord::Bot {
+            mention_id: "bot_1".into(),
+            bot_id: "shuffle".into(),
+            name: Some("셔플".into()),
+        };
+        let self_rec = ComposerContextRecord::Bot {
+            mention_id: "bot_2".into(),
+            bot_id: "goat".into(),
+            name: Some("GOAT".into()),
+        };
+        let archived_rec = ComposerContextRecord::Bot {
+            mention_id: "bot_3".into(),
+            bot_id: "old".into(),
+            name: Some("Old".into()),
+        };
+        let thread_rec = ComposerContextRecord::Thread {
+            mention_id: "thr_1".into(),
+            thread_id: "thr-shuffle".into(),
+            title: Some("셔플".into()),
+            machine: None,
+        };
+
+        // Fail-closed without host resolution.
+        let unresolved = format_context_records_for_prompt(std::slice::from_ref(&bot_rec))
+            .expect("unresolved rendered");
+        assert!(unresolved.contains("kind=\"bot\""));
+        assert!(unresolved.contains("status=\"unavailable\""));
+
+        let mut resolved_bots = HashMap::new();
+        resolved_bots.insert(
+            "bot_1".into(),
+            ResolvedBotContext::Active {
+                bot_id: "shuffle".into(),
+                thread_id: "thr-shuffle".into(),
+                name: "셔플 & <Team>".into(),
+                purpose: Some("Docs & summaries".into()),
+                is_self: false,
+            },
+        );
+        resolved_bots.insert(
+            "bot_2".into(),
+            ResolvedBotContext::Active {
+                bot_id: "goat".into(),
+                thread_id: "thr-goat".into(),
+                name: "GOAT".into(),
+                purpose: None,
+                is_self: true,
+            },
+        );
+        resolved_bots.insert(
+            "bot_3".into(),
+            ResolvedBotContext::Unavailable {
+                bot_id: "old".into(),
+                name: Some("Old".into()),
+                reason: "Bot \"Old\" is not available. Reachable bots: GOAT, 셔플.".into(),
+            },
+        );
+        let mut bots_by_thread = HashMap::new();
+        bots_by_thread.insert(
+            "thr-shuffle".into(),
+            ResolvedBotContext::Active {
+                bot_id: "shuffle".into(),
+                thread_id: "thr-shuffle".into(),
+                name: "셔플".into(),
+                purpose: Some("Docs".into()),
+                is_self: false,
+            },
+        );
+
+        let rendered = format_context_records_for_prompt_with_context(
+            &[bot_rec, self_rec, archived_rec, thread_rec],
+            &HashMap::new(),
+            &resolved_bots,
+            &bots_by_thread,
+        )
+        .expect("rendered");
+
+        assert!(rendered.contains("kind=\"bot\" mentionId=\"bot_1\" botId=\"shuffle\" threadId=\"thr-shuffle\""));
+        assert!(rendered.contains("name=\"셔플 &amp; &lt;Team&gt;\""));
+        assert!(rendered.contains("purpose=\"Docs &amp; summaries\""));
+        assert!(rendered.contains("waitForReply: true"));
+        assert!(rendered.contains("mentionId=\"bot_2\" botId=\"goat\" threadId=\"thr-goat\" name=\"GOAT\" self=\"true\""));
+        assert!(rendered.contains("mentionId=\"bot_3\" botId=\"old\" name=\"Old\" status=\"unavailable\""));
+        assert!(rendered.contains("Reachable bots: GOAT, 셔플."));
+        assert!(rendered.contains("kind=\"thread\" mentionId=\"thr_1\" threadId=\"thr-shuffle\" botId=\"shuffle\""));
     }
 }

@@ -12,6 +12,6 @@ export type ComposerContextRecord = { "kind": "tab", mentionId: string, tabId: s
  */
 machine?: MachineRef, } | { "kind": "bot", mentionId: string, botId: string,
 /**
- * Display snapshot of the bot's name when it was picked.
+ * Display snapshot of the bot's name when it was tagged.
  */
 name?: string, };

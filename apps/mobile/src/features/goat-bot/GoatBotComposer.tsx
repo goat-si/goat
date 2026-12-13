@@ -82,11 +82,6 @@ export function GoatBotComposer(props: {
    * absent where the box offers no suggestions.
    */
   readonly triggerSources?: GoatBotTriggerSources | null | undefined;
-  /**
-   * A `@` pick of a bot addresses the message to it (the box shows "To <bot>") and leaves no `@handle` in the text;
-   * absent where a pick inserts `@handle` as text (a task's thread).
-   */
-  readonly onPickBot?: ((botId: string) => void) | undefined;
   /** The cards above the surface: live status, approvals, naming, model notice, question chip. */
   readonly children?: ReactNode;
 }) {
@@ -204,13 +199,7 @@ export function GoatBotComposer(props: {
   };
   const pickSuggestion = (item: GoatBotSuggestion) => {
     if (trigger === null) return;
-    const pickedBotId = item.kind === "bot" && props.onPickBot !== undefined ? item.botId : undefined;
-    // A picked bot becomes the message's recipient: its `@query` leaves the text.
-    const result = applyGoatBotSuggestion(
-      props.text,
-      trigger,
-      pickedBotId === undefined ? item : { ...item, insert: undefined, action: "clear" },
-    );
+    const result = applyGoatBotSuggestion(props.text, trigger, item);
     const placed = { start: result.cursor, end: result.cursor };
     latestText.current = result.text === props.text ? null : result.text;
     setCaret({ text: result.text, ...placed });
@@ -235,11 +224,6 @@ export function GoatBotComposer(props: {
     );
     onChangeText(result.text);
     dictation.onSelectionChange(placed);
-    if (pickedBotId !== undefined) {
-      props.onPickBot?.(pickedBotId);
-      requestAnimationFrame(() => inputRef.current?.setSelection(placed));
-      return;
-    }
     if (item.action === "model") {
       props.onOpenModelSettings?.();
       return;

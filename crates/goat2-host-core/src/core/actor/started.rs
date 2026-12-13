@@ -872,25 +872,19 @@ impl Actor {
                 }
             })
             .collect();
-        let resolved_remote_threads =
-            crate::mcp::remote_dispatch::resolve_remote_thread_contexts_for_batch(
-                &self.host,
-                &self.id,
-                &trusted_record_slices,
-            )
-            .await;
+        let resolved_remote_threads = crate::mcp::remote_dispatch::resolve_remote_thread_contexts_for_batch(&self.host, &self.id, &trusted_record_slices).await;
+        let bots = self.host.bots_snapshot();
+        let (resolved_bots, bots_by_thread) = crate::screen::resolve_bot_contexts_for_batch(&bots, &self.id, &trusted_record_slices);
         let card_for_delegation = self.host.inner.store.card(&self.id);
         let pairs: Vec<_> = batch
             .iter()
             .zip(inputs.iter())
             .zip(resolved_remote_threads)
-            .map(|((q, eng), resolved)| {
-                let delegated_local_history = card_for_delegation.as_ref().is_some_and(|c| {
-                    crate::bot::capabilities::is_local_owner_delegated_worker_message(
-                        &self.host, c, q,
-                    )
-                });
-                (q.clone(), eng.clone(), resolved, delegated_local_history)
+            .zip(resolved_bots)
+            .map(|(((q, eng), resolved), resolved_bot)| {
+                let delegated_local_history = card_for_delegation.as_ref().is_some_and(|c| crate::bot::capabilities::is_local_owner_delegated_worker_message(&self.host, c, q));
+                let peer_bot = crate::screen::peer_bot_sender_addendum(&bots, q.created_by.as_ref(), q.sender_thread_id.as_ref());
+                (q.clone(), eng.clone(), resolved, resolved_bot, delegated_local_history, peer_bot)
             })
             .collect();
         let transformed = tokio::task::spawn_blocking(move || {
@@ -916,7 +910,7 @@ impl Actor {
             };
             pairs
                 .into_iter()
-                .map(|(q, mut eng, resolved_threads, delegated_local_history)| {
+                .map(|(q, mut eng, resolved_threads, resolved_bot, delegated_local_history, peer_bot)| {
                     let (range, can_dispatch) = prepare_turn_source(&mut eng, &q.text);
                     let allow = is_trusted_context_input(&q);
                     let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
@@ -945,11 +939,13 @@ impl Actor {
                     let mut added = String::new();
                     if !note.is_empty() {
                         added.push_str(&note);
+                        if let Some(peer) = peer_bot {
+                            added.push(' ');
+                            added.push_str(&peer);
+                        }
                         if delegated_local_history {
                             added.push(' ');
-                            added.push_str(
-                                goat2_host_ports::bot::prompts::DELEGATED_LOCAL_HISTORY_SENDER_ADDENDUM,
-                            );
+                            added.push_str(goat2_host_ports::bot::prompts::DELEGATED_LOCAL_HISTORY_SENDER_ADDENDUM);
                         }
                         added.push_str("\n\n");
                     }
@@ -967,11 +963,7 @@ impl Actor {
                         range.map(|range| range.start + added.len()..range.end + added.len());
                     if context_gate.delivers(&q)
                         && !q.context_records.is_empty()
-                        && let Some(block) =
-                            crate::screen::format_context_records_for_prompt_with_threads(
-                                &q.context_records,
-                                &resolved_threads,
-                            )
+                        && let Some(block) = crate::screen::format_context_records_for_prompt_with_context(&q.context_records, &resolved_threads, &resolved_bot, &bots_by_thread)
                     {
                         if !eng.text.is_empty() {
                             eng.text.push_str("\n\n");

@@ -10,7 +10,8 @@
 // - the bot's own card and any same-id card on another machine (parent scope, launcher placement);
 // - the cards of the bot's agents, by raw child id or by view key;
 // - which ids each machine holds (launcher placement), so a card added or removed anywhere counts as a change.
-import type { ThreadCard } from "../host/wire.ts";
+import type { BotProfile, ThreadCard } from "../host/wire.ts";
+import type { MentionBotCandidate } from "../composer/composerUnifiedMentions.ts";
 
 type Cards = Readonly<Record<string, ThreadCard>>;
 
@@ -33,4 +34,25 @@ export function botChatCardsEqual(botRawThreadId: string | null, agentIds: Reado
     for (const _key in prev) prevCount++;
     return prevCount === count;
   };
+}
+
+const EMPTY_MENTION_BOTS: ReadonlyArray<MentionBotCandidate> = [];
+
+export function selectBotMentionCandidates(
+  bots: Readonly<Record<string, BotProfile>>,
+  currentBotId: string,
+  isRemote: boolean,
+): ReadonlyArray<MentionBotCandidate> {
+  if (isRemote) return EMPTY_MENTION_BOTS;
+  const out: MentionBotCandidate[] = [];
+  for (const candidate of Object.values(bots)) {
+    if (candidate.botId === currentBotId || candidate.archivedAt) continue;
+    out.push({
+      botId: candidate.botId,
+      threadId: candidate.sessionThreadId,
+      name: candidate.name.trim() || candidate.botId,
+      purpose: candidate.purpose,
+    });
+  }
+  return out.length === 0 ? EMPTY_MENTION_BOTS : out;
 }
