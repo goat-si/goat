@@ -29,6 +29,7 @@ pub mod codegen;
 pub mod computer_use_permissions;
 pub mod connect;
 pub mod context;
+pub mod cua_snapshot;
 pub mod cursor;
 pub mod decision;
 pub mod desktop_apps;
@@ -158,6 +159,7 @@ pub use computer_use_permissions::{
 };
 pub use connect::*;
 pub use context::*;
+pub use cua_snapshot::*;
 pub use cursor::*;
 pub use decision::*;
 pub use desktop_apps::{

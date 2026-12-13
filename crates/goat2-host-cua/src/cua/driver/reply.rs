@@ -115,6 +115,7 @@ pub(super) fn write_private(dir: &Path, name: &str, text: &str) -> std::io::Resu
                 format!("{} is a symlink or reparse point", dir.display()),
             ));
         }
+        crate::cua::desktop::windows_confine::require_user_only_dacl(dir)?;
     }
     #[cfg(not(any(unix, windows)))]
     builder.create(dir)?;

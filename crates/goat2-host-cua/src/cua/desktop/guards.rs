@@ -10,6 +10,7 @@ use super::tree_text::{Listed, parse_tree, titled_indexes};
 use crate::cua::js::js_trim;
 
 mod keys;
+mod open_file;
 mod shortcuts;
 
 pub use keys::resolve_key_press;
@@ -733,6 +734,14 @@ fn admit_desktop_input_checks(input: &GuardInput<'_>) -> Admission {
     let token = input.element_token;
     let guard = input.strict != Some(false);
     if let Some(error) = shortcuts::refusal(m, a, input.bundle_id) {
+        return Admission {
+            refused: Some(error),
+            ..Admission::default()
+        };
+    }
+    if m == "open_file"
+        && let Some(error) = open_file::admission(a, input.bundle_id)
+    {
         return Admission {
             refused: Some(error),
             ..Admission::default()

@@ -1,0 +1,20 @@
+# Desktop CUA security guards
+
+## Goal
+Fail closed on secret-file opens, destructive chords, web-app shims, stale snapshot diffs, and Windows background-pointer promotion. Linux and Windows pixel points cover drag, scroll, and move_cursor.
+
+## Baseline
+Branch goat2-cua-desktop-security-guards from origin/goat2 at 6b22610466. Observed: key canonicalization and a prefix web-app shim already existed; open_file had no path guard; non-mac drag, scroll, and move_cursor returned unsupported; snapshot since was not a host baseline.
+
+## Decisions
+- open_file checks the path before any handler runs: absolute, no dot-dot, no control bytes, at most 1024 bytes, no symlink that leaves the allowed roots, no secret extension, ~/.ssh/id_*, ~/.gnupg, or a private-key header in the first 256 bytes. Hard-blocked handlers include archive and disk-image utilities, terminals, and protected vault bundles.
+- A webapp segment with a following component is a shim, in addition to the existing prefixes, and excluded apps use the same check.
+- macOS command-shift delete/backspace, and Linux control-q and control-alt-l, join the existing destructive-chord list.
+- observe with since keeps an in-memory baseline of path, role, ref, and digest. Secure and password fields are skipped. A refmap over 1 MiB is not cached. Missing baselines return SNAPSHOT_NOT_FOUND with reason expired, pruned, or unknown. Partial reads omit unchanged and removed.
+- Linux and Windows drag, scroll, and move_cursor take screenshot pixels with the same basis id as click. The v1 golden rows for those calls were updated to the new results.
+- A background pointer failure strips any foreground escalation hint. headed: true is an explicit foreground request; the failed call itself is not promoted. Legacy 32-bit GDI captures force alpha to 0xFF. On Windows, an interaction lease directory must have a user-only DACL.
+
+## Proof
+Observed: cargo clippy -p goat2-host-cua --all-targets -- -D warnings exited 0. cargo test -p goat2-host-cua --lib filters open_file, snapshot_delta, windows_confine, and desktop_ports_match_v1_golden passed after the final edit.
+
+NOT RUN: full cargo test -p goat2-host-cua, cargo test -p goat2-contracts, hosted CI, a Windows DACL probe on a Windows machine.
