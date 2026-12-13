@@ -268,6 +268,14 @@ pub fn precheck_thread_send(args: &ThreadSendArgs) -> Result<(), SurfaceResult> 
             false,
         ));
     }
+    if matches!(args.mode, Some(goat2_contracts::InputMode::Unknown(_))) {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "mode must be one of steer, followup, collect or interrupt",
+            false,
+        ));
+    }
     Ok(())
 }
 

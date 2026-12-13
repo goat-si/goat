@@ -49,9 +49,9 @@ pub async fn thread_send_remote(
             false,
         );
     }
-    // The handshake can take a while: the caller must still be live and in the same mode right
-    // before the message leaves (GOAT 1 reruns its authorization there, SshRemoteDispatch.ts:1775-1790).
-    if let Err(e) = verify_caller_active(host, caller).await {
+    // The handshake can take a while: the caller must still be live, in the same mode and out of
+    // Plan mode right before the message leaves (GOAT 1 SshRemoteDispatch.ts:1775-1790).
+    if let Err(e) = super::remote_queue::recheck_caller(host, caller, &caller_runtime_mode).await {
         return e;
     }
     // Under that last fence: the Pool's main bot sends only under its confirmed brain fence.
@@ -61,37 +61,6 @@ pub async fn thread_send_remote(
     };
     if let Err(e) = client.stamp(stamp).await {
         return e;
-    }
-    match remote_send_ceiling(host, caller) {
-        Ok(now) if now == caller_runtime_mode => {}
-        Ok(now) => {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "caller_changed",
-                format!(
-                    "This thread's runtime mode changed from {} to {} during the call; nothing was sent to {}.",
-                    caller_runtime_mode.as_str(),
-                    now.as_str(),
-                    client.peer_name
-                ),
-                false,
-            );
-        }
-        Err(e) => return e,
-    }
-    // Nor may it have turned to Plan mode meanwhile: the router refused a Plan caller only when the
-    // call came in (GOAT 1: a remote write needs a caller in default interaction mode, checked again
-    // right before the request, HostToolAuthorization.ts:23-28, SshRemoteDispatch.ts:1775-1790).
-    if host.is_caller_in_plan_mode(caller) {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "caller_changed",
-            format!(
-                "This thread switched to Plan mode during the call; nothing was sent to {}.",
-                client.peer_name
-            ),
-            false,
-        );
     }
     let verified_reply_to = if let Some(ref peer_id) = args.reply_to {
         let Some(outside_client) =
@@ -153,6 +122,24 @@ pub async fn thread_send_remote(
             }
         }
     };
+    // Re-verify caller liveness, mode, Plan, and cross-thread eligibility right before writing the
+    // RPC frame (after handshake and attachment streaming), holding `send_fence_read()` only until
+    // the frame is written (A-Gate Sec P1-2, #5975).
+    if let Err(e) = super::remote_queue::recheck_caller(host, caller, &caller_runtime_mode).await {
+        return e;
+    }
+    let capability_fence = match crate::bot::capabilities::remote_cross_thread_write_fence(
+        host,
+        caller,
+        true,
+        "cross_context_capability_denied",
+        "A restricted context cannot verify a remote recipient's capability ceiling.",
+    )
+    .await
+    {
+        Ok(fence) => fence,
+        Err(refused) => return refused,
+    };
     let body = PeerRpcBody::SendThread {
         caller_thread_id: caller.thread_id.clone(),
         caller_runtime_mode: Some(caller_runtime_mode),
@@ -164,7 +151,7 @@ pub async fn thread_send_remote(
         grant: files.grant,
         attachments: files.attachments,
     };
-    match send_peer_rpc(client, body).await {
+    match send_peer_rpc_releasing(client, body, capability_fence).await {
         Ok((resp, _, peer_name)) => {
             if resp.ok {
                 let mut value = resp.value.unwrap_or_else(|| json!({}));
@@ -241,6 +228,22 @@ pub async fn thread_wait_remote(
             false,
         );
     }
+    let capability_fence = match crate::bot::capabilities::remote_cross_thread_write_fence(
+        host,
+        caller,
+        false,
+        "capability_denied",
+        "This thread cannot read remote conversation history.",
+    )
+    .await
+    {
+        Ok(fence) => fence,
+        Err(refused) => {
+            let _ =
+                tokio::time::timeout(Duration::from_millis(500), client.socket.close(None)).await;
+            return refused;
+        }
+    };
     let max = host.inner.opts.max_wait;
     let wait = args
         .timeout_ms
@@ -265,7 +268,13 @@ pub async fn thread_wait_remote(
         host.completion_wake_covered(&caller.thread_id, &target, Some(&client.peer_node_id));
     let req_id = new_id("rpc");
     let (answer, promoted) = {
-        let rpc = rpc_round_trip_with_id(&mut client, body, deadline, req_id.clone(), None);
+        let rpc = rpc_round_trip_with_id(
+            &mut client,
+            body,
+            deadline,
+            req_id.clone(),
+            capability_fence,
+        );
         tokio::pin!(rpc);
         tokio::select! {
             biased;
@@ -742,17 +751,6 @@ pub async fn stop_remote(
         }
     );
     match send_peer_rpc(client, body).await {
-        Ok((resp, _, peer_name)) => {
-            if resp.ok {
-                let mut value = resp.value.unwrap_or_else(|| json!({}));
-                if let Some(obj) = value.as_object_mut() {
-                    obj.insert("host".to_owned(), json!(peer_name));
-                }
-                SurfaceResult::ok(value)
-            } else {
-                resp.into_surface()
-            }
-        }
         Err(SurfaceResult::Error { error }) if !fenced && error.retryable => SurfaceResult::err(
             ErrorCode::UnknownOutcome,
             "unknown_outcome",
@@ -762,6 +760,6 @@ pub async fn stop_remote(
             ),
             false,
         ),
-        Err(err) => err,
+        other => super::remote_read::finish_peer_rpc_with_host(other),
     }
 }

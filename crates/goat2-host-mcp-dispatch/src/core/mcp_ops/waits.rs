@@ -9,17 +9,36 @@ impl McpSurface {
         caller: &Caller,
         args: ThreadWaitArgs,
     ) -> SurfaceResult {
-        if let Some(denied) = history_denial(self, caller, &args.thread_id) {
-            return denied.into();
-        }
+        let has_host = args.host.is_some();
+        let used_override = match crate::core::cross_thread_access::authorize_history_access(
+            self,
+            caller,
+            &args.thread_id,
+            has_host,
+            true,
+        )
+        .await
+        {
+            Ok(used) => used,
+            Err(denied) => return denied.into(),
+        };
         let remote_host =
             match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
                 Ok(h) => h,
                 Err(e) => return e,
             };
         if let Some(peer_host) = remote_host {
-            return crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
-                .await;
+            let res =
+                crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
+                    .await;
+            return crate::core::cross_thread_access::gate_wait_result_if_override(
+                self,
+                caller,
+                used_override,
+                true,
+                res,
+            )
+            .await;
         }
         let card = match self.readable_local_thread(&args.thread_id) {
             Ok(c) if c.id != caller.thread_id => c,
@@ -112,7 +131,15 @@ impl McpSurface {
             }
             return SurfaceResult::ok(value);
         }
-        result.expect("promotion returned above")
+        let result = result.expect("promotion returned above");
+        crate::core::cross_thread_access::gate_wait_result_if_override(
+            self,
+            caller,
+            used_override,
+            false,
+            result,
+        )
+        .await
     }
 
     /// The reply inbox's clock: milliseconds since this host started.

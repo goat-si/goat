@@ -55,6 +55,7 @@ impl Actor {
         card: &ThreadCard,
         sender_id: &ThreadId,
         approved: Option<&crate::bot::escalation::Pending>,
+        verified_non_scheduled_run: Option<&RunId>,
     ) -> Result<(), Refusal> {
         let sender = self
             .host
@@ -62,21 +63,31 @@ impl Actor {
             .store
             .card(sender_id)
             .ok_or_else(|| Refusal::new(Reason::NotAllowed, "calling thread not found"))?;
-        let sender_caps =
+        let real_run_id = input
+            .caller_run
+            .as_ref()
+            .map(|run| run.run_id.clone())
+            .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run));
+        let mut sender_caps =
             crate::bot::capabilities::effective_thread_capabilities(&self.host, sender_id);
+        if approved.is_none()
+            && sender_caps != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+            && let (Some(actual), Some(verified)) =
+                (real_run_id.as_ref(), verified_non_scheduled_run)
+            && actual == verified
+            && crate::bot::capabilities::owner_interactive_remote_launch_cross_thread_sync(
+                &self.host, sender_id, actual, true,
+            )
+        {
+            sender_caps = goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        }
         let recipient_caps =
             crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id);
         let sender_bot = resolve_owning_bot(&self.host, &sender);
         let recipient_bot = resolve_owning_bot(&self.host, card);
         let run_id = approved
             .map(|p| p.run.clone())
-            .or_else(|| {
-                input
-                    .caller_run
-                    .as_ref()
-                    .map(|run| run.run_id.clone())
-                    .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run))
-            })
+            .or(real_run_id)
             .unwrap_or_else(|| RunId::new("admission"));
         let verdict = crate::bot::capabilities::evaluate_message_escalation(
             &sender,
@@ -407,15 +418,42 @@ impl Actor {
         if matches!(self.phase, Phase::Idle) && self.deferred_bot_switch.is_some() {
             self.apply_deferred_bot_switch().await;
         }
-        // Capability and tool profile writes hold this fence exclusively. Keep it through the
-        // admission write so a policy cannot change after the recheck but before the input lands.
-        let capability_fence = if runtime_mode_ceiling.is_some()
+        // Pre-fence scheduled-origin check pinned to the exact active RunId (never awaited under
+        // `send_fence_read()`). `validate_message_policy` re-verifies exact RunId match under fence.
+        let is_mcp_agent_send = runtime_mode_ceiling.is_some()
             && matches!(input.created_by, Some(goat2_contracts::Actor::Agent))
             && input.sender_thread_id.is_some()
             && matches!(
                 input.creation_source,
                 Some(goat2_contracts::CreationSource::Mcp)
-            ) {
+            );
+        let verified_non_scheduled_run = if is_mcp_agent_send
+            && approved.is_none()
+            && let Some(sender_id) = input.sender_thread_id.as_ref()
+            && crate::bot::capabilities::remote_launch_personal_capabilities(
+                &self.host, sender_id, true, true,
+            ) == Some(goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES)
+            && let Some(active_run) = input
+                .caller_run
+                .as_ref()
+                .map(|run| run.run_id.clone())
+                .or_else(|| self.host.runtime_of(sender_id).and_then(|rt| rt.active_run))
+            && !self
+                .host
+                .inner
+                .bot
+                .scheduled_tasks()
+                .is_scheduled_task_origin(&self.host, sender_id, &active_run)
+                .await
+                .unwrap_or(true)
+        {
+            Some(active_run)
+        } else {
+            None
+        };
+        // Capability and tool profile writes hold this fence exclusively. Keep it through the
+        // admission write so a policy cannot change after the recheck but before the input lands.
+        let capability_fence = if is_mcp_agent_send {
             Some(self.host.inner.secrets.memory().send_fence_read().await)
         } else {
             None
@@ -429,7 +467,13 @@ impl Actor {
         if capability_fence.is_some()
             && let Some(sender_id) = input.sender_thread_id.as_ref()
         {
-            self.validate_message_policy(&input, &card, sender_id, approved)?;
+            self.validate_message_policy(
+                &input,
+                &card,
+                sender_id,
+                approved,
+                verified_non_scheduled_run.as_ref(),
+            )?;
         }
         // After the last wait before the input is written: inside a fenced message, the Pool
         // brain deadline still holds.

@@ -29,6 +29,7 @@ pub async fn queue_remote(
         reaches: "its queues",
         reconcile: "read the queue with queue.list and host",
         redact: false,
+        recheck_history: false,
     };
     let path = path.to_owned();
     caller_op_remote(
@@ -66,6 +67,8 @@ pub(super) struct CallerOp<'a> {
     pub reconcile: &'a str,
     /// The answer is redacted with this machine's secrets too.
     pub redact: bool,
+    /// Re-verify cross-thread history capability right before writing the RPC frame (#5975).
+    pub recheck_history: bool,
 }
 
 /// One caller operation on `peer_host`: a live caller; a write takes the caller's runtime mode,
@@ -130,19 +133,37 @@ pub(super) async fn caller_op_remote(
     if let Err(e) = client.stamp(stamp).await {
         return e;
     }
-    match send_peer_rpc(client, body(caller.thread_id.clone(), mode)).await {
-        Ok((resp, _, peer_name)) if resp.ok => {
-            let mut value = resp.value.unwrap_or_else(|| json!({}));
-            if op.redact {
-                crate::control::redact_host_value(host, &mut value);
-            }
-            if let Some(obj) = value.as_object_mut() {
-                obj.insert("host".to_owned(), json!(peer_name));
-            }
-            SurfaceResult::ok(value)
+    let capability_fence = if op.recheck_history {
+        match crate::bot::capabilities::remote_cross_thread_write_fence(
+            host,
+            caller,
+            false,
+            "capability_denied",
+            "This thread cannot read other conversation history.",
+        )
+        .await
+        {
+            Ok(fence) => fence,
+            Err(refused) => return refused,
         }
-        Ok((resp, _, _)) => resp.into_surface(),
-        // A retryable failure may have happened after the frame left; others are refused before it.
+    } else {
+        None
+    };
+    match send_peer_rpc_releasing(
+        client,
+        body(caller.thread_id.clone(), mode),
+        capability_fence,
+    )
+    .await
+    {
+        Ok((mut resp, node, peer_name)) if resp.ok => {
+            if op.redact
+                && let Some(value) = resp.value.as_mut()
+            {
+                crate::control::redact_host_value(host, value);
+            }
+            super::remote_read::finish_peer_rpc_with_host(Ok((resp, node, peer_name)))
+        }
         Err(SurfaceResult::Error { error }) if write && error.retryable => SurfaceResult::err(
             ErrorCode::UnknownOutcome,
             "unknown_outcome",
@@ -152,7 +173,7 @@ pub(super) async fn caller_op_remote(
             ),
             false,
         ),
-        Err(err) => err,
+        other => super::remote_read::finish_peer_rpc_with_host(other),
     }
 }
 
@@ -255,6 +276,7 @@ pub async fn project_remote(
         reaches: "its projects",
         reconcile: "read them with project.list and host",
         redact: true,
+        recheck_history: false,
     };
     let path = path.to_owned();
     caller_op_remote(
