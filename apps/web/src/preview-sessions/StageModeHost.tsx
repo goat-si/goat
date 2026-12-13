@@ -248,6 +248,8 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const [initialTabId, setInitialTabId] = useState(() => readInitialStageBrowserTabId(threadId));
   // The browser tab whose live-view lease this pane took (a granted yield): the only lease it ever hands back itself.
   const ownedLeaseRef = useRef<PreviewCard | null>(null);
+  // Whether this pane is still mounted (set by the pane's own ref callback), for a yield the host grants late.
+  const mountedRef = useRef(false);
   const leaseDepsRef = useLatestRef({
     client,
     onError: (error: unknown) => controls.reportError(t("previewSessions.resume"), error),
@@ -265,18 +267,6 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
     }
     void applyDesktopTilePreset(preset);
   };
-  const [tilingUnmountRef] = useState(() => (node: HTMLElement | null) => {
-    if (!node) return undefined;
-    return () => {
-      if (ownedTilingRef.current) {
-        ownedTilingRef.current = false;
-        void applyDesktopTilePreset("restore");
-      }
-      const owned = ownedLeaseRef.current;
-      ownedLeaseRef.current = null;
-      if (owned) cuaReleaseBrowserLease(owned, leaseDepsRef.current.client, leaseDepsRef.current.onError);
-    };
-  });
   // This stage's own pane: one thread can show in two panes, each with its own chosen surface.
   const paneKey = useId();
 
@@ -348,6 +338,27 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const surfaces = baseSurfaces.map((surface) =>
     youHold && surface.id === picked?.id ? { ...surface, yielded: true, status: "paused" as const } : surface,
   );
+  // What the pane showed at its last commit, for a yield the host grants late and for the unmount hand-back.
+  const stageViewRef = useLatestRef({
+    pickedId: picked?.id ?? null,
+    heldIds: surfaces.filter((surface) => surface.yielded).map((surface) => surface.id),
+  });
+  const [tilingUnmountRef] = useState(() => (node: HTMLElement | null) => {
+    if (!node) return undefined;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (ownedTilingRef.current) {
+        ownedTilingRef.current = false;
+        void applyDesktopTilePreset("restore");
+      }
+      const owned = ownedLeaseRef.current;
+      ownedLeaseRef.current = null;
+      if (owned && stageViewRef.current.heldIds.includes(owned.id)) {
+        cuaReleaseBrowserLease(owned, leaseDepsRef.current.client, leaseDepsRef.current.onError);
+      }
+    };
+  });
   const cursorThread = selectedCard?.threadId ?? threadId;
   const desktopCursor = useDesktopAgentCursor(cursorThread, selectedCard?.kind === "desktop" ? (selectedCard.runId ?? "") : "");
   const tabCursor = useAgentCursorForTab(
@@ -366,12 +377,17 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const desktopCount = stageCards.filter((card) => card.kind === "desktop" && card.status !== "stopped").length;
   const reportYieldError = (error: unknown) => controls.reportError(t("handoff.action.takeOver"), error);
   const reportResumeError = (error: unknown) => controls.reportError(t("previewSessions.resume"), error);
-  /** Hands back this pane's own browser lease, unless it is on `keepId` (the surface the person stays on). */
+  /**
+   * Hands back this pane's own browser lease, unless it is on `keepId` (the surface the person stays on). A lease the
+   * host already took back (its surface no longer reads as held) is only forgotten: there is nothing to release.
+   */
   const releaseOwnedLease = (keepId?: string) => {
     const owned = ownedLeaseRef.current;
     if (!owned || owned.id === keepId) return;
     ownedLeaseRef.current = null;
-    cuaReleaseBrowserLease(owned, client, reportResumeError);
+    if (surfaces.find((surface) => surface.id === owned.id)?.yielded === true) {
+      cuaReleaseBrowserLease(owned, client, reportResumeError);
+    }
   };
   // Esc stops the shown surface while the agent drives it, as its Stop button does, and only while focus is in this
   // stage's own pane: bare Escape anywhere else never stops computer use (#4688). While the person holds the surface,
@@ -451,7 +467,13 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
         const card = cardFor(surface);
         if (!card) return Promise.resolve(false);
         return cuaYield(card, client, reportYieldError).then((granted) => {
-          if (granted && card.kind === "browser") ownedLeaseRef.current = card;
+          if (!granted || card.kind !== "browser") return granted;
+          // Granted after the pane closed or the person moved to another surface: hand it straight back.
+          if (!mountedRef.current || stageViewRef.current.pickedId !== card.id) {
+            cuaReleaseBrowserLease(card, leaseDepsRef.current.client, leaseDepsRef.current.onError);
+          } else {
+            ownedLeaseRef.current = card;
+          }
           return granted;
         });
       }}

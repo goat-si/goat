@@ -28,10 +28,12 @@ class FakeContents implements FullscreenGuestContentsLike {
   }
 }
 
+/** Carries BrowserWindow's OS fullscreen setters so a test sees they are never called. */
 class FakeWindow implements FullscreenWindowLike {
   destroyed = false;
-  fullScreen = false;
-  simpleFullScreen = false;
+  fullScreen = true;
+  simpleFullScreen = true;
+  readonly osFullscreenCalls: string[] = [];
   readonly webContents = new FakeContents();
   isDestroyed() {
     return this.destroyed;
@@ -40,12 +42,14 @@ class FakeWindow implements FullscreenWindowLike {
     return this.fullScreen;
   }
   setFullScreen(flag: boolean) {
+    this.osFullscreenCalls.push(`setFullScreen(${flag})`);
     this.fullScreen = flag;
   }
   isSimpleFullScreen() {
     return this.simpleFullScreen;
   }
   setSimpleFullScreen(flag: boolean) {
+    this.osFullscreenCalls.push(`setSimpleFullScreen(${flag})`);
     this.simpleFullScreen = flag;
   }
 }
@@ -62,7 +66,7 @@ describe("isGoatDeepLinkSchemeUrl", () => {
 });
 
 describe("createFullscreenExitController", () => {
-  it("leaves tracked guest HTML fullscreen, the page's fullscreen and the window's OS fullscreen", () => {
+  it("leaves tracked guest HTML fullscreen and the page's HTML fullscreen, never the window's OS fullscreen", () => {
     const controller = createFullscreenExitController();
     const win = new FakeWindow();
     const playing = new FakeContents();
@@ -72,16 +76,15 @@ describe("createFullscreenExitController", () => {
     controller.trackGuestWebContents(idle, win);
     assert.equal(playing.listeners.get("will-navigate")?.length, 1, "a guest is tracked once");
     playing.emit("enter-html-full-screen");
-    win.fullScreen = true;
-    win.simpleFullScreen = true;
 
     controller.exitAllFullscreen(win);
     assert.equal(playing.scripts.length, 1);
     assert.match(playing.scripts[0]!, /document\.exitFullscreen\(\)/u);
     assert.equal(idle.scripts.length, 0, "a guest that is not in fullscreen is left alone");
     assert.equal(win.webContents.scripts.length, 1);
-    assert.equal(win.fullScreen, false);
-    assert.equal(win.simpleFullScreen, false);
+    assert.deepEqual(win.osFullscreenCalls, [], "a deep link never takes the person's window out of OS fullscreen");
+    assert.equal(win.fullScreen, true);
+    assert.equal(win.simpleFullScreen, true);
 
     // A guest that left fullscreen, or was destroyed, is no longer touched.
     playing.emit("leave-html-full-screen");
@@ -93,34 +96,32 @@ describe("createFullscreenExitController", () => {
     assert.equal(idle.scripts.length, 0);
   });
 
-  it("leaves fullscreen when a guest navigates to a GOAT link, in either listener shape", () => {
+  it("leaves HTML fullscreen when a guest navigates to a GOAT link, in either listener shape", () => {
     const controller = createFullscreenExitController();
     const win = new FakeWindow();
     const guest = new FakeContents();
     controller.trackGuestWebContents(guest, win);
-    win.fullScreen = true;
 
     guest.emit("will-navigate", { preventDefault() {} }, "https://example.com/");
     assert.equal(guest.scripts.length, 0);
-    assert.equal(win.fullScreen, true);
+    assert.equal(win.webContents.scripts.length, 0);
 
     guest.emit("will-navigate", { preventDefault() {} }, "goat://threads/t-1");
     assert.equal(guest.scripts.length, 1);
-    assert.equal(win.fullScreen, false);
+    assert.equal(win.webContents.scripts.length, 1);
 
-    win.fullScreen = true;
     guest.emit("will-navigate", { url: "goat2://settings" });
     assert.equal(guest.scripts.length, 2);
-    assert.equal(win.fullScreen, false);
+    assert.equal(win.webContents.scripts.length, 2);
+    assert.deepEqual(win.osFullscreenCalls, []);
   });
 
   it("never throws on destroyed or script-less contents and windows", () => {
     const controller = createFullscreenExitController();
     const win = new FakeWindow();
     win.destroyed = true;
-    win.fullScreen = true;
     controller.exitAllFullscreen(win);
-    assert.equal(win.fullScreen, true, "a destroyed window is not touched");
+    assert.equal(win.webContents.scripts.length, 0, "a destroyed window is not touched");
 
     const throwing = new FakeContents();
     throwing.executeJavaScript = () => {
@@ -130,13 +131,13 @@ describe("createFullscreenExitController", () => {
     controller.trackGuestWebContents(throwing, live);
     throwing.emit("enter-html-full-screen");
     assert.doesNotThrow(() => controller.exitAllFullscreen(live));
-    const plain: FullscreenWindowLike = { isDestroyed: () => false, isFullScreen: () => true, setFullScreen: () => undefined };
+    const plain: FullscreenWindowLike = { isDestroyed: () => false };
     assert.doesNotThrow(() => controller.exitAllFullscreen(plain));
   });
 });
 
 describe("goat:// fullscreen exit wiring", () => {
-  it("main.ts tracks every browser guest and every deep-link entry leaves fullscreen before it decides anything", () => {
+  it("main.ts tracks every browser guest; incoming GOAT links and accepted app links leave HTML fullscreen, the dock path does not", () => {
     const main = readFileSync(new URL("../main.ts", import.meta.url), "utf8");
     assert.match(main, /trackGuestFullscreen: \(guest\) => fullscreenExit\.trackGuestWebContents\(guest, win\)/u);
     assert.match(main, /exitFullscreen: \(target\) => fullscreenExit\.exitAllFullscreen\(target\)/u);
@@ -150,11 +151,17 @@ describe("goat:// fullscreen exit wiring", () => {
     assert.match(openIncoming, /focusThread\(openKey, b\.exitFullscreen\)/u);
     // goat:// classifies as null, so the exit must come before the classification and its early return.
     assert.ok(openIncoming.indexOf("isGoatDeepLinkSchemeUrl(url)) b.exitFullscreen(") < openIncoming.indexOf("classifyIncomingDeepLink("));
-    for (const name of ["deliverDeepLink", "openAppLink"]) {
-      const fn = body(name);
-      const exit = fn.indexOf("b.exitFullscreen(b.mainWindow())");
-      assert.ok(exit >= 0 && (fn.indexOf("return") < 0 || exit < fn.indexOf("return")), name + " leaves fullscreen first");
-    }
+    // A rejected app link changes nothing: the exit comes after the isAppUrl guard.
+    const openApp = body("openAppLink");
+    const guard = openApp.indexOf("!b.isAppUrl(url)) return false;");
+    assert.ok(guard >= 0 && openApp.indexOf("b.exitFullscreen(b.mainWindow())") > guard, "openAppLink exits only after its guard");
+    // deliverDeepLink also serves the popout dock path (closeThreadPopout), which must leave fullscreen alone.
+    assert.equal(body("deliverDeepLink").includes("exitFullscreen"), false);
+    const close = handlers.slice(handlers.indexOf("const closeThreadPopout = "), handlers.indexOf("return { closed };"));
+    assert.equal(close.includes("exitFullscreen"), false);
+    // No module of this feature ever leaves OS fullscreen.
+    const leaf = readFileSync(new URL("./fullscreenExit.ts", import.meta.url), "utf8");
+    assert.doesNotMatch(leaf + handlers, /setFullScreen\(false\)|setSimpleFullScreen\(/u);
   });
 
   it("stays a pure ASCII leaf with no imports, so it can live in the boot chunk", () => {

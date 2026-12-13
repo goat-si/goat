@@ -433,6 +433,10 @@ it("keeps a tab the person clicked, even after it stops, until Resume", async ()
   expect(selectedTab()).toBe("tab-b.example");
 });
 
+const tabControl = (tabId: string, controller: string, generation: number) =>
+  act(async () => { for (const cb of controlListeners) cb({ threadId: "t1", surface: "browser", tabId, controller, canOperate: true, generation } as Control); });
+const releasedTabs = (client: ReturnType<typeof makeClient>) => client.liveViewReleaseControl.mock.calls.map((call) => (call[0] as { tabId?: string }).tabId);
+
 it("hands back only the lease this pane took, on switching away, and never twice on exit and unmount", async () => {
   const client = makeClient(() => Promise.resolve({ ok: true }));
   s.client = client;
@@ -441,18 +445,20 @@ it("hands back only the lease this pane took, on switching away, and never twice
   await render();
   await press();
   expect(client.liveViewTakeControl).toHaveBeenCalledWith({ threadId: "t1", surface: "browser", tabId: "tab-a" });
+  await tabControl("tab-a", "you", 1);
   await act(async () => tabNamed("tab-b.example").click());
-  expect(client.liveViewReleaseControl).toHaveBeenCalledTimes(1);
-  expect(client.liveViewReleaseControl).toHaveBeenCalledWith({ threadId: "t1", surface: "browser", tabId: "tab-a" });
+  expect(releasedTabs(client)).toEqual(["tab-a"]);
+  await tabControl("tab-a", "none", 2);
   // Switching or exiting without a lease of its own sends no release.
   await act(async () => tabNamed("tab-a.example").click());
   await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
-  expect(client.liveViewReleaseControl).toHaveBeenCalledTimes(1);
+  expect(releasedTabs(client)).toEqual(["tab-a"]);
   // A lease taken and then left by exit is handed back once, not again on unmount.
   await press();
+  await tabControl("tab-a", "you", 3);
   await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
   act(() => root.render(<div />));
-  expect(client.liveViewReleaseControl).toHaveBeenCalledTimes(2);
+  expect(releasedTabs(client)).toEqual(["tab-a", "tab-a"]);
 });
 
 it("hands a held tab back on unmount", async () => {
@@ -462,9 +468,51 @@ it("hands a held tab back on unmount", async () => {
   s.cards = [tabCard("tab-a", "working")];
   await render();
   await press();
+  await tabControl("tab-a", "you", 1);
   act(() => root.render(<div />));
   expect(client.liveViewReleaseControl).toHaveBeenCalledTimes(1);
   expect(client.liveViewReleaseControl).toHaveBeenCalledWith({ threadId: "t1", surface: "browser", tabId: "tab-a" });
+});
+
+it("forgets a lease the host already took back: no release for a tab nobody holds", async () => {
+  const client = makeClient(() => Promise.resolve({ ok: true }));
+  s.client = client;
+  setPanel(false, "tab-a", []);
+  s.cards = [tabCard("tab-a", "working"), tabCard("tab-b", "working")];
+  await render();
+  await press();
+  await tabControl("tab-a", "you", 1);
+  await tabControl("tab-a", "agent", 2);
+  await act(async () => tabNamed("tab-b.example").click());
+  await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
+  act(() => root.render(<div />));
+  expect(client.liveViewReleaseControl).not.toHaveBeenCalled();
+});
+
+it("hands a late-granted lease straight back when the person moved on or the pane closed", async () => {
+  let grant: (value: unknown) => void = () => {};
+  const client = makeClient(() => new Promise((resolve) => { grant = resolve; }));
+  s.client = client;
+  setPanel(false, "tab-a", []);
+  s.cards = [tabCard("tab-a", "working"), tabCard("tab-b", "working")];
+  await render();
+  await press();
+  await act(async () => tabNamed("tab-b.example").click());
+  expect(client.liveViewReleaseControl).not.toHaveBeenCalled();
+  await act(async () => { grant({ ok: true }); });
+  expect(releasedTabs(client)).toEqual(["tab-a"]);
+  // Exit afterwards sends nothing more: the pane never stored that lease.
+  await act(async () => q<HTMLButtonElement>("[data-stage-exit]")?.click());
+  expect(releasedTabs(client)).toEqual(["tab-a"]);
+
+  act(() => root.render(<div />));
+  usePreviewSessionStack.setState({ stage: { t1: true } });
+  s.cards = [tabCard("tab-b", "working")];
+  await render();
+  await press();
+  act(() => root.render(<div />));
+  await act(async () => { grant({ ok: true }); });
+  expect(releasedTabs(client)).toEqual(["tab-a", "tab-b"]);
 });
 
 it("shows the stage's tab in the open right panel on exit, and never opens a closed panel", async () => {

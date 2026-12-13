@@ -253,3 +253,41 @@ describe("downloads: data: URI guard (Part 4-2 2.9d)", () => {
     ]);
   });
 });
+
+describe("downloads: data: size and cancel failure (C-Gate #1)", () => {
+  it("counts a plain data: payload in percent-decoded UTF-8 bytes, not string length", () => {
+    expect(classifyDataUriDownload("data:,%E2%82%AC", "a.txt", undefined, 3)).toBe("ok");
+    expect(classifyDataUriDownload("data:,%E2%82%AC%", "a.txt", undefined, 3)).toBe("interrupted");
+    expect(classifyDataUriDownload("data:,\u20AC\u20AC", "a.txt", undefined, 5)).toBe("interrupted");
+    expect(classifyDataUriDownload("data:,\u20AC\u20AC", "a.txt", undefined, 6)).toBe("ok");
+    expect(classifyDataUriDownload("data:,\u{1F600}", "a.txt", undefined, 3)).toBe("interrupted");
+    expect(classifyDataUriDownload("data:,%zz", "a.txt", undefined, 3)).toBe("ok");
+  });
+
+  it("never hands Chrome the original name back when every cancel fails", async () => {
+    const flush = async () => {
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    };
+    const h = createDownloadsHarness(true);
+    h.cancelSpy.mockImplementation(async () => {
+      throw new Error("Download must be in progress");
+    });
+    await h.mgr.armDownloadGuard(10, "s1", 30_000);
+    const listener = [...h.filenameListeners][0];
+    const suggest = vi.fn();
+    expect(listener?.({ id: 401, url: "https://example.com/x", filename: "Setup.EXE", totalBytes: 10 }, suggest)).toBe(true);
+    await flush();
+    expect(suggest).toHaveBeenCalledTimes(1);
+    expect(suggest).toHaveBeenCalledWith({ filename: "goat-downloads/s1/blocked-download-401.blocked", conflictAction: "uniquify" });
+    expect(h.cancelSpy).toHaveBeenCalledTimes(4);
+
+    // A cancel that works on a retry settles the name with no suggestion, as before.
+    h.cancelSpy.mockReset();
+    h.cancelSpy.mockRejectedValueOnce(new Error("busy")).mockResolvedValue(undefined);
+    const retried = vi.fn();
+    listener?.({ id: 402, url: "data:text/html,x", filename: "page.html", totalBytes: 1 }, retried);
+    await flush();
+    expect(retried).toHaveBeenCalledWith();
+    expect(h.cancelSpy).toHaveBeenCalledTimes(2);
+  });
+});

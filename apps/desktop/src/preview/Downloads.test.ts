@@ -707,3 +707,40 @@ describe("data: URI downloads (Part 4-2 2.9d)", () => {
     }
   });
 });
+
+describe("auto-save program guard and data: byte counting (C-Gate #1)", () => {
+  it("refuses programs on every agent auto-save, a preset save path included, and never .bin", () => {
+    for (const name of ["tool.JS", "run.mjs", "x.cjs", "a.bash", "a.zsh", "go.command", "t.tool", "l.lnk", "h.hta", "s.ps1", "v.vbs", "s.scr", "j.jar", "a.apk", "r.reg", "c.cpl", "p.pif", "x.com", "app.desktop", "App.AppImage", "Setup.EXE"]) {
+      assert.equal(isBlockedAutoSaveExecutable(name), true, name);
+    }
+    for (const name of ["burst.bin", "stream.bin", "report.csv", "page.html"]) assert.equal(isBlockedAutoSaveExecutable(name), false, name);
+
+    const manager = createBrowserDownloadManager({ isAgentOrBackground: (wc) => wc.id === 700 });
+    const session = makeFakeDownloadSession();
+    manager.installOnSession(session);
+    const agentPreset = makeFakeDownloadItem({ url: "https://example.com/t", filename: "tool.js", initialSavePath: "/tmp/agent/tool.js" });
+    session.emitWillDownload(agentPreset, { id: 700 });
+    assert.equal(agentPreset.cancelCalls, 1);
+    const renamed = makeFakeDownloadItem({ url: "https://example.com/t", filename: "notes.txt", initialSavePath: "/tmp/agent/notes.AppImage" });
+    session.emitWillDownload(renamed, { id: 700 });
+    assert.equal(renamed.cancelCalls, 1, "the preset path's own name is checked too");
+    const agentBin = makeFakeDownloadItem({ url: "https://example.com/b", filename: "preset.bin", initialSavePath: "/tmp/agent/preset.bin" });
+    session.emitWillDownload(agentBin, { id: 700 });
+    assert.equal(agentBin.cancelCalls, 0);
+    const personPreset = makeFakeDownloadItem({ url: "https://example.com/t", filename: "tool.js", initialSavePath: "/home/me/tool.js" });
+    session.emitWillDownload(personPreset, { id: 701 });
+    assert.equal(personPreset.cancelCalls, 0, "a person's own download keeps its choice");
+  });
+
+  it("counts a plain data: payload in percent-decoded UTF-8 bytes, not string length", () => {
+    const size = (url: string, max: number) => {
+      const verdict = validateDataUriDownload(url, "a.txt", "", max);
+      return verdict.ok ? verdict.decodedBytes : verdict.reason;
+    };
+    assert.equal(size("data:,%E2%82%AC", 10), 3);
+    assert.equal(size("data:,\u20AC\u20AC", 10), 6);
+    assert.equal(size("data:,\u20AC\u20AC", 5), "data_uri_too_large");
+    assert.equal(size("data:,\u{1F600}a", 10), 5);
+    assert.equal(size("data:,%zz%4", 10), 5, "a % without two hex digits is a plain character");
+  });
+});

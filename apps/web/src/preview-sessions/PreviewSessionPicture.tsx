@@ -27,7 +27,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { sanitizeMediaUrl } from "../timeline/assetUrl.ts";
 import { AppPictureAgentCursor } from "./AppPictureAgentCursor.tsx";
 import { RemoteBrowserImeSink } from "../browser/RemoteBrowserImeSink.tsx";
-import { createLiveImeGuard, resetLiveImeGuard, suppressLiveImeKey } from "../browser/remoteBrowserInput.ts";
+import { createLiveImeGuard, liveKeyTypesText, resetLiveImeGuard, suppressLiveImeKey } from "../browser/remoteBrowserInput.ts";
 import {
   clearPreviewCardDisconnected,
   clearPreviewCardPrivate,
@@ -489,11 +489,12 @@ export function PreviewSessionPicture({
     const dispatchKey = (action: "down" | "up", keyEvent: ReactKeyboardEvent<HTMLDivElement>) => {
       if (!inLiveControl) return;
       if (suppressLiveImeKey(imeGuard, action, keyEvent, keyEvent.timeStamp)) return;
-      // Let native paste fire `onPaste` so pasted text/Unicode routes via `LiveViewInputEvent::Text` (desktop and browser).
+      // Let native paste fire `onPaste` so pasted text/Unicode routes via `LiveViewInputEvent::Text` (desktop and browser;
+      // on the desktop also Cmd/Ctrl+Shift+V).
       if (
         (keyEvent.metaKey || keyEvent.ctrlKey) &&
         !keyEvent.altKey &&
-        !keyEvent.shiftKey &&
+        (surface === "desktop" || !keyEvent.shiftKey) &&
         keyEvent.key.toLowerCase() === "v"
       ) {
         return;
@@ -509,8 +510,8 @@ export function PreviewSessionPicture({
         }
         return;
       }
-      // A Cmd/Ctrl/Alt chord is a shortcut, not a typed character: it carries no text.
-      const typed = action === "down" && keyEvent.key.length === 1 && !keyEvent.metaKey && !keyEvent.ctrlKey && !keyEvent.altKey;
+      // Cmd and Ctrl chords are shortcuts and carry no text; Option and AltGr (Ctrl+Alt) characters are typed.
+      const typed = liveKeyTypesText(action, keyEvent);
       sendLiveInput({
         type: "key",
         action,

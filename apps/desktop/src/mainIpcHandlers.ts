@@ -56,7 +56,7 @@ export interface MainIpcBindings {
   /** P15: how main builds its windows, for the thread popouts (window/threadPopouts.ts). */
   readonly threadPopoutWindow: ThreadPopoutWindowOptions;
   readonly reveal: (win: Electron.BrowserWindow) => void;
-  /** Part 4-2 2.9c: leaves every tab's HTML fullscreen and the window's own fullscreen (window/fullscreenExit.ts). */
+  /** Part 4-2 2.9c: leaves every tab's and the window page's HTML fullscreen; OS fullscreen stays (window/fullscreenExit.ts). */
   readonly exitFullscreen: (win: Electron.BrowserWindow | undefined) => void;
   readonly subsystemsInstalled: () => boolean;
   readonly applicationUrl: string;
@@ -449,8 +449,6 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   /** A thread or settings link for the main window's page; queued until that page listens (a cold start included). */
   function deliverDeepLink(link: DesktopRendererDeepLink): void {
-    // Part 4-2 2.9c: a GOAT link comes to the front, never behind a tab or window in fullscreen.
-    b.exitFullscreen(b.mainWindow());
     const existingWin = b.mainWindow();
     const win = existingWin ?? (b.subsystemsInstalled() ? b.createWindow() : undefined);
     // Only reveal an already-created window that has painted; a fresh cold-start window reveals on ready-to-show.
@@ -484,8 +482,9 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
 
   /** v1 DesktopClerk resumeProviderAuth pattern: a link to the app's own origin opens in the main window. */
   function openAppLink(url: string | undefined): boolean {
-    b.exitFullscreen(b.mainWindow());
     if (url === undefined || !b.isAppUrl(url)) return false;
+    // Part 4-2 2.9c: an accepted app link is never shown behind a page in HTML fullscreen.
+    b.exitFullscreen(b.mainWindow());
     const win = b.mainWindow();
     if (win === undefined || !b.windowLoader().isLoaded(win)) {
       b.windowLoader().setPendingUrl(url);
@@ -498,7 +497,8 @@ export function createMainIpcHandlers(b: MainIpcBindings) {
   }
 
   function openIncomingUrl(url: string | undefined): boolean {
-    // Part 4-2 2.9c: every GOAT link leaves fullscreen first, goat:// too (GOAT 1's, which this app never takes).
+    // Part 4-2 2.9c: every GOAT link leaves HTML fullscreen first, goat:// too (GOAT 1's, which this app never takes);
+    // the popout dock path (closeThreadPopout) delivers its link without it.
     if (isGoatDeepLinkSchemeUrl(url)) b.exitFullscreen(b.mainWindow());
     const classified = classifyIncomingDeepLink(url, b.applicationUrl);
     // #5665: every received link is logged (scheme, host and decision only), so "nothing happened" can be diagnosed.

@@ -31,8 +31,11 @@ const DANGEROUS_DATA_URI_MIME_TYPES: ReadonlySet<string> = new Set([
 const DANGEROUS_DATA_URI_EXTENSIONS: ReadonlySet<string> = new Set([
   ".exe", ".msi", ".dmg", ".pkg", ".app", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".mjs", ".cjs",
   ".jse", ".scr", ".jar", ".apk", ".hta", ".com", ".pif", ".cpl", ".reg", ".lnk", ".command", ".tool", ".workflow",
+  ".desktop", ".appimage",
   ".html", ".htm", ".xhtml", ".svg", ".svgz", ".mhtml", ".mht",
 ]);
+/** How often a blocked download's cancel is tried before the guard falls back to an inert file name. */
+const BLOCKED_CANCEL_ATTEMPTS = 3;
 
 export const BLOCKED_EXECUTABLE_EXTENSIONS: ReadonlySet<string> = new Set([
   ".exe",
@@ -97,6 +100,31 @@ const isDangerousMimeType = (raw: string): boolean => {
   return DANGEROUS_DATA_URI_MIME_TYPES.has(mime) || mime.includes("javascript") || mime.includes("ecmascript");
 };
 
+const isHexDigit = (code: number): boolean =>
+  (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
+
+/**
+ * Bytes of a percent-encoded data: payload once decoded, in one pass that stops once it passes limit: each %XX is one
+ * byte, every other character its UTF-8 length (a surrogate pair 4, a lone surrogate 3 as U+FFFD).
+ */
+function percentDecodedUtf8Bytes(text: string, start: number, limit: number): number {
+  let bytes = 0;
+  for (let i = start; i < text.length && bytes <= limit; ) {
+    const code = text.charCodeAt(i);
+    if (code === 0x25 && i + 2 < text.length && isHexDigit(text.charCodeAt(i + 1)) && isHexDigit(text.charCodeAt(i + 2))) {
+      bytes += 1;
+      i += 3;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      i += 2;
+    } else {
+      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : 3;
+      i += 1;
+    }
+  }
+  return bytes;
+}
+
 /**
  * Fail-closed verdict on a data: URI download (RFC 2397): "ok", "blocked_executable" for an active document or program
  * (header media type, Chrome's reported type, or the saved name's casefolded extension), "interrupted" for a malformed
@@ -119,10 +147,12 @@ export function classifyDataUriDownload(
   const declared = (params[0] ?? "").toLowerCase();
   if (declared.length > 0 && !MIME_TOKEN_RE.test(declared)) return "interrupted";
   const payloadLength = url.length - comma - 1;
-  let decodedBytes = payloadLength;
+  let decodedBytes: number;
   if (base64) {
     if (payloadLength % 4 !== 0) return "interrupted";
     decodedBytes = (payloadLength / 4) * 3 - (url.endsWith("==") ? 2 : url.endsWith("=") ? 1 : 0);
+  } else {
+    decodedBytes = percentDecodedUtf8Bytes(url, comma + 1, maxBytes);
   }
   if (decodedBytes > maxBytes) return "interrupted";
   if (base64 && !BASE64_PAYLOAD_RE.test(url.slice(comma + 1))) return "interrupted";
@@ -134,6 +164,11 @@ export function classifyDataUriDownload(
 
 export function buildIsolatedDownloadPath(sessionSlug: string, rawFilename: string): string {
   return `goat-downloads/${sanitizeSessionSlug(sessionSlug)}/${sanitizeDownloadFilename(rawFilename)}`;
+}
+
+/** The name a blocked download gets when Chrome refused every cancel: isolated, and with no extension that runs. */
+function buildInertDownloadPath(sessionSlug: string, downloadId: number): string {
+  return `goat-downloads/${sanitizeSessionSlug(sessionSlug)}/blocked-download-${downloadId}.blocked`;
 }
 
 export type FilenameListener = (
@@ -320,13 +355,17 @@ export class DownloadGuardManager {
     const dataVerdict = /^\s*data:/iu.test(item.url) ? classifyDataUriDownload(item.url.trimStart(), item.filename, item.mime) : "ok";
     if (dataVerdict !== "ok" || isBlockedExecutableFilename(item.filename)) {
       const safeName = sanitizeDownloadFilename(item.filename);
-      // Return `true` so Chrome waits for `cancelDownload` to finish before finalizing filename.
-      void this.api
-        .cancelDownload(item.id)
-        .catch(() => {})
-        .finally(() => {
+      // Return `true` so Chrome waits for the cancel before it settles the file name. A cancel that keeps failing never
+      // hands Chrome the original name back: the file gets an inert name in the isolated session folder, and the
+      // download, running by then, is cancelled once more.
+      void this.cancelBlockedDownload(item.id).then((cancelled) => {
+        if (cancelled) {
           suggest();
-        });
+          return;
+        }
+        suggest({ filename: buildInertDownloadPath(active.sessionSlug, item.id), conflictAction: "uniquify" });
+        void this.api.cancelDownload(item.id).catch(() => {});
+      });
       this.emitDownloadEvent({
         v: PROTOCOL_VERSION,
         t: "download.event",
@@ -393,6 +432,19 @@ export class DownloadGuardManager {
       ...(totalBytes !== undefined && totalBytes >= 0 ? { totalBytes } : {}),
     });
     this.detachListenersIfIdle();
+  }
+
+  /** Tries chrome.downloads.cancel a few times; true once one attempt succeeded. */
+  private async cancelBlockedDownload(downloadId: number): Promise<boolean> {
+    for (let attempt = 0; attempt < BLOCKED_CANCEL_ATTEMPTS; attempt += 1) {
+      try {
+        await this.api.cancelDownload(downloadId);
+        return true;
+      } catch {
+        // reason: a failed cancel is retried, then the caller falls back to an inert file name.
+      }
+    }
+    return false;
   }
 
   private selectLatestActiveWindow(): ActiveGuardWindow | undefined {

@@ -14,6 +14,8 @@ struct FakeRunner {
     installed: bool,
     script: Script,
     calls: Mutex<Vec<Vec<String>>>,
+    /// When set, each call waits for a permit before it answers.
+    gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl FakeRunner {
@@ -22,6 +24,15 @@ impl FakeRunner {
             installed: true,
             script,
             calls: Mutex::new(Vec::new()),
+            gate: None,
+        })
+    }
+    fn gated(script: Script, gate: Arc<tokio::sync::Semaphore>) -> Arc<Self> {
+        Arc::new(Self {
+            installed: true,
+            script,
+            calls: Mutex::new(Vec::new()),
+            gate: Some(gate),
         })
     }
     fn missing() -> Arc<Self> {
@@ -29,6 +40,7 @@ impl FakeRunner {
             installed: false,
             script: Box::new(|_| panic!("nothing runs when the CLI is missing")),
             calls: Mutex::new(Vec::new()),
+            gate: None,
         })
     }
     fn calls(&self) -> Vec<Vec<String>> {
@@ -53,6 +65,9 @@ impl WrappedCliRunner for FakeRunner {
     ) -> Result<CliOutput, CliRunError> {
         assert_eq!(program, Path::new("/fake/bin/ego"));
         self.calls.lock().unwrap().push(args.to_vec());
+        if let Some(gate) = &self.gate {
+            let _permit = gate.acquire().await.unwrap();
+        }
         (self.script)(args)
     }
 }
@@ -555,10 +570,17 @@ fn arguments_and_urls_are_validated() {
         "https://u@a.example/",
         "https://a.example/ x",
         "-x",
-        "localhost",
+        "chrome://settings/",
+        "file:///etc/passwd",
+        "https://vault.bitwarden.com/",
+        "https://0x7f.0.0.1/",
     ] {
         assert_eq!(cli_url(bad), None, "{bad}");
     }
+    assert_eq!(
+        cli_url("localhost:3000").as_deref(),
+        Some("http://localhost:3000/")
+    );
     assert_eq!(build_args("info", Some("-t"), None), None);
     assert_eq!(build_args("open", None, Some("-x")), None);
     assert!(engine_tab_id_ok("tab_1:2") && !engine_tab_id_ok(".t") && !engine_tab_id_ok("t 1"));
@@ -650,4 +672,127 @@ async fn a_process_that_never_finishes_times_out() {
     let deadline = Instant::now() + Duration::from_secs(2);
     let out = collect_output(reader, &b""[..], async { Ok(true) }, deadline).await;
     assert_eq!(out, Err(CliRunError::Timeout));
+}
+
+#[tokio::test]
+async fn every_result_must_report_a_plain_allowed_page_or_the_tab_is_closed() {
+    // back onto a file page, a status with no url, a reload onto a browser page, a read onto a
+    // tier A vault: each closes and forgets the tab and returns no title or text.
+    let cases: [(&str, Value, ScreenTabRefusalReason); 4] = [
+        (
+            "history",
+            json!({"ok": true, "url": "file:///etc/passwd", "title": "T", "moved": true}),
+            ScreenTabRefusalReason::RestrictedUrl,
+        ),
+        (
+            "status",
+            json!({"ok": true, "title": "T"}),
+            ScreenTabRefusalReason::RestrictedUrl,
+        ),
+        (
+            "reload",
+            json!({"ok": true, "url": "chrome://settings/", "title": "T"}),
+            ScreenTabRefusalReason::RestrictedUrl,
+        ),
+        (
+            "read_page",
+            json!({"ok": true, "url": "https://vault.bitwarden.com/", "text": "secret"}),
+            ScreenTabRefusalReason::RestrictedUrl,
+        ),
+    ];
+    for (op, reply, reason) in cases {
+        let landed = reply.clone();
+        let runner = FakeRunner::new(Box::new(move |args| match args[0].as_str() {
+            "open" | "close" => healthy(args),
+            _ => answer(landed.clone()),
+        }));
+        let engine = engine_with(runner.clone());
+        let tab = open_tab(&engine).await;
+        let extra = if op == "history" {
+            json!({"direction": "back"})
+        } else {
+            json!({})
+        };
+        let sent = engine.send(&key(), on_tab(op, &tab, extra), soon()).await;
+        assert_eq!(refusal(&sent), Some(reason), "{op}: {sent:?}");
+        assert_eq!(
+            runner.verbs().last().map(String::as_str),
+            Some("close"),
+            "{op}"
+        );
+        assert!(engine.tabs().is_empty(), "{op}: forgotten");
+    }
+}
+
+#[tokio::test]
+async fn page_text_reaches_the_agent_only_from_read_page() {
+    let runner = FakeRunner::new(Box::new(|args| match args[0].as_str() {
+        "open" => healthy(args),
+        _ => answer(
+            json!({"ok": true, "url": "https://example.com/", "title": "T", "text": "body", "moved": true}),
+        ),
+    }));
+    let engine = engine_with(runner);
+    let tab = open_tab(&engine).await;
+    for (op, extra) in [
+        ("reload", json!({})),
+        ("history", json!({"direction": "forward"})),
+        ("status", json!({})),
+    ] {
+        let value = ok_value(engine.send(&key(), on_tab(op, &tab, extra), soon()).await);
+        assert!(value.get("text").is_none(), "{op}: {value}");
+        assert_eq!(value["title"], "T");
+    }
+    let value = ok_value(
+        engine
+            .send(&key(), on_tab("read_page", &tab, json!({})), soon())
+            .await,
+    );
+    assert_eq!(value["text"], "body");
+}
+
+#[tokio::test]
+async fn concurrent_opens_never_pass_the_tab_cap() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let runner = FakeRunner::gated(Box::new(healthy), gate.clone());
+    let mut engine = engine_with(runner.clone());
+    engine.max_tabs = 2;
+    let release = async {
+        // Every open below is polled (and holds or is refused a slot) before any CLI answers.
+        tokio::task::yield_now().await;
+        gate.add_permits(16);
+    };
+    let thread = key();
+    let (a, b, c, ()) = tokio::join!(
+        engine.send(&thread, open("https://example.com/"), soon()),
+        engine.send(&thread, open("https://example.com/"), soon()),
+        engine.send(&thread, open("https://example.com/"), soon()),
+        release,
+    );
+    let limited = [&a, &b, &c]
+        .iter()
+        .filter(|s| refusal(s) == Some(ScreenTabRefusalReason::TabLimit))
+        .count();
+    assert_eq!(limited, 1, "{a:?} {b:?} {c:?}");
+    assert_eq!(engine.tabs().len(), 2);
+    assert_eq!(runner.verbs(), ["open", "open"]);
+    assert_eq!(engine.opening.load(Ordering::SeqCst), 0, "slots released");
+    let full = engine
+        .send(&key(), open("https://example.com/"), soon())
+        .await;
+    assert_eq!(refusal(&full), Some(ScreenTabRefusalReason::TabLimit));
+}
+
+#[tokio::test]
+async fn a_failed_open_releases_its_slot() {
+    let runner = FakeRunner::new(Box::new(|_| Err(CliRunError::SpawnFailed)));
+    let mut engine = engine_with(runner);
+    engine.max_tabs = 1;
+    for _ in 0..3 {
+        let sent = engine
+            .send(&key(), open("https://example.com/"), soon())
+            .await;
+        assert_eq!(refusal(&sent), Some(ScreenTabRefusalReason::Unavailable));
+    }
+    assert_eq!(engine.opening.load(Ordering::SeqCst), 0);
 }

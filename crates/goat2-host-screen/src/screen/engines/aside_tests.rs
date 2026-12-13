@@ -663,3 +663,71 @@ async fn returned_page_fields_are_redacted() {
     let url = value.as_value()["url"].as_str().unwrap().to_owned();
     assert!(!url.contains("abc") && url.contains("q=1"), "{url}");
 }
+
+/// Like [healthy], but status lands on a browser settings page and reload reports no url.
+fn lands_on_restricted(params: &Value) -> Option<Value> {
+    let code = code(params);
+    if code.contains("tab.reload") {
+        return result(params, json!({"title": "No url"}));
+    }
+    if code.contains("openTab") || code.contains("closeTab") || code.contains("ASIDE_READY") {
+        return healthy(params);
+    }
+    result(
+        params,
+        json!({"url": "chrome://settings/passwords", "title": "Passwords"}),
+    )
+}
+
+#[tokio::test]
+async fn a_tab_on_a_browser_internal_page_or_without_a_url_is_closed() {
+    for op in ["status", "reload"] {
+        let (engine, _) = make_engine(serving(lands_on_restricted));
+        let tab = open_tab(&engine).await;
+        let sent = engine
+            .send(&key(), on_tab(op, &tab, json!({})), soon())
+            .await;
+        assert_eq!(
+            refusal(&sent),
+            Some(&ScreenTabRefusalReason::RestrictedUrl),
+            "{op}: {sent:?}"
+        );
+        assert!(engine.tabs().is_empty(), "{op}: forgotten");
+    }
+}
+
+#[tokio::test]
+async fn open_and_navigate_refuse_urls_outside_the_agent_url_rule_without_a_call() {
+    let (engine, launcher) = make_engine(serving(healthy));
+    let tab = open_tab(&engine).await;
+    let before = launcher.calls();
+    let mut checked = 0;
+    for url in [
+        "chrome://settings/",
+        "file:///etc/passwd",
+        "https://vault.bitwarden.com/",
+        "https://0x7f.0.0.1/",
+    ] {
+        let Some(relay) = ScreenRelayUrl::new(url) else {
+            continue;
+        };
+        checked += 1;
+        let sent = engine
+            .send(&key(), ScreenTabRequest::Open { url: relay }, soon())
+            .await;
+        assert_eq!(
+            refusal(&sent),
+            Some(&ScreenTabRefusalReason::RestrictedUrl),
+            "{url}"
+        );
+        let nav = on_tab("navigate", &tab, json!({"url": url}));
+        let sent = engine.send(&key(), nav, soon()).await;
+        assert_eq!(
+            refusal(&sent),
+            Some(&ScreenTabRefusalReason::RestrictedUrl),
+            "{url}"
+        );
+    }
+    assert!(checked > 0);
+    assert_eq!(launcher.calls(), before, "nothing ran");
+}

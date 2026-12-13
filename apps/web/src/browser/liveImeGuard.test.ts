@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   LIVE_IME_POST_COMMIT_WINDOW_MS,
   beginLiveImeComposition,
+  buildLiveKeyInputEvent,
   createLiveImeGuard,
   endLiveImeComposition,
   ignoreLiveImeInput,
+  liveKeyTypesText,
   resetLiveImeGuard,
   suppressLiveImeKey,
 } from "./remoteBrowserInput";
@@ -78,5 +80,37 @@ describe("LiveImeGuard", () => {
     resetLiveImeGuard(guard);
     expect(guard).toEqual(createLiveImeGuard());
     expect(suppressLiveImeKey(guard, "up", key("a", "KeyA"), 1)).toBe(false);
+  });
+});
+
+describe("LiveImeGuard commit fallback and typed text", () => {
+  it("commits the sink's value when data is empty, unless Escape ended the composition", () => {
+    const guard = createLiveImeGuard();
+    beginLiveImeComposition(guard);
+    expect(endLiveImeComposition(guard, "", 0, "你好")).toBe("你好");
+    expect(guard.lastEndedWasCancel).toBe(false);
+    beginLiveImeComposition(guard);
+    expect(endLiveImeComposition(guard, null, 100, "")).toBeNull();
+    expect(guard.lastEndedWasCancel).toBe(true);
+    beginLiveImeComposition(guard);
+    expect(suppressLiveImeKey(guard, "down", key("Process", "Escape", { keyCode: 229 }), 200)).toBe(true);
+    expect(endLiveImeComposition(guard, "", 201, "하")).toBeNull();
+    expect(guard.lastEndedWasCancel).toBe(true);
+    // The next composition starts clean: its fallback commits again.
+    beginLiveImeComposition(guard);
+    expect(endLiveImeComposition(guard, undefined, 300, "한")).toBe("한");
+  });
+
+  it("keeps text on Option and AltGr characters, never on Cmd or Ctrl shortcuts", () => {
+    const press = (k: string, mods: Partial<Record<"metaKey" | "ctrlKey" | "altKey", boolean>>) => ({ key: k, metaKey: false, ctrlKey: false, altKey: false, ...mods });
+    expect(liveKeyTypesText("down", press("@", { ctrlKey: true, altKey: true }))).toBe(true);
+    expect(liveKeyTypesText("down", press("å", { altKey: true }))).toBe(true);
+    expect(liveKeyTypesText("down", press("a", { ctrlKey: true }))).toBe(false);
+    expect(liveKeyTypesText("down", press("a", { metaKey: true, altKey: true }))).toBe(false);
+    expect(liveKeyTypesText("up", press("a", {}))).toBe(false);
+    const base = { code: "Digit2", shiftKey: false };
+    expect(buildLiveKeyInputEvent("down", { ...base, key: "@", ctrlKey: true, altKey: true, metaKey: false })).toMatchObject({ text: "@" });
+    expect(buildLiveKeyInputEvent("down", { ...base, key: "å", code: "KeyA", ctrlKey: false, altKey: true, metaKey: false })).toMatchObject({ text: "å" });
+    expect(buildLiveKeyInputEvent("down", { ...base, key: "a", code: "KeyA", ctrlKey: true, altKey: false, metaKey: false })).not.toHaveProperty("text");
   });
 });

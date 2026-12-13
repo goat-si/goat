@@ -1,6 +1,8 @@
 // goat:// fullscreen exit (Part 4-2 2.9c). A deep link in one of the GOAT schemes means the person wants another GOAT
 // surface in front: a thread, Settings, or the GOAT 1 app the OS hands goat:// to. A page in HTML fullscreen inside a
-// browser tab, or a window in OS fullscreen, would keep covering it, so every fullscreen state is left first.
+// browser tab, or the app page itself, would keep covering it, so HTML fullscreen is left first. OS fullscreen is the
+// person's own window mode and stays: tabs run with disableHtmlFullscreenWindowResize, so a tab's HTML fullscreen never
+// puts the window into OS fullscreen (window/attachMainWindow.ts).
 // Pure leaf module (no imports, ASCII only): main.ts loads it in the boot chunk.
 
 /** The URL protocols GOAT apps answer: GOAT 1 (goat, goat-thread) and every GOAT 2 channel. */
@@ -30,20 +32,16 @@ export interface FullscreenGuestContentsLike extends FullscreenContentsLike {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
-/** The part of Electron's BrowserWindow this module uses. */
+/** The part of Electron's BrowserWindow this module uses: only its page, never its OS fullscreen state. */
 export interface FullscreenWindowLike {
   isDestroyed(): boolean;
-  isFullScreen(): boolean;
-  setFullScreen(flag: boolean): void;
-  isSimpleFullScreen?(): boolean;
-  setSimpleFullScreen?(flag: boolean): void;
   readonly webContents?: FullscreenContentsLike;
 }
 
 export interface FullscreenExitController {
-  /** Follows a guest's HTML fullscreen and leaves every fullscreen state when the guest navigates to a GOAT link. */
+  /** Follows a guest's HTML fullscreen and leaves HTML fullscreen when the guest navigates to a GOAT link. */
   trackGuestWebContents(guest: FullscreenGuestContentsLike, owner: FullscreenWindowLike): void;
-  /** Leaves HTML fullscreen in every tracked guest and in the window's page, then the window's OS fullscreen. */
+  /** Leaves HTML fullscreen in every tracked guest and in the window's page; the window's OS fullscreen is untouched. */
   exitAllFullscreen(win?: FullscreenWindowLike): void;
 }
 
@@ -56,11 +54,9 @@ function exitHtmlFullscreen(contents: FullscreenContentsLike | undefined): void 
   }
 }
 
-function exitWindowFullscreen(win: FullscreenWindowLike | undefined): void {
+function exitPageFullscreen(win: FullscreenWindowLike | undefined): void {
   if (win === undefined || win.isDestroyed()) return;
   exitHtmlFullscreen(win.webContents);
-  if (win.isFullScreen()) win.setFullScreen(false);
-  if (win.isSimpleFullScreen?.() === true) win.setSimpleFullScreen?.(false);
 }
 
 /** Electron passes (event, url); newer events and test fakes carry the url on the first argument. */
@@ -89,12 +85,12 @@ export function createFullscreenExitController(): FullscreenExitController {
       guest.on("will-navigate", (...args: unknown[]) => {
         if (!isGoatDeepLinkSchemeUrl(navigationUrl(args))) return;
         exitHtmlFullscreen(guest);
-        exitWindowFullscreen(owner);
+        exitPageFullscreen(owner);
       });
     },
     exitAllFullscreen(win) {
       exitGuests();
-      exitWindowFullscreen(win);
+      exitPageFullscreen(win);
     },
   };
 }

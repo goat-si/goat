@@ -39,10 +39,10 @@ function mount(guard: LiveImeGuard, keys: "send" | "bubble" = "send", inControl 
 const fire = (el: Element, event: Event) => act(() => { el.dispatchEvent(event); });
 const keyEvent = (type: string, key: string, code: string) => new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true });
 
-it("sends nothing for a cancelled composition even though the sink still holds the pre-edit", () => {
+it("sends nothing for a composition whose pre-edit was deleted, and takes the trailing Escape", () => {
   const { sent, sink } = mount(createLiveImeGuard());
   fire(sink, new CompositionEvent("compositionstart", { bubbles: true }));
-  sink.value = "하";
+  sink.value = "";
   fire(sink, new CompositionEvent("compositionend", { bubbles: true, data: "" }));
   expect(sink.value).toBe("");
   fire(sink, keyEvent("keydown", "Escape", "Escape"));
@@ -101,4 +101,27 @@ it("keeps one ref callback across renders, so a re-render mid-composition keeps 
   beginLiveImeComposition(guard);
   act(() => root.render(view("b")));
   expect(guard.composing).toBe(true);
+});
+
+it("commits what the sink holds when the input method leaves data empty (IBus, Fcitx, blur), and only once", () => {
+  const { sent, sink } = mount(createLiveImeGuard());
+  fire(sink, new CompositionEvent("compositionstart", { bubbles: true }));
+  sink.value = "你好";
+  fire(sink, new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+  expect(sink.value).toBe("");
+  fire(sink, new CompositionEvent("compositionstart", { bubbles: true }));
+  sink.value = "世界";
+  fire(sink, new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+  expect(sent).toEqual([{ type: "text", text: "你好" }, { type: "text", text: "世界" }]);
+});
+
+it("treats a composition Escape ended as a cancel even when the sink still holds the pre-edit", () => {
+  const { sent, sink } = mount(createLiveImeGuard());
+  fire(sink, new CompositionEvent("compositionstart", { bubbles: true }));
+  sink.value = "하";
+  fire(sink, new KeyboardEvent("keydown", { key: "Escape", code: "Escape", isComposing: true, bubbles: true, cancelable: true }));
+  fire(sink, new CompositionEvent("compositionend", { bubbles: true, data: "" }));
+  fire(sink, keyEvent("keyup", "Escape", "Escape"));
+  expect(sent).toEqual([]);
+  expect(sink.value).toBe("");
 });

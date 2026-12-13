@@ -82,7 +82,7 @@ export function RemoteBrowserImeSink({
           target.value = "";
           return;
         }
-        const committed = endLiveImeComposition(imeGuard, ev.data, ev.timeStamp);
+        const committed = endLiveImeComposition(imeGuard, ev.data, ev.timeStamp, target.value);
         target.value = "";
         if (committed) onInput({ type: "text", text: committed });
       }}

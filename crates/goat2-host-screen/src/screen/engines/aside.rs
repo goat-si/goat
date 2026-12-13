@@ -20,6 +20,7 @@ use super::port::ExternalTabEngine;
 use crate::direct_cdp::redact::{redact_observed_text, redact_url};
 use crate::screen::headless_browser::request_tab;
 use crate::screen::relay::TabSend;
+use crate::screen::tabs::agent_url;
 use async_trait::async_trait;
 use goat2_contracts::blocked_browser_hosts::url_is_blocked;
 use goat2_contracts::screen_relay::{
@@ -211,12 +212,9 @@ impl AsideEngine {
             .clone()
     }
 
-    /// Whether a script result reports a page no agent tab may stay on.
-    fn landed_blocked(&self, value: &Value) -> bool {
-        value
-            .get("url")
-            .and_then(Value::as_str)
-            .is_some_and(|url| blocked_by(&self.policy(), url))
+    /// Why a script result's page is one no agent tab may stay on (see [page_refusal]).
+    fn landed_refusal(&self, value: &Value) -> Option<ScreenTabRefusalReason> {
+        page_refusal(&self.policy(), value.get("url").and_then(Value::as_str))
     }
 
     /// Closes a tab the agent must not keep (best effort: the refusal stands either way).
@@ -407,10 +405,14 @@ impl AsideEngine {
         deadline: Instant,
     ) -> TabSend {
         if let ScreenTabRequest::Open { url } = &request {
-            if blocked_by(&self.policy(), url.as_str()) {
+            let Some(plain) = agent_page_url(url.as_str()) else {
+                return refused(ScreenTabRefusalReason::RestrictedUrl);
+            };
+            let policy = self.policy();
+            if blocked_by(&policy, &plain) || blocked_by(&policy, url.as_str()) {
                 return refused(ScreenTabRefusalReason::BlockedHost);
             }
-            return self.open(thread_key, url.as_str(), deadline).await;
+            return self.open(thread_key, &plain, deadline).await;
         }
         let Some(tab) = request_tab(&request) else {
             return refused(ScreenTabRefusalReason::UnsupportedOp);
@@ -430,10 +432,13 @@ impl AsideEngine {
         if !is_close && !policy.agent_access {
             return refused(ScreenTabRefusalReason::BlockedHost);
         }
-        if let ScreenTabRequest::Navigate { url, .. } = &request
-            && url_is_blocked(url.as_str(), &policy.blocked_browser_hosts)
-        {
-            return refused(ScreenTabRefusalReason::BlockedHost);
+        if let ScreenTabRequest::Navigate { url, .. } = &request {
+            let Some(plain) = agent_page_url(url.as_str()) else {
+                return refused(ScreenTabRefusalReason::RestrictedUrl);
+            };
+            if blocked_by(&policy, &plain) || blocked_by(&policy, url.as_str()) {
+                return refused(ScreenTabRefusalReason::BlockedHost);
+            }
         }
         let (body, effecting) = match &request {
             ScreenTabRequest::Navigate { url, .. } => (
@@ -473,10 +478,10 @@ impl AsideEngine {
             Ran::Value(mut value, _) => {
                 if is_close {
                     self.tabs().remove(&key);
-                } else if self.landed_blocked(&value) {
+                } else if let Some(reason) = self.landed_refusal(&value) {
                     self.close_quietly(&key.1, epoch, deadline).await;
                     self.tabs().remove(&key);
-                    return refused(ScreenTabRefusalReason::BlockedHost);
+                    return refused(reason);
                 }
                 if matches!(request, ScreenTabRequest::History { .. })
                     && value.get("moved") == Some(&Value::Bool(false))
@@ -521,9 +526,9 @@ impl AsideEngine {
         );
         match self.run(&body, deadline, None).await {
             Ran::Value(mut value, epoch) => {
-                if self.landed_blocked(&value) {
+                if let Some(reason) = self.landed_refusal(&value) {
                     self.close_quietly(&id, epoch, deadline).await;
-                    return refused(ScreenTabRefusalReason::BlockedHost);
+                    return refused(reason);
                 }
                 self.tabs()
                     .insert((thread_key.as_str().to_owned(), id), epoch);
@@ -653,6 +658,38 @@ pub(super) fn read_page_value(
 /// Whether `policy` keeps agent tabs off `url`: agent access is off, or its host is blocked.
 pub(super) fn blocked_by(policy: &ScreenBrowserPolicy, url: &str) -> bool {
     !policy.agent_access || url_is_blocked(url, &policy.blocked_browser_hosts)
+}
+
+/// The plain form of a URL an agent tab may load or stay on, or None. It is the host's agent URL
+/// rule (`screen::tabs::agent_url`: one plain form, no userinfo, no obfuscated or ambiguous host,
+/// tier A origins refused), narrowed to http(s) and `about:blank`, so file:, data:, javascript:,
+/// blob:, browser-internal and local preview pages are refused. http(s) answers the parser's form.
+pub(super) fn agent_page_url(raw: &str) -> Option<String> {
+    if agent_url::problem(raw).is_some() {
+        return None;
+    }
+    let plain = agent_url::normalized(raw);
+    if plain.eq_ignore_ascii_case("about:blank") {
+        return Some("about:blank".to_owned());
+    }
+    let parsed = url::Url::parse(&plain)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())?;
+    (!agent_url::is_tier_a(&plain)).then(|| parsed.as_str().to_owned())
+}
+
+/// Why a page an engine reports is one no agent tab may stay on: no URL, a URL outside
+/// [agent_page_url] (`restricted_url`), or agent access off / a blocked host (`blocked_host`).
+pub(super) fn page_refusal(
+    policy: &ScreenBrowserPolicy,
+    url: Option<&str>,
+) -> Option<ScreenTabRefusalReason> {
+    let Some(plain) = url.and_then(agent_page_url) else {
+        return Some(ScreenTabRefusalReason::RestrictedUrl);
+    };
+    let raw = url.unwrap_or_default();
+    (blocked_by(policy, &plain) || blocked_by(policy, raw))
+        .then_some(ScreenTabRefusalReason::BlockedHost)
 }
 
 /// Redacts an engine answer's `url`, `title` and `text` in place like every observed page, after

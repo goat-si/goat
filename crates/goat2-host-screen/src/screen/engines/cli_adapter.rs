@@ -23,9 +23,11 @@
 //!   launch per open, and a missing CLI reads `not_installed`;
 //! - every argument is checked before the spawn: no NUL or control characters, a bounded length,
 //!   and no positional value (URL, tab id) that could read as a flag;
-//! - a URL must be plain http(s) (or `about:blank`) without credentials, and the live browser policy
-//!   (agent access, blocked hosts) is checked before the call; after a zero exit the page the CLI
-//!   reports must pass the same URL check and the policy, or the tab is closed and refused;
+//! - a URL must pass the host's agent URL rule narrowed to http(s) and `about:blank`
+//!   ([super::aside::agent_page_url]: one plain form, no userinfo, no obfuscated host, tier A
+//!   refused), and the live browser policy (agent access, blocked hosts) is checked before the call;
+//!   after a zero exit every result but close must report a page that passes the same rule and
+//!   policy, or the tab is closed, forgotten and refused with no title or text;
 //! - tab ids are minted here (`<prefix><32 hex>`) and bound to the thread that opened them; the CLI's
 //!   own tab id never leaves the host;
 //! - the answer must be one JSON object (at most [MAX_JSON_DEPTH] deep) with `ok` set, and a success
@@ -34,9 +36,14 @@
 //!   [MAX_CLI_STDERR_BYTES]; overflow or the deadline kills the process and refuses the call
 //!   (`unavailable`);
 //! - an operation the CLI does not implement is refused (`unsupported_op`), never answered as done;
-//! - only `url`, `title`, `text` and `moved` reach the agent, redacted like every observed page.
+//! - only `url`, `title`, `moved` and (read_page only) `text` reach the agent, redacted like every
+//!   observed page;
+//! - an open reserves its tab slot before the CLI runs, so concurrent opens never pass the cap.
 
-use super::aside::{RECHECK_AFTER, blocked_by, ok, read_page_value, redact_page_fields, refused};
+use super::aside::{
+    RECHECK_AFTER, agent_page_url, blocked_by, ok, page_refusal, read_page_value,
+    redact_page_fields, refused,
+};
 use super::port::ExternalTabEngine;
 use crate::screen::headless_browser::request_tab;
 use crate::screen::relay::TabSend;
@@ -51,6 +58,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::time::Instant;
@@ -298,26 +306,18 @@ pub(super) fn engine_tab_id_ok(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
-/// The plain form of a URL the CLI may load, or None: http(s) with a host and no credentials, or
-/// `about:blank`. The answer is the parser's normal form, the same text checked against blocked hosts
-/// and sent to the CLI.
+/// The plain form of a URL the CLI may load, or None: [agent_page_url] of a bounded URL without
+/// control characters or whitespace that cannot read as a flag. The answer is the text checked
+/// against blocked hosts and sent to the CLI.
 pub(super) fn cli_url(raw: &str) -> Option<String> {
-    if raw.eq_ignore_ascii_case("about:blank") {
-        return Some("about:blank".to_owned());
-    }
     if raw.len() > MAX_ARG_BYTES
         || raw.starts_with('-')
         || raw.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         return None;
     }
-    let parsed = url::Url::parse(raw).ok()?;
-    let plain = matches!(parsed.scheme(), "http" | "https")
-        && parsed.host().is_some()
-        && parsed.username().is_empty()
-        && parsed.password().is_none();
-    let text = parsed.as_str().to_owned();
-    (plain && positional_ok(&text)).then_some(text)
+    let plain = agent_page_url(raw)?;
+    positional_ok(&plain).then_some(plain)
 }
 
 /// The argv of one call: the verb, `--json`, an optional `--tab <id>` and an optional URL after
@@ -474,6 +474,9 @@ pub struct WrappedCliBrowserEngine {
     checked: Mutex<Option<Checked>>,
     /// (thread key, minted tab id) -> the CLI's own tab id.
     tabs: Mutex<HashMap<(String, String), String>>,
+    /// Opens holding a tab slot while their CLI call runs.
+    opening: AtomicUsize,
+    max_tabs: usize,
 }
 
 impl std::fmt::Debug for WrappedCliBrowserEngine {
@@ -502,6 +505,8 @@ impl WrappedCliBrowserEngine {
             }),
             checked: Mutex::new(None),
             tabs: Mutex::new(HashMap::new()),
+            opening: AtomicUsize::new(0),
+            max_tabs: MAX_TABS,
         }
     }
 
@@ -529,24 +534,21 @@ impl WrappedCliBrowserEngine {
         blocked_by(&self.policy(), url)
     }
 
-    /// Why the page a zero-exit reply reports is one no agent tab may stay on: a URL out of plain
-    /// form (or missing where `required`), or a blocked host / agent access off.
-    fn page_problem(
-        &self,
-        reply: &Map<String, Value>,
-        required: bool,
-    ) -> Option<ScreenTabRefusalReason> {
-        match reply.get("url") {
-            None if !required => None,
-            Some(Value::String(url)) => match cli_url(url) {
-                None => Some(ScreenTabRefusalReason::RestrictedUrl),
-                Some(plain) if self.blocked(&plain) || self.blocked(url) => {
-                    Some(ScreenTabRefusalReason::BlockedHost)
-                }
-                Some(_) => None,
-            },
-            _ => Some(ScreenTabRefusalReason::RestrictedUrl),
+    /// Why the page a zero-exit reply reports is one no agent tab may stay on ([page_refusal]: a
+    /// missing or restricted URL, a blocked host or agent access off).
+    fn page_problem(&self, reply: &Map<String, Value>) -> Option<ScreenTabRefusalReason> {
+        page_refusal(&self.policy(), reply.get("url").and_then(Value::as_str))
+    }
+
+    /// Holds one tab slot for an open in flight, or None when the table (with the opens already
+    /// in flight) is full. Checked and taken under the table's lock.
+    fn reserve_slot(&self) -> Option<Slot<'_>> {
+        let tabs = self.tabs();
+        if tabs.len() + self.opening.load(Ordering::SeqCst) >= self.max_tabs {
+            return None;
         }
+        self.opening.fetch_add(1, Ordering::SeqCst);
+        Some(Slot(&self.opening))
     }
 
     /// Readiness, from a recent check or a new lookup. Never starts a process: the CLI is ready
@@ -777,8 +779,7 @@ impl WrappedCliBrowserEngine {
             self.tabs().remove(&key);
             return ok(None, json!({}));
         }
-        let navigated = matches!(request, ScreenTabRequest::Navigate { .. });
-        if let Some(reason) = self.page_problem(&reply, navigated) {
+        if let Some(reason) = self.page_problem(&reply) {
             self.close_quietly(&engine_tab, deadline).await;
             self.tabs().remove(&key);
             return refused(reason);
@@ -788,12 +789,11 @@ impl WrappedCliBrowserEngine {
         {
             return refused(ScreenTabRefusalReason::NoHistoryEntry);
         }
-        let value = page_value(&reply);
         let value = match &request {
             ScreenTabRequest::ReadPage {
                 max_chars, offset, ..
-            } => read_page_value(value, *offset, *max_chars),
-            _ => value,
+            } => read_page_value(page_value(&reply, true), *offset, *max_chars),
+            _ => page_value(&reply, false),
         };
         ok(None, value)
     }
@@ -811,9 +811,9 @@ impl WrappedCliBrowserEngine {
             return refused(ScreenTabRefusalReason::BlockedHost);
         }
         // A full table refuses the new tab; a live tab is never forgotten to make room.
-        if self.tabs().len() >= MAX_TABS {
+        let Some(_slot) = self.reserve_slot() else {
             return refused(ScreenTabRefusalReason::TabLimit);
-        }
+        };
         let Some(argv) = build_args("open", None, Some(&url)) else {
             return refused(ScreenTabRefusalReason::RestrictedUrl);
         };
@@ -831,7 +831,7 @@ impl WrappedCliBrowserEngine {
             self.forget_ready();
             return lost();
         };
-        if let Some(reason) = self.page_problem(&reply, true) {
+        if let Some(reason) = self.page_problem(&reply) {
             self.close_quietly(&engine_tab, deadline).await;
             return refused(reason);
         }
@@ -847,16 +847,32 @@ impl WrappedCliBrowserEngine {
             tab_id,
             generation: 1,
         };
-        ok(Some(tab_ref), page_value(&reply))
+        ok(Some(tab_ref), page_value(&reply, false))
     }
 }
 
-/// The fields of a reply that reach the agent (`url`, `title`, `text`, `moved`), redacted.
-fn page_value(reply: &Map<String, Value>) -> Value {
+/// A tab slot held by an open in flight; dropping it frees the slot (the open recorded its tab
+/// first, or failed).
+struct Slot<'a>(&'a AtomicUsize);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The fields of a reply that reach the agent (`url`, `title`, `moved`, and `text` only when
+/// `with_text`), redacted.
+fn page_value(reply: &Map<String, Value>, with_text: bool) -> Value {
     let mut out = Map::new();
-    for field in ["url", "title", "text"] {
-        if let Some(Value::String(text)) = reply.get(field) {
-            out.insert(field.to_owned(), Value::String(text.clone()));
+    let fields: &[&str] = if with_text {
+        &["url", "title", "text"]
+    } else {
+        &["url", "title"]
+    };
+    for field in fields {
+        if let Some(Value::String(text)) = reply.get(*field) {
+            out.insert((*field).to_owned(), Value::String(text.clone()));
         }
     }
     if let Some(Value::Bool(moved)) = reply.get("moved") {

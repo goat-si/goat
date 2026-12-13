@@ -37,13 +37,42 @@ const DANGEROUS_DATA_URI_MIME_TYPES: ReadonlySet<string> = new Set([
 /** Program and active web document extensions a `data:` download never gets. */
 const DANGEROUS_DATA_URI_EXTENSIONS: ReadonlySet<string> = new Set([
   ".exe", ".msi", ".dmg", ".pkg", ".app", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".mjs", ".cjs",
-  ".jse", ".scr", ".jar", ".apk", ".hta", ".com", ".pif", ".cpl", ".reg", ".lnk", ".command", ".tool", ".workflow",
+  ".jse", ".scr", ".jar", ".apk", ".hta", ".com", ".pif", ".cpl", ".reg", ".lnk", ".command", ".tool", ".workflow", ".desktop", ".appimage",
   ".html", ".htm", ".xhtml", ".svg", ".svgz", ".mhtml", ".mht",
 ]);
-/** Program extensions an agent/background auto-save never writes; the same list as the Chrome extension's download guard. */
+/**
+ * Program extensions an agent/background auto-save never writes: every program entry of the data: list above (the
+ * active web documents stay allowed) plus Linux launchers. `.bin` is data and stays allowed.
+ */
 const BLOCKED_AUTO_SAVE_EXTENSIONS: ReadonlySet<string> = new Set([
-  ".exe", ".msi", ".dmg", ".pkg", ".app", ".sh", ".bat", ".cmd", ".ps1", ".vbs", ".scr", ".jar", ".apk",
+  ".exe", ".msi", ".dmg", ".pkg", ".app", ".sh", ".bash", ".zsh", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".mjs", ".cjs",
+  ".jse", ".scr", ".jar", ".apk", ".hta", ".com", ".pif", ".cpl", ".reg", ".lnk", ".command", ".tool", ".workflow", ".desktop", ".appimage",
 ]);
+
+const isHexDigit = (code: number): boolean =>
+  (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
+
+/**
+ * Bytes of a percent-encoded data: payload once decoded, in one pass that stops once it passes limit: each %XX is one
+ * byte, every other character its UTF-8 length (a surrogate pair 4, a lone surrogate 3 as U+FFFD).
+ */
+const percentDecodedUtf8Bytes = (text: string, start: number, limit: number): number => {
+  let bytes = 0;
+  for (let i = start; i < text.length && bytes <= limit; ) {
+    const code = text.charCodeAt(i);
+    if (code === 0x25 && i + 2 < text.length && isHexDigit(text.charCodeAt(i + 1)) && isHexDigit(text.charCodeAt(i + 2))) {
+      bytes += 1;
+      i += 3;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      i += 2;
+    } else {
+      bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : 3;
+      i += 1;
+    }
+  }
+  return bytes;
+};
 
 /**
  * Deterministic, traversal-safe directory path under `<dataDir>/agent-downloads/` for a thread's
@@ -292,13 +321,15 @@ export const validateDataUriDownload = (
   if (declared.length > 0 && !MIME_TOKEN_RE.test(declared)) return { ok: false, reason: "malformed_data_uri" };
   const mimeType = declared.length > 0 ? declared : "text/plain";
   const payloadLength = rawUrl.length - comma - 1;
-  let decodedBytes = payloadLength;
+  let decodedBytes: number;
   if (base64) {
     if (payloadLength % 4 !== 0) return { ok: false, reason: "malformed_data_uri" };
     const pad = rawUrl.endsWith("==") ? 2 : rawUrl.endsWith("=") ? 1 : 0;
     decodedBytes = (payloadLength / 4) * 3 - pad;
+  } else {
+    decodedBytes = percentDecodedUtf8Bytes(rawUrl, comma + 1, maxBytes);
   }
-  // Size first, so an oversized payload is refused without scanning it.
+  // Size before the base64 alphabet scan, so an oversized payload is refused without scanning it.
   if (decodedBytes > maxBytes) return { ok: false, reason: "data_uri_too_large" };
   if (base64 && !BASE64_PAYLOAD_RE.test(rawUrl.slice(comma + 1))) return { ok: false, reason: "malformed_data_uri" };
   if (isDangerousMimeType(mimeType) || isDangerousMimeType(baseMimeType(reportedMime))) {
@@ -564,6 +595,16 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
       }
       let savePath = item.getSavePath();
       let isAutoSave = false;
+      // An agent/background download Electron already has a save path for is still an auto-save: no program, ever.
+      if (
+        savePath.length > 0 &&
+        deps.isAgentOrBackground?.(webContents) === true &&
+        (isBlockedAutoSaveExecutable(filename) || isBlockedAutoSaveExecutable(savePath))
+      ) {
+        deps.log?.(`download cancelled: auto-save never writes a program (${filename})`);
+        item.cancel();
+        return;
+      }
       if (savePath.length === 0) {
         const decision = resolveSaveTarget({ webContents, filename, url });
         if (decision.mode === "cancel") {
