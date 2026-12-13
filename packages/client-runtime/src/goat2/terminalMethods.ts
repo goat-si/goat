@@ -383,6 +383,33 @@ function subscribeTerminalStream(
             exitSignal: frame.signal ?? null,
           });
         }
+        if (frame.type === "terminal_status") {
+          if (frame.status === "exited") {
+            status = "exited";
+            return Stream.succeed<TerminalAttachStreamEvent>({
+              type: "exited",
+              threadId: input.threadId,
+              terminalId: input.clientTerminalId,
+              exitCode: frame.exitCode ?? null,
+              exitSignal: frame.signal ?? null,
+            });
+          }
+          if (frame.status === "error") {
+            status = "error";
+            return Stream.succeed<TerminalAttachStreamEvent>({
+              type: "error",
+              threadId: input.threadId,
+              terminalId: input.clientTerminalId,
+              message: "terminal status error",
+            });
+          }
+          status = frame.status === "starting" ? "starting" : "running";
+          return Stream.empty;
+        }
+        if (frame.type === "terminal_resume") {
+          if (frame.resumed) status = "running";
+          return Stream.empty;
+        }
         if (frame.type === "terminal_resized") {
           grid = { cols: frame.cols, rows: frame.rows };
           // v1 carries shared PTY grid changes on `activity` (contracts terminal.ts TerminalActivityEvent).

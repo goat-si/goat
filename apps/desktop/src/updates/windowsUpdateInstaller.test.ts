@@ -9,6 +9,8 @@ import {
   assertDefaultInstallFolder,
   clampWindowsWaitSeconds,
   inspectWindowsUpdateFolder,
+  isWindowsHelperLockHeld,
+  parseWindowsHelperJobReport,
   parseWindowsLauncherLine,
   quoteWindowsArguments,
   readWindowsInstallResult,
@@ -20,8 +22,10 @@ import {
   WINDOWS_HELPER_LAUNCHER_SCRIPT,
   WINDOWS_HELPER_SPAWNER_SOURCE,
   WINDOWS_INSTALL_HELPER_SCRIPT,
+  WINDOWS_JOB_LIMIT_KILL_ON_JOB_CLOSE,
   WINDOWS_UPDATE_FOLDER_MARKER,
   WINDOWS_UPDATE_FOLDER_MARKER_TEXT,
+  windowsHelperJobVerdict,
   type WindowsInstallDeps,
   type WindowsInstallRequest,
   type WindowsUpdateFolderState,
@@ -50,24 +54,48 @@ function valueAfter(args: readonly string[], flag: string): string {
 interface FakeHelper extends WindowsInstallDeps {
   readonly spawns: Array<{ file: string; args: readonly string[]; env: NodeJS.ProcessEnv; script: string }>;
   readonly kills: number[];
+  /** The "go <pid>" GOAT wrote for this helper, once it did. */
+  readonly go: string[];
 }
 
-/** A fake runner standing in for powershell.exe: it can write the ready marker the way the script does. */
-function fakeHelper(behavior: "ready" | "silent" | "stale-marker" | "spawn-fails" | "busy", pid = 4711): FakeHelper {
+/**
+ * A fake runner standing in for powershell.exe, answering the way the script does: its job report ("job <pid> " +
+ * jobFacts) first, then, only once GOAT wrote "go <pid>", its pid (or "busy <pid>").
+ */
+function fakeHelper(behavior: "ready" | "silent" | "stale-marker" | "spawn-fails" | "busy", pid = 4711, jobFacts = "none"): FakeHelper {
   const spawns: FakeHelper["spawns"] = [];
   const kills: number[] = [];
+  const go: string[] = [];
   return {
     spawns,
     kills,
+    go,
     isHelperLockHeld: async () => false,
     async spawnDetached(file, args, env) {
       if (behavior === "spawn-fails") throw new Error("spawn EACCES");
       // What PowerShell parses: the script file as it is when the helper starts.
       spawns.push({ file, args: [...args], env, script: await readFile(valueAfter(args, "-File"), "utf8") });
       const readyPath = valueAfter(args, "-ReadyPath");
-      if (behavior === "ready") await writeFile(readyPath, String(pid));
-      if (behavior === "stale-marker") await writeFile(readyPath, "999");
-      if (behavior === "busy") await writeFile(readyPath, "busy " + String(pid));
+      const goPath = valueAfter(args, "-GoPath");
+      if (behavior === "silent") return pid;
+      if (behavior === "stale-marker") {
+        await writeFile(readyPath, "job 999 none");
+        return pid;
+      }
+      await writeFile(readyPath, "job " + String(pid) + " " + jobFacts);
+      void (async () => {
+        const until = Date.now() + 2_000;
+        while (Date.now() < until) {
+          const text = await readFile(goPath, "utf8").catch(() => "");
+          if (text.length > 0) {
+            go.push(text);
+            if (text === "go " + String(pid)) await writeFile(readyPath, behavior === "busy" ? "busy " + String(pid) : String(pid)).catch(() => undefined);
+            return;
+          }
+          // discipline-allow: test-fixed-sleep bounded poll for GOAT's go file (2 s deadline), not a fixed wait before a read
+          await new Promise((resolveDelay) => setTimeout(resolveDelay, 10));
+        }
+      })();
       return pid;
     },
     killProcess(killed) {
@@ -105,6 +133,7 @@ describe("buildWindowsHelperArgs", () => {
       currentExe: NIGHTLY_EXE,
       logPath: "C:\\u d\\install-helper.log",
       readyPath: "C:\\u d\\x.ready",
+      goPath: "C:\\u d\\x.go",
       lockPath: "C:\\u d\\install-helper.lock",
       resultPath: "C:\\u d\\install-helper-result.json",
       waitSeconds: 300,
@@ -120,6 +149,7 @@ describe("buildWindowsHelperArgs", () => {
     assert.equal(valueAfter(args, "-WaitPids"), "1200,1300");
     assert.equal(valueAfter(args, "-TimeoutSeconds"), "300");
     assert.equal(valueAfter(args, "-ResultPath"), "C:\\u d\\install-helper-result.json");
+    assert.equal(valueAfter(args, "-GoPath"), "C:\\u d\\x.go");
     // Flags and values alternate after -File: no value was split or glued to another.
     const params = args.slice(args.indexOf("-File") + 2);
     assert.equal(params.length % 2, 0);
@@ -139,6 +169,7 @@ describe("buildWindowsHelperArgs", () => {
           currentExe: "c",
           logPath: "l",
           readyPath: "r",
+          goPath: "g",
           lockPath: "k",
           resultPath: "x",
           waitSeconds: 300,
@@ -210,6 +241,7 @@ describe("startWindowsUpdateInstall", () => {
     const helper = fakeHelper("ready");
     const started = await startWindowsUpdateInstall(req, helper);
     assert.equal(started.helperPid, 4711);
+    assert.deepEqual(helper.go, ["go 4711"]);
     assert.equal(helper.spawns.length, 1);
     const spawn = helper.spawns[0]!;
     assert.equal(spawn.file, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
@@ -222,8 +254,54 @@ describe("startWindowsUpdateInstall", () => {
     assert.equal(spawn.script, "\uFEFF" + WINDOWS_INSTALL_HELPER_SCRIPT.replaceAll("\n", "\r\n"));
     // #4764: this start's own script, removed once the helper answered (PowerShell parsed it by then).
     assert.match(valueAfter(spawn.args, "-File"), /[\\/]install-helper-[0-9a-f]{12}\.ps1$/u);
+    assert.equal(valueAfter(spawn.args, "-GoPath"), valueAfter(spawn.args, "-File").replace(/\.ps1$/u, ".go"));
     assert.equal(valueAfter(spawn.args, "-Activation"), "foreground");
-    assert.deepEqual((await readdir(req.updatesDir)).filter((name) => name.endsWith(".ready") || name.endsWith(".ps1")), []);
+    assert.deepEqual((await readdir(req.updatesDir)).filter((name) => /\.(ready|ps1|go)$/u.test(name)), []);
+  });
+
+  // #5892: explorer.exe itself ran in a job that allows no breakaway, so every helper stayed in it and every update
+  // failed with "Windows keeps the update helper in the job GOAT runs in".
+  it("#5892: a helper left in the job GOAT itself was started in (explorer.exe's, no kill on close) installs", async () => {
+    const req = await request();
+    const helper = fakeHelper("ready", 4711, "0x00000000 1");
+    const started = await startWindowsUpdateInstall(req, helper);
+    assert.equal(started.helperPid, 4711);
+    assert.deepEqual(helper.go, ["go 4711"]);
+    assert.deepEqual(helper.kills, []);
+  });
+
+  it("#5892: a helper kept in a kill-on-close job GOAT's processes made is ended before it locks anything; GOAT stays open", async () => {
+    const req = await request();
+    const helper = fakeHelper("ready", 4711, "0x00002000 0");
+    await assert.rejects(
+      startWindowsUpdateInstall(req, helper),
+      /could not start the update helper: Windows keeps the update helper in a job GOAT's own processes made, so it would end with GOAT; quit GOAT and run the new installer from the release page instead \(job 4711 0x00002000 0\)$/u,
+    );
+    assert.deepEqual(helper.kills, [4711]);
+    assert.deepEqual(helper.go, [], "never let go on");
+    assert.deepEqual((await readdir(req.updatesDir)).filter((name) => /\.(ready|ps1|go)$/u.test(name)), []);
+    // The helper never took install-helper.lock, so the next start is not refused as another update.
+    assert.equal(await isWindowsHelperLockHeld(join(req.updatesDir, "install-helper.lock")), false);
+    const retry = fakeHelper("ready", 4712, "none");
+    assert.equal((await startWindowsUpdateInstall(req, retry)).helperPid, 4712);
+  });
+
+  it("#5892: a helper that left every job (breakaway worked) installs", async () => {
+    const helper = fakeHelper("ready", 4711, "none");
+    assert.equal((await startWindowsUpdateInstall(await request(), helper)).helperPid, 4711);
+    assert.deepEqual(helper.go, ["go 4711"]);
+  });
+
+  it("#5892: a helper that could not read its job, or whose job GOAT runs in kills on close, is refused", async () => {
+    for (const [facts, reason] of [
+      ["unreadable", /did not let the update helper read the job it runs in/u],
+      ["0x00002000 1", /GOAT runs in a Windows job that ends every process in it when the job closes/u],
+    ] as const) {
+      const helper = fakeHelper("ready", 4711, facts);
+      await assert.rejects(startWindowsUpdateInstall(await request(), helper), reason);
+      assert.deepEqual(helper.kills, [4711]);
+      assert.deepEqual(helper.go, []);
+    }
   });
 
   it("#4764: two starts never share or rewrite a helper script", async () => {
@@ -260,7 +338,7 @@ describe("startWindowsUpdateInstall", () => {
     const helper = fakeHelper("busy");
     await assert.rejects(startWindowsUpdateInstall(req, helper), /another update is already being installed/u);
     assert.deepEqual(helper.kills, [], "the busy helper exits on its own");
-    assert.deepEqual((await readdir(req.updatesDir)).filter((name) => name.endsWith(".ready") || name.endsWith(".ps1")), []);
+    assert.deepEqual((await readdir(req.updatesDir)).filter((name) => /\.(ready|ps1|go)$/u.test(name)), []);
   });
 
   it("#4764: an automatic install relaunches the new version in the background", async () => {
@@ -538,6 +616,25 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     assert.equal(script.match(/Open-Lock/gu)?.length, 2, "the lock is opened once (no wait loop behind another helper)");
   });
 
+  it("#5892: reports its job and waits for GOAT's go before it locks, waits for or installs anything", () => {
+    const script = WINDOWS_INSTALL_HELPER_SCRIPT;
+    assert.match(script, /\[Parameter\(Mandatory = \$true\)\]\[string\]\$GoPath,/u);
+    const probe = script.indexOf("[Goat2HelperJob]::Facts($jobAppPid)");
+    const report = script.indexOf("[IO.File]::WriteAllText($ReadyPath, 'job ' + [string]$PID + ' ' + $jobFacts)");
+    const go = script.indexOf("while ($go -ne ('go ' + [string]$PID))");
+    const lock = script.indexOf("$lock = Open-Lock");
+    assert.ok(probe > 0 && probe < report && report < go && go < lock, "probe, report, go, then the lock");
+    assert.ok(lock < script.indexOf("$watched = @()") && lock < script.indexOf("running the installer silently"));
+    // A helper GOAT never lets go on gives up by itself, holding nothing.
+    assert.match(script.slice(go, lock), /if \(\[DateTime\]::UtcNow -ge \$goDeadline\) \{[^}]+exit 13\s+\}/u);
+    // The probe reads only this process's own immediate job (a NULL handle) through public kernel32 calls.
+    for (const piece of ["IsProcessInJob(GetCurrentProcess(), IntPtr.Zero", "QueryLimits(IntPtr.Zero, JobObjectExtendedLimitInformation", "QueryList(IntPtr.Zero, JobObjectBasicProcessIdList", "ERROR_MORE_DATA = 234"]) {
+      assert.ok(script.includes(piece), "missing " + piece);
+    }
+    // The job is not trusted when it cannot be read: the report stays "unreadable".
+    assert.ok(script.indexOf("$jobFacts = 'unreadable'") < probe);
+  });
+
   it("#4764: runs setup.exe only for the registered install GOAT ran from, and keeps a signed install signed", () => {
     const script = WINDOWS_INSTALL_HELPER_SCRIPT;
     const install = script.indexOf("running the installer silently");
@@ -596,7 +693,7 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
 });
 
 describe("the Windows helper launcher (#4764)", () => {
-  it("starts the helper on NUL handles outside every job, never with pipes it leaves unread", () => {
+  it("starts the helper on NUL handles out of every job that lets it leave, never with pipes it leaves unread", () => {
     assert.doesNotMatch(WINDOWS_HELPER_LAUNCHER_SCRIPT + WINDOWS_HELPER_SPAWNER_SOURCE, /RedirectStandard|Diagnostics\.Process/u);
     // The launcher source carries no data and no double quote (PowerShell 5.1 re-parses quotes in -Command).
     assert.doesNotMatch(WINDOWS_HELPER_LAUNCHER_SCRIPT, /"/u);
@@ -608,16 +705,36 @@ describe("the Windows helper launcher (#4764)", () => {
       "CREATE_NEW_PROCESS_GROUP",
       "flags | CREATE_BREAKAWAY_FROM_JOB",
       "if (error != ERROR_ACCESS_DENIED) throw",
-      "IsProcessInJob(pi.hProcess, IntPtr.Zero, out inJob) || inJob",
     ]) {
       assert.ok(WINDOWS_HELPER_SPAWNER_SOURCE.includes(piece), "missing " + piece);
     }
-    // The helper stays suspended until it is known to be free of every job (also after a breakaway that worked: nested
-    // jobs can keep it), and is ended otherwise.
-    const check = WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("IsProcessInJob(pi.hProcess");
-    assert.ok(WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("CREATE_SUSPENDED |") > 0 && check < WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("ResumeThread(pi.hThread)"));
+    // #5892: a job that kept the helper is judged from the helper's own report (windowsHelperJobVerdict), so the
+    // launcher no longer ends every helper an enclosing job (explorer.exe's) keeps.
+    assert.doesNotMatch(WINDOWS_HELPER_SPAWNER_SOURCE, /IsProcessInJob|Windows keeps the update helper/u);
+    const resume = WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("ResumeThread(pi.hThread)");
+    assert.ok(WINDOWS_HELPER_SPAWNER_SOURCE.indexOf("CREATE_SUSPENDED |") > 0 && resume > WINDOWS_HELPER_SPAWNER_SOURCE.lastIndexOf("flags, IntPtr.Zero, workingDirectory"));
     assert.doesNotMatch(WINDOWS_HELPER_SPAWNER_SOURCE, /brokeAway/u);
-    assert.ok(check > WINDOWS_HELPER_SPAWNER_SOURCE.lastIndexOf("flags, IntPtr.Zero, workingDirectory"), "checked after both starts, not only the fallback");
+  });
+
+  it("#5892: reads the helper's job report and lets it go on only outside a job GOAT's tree made or one killing on close", () => {
+    assert.deepEqual(parseWindowsHelperJobReport("job 4711 none"), { pid: 4711, facts: { kind: "none" } });
+    assert.deepEqual(parseWindowsHelperJobReport("job 4711 unreadable"), { pid: 4711, facts: { kind: "unreadable" } });
+    assert.deepEqual(parseWindowsHelperJobReport("job 4711 0x00002800 1"), { pid: 4711, facts: { kind: "job", limitFlags: 0x2800, holdsApp: true } });
+    for (const other of ["4711", "busy 4711", "job 0 none", "job 4711 0x2000 1", "job 4711 0x00002000 2", "job 4711 none extra"]) {
+      assert.equal(parseWindowsHelperJobReport(other), null, other);
+    }
+    const job = (limitFlags: number, holdsApp: boolean) => ({ kind: "job", limitFlags, holdsApp }) as const;
+    assert.equal(windowsHelperJobVerdict({ kind: "none" }), null);
+    // explorer.exe's job, which GOAT was started in, with no kill on close: GOAT quitting closes none of its handles.
+    assert.equal(windowsHelperJobVerdict(job(0, true)), null);
+    assert.equal(windowsHelperJobVerdict(job(0x0800, true)), null);
+    assert.match(windowsHelperJobVerdict(job(WINDOWS_JOB_LIMIT_KILL_ON_JOB_CLOSE, true)) ?? "", /ends every process in it when the job closes/u);
+    // A job without GOAT's own process was made inside GOAT's tree; its enclosing jobs are unseen, so even one that
+    // does not kill on close is refused.
+    for (const flags of [WINDOWS_JOB_LIMIT_KILL_ON_JOB_CLOSE, 0]) {
+      assert.match(windowsHelperJobVerdict(job(flags, false)) ?? "", /a job GOAT's own processes made/u);
+    }
+    assert.match(windowsHelperJobVerdict({ kind: "unreadable" }) ?? "", /cannot tell whether it would end with GOAT/u);
   });
 
   it("reads the helper pid or the launcher's reason", () => {

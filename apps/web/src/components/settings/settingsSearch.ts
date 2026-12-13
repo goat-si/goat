@@ -520,11 +520,6 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = ([
   },
 ] satisfies ReadonlyArray<SettingsSearchItem>).map((item) => withCatalogTitle(item));
 
-export function isSettingsOverviewVisible(search: SettingsScopeSearch): boolean {
-  const target = validateSettingsScopeSearch({ ...search });
-  return Boolean(target.project);
-}
-
 // These rows have no platform restrictions unless an item supplies isVisible.
 export function settingsForThisPlatform(items: ReadonlyArray<SettingsSearchItem>): ReadonlyArray<SettingsSearchItem> {
   return items.filter((item) => item.isVisible?.() ?? true);

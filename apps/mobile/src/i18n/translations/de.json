@@ -3831,5 +3831,8 @@
   "80c0360e4c9710cc": "Wird an {name} gesendet",
   "f64f693601878b3a": "An {name}",
   "61f85e15920f4df6": "Nicht mehr an {name} senden",
-  "6e242039d1553b4d": "Kein aktiver Bot heißt {handle}. Wähle einen aus der @-Liste."
+  "6e242039d1553b4d": "Kein aktiver Bot heißt {handle}. Wähle einen aus der @-Liste.",
+  "6aa5882f39b5696a": "Wird gesendet, sobald wieder online",
+  "034fdea6d48c153a": "Diese Anfrage ist nicht mehr offen",
+  "ad7ee9bee6f2bf84": "Möglicherweise hat ein anderes Gerät sie beantwortet oder der Agent hat sie geschlossen. Hier ist nichts mehr zu tun."
 }

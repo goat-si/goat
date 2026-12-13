@@ -23,7 +23,7 @@ import {
   type FoldPage,
   type ToolOutputKind,
 } from "./threadSync.ts";
-import { cardsSettled, isEndedCardStatus, isStaleCardUpdate, removeRemoteFromCardCursor } from "./cardSync.ts";
+import { cardsSettled, isEndedCardStatus, isStaleCardUpdate, removeRemoteFromCardCursor, sameCardValue } from "./cardSync.ts";
 import { COMMAND_OUTPUT_TAIL_UTF16, type BotWorkRow, type InheritedHistory, type InheritedHistoryCursor, type InheritedHistorySegment } from "@goat2/contracts-rs";
 import { presentFenced } from "./deriveThread.ts";
 import { threadKey, threadKeyParts } from "./threadIdentity.ts";
@@ -429,7 +429,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       const key = threadKey(frame.card.id, frame.card.machine);
       const prev = state.cards[key];
       if (isStaleCardUpdate(prev, frame.card)) return none(state);
-      const nextCard = presentFenced(frame.card);
+      const presented = presentFenced(frame.card);
+      const nextCard = prev !== undefined && sameCardValue(prev, presented) ? prev : presented;
       if (prev === nextCard) {
         return none(isEndedCardStatus(nextCard.status) ? clearEndedThreadTransient(state, key, nextCard) : state);
       }
@@ -769,6 +770,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "terminal_output":
     case "terminal_exited":
     case "terminal_resized":
+    case "terminal_status":
+    case "terminal_resume":
     case "providers":
       // Terminal and provider subscriptions are handled directly by HostClient.
       return none(state);

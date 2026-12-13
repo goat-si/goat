@@ -5,7 +5,7 @@
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../../i18n/groups/bot.ts";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import type { InspectorTab } from "../../feature-sdk/slots.ts";
+import type { InspectorTab, TaskRowMenu } from "../../feature-sdk/slots.ts";
 import { useClient, useHostContext, useHostSelector, useThread } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../../host/store.ts";
@@ -24,7 +24,7 @@ import {
   SlackLogo,
 } from "../../bot-home/BotChromeChips.tsx";
 import { BotActivityBuckets } from "./BotActivityBuckets.tsx";
-import { botActivityCounts, splitBotActivity } from "../../bot-home/botActivity.ts";
+import { botActivityCounts, liveBotWorkRows, splitBotActivity } from "../../bot-home/botActivity.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
@@ -56,6 +56,8 @@ export interface BotInspectorProps {
   readonly onHideSuggestion: (id: SuggestionId) => void;
   /** Peeks a task in this panel (the peek has Open in Threads). */
   readonly onOpenTask: (threadId: string) => void;
+  /** A task row's context menu (#5893: Open, Archive, Delete), from the shell. */
+  readonly onTaskMenu?: TaskRowMenu | undefined;
   readonly onEdit: () => void;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
@@ -135,6 +137,7 @@ export function BotInspector({
   hiddenSuggestions,
   onHideSuggestion,
   onOpenTask,
+  onTaskMenu,
   onEdit,
   onOpenMemory,
   onOpenMachines,
@@ -202,7 +205,9 @@ export function BotInspector({
   const ledgerOn = useHostCapability(useClient(), "botWorkLedger") === true;
   // A bot on another machine: this host's work rows and views of the same bot id are not its (every main is `goat`).
   const remoteMachine = bot.card?.machine;
-  const work = useHostSelector((s) => (remoteMachine ? undefined : s.state.botWork?.[bot.botId]), Object.is);
+  const ledgerWork = useHostSelector((s) => (remoteMachine ? undefined : s.state.botWork?.[bot.botId]), Object.is);
+  // A worker archived here leaves the Tasks list even while the host still holds its row (#5893).
+  const work = liveBotWorkRows(ledgerWork, hostState.cards);
   const parent = useThread(bot.threadId && remoteMachine ? threadKey(bot.threadId, remoteMachine) : bot.threadId);
   const slack = useSlackHubState();
   const channels = useChannelsHubState();
@@ -408,7 +413,7 @@ export function BotInspector({
                 <BotActivityBuckets counts={counts} />
               </div>
               <div ref={tasksRef} data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
-                <BotOverviewTasks key={bot.botId} tasks={activity.tasks} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
+                <BotOverviewTasks key={bot.botId} tasks={activity.tasks} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} onTaskMenu={onTaskMenu} />
               </div>
               {activity.channels.length > 0 ? (
                 <div data-inspector-section="channels" style={{ display: "flex", flexDirection: "column" }}>

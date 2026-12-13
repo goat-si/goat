@@ -325,7 +325,6 @@ fn mask_bullet_runs(raw: &str, min_run: usize) -> String {
 /// Masks password bullet runs and protected/password node values across `Accessibility.*` CDP
 /// payloads using fixed 8-character masking: `{ "nodes": [...] }` (getFullAXTree, getPartialAXTree,
 /// queryAXTree, getChildAXNodes, getAXNodeAndAncestors) and `{ "node" }` (getRootAXNode).
-#[allow(dead_code)] // reason: wired by ChromeExtensionEngine AX observation in PR E4
 pub(crate) fn redact_ax_tree_passwords(ax_tree: &mut Value) {
     let Some(holder) = ax_tree.as_object_mut() else {
         return;

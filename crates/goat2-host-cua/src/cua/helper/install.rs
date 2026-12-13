@@ -407,6 +407,41 @@ pub(crate) async fn install_managed_helper_with_preverified(
             || ops.boot_time_ms(),
         )
     };
+    match super::upgrade_journal::recover_interrupted_helper_upgrade(
+        &input.root,
+        &app_name,
+        |pid| ops.is_process_alive(pid),
+        ops.boot_time_ms(),
+    ) {
+        Ok(super::upgrade_journal::Recovery::Deferred) => {
+            let running = check_valid_active().await;
+            return if running.is_some() {
+                keep_active_if_current(
+                    ops,
+                    input,
+                    &app_name,
+                    active,
+                    Some("Kept the installed helper; another upgrade is still in progress.".into()),
+                )
+                .await
+            } else {
+                HelperInstallResult::Found {
+                    path: input.source.clone(),
+                    source: HelperSource::Bundled,
+                    note: Some(
+                        "Using the bundled helper; another upgrade is still in progress.".into(),
+                    ),
+                }
+            };
+        }
+        Ok(_) => {}
+        Err(err) => {
+            return HelperInstallResult::Unusable {
+                message: format!("Refusing to upgrade the helper: {err}"),
+            };
+        }
+    }
+
     let running = check_valid_active().await;
     let existing_floor = read_version_floor(&input.root);
     let active_version = if running.is_some() {
@@ -592,6 +627,34 @@ pub(crate) async fn install_managed_helper_with_preverified(
     }
 
     // Move previous active generation aside for rollback, then swap staged into fixed active path.
+    let staging_name = staging_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .to_owned();
+    let _journal = match super::upgrade_journal::arm_journal(
+        &input.root,
+        &super::upgrade_journal::UpgradeJournal {
+            pid: std::process::id(),
+            started_ms: super::upgrade_journal::now_ms(),
+            boot_time_ms: ops.boot_time_ms(),
+            previous_generation: running.clone(),
+            wanted_generation: wanted.clone(),
+            app_name: app_name.clone(),
+            staging_dir: staging_name,
+        },
+    ) {
+        Ok(guard) => guard,
+        Err(err) => {
+            return HelperInstallResult::Found {
+                path: input.source.clone(),
+                source: HelperSource::Bundled,
+                note: Some(format!(
+                    "Using bundled computer use helper; could not record the upgrade ({err})."
+                )),
+            };
+        }
+    };
     let mut kept: Option<String> = None;
     let mut moved_active_to_gen = false;
     if let Some(ref prev) = running {
@@ -653,6 +716,29 @@ pub(crate) async fn install_managed_helper_with_preverified(
         };
     }
 
+    if let Err(err) = ops.probe(&active, &input.bundle_id).await {
+        if let Some(ref prev) = kept
+            && move_bundle(&active, &bundle_of(&wanted)).is_ok()
+            && move_bundle(&bundle_of(prev), &active).is_ok()
+        {
+            return HelperInstallResult::Found {
+                path: active,
+                source: HelperSource::Installed,
+                note: Some(format!(
+                    "The updated helper failed its health check ({err}), so GOAT rolled back to the previous helper."
+                )),
+            };
+        }
+        super::upgrade_journal::remove_failed_fresh_install(&active);
+        return HelperInstallResult::Found {
+            path: input.source.clone(),
+            source: HelperSource::Bundled,
+            note: Some(format!(
+                "Removed the new helper after its health check failed ({err}); using the bundled helper."
+            )),
+        };
+    }
+
     // Drop staging dir now and prune any obsolete generation directories other than `kept`.
     drop(_staging_guard);
     if let Ok(entries) = std::fs::read_dir(&generations) {
@@ -661,6 +747,10 @@ pub(crate) async fn install_managed_helper_with_preverified(
             let keep = kept
                 .as_deref()
                 .is_some_and(|k| OsStr::new(k) == name.as_os_str());
+            // A sibling installer may still be filling `.staging-*`. Never delete those here.
+            if name.to_string_lossy().starts_with(".staging-") {
+                continue;
+            }
             if !keep {
                 let path = entry.path();
                 if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_dir()) {

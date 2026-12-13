@@ -378,7 +378,7 @@ impl CdpConnection {
             return Err(CdpError::Closed);
         }
         match tokio::time::timeout_at(deadline, rx).await {
-            Ok(Ok(result)) => result,
+            Ok(Ok(result)) => result.map(|value| redact_accessibility_answer(method, value)),
             Ok(Err(_)) => Err(CdpError::Closed),
             Err(_) => {
                 self.forget(id);
@@ -506,6 +506,7 @@ impl CdpTransport for NativeMessagingCdpTransport {
                     message: err.to_string(),
                 },
             })
+            .map(|value| redact_accessibility_answer(method, value))
     }
 
     fn is_closed(&self) -> bool {
@@ -527,3 +528,12 @@ impl CdpTransport for NativeMessagingCdpTransport {
 #[cfg(test)]
 #[path = "transport_tests.rs"]
 mod tests;
+
+/// Part 4-2 2.7: every `Accessibility.*` answer leaves the transport with password bullets and
+/// protected values masked, whichever caller asked (observe, OOPIF stitching, waits).
+fn redact_accessibility_answer(method: &str, mut value: Value) -> Value {
+    if method.starts_with("Accessibility.") {
+        super::redact::redact_ax_tree_passwords(&mut value);
+    }
+    value
+}

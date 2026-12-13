@@ -12,6 +12,8 @@ pub struct CodexEngineFactory {
     /// The model endpoint each instance's last probe read when it leaves OpenAI
     /// ([goat2_engine_api::EngineFactory::model_route]).
     routes: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// Per-config-home hook config generations and salted `hookId` derivation (src/hooks.rs).
+    hooks_generations: std::sync::Arc<crate::hooks::HooksGenerations>,
 }
 
 impl CodexEngineFactory {
@@ -20,6 +22,7 @@ impl CodexEngineFactory {
             options,
             auth: Default::default(),
             routes: Default::default(),
+            hooks_generations: Default::default(),
         }
     }
 
@@ -64,6 +67,7 @@ impl CodexEngineFactory {
             spec,
             Arc::clone(&self.auth.rejected),
             None,
+            Arc::clone(&self.hooks_generations),
         )
         .await
     }
@@ -80,6 +84,7 @@ impl EngineFactory for CodexEngineFactory {
             spec,
             Arc::clone(&self.auth.rejected),
             None,
+            Arc::clone(&self.hooks_generations),
         )
         .await
     }
@@ -107,6 +112,7 @@ impl EngineFactory for CodexEngineFactory {
             spec,
             Arc::clone(&self.auth.rejected),
             Some(allowed_goat_mcp_tools),
+            Arc::clone(&self.hooks_generations),
         )
         .await
     }
@@ -335,6 +341,37 @@ impl EngineFactory for CodexEngineFactory {
         self.auth
             .complete(&self.options, target, flow_id, callback_url)
             .await
+    }
+
+    fn codex_config_home(&self, target: &ProviderTarget) -> Option<PathBuf> {
+        Some(crate::hooks::resolved_config_home(
+            &self.options,
+            Some(target),
+        ))
+    }
+
+    async fn list_codex_hooks(
+        &self,
+        target: &ProviderTarget,
+        cwds: &[String],
+    ) -> Result<goat2_contracts::CodexHooksResult, EngineError> {
+        crate::hooks::list_hooks(&self.options, target, cwds, &self.hooks_generations).await
+    }
+
+    async fn update_codex_hooks(
+        &self,
+        target: &ProviderTarget,
+        cwds: &[String],
+        updates: &[goat2_contracts::CodexHookStateUpdate],
+    ) -> Result<goat2_contracts::CodexHooksResult, EngineError> {
+        crate::hooks::update_hooks(
+            &self.options,
+            target,
+            cwds,
+            updates,
+            &self.hooks_generations,
+        )
+        .await
     }
 }
 

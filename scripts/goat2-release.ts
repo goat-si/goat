@@ -7,6 +7,7 @@
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeProcess from "node:process";
+import { isStableHoldActive } from "./release/promotion-ladder.ts";
 
 export type ReleaseChannel = "nightly" | "stable";
 export type FeedChannel = "nightly" | "latest";
@@ -463,9 +464,12 @@ export async function validateReleaseGates(
   // Gate (d): stable promotion checks.
   if (input.channel === "stable") {
     const hold = await ports.getRepoVariable("GOAT2_STABLE_HOLD");
-    if (hold?.trim().toLowerCase() === "true") {
+    if (isStableHoldActive(hold)) {
+      const normalized = hold?.trim().toLowerCase() ?? "";
       throw new ReleaseGateError(
-        "Stable release blocked: repository variable GOAT2_STABLE_HOLD is 'true'.",
+        normalized === "true"
+          ? "Stable release blocked: repository variable GOAT2_STABLE_HOLD is 'true'."
+          : `Stable release blocked: repository variable GOAT2_STABLE_HOLD is active (${JSON.stringify(hold)}).`,
       );
     }
 

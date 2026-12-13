@@ -2069,3 +2069,63 @@ fn linux_check_permissions_of_the_pinned_driver_reads() {
     assert_eq!(older.accessibility_enabled_env.as_deref(), Some("1"));
     assert_eq!(older.atspi_bus_address, None);
 }
+
+/// Part 90 G-08: the control grant's pane per macOS version (Apple developer news "Updates to
+/// Device Control and Data Access", 2026-11-16).
+#[test]
+fn macos_control_pane_follows_the_27_rename_and_27_3_split() {
+    use super::{MacosTccPaneKind as K, parse_macos_product_version as parse};
+    assert_eq!(parse("27.3"), Some((27, 3)));
+    assert_eq!(
+        parse(
+            "27.3.1
+"
+        ),
+        Some((27, 3))
+    );
+    assert_eq!(parse("26"), Some((26, 0)));
+    assert_eq!(parse(""), None);
+    assert_eq!(parse("27.x"), None);
+    for (version, kind, name) in [
+        (None, K::LegacyAccessibility, "Accessibility"),
+        (Some((26, 4)), K::LegacyAccessibility, "Accessibility"),
+        (
+            Some((27, 0)),
+            K::DeviceControlAndDataAccess,
+            "Device Control and Data Access",
+        ),
+        (
+            Some((27, 2)),
+            K::DeviceControlAndDataAccess,
+            "Device Control and Data Access",
+        ),
+        (
+            Some((27, 3)),
+            K::SystemAndAppProtection,
+            "System & App Protection Override",
+        ),
+        (
+            Some((28, 0)),
+            K::SystemAndAppProtection,
+            "System & App Protection Override",
+        ),
+    ] {
+        assert_eq!(K::for_version(version), kind, "{version:?}");
+        assert_eq!(kind.display_name(), name);
+        assert!(
+            kind.settings_url()
+                .starts_with("x-apple.systempreferences:com.apple.preference.security")
+        );
+    }
+    // 27.3 opens Privacy & Security itself: the old anchor lands on the assistive-only list.
+    assert!(
+        !K::SystemAndAppProtection
+            .settings_url()
+            .contains("Privacy_Accessibility")
+    );
+    assert!(
+        K::DeviceControlAndDataAccess
+            .settings_url()
+            .ends_with("?Privacy_Accessibility")
+    );
+}

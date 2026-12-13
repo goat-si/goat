@@ -32,6 +32,7 @@ fn request(schedule: StoredSchedule, bound: Option<&str>) -> CreateTaskRequest {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        ..Default::default()
     }
 }
 

@@ -134,65 +134,21 @@ pub async fn open_and_handshake_peer_rpc(
         brain: BrainStamp::Unstamped,
         supports_interaction_mode: has(MESH_CAP_REMOTE_DISPATCH_INTERACTION),
         supports_send_mode: has(MESH_CAP_REMOTE_SEND_MODE),
-        supports_remote_stop: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_REMOTE_STOP),
-        supports_remote_cancel: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL),
-        supports_remote_organize: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_REMOTE_ORGANIZE),
-        supports_remote_resend: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_REMOTE_RESEND),
-        supports_remote_decisions: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS),
-        supports_remote_diagnostics: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_REMOTE_DIAGNOSTICS),
+        supports_remote_stop: has(MESH_CAP_REMOTE_STOP),
+        supports_remote_cancel: has(goat2_host_peer::peer::MESH_CAP_REMOTE_CANCEL),
+        supports_remote_organize: has(MESH_CAP_REMOTE_ORGANIZE),
+        supports_remote_resend: has(MESH_CAP_REMOTE_RESEND),
+        supports_remote_decisions: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DECISIONS),
+        supports_remote_diagnostics: has(goat2_host_peer::peer::MESH_CAP_REMOTE_DIAGNOSTICS),
         supports_ui_start,
-        supports_ui_start_interaction: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == MESH_CAP_UI_START_INTERACTION),
-        supports_opencodex_child_sync: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC),
-        supports_fleet_update_report: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT),
-        supports_fleet_update_apply: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY),
+        supports_ui_start_interaction: has(MESH_CAP_UI_START_INTERACTION),
+        supports_opencodex_child_sync: has(goat2_host_peer::peer::MESH_CAP_OPENCODEX_CHILD_SYNC),
+        supports_fleet_update_report: has(goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_REPORT),
+        supports_fleet_update_apply: has(goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_APPLY),
         supports_fleet_update_idle_gate: has(
             goat2_host_peer::peer::MESH_CAP_FLEET_UPDATE_IDLE_GATE,
         ),
-        supports_machine_drain: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN),
+        supports_machine_drain: has(goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN),
         supports_machine_decommission: hello
             .hello
             .capabilities
@@ -242,92 +198,41 @@ pub async fn open_and_handshake_peer_rpc(
             .capabilities
             .iter()
             .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_WORKTREE),
-        supports_ui_remote_pr_deployments: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS),
-        supports_ui_remote_pr_templates: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_TEMPLATES),
-        supports_ui_remote_repository_parent: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_REPOSITORY_PARENT),
-        supports_ui_remote_create_pr_fork: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CREATE_PR_FORK),
+        supports_ui_remote_pr_deployments: has(
+            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_DEPLOYMENTS,
+        ),
+        supports_ui_remote_pr_templates: has(
+            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PR_TEMPLATES,
+        ),
+        supports_ui_remote_repository_parent: has(
+            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_REPOSITORY_PARENT,
+        ),
+        supports_ui_remote_create_pr_fork: has(
+            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CREATE_PR_FORK,
+        ),
         supports_ui_remote_settings,
-        supports_ui_remote_add_project: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT),
-        supports_ui_remote_projects: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECTS),
-        supports_ui_mcp_apps: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_MCP_APPS),
-        supports_ui_remote_provider_setup: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP),
-        supports_ui_remote_provider_flows: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS),
-        supports_ui_remote_storage: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE),
-        supports_ui_remote_skills_mcp: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
-        supports_ui_remote_mcp_edit: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT),
-        supports_ui_watch_policy: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_WATCH_POLICY),
-        supports_live_access: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_contracts::LIVE_ACCESS_CAPABILITY),
-        supports_ui_remote_source_control: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL),
-        supports_ui_remote_computer_use: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE),
-        supports_ui_remote_devices: hello
-            .hello
-            .capabilities
-            .iter()
-            .any(|c| c == goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES),
+        supports_ui_remote_add_project: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_ADD_PROJECT),
+        supports_ui_remote_projects: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROJECTS),
+        supports_ui_mcp_apps: has(goat2_host_peer::peer::MESH_CAP_UI_MCP_APPS),
+        supports_ui_remote_provider_setup: has(
+            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_SETUP,
+        ),
+        supports_ui_remote_provider_flows: has(
+            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
+        ),
+        supports_ui_remote_storage: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_STORAGE),
+        supports_ui_remote_skills_mcp: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SKILLS_MCP),
+        supports_ui_remote_mcp_edit: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_MCP_EDIT),
+        supports_ui_remote_codex_hooks: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS),
+        supports_ui_watch_policy: has(goat2_host_peer::peer::MESH_CAP_UI_WATCH_POLICY),
+        supports_live_access: has(goat2_contracts::LIVE_ACCESS_CAPABILITY),
+        supports_ui_remote_source_control: has(
+            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_SOURCE_CONTROL,
+        ),
+        supports_ui_remote_computer_use: has(
+            goat2_host_peer::peer::MESH_CAP_UI_REMOTE_COMPUTER_USE,
+        ),
+        supports_ui_remote_devices: has(goat2_host_peer::peer::MESH_CAP_UI_REMOTE_DEVICES),
         supports_ui_remote_phone_relay: hello
             .hello
             .capabilities

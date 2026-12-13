@@ -344,6 +344,13 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "proactive_briefing",
         "proactive_draft",
         "proactive_audit_entry",
+        "live_voice_session_start_request",
+        "live_voice_session_start_response",
+        "live_voice_barge_in_request",
+        "live_voice_barge_in_response",
+        "live_voice_capabilities_snapshot",
+        "live_voice_server_event",
+        "dictation_stealth_handoff_result",
         "skill_modification_proposal",
         "skill_approval_reply",
         "skill_approval_tombstone",
@@ -352,6 +359,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "genui_node",
         "genui_state_binding",
         "genui_intent",
+        "codex_hooks_request",
+        "codex_hooks_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

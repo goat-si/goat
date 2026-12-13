@@ -201,6 +201,7 @@ export type HostCapabilityField =
   | "botWorkLedger"
   | "botStallAlerts"
   | "botStallStop"
+  | "codexHooks"
   | "hostStatus";
 
 type HostCapabilityFrame = Pick<
@@ -240,6 +241,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   botWorkLedger: null,
   botStallAlerts: null,
   botStallStop: null,
+  codexHooks: null,
   hostStatus: null,
 };
 
@@ -379,6 +381,7 @@ export class HostCapabilityFeed {
       botStallAlerts: value === null ? null : value.botStallAlerts === true,
       // goat2_p7_host_events S2b: work_stall_stop, a stop fenced to the stalled run and quiet stretch.
       botStallStop: value === null ? null : value.botStallStop === true,
+      codexHooks: value === null ? (errored ? false : null) : value.codexHooks === true,
       hostStatus: value === null ? null : true,
     };
     for (const [cb, field] of this.watchers) cb(this.enabled[field]);

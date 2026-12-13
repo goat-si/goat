@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@goat2/contracts";
-import type { ChildThreadApproval } from "@goat2/client-runtime/state/thread-requests";
+import {
+  type ChildThreadApproval,
+  isApprovalRequestNoLongerOpen,
+} from "@goat2/client-runtime/state/thread-requests";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -59,15 +62,18 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           if (didThrow) {
             inFlight.current = false;
             if (mounted.current) {
-              setError(
-                decisionResponseErrorMessage(thrownError, "Failed to submit approval decision."),
-              );
+              // A request settled elsewhere is not an error: the card says it is closed.
+              if (!isApprovalRequestNoLongerOpen(thrownError))
+                setError(
+                  decisionResponseErrorMessage(thrownError, "Failed to submit approval decision."),
+                );
               setResponding(false);
             }
+            if (isApprovalRequestNoLongerOpen(thrownError)) return thrownError;
           } else if (result !== undefined && result._tag === "Failure") {
             inFlight.current = false;
             if (mounted.current) {
-              if (!isAtomCommandInterrupted(result)) {
+              if (!isAtomCommandInterrupted(result) && !isApprovalRequestNoLongerOpen(result)) {
                 const failure = squashAtomCommandFailure(result);
                 setError(
                   decisionResponseErrorMessage(failure, "Failed to submit approval decision."),

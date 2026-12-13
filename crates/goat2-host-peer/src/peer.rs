@@ -273,6 +273,10 @@ pub const MESH_CAP_UI_REMOTE_SKILLS_MCP: &str = "ui_remote_settings.skills_mcp/1
 /// and secret values go into its own store; replies show secrets only as set or not set. A host
 /// sends it only to a peer that advertises this.
 pub const MESH_CAP_UI_REMOTE_MCP_EDIT: &str = "ui_remote_settings.mcp_edit/1";
+/// Peer lists and updates its own Codex lifecycle hooks (`codex_hooks` in `PeerRpcBody::UiSettings`
+/// for global provider settings under `ManageSettings`, and in `PeerRpcBody::UiThreadPanel` for
+/// thread-scoped workspace hooks under `ControlThreads`).
+pub const MESH_CAP_UI_REMOTE_CODEX_HOOKS: &str = "ui_remote_settings.codex_hooks/1";
 /// Peer accepts pull request watch policy updates without dropping the field.
 pub const MESH_CAP_UI_WATCH_POLICY: &str = "ui_remote_settings.watch_policy/1";
 /// Peer takes a person's attachments for its own threads (`ui_attachment_offer` and
@@ -452,6 +456,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_REMOTE_SECRETS,
     MESH_CAP_UI_REMOTE_SKILLS_MCP,
     MESH_CAP_UI_REMOTE_MCP_EDIT,
+    MESH_CAP_UI_REMOTE_CODEX_HOOKS,
     MESH_CAP_UI_ATTACHMENTS,
     MESH_CAP_OPENCODEX_CHILD_SYNC,
     MESH_CAP_FLEET_UPDATE_REPORT,

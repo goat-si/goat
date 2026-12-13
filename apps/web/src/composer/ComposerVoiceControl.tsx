@@ -12,6 +12,8 @@ import { startVoiceCapture, voiceCaptureSupported, VoiceCaptureCancelled, type V
 import { openSpeechStream, type SpeechStream } from "../voice/speechStream.ts";
 import { StreamingPcmEncoder } from "../voice/streamingPcmEncoder.ts";
 import { readVoicePreferences, useVoicePreferences, voiceLocale } from "../voice/voicePreferences.ts";
+import { readLiveVoicePreferences } from "../voice/liveVoicePreferences.ts";
+import { copyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
 
 export interface ComposerVoiceConfig {
   readonly scopeKey: string;
@@ -202,6 +204,9 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       }
       if (disabledNow.current) return;
       if (!text.trim()) raise(new Error(t("voice.noSpeech")));
+      if (readLiveVoicePreferences().stealthPasteHandoff) {
+        void copyDictationHiddenFromHistory(text);
+      }
       transcript.current(text);
       setPhase("idle");
       setPreview("");
@@ -226,6 +231,9 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       const text = await transcribeRecording(recording.chunks, recording.sampleRate, current);
       if (text === null || disabledNow.current) return;
       if (!text.trim()) raise(new Error(t("voice.noSpeech")));
+      if (readLiveVoicePreferences().stealthPasteHandoff) {
+        void copyDictationHiddenFromHistory(text);
+      }
       transcript.current(text);
       setPhase("idle");
     } catch (cause) {

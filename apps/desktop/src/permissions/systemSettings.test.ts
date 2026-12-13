@@ -14,6 +14,18 @@ it("maps only named system panes", () => {
   for (const pane of ["__proto__", "toString", "unknown", SYSTEM_SETTINGS_URLS.accessibility, null]) assert.equal(systemSettingsUrl(pane), null);
 });
 
+// Part 90 G-08: macOS 27.3 moved the app-control grant to System & App Protection Override.
+it("opens Privacy & Security for the control grant on macOS 27.3 and later", async () => {
+  const root = "x-apple.systempreferences:com.apple.preference.security";
+  for (const v of [undefined, null, "", "26.4", "27.0", "27.2.1", "garbage"]) assert.equal(systemSettingsUrl("accessibility", v), SYSTEM_SETTINGS_URLS.accessibility, String(v));
+  for (const v of ["27.3", "27.3.1", "28.0"]) assert.equal(systemSettingsUrl("accessibility", v), root, v);
+  assert.equal(systemSettingsUrl("screen-recording", "27.3"), SYSTEM_SETTINGS_URLS["screen-recording"]);
+  const opened: string[] = [];
+  const deps = { trustedInvoke: () => true, platform: "darwin", macosVersion: "27.3", openExternal: async (url: string) => { opened.push(url); } };
+  assert.equal(await openSystemSettings({}, "accessibility", deps), true);
+  assert.deepEqual(opened, [root]);
+});
+
 it("only opens an allowed pane for a trusted main frame on macOS", async () => {
   const opened: string[] = [];
   const deps = { trustedInvoke: (event: { trusted: boolean; guest: boolean }) => event.trusted && !event.guest, platform: "darwin", openExternal: async (url: string) => { opened.push(url); } };

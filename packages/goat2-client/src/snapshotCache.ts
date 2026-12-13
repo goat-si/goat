@@ -3,7 +3,7 @@
 // decides between localStorage, requestIdleCallback and pagehide (Web) or its own store and app state (phone).
 import type { FoldedTurnDigest, ThreadCard } from "@goat2/contracts-rs";
 import { selectCachedCards, selectCachedThreads } from "./cardCache.ts";
-import { isEndedCardStatus } from "./cardSync.ts";
+import { isEndedCardStatus, sameCardValue } from "./cardSync.ts";
 import { parseAccessRefusal, type HostAccessRefusal } from "./connectionLifecycle.ts";
 import type { StoragePort, TimerPort } from "./ports.ts";
 import { loadStoredJson, saveStoredJson } from "./storage.ts";
@@ -172,7 +172,7 @@ export interface CardDraft<C> {
  * write changes nothing. `reopened` is the ended card whose thread became active again inside the same batch: its
  * stale transient state must be cleared now, before the new run's frames arrive.
  */
-export function stageCardWrite<C extends Pick<ThreadCard, "status">>(
+export function stageCardWrite<C extends Pick<ThreadCard, "status"> & Partial<Pick<ThreadCard, "cardSeq">>>(
   draft: CardDraft<C> | null,
   published: Record<string, C>,
   publishedShared: boolean,
@@ -180,7 +180,7 @@ export function stageCardWrite<C extends Pick<ThreadCard, "status">>(
   card: C | null,
 ): { draft: CardDraft<C>; reopened: C | null } | null {
   const prev = (draft?.cards ?? published)[id];
-  if (card === null ? prev === undefined : prev === card) return null;
+  if (card === null ? prev === undefined : prev === card || sameCardValue(prev, card)) return null;
   const d = draft ?? { cards: publishedShared ? { ...published } : published, ids: new Set<string>(), clearEnded: new Map<string, C>(), orderChanged: false };
   if (prev === undefined || card === null) d.orderChanged = true;
   if (card) d.cards[id] = card;

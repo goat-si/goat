@@ -2,6 +2,7 @@ import type { ChannelQuestionId, ChannelTaskId } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 
 import type { GoatBotRef } from "./availability.ts";
+import { GOAT_BOT_NOT_ACCEPTED } from "./labels.ts";
 import type { GoatBotAttachmentLabel, GoatBotPendingInput } from "./rows.ts";
 
 type EntryState = "queued" | "sending" | "accepted" | "failed";
@@ -24,9 +25,44 @@ interface Entry<A> {
   /** Set when the message is addressed to another bot; its pending row shows in that bot's chat. */
   readonly routeTo?: GoatBotRouteTo;
   state: EntryState;
+  /** Held while the bot could not take it; sends by itself on resume (never attempted, or retried by the person). */
+  waiting: boolean;
+  /** Saved by `persist` (or no store); the first attempt waits for it so an app kill cannot lose it. */
+  durable: boolean;
+  /** What the last save that succeeded holds for it; null while nothing is known to be on disk. */
+  stored: GoatBotOutboxRecord["status"] | null;
   queuedOrder: number;
   requestKey: string | null;
   rejectionReason: string | null;
+}
+
+/**
+ * One unsent message as an outbox store keeps it across app restarts. `waiting` sends again by itself;
+ * `failed` (an attempt whose outcome is unknown) waits for Retry; `rejected` can only be discarded.
+ */
+export interface GoatBotOutboxRecord<A extends GoatBotAttachmentLabel = GoatBotAttachmentLabel> {
+  readonly clientKey: string;
+  readonly text: string;
+  readonly attachments: ReadonlyArray<A>;
+  readonly createdAt: string;
+  readonly bot: GoatBotRef;
+  readonly taskId?: ChannelTaskId;
+  readonly questionId?: ChannelQuestionId;
+  /** Set when the message is addressed to another bot (#5890); a restored one still goes there. */
+  readonly routeTo?: GoatBotRouteTo;
+  readonly status: "waiting" | "failed" | "rejected";
+  readonly rejectionReason?: string;
+}
+
+const MAX_REMEMBERED_ACCEPTED_KEYS = 512;
+const FIRST_SAVE_RETRY_MS = 1_000;
+const MAX_SAVE_RETRY_MS = 30_000;
+
+/** An attempt refused because the disk still says the message waits, which a restart would send again. */
+class GoatBotOutboxUnsavedError extends Error {
+  constructor() {
+    super("The message could not be saved as sent; Retry sends it.");
+  }
 }
 
 export interface GoatBotSendQueueOptions<
@@ -53,6 +89,12 @@ export interface GoatBotSendQueueOptions<
   readonly onForget?: (clientKey: string, attachments: ReadonlyArray<A>) => void;
   readonly makeKey: () => string;
   readonly now?: () => string;
+  /**
+   * Saves every message not yet accepted, after each change. A new message's first attempt waits
+   * until the save that holds it settles; a failed save is reported by the store and the message
+   * still sends.
+   */
+  readonly persist?: (records: ReadonlyArray<GoatBotOutboxRecord<A>>) => Promise<void>;
 }
 
 export interface GoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBotAttachmentLabel> {
@@ -68,6 +110,13 @@ export interface GoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBotAtta
   /** Sends a failed message again under the same key. Ignored while it is in flight. */
   readonly retry: (clientKey: string) => void;
   readonly discard: (clientKey: string) => void;
+  /** Sends again every message held while the bot could not take it, in order, under the same keys. */
+  readonly resume: () => void;
+  /**
+   * Adds messages a store kept across a restart. Keys already held, accepted or shown by the
+   * server are skipped; none is sent until `resume` or Retry.
+   */
+  readonly restore: (records: ReadonlyArray<GoatBotOutboxRecord<A>>) => void;
   readonly dispose: () => void;
   /** Forgets accepted messages once their server rows exist. */
   readonly acknowledge: (requestKeys: ReadonlySet<string>) => void;
@@ -90,6 +139,76 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
   let disposed = false;
   let projectedKeys: ReadonlySet<string> = new Set();
   let snapshot: ReadonlyArray<GoatBotPendingInput> = [];
+  const acceptedKeys = new Set<string>();
+  const persist = options.persist;
+
+  const storedStatus = (entry: Entry<A>): GoatBotOutboxRecord["status"] =>
+    entry.rejectionReason !== null
+      ? "rejected"
+      : entry.state === "queued" || (entry.state === "failed" && entry.waiting)
+        ? "waiting"
+        : // A send in flight when the app stops has an unknown outcome: Retry, never by itself.
+          "failed";
+
+  const records = (kept: ReadonlyArray<Entry<A>>): ReadonlyArray<GoatBotOutboxRecord<A>> =>
+    kept.map(
+      (entry): GoatBotOutboxRecord<A> => (
+        {
+          clientKey: entry.clientKey,
+          text: entry.text,
+          attachments: entry.attachments,
+          createdAt: entry.createdAt,
+          bot: entry.bot,
+          ...(entry.taskId === undefined ? {} : { taskId: entry.taskId }),
+          ...(entry.questionId === undefined ? {} : { questionId: entry.questionId }),
+          ...(entry.routeTo === undefined ? {} : { routeTo: entry.routeTo }),
+          status: storedStatus(entry),
+          ...(entry.rejectionReason === null ? {} : { rejectionReason: entry.rejectionReason }),
+        }
+      ),
+    );
+
+  // The last save started; an attempt waits for the one that records it as attempted.
+  let lastSave: Promise<void> = Promise.resolve();
+  // A failed save is tried again with backoff, so a message kept while storage failed is saved once it works.
+  let saveRetryMs = FIRST_SAVE_RETRY_MS;
+  let saveRetry: ReturnType<typeof setTimeout> | null = null;
+  const save = () => {
+    if (persist === undefined || disposed) return;
+    const saving = entries.filter((entry) => !entry.durable);
+    const settle = () => {
+      let unblocked = false;
+      for (const entry of saving) {
+        if (!entry.durable) {
+          entry.durable = true;
+          unblocked = true;
+        }
+      }
+      if (unblocked) pump();
+    };
+    const kept = entries.filter((entry) => entry.state !== "accepted");
+    const written = kept.map((entry) => [entry, storedStatus(entry)] as const);
+    const stored = records(kept);
+    lastSave = Promise.resolve()
+      .then(() => persist(stored))
+      .then(
+        () => {
+          for (const [entry, status] of written) entry.stored = status;
+          saveRetryMs = FIRST_SAVE_RETRY_MS;
+          settle();
+        },
+        () => {
+          if (!disposed && saveRetry === null) {
+            saveRetry = setTimeout(() => {
+              saveRetry = null;
+              save();
+            }, saveRetryMs);
+            saveRetryMs = Math.min(saveRetryMs * 2, MAX_SAVE_RETRY_MS);
+          }
+          settle();
+        },
+      );
+  };
 
   const changed = () => {
     snapshot = entries.map((entry) => ({
@@ -105,8 +224,18 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
       state: entry.state,
       requestKey: entry.requestKey,
       ...(entry.rejectionReason === null ? {} : { rejectionReason: entry.rejectionReason }),
+      ...(entry.state === "failed" && entry.waiting ? { waitingForConnection: true as const } : {}),
     }));
+    save();
     options.onChange();
+  };
+
+  const rememberAccepted = (clientKey: string) => {
+    acceptedKeys.add(clientKey);
+    if (acceptedKeys.size > MAX_REMEMBERED_ACCEPTED_KEYS) {
+      const oldest = acceptedKeys.values().next().value;
+      if (oldest !== undefined) acceptedKeys.delete(oldest);
+    }
   };
 
   const pump = () => {
@@ -118,6 +247,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           .filter(
             (entry) =>
               entry.state === "queued" &&
+              entry.durable &&
               !busy.has(JSON.stringify([entry.bot.environmentId, entry.bot.threadId])),
           )
           .reduce<Entry<A> | undefined>(
@@ -135,21 +265,23 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
               entry.state === "queued" &&
               entry.bot.environmentId === target.environmentId &&
               entry.bot.threadId === target.threadId
-            )
+            ) {
               entry.state = "failed";
+              entry.waiting = true;
+            }
           }
           changed();
           continue;
         }
         busy.add(botKey);
         next.state = "sending";
+        next.waiting = false;
         changed();
         if (disposed) {
           busy.delete(botKey);
           break;
         }
-        (async () =>
-          options.send({
+        const message = {
             clientKey: next.clientKey,
             text: next.text,
             attachments: next.attachments,
@@ -158,12 +290,24 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
             ...(next.taskId === undefined ? {} : { taskId: next.taskId }),
             ...(next.questionId === undefined ? {} : { questionId: next.questionId }),
             ...(next.routeTo === undefined ? {} : { routeTo: next.routeTo }),
-          }))()
+        };
+        // With a store, the attempt starts once it is saved as attempted (`failed`, never `waiting`), so an
+        // app killed right after the server took it can never send it again by itself. While the disk still
+        // says it waits (that save failed), it does not go: it fails with Retry instead.
+        const attempted = lastSave;
+        (persist === undefined
+          ? (async () => options.send(message))()
+          : attempted.then(() => {
+              if (disposed) throw new Error("GOAT Bot send queue is disposed");
+              if (next.stored === "waiting") throw new GoatBotOutboxUnsavedError();
+              return options.send(message);
+            }))
           .then(
             (result) => {
               next.state = result.rejected === undefined ? "accepted" : "failed";
               next.rejectionReason = result.rejected ?? null;
               next.requestKey = result.requestKey;
+              if (result.rejected === undefined) rememberAccepted(next.clientKey);
               if (projectedKeys.has(result.requestKey) || projectedKeys.has(next.clientKey)) {
                 if (entries.includes(next)) options.onForget?.(next.clientKey, next.attachments);
                 entries = entries.filter((entry) => entry !== next);
@@ -215,6 +359,9 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           ...(taskId === undefined || questionId === undefined ? {} : { questionId }),
           ...(routeTo === undefined ? {} : { routeTo: { ...routeTo } }),
           state: "queued",
+          waiting: false,
+          durable: persist === undefined,
+          stored: null,
           queuedOrder: queuedOrder++,
           requestKey: null,
           rejectionReason: null,
@@ -229,9 +376,69 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
       const entry = entries.find((candidate) => candidate.clientKey === clientKey);
       if (entry?.state !== "failed" || entry.rejectionReason !== null) return;
       entry.state = "queued";
+      entry.waiting = false;
       entry.queuedOrder = queuedOrder++;
       changed();
       pump();
+    },
+    resume: () => {
+      if (disposed) return;
+      let resumed = false;
+      for (const entry of [...entries].sort((a, b) => a.queuedOrder - b.queuedOrder)) {
+        if (entry.state !== "failed" || !entry.waiting || entry.rejectionReason !== null) continue;
+        entry.state = "queued";
+        entry.waiting = false;
+        entry.queuedOrder = queuedOrder++;
+        resumed = true;
+      }
+      if (!resumed) return;
+      changed();
+      pump();
+    },
+    restore: (stored) => {
+      if (disposed) return;
+      const held = new Set(entries.map((entry) => entry.clientKey));
+      const added: Entry<A>[] = [];
+      for (const record of stored) {
+        if (
+          held.has(record.clientKey) ||
+          acceptedKeys.has(record.clientKey) ||
+          projectedKeys.has(record.clientKey)
+        )
+          continue;
+        held.add(record.clientKey);
+        added.push({
+          clientKey: record.clientKey,
+          text: record.text,
+          attachments: record.attachments,
+          createdAt: record.createdAt,
+          bot: { environmentId: record.bot.environmentId, threadId: record.bot.threadId },
+          ...(record.taskId === undefined ? {} : { taskId: record.taskId }),
+          ...(record.taskId === undefined || record.questionId === undefined
+            ? {}
+            : { questionId: record.questionId }),
+          ...(record.routeTo === undefined || record.taskId !== undefined
+            ? {}
+            : { routeTo: { botId: record.routeTo.botId, threadId: record.routeTo.threadId } }),
+          state: "failed",
+          waiting: record.status === "waiting",
+          durable: true,
+          stored: record.status,
+          queuedOrder: queuedOrder++,
+          requestKey: null,
+          rejectionReason:
+            record.status === "rejected" ? (record.rejectionReason ?? GOAT_BOT_NOT_ACCEPTED) : null,
+        });
+      }
+      if (added.length === 0) return;
+      // Restored messages were written before anything typed since; they keep their place first.
+      const firstOrder = Math.min(...entries.map((entry) => entry.queuedOrder), Infinity);
+      added.forEach((entry, index) => {
+        entry.queuedOrder = Number.isFinite(firstOrder) ? firstOrder - added.length + index : entry.queuedOrder;
+      });
+      entries = [...added, ...entries];
+      for (const entry of added) options.onSubmit?.(entry.clientKey, entry.attachments);
+      changed();
     },
     discard: (clientKey) => {
       const entry = entries.find((candidate) => candidate.clientKey === clientKey);
@@ -243,6 +450,8 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      if (saveRetry !== null) clearTimeout(saveRetry);
+      saveRetry = null;
       const forgotten = entries;
       entries = [];
       for (const entry of forgotten) options.onForget?.(entry.clientKey, entry.attachments);

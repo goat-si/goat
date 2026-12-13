@@ -135,7 +135,14 @@ def check(packages):
 def main(argv):
     as_json = "--json" in argv
     if "--manifests" in argv:
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if "--root" in argv:
+            idx = argv.index("--root")
+            if idx + 1 >= len(argv):
+                print("check-layers: --root requires a directory argument", file=sys.stderr)
+                return 2
+            root = os.path.abspath(argv[idx + 1])
+        else:
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         packages = packages_from_manifests(root)
     else:
         try:

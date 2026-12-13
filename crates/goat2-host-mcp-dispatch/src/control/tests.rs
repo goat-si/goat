@@ -1922,6 +1922,7 @@ fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_sec
         "keepAwakeWhileAgentsWork",
         "enableAgentThemeWrites",
         "cuaStrictInputGuards",
+        "enableComputerScreenCapture",
         "finalConfirm",
         "enableAgentBrowserAccess",
         "showAgentCursor",
@@ -1985,7 +1986,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + promptSuggestions (composer next-prompt suggestions, agent writable).
     // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
     // + allowedModelProviders (PRD Part 2, person only).
-    assert_eq!(descriptors.len(), 54);
+    // + enableComputerScreenCapture (Part 90 G-01, person only).
+    assert_eq!(descriptors.len(), 55);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2018,6 +2020,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
         memory_dream_authorized_providers: vec!["codex".to_owned()],
         allowed_model_providers: vec!["codex".to_owned()],
+        // Left out of the JSON while true (its default).
+        enable_computer_screen_capture: false,
         ..HostSettings::default()
     };
     let populated_val = serde_json::to_value(populated).unwrap();
@@ -2059,8 +2063,9 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     }
     // promptSuggestions made 21 agent-writable.
     assert_eq!(agent_count, 21);
-    // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only.
-    assert_eq!(person_count, 33);
+    // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only;
+    // enableComputerScreenCapture (Part 90 G-01) made 34.
+    assert_eq!(person_count, 34);
 }
 
 #[test]
@@ -2128,6 +2133,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("cursorNameLabel".to_owned(), json!("always"));
     patch.insert("cursorWindowBorder".to_owned(), json!(false));
     patch.insert("cuaStrictInputGuards".to_owned(), json!(false));
+    patch.insert("enableComputerScreenCapture".to_owned(), json!(false));
     patch.insert("enableAgentBrowserAccess".to_owned(), json!(false));
     patch.insert("memoryEnabled".to_owned(), json!(false));
     patch.insert("memorySyncEnabled".to_owned(), json!(true));
@@ -2170,6 +2176,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             cursor_name_label,
             cursor_window_border,
             cua_strict_input_guards,
+            enable_computer_screen_capture,
             final_confirm: _,
             prompt_suggestions: _,
             enable_agent_browser_access,
@@ -2236,6 +2243,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));
             assert_eq!(cursor_window_border, Some(false));
             assert_eq!(cua_strict_input_guards, Some(false));
+            assert_eq!(enable_computer_screen_capture, Some(false));
             assert_eq!(enable_agent_browser_access, Some(false));
             assert_eq!(memory_enabled, Some(false));
             assert_eq!(memory_sync_enabled, Some(true));

@@ -21,6 +21,7 @@ mod core_tests;
 pub mod guards;
 pub mod mcp;
 pub mod pool;
+pub mod pool_backpressure;
 pub mod pool_brain;
 pub mod pool_sync;
 pub mod pool_view;
@@ -30,6 +31,7 @@ pub mod receipt_lang;
 pub mod runtime;
 #[cfg(test)]
 mod runtime_mode_tests;
+pub mod silent_recap;
 pub(crate) mod waits;
 pub mod waits_ssrf;
 pub mod watchdog;
@@ -97,6 +99,8 @@ pub struct BotState {
     pub(crate) pool_sync_worker: std::sync::atomic::AtomicBool,
     /// Wakes the replication worker ([pool_sync::kick]).
     pub(crate) pool_sync_wake: tokio::sync::Notify,
+    /// Bounded concurrency and backpressure controller for Pool replication ([pool_backpressure]).
+    pub(crate) pool_backpressure: pool_backpressure::PoolBackpressure,
     /// The snapshot this machine last built and which desktops have it ([pool_sync]).
     pub(crate) pool_publish: Mutex<pool_sync::PublishMemo>,
     /// On the main bot's own machine: whether a stand-in's replica waits to be taken in (None =
@@ -157,6 +161,7 @@ impl Default for BotState {
             pool_sync_running: std::sync::atomic::AtomicBool::new(false),
             pool_sync_worker: std::sync::atomic::AtomicBool::new(false),
             pool_sync_wake: tokio::sync::Notify::new(),
+            pool_backpressure: pool_backpressure::PoolBackpressure::default(),
             pool_publish: Mutex::default(),
             pool_absorb_pending: Mutex::default(),
             work: Mutex::default(),

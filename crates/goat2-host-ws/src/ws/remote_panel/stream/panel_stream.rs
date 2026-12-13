@@ -532,7 +532,7 @@ pub(super) async fn forward_panel_stream(
                 }
                 let allowed = match kind {
                     StreamKind::Terminal => {
-                        matches!(frame_type, "terminal_output" | "terminal_exited" | "terminal_resized" | "error")
+                        matches!(frame_type, "terminal_output" | "terminal_exited" | "terminal_resized" | "terminal_status" | "terminal_resume" | "error")
                     }
                     StreamKind::Workspace => matches!(frame_type, "workspace_watching" | "workspace_changed" | "error"),
                     StreamKind::PullRequest => matches!(frame_type, "pull_request_changed" | "error"),

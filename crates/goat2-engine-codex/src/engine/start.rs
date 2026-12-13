@@ -28,6 +28,7 @@ pub(super) async fn start_codex_session(
     spec: SessionSpec,
     rejected: Arc<crate::auth::Rejections>,
     strict_mcp_only_tools: Option<Vec<String>>,
+    hooks_generations: Arc<crate::hooks::HooksGenerations>,
 ) -> Result<
     (
         CodexSession,
@@ -36,6 +37,9 @@ pub(super) async fn start_codex_session(
     ),
     EngineError,
 > {
+    let config_home = crate::hooks::resolved_config_home(&options, spec.instance.as_ref());
+    let hooks_gen = hooks_generations.counter(&config_home);
+    let spawn_hooks_gen = hooks_gen.load(std::sync::atomic::Ordering::Acquire);
     let (launch, redact) = launch_for(&options, &spec)?;
     start_launched_codex(
         options,
@@ -44,6 +48,8 @@ pub(super) async fn start_codex_session(
         redact.clone(),
         rejected,
         strict_mcp_only_tools,
+        hooks_gen,
+        spawn_hooks_gen,
     )
     .await
     .map_err(|e| redact_error(&redact, e))
@@ -54,9 +60,16 @@ pub(super) async fn start_session(
     spec: SessionSpec,
     rejected: Arc<crate::auth::Rejections>,
     strict_mcp_only_tools: Option<Vec<String>>,
+    hooks_generations: Arc<crate::hooks::HooksGenerations>,
 ) -> Result<EngineHandle, EngineError> {
-    let (session, events, engine_ref) =
-        start_codex_session(options, spec, rejected, strict_mcp_only_tools).await?;
+    let (session, events, engine_ref) = start_codex_session(
+        options,
+        spec,
+        rejected,
+        strict_mcp_only_tools,
+        hooks_generations,
+    )
+    .await?;
     Ok(EngineHandle {
         session: Box::new(session),
         events,
@@ -64,6 +77,7 @@ pub(super) async fn start_session(
     })
 }
 
+#[allow(clippy::too_many_arguments)] // reason: internal launcher helper passing session launch inputs and shared hooks generation counter
 pub(super) async fn start_launched_codex(
     options: CodexEngineOptions,
     spec: SessionSpec,
@@ -71,6 +85,8 @@ pub(super) async fn start_launched_codex(
     redact: Redactor,
     rejected: Arc<crate::auth::Rejections>,
     strict_mcp_only_tools: Option<Vec<String>>,
+    hooks_gen: Arc<std::sync::atomic::AtomicU64>,
+    spawn_hooks_gen: u64,
 ) -> Result<
     (
         CodexSession,
@@ -272,6 +288,8 @@ pub(super) async fn start_launched_codex(
             cwd: spec.engine.cwd.clone(),
             thread_id: spec.thread_id.clone(),
             codex_thread_id: codex_thread_id.clone(),
+            hooks_gen,
+            spawn_hooks_gen,
         },
         event_rx,
         EngineRef {

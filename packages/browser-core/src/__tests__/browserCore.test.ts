@@ -159,6 +159,44 @@ describe("@goat2/browser-core", () => {
     expect(one.nodes[1]?.name?.value).toBe("Home \u2022 Docs");
   });
 
+  it("returns a redacted copy of a frozen AX payload without throwing or touching the original", () => {
+    const deepFreeze = <T>(value: T): T => {
+      if (value && typeof value === "object") {
+        for (const child of Object.values(value)) deepFreeze(child);
+        Object.freeze(value);
+      }
+      return value;
+    };
+    const ax = deepFreeze({
+      nodes: [
+        {
+          nodeId: "1",
+          value: { type: "string", value: "\u25CF".repeat(5) },
+          properties: [
+            { name: "roleDescription", value: { value: "Password field" } },
+            { name: "valuetext", value: { value: "\u2022" } },
+          ],
+        },
+        { nodeId: "2", name: { type: "computedString", value: "Home \u2022 Docs" }, properties: [] },
+      ],
+      node: { nodeId: "3", name: { type: "computedString", value: "\u2022\u2022\u2022" } },
+    });
+    const out = redactAxTreePasswords(ax);
+    expect(out).not.toBe(ax);
+    expect(out.nodes[0]?.value?.value).toBe(FIXED_PASSWORD_MASK);
+    expect(out.nodes[0]?.properties?.[1]?.value?.value).toBe(FIXED_PASSWORD_MASK);
+    // Untouched nodes are shared, never cloned.
+    expect(out.nodes[1]).toBe(ax.nodes[1]);
+    expect(out.node.name?.value).toBe(FIXED_PASSWORD_MASK);
+    expect(ax.nodes[0]?.value?.value).toBe("\u25CF".repeat(5));
+    expect(ax.node.name?.value).toBe("\u2022\u2022\u2022");
+
+    // A mutable payload is still masked in place and returned as the same object.
+    const mutable = { nodes: [{ value: { value: "\u2022\u2022" }, properties: [] }] };
+    expect(redactAxTreePasswords(mutable)).toBe(mutable);
+    expect(mutable.nodes[0]?.value?.value).toBe(FIXED_PASSWORD_MASK);
+  });
+
   it("re-exports pure browser policy, CDP scrubbing, and cookie redaction helpers", () => {
     expect(isBlockedBrowserHost("internal.corp.test", ["corp.test"])).toBe(true);
     expect(isBlockedBrowserHost("example.com", ["corp.test"])).toBe(false);

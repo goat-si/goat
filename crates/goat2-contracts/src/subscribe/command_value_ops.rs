@@ -661,6 +661,15 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::PreCompactForkResult")]
             pub pre_compact_fork: Option<Box<crate::PreCompactForkResult>>,
+            /// Result of `codex_hooks` (`list` or `update`).
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::CodexHooksResult")]
+            pub codex_hooks: Option<Box<crate::CodexHooksResult>>,
         }
     };
 }

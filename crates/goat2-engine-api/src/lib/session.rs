@@ -371,15 +371,16 @@ pub trait EngineSession: Send + Sync {
     fn running_program(&self) -> Option<RunningProgram> {
         None
     }
-    /// Whether a process started now would run another program than this session's: the
-    /// identity recorded at spawn (resolved path, canonical path, dev/inode/size/mtime of the
-    /// native target) against a fresh resolve. Cheap and synchronous: file metadata only, no
-    /// process spawn, no version read, nothing awaited. The host calls it right before
-    /// `start_turn` on a reused session whose thread has no active run; on `Stale` it stops the
-    /// session as the idle stop does and starts a new one (resume, new process_generation,
-    /// current provider settings) before the turn. A running turn is never interrupted for it,
-    /// and a steer is unaffected. `Unknown` (default; also when the program cannot be resolved
-    /// now, e.g. mid-update): the host keeps the session.
+    /// Whether a process started now would run another program or config generation than this
+    /// session's: binary identity (resolved path, canonical path, dev/inode/size/mtime) or
+    /// host-tracked config generation (e.g. account switches or Codex hook trust/enablement
+    /// writes sharing `config.toml`). Cheap and synchronous: no process spawn, no version read,
+    /// nothing awaited. The host calls it right before `start_turn` on a reused session whose
+    /// thread has no active run (and on idle sessions via `restart_stale_sessions`); on `Stale` it
+    /// stops the session as the idle stop does and starts a new one (resume, new
+    /// process_generation, current provider settings) before the turn. A running turn is never
+    /// interrupted for it, and a steer is unaffected. `Unknown` (default; also when the program
+    /// cannot be resolved now, e.g. mid-update): the host keeps the session.
     fn program_status(&self) -> ProgramStatus {
         ProgramStatus::Unknown
     }

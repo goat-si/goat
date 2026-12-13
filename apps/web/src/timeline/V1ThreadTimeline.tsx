@@ -486,7 +486,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
       : null;
 
   // A thread with no card here is not one this host can read checkpoints for (no list, so no load banner).
-  const cardAllowsRollback = card !== null && card.kind !== "bot" && !card.sideChatOf && !card.fenced;
+  const cardAllowsRollback = card !== null && card.kind !== "bot" && card.kind !== "worker" && !card.sideChatOf && !card.fenced;
   const rollbackSurfaceEligible =
     (enableCheckpointRollback ?? (variant === "thread" && !stopped && Boolean(cwd))) &&
     cardAllowsRollback && remoteCheckpoints.rollback &&
@@ -505,7 +505,8 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
   const effectiveIsGitRepo = isGitRepoProp === false ? false : hostCheckpoints.isGitRepo;
   const checkpointLoadError = rollbackSurfaceEligible && isGitRepoProp !== false ? hostCheckpoints.error : null;
   const checkpointBanner = checkpointLoadError !== null ? checkpointLoadErrorBanner(checkpointLoadError, isWorking, tr) : null;
-  const { pending: checkpointPending, retry: retryCheckpoints } = useCheckpointPending(threadId, rollbackSurfaceEligible && isGitRepoProp !== false, hostCheckpoints.loaded, checkpointLoadError);
+  const visibleCheckpointLoadError = checkpointBanner !== null ? checkpointLoadError : null;
+  const { pending: checkpointPending, retry: retryCheckpoints } = useCheckpointPending(threadId, rollbackSurfaceEligible && isGitRepoProp !== false, hostCheckpoints.loaded, visibleCheckpointLoadError);
   const supportsConversationRollback =
     rollbackSurfaceEligible && effectiveIsGitRepo && checkpointLoadError === null;
   const isConfirmedNonGit =
@@ -889,7 +890,7 @@ const V1ThreadTimelineMemo = memo(function V1ThreadTimelineBody(props: V1ThreadT
             {...(renderCuaOrHtmlRow ? { renderHtmlRender: renderCuaOrHtmlRow } : {})}
             {...(effectiveRowsFilter ? { rowsFilter: effectiveRowsFilter } : {})}
             footer={
-              footer || statusLine || undecodable > 0 || visibleUndoState !== null || checkpointLoadError !== null ? (
+              footer || statusLine || undecodable > 0 || visibleUndoState !== null || checkpointBanner !== null ? (
                 <>
                   {checkpointBanner !== null ? <div data-checkpoint-load-error={checkpointBanner.reason} role="status" className="text-xs text-muted-foreground">{checkpointBanner.label} · <button type="button" className="underline" onClick={retryCheckpoints}>{tr("rollback.dialog.retry")}</button></div> : null}
                   {visibleUndoState !== null ? (

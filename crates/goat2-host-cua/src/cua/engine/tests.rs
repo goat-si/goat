@@ -17,6 +17,7 @@ include!("tests/overlay_lease_tests.rs");
 include!("tests/live_cursor_frames_tests.rs");
 include!("tests/live_frames_transport_tests.rs");
 include!("tests/zoom_wait_takeover_tests.rs");
+include!("tests/screen_capture_switch_tests.rs");
 include!("tests/refusal_evidence_tests.rs");
 include!("tests/readiness_redaction_tests.rs");
 include!("tests/readiness_snapshot_tests.rs");

@@ -3804,3 +3804,37 @@ async fn an_unindexed_latest_run_whose_seal_is_pending_reads_as_waiting() {
         .await;
     assert_eq!(gone.state, DiffListState::Unavailable, "{gone:?}");
 }
+
+#[tokio::test]
+async fn pending_reservation_for_active_run_answers_waiting_for_checkpoint() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "one\n"))
+        .await;
+    let run2 = RunId::new("run-2");
+
+    // Simulate the race window where after_run wrote a `pending` reservation into index.json
+    // before `self.pending` registered and before the fold cleared `active_run`.
+    fx.svc.update_index(&fx.thread, |index| {
+        index.upsert(IndexTurn {
+            reserved_at: Some(now()),
+            start: Some(1),
+            ..IndexTurn::unavailable(2, &run2, "pending")
+        });
+    });
+
+    let list = fx
+        .svc
+        .diff_list_with(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Turn,
+            None,
+            false,
+            Some(&run2),
+            Some(&run2),
+            None,
+        )
+        .await;
+    assert_eq!(list.state, DiffListState::WaitingForCheckpoint, "{list:?}");
+    assert_eq!(list.run_id, Some(run2));
+}
