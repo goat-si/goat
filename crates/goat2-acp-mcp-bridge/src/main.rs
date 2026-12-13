@@ -184,6 +184,7 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
     let mut backoff = None;
     let mut max_crashes: Option<usize> = None;
     let mut crash_window = None;
+    let mut reset_quarantine = false;
     let mut iter = args.iter();
     let mut program = None;
     let parse_ms = |v: Option<&std::ffi::OsString>, scale: u64| -> Option<Duration> {
@@ -203,12 +204,25 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
             Some("--grace-ms") => grace = parse_ms(iter.next(), 1),
             Some("--backoff-ms") => backoff = parse_ms(iter.next(), 1),
             Some("--max-crashes") => {
-                max_crashes = iter
+                let parsed = iter
                     .next()
                     .and_then(|v| v.to_str())
-                    .and_then(|s| s.parse::<usize>().ok());
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|&n| n >= 1);
+                let Some(n) = parsed else {
+                    eprintln!("{LAZY_USAGE}");
+                    return 2;
+                };
+                max_crashes = Some(n);
             }
-            Some("--crash-window-ms") => crash_window = parse_ms(iter.next(), 1),
+            Some("--crash-window-ms") => {
+                let Some(d) = parse_ms(iter.next(), 1).filter(|d| !d.is_zero()) else {
+                    eprintln!("{LAZY_USAGE}");
+                    return 2;
+                };
+                crash_window = Some(d);
+            }
+            Some("--reset-quarantine") => reset_quarantine = true,
             _ => {
                 eprintln!("{LAZY_USAGE}");
                 return 2;
@@ -235,12 +249,13 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
         cfg.backoff_base = v;
         cfg.backoff_max = cfg.backoff_max.max(v);
     }
-    if let Some(v) = max_crashes.filter(|&n| n >= 1) {
+    if let Some(v) = max_crashes {
         cfg.max_crashes = v;
     }
-    if let Some(v) = crash_window.filter(|d| !d.is_zero()) {
+    if let Some(v) = crash_window {
         cfg.crash_window = v;
     }
+    cfg.reset_quarantine = reset_quarantine;
     let shutdown = async {
         use tokio::signal::unix::{SignalKind, signal};
         let (Ok(mut term), Ok(mut hup), Ok(mut int)) = (

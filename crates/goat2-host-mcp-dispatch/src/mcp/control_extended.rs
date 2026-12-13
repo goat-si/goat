@@ -376,6 +376,11 @@ mod tests {
             ..Default::default()
         };
 
+        let fps = McpGrantFingerprints {
+            server_config: "cfg-prod-db-v1",
+            tool_schema: "schema-v1",
+        };
+
         // Persisted write grant created under a relaxed policy MUST be ignored under strict policy.
         store
             .grant_always_allow(
@@ -386,7 +391,7 @@ mod tests {
                 "prod-db",
                 "delete_rows",
                 &write_ann,
-                McpGrantFingerprints::default(),
+                fps.clone(),
             )
             .unwrap();
 
@@ -399,7 +404,7 @@ mod tests {
                     server_id: "prod-db",
                     tool_name: "delete_rows",
                     live_annotations: &write_ann,
-                    fingerprints: McpGrantFingerprints::default(),
+                    fingerprints: fps.clone(),
                     safety_verdict: &SafetyClassifierVerdict::Allow,
                     pre_tool_use_hook: Some(PreToolUseHookDecision::Allow),
                 },
@@ -417,7 +422,7 @@ mod tests {
                 "prod-db",
                 "list_tables",
                 &ro_ann,
-                McpGrantFingerprints::default(),
+                fps.clone(),
             )
             .unwrap();
         assert_eq!(
@@ -429,7 +434,7 @@ mod tests {
                     server_id: "prod-db",
                     tool_name: "list_tables",
                     live_annotations: &ro_ann,
-                    fingerprints: McpGrantFingerprints::default(),
+                    fingerprints: fps.clone(),
                     safety_verdict: &SafetyClassifierVerdict::Allow,
                     pre_tool_use_hook: Some(PreToolUseHookDecision::Allow),
                 },
@@ -445,7 +450,7 @@ mod tests {
                     server_id: "prod-db",
                     tool_name: "list_tables",
                     live_annotations: &ro_ann,
-                    fingerprints: McpGrantFingerprints::default(),
+                    fingerprints: fps,
                     safety_verdict: &SafetyClassifierVerdict::Block {
                         category: "secret_path_access".into(),
                         reason: "Blocked secret path".into(),

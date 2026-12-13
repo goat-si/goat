@@ -21,7 +21,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -456,6 +456,13 @@ impl ServerEntry {
     }
 }
 
+/// Process-wide shared [`McpProcessSupervisor`] used by `goat2-host-mcp` and
+/// `goat2-host-mcp-dispatch` (`mcp_server.status` and live spawn/crash reporting).
+pub fn global_process_supervisor() -> &'static McpProcessSupervisor {
+    static GLOBAL: OnceLock<McpProcessSupervisor> = OnceLock::new();
+    GLOBAL.get_or_init(McpProcessSupervisor::with_default_config)
+}
+
 /// Thread-safe, deterministic stdio MCP process supervisor with a `5/10min` fail-closed
 /// quarantine circuit breaker.
 #[derive(Clone)]
@@ -532,6 +539,13 @@ impl McpProcessSupervisor {
                     generation: entry.generation,
                 });
             }
+            SupervisorState::IdleStopping => {
+                return Err(SupervisorAdmitError::BackoffActive {
+                    server_name: name,
+                    retry_after_ms: 100,
+                    crashes_in_window: entry.crash_timestamps.len(),
+                });
+            }
             SupervisorState::Crashed => {
                 entry.prune_crashes(now, self.cfg.crash_window);
                 if entry.crash_timestamps.len() >= self.cfg.max_restarts {
@@ -553,7 +567,7 @@ impl McpProcessSupervisor {
                     });
                 }
             }
-            SupervisorState::Stopped | SupervisorState::IdleStopping => {
+            SupervisorState::Stopped => {
                 entry.prune_crashes(now, self.cfg.crash_window);
             }
         }
@@ -749,6 +763,20 @@ impl McpProcessSupervisor {
             && entry.generation != expected_gen
         {
             return CrashOutcome::IgnoredStaleGeneration;
+        }
+
+        // Fail-closed states MUST NEVER be cleared or downgraded by late/duplicate crash events.
+        match entry.state {
+            SupervisorState::Quarantined => {
+                return CrashOutcome::Quarantined(entry.quarantined_error(&name, &self.cfg));
+            }
+            SupervisorState::FailedClosed
+            | SupervisorState::Stopped
+            | SupervisorState::IdleStopping
+            | SupervisorState::Crashed => {
+                return CrashOutcome::IgnoredStaleGeneration;
+            }
+            SupervisorState::Starting | SupervisorState::Running => {}
         }
 
         entry.pid = None;
@@ -1128,6 +1156,59 @@ mod tests {
             reset.generation,
             Some(42),
             t0 + Duration::from_secs(902)
+        ));
+    }
+
+    #[test]
+    fn late_or_duplicate_crash_events_never_clear_failed_closed_or_quarantined() {
+        let sup = McpProcessSupervisor::with_default_config();
+        let t0 = Instant::now();
+
+        // 1. Late same-generation crash after FailedClosed MUST keep FailedClosed
+        let p1 = sup.admit_start_at("sbx-srv", t0).unwrap();
+        assert!(
+            sup.record_sandbox_failure_at("sbx-srv", p1.generation, "sandbox denied", t0)
+                .is_some()
+        );
+        assert_eq!(
+            sup.record_crash_at(
+                "sbx-srv",
+                Some(p1.generation),
+                "late exit",
+                t0 + Duration::from_secs(5)
+            ),
+            CrashOutcome::IgnoredStaleGeneration
+        );
+        assert!(matches!(
+            sup.admit_start_at("sbx-srv", t0 + Duration::from_secs(10)),
+            Err(SupervisorAdmitError::FailedClosed(_))
+        ));
+
+        // 2. Duplicate/late crash after Quarantined (even >10 min later) MUST stay Quarantined
+        let mut last_gen = 0;
+        for i in 0..5 {
+            let now = t0 + Duration::from_secs(i * 30);
+            let p = sup.admit_start_at("q-srv", now).unwrap();
+            last_gen = p.generation;
+            sup.record_crash_at(
+                "q-srv",
+                Some(p.generation),
+                "boom",
+                now + Duration::from_secs(1),
+            );
+        }
+        assert!(matches!(
+            sup.record_crash_at(
+                "q-srv",
+                Some(last_gen),
+                "late duplicate",
+                t0 + Duration::from_secs(3600),
+            ),
+            CrashOutcome::Quarantined(_)
+        ));
+        assert!(matches!(
+            sup.admit_start_at("q-srv", t0 + Duration::from_secs(3601)),
+            Err(SupervisorAdmitError::Quarantined(_))
         ));
     }
 

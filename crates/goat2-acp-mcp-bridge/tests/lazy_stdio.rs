@@ -509,6 +509,27 @@ async fn five_crashes_in_window_quarantines_stdio_server_fail_closed() {
         "quarantined server must not spawn another child process"
     );
     s.close().await;
+
+    // A brand-new proxy session for the same server launch (same cache path) MUST remain quarantined!
+    let mut s2 = spawn(
+        dir.path(),
+        Opts {
+            idle_ms: 60_000,
+            cache: &cache,
+            grandchild: false,
+        },
+    );
+    s2.handshake().await;
+    let still_quarantined = s2.call(1, "echo", json!({})).await;
+    assert!(
+        still_quarantined["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("McpServerQuarantined"),
+        "new session must preserve persisted quarantine, got {still_quarantined}"
+    );
+    assert_eq!(starts(dir.path()), starts_at_quarantine);
+    s2.close().await;
 }
 
 #[tokio::test]

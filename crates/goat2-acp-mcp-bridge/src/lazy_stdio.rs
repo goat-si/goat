@@ -28,7 +28,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     io::{
@@ -93,6 +93,8 @@ pub struct LazyStdioConfig {
     pub max_crashes: usize,
     /// Rolling window for counting crashes toward quarantine (default 600 s).
     pub crash_window: Duration,
+    /// Clear any persisted quarantine state for [Self::cache_path] before starting (explicit manual restart).
+    pub reset_quarantine: bool,
     /// The reaper command (this binary with `lazy-reaper`); it leads the server's process group.
     pub reaper_program: PathBuf,
     pub reaper_args: Vec<OsString>,
@@ -112,6 +114,7 @@ impl LazyStdioConfig {
             backoff_max: DEFAULT_BACKOFF_MAX,
             max_crashes: DEFAULT_MAX_CRASHES_IN_WINDOW,
             crash_window: DEFAULT_CRASH_WINDOW,
+            reset_quarantine: false,
             reaper_program,
             reaper_args: Vec::new(),
         }
@@ -390,10 +393,84 @@ struct Proxy {
     server_pending: HashMap<String, Value>,
     last_activity: Instant,
     failures: u32,
-    crash_timestamps: VecDeque<Instant>,
+    crash_timestamps: VecDeque<u64>,
     quarantined: Option<String>,
     retry_at: Option<Instant>,
     poisoned: Option<String>,
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn quarantine_state_path(cache_path: Option<&PathBuf>) -> Option<PathBuf> {
+    let p = cache_path?;
+    let mut os = p.as_os_str().to_os_string();
+    os.push(".quarantine.json");
+    Some(PathBuf::from(os))
+}
+
+fn load_quarantine_state(
+    cache_path: Option<&PathBuf>,
+    window: Duration,
+    reset: bool,
+) -> (VecDeque<u64>, Option<String>) {
+    let Some(path) = quarantine_state_path(cache_path) else {
+        return (VecDeque::new(), None);
+    };
+    if reset {
+        let _ = std::fs::remove_file(&path);
+        return (VecDeque::new(), None);
+    }
+    let Ok(bytes) = std::fs::read(&path) else {
+        return (VecDeque::new(), None);
+    };
+    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+        return (VecDeque::new(), None);
+    };
+    let now = now_epoch_ms();
+    let window_ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
+    let mut crashes = VecDeque::new();
+    if let Some(arr) = v.get("crashTimestampsMs").and_then(Value::as_array) {
+        for ts in arr.iter().filter_map(Value::as_u64) {
+            if now.saturating_sub(ts) < window_ms {
+                crashes.push_back(ts);
+            }
+        }
+    }
+    let quarantined = v
+        .get("quarantinedReason")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    (crashes, quarantined)
+}
+
+fn save_quarantine_state(
+    cache_path: Option<&PathBuf>,
+    crashes: &VecDeque<u64>,
+    quarantined: Option<&str>,
+) {
+    let Some(path) = quarantine_state_path(cache_path) else {
+        return;
+    };
+    let payload = json!({
+        "crashTimestampsMs": crashes.iter().copied().collect::<Vec<u64>>(),
+        "quarantinedReason": quarantined,
+    });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, &bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 /// Runs the proxy until the client closes its input or `shutdown` completes, then stops the server.
@@ -442,6 +519,11 @@ where
     });
     let (child_tx, mut child_rx) = mpsc::channel::<(u64, ChildEvent)>(READ_AHEAD_LINES);
     let cache = Cache::load(cfg.cache_path.as_ref());
+    let (crash_timestamps, quarantined) = load_quarantine_state(
+        cfg.cache_path.as_ref(),
+        cfg.crash_window,
+        cfg.reset_quarantine,
+    );
     let mut proxy = Proxy {
         cfg,
         out,
@@ -460,8 +542,8 @@ where
         server_pending: HashMap::new(),
         last_activity: Instant::now(),
         failures: 0,
-        crash_timestamps: VecDeque::new(),
-        quarantined: None,
+        crash_timestamps,
+        quarantined,
         retry_at: None,
         poisoned: None,
     };
@@ -674,6 +756,18 @@ impl Proxy {
                 }
                 if let Some(reason) = self.quarantined.clone() {
                     return self.reply_error(id, INTERNAL_ERROR, &reason);
+                }
+                if let Some(at) = self.retry_at
+                    && Instant::now() < at
+                {
+                    let secs = at
+                        .saturating_duration_since(Instant::now())
+                        .as_secs_f64()
+                        .ceil();
+                    let message = format!(
+                        "The MCP server failed to start or stopped unexpectedly; GOAT retries it in {secs:.0} s."
+                    );
+                    return self.reply_error(id, INTERNAL_ERROR, &message);
                 }
                 // No matching cache record: start now and let the client's own handshake reach the server.
                 if self.running.is_none()
@@ -1141,25 +1235,34 @@ impl Proxy {
     }
 
     fn record_failure(&mut self, ran_for: Option<Duration>) {
-        let now = Instant::now();
+        let now_mono = Instant::now();
+        let now_ms = now_epoch_ms();
+        let window_ms = u64::try_from(self.cfg.crash_window.as_millis()).unwrap_or(u64::MAX);
         while let Some(&oldest) = self.crash_timestamps.front() {
-            if now.saturating_duration_since(oldest) >= self.cfg.crash_window {
+            if now_ms.saturating_sub(oldest) >= window_ms {
                 self.crash_timestamps.pop_front();
             } else {
                 break;
             }
         }
-        self.crash_timestamps.push_back(now);
+        self.crash_timestamps.push_back(now_ms);
         if self.cfg.max_crashes > 0 && self.crash_timestamps.len() >= self.cfg.max_crashes {
-            self.quarantined = Some(format!(
+            let reason = format!(
                 "McpServerQuarantined: MCP server quarantined after {}/{} crashes within {}s; automatic restarts are disabled until manual restart.",
                 self.crash_timestamps.len(),
                 self.cfg.max_crashes,
                 self.cfg.crash_window.as_secs(),
-            ));
+            );
+            save_quarantine_state(
+                self.cfg.cache_path.as_ref(),
+                &self.crash_timestamps,
+                Some(&reason),
+            );
+            self.quarantined = Some(reason);
             self.retry_at = None;
             return;
         }
+        save_quarantine_state(self.cfg.cache_path.as_ref(), &self.crash_timestamps, None);
         if ran_for.is_some_and(|d| d >= BACKOFF_RESET_AFTER) {
             self.failures = 0;
         }
@@ -1170,7 +1273,7 @@ impl Proxy {
             .backoff_base
             .saturating_mul(factor)
             .min(self.cfg.backoff_max);
-        self.retry_at = Some(now + delay);
+        self.retry_at = Some(now_mono + delay);
     }
 
     async fn on_server_gone(&mut self, generation: u64) {

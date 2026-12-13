@@ -226,6 +226,19 @@ pub(super) fn mcp_server_status_json(
         if let Some(oauth) = oauth {
             obj.insert("oauth".into(), json!(oauth));
         }
+        if let McpServerConfig::Stdio { command, .. } = config
+            && let Err(rejection) =
+                goat2_host_mcp::process_supervisor::probe_local_python_executable(Path::new(
+                    command,
+                ))
+        {
+            obj.insert("pythonProbeWarning".into(), json!(format!("{rejection:?}")));
+        }
+    }
+    if let Some(snapshot) =
+        goat2_host_mcp::process_supervisor::global_process_supervisor().status(name)
+    {
+        overlay_supervisor_status(&mut base, &snapshot);
     }
     base
 }

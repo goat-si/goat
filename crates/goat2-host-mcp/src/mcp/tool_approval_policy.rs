@@ -332,14 +332,12 @@ pub struct McpApprovalGrant {
     pub key: McpApprovalGrantKey,
     pub granted_at_ms: u64,
     pub annotations_at_grant: McpToolAnnotations,
-    /// Optional SHA-256 fingerprint of the server configuration (command/args/url) at grant time.
-    /// When present, replacing the server config automatically invalidates the grant.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server_config_fingerprint: Option<String>,
-    /// Optional SHA-256 fingerprint of the tool schema at grant time.
-    /// When present, silent schema changes invalidate the grant fail-closed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_schema_fingerprint: Option<String>,
+    /// Mandatory SHA-256 fingerprint of the server configuration (command/args/url) at grant time.
+    /// Replacing the server config automatically invalidates the grant fail-closed.
+    pub server_config_fingerprint: String,
+    /// Mandatory SHA-256 fingerprint of the tool schema at grant time.
+    /// Silent schema changes automatically invalidate the grant fail-closed.
+    pub tool_schema_fingerprint: String,
 }
 
 /// Result of checking a persisted `"Always allow"` grant at runtime.
@@ -557,11 +555,28 @@ struct StoreInner {
     backing_path: Option<PathBuf>,
 }
 
-/// Optional cryptographic fingerprints binding a grant to the server config and tool schema.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Mandatory cryptographic fingerprints binding a grant to the server config and tool schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpGrantFingerprints<'a> {
-    pub server_config: Option<&'a str>,
-    pub tool_schema: Option<&'a str>,
+    pub server_config: &'a str,
+    pub tool_schema: &'a str,
+}
+
+fn validate_fingerprint(kind: &str, raw: &str) -> Result<String, AlwaysAllowGateError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_IDENTIFIER_LEN || trimmed.contains('\0') {
+        return Err(AlwaysAllowGateError {
+            code: ERR_INVALID_APPROVAL_SCOPE,
+            server_id: String::new(),
+            tool_name: String::new(),
+            read_only_hint: None,
+            destructive_hint: None,
+            message: format!(
+                "Invalid MCP approval {kind} fingerprint: must be non-empty, <= {MAX_IDENTIFIER_LEN} bytes, and contain no NUL bytes."
+            ),
+        });
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Thread-safe, bounded, folder-scoped `"Always allow"` approval store for external MCP tools.
@@ -602,39 +617,7 @@ impl McpToolApprovalStore {
     ///   returns `Err(AlwaysAllowGateError)` with [`ERR_APPROVAL_STORE_IO`] (fail-closed!).
     pub fn open_durable(path: impl Into<PathBuf>) -> Result<Self, AlwaysAllowGateError> {
         let path = path.into();
-        let mut grants = BTreeMap::new();
-        if path.exists() {
-            let bytes =
-                fs::read(&path).map_err(|err| io_store_err(format!("read failed: {err}")))?;
-            let parsed: PersistedApprovalStore = serde_json::from_slice(&bytes)
-                .map_err(|err| io_store_err(format!("corrupt approval store JSON: {err}")))?;
-            if parsed.version != STORE_SCHEMA_VERSION {
-                return Err(io_store_err(format!(
-                    "unsupported approval store schema version {}",
-                    parsed.version
-                )));
-            }
-            if parsed.grants.len() > DEFAULT_MAX_APPROVAL_GRANTS {
-                return Err(io_store_err(format!(
-                    "persisted approval store exceeds capacity ({} > {})",
-                    parsed.grants.len(),
-                    DEFAULT_MAX_APPROVAL_GRANTS
-                )));
-            }
-            for grant in parsed.grants {
-                // Re-validate identifiers on load so tampered files fail closed.
-                validate_identifier("server_id", &grant.key.server_id)?;
-                validate_identifier("tool_name", &grant.key.tool_name)?;
-                if grant.key.canonical_workspace_root.trim().is_empty()
-                    || grant.key.canonical_workspace_root.contains('\0')
-                {
-                    return Err(io_store_err(
-                        "corrupt empty workspace root in persisted grant".to_owned(),
-                    ));
-                }
-                grants.insert(grant.key.clone(), grant);
-            }
-        }
+        let grants = load_grants_from_disk(&path)?;
         Ok(Self {
             inner: Arc::new(Mutex::new(StoreInner {
                 grants,
@@ -646,7 +629,9 @@ impl McpToolApprovalStore {
 
     /// Grant `"Always allow"` for `(server_id, tool_name, canonical_workspace_root)`.
     ///
-    /// Enforces [`evaluate_approval_request`] fail-closed under `policy` before storing.
+    /// Enforces [`evaluate_approval_request`] fail-closed under `policy` before storing, and
+    /// requires non-empty server config and tool schema fingerprints so server replacement or
+    /// silent schema rug-pulls automatically invalidate the grant.
     pub fn grant_always_allow(
         &self,
         policy: McpApprovalPolicy,
@@ -659,6 +644,10 @@ impl McpToolApprovalStore {
         let server_id = validate_identifier("server_id", server_id)?;
         let tool_name = validate_identifier("tool_name", tool_name)?;
         let canonical_workspace_root = canonicalize_workspace_root(workspace_root)?;
+        let server_config_fingerprint =
+            validate_fingerprint("server_config", fingerprints.server_config)?;
+        let tool_schema_fingerprint =
+            validate_fingerprint("tool_schema", fingerprints.tool_schema)?;
 
         evaluate_approval_request(
             policy,
@@ -677,11 +666,12 @@ impl McpToolApprovalStore {
             key: key.clone(),
             granted_at_ms: now_epoch_ms(),
             annotations_at_grant: annotations.clone(),
-            server_config_fingerprint: fingerprints.server_config.map(ToOwned::to_owned),
-            tool_schema_fingerprint: fingerprints.tool_schema.map(ToOwned::to_owned),
+            server_config_fingerprint,
+            tool_schema_fingerprint,
         };
 
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        refresh_from_disk_locked(&mut guard)?;
         if !guard.grants.contains_key(&key) && guard.grants.len() >= guard.max_grants {
             return Err(AlwaysAllowGateError {
                 code: ERR_APPROVAL_STORE_FULL,
@@ -716,13 +706,12 @@ impl McpToolApprovalStore {
     /// policy-compliant `"Always allow"` grant.
     ///
     /// Fail-closed checks applied on EVERY call:
-    /// 1. If `policy.mcp_write_tools_always_allow == false` and live `current_annotations` are not
+    /// 1. Durable stores reload from disk under lock so concurrent revocations take effect
+    ///    immediately and corrupt files fail closed (`IgnoredFailClosed`).
+    /// 2. If `policy.mcp_write_tools_always_allow == false` and live `current_annotations` are not
     ///    strictly read-only (`readOnlyHint == Some(true)` and `destructiveHint != Some(true)`),
     ///    any previously persisted grant is **ignored** (`IgnoredFailClosed`).
-    /// 2. If the stored grant bound a `server_config_fingerprint` and the current config differs
-    ///    (or is missing), the grant is **ignored** (`IgnoredFailClosed`).
-    /// 3. If the stored grant bound a `tool_schema_fingerprint` and the current schema differs
-    ///    (or is missing), the grant is **ignored** (`IgnoredFailClosed`).
+    /// 3. Both `server_config_fingerprint` and `tool_schema_fingerprint` MUST match exactly.
     pub fn check_always_allow(
         &self,
         policy: McpApprovalPolicy,
@@ -748,7 +737,12 @@ impl McpToolApprovalStore {
         };
 
         let grant = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if refresh_from_disk_locked(&mut guard).is_err() {
+                return RuntimeGrantCheck::IgnoredFailClosed {
+                    reason: ERR_APPROVAL_STORE_IO,
+                };
+            }
             guard.grants.get(&key).cloned()
         };
 
@@ -762,17 +756,13 @@ impl McpToolApprovalStore {
             };
         }
 
-        if let Some(ref expected_cfg) = grant.server_config_fingerprint
-            && fingerprints.server_config != Some(expected_cfg.as_str())
-        {
+        if fingerprints.server_config.trim() != grant.server_config_fingerprint {
             return RuntimeGrantCheck::IgnoredFailClosed {
                 reason: "server_config_changed",
             };
         }
 
-        if let Some(ref expected_schema) = grant.tool_schema_fingerprint
-            && fingerprints.tool_schema != Some(expected_schema.as_str())
-        {
+        if fingerprints.tool_schema.trim() != grant.tool_schema_fingerprint {
             return RuntimeGrantCheck::IgnoredFailClosed {
                 reason: "tool_schema_changed",
             };
@@ -786,6 +776,7 @@ impl McpToolApprovalStore {
     pub fn revoke_folder(&self, workspace_root: &Path) -> Result<usize, AlwaysAllowGateError> {
         let canonical = canonicalize_workspace_root(workspace_root)?;
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        refresh_from_disk_locked(&mut guard)?;
         let snapshot = guard.grants.clone();
         let before = guard.grants.len();
         guard
@@ -810,6 +801,7 @@ impl McpToolApprovalStore {
         let canonical = canonicalize_workspace_root(workspace_root)?;
         let server_id = validate_identifier("server_id", server_id)?;
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        refresh_from_disk_locked(&mut guard)?;
         let snapshot = guard.grants.clone();
         let before = guard.grants.len();
         guard
@@ -841,6 +833,7 @@ impl McpToolApprovalStore {
             canonical_workspace_root: canonical,
         };
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        refresh_from_disk_locked(&mut guard)?;
         let removed = guard.grants.remove(&key);
         if let Some(old) = removed {
             if let Err(err) = persist_locked(&guard) {
@@ -859,7 +852,8 @@ impl McpToolApprovalStore {
         workspace_root: &Path,
     ) -> Result<Vec<McpApprovalGrant>, AlwaysAllowGateError> {
         let canonical = canonicalize_workspace_root(workspace_root)?;
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        refresh_from_disk_locked(&mut guard)?;
         Ok(guard
             .grants
             .values()
@@ -894,12 +888,61 @@ fn io_store_err(detail: String) -> AlwaysAllowGateError {
     }
 }
 
+fn load_grants_from_disk(
+    path: &Path,
+) -> Result<BTreeMap<McpApprovalGrantKey, McpApprovalGrant>, AlwaysAllowGateError> {
+    let mut grants = BTreeMap::new();
+    if !path.exists() {
+        return Ok(grants);
+    }
+    let bytes = fs::read(path).map_err(|err| io_store_err(format!("read failed: {err}")))?;
+    let parsed: PersistedApprovalStore = serde_json::from_slice(&bytes)
+        .map_err(|err| io_store_err(format!("corrupt approval store JSON: {err}")))?;
+    if parsed.version != STORE_SCHEMA_VERSION {
+        return Err(io_store_err(format!(
+            "unsupported approval store schema version {}",
+            parsed.version
+        )));
+    }
+    if parsed.grants.len() > DEFAULT_MAX_APPROVAL_GRANTS {
+        return Err(io_store_err(format!(
+            "persisted approval store exceeds capacity ({} > {})",
+            parsed.grants.len(),
+            DEFAULT_MAX_APPROVAL_GRANTS
+        )));
+    }
+    for grant in parsed.grants {
+        validate_identifier("server_id", &grant.key.server_id)?;
+        validate_identifier("tool_name", &grant.key.tool_name)?;
+        validate_fingerprint("server_config", &grant.server_config_fingerprint)?;
+        validate_fingerprint("tool_schema", &grant.tool_schema_fingerprint)?;
+        if grant.key.canonical_workspace_root.trim().is_empty()
+            || grant.key.canonical_workspace_root.contains('\0')
+        {
+            return Err(io_store_err(
+                "corrupt empty workspace root in persisted grant".to_owned(),
+            ));
+        }
+        grants.insert(grant.key.clone(), grant);
+    }
+    Ok(grants)
+}
+
+fn refresh_from_disk_locked(inner: &mut StoreInner) -> Result<(), AlwaysAllowGateError> {
+    let Some(ref path) = inner.backing_path else {
+        return Ok(());
+    };
+    inner.grants = load_grants_from_disk(path)?;
+    Ok(())
+}
+
 fn persist_locked(inner: &StoreInner) -> Result<(), AlwaysAllowGateError> {
     let Some(ref path) = inner.backing_path else {
         return Ok(());
     };
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
+        && !parent.exists()
     {
         fs::create_dir_all(parent)
             .map_err(|err| io_store_err(format!("create_dir_all failed: {err}")))?;
@@ -961,6 +1004,13 @@ mod tests {
             destructive_hint: Some(false),
             idempotent_hint: Some(true),
             open_world_hint: Some(false),
+        }
+    }
+
+    fn test_fps() -> McpGrantFingerprints<'static> {
+        McpGrantFingerprints {
+            server_config: "cfg-sha256-v1",
+            tool_schema: "schema-sha256-v1",
         }
     }
 
@@ -1110,27 +1160,13 @@ mod tests {
             mcp_write_tools_always_allow: true,
         };
         store
-            .grant_always_allow(
-                relaxed,
-                dir.path(),
-                "db",
-                "mutate",
-                &write_ann,
-                McpGrantFingerprints::default(),
-            )
+            .grant_always_allow(relaxed, dir.path(), "db", "mutate", &write_ann, test_fps())
             .unwrap();
 
         // Under strict default policy, that persisted grant MUST be ignored fail-closed!
         let strict = McpApprovalPolicy::strict();
         assert_eq!(
-            store.check_always_allow(
-                strict,
-                dir.path(),
-                "db",
-                "mutate",
-                &write_ann,
-                McpGrantFingerprints::default(),
-            ),
+            store.check_always_allow(strict, dir.path(), "db", "mutate", &write_ann, test_fps(),),
             RuntimeGrantCheck::IgnoredFailClosed {
                 reason: ERR_WRITE_MCP_ALWAYS_ALLOW_BLOCKED
             }
@@ -1157,8 +1193,8 @@ mod tests {
                 "search",
                 &ro,
                 McpGrantFingerprints {
-                    server_config: Some(&cfg_v1),
-                    tool_schema: Some(&schema_v1),
+                    server_config: &cfg_v1,
+                    tool_schema: &schema_v1,
                 },
             )
             .unwrap();
@@ -1172,8 +1208,8 @@ mod tests {
                 "search",
                 &ro,
                 McpGrantFingerprints {
-                    server_config: Some(&cfg_v1),
-                    tool_schema: Some(&schema_v1),
+                    server_config: &cfg_v1,
+                    tool_schema: &schema_v1,
                 },
             ),
             RuntimeGrantCheck::Allowed(_)
@@ -1188,8 +1224,8 @@ mod tests {
                 "search",
                 &ro,
                 McpGrantFingerprints {
-                    server_config: Some(&cfg_v2),
-                    tool_schema: Some(&schema_v1),
+                    server_config: &cfg_v2,
+                    tool_schema: &schema_v1,
                 },
             ),
             RuntimeGrantCheck::IgnoredFailClosed {
@@ -1206,8 +1242,8 @@ mod tests {
                 "search",
                 &ro,
                 McpGrantFingerprints {
-                    server_config: Some(&cfg_v1),
-                    tool_schema: Some(&schema_v2),
+                    server_config: &cfg_v1,
+                    tool_schema: &schema_v2,
                 },
             ),
             RuntimeGrantCheck::IgnoredFailClosed {
@@ -1224,8 +1260,8 @@ mod tests {
                 "search",
                 &McpToolAnnotations::default(),
                 McpGrantFingerprints {
-                    server_config: Some(&cfg_v1),
-                    tool_schema: Some(&schema_v1),
+                    server_config: &cfg_v1,
+                    tool_schema: &schema_v1,
                 },
             ),
             RuntimeGrantCheck::IgnoredFailClosed {
@@ -1243,71 +1279,29 @@ mod tests {
         let ro = ro_annotations();
 
         store
-            .grant_always_allow(
-                strict,
-                dir_a.path(),
-                "github",
-                "list_prs",
-                &ro,
-                McpGrantFingerprints::default(),
-            )
+            .grant_always_allow(strict, dir_a.path(), "github", "list_prs", &ro, test_fps())
             .unwrap();
         store
-            .grant_always_allow(
-                strict,
-                dir_b.path(),
-                "github",
-                "list_prs",
-                &ro,
-                McpGrantFingerprints::default(),
-            )
+            .grant_always_allow(strict, dir_b.path(), "github", "list_prs", &ro, test_fps())
             .unwrap();
 
         assert!(matches!(
-            store.check_always_allow(
-                strict,
-                dir_a.path(),
-                "github",
-                "list_prs",
-                &ro,
-                McpGrantFingerprints::default(),
-            ),
+            store.check_always_allow(strict, dir_a.path(), "github", "list_prs", &ro, test_fps(),),
             RuntimeGrantCheck::Allowed(_)
         ));
         assert!(matches!(
-            store.check_always_allow(
-                strict,
-                dir_b.path(),
-                "github",
-                "list_prs",
-                &ro,
-                McpGrantFingerprints::default(),
-            ),
+            store.check_always_allow(strict, dir_b.path(), "github", "list_prs", &ro, test_fps(),),
             RuntimeGrantCheck::Allowed(_)
         ));
 
         // Revoking folder A clears only folder A, leaving folder B intact.
         assert_eq!(store.revoke_folder(dir_a.path()).unwrap(), 1);
         assert_eq!(
-            store.check_always_allow(
-                strict,
-                dir_a.path(),
-                "github",
-                "list_prs",
-                &ro,
-                McpGrantFingerprints::default(),
-            ),
+            store.check_always_allow(strict, dir_a.path(), "github", "list_prs", &ro, test_fps(),),
             RuntimeGrantCheck::NotGranted
         );
         assert!(matches!(
-            store.check_always_allow(
-                strict,
-                dir_b.path(),
-                "github",
-                "list_prs",
-                &ro,
-                McpGrantFingerprints::default(),
-            ),
+            store.check_always_allow(strict, dir_b.path(), "github", "list_prs", &ro, test_fps(),),
             RuntimeGrantCheck::Allowed(_)
         ));
     }
@@ -1327,36 +1321,15 @@ mod tests {
 
         // Grant through symlink; revoking the real directory MUST revoke the symlink alias too.
         store
-            .grant_always_allow(
-                strict,
-                &link_dir,
-                "docs",
-                "read_page",
-                &ro,
-                McpGrantFingerprints::default(),
-            )
+            .grant_always_allow(strict, &link_dir, "docs", "read_page", &ro, test_fps())
             .unwrap();
         assert!(matches!(
-            store.check_always_allow(
-                strict,
-                &real_dir,
-                "docs",
-                "read_page",
-                &ro,
-                McpGrantFingerprints::default(),
-            ),
+            store.check_always_allow(strict, &real_dir, "docs", "read_page", &ro, test_fps(),),
             RuntimeGrantCheck::Allowed(_)
         ));
         assert_eq!(store.revoke_folder(&real_dir).unwrap(), 1);
         assert_eq!(
-            store.check_always_allow(
-                strict,
-                &link_dir,
-                "docs",
-                "read_page",
-                &ro,
-                McpGrantFingerprints::default(),
-            ),
+            store.check_always_allow(strict, &link_dir, "docs", "read_page", &ro, test_fps(),),
             RuntimeGrantCheck::NotGranted
         );
     }
@@ -1396,28 +1369,14 @@ mod tests {
         {
             let store = McpToolApprovalStore::open_durable(&store_path).unwrap();
             store
-                .grant_always_allow(
-                    strict,
-                    &workspace,
-                    "jira",
-                    "get_ticket",
-                    &ro,
-                    McpGrantFingerprints::default(),
-                )
+                .grant_always_allow(strict, &workspace, "jira", "get_ticket", &ro, test_fps())
                 .unwrap();
         }
 
         // Reopen after simulated host restart
         let reopened = McpToolApprovalStore::open_durable(&store_path).unwrap();
         assert!(matches!(
-            reopened.check_always_allow(
-                strict,
-                &workspace,
-                "jira",
-                "get_ticket",
-                &ro,
-                McpGrantFingerprints::default(),
-            ),
+            reopened.check_always_allow(strict, &workspace, "jira", "get_ticket", &ro, test_fps(),),
             RuntimeGrantCheck::Allowed(_)
         ));
 
@@ -1427,6 +1386,40 @@ mod tests {
             .err()
             .expect("corrupt store must fail closed");
         assert_eq!(err.code, ERR_APPROVAL_STORE_IO);
+    }
+
+    #[test]
+    fn concurrent_durable_handles_observe_revocation_and_never_resurrect_grants() {
+        let dir = TempDir::new().unwrap();
+        let ws_a = dir.path().join("ws-a");
+        let ws_b = dir.path().join("ws-b");
+        fs::create_dir_all(&ws_a).unwrap();
+        fs::create_dir_all(&ws_b).unwrap();
+        let store_path = dir.path().join("state").join("mcp_approvals.json");
+        let strict = McpApprovalPolicy::strict();
+        let ro = ro_annotations();
+
+        let handle_1 = McpToolApprovalStore::open_durable(&store_path).unwrap();
+        handle_1
+            .grant_always_allow(strict, &ws_a, "srv", "read", &ro, test_fps())
+            .unwrap();
+
+        let handle_2 = McpToolApprovalStore::open_durable(&store_path).unwrap();
+        // Handle 1 revokes ws_a
+        assert_eq!(handle_1.revoke_folder(&ws_a).unwrap(), 1);
+        // Handle 2 MUST immediately observe revocation on check_always_allow
+        assert_eq!(
+            handle_2.check_always_allow(strict, &ws_a, "srv", "read", &ro, test_fps()),
+            RuntimeGrantCheck::NotGranted
+        );
+        // Handle 2 granting ws_b MUST NOT resurrect ws_a's revoked grant!
+        handle_2
+            .grant_always_allow(strict, &ws_b, "srv", "read", &ro, test_fps())
+            .unwrap();
+        assert_eq!(
+            handle_1.check_always_allow(strict, &ws_a, "srv", "read", &ro, test_fps()),
+            RuntimeGrantCheck::NotGranted
+        );
     }
 
     #[test]
@@ -1444,7 +1437,7 @@ mod tests {
                     "srv",
                     "tool",
                     &ro,
-                    McpGrantFingerprints::default(),
+                    test_fps(),
                 )
                 .unwrap_err()
                 .code,
@@ -1458,7 +1451,7 @@ mod tests {
                     "srv",
                     "tool",
                     &ro,
-                    McpGrantFingerprints::default(),
+                    test_fps(),
                 )
                 .unwrap_err()
                 .code,
@@ -1466,28 +1459,14 @@ mod tests {
         );
         assert_eq!(
             store
-                .grant_always_allow(
-                    strict,
-                    dir.path(),
-                    "*",
-                    "tool",
-                    &ro,
-                    McpGrantFingerprints::default(),
-                )
+                .grant_always_allow(strict, dir.path(), "*", "tool", &ro, test_fps(),)
                 .unwrap_err()
                 .code,
             ERR_INVALID_APPROVAL_SCOPE
         );
         assert_eq!(
             store
-                .grant_always_allow(
-                    strict,
-                    dir.path(),
-                    "srv",
-                    "*",
-                    &ro,
-                    McpGrantFingerprints::default(),
-                )
+                .grant_always_allow(strict, dir.path(), "srv", "*", &ro, test_fps(),)
                 .unwrap_err()
                 .code,
             ERR_INVALID_APPROVAL_SCOPE
