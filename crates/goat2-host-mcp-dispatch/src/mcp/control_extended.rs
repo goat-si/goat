@@ -41,6 +41,10 @@ use skills_secrets::*;
 
 // `handles` lives in goat2-host-ports (the router and core both route by it).
 pub use goat2_host_ports::mcp::control_extended::*;
+pub use mcp_servers::{
+    ExternalMcpApprovalContext, ExternalMcpDispatchVerdict, evaluate_external_mcp_tool_approval,
+    overlay_supervisor_status,
+};
 // The router half (`validate`, `prevalidate`, `dispatch`, `is_write_path`, `write_gate_target`) lives in
 // goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
 // goat2-host re-exports it beside this half at `goat2_host::mcp::control_extended` (PART_HOT Wave 2 W2-core).
@@ -349,5 +353,168 @@ mod tests {
             "mcp-postgres"
         );
         assert_eq!(sanitize_stdio_command_basename("   "), "[REDACTED]");
+    }
+
+    #[test]
+    fn dispatch_approval_ignores_persisted_write_grant_and_enforces_safety_ceiling() {
+        use goat2_host_mcp::tool_approval_policy::{
+            ERR_SAFETY_CLASSIFIER_BLOCKED, ERR_WRITE_MCP_ALWAYS_ALLOW_BLOCKED, McpApprovalPolicy,
+            McpGrantFingerprints, McpToolAnnotations, McpToolApprovalStore, PreToolUseHookDecision,
+            SafetyClassifierVerdict,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = McpToolApprovalStore::new();
+        let write_ann = McpToolAnnotations {
+            read_only_hint: Some(false),
+            destructive_hint: Some(true),
+            ..Default::default()
+        };
+        let ro_ann = McpToolAnnotations {
+            read_only_hint: Some(true),
+            destructive_hint: Some(false),
+            ..Default::default()
+        };
+
+        let fps = McpGrantFingerprints {
+            server_config: "cfg-prod-db-v1",
+            tool_schema: "schema-v1",
+        };
+
+        // Persisted write grant created under a relaxed policy MUST be ignored under strict policy.
+        store
+            .grant_always_allow(
+                McpApprovalPolicy {
+                    mcp_write_tools_always_allow: true,
+                },
+                dir.path(),
+                "prod-db",
+                "delete_rows",
+                &write_ann,
+                fps.clone(),
+            )
+            .unwrap();
+
+        assert_eq!(
+            evaluate_external_mcp_tool_approval(
+                &store,
+                &ExternalMcpApprovalContext {
+                    policy: McpApprovalPolicy::strict(),
+                    workspace_root: dir.path(),
+                    server_id: "prod-db",
+                    tool_name: "delete_rows",
+                    live_annotations: &write_ann,
+                    fingerprints: fps.clone(),
+                    safety_verdict: &SafetyClassifierVerdict::Allow,
+                    pre_tool_use_hook: Some(PreToolUseHookDecision::Allow),
+                },
+            ),
+            ExternalMcpDispatchVerdict::RequireExplicitApproval {
+                ignored_grant_reason: Some(ERR_WRITE_MCP_ALWAYS_ALLOW_BLOCKED),
+            }
+        );
+
+        // Read-only grant succeeds unless safety classifier blocks (which PreToolUse::Allow cannot override).
+        store
+            .grant_always_allow(
+                McpApprovalPolicy::strict(),
+                dir.path(),
+                "prod-db",
+                "list_tables",
+                &ro_ann,
+                fps.clone(),
+            )
+            .unwrap();
+        assert_eq!(
+            evaluate_external_mcp_tool_approval(
+                &store,
+                &ExternalMcpApprovalContext {
+                    policy: McpApprovalPolicy::strict(),
+                    workspace_root: dir.path(),
+                    server_id: "prod-db",
+                    tool_name: "list_tables",
+                    live_annotations: &ro_ann,
+                    fingerprints: fps.clone(),
+                    safety_verdict: &SafetyClassifierVerdict::Allow,
+                    pre_tool_use_hook: Some(PreToolUseHookDecision::Allow),
+                },
+            ),
+            ExternalMcpDispatchVerdict::AutoApproved
+        );
+        assert_eq!(
+            evaluate_external_mcp_tool_approval(
+                &store,
+                &ExternalMcpApprovalContext {
+                    policy: McpApprovalPolicy::strict(),
+                    workspace_root: dir.path(),
+                    server_id: "prod-db",
+                    tool_name: "list_tables",
+                    live_annotations: &ro_ann,
+                    fingerprints: fps,
+                    safety_verdict: &SafetyClassifierVerdict::Block {
+                        category: "secret_path_access".into(),
+                        reason: "Blocked secret path".into(),
+                    },
+                    pre_tool_use_hook: Some(PreToolUseHookDecision::Allow),
+                },
+            ),
+            ExternalMcpDispatchVerdict::Blocked {
+                code: ERR_SAFETY_CLASSIFIER_BLOCKED,
+                category: "secret_path_access".into(),
+                reason: "Blocked secret path".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn overlay_supervisor_status_surfaces_quarantine_and_recovers_after_manual_restart() {
+        use goat2_host_mcp::process_supervisor::{McpProcessSupervisor, SupervisorState};
+        use std::time::{Duration, Instant};
+
+        let sup = McpProcessSupervisor::with_default_config();
+        let t0 = Instant::now();
+        for i in 0..5 {
+            let now = t0 + Duration::from_secs(i * 30);
+            let permit = sup.admit_start_at("flaky-stdio", now).unwrap();
+            sup.record_crash_at(
+                "flaky-stdio",
+                Some(permit.generation),
+                "exit 137",
+                now + Duration::from_secs(1),
+            );
+        }
+        let snap = sup
+            .status_at("flaky-stdio", t0 + Duration::from_secs(200))
+            .unwrap();
+        assert_eq!(snap.state, SupervisorState::Quarantined);
+
+        let mut entry = json!({ "name": "flaky-stdio", "status": "ready" });
+        overlay_supervisor_status(&mut entry, &snap);
+        assert_eq!(entry["status"], "quarantined");
+        assert_eq!(entry["supervisor"]["state"], "quarantined");
+        assert!(
+            entry["supervisor"]["diagnostic"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("quarantined")
+        );
+
+        // Explicit manual restart clears quarantine back to ready
+        let reset = sup
+            .manual_restart_at("flaky-stdio", t0 + Duration::from_secs(201))
+            .unwrap();
+        assert!(sup.mark_initialized_at(
+            "flaky-stdio",
+            reset.generation,
+            Some(77),
+            t0 + Duration::from_secs(202)
+        ));
+        let healthy = sup
+            .status_at("flaky-stdio", t0 + Duration::from_secs(203))
+            .unwrap();
+        let mut entry_after = json!({ "name": "flaky-stdio", "status": "ready" });
+        overlay_supervisor_status(&mut entry_after, &healthy);
+        assert_eq!(entry_after["status"], "ready");
+        assert_eq!(entry_after["supervisor"]["state"], "running");
     }
 }

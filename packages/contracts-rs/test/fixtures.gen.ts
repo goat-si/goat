@@ -8528,7 +8528,7 @@ export const host_frame__settings = {
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
     "memorySemanticEnabled": true,
-    "memorySyncEnabled": false,
+    "memorySyncEnabled": true,
     "newWorktreesStartFromOrigin": true,
     "notifications": {
       "awayAfterSecs": 60,
@@ -9307,7 +9307,7 @@ export const host_settings_file__example = {
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
     "memorySemanticEnabled": true,
-    "memorySyncEnabled": false,
+    "memorySyncEnabled": true,
     "newWorktreesStartFromOrigin": false,
     "notifications": {
       "awayAfterSecs": 60,
@@ -9463,7 +9463,7 @@ export const host_settings_file__future_values = {
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
     "memorySemanticEnabled": true,
-    "memorySyncEnabled": false,
+    "memorySyncEnabled": true,
     "newWorktreesStartFromOrigin": false,
     "notifications": {
       "awayAfterSecs": 60,

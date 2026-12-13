@@ -27,6 +27,7 @@
 //!   catch-up, backfill), which v1's newest-first limits rely on.
 
 pub mod backfill;
+pub mod embedding_fallback;
 pub mod federated;
 mod peer_scope;
 mod query;

@@ -214,6 +214,7 @@
   "settings.memory.peer.idle": "Inactif",
   "settings.memory.peer.needsFullRefresh": "Actualisation complète nécessaire",
   "settings.memory.peer.noPending": "Aucune modification en attente",
+  "settings.memory.peer.remoteDisabled": "La synchronisation de la mémoire est désactivée sur l'appareil distant",
   "settings.memory.peer.syncDisabled": "Synchronisation désactivée",
   "settings.memory.peer.syncing": "Synchronisation",
   "settings.memory.peer.syncingChanges": "Synchronisation des modifications",

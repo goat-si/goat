@@ -525,8 +525,11 @@ async fn run_official_grok_login_with_timeout(
     // No Node inspector in the child: a followed npm shim starts node.exe itself
     // (goat2_engine_api::node_inspector; Terra r1 of R-FP-6).
     goat2_engine_api::node_inspector::remove_inspector_node_options(cmd.as_std_mut(), false);
-    let mut child = crate::process::spawn_retrying_text_busy(&mut cmd)
-        .map_err(|_| "Could not start `grok login`.".to_owned())?;
+    let (mut child, tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(
+        &mut cmd,
+        crate::process::spawn_retrying_text_busy,
+    )
+    .map_err(|_| "Could not start `grok login`.".to_owned())?;
     let child_pid = child.id().unwrap_or(0);
     let mut group = crate::probe::support::GroupGuard::new(child.id());
     let stdout = child.stdout.take();
@@ -567,7 +570,7 @@ async fn run_official_grok_login_with_timeout(
         tokio::select! {
             _ = tokio::time::sleep_until(deadline) => {
                 group.kill();
-                let _ = child.start_kill();
+                tree.kill(&mut child);
                 let _ = child.wait().await;
                 group.disarm();
                 return Err("Grok login timed out. Start sign-in again.".to_owned());
@@ -595,19 +598,20 @@ async fn run_official_grok_login_with_timeout(
     }
     let status = match tokio::time::timeout_at(deadline, child.wait()).await {
         Ok(Ok(status)) => {
+            tree.close();
             group.disarm();
             status
         }
         Ok(Err(_)) => {
             group.kill();
-            let _ = child.start_kill();
+            tree.kill(&mut child);
             let _ = child.wait().await;
             group.disarm();
             return Err("Grok login process failed.".to_owned());
         }
         Err(_) => {
             group.kill();
-            let _ = child.start_kill();
+            tree.kill(&mut child);
             let _ = child.wait().await;
             group.disarm();
             return Err("Grok login timed out. Start sign-in again.".to_owned());

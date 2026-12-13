@@ -57,6 +57,13 @@ impl AcpFlavor for Cursor {
                 .unwrap_or_else(|| PathBuf::from("cursor-agent")),
             ["--disable-auto-update", "acp"],
         );
+        command.env_remove.extend(
+            goat2_engine_api::process::unrelated_provider_auth_env_keys(&[
+                "CURSOR_API_KEY",
+                "CURSOR_AUTH_TOKEN",
+            ])
+            .map(str::to_owned),
+        );
         if let Some(dir) =
             crate::args::config_dir(spec.instance.as_ref()).map_err(EngineError::StartFailed)?
         {

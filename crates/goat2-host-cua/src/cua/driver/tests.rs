@@ -180,6 +180,8 @@ fn a_helper_hello_names_its_pid_and_bundle() {
             pid: 4242,
             bundle_id: "si.goat.goat2.dev.computer-use".into(),
             features: Vec::new(),
+            accessibility: None,
+            screen_recording: None,
             input_monitoring: None,
         })
     );
@@ -220,6 +222,21 @@ fn a_helper_hello_keeps_its_input_monitoring_preflight() {
     // An older helper says nothing, and a value that is not a boolean says nothing either.
     assert_eq!(hello("").input_monitoring, None);
     assert_eq!(hello(r#","inputMonitoring":"yes""#).input_monitoring, None);
+    assert_eq!(
+        hello(r#","accessibility":true,"screenRecording":true"#).accessibility,
+        Some(true)
+    );
+    assert_eq!(
+        hello(r#","accessibility":true,"screenRecording":true"#).screen_recording,
+        Some(true)
+    );
+    assert_eq!(
+        hello(r#","accessibility":false,"screenRecording":false"#).screen_recording,
+        Some(false)
+    );
+    assert_eq!(hello("").accessibility, None);
+    assert_eq!(hello("").screen_recording, None);
+    assert_eq!(hello(r#","screenRecording":"yes""#).screen_recording, None);
 }
 
 #[test]

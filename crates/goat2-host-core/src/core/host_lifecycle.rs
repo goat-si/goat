@@ -115,7 +115,7 @@ impl Host {
             .usage_ledger
             .set_cold_warmup(self.inner.opts.usage_cold_warmup);
         self.inner.usage_ledger.start_background();
-        self.inner.bot.scheduled_tasks().start_background(self);
+        self.start_scheduler_background();
         if let Some(service) = self.inner.opts.auto_update_service {
             crate::auto_update::start(self, service);
             crate::runtime_locations::start(self);
@@ -473,19 +473,10 @@ impl Host {
             task.abort();
         }
         aborted.extend(tasks);
-        // An aborted task drops its Host clone (and, with the last one, the store lock) only
-        // when the runtime polls it again; the flush below may finish without yielding, so wait
-        // for them (bounded) and a caller can reopen the data folder right after (P3-T: 4 of 722
-        // reopens in the same runtime found the store still locked). A task aborted while it
-        // awaits spawn_blocking reports finished while that blocking closure may still hold the
-        // store until it returns.
         let deadline = Instant::now() + Duration::from_secs(2);
         while aborted.iter().any(|task| !task.is_finished()) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        // The inbox feed's recompute in flight runs in spawn_blocking (abort cannot stop it) and
-        // holds a Host clone while it reads the store; its task has ended above, so no new one
-        // starts. Wait for it within the same budget.
         if let Some(job) = self.inner.bot.inbox_feed().take_job() {
             while !job.is_finished() && Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -519,6 +510,10 @@ impl Host {
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
         self.inner.card_forward.stop();
+        let release = Instant::now() + Duration::from_secs(2);
+        while std::sync::Arc::strong_count(&self.inner) > 1 && Instant::now() < release {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 }
 

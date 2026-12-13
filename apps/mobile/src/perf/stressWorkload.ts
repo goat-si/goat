@@ -199,22 +199,23 @@ function createStreamChunks(random: () => number): Array<{ text: string; splits:
   let caseIndex = 0;
   for (let index = 0; index < STRESS_WORKLOAD_SHAPE.streamChunks; index += 1) {
     const last = index === STRESS_WORKLOAD_SHAPE.streamChunks - 1;
-    let text =
+    const baseText =
       index === WHITESPACE_CHUNK ? `${carry}\n\n` : `${carry}${words(random, 1 + Math.floor(random() * 4))} `;
     carry = "";
     let splits: StressSplitCase | null = null;
+    let suffix = "";
     if (!last && index % 7 === 3) {
       const sequence = SPLIT_SEQUENCES[caseIndex % SPLIT_SEQUENCES.length];
       if (sequence === undefined) throw new Error("stress workload: split case out of range");
       const [splitCase, value, at] = sequence;
-      text += value.slice(0, at);
+      suffix = value.slice(0, at);
       carry = value.slice(at);
       splits = splitCase;
       caseIndex += 1;
     } else if (random() < 0.2) {
-      text += "\n";
+      suffix = "\n";
     }
-    chunks.push({ text, splits });
+    chunks.push({ text: `${baseText}${suffix}`, splits });
   }
   return chunks;
 }

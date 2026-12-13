@@ -1,5 +1,6 @@
 import { useMobileBotProposalDecision } from "./useMobileBotProposalDecision";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { deriveThreadActivityRun } from "@goat2/client-runtime/state/thread-execution";
 import {
   buildGoatBotTimeline,
   createGoatBotSendQueue,
@@ -772,6 +773,15 @@ export function useMobileGoatBotSession(
   // The shown conversation's thread: its running turn and the provider that turn runs on.
   const chatShell = useThreadShell(historyRef);
   const historyProjection = useResidentThreadProjection(historyRef);
+  const chatActivityRun = useMemo(
+    () =>
+      historyProjection &&
+      Array.isArray(historyProjection.runs) &&
+      Array.isArray(historyProjection.providerSessions)
+        ? deriveThreadActivityRun(historyProjection)
+        : null,
+    [historyProjection],
+  );
   const historyStatus = useAtomValue(
     historyRef === null ? NO_HISTORY_STATUS : environmentThreadDetails.statusAtom(historyRef),
   );
@@ -1050,6 +1060,8 @@ export function useMobileGoatBotSession(
     threadId: target?.threadId ?? null,
     /** The shown conversation's thread shell (running turn, its model); null until known. */
     chatShell,
+    /** The shown conversation's derived activity run (carries turnEnded); null until resident. */
+    chatActivityRun,
     /** Where a message goes now; null until this connection confirms the bot, unlike the history. */
     sendEnvironmentId: sendBot?.environmentId ?? null,
     sendThreadId: sendBot?.threadId ?? null,

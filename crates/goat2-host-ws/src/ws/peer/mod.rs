@@ -238,7 +238,12 @@ async fn upgrade_memory(
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     if !memory.is_sync_enabled() {
-        return axum::http::StatusCode::FORBIDDEN.into_response();
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            [("x-goat2-memory-sync-reason", "disabled")],
+            "memory_sync_disabled",
+        )
+            .into_response();
     }
     let Some(machine) = app.host.this_machine() else {
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();

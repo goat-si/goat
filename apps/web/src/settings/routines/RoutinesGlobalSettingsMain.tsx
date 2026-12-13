@@ -32,6 +32,7 @@ import {
   type RoutineScheduleType,
 } from "./types.ts";
 import "./routines.css";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 const WIDE_PAGE_COLUMN: CSSProperties = {
   boxSizing: "border-box",
@@ -70,6 +71,7 @@ export interface RoutinesGlobalSettingsMainProps {
 export function RoutinesGlobalSettingsMain({
   onOpenRoutines,
 }: RoutinesGlobalSettingsMainProps = {}) {
+  const imeForm = useImeSafeFormProps();
   const locale = useWebLocale();
   const copy = getRoutinesCopy(locale);
   const hostClient = useOptionalHostClient();
@@ -234,7 +236,7 @@ export function RoutinesGlobalSettingsMain({
             title={copy.globalDefaultsTitle}
             description={copy.globalDefaultsSubtitle}
           />
-          <form
+          <form {...imeForm}
             onSubmit={handleSave}
             noValidate
             style={{ display: "flex", flexDirection: "column", gap: 14 }}

@@ -19,8 +19,12 @@ struct FakeSsh {
     sign_in_ok: StdMutex<bool>,
     goat_hostname: StdMutex<Option<String>>,
     identity_ok: StdMutex<bool>,
+    node_id: StdMutex<&'static str>,
+    windows_node_id: StdMutex<Option<&'static str>>,
     /// The host is native Windows: cmd.exe refuses POSIX commands, PowerShell answers.
     windows: StdMutex<bool>,
+    /// Git Bash on Windows: POSIX command succeeds (e.g. with a stray id), PowerShell also answers.
+    git_bash_windows: StdMutex<bool>,
     calls: StdMutex<Vec<Vec<String>>>,
 }
 
@@ -47,7 +51,10 @@ impl FakeSsh {
             sign_in_ok: StdMutex::new(true),
             goat_hostname: StdMutex::new(None),
             identity_ok: StdMutex::new(true),
+            node_id: StdMutex::new("pen-new"),
+            windows_node_id: StdMutex::new(None),
             windows: StdMutex::new(false),
+            git_bash_windows: StdMutex::new(false),
             calls: StdMutex::default(),
         })
     }
@@ -141,7 +148,7 @@ impl SshRunner for FakeSsh {
             if !*self.identity_ok.lock().unwrap() {
                 return Ok(err("goat2-pen: command not found"));
             }
-            if *self.windows.lock().unwrap() {
+            if *self.windows.lock().unwrap() && !*self.git_bash_windows.lock().unwrap() {
                 return Ok(SshExecOutput {
                     exit_code: 1,
                     stdout: String::new(),
@@ -151,7 +158,7 @@ impl SshRunner for FakeSsh {
             let node = if dest == "goat2-pen-mini" {
                 "pen-mini"
             } else {
-                "pen-new"
+                *self.node_id.lock().unwrap()
             };
             return Ok(ok(format!("{{\"nodeId\":\"{node}\",\"signPub\":\"x\"}}\n")));
         }
@@ -165,7 +172,14 @@ impl SshRunner for FakeSsh {
                     stderr: "sh: 1: powershell.exe: not found\n".into(),
                 });
             }
-            return Ok(ok("{\"nodeId\":\"pen-new\",\"signPub\":\"x\"}\r\n".into()));
+            let node = self
+                .windows_node_id
+                .lock()
+                .unwrap()
+                .unwrap_or_else(|| *self.node_id.lock().unwrap());
+            return Ok(ok(format!(
+                "{{\"nodeId\":\"{node}\",\"signPub\":\"x\"}}\r\n"
+            )));
         }
         let pinned = dest.starts_with("goat2-") && !dest.starts_with("goat2-pen-");
         let collecting = args.iter().any(|a| a == "StrictHostKeyChecking=accept-new");
@@ -217,6 +231,9 @@ struct FakeJoin {
     members: StdMutex<Vec<(String, MachineRef)>>,
     joins: StdMutex<Vec<(String, Option<String>)>>,
     options: StdMutex<Vec<Vec<String>>>,
+    invites: StdMutex<usize>,
+    fail_prepare: StdMutex<Option<(SshHostPrepareStage, String)>>,
+    reject_duplicate_join: StdMutex<bool>,
     joins_fleet: bool,
     windows: bool,
 }
@@ -224,6 +241,7 @@ struct FakeJoin {
 #[async_trait]
 impl FleetJoin for FakeJoin {
     async fn invite(&self) -> Result<String, String> {
+        *self.invites.lock().unwrap() += 1;
         Ok("join-code-secret".into())
     }
     async fn prepare(
@@ -235,8 +253,31 @@ impl FleetJoin for FakeJoin {
         self.joins
             .lock()
             .unwrap()
-            .push((alias.to_owned(), join_code));
+            .push((alias.to_owned(), join_code.clone()));
         self.options.lock().unwrap().push(options);
+        if *self.reject_duplicate_join.lock().unwrap()
+            && join_code.is_some()
+            && self
+                .members
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(pen, _)| pen == "pen-new")
+        {
+            return SshHostPrepareResult {
+                host: alias.into(),
+                status: SshHostPrepareStatus::Failed,
+                stage: SshHostPrepareStage::Install,
+                version: Some("0.1.20".into()),
+                os: Some(if self.windows { "windows" } else { "linux" }.into()),
+                arch: Some("x64".into()),
+                server_healthy: false,
+                providers_diagnosed: vec![],
+                error: Some(
+                    "this node is already in a mesh with 2 members; goat2-pen leave first".into(),
+                ),
+            };
+        }
         if self.joins_fleet {
             let mut members = self.members.lock().unwrap();
             if !members.iter().any(|(pen, _)| pen == "pen-new") {
@@ -245,6 +286,19 @@ impl FleetJoin for FakeJoin {
                     goat2_fleet::machine_ref("dev-new", "devbox").unwrap(),
                 ));
             }
+        }
+        if let Some((stage, error)) = self.fail_prepare.lock().unwrap().clone() {
+            return SshHostPrepareResult {
+                host: alias.into(),
+                status: SshHostPrepareStatus::Failed,
+                stage,
+                version: Some("0.1.20".into()),
+                os: Some(if self.windows { "windows" } else { "linux" }.into()),
+                arch: Some("x64".into()),
+                server_healthy: false,
+                providers_diagnosed: vec![],
+                error: Some(error),
+            };
         }
         SshHostPrepareResult {
             host: alias.into(),
@@ -917,5 +971,182 @@ fn token_generation_failure_does_not_panic() {
     assert!(
         matches!(result, Ok(Err(_))),
         "random failure must return an error"
+    );
+}
+
+/// Issue #5824: an ordinary pinned SSH alias whose first attempt joined Pen before failing
+/// readiness retries cleanly without requesting a new invite or attempting a duplicate join.
+#[tokio::test]
+async fn retry_of_already_joined_ssh_alias_skips_invite_and_verifies_readiness() {
+    let (_home, ssh, connector, join) = setup();
+    *ssh.key_state.lock().unwrap() = "trusted";
+    *join.reject_duplicate_join.lock().unwrap() = true;
+    join.members.lock().unwrap().push((
+        "pen-other".into(),
+        goat2_fleet::machine_ref("dev-other", "other").unwrap(),
+    ));
+
+    // Attempt 1: joins Pen ("pen-new"), then fails readiness (HealthWait).
+    *join.fail_prepare.lock().unwrap() = Some((
+        SshHostPrepareStage::HealthWait,
+        "remote host failed to become healthy within 60s: health endpoint not ready (HTTP_STATUS=000)"
+            .into(),
+    ));
+    let first = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(first.outcome, SshConnectOutcome::Failed, "{first:?}");
+    assert_eq!(first.failure, Some(SshConnectFailure::InstallFailed));
+    assert_eq!(*join.invites.lock().unwrap(), 1);
+    assert!(
+        join.members
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(pen, _)| pen == "pen-new"),
+        "first attempt joined Pen before readiness failed"
+    );
+
+    // Attempt 2 (retry after host becomes healthy): must detect existing fleet membership,
+    // skip invite(), pass join_code = None, verify readiness, and return the exact member.
+    *join.fail_prepare.lock().unwrap() = None;
+    let retry = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(retry.outcome, SshConnectOutcome::Connected, "{retry:?}");
+    assert_eq!(retry.alias.as_deref(), Some("devbox"));
+    assert_eq!(retry.machine.unwrap().node_id, "dev-new");
+    assert_eq!(
+        *join.invites.lock().unwrap(),
+        1,
+        "retry must not request a new Pen invite"
+    );
+    assert_eq!(
+        *join.joins.lock().unwrap(),
+        vec![
+            ("devbox".to_owned(), Some("join-code-secret".to_owned())),
+            ("devbox".to_owned(), None),
+        ]
+    );
+}
+
+/// Issue #5824: retrying an already-joined host whose readiness still fails must still fail
+/// instead of returning Connected.
+#[tokio::test]
+async fn retry_of_already_joined_host_still_gates_on_health_readiness() {
+    let (_home, ssh, connector, join) = setup();
+    *ssh.key_state.lock().unwrap() = "trusted";
+    join.members.lock().unwrap().push((
+        "pen-new".into(),
+        goat2_fleet::machine_ref("dev-new", "devbox").unwrap(),
+    ));
+    *join.fail_prepare.lock().unwrap() = Some((
+        SshHostPrepareStage::HealthWait,
+        "remote host failed to become healthy".into(),
+    ));
+
+    let retry = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(retry.outcome, SshConnectOutcome::Failed, "{retry:?}");
+    assert_eq!(retry.failure, Some(SshConnectFailure::InstallFailed));
+    assert!(retry.prepare.is_some());
+    assert_eq!(
+        *join.invites.lock().unwrap(),
+        0,
+        "already-joined host skips invite even when readiness fails"
+    );
+    assert_eq!(
+        *join.joins.lock().unwrap(),
+        vec![("devbox".to_owned(), None)]
+    );
+}
+
+/// Issue #5824 negative case: a host belonging to a different mesh (not in local fleet members)
+/// still follows the invite path and preserves Pen's membership refusal.
+#[tokio::test]
+async fn host_in_unrelated_mesh_still_requests_invite_and_preserves_refusal() {
+    let (_home, ssh, connector, join) = setup();
+    *ssh.key_state.lock().unwrap() = "trusted";
+    *ssh.node_id.lock().unwrap() = "pen-foreign";
+    let join = FakeJoin {
+        joins_fleet: false,
+        ..join
+    };
+    join.members.lock().unwrap().push((
+        "pen-other".into(),
+        goat2_fleet::machine_ref("dev-other", "other").unwrap(),
+    ));
+    *join.fail_prepare.lock().unwrap() = Some((
+        SshHostPrepareStage::Install,
+        "this node is already in a mesh with 2 members; goat2-pen leave first".into(),
+    ));
+
+    let res = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(res.outcome, SshConnectOutcome::Failed, "{res:?}");
+    assert_eq!(res.failure, Some(SshConnectFailure::InstallFailed));
+    assert!(
+        res.message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("already in a mesh"),
+        "{res:?}"
+    );
+    assert_eq!(*join.invites.lock().unwrap(), 1);
+    assert_eq!(
+        *join.joins.lock().unwrap(),
+        vec![("devbox".to_owned(), Some("join-code-secret".to_owned()))]
+    );
+}
+
+/// A-Gate P1: on a Windows host (including Git Bash where POSIX may return a different/stray
+/// node id), pre-invite membership detection must still check the Windows PowerShell identity.
+#[tokio::test]
+async fn retry_of_already_joined_windows_git_bash_host_falls_back_to_powershell_identity() {
+    let (_home, ssh, connector, mut join) = setup();
+    join.windows = true;
+    join.joins_fleet = false;
+    *join.reject_duplicate_join.lock().unwrap() = true;
+    *ssh.windows.lock().unwrap() = true;
+    *ssh.git_bash_windows.lock().unwrap() = true;
+    *ssh.key_state.lock().unwrap() = "trusted";
+    *ssh.node_id.lock().unwrap() = "pen-gitbash-stray";
+    *ssh.windows_node_id.lock().unwrap() = Some("pen-new");
+    join.members.lock().unwrap().push((
+        "pen-new".into(),
+        goat2_fleet::machine_ref("dev-new", "devbox").unwrap(),
+    ));
+
+    let res = connector.connect(&join, "devbox", None, None, None).await;
+    assert_eq!(res.outcome, SshConnectOutcome::Connected, "{res:?}");
+    assert_eq!(res.machine.unwrap().node_id, "dev-new");
+    assert_eq!(*join.invites.lock().unwrap(), 0);
+    assert_eq!(
+        *join.joins.lock().unwrap(),
+        vec![("devbox".to_owned(), None)]
+    );
+}
+
+/// Pure-read guard: POSIX and Windows Pen identity probes check that `identity.json` exists
+/// before running `goat2-pen identity --json`, so probing an unjoined host never mints keys.
+#[test]
+fn identity_reads_require_existing_identity_file() {
+    let posix_src = include_str!("connect.rs");
+    let posix_guard = posix_src
+        .find(r#"[ -f "$HOME/.goat2/pen/identity.json" ] &&"#)
+        .expect("POSIX identity.json guard");
+    let posix_cmd = posix_src
+        .find(r#"GOAT2_PEN_HOME="$HOME/.goat2/pen" goat2-pen identity --json"#)
+        .expect("POSIX identity command");
+    assert!(
+        posix_guard < posix_cmd,
+        "POSIX guard must precede identity read"
+    );
+    let win_cmd = super::super::host_prepare::windows_pen_identity_command(
+        super::super::host_prepare::DEFAULT_DATA_DIR,
+    )
+    .unwrap();
+    let win_script = powershell_script(&win_cmd).unwrap();
+    let win_guard = win_script
+        .find("Test-Path -LiteralPath (Join-Path $env:GOAT2_PEN_HOME 'identity.json')")
+        .expect(&win_script);
+    let win_identity = win_script.find("identity --json").expect(&win_script);
+    assert!(
+        win_guard < win_identity,
+        "Windows guard must precede identity read: {win_script}"
     );
 }

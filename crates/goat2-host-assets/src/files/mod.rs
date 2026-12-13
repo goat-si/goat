@@ -13,6 +13,7 @@ pub mod list;
 pub mod paths;
 pub mod policy;
 pub mod search;
+mod search_stream;
 pub mod thread_refs;
 pub mod watch;
 

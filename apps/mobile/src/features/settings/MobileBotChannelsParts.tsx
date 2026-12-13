@@ -17,6 +17,10 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { MobileChannelPlatformLogo } from "../goat-bot/MobileBotSvgChips";
 import {
+  MobileBotBindingsSection,
+  MobileByobConfigPanel,
+} from "./MobileBotChannelsByobParts";
+import {
   botChannelAccessLabel,
   botChannelAttachmentNote,
   botChannelConnectCtaLabel,
@@ -424,6 +428,8 @@ export function MobileBotChannelConnectionCard(props: {
           </View>
         ))}
       </View>
+
+      <MobileBotBindingsSection config={config} disabled={working} run={props.run} />
     </View>
   );
 }
@@ -554,12 +560,19 @@ export function MobileBotChannelPlatformSection(props: {
         />
       ))}
 
+      <MobileByobConfigPanel
+        platform={props.platform}
+        connections={props.connections}
+        run={props.run}
+        onRefresh={props.onRefresh}
+      />
+
       <Text
         testID={"channel-desktop-note-" + props.platform}
         className="text-xs text-foreground-muted"
       >
         {gt(
-          "BYOB bot tokens, Disconnect, and Remove stay in the GOAT desktop app on {computer}: Settings › Channels.",
+          "Disconnect and Remove stay in the GOAT desktop app on {computer}: Settings › Channels.",
           { computer: props.computer },
         )}
       </Text>

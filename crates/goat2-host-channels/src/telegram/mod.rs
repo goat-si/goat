@@ -24,10 +24,11 @@ use regex::Regex;
 
 pub use self::bot_api::{
     DEFAULT_TELEGRAM_API_BASE_URL, EditMessageTextRequest, InlineKeyboardButton,
-    InlineKeyboardMarkup, SendMediaRequest, SendMessageOutcome, SendMessageRequest,
-    TelegramApiError, TelegramBotApiClient, TelegramBotIdentity, TelegramCallbackQuery,
-    TelegramChat, TelegramDocument, TelegramMessage, TelegramPhotoSize, TelegramResolvedFile,
-    TelegramUpdate, TelegramUser,
+    InlineKeyboardMarkup, KeyboardButton, KeyboardButtonRequestManagedBot, ManagedBotCreated,
+    ManagedBotUpdated, ReplyKeyboardMarkup, SendMediaRequest, SendMessageOutcome,
+    SendMessageRequest, TelegramApiError, TelegramBotApiClient, TelegramBotIdentity,
+    TelegramCallbackQuery, TelegramChat, TelegramDocument, TelegramMessage, TelegramPhotoSize,
+    TelegramResolvedFile, TelegramUpdate, TelegramUser,
 };
 pub use self::config_store::{
     PersistedTelegramConnection, RedeemTelegramLinkOutcome, TELEGRAM_DEDUP_TTL_MS,

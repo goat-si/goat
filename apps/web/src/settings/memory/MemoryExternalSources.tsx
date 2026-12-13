@@ -9,6 +9,7 @@ import {
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { Button } from "../../providers/ui.tsx";
 import { formatRelativeMemoryTime } from "./memoryViewModel.ts";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 type Outcome = Awaited<ReturnType<typeof memoryExternalSources>>;
 type Client = Parameters<typeof memoryExternalSources>[0];
@@ -44,6 +45,7 @@ export interface MemoryExternalSourcesProps {
 
 /** Settings > Memory: external read-only markdown folders (list, add, refresh, remove). */
 export function MemoryExternalSources({ client, transport, nowMs }: MemoryExternalSourcesProps) {
+  const imeForm = useImeSafeFormProps();
   const t = useWebT();
   const [result, setResult] = useState<MemoryExternalSourcesResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -191,7 +193,7 @@ export function MemoryExternalSources({ client, transport, nowMs }: MemoryExtern
               </div>
             );
           })}
-          <form
+          <form {...imeForm}
             className="memory-external-form"
             onSubmit={(event) => {
               void add(event);

@@ -412,7 +412,7 @@ pub(super) async fn send_with_attachments(
 }
 
 /// Why an agent's send with attachments (lane AT, docs/design/agent-attachments.md) did not go out.
-pub(crate) enum AgentSendError {
+pub enum AgentSendError {
     /// The attachments did not resolve to this host's uploads of the thread: nothing was marked.
     Resolve(CommandError),
     /// The thread refused the input.
@@ -423,7 +423,7 @@ pub(crate) enum AgentSendError {
 /// input `key` (its clientRequestId) exactly as [send_with_attachments] does for a person, then
 /// `send` with the host's records of them. A passing refusal unmarks them; drafts the input bound
 /// are settled with its outcome, through the log when it was refused.
-pub(crate) async fn send_with_agent_attachments<F, Fut>(
+pub async fn send_with_agent_attachments<F, Fut>(
     host: &Host,
     thread_id: &ThreadId,
     attachments: Vec<ChatAttachment>,

@@ -9,7 +9,7 @@ import ko from "../../i18n/translations/ko.json";
 
 const env = vi.hoisted(() => ({
   locale: "en" as "en" | "ko",
-  availability: { threadFeed: true, botFeed: true, conversationCache: true as boolean | null, clientCoreReader: false },
+  availability: { threadFeed: true, botFeed: true, conversationCache: true as boolean | null, clientCore: true as boolean | null },
   confirms: [] as Array<{ title: string; confirmText: string; onConfirm: () => void }>,
 }));
 
@@ -105,10 +105,6 @@ vi.mock("./components/SettingsActionRow", () => ({
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const SAFE = {
-  "mobile.fastWorkspaceNavigation": "off",
-  "mobile.conversationPreparation": "off",
-  "mobile.botStructuralTimeline": "legacy",
-  "mobile.incrementalChildIndex": "legacy",
   "mobile.clientCore": "rn",
   "mobile.feedThread": "rn",
   "mobile.feedBot": "rn",
@@ -153,7 +149,7 @@ const section = (title: string) => container.querySelector<HTMLElement>('section
 
 beforeEach(() => {
   env.locale = "en";
-  env.availability = { threadFeed: true, botFeed: true, conversationCache: true, clientCoreReader: false };
+  env.availability = { threadFeed: true, botFeed: true, conversationCache: true, clientCore: true };
   env.confirms = [];
   container = document.createElement("div");
   document.body.append(container);
@@ -196,7 +192,7 @@ describe("Settings -> Labs", () => {
   });
 
   it("offers no switch for what this build cannot run, and lists the built-in improvements without one", async () => {
-    env.availability = { threadFeed: false, botFeed: true, conversationCache: false, clientCoreReader: false };
+    env.availability = { threadFeed: false, botFeed: true, conversationCache: false, clientCore: false };
     const { SettingsLabsRouteScreen } = await setup();
     await render(<SettingsLabsRouteScreen />);
 
@@ -214,6 +210,22 @@ describe("Settings -> Labs", () => {
       "Steady GOAT Bot timeline",
       "Incremental subagent lists",
     ]);
+  });
+
+  it("exposes an interactive Rust client core switch when GoatPenRs is linked", async () => {
+    env.availability = { threadFeed: true, botFeed: true, conversationCache: true, clientCore: true };
+    const { backend, flags, SettingsLabsRouteScreen } = await setup();
+    await render(<SettingsLabsRouteScreen />);
+
+    const core = () => switchFor("Rust client core")!;
+    expect(core()).not.toBeNull();
+    expect(core().getAttribute("aria-checked")).toBe("false");
+
+    act(() => core().click());
+    expect(flags.readPart12Record().overrides["mobile.clientCore"]).toBe("rust");
+    expect(core().getAttribute("aria-checked")).toBe("true");
+    expect(core().textContent).toContain("Applies on next launch.");
+    expect(flags.loadPart12Launch(backend, null).flags["mobile.clientCore"]).toBe("rust");
   });
 
   it("explains a crash-loop kill, keeps the choices, and turns them back on from the next launch", async () => {

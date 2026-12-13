@@ -183,7 +183,7 @@ fn default_model_slug(models: &[ServerProviderModel]) -> Option<String> {
 /// Best enabled provider and default model from a live provider catalog:
 /// 1. First enabled `Ready` provider with at least one model.
 /// 2. Else first enabled non-`Disabled` provider with at least one model.
-pub(crate) fn best_provider_selection(list: &[ServerProviderEntry]) -> Option<ModelSelection> {
+pub fn best_provider_selection(list: &[ServerProviderEntry]) -> Option<ModelSelection> {
     let entry = list
         .iter()
         .find(|e| {

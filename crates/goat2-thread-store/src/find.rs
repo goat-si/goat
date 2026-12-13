@@ -51,36 +51,48 @@ impl Default for FindCollectSink {
     }
 }
 
-/// Case-fold a string identically to `apps/web/src/timeline/threadSearchOccurrences.ts`:
+/// Case-fold and NFC-normalize a string identically to global FTS5 search and
+/// `apps/web/src/timeline/threadSearchOccurrences.ts`:
+/// - Unicode NFC normalization (aligns macOS APFS NFD Hangul with NFC queries)
 /// - final sigma `ς` -> `σ`
 /// - curly single quotes `‘` / `’` -> `'`
 /// - lowercase each character, folding dotted capital `İ` (`i\u{0307}`) -> `i`
 pub fn fold_find_case(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            'ς' => out.push('σ'),
-            '‘' | '’' => out.push('\''),
-            'İ' => out.push('i'),
-            _ => {
-                let mut lower = ch.to_lowercase();
-                if let Some(first) = lower.next() {
-                    if lower.next().is_none() {
-                        match first {
-                            'ς' => out.push('σ'),
-                            '‘' | '’' => out.push('\''),
-                            other => out.push(other),
+    use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
+
+    fn fold_chars(chars: impl Iterator<Item = char>, cap: usize) -> String {
+        let mut out = String::with_capacity(cap);
+        for ch in chars {
+            match ch {
+                'ς' => out.push('σ'),
+                '‘' | '’' => out.push('\''),
+                'İ' => out.push('i'),
+                _ => {
+                    let mut lower = ch.to_lowercase();
+                    if let Some(first) = lower.next() {
+                        if lower.next().is_none() {
+                            match first {
+                                'ς' => out.push('σ'),
+                                '‘' | '’' => out.push('\''),
+                                other => out.push(other),
+                            }
+                        } else {
+                            // Multi-char lowercase expansion: keep original char so offsets match TS
+                            // `foldThreadSearchCase`, except `i\u{0307}` handled above.
+                            out.push(ch);
                         }
-                    } else {
-                        // Multi-char lowercase expansion: keep original char so offsets match TS
-                        // `foldThreadSearchCase`, except `i\u{0307}` handled above.
-                        out.push(ch);
                     }
                 }
             }
         }
+        out
     }
-    out
+
+    if is_nfc_quick(text.chars()) == IsNormalized::Yes {
+        fold_chars(text.chars(), text.len())
+    } else {
+        fold_chars(text.nfc(), text.len())
+    }
 }
 
 /// Non-overlapping case-folded occurrence count of `folded_query` in `text`.
@@ -901,5 +913,25 @@ mod tests {
             .map(|s| count_folded_occurrences(s, "needle"))
             .sum();
         assert_eq!(count, 1, "plan title must not be double-counted: {segs:?}");
+    }
+
+    #[test]
+    fn korean_nfd_and_nfc_match_identically() {
+        // macOS APFS / NFD decomposed Jamo must match NFC queries (and vice versa) so Cmd+F counts
+        // align 1:1 with global FTS5 trigram search.
+        let nfd_compound = "에이전트형드리밍";
+        let nfc_query = fold_find_case("드리밍");
+        assert_eq!(
+            count_folded_occurrences(nfd_compound, &nfc_query),
+            1,
+            "NFC query must match NFD Korean compound"
+        );
+        let nfc_compound = "메모리동기화";
+        let nfd_query = fold_find_case("동기화");
+        assert_eq!(
+            count_folded_occurrences(nfc_compound, &nfd_query),
+            1,
+            "NFD query must match NFC Korean compound"
+        );
     }
 }

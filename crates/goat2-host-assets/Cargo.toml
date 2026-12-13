@@ -55,6 +55,10 @@ zip.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# Windows TOCTOU-safe file identity (GetFileInformationByHandle) in files/search_stream.rs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 async-trait.workspace = true
 goat2-host-testkit.workspace = true

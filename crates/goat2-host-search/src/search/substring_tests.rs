@@ -512,3 +512,74 @@ fn a_one_syllable_hangul_narrowing_word_still_starts_a_word() {
         vec!["inside".to_owned(), "start".to_owned()]
     );
 }
+
+#[test]
+fn single_cjk_ideograph_finds_messages_and_titles() {
+    let mut w = World::new();
+    let msg = w.thread("msg", "untitled", None);
+    w.say(&msg, "日本語漢字テスト", None);
+    w.thread("title", "中文搜索", None);
+    let other = w.thread("other", "neutral", None);
+    w.say(&other, "unrelated", None);
+    assert_eq!(w.find("漢"), vec!["msg".to_owned()]);
+    assert_eq!(w.find("中"), vec!["title".to_owned()]);
+}
+
+#[test]
+fn korean_compound_substrings_and_two_char_queries_and_migration_idempotency() {
+    let mut w = World::new();
+    let dream = w.thread("dream", "에이전트형드리밍 설계", None);
+    w.say(&dream, "에이전트형드리밍과 메모리동기화 구현", None);
+    let ops = w.thread("ops", "배포 및 결제 권한 설정", None);
+    w.say(&ops, "결제 시스템 배포 권한 설정 완료", None);
+
+    // 3+ char Korean compound substrings via FTS5 trigram
+    assert_eq!(w.find("드리밍"), vec!["dream".to_owned()]);
+    assert_eq!(w.find("동기화"), vec!["dream".to_owned()]);
+
+    // 2-char Korean tokens via pair_search fallback (<3 chars)
+    for two_char in ["결제", "배포", "설정", "권한"] {
+        assert_eq!(w.find(two_char), vec!["ops".to_owned()], "{two_char}");
+    }
+
+    // Reopening the trigram index multiple times is idempotent and preserves all rows.
+    for _ in 0..2 {
+        w.close();
+        let reopened = w.open();
+        assert!(reopened.is_complete(), "reopen must stay complete");
+        assert!(message_search_sql(&reopened).contains("trigram"));
+        assert_eq!(w.find("드리밍"), vec!["dream".to_owned()]);
+        assert_eq!(w.find("결제"), vec!["ops".to_owned()]);
+    }
+}
+
+#[test]
+fn smartcase_and_utf8_safe_context_snippets_preserve_multibyte_boundaries() {
+    use super::rules::{
+        CONTEXT_SNIPPET_AFTER_CHARS, CONTEXT_SNIPPET_BEFORE_CHARS, build_context_snippet,
+        is_smartcase_sensitive,
+    };
+
+    assert!(!is_smartcase_sensitive("드리밍"));
+    assert!(!is_smartcase_sensitive("hello_world"));
+    assert!(is_smartcase_sensitive("Hello"));
+    assert!(is_smartcase_sensitive("überÜ"));
+
+    let prefix = "가".repeat(60);
+    let needle = "드리밍😀";
+    let suffix = "나".repeat(150);
+    let full = format!("{prefix}{needle}{suffix}");
+    let match_byte = prefix.len();
+    // Pass a mid-codepoint byte offset (+1) to prove boundary clamping never panics.
+    let snippet = build_context_snippet(
+        &full,
+        match_byte + 1,
+        CONTEXT_SNIPPET_BEFORE_CHARS,
+        CONTEXT_SNIPPET_AFTER_CHARS,
+    );
+    assert!(snippet.contains("드리밍😀"));
+    assert_eq!(
+        snippet.chars().count(),
+        CONTEXT_SNIPPET_BEFORE_CHARS + CONTEXT_SNIPPET_AFTER_CHARS
+    );
+}

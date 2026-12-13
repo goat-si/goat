@@ -323,14 +323,14 @@ impl GatePolicy {
 
 /// Strict single-call scope for an approval requested from inside a `goat_run` code cell.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CodeCellGateScope {
+pub struct CodeCellGateScope {
     pub lineage_id: String,
     pub step_index: u32,
     pub fingerprint: String,
 }
 
 impl CodeCellGateScope {
-    pub(crate) fn from_active(active: &crate::api::ActiveCodeCellCall) -> Self {
+    pub fn from_active(active: &crate::api::ActiveCodeCellCall) -> Self {
         Self {
             lineage_id: active.lineage_id.clone(),
             step_index: active.step_index,
@@ -351,7 +351,7 @@ pub fn request_id_for_scope(thread: &ThreadId, run: &RunId, scope: &str) -> Requ
 /// Request id for one single `goat_run` code-cell call `(lineage_id, step_index, fingerprint)`
 /// within one thread, run, and policy scope. Structured `stable_id` parts avoid delimiter
 /// collisions and keep code-cell grants completely disjoint from session/run grants.
-pub(crate) fn request_id_for_code_cell_scope(
+pub fn request_id_for_code_cell_scope(
     thread: &ThreadId,
     run: &RunId,
     base_scope: &str,
@@ -373,7 +373,7 @@ pub(crate) fn request_id_for_code_cell_scope(
     ))
 }
 
-pub(crate) fn plan_mode_read_only(path: &str) -> SurfaceResult {
+pub fn plan_mode_read_only(path: &str) -> SurfaceResult {
     SurfaceResult::err(
         ErrorCode::PermissionDenied,
         "plan_mode_read_only",

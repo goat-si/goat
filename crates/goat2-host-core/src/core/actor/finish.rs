@@ -523,8 +523,6 @@ impl Actor {
                     self.id.clone(),
                     run.run_id.clone(),
                 );
-                // Memory v2 §6.1: emit non-blocking structured turn digest (user messages, final
-                // answer, touched paths — zero raw tool dumps!) for post-session extraction.
                 if let Some(card) = self.host.inner.store.card(&self.id) {
                     let settings = self.host.inner.settings.get();
                     let memory_enabled = settings.memory_enabled
@@ -537,11 +535,8 @@ impl Actor {
                         .thread_ceiling(&self.id)
                         .resolve(memory_enabled, &card.kind);
                     let bot_profile = resolve_owning_bot(&self.host, &card);
-                    let final_answer = self
-                        .host
-                        .runtime_of(&self.id)
-                        .map(|rt| rt.last_answer)
-                        .unwrap_or_default();
+                    let runtime = self.host.runtime_of(&self.id);
+                    let final_answer = runtime.map(|rt| rt.last_answer).unwrap_or_default();
                     let webhook = self
                         .host
                         .inner
@@ -569,9 +564,13 @@ impl Actor {
                         explicit_decisions: Vec::new(),
                         touched_paths: run.digest_capture.touched_paths.clone(),
                         observed_at: chrono::Utc::now(),
+                        session_model: Some(card.engine.model_selection.clone()),
+                        session_context_tokens: run.usage.as_deref().map(|u| {
+                            u.last_used_tokens
+                                .or(u.last_input_tokens)
+                                .unwrap_or(u.used_tokens)
+                        }),
                     };
-                    // Enqueues onto M3's extraction queue with `try_send`: never awaits or blocks
-                    // `finish_run`; the extractor applies the incognito/ceiling/zero-signal guards.
                     if memory_enabled {
                         self.host
                             .inner

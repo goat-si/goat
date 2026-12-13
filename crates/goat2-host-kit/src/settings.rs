@@ -281,6 +281,7 @@ fn read_without_unreadable_mcp_servers(
 fn unreadable_defaults() -> HostSettings {
     HostSettings {
         enable_agent_browser_access: false,
+        memory_sync_enabled: false,
         ..HostSettings::default()
     }
 }
@@ -514,5 +515,36 @@ mod tests {
             .update(|s| s.goat_bot_alerts = GoatBotAlerts::Off)
             .unwrap();
         assert!(rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn memory_sync_defaults_on_and_preserves_explicit_false() {
+        // Missing settings.json -> default ON.
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        assert!(store.get().memory_sync_enabled);
+
+        // Existing settings.json omitting memorySyncEnabled -> default ON.
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"version":1,"settings":{"memoryEnabled":true}}"#,
+        )
+        .unwrap();
+        let omitted = SettingsStore::open(dir.path());
+        assert!(omitted.get().memory_sync_enabled);
+
+        // Explicit memorySyncEnabled: false -> stays false across reopen.
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"version":1,"settings":{"memoryEnabled":true,"memorySyncEnabled":false}}"#,
+        )
+        .unwrap();
+        let explicit_off = SettingsStore::open(dir.path());
+        assert!(!explicit_off.get().memory_sync_enabled);
+
+        // Unreadable settings.json -> fail closed (false).
+        std::fs::write(dir.path().join(FILE), r#"{"version":999,"settings":{}}"#).unwrap();
+        let unreadable = SettingsStore::open(dir.path());
+        assert!(!unreadable.get().memory_sync_enabled);
     }
 }

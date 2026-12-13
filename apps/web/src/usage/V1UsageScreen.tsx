@@ -408,6 +408,7 @@ export function V1UsageScreen({
         totalTokens={breakdown?.totalTokens ?? 0}
         threadCount={breakdown?.threadCount ?? 0}
         countUnit="session"
+        countTruncated={breakdown?.source === "ledger" ? breakdown.sessionCountTruncated === true : false}
         tokenStatus={tokenStatus}
         tab={tab}
         onTabChange={handleTabChange}

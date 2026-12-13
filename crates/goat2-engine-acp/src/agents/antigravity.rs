@@ -424,6 +424,13 @@ impl AcpFlavor for Antigravity {
         let Some(launch) = &self.launch else {
             let mut command = LaunchCommand::new(RUNTIME_PROGRAM, Vec::<String>::new());
             command.env_remove = REMOVED_ENVIRONMENT_KEYS.map(str::to_owned).to_vec();
+            command.env_remove.extend(
+                goat2_engine_api::process::unrelated_provider_auth_env_keys(&[
+                    "GEMINI_API_KEY",
+                    "GOOGLE_API_KEY",
+                ])
+                .map(str::to_owned),
+            );
             match self.auth.auth_method {
                 antigravity_auth::AntigravityAuthMethod::GeminiApiKey => {
                     command = command.env("GEMINI_API_KEY", self.auth.api_key.clone());

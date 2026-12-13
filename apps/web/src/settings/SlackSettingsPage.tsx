@@ -4,7 +4,8 @@ import type { ChannelConnectionConfig } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LINE, MUTED, Section, Toggle, text } from "../providers/ui.tsx";
 import type { BotChannelHostPort } from "./botChannelHostAdapter.ts";
-import { ChannelDisclosure } from "./ChannelCommonParts.tsx";
+import { ChannelByobConnectionsList, ChannelDisclosure } from "./ChannelCommonParts.tsx";
+import { AccountLinkingPanel } from "./SlackAccountLinkingPanel.tsx";
 import { SlackWorkspacesPanel } from "./SlackWorkspacesPanel.tsx";
 import {
   AUTH_MODE_OPTIONS, EMPTY_CREDS, EMPTY_REVEALED, SCOPE_OPTIONS, SLACK_BOT_BINDING_LIMIT, STATUS_META, UNLINKED_MODE_OPTIONS,
@@ -15,8 +16,8 @@ import {
   type EditableSettings, type RevealState, type SlackAuthMode, type SlackCredentialsDraft,
   type SlackLinkCodeResult, type SlackLinkedUser, type SlackSettingsPageProps, type SlackSetupStep, type TypedCredentials,
 } from "./slackSettingsModel.ts";
-import { slackLinkCommand, swapSlackTokens, type SlackTokenField } from "./slackManifest.ts";
-import { CredentialField, LinkCommandCopy, SlackChannelPicker, SlackManifestPanel, TokenCheckNotice, withNode } from "./SlackSetupParts.tsx";
+import { swapSlackTokens, type SlackTokenField } from "./slackManifest.ts";
+import { CredentialField, SlackChannelPicker, SlackManifestPanel, TokenCheckNotice } from "./SlackSetupParts.tsx";
 import { SlackSetupWizard } from "./SlackSetupWizard.tsx";
 import { SlackToolOptInsPanel } from "./SlackToolOptInsPanel.tsx";
 import { SlackScopeNotice } from "./SlackScopeNotice.tsx";
@@ -66,124 +67,6 @@ function SlackLoadingSkeleton() {
   );
 }
 
-interface AccountLinkingPanelProps {
-  readonly authMode: SlackAuthMode;
-  readonly hasConnection: boolean;
-  readonly busy: boolean;
-  readonly linkedUsers: ReadonlyArray<SlackLinkedUser>;
-  readonly linkCode: SlackLinkCodeResult | null;
-  readonly generatingLinkCode: boolean;
-  readonly linkCodeError: string | null;
-  readonly unlinkingUserId: string | null;
-  readonly unlinkError: string | null;
-  readonly canGenerateLinkCode: boolean;
-  readonly canUnlinkUser: boolean;
-  readonly onGenerateLinkCode: () => void;
-  readonly onUnlinkUser: (slackUserId: string) => void;
-}
-
-function AccountLinkingPanel(p: AccountLinkingPanelProps) {
-  const t = useWebT();
-  const linkingBusy = p.generatingLinkCode || p.unlinkingUserId !== null;
-  const generateDisabled = !p.hasConnection || p.busy || linkingBusy || !p.canGenerateLinkCode;
-  return (
-    <div data-slack-account-linking="" style={{ ...cardStyle, marginTop: 4, borderColor: p.authMode === "linked" ? BORDER_STRONG : BORDER }}>
-      <div style={rowBetween}>
-        <div style={colGap(2)}>
-          <div style={rowCenter}>
-            <span style={text(13, INK, 600)}>{t("settings.slack.linking.title")}</span>
-            <span data-slack-linked-count="" style={{ ...pillStyle("subtle"), fontVariantNumeric: "tabular-nums" }}>
-              {t(p.linkedUsers.length === 1 ? "settings.slack.linking.countOne" : "settings.slack.linking.countOther", { count: p.linkedUsers.length })}
-            </span>
-          </div>
-          <div style={text(12, MUTED)}>
-            {p.authMode === "linked"
-              ? t("settings.slack.linking.linkedPolicy")
-              : t("settings.slack.linking.workspacePolicy")}
-          </div>
-        </div>
-        <Button onClick={p.onGenerateLinkCode} disabled={generateDisabled} label={t("settings.slack.linking.generateAria")}>
-          {p.generatingLinkCode ? t("settings.slack.linking.generating") : t("settings.slack.linking.generate")}
-        </Button>
-      </div>
-
-      {p.linkCode ? (
-        <div role="status" data-slack-link-code="" style={{ ...boxStyle(BORDER_STRONG), ...colGap(6) }}>
-          <div style={rowBetween}>
-            <span style={text(12, INK, 500)}>{t("settings.slack.linking.codeTitle")}</span>
-            <span style={{ ...text(11, MUTED), fontVariantNumeric: "tabular-nums" }}>{t("settings.slack.linking.expires", { time: p.linkCode.expiresAt })}</span>
-          </div>
-          <div style={rowCenter}>
-            <code data-slack-link-code-value="" style={{ ...codeChipStyle, fontSize: 14, fontWeight: 600, letterSpacing: "0.04em", padding: "4px 8px" }}>
-              {p.linkCode.code}
-            </code>
-            <span style={text(12, MUTED)}>
-              {withNode(
-                t("settings.slack.linking.dmCommand"),
-                "command",
-                <code data-slack-link-dm-command="" style={codeChipStyle}>{`link ${p.linkCode.code}`}</code>,
-              )}
-            </span>
-          </div>
-          <LinkCommandCopy command={slackLinkCommand(p.linkCode.code)} />
-        </div>
-      ) : null}
-
-      {p.linkCodeError ? (
-        <div role="alert" data-slack-link-code-error="" style={{ ...rowBetween, ...boxStyle(DANGER_BORDER) }}>
-          <span style={text(12, DANGER)}>{p.linkCodeError}</span>
-          <Button onClick={p.onGenerateLinkCode} disabled={generateDisabled} label={t("settings.slack.linking.retryAria")}>{t("settings.slack.linking.retry")}</Button>
-        </div>
-      ) : null}
-
-      <ErrorLine error={p.unlinkError} />
-
-      {p.linkedUsers.length > 0 ? (
-        <div role="list" aria-label={t("settings.slack.linking.title")} data-slack-linked-users="" style={{ border: `1px solid ${BORDER}`, borderRadius: 8, backgroundColor: SURFACE, overflow: "hidden" }}>
-          {p.linkedUsers.map((user, index) => (
-            <div
-              key={user.slackUserId}
-              role="listitem"
-              data-linked-slack-user={user.slackUserId}
-              style={{ ...rowBetween, padding: "8px 12px", borderBottom: index < p.linkedUsers.length - 1 ? `1px solid ${LINE}` : undefined }}
-            >
-              <div style={{ ...colGap(2), minWidth: 0 }}>
-                <div style={rowCenter}>
-                  {user.displayName ? <span style={text(13, INK, 500)}>{user.displayName}</span> : null}
-                  <span style={{ ...text(12, user.displayName ? MUTED : INK, 500), fontFamily: MONO }}>{user.slackUserId}</span>
-                </div>
-                <div style={text(12, MUTED)}>
-                  {withNode(
-                    user.linkedAt
-                      ? t("settings.slack.linking.goatAccountLinkedAt", { time: user.linkedAt })
-                      : t("settings.slack.linking.goatAccount"),
-                    "account",
-                    <span style={{ fontFamily: MONO, color: INK }}>{user.goatAccountId}</span>,
-                  )}
-                </div>
-              </div>
-              {p.canUnlinkUser ? (
-                <Button
-                  danger
-                  onClick={() => p.onUnlinkUser(user.slackUserId)}
-                  disabled={!p.hasConnection || p.busy || linkingBusy}
-                  label={t("settings.slack.linking.unlinkAria", { id: user.slackUserId })}
-                >
-                  {p.unlinkingUserId === user.slackUserId ? t("settings.slack.linking.unlinking") : t("settings.slack.linking.unlink")}
-                </Button>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div data-slack-linked-empty="" style={text(12, FAINT)}>
-          {withNode(t("settings.slack.linking.empty"), "command", <code style={codeChipStyle}>{"link <CODE>"}</code>)}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export interface SlackSettingsPageExtendedProps extends SlackSettingsPageProps {
   readonly botChannelPort?: BotChannelHostPort | null | undefined;
   readonly workspaces?: readonly ChannelConnectionConfig[] | undefined;
@@ -229,6 +112,12 @@ export function SlackSettingsPage({
   const [tokenMoved, setTokenMoved] = useState<string | null>(null);
   const [setupManifestOpen, setSetupManifestOpen] = useState<boolean>(false);
   const [byobOpen, setByobOpen] = useState<boolean>(() => config !== null && (config.hasAppToken || config.hasBotToken));
+  const [addingNewByob, setAddingNewByob] = useState<boolean>(false);
+  const [editingByobId, setEditingByobId] = useState<string | null>(null);
+  const slackByobConnections = (workspaces ?? []).filter((w) => w.mode === "byob");
+  const activeSlackByob = editingByobId
+    ? slackByobConnections.find((w) => w.connectionId === editingByobId) ?? null
+    : null;
 
   const nextConnectionId = config?.connectionId ?? null;
   const nextSettingsKey = settingsKeyFromConfig(config);
@@ -253,9 +142,9 @@ export function SlackSettingsPage({
 
   const liveStatus = liveStatusFromConfig(config);
   const isDirty = !sameEditableSettings(draft, savedBaseline) || hasTypedCredentials(creds);
-  const hasStoredCredentials = config !== null && (config.hasAppToken || config.hasBotToken || config.hasSigningSecret);
+  const hasStoredCredentials = !addingNewByob && config !== null && (config.hasAppToken || config.hasBotToken || config.hasSigningSecret);
   const needsSetup = slackNeedsSetup(config);
-  const showWizard = needsSetup || setupConnected;
+  const showWizard = !addingNewByob && (needsSetup || setupConnected);
   const statusInfo = STATUS_META[liveStatus.status];
   const connectionError = formatSlackConnectionError(liveStatus.lastError);
   const deliveryError = formatSlackDeliveryError(liveStatus.lastDeliveryError);
@@ -316,7 +205,8 @@ export function SlackSettingsPage({
     failureFallback: string,
     syncDraft: boolean,
   ): Promise<boolean> => {
-    if (!onSave) {
+    const useUnifiedByob = botChannelPort !== null && botChannelPort !== undefined && (addingNewByob || editingByobId !== null);
+    if (!onSave && !useUnifiedByob) {
       setSaveError(t("settings.slack.save.notConnected"));
       return false;
     }
@@ -325,17 +215,48 @@ export function SlackSettingsPage({
     setSaving(true);
     return await (async () => {
       try {
-        await onSave({
-          ...(config ? { connectionId: config.connectionId } : {}),
-          enabled: payloadSettings.enabled,
-          authMode: payloadSettings.authMode,
-          unlinkedRuntimeModeCeiling: payloadSettings.unlinkedRuntimeModeCeiling,
-          channelScope: payloadSettings.channelScope,
-          allowedChannelIds: [...payloadSettings.allowedChannelIds],
-          botBindings: payloadSettings.botBindings.map((item) => ({ ...item })),
-          ...(credentialsPatch ? { credentials: credentialsPatch } : {}),
-        });
-        setSavedBaseline(payloadSettings);
+        if (useUnifiedByob && botChannelPort) {
+          const snapshot = await botChannelPort.configureByob({
+            platform: "slack",
+            ...(!addingNewByob && editingByobId ? { connectionId: editingByobId } : {}),
+            enabled: payloadSettings.enabled,
+            authMode: payloadSettings.authMode,
+            unlinkedRuntimeModeCeiling: payloadSettings.unlinkedRuntimeModeCeiling,
+            channelScope: payloadSettings.channelScope,
+            allowedScopeIds: [...payloadSettings.allowedChannelIds],
+            botBindings: payloadSettings.botBindings.map((item) => ({
+              scopeId: item.channelId,
+              botId: item.botId,
+            })),
+            ...(credentialsPatch
+              ? {
+                  credentials: {
+                    ...(credentialsPatch.appToken ? { appToken: credentialsPatch.appToken } : {}),
+                    ...(credentialsPatch.botToken ? { botToken: credentialsPatch.botToken } : {}),
+                    ...(credentialsPatch.signingSecret ? { signingSecret: credentialsPatch.signingSecret } : {}),
+                    clearCredentials: credentialsPatch.clearCredentials === true,
+                  },
+                }
+              : {}),
+          });
+          onUpsertWorkspace?.(snapshot.connection);
+          setAddingNewByob(false);
+          setEditingByobId(snapshot.connection.connectionId);
+        } else if (onSave) {
+          await onSave({
+            ...(config ? { connectionId: config.connectionId } : {}),
+            enabled: payloadSettings.enabled,
+            authMode: payloadSettings.authMode,
+            unlinkedRuntimeModeCeiling: payloadSettings.unlinkedRuntimeModeCeiling,
+            channelScope: payloadSettings.channelScope,
+            allowedChannelIds: [...payloadSettings.allowedChannelIds],
+            botBindings: payloadSettings.botBindings.map((item) => ({ ...item })),
+            ...(credentialsPatch ? { credentials: credentialsPatch } : {}),
+          });
+        }
+        if (!useUnifiedByob) {
+          setSavedBaseline(payloadSettings);
+        }
         if (syncDraft) setDraft(payloadSettings);
         else setDraft((current) => ({ ...current, enabled: payloadSettings.enabled }));
         setCreds(EMPTY_CREDS);
@@ -351,7 +272,7 @@ export function SlackSettingsPage({
   };
 
   const handleSave = async () => {
-    const validationError = validateSlackSettingsDraft(draft, creds, config);
+    const validationError = validateSlackSettingsDraft(draft, creds, addingNewByob ? null : config);
     if (validationError) {
       setSaveStatus(null);
       return setSaveError(validationError);
@@ -362,7 +283,7 @@ export function SlackSettingsPage({
   // Step 2's Connect: both tokens (typed or stored), Slack turned on, with the access and channel policy shown below.
   const handleSetupConnect = async () => {
     const next = { ...draft, enabled: true };
-    const validationError = validateSlackSettingsDraft(next, creds, config);
+    const validationError = validateSlackSettingsDraft(next, creds, addingNewByob ? null : config);
     if (validationError) {
       setSaveStatus(null);
       return setSaveError(validationError);
@@ -955,6 +876,77 @@ export function SlackSettingsPage({
             onToggle={() => setByobOpen((o) => !o)}
             dataAttr="slack-byob"
           >
+            <ChannelByobConnectionsList
+              platform="slack"
+              connections={slackByobConnections}
+              selectedConnectionId={addingNewByob ? null : (editingByobId ?? config?.connectionId ?? slackByobConnections[0]?.connectionId ?? null)}
+              disabled={busy}
+              onSelectEdit={(connectionId) => {
+                setAddingNewByob(false);
+                setEditingByobId(connectionId);
+                const picked = slackByobConnections.find((w) => w.connectionId === connectionId);
+                if (picked) {
+                  setDraft({
+                    enabled: picked.enabled,
+                    authMode: picked.authMode === "workspace" ? "workspace" : "linked",
+                    unlinkedRuntimeModeCeiling: picked.unlinkedRuntimeModeCeiling,
+                    channelScope: picked.channelScope === "listed" ? "listed" : "all",
+                    allowedChannelIds: [...picked.allowedScopeIds],
+                    botBindings: picked.botBindings.map((b) => ({ channelId: b.scopeId, botId: b.botId })),
+                  });
+                } else {
+                  setDraft(savedBaseline);
+                }
+                setCreds(EMPTY_CREDS);
+                setRevealed(EMPTY_REVEALED);
+                setSaveError(null);
+                setSaveStatus(null);
+              }}
+              onAddAnother={() => {
+                setAddingNewByob(true);
+                setEditingByobId(null);
+                setDraft(baselineFromConfig(null));
+                setCreds(EMPTY_CREDS);
+                setRevealed(EMPTY_REVEALED);
+                setSaveError(null);
+                setSaveStatus(null);
+              }}
+              onRemove={async (connectionId) => {
+                await botChannelPort.removeConnection("slack", connectionId);
+                onRemoveWorkspace?.(connectionId);
+                if (addingNewByob) setAddingNewByob(false);
+                if (editingByobId === connectionId) setEditingByobId(null);
+                setSaveStatus(t("settings.channels.actions.removed"));
+              }}
+            />
+            {slackByobConnections.length > 0 ? (
+              <div data-slack-byob-mode={addingNewByob ? "add" : "edit"} style={rowBetween}>
+                <span style={text(12, INK, 500)}>
+                  {addingNewByob
+                    ? t("settings.channels.byob.addingBanner")
+                    : t("settings.channels.byob.editingBanner", {
+                        name: activeSlackByob?.displayName || activeSlackByob?.connectionId || config?.connectionId || slackByobConnections[0]?.displayName || slackByobConnections[0]?.connectionId || "Slack",
+                      })}
+                </span>
+                {!addingNewByob ? (
+                  <Button
+                    disabled={busy}
+                    onClick={() => {
+                      setAddingNewByob(true);
+                      setEditingByobId(null);
+                      setDraft(baselineFromConfig(null));
+                      setCreds(EMPTY_CREDS);
+                      setRevealed(EMPTY_REVEALED);
+                      setSaveError(null);
+                      setSaveStatus(null);
+                    }}
+                    label={t("settings.channels.byob.addAnother")}
+                  >
+                    {t("settings.channels.byob.addAnother")}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
             {byobContent}
           </ChannelDisclosure>
         ) : (

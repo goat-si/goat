@@ -316,7 +316,7 @@ impl McpSurface {
         if self
             .bot_state()
             .scheduled_tasks()
-            .is_scheduled_task_origin(self, &caller.thread_id, &caller.run_id)
+            .is_scheduled_task_origin(&self.0, &caller.thread_id, &caller.run_id)
             .await
             .unwrap_or(false)
         {

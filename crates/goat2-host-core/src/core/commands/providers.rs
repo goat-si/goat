@@ -19,7 +19,7 @@ pub(super) enum PatchProviderReceipt {
 /// finalization (surviving target host restart, LRU eviction, and mid-mutation crashes), and
 /// writer-locked read-modify-write so concurrent person renames, enables, or deletes are never
 /// clobbered or undone.
-pub(crate) async fn patch_existing_provider_instance_idempotent(
+pub async fn patch_existing_provider_instance_idempotent(
     host: &Host,
     client_request_id: String,
     instance_id: String,

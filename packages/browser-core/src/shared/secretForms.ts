@@ -183,10 +183,10 @@ const skeleton = (text: string, decode: boolean): Skeleton => {
       keep(decoded.text.charCodeAt(unit), at, at + decoded.length);
     at += decoded.length;
   }
-  let kept = "";
+  const keptParts: string[] = [];
   for (let at = 0; at < length; at += 8_192)
-    kept += String.fromCharCode(...codes.subarray(at, Math.min(length, at + 8_192)));
-  return { kept, from, to };
+    keptParts.push(String.fromCharCode(...codes.subarray(at, Math.min(length, at + 8_192))));
+  return { kept: keptParts.join(""), from, to };
 };
 
 export interface SkeletonForms {

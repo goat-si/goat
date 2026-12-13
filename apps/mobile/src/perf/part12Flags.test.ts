@@ -18,10 +18,6 @@ import {
 } from "./part12Flags";
 
 const SAFE = {
-  "mobile.fastWorkspaceNavigation": "off",
-  "mobile.conversationPreparation": "off",
-  "mobile.botStructuralTimeline": "legacy",
-  "mobile.incrementalChildIndex": "legacy",
   "mobile.clientCore": "rn",
   "mobile.feedThread": "rn",
   "mobile.feedBot": "rn",
@@ -39,7 +35,23 @@ describe("Part 12 flags", () => {
   it("run every flag on its safe value with no record, a corrupt record or unknown values", () => {
     const kv = createMemoryKvBackend();
     expect(loadPart12Launch(kv, guard().value)).toEqual({ flags: SAFE, source: "defaults", trace: false });
-    for (const raw of ["{", "[]", "null", JSON.stringify({ overrides: { "mobile.clientCore": "swift", "mobile.unknown": "on" }, pendingLaunches: -3, killed: "maybe" })]) {
+    for (const raw of [
+      "{",
+      "[]",
+      "null",
+      JSON.stringify({
+        overrides: {
+          "mobile.clientCore": "swift",
+          "mobile.unknown": "on",
+          "mobile.fastWorkspaceNavigation": "on",
+          "mobile.conversationPreparation": "on",
+          "mobile.botStructuralTimeline": "structural",
+          "mobile.incrementalChildIndex": "incremental",
+        },
+        pendingLaunches: -3,
+        killed: "maybe",
+      }),
+    ]) {
       kv.setStringSync("goat.mobile.part12.v1", raw);
       expect(loadPart12Launch(kv, null)).toEqual({ flags: SAFE, source: "defaults", trace: false });
     }
@@ -101,13 +113,13 @@ describe("Part 12 flags", () => {
     const kv = createMemoryKvBackend();
     loadPart12Launch(kv, guard().value);
     expect(readPart12Record(kv).pendingLaunches).toBe(0);
-    setPart12FlagOverride("mobile.fastWorkspaceNavigation", "on", kv);
+    setPart12FlagOverride("mobile.clientCore", "rust", kv);
     for (let launch = 0; launch < 3; launch += 1) {
       loadPart12Launch(kv, guard(false).value);
       loadPart12Launch(kv, null);
     }
     expect(readPart12Record(kv).pendingLaunches).toBe(0);
-    expect(loadPart12Launch(kv, guard().value).flags["mobile.fastWorkspaceNavigation"]).toBe("on");
+    expect(loadPart12Launch(kv, guard().value).flags["mobile.clientCore"]).toBe("rust");
   });
 
   it("a foreground launch on safe values ends a pending streak", () => {

@@ -22,19 +22,37 @@ const PI_NEEDS_FULL_ACCESS: &str = "Pi's terminal UI cannot enforce this thread'
      switch the thread to full access to open it in the terminal.";
 
 /// The environment a terminal child of `launch` gets, as the Codex hand-off builds it: the
-/// inherited variables and `env_set` over them, minus the removed names and prefixes.
+/// inherited variables and `env_set` over them, minus the removed names and prefixes (ASCII
+/// case-insensitive on Windows, plus host internal secret and MCP auth variables).
 fn effective_env(launch: &Launch) -> BTreeMap<OsString, OsString> {
+    let scrub_host_secrets = launch
+        .env_remove_prefixes
+        .iter()
+        .any(|prefix| prefix.eq_ignore_ascii_case("GOAT_"));
     let removed = |key: &OsString| {
-        launch.env_remove.contains(key)
-            || launch
-                .env_remove_prefixes
-                .iter()
-                .any(|prefix| key.as_encoded_bytes().starts_with(prefix.as_bytes()))
+        let text = key.to_string_lossy();
+        launch.env_remove.iter().any(|removed| {
+            removed
+                .to_str()
+                .is_some_and(|r| goat2_engine_api::process::env_name_matches(&text, r))
+                || removed == key
+        }) || launch
+            .env_remove_prefixes
+            .iter()
+            .any(|prefix| goat2_engine_api::process::env_prefix_matches(&text, prefix))
+            || (scrub_host_secrets
+                && (goat2_engine_api::process::is_host_identity_env_key(&text)
+                    || goat2_engine_api::process::is_mcp_auth_env_key(&text)))
     };
-    std::env::vars_os()
-        .chain(launch.env_set.iter().cloned())
+    let mut env: BTreeMap<OsString, OsString> = std::env::vars_os()
         .filter(|(key, _)| !removed(key))
-        .collect()
+        .collect();
+    for (key, value) in &launch.env_set {
+        if !removed(key) {
+            env.insert(key.clone(), value.clone());
+        }
+    }
+    env
 }
 
 /// `pi --session <file> [launch arguments]`: the session file GOAT's `--mode rpc` engine resumes

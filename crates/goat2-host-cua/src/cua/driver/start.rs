@@ -202,6 +202,8 @@ impl CuaDriver {
                 .bundle_id
                 .unwrap_or_else(|| descriptor.bundle_id.clone()),
             features: descriptor.features.clone(),
+            accessibility: None,
+            screen_recording: None,
             input_monitoring: None,
         };
         if let Err(why) = crate::cua::helper::require_goat2_helper_features(&helper_hello) {

@@ -19,7 +19,14 @@ import {
   encodeSchemaBinary,
   encodeSchemaBinaryAck,
 } from "./schemaBinaryCodec";
-import { localOffer, readGrant } from "./transportNegotiation";
+import {
+  CLIENT_WS_ZSTD_CAP,
+  CLIENT_WS_ZSTD_DICT_CAP,
+  decodeClientWsZstdFrame,
+  localOffer,
+  looksLikeClientWsZstd,
+  readGrant,
+} from "./transportNegotiation";
 
 async function openSocket() {
   const messages: Array<(event: { socketId: string; text: string }) => void> = [];
@@ -114,6 +121,82 @@ describe("schema-binary codec and negotiation", () => {
     expect(readGrant('{"type":"pong"}', offer, "r")).toEqual({ kind: "not-a-grant" });
     expect(readGrant(grant("other", offer as string[]), offer, "r")).toEqual({ kind: "not-a-grant" });
     expect(readGrant(JSON.stringify({ type: "transport_negotiated", reqId: "r", granted: [], error: "already_negotiated" }), offer, "r")).toEqual({ kind: "refused", reason: "already_negotiated" });
-    expect(readGrant(grant("r", []), offer, "r")).toEqual({ kind: "granted", tokens: [], binary: false });
+    expect(readGrant(grant("r", []), offer, "r")).toEqual({
+      kind: "granted",
+      tokens: [],
+      binary: false,
+      zstd: "off",
+      dictMismatch: false,
+    });
+  });
+
+  it("negotiates client_ws.zstd/1 with pinned dict, raw fallback, and fail-closed dict mismatch", () => {
+    const zstdOnly = localOffer({ sendText() {} }, { clientWsZstd: true });
+    expect(zstdOnly).toEqual([CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP]);
+
+    expect(readGrant(grant("r", [CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP]), zstdOnly, "r")).toEqual({
+      kind: "granted",
+      tokens: [CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP],
+      binary: false,
+      zstd: "dict",
+      dictMismatch: false,
+    });
+
+    expect(readGrant(grant("r", [CLIENT_WS_ZSTD_CAP]), zstdOnly, "r")).toEqual({
+      kind: "granted",
+      tokens: [CLIENT_WS_ZSTD_CAP],
+      binary: false,
+      zstd: "raw",
+      dictMismatch: false,
+    });
+
+    // Unrecognized dict hash or host dictMismatch flag falls back cleanly to uncompressed JSON.
+    expect(readGrant(grant("r", [CLIENT_WS_ZSTD_CAP, "dict:deadbeef00000000"]), zstdOnly, "r")).toEqual({
+      kind: "granted",
+      tokens: [CLIENT_WS_ZSTD_CAP, "dict:deadbeef00000000"],
+      binary: false,
+      zstd: "off",
+      dictMismatch: true,
+    });
+    expect(
+      readGrant(
+        JSON.stringify({ type: "transport_negotiated", reqId: "r", granted: [], dictMismatch: true }),
+        zstdOnly,
+        "r",
+      ),
+    ).toEqual({
+      kind: "granted",
+      tokens: [],
+      binary: false,
+      zstd: "off",
+      dictMismatch: true,
+    });
+
+    // Identity Z1 envelope round-trips when negotiated and is refused when off.
+    const payload = new TextEncoder().encode('{"type":"ping"}');
+    const z1 = new Uint8Array(8 + payload.length);
+    z1.set([0x5a, 0x31, 0x00, 0x00, 0x00, 0x00, 0x00, payload.length]);
+    z1.set(payload, 8);
+    expect(looksLikeClientWsZstd(z1)).toBe(true);
+    expect(decodeClientWsZstdFrame(z1, "off")).toEqual({ ok: false, reason: "not_negotiated" });
+    expect(decodeClientWsZstdFrame(z1, "dict")).toEqual({ ok: true, text: '{"type":"ping"}' });
+  });
+
+  it("never offers client_ws.zstd/1 on a bridge without offerClientWsZstd and stays on plain JSON", async () => {
+    native.openSocket.mockReset().mockImplementation(async () => "socket");
+    for (const fn of [native.sendText, native.closeSocket, native.offerSchemaBinary, native.sendSchemaBinary]) fn.mockClear();
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation(() => ({ remove() {} }));
+    const socket = new PenSocket({
+      nodeId: "node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      clientWsZstd: true,
+    });
+    await vi.waitFor(() => expect(socket.readyState).toBe(1));
+    // Bridge has SchemaBinary only (no offerClientWsZstd): zstd stays off and never triggers 1003.
+    expect(socket.clientWsZstdMode()).toBe("off");
+    expect(native.sendText).not.toHaveBeenCalled();
   });
 });

@@ -335,7 +335,7 @@ async fn mcp_memory_tools_full_lifecycle_and_optimistic_concurrency() {
         panic!("memory.status should succeed");
     };
     assert_eq!(status["enabled"], true);
-    assert_eq!(status["syncEnabled"], false);
+    assert_eq!(status["syncEnabled"], true);
     assert!(status["tombstoneCount"].as_u64().unwrap() >= 1);
 }
 

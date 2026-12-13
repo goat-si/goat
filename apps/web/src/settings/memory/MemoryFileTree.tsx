@@ -15,6 +15,7 @@ import {
 import { buildMemoryPageSlug } from "./memoryPageSlug.ts";
 import "./memoryStyles.css";
 import { HintTooltip } from "../../HintTooltip.tsx";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 export interface MemoryFileTreeProps {
   readonly files: readonly MemoryFileEntry[];
@@ -100,6 +101,7 @@ export function MemoryFileTree({
   onSelectFile,
   onCreatePage,
 }: MemoryFileTreeProps) {
+  const imeForm = useImeSafeFormProps();
   const webT = useWebT();
   const [newPageOpen, setNewPageOpen] = useState(false);
   const [newPageFolder, setNewPageFolder] = useState<string>(
@@ -582,7 +584,7 @@ export function MemoryFileTree({
           </button>
 
           {newPageOpen ? (
-            <form
+            <form {...imeForm}
               data-memory-new-page-form=""
               onSubmit={handleNewPageSubmit}
               style={{

@@ -24,6 +24,8 @@ fn memory_mixed_run_extracts_human_message_without_assistant_answer() {
         explicit_decisions: vec![],
         touched_paths: vec![],
         observed_at: chrono::Utc::now(),
+        session_model: None,
+        session_context_tokens: None,
     };
     let dir = tempfile::tempdir().unwrap();
     let outcome = crate::memory::extract_digest_now(dir.path(), "device", true, &digest).unwrap();

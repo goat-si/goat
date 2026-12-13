@@ -3,6 +3,7 @@ import { setMobileFleetHidden } from "@goat2/client/fleet-interest";
 import { mobileGoat2MachineIdentity } from "./goat2Session";
 import { makeMobileCloudSession } from "./cloud-session";
 import { ClientCapabilities, PlatformConnectionSource } from "@goat2/client-runtime/platform";
+import { attachMobileClientCoreIfEnabled } from "./client-core";
 import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
 import {
   ConnectionBlockedError,
@@ -107,6 +108,8 @@ export function createMobilePenSocket(
       ? { preferDirect: true, isForeground: () => AppState.currentState === "active" }
       : {}),
     loadNoiseKey: () => loadNoiseKey(target.phoneKeyRef),
+    environmentId: target.environmentId ?? target.nodeId,
+    attachClientCore: attachMobileClientCoreIfEnabled,
     ...(target.environmentId !== undefined
       ? { onNotListed: () => void revocation.refused(target.environmentId, target.phoneKeyRef) }
       : {}),

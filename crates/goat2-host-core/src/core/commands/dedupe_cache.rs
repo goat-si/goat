@@ -99,7 +99,7 @@ fn same_sent_attachments(sent: &[ChatAttachment], logged: &[ChatAttachment]) -> 
 /// clearing the whole table at once.
 #[derive(Debug)]
 pub struct DedupeCache {
-    pub(super) entries: HashMap<String, (u64, DedupeEntry)>,
+    pub(crate) entries: HashMap<String, (u64, DedupeEntry)>,
     pub(super) starts: HashMap<String, (Option<std::time::Instant>, DedupeEntry)>,
     pub(super) order: VecDeque<(String, u64)>,
     pub(super) reads: HashMap<String, DedupeEntry>,

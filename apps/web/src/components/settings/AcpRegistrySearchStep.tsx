@@ -30,6 +30,7 @@ import { isConfiguredAcpRegistryAgent } from "./AddProviderInstanceDialog.logic"
 import { ProviderDriverKind } from "@goat2/contracts";
 import { providerClients } from "./providerDriverMeta";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 const FIRST_CLASS_REGISTRY_AGENT_IDS = new Set(
   providerClients.definitions.flatMap((definition) => definition.acpRegistryAgentIds ?? []),
@@ -72,6 +73,7 @@ export function AcpRegistrySearchStep({
   onLoadingChange,
   onPreparingChange,
 }: AcpRegistrySearchStepProps) {
+  const imeForm = useImeSafeFormProps();
   const [query, setQuery] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
@@ -170,7 +172,7 @@ export function AcpRegistrySearchStep({
         Choose an agent
       </h3>
 
-      <form className="flex flex-wrap items-center gap-2" onSubmit={handleSearch}>
+      <form {...imeForm} className="flex flex-wrap items-center gap-2" onSubmit={handleSearch}>
         <InputGroup className="min-w-40 flex-1">
           <InputGroupAddon>
             <SearchIcon />

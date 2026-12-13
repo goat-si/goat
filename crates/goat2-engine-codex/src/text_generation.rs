@@ -277,7 +277,9 @@ async fn run(
 ) -> Result<serde_json::Value, EngineError> {
     let instance = instance_options(options, target.launch.as_ref());
     // v1 codexAppServerEnvironment, then the instance's CODEX_HOME (:513-516).
-    let mut base = Launch::new(&instance.program).without_host_identity();
+    let mut base = Launch::new(&instance.program)
+        .without_host_identity()
+        .without_unrelated_provider_credentials(&["OPENAI_API_KEY", "CODEX_API_KEY"]);
     base.cwd = Some(request.cwd.clone());
     // v1 forceKillAfter: "1 second".
     base.kill_grace = Duration::from_secs(1);

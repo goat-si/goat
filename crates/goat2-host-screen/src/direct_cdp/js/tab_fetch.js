@@ -57,10 +57,14 @@
     // cap and handed over as base64: the host extracts its text, so its bytes never reach the agent.
     var isPdf = /^application\/(?:x-)?pdf(?:\s*;|$)/i.test(contentType.trim());
     // The first KiB is gathered across chunks: a "%PDF-" split between two reads still marks a PDF.
-    var head = "";
+    var headParts = [];
+    var headLen = 0;
     var sniffPdf = function (bytes) {
-      for (var h = 0; h < bytes.byteLength && head.length < 1024; h++) head += String.fromCharCode(bytes[h]);
-      return head.indexOf("%PDF-") !== -1;
+      for (var h = 0; h < bytes.byteLength && headLen < 1024; h++) {
+        headParts.push(String.fromCharCode(bytes[h]));
+        headLen += 1;
+      }
+      return headParts.join("").indexOf("%PDF-") !== -1;
     };
     if (res.body && typeof res.body.getReader === "function") {
       var reader = res.body.getReader();
@@ -68,7 +72,7 @@
         var step = await reader.read();
         if (step.done) break;
         var chunk = step.value;
-        if (!isPdf && head.length < 1024 && sniffPdf(chunk)) isPdf = true;
+        if (!isPdf && headLen < 1024 && sniffPdf(chunk)) isPdf = true;
         var cap = isPdf ? maxPdfBytes : maxBytes;
         if (total + chunk.byteLength > cap) {
           chunks.push(chunk.subarray(0, Math.max(0, cap - total)));
@@ -91,9 +95,9 @@
     for (var i = 0; i < chunks.length; i++) { merged.set(chunks[i], off); off += chunks[i].byteLength; }
     var byteLength = isFinite(rawContentLength) && rawContentLength > 0 ? rawContentLength : merged.byteLength;
     if (isPdf) {
-      var latin1 = "";
-      for (var p = 0; p < merged.byteLength; p += 8192) latin1 += String.fromCharCode.apply(null, merged.subarray(p, Math.min(merged.byteLength, p + 8192)));
-      return { kind: "ok", url: res.url || targetUrl, status: res.status, ok: res.ok, contentType: contentType, text: "", bodyBase64: btoa(latin1), byteLength: byteLength, truncated: truncated };
+      var latin1Parts = [];
+      for (var p = 0; p < merged.byteLength; p += 8192) latin1Parts.push(String.fromCharCode.apply(null, merged.subarray(p, Math.min(merged.byteLength, p + 8192))));
+      return { kind: "ok", url: res.url || targetUrl, status: res.status, ok: res.ok, contentType: contentType, text: "", bodyBase64: btoa(latin1Parts.join("")), byteLength: byteLength, truncated: truncated };
     }
     var body = new TextDecoder("utf-8", { fatal: false }).decode(merged);
     var isHtml = contentType.toLowerCase().indexOf("html") !== -1 || /^\s*<!doctype\s+html/i.test(body) || /^\s*<html\b/i.test(body);

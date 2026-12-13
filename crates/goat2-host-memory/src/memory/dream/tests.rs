@@ -2885,8 +2885,8 @@ async fn pending_l1_approval_accumulates_across_runs_and_refuses_stale_base() {
         other => panic!("expected Conflict on stale MEMORY.md approval, got {other:?}"),
     }
 
-    // Next dream run rebases the unconsumed pending rules onto the user's edited MEMORY.md
-    // instead of dropping them!
+    // Next dream run auto-expires the stale pending L1 approval whose baseSha256 no longer
+    // matches the manually edited MEMORY.md (never lingering or resurrecting stale diffs).
     let _ = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
@@ -2896,34 +2896,12 @@ async fn pending_l1_approval_accumulates_across_runs_and_refuses_stale_base() {
         })
         .await
         .unwrap();
-    let rebased = svc
-        .dream_engine()
-        .pending_l1_approval()
-        .unwrap()
-        .expect("rebased pending proposal");
     assert!(
-        rebased.proposed_content.contains("Manual user rule."),
-        "rebased proposal must preserve manual user edit: {}",
-        rebased.proposed_content
-    );
-    assert!(
-        rebased
-            .proposed_content
-            .contains("Always run disk preflight before workspace builds."),
-        "rebased proposal must preserve earlier unapproved rule: {}",
-        rebased.proposed_content
-    );
-    assert!(
-        rebased
-            .proposed_content
-            .contains("Never enable incremental compilation with kache."),
-        "rebased proposal must preserve second unapproved rule: {}",
-        rebased.proposed_content
+        svc.dream_engine().pending_l1_approval().unwrap().is_none(),
+        "stale pending_l1_approval.json must auto-expire at dreaming start"
     );
 
-    // Explicitly rejecting the rebased proposal consumes those entries so they are not
-    // re-proposed on a subsequent dream run.
-    assert!(svc.dream_engine().dismiss_pending_l1(None).unwrap());
+    // Subsequent dream run with no new episodic entries stays clean with no pending approval.
     let _ = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
@@ -3010,6 +2988,8 @@ async fn red_first_one_off_colloquial_imperatives_are_blocked_from_l1_promotion(
         explicit_decisions: Vec::new(),
         touched_paths: Vec::new(),
         observed_at: test_now(),
+        session_model: None,
+        session_context_tokens: None,
     };
     let extracted =
         crate::memory::extract::extract_digest_now(&root, "dev", true, &digest).unwrap();
