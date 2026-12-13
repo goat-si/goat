@@ -235,7 +235,7 @@ async fn conv_tid(h: &Host, rt: &Rt, cid: &str, ev: &Ev, acc: &Acc) -> OptTid {
     };
     if let Some(conv) = existing {
         let tid = ThreadId::new(conv.thread_id);
-        let (rd, chk) = (rt.reading_store(h.inner.store.clone()), tid.clone());
+        let (rd, chk) = (rt.reading_store(h.store().clone()), tid.clone());
         let f = bg(move || rd.store().card(&chk));
         let card = f.await.map_err(|e| e.to_string())?;
         let gone = |id| h.bot(&id).is_none_or(|b| b.archived_at.is_some());
@@ -252,7 +252,7 @@ async fn conv_tid(h: &Host, rt: &Rt, cid: &str, ev: &Ev, acc: &Acc) -> OptTid {
         acc.effective_runtime_mode.clone(),
         h.options().default_cwd.clone(),
     );
-    let fence = h.inner.secrets.memory().send_fence_read().await;
+    let fence = h.secrets_state().memory().send_fence_read().await;
     let nt = NewThread {
         kind,
         bot_work_kind: None,
@@ -280,7 +280,7 @@ async fn conv_tid(h: &Host, rt: &Rt, cid: &str, ev: &Ev, acc: &Acc) -> OptTid {
 }
 
 pub(super) async fn outbound_loop(h: Host, r: Rt) {
-    let mut cards = h.inner.cards_tx.subscribe();
+    let mut cards = h.cards_tx().subscribe();
     loop {
         match cards.recv().await {
             Ok(CardUpdate::Changed(c)) if c.kind == ThreadKind::Bot => {
@@ -313,14 +313,14 @@ pub(crate) async fn scan_thread(h: &Host, rt: &Rt, thread_id: &str) {
         return;
     };
     let tid = ThreadId::new(conv.thread_id.clone());
-    let rd = rt.reading_store(h.inner.store.clone());
+    let rd = rt.reading_store(h.store().clone());
     let (after, rtid) = (conv.notified_seq, tid.clone());
     let fut = bg(move || (rd.store().read_after(&rtid, after), rd.store().fold(&rtid)));
     let Ok((Ok(lines), fold)) = fut.await else {
         return;
     };
     let open = fold.map(|f| f.open_requests).unwrap_or_default();
-    let card = h.inner.store.card(&tid);
+    let card = h.store().card(&tid);
     let scan = ext::collect_slack_scan_items(&lines);
     let bid = card.as_ref().and_then(|c| c.bot_id.clone());
     let bid = bid.filter(|id| id.as_str() != MAIN_BOT);

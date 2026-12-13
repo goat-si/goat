@@ -13,7 +13,7 @@ use goat2_contracts::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use super::super::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
+use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransport, SlackTransportError};
 use super::{
     DEFAULT_CONNECTION_ID, TransportFactory, flush_once, handle_command, install, runtime,
     scan_thread,
@@ -110,7 +110,8 @@ async fn open_host_with(
     let (store, _) = crate::store::LaneAStore::open(dir).unwrap();
     let engine = Arc::new(crate::engine::fake::FakeEngine::new(script));
     let host = Host::open(
-        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into()),
+        HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into())
+            .with_slack_runtime(Arc::new(crate::SlackDispatch)),
         Arc::new(store),
         engine.clone(),
         StallRecorder::open(dir).unwrap(),
@@ -240,7 +241,8 @@ async fn shutdown_returns_once_no_slack_task_holds_the_host() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
     let host = Host::open(
-        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+        HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+            .with_slack_runtime(Arc::new(crate::SlackDispatch)),
         Arc::new(store),
         Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
         StallRecorder::open(dir.path()).unwrap(),
@@ -409,8 +411,8 @@ async fn workspace_unlinked_input_is_framed_and_headers_neutralized() {
     let thread = goat2_contracts::ThreadId::new(conversation.thread_id);
     let inputs: Vec<_> = h
         .host
-        .inner
-        .store
+        
+        .store()
         .read_after(&thread, 0)
         .unwrap()
         .into_iter()
@@ -485,8 +487,8 @@ async fn a_linked_mention_becomes_one_bot_thread_input_committed_before_the_ack(
     let thread = goat2_contracts::ThreadId::new(conversation.thread_id.clone());
     let card = h
         .host
-        .inner
-        .store
+        
+        .store()
         .card(&thread)
         .expect("bot thread created");
     assert_eq!(card.kind, ThreadKind::Bot);
@@ -501,8 +503,8 @@ async fn a_linked_mention_becomes_one_bot_thread_input_committed_before_the_ack(
         Some(main.session_thread_id)
     );
     let inputs = |host: &Host| {
-        host.inner
-            .store
+        host
+            .store()
             .read_after(&thread, 0)
             .unwrap()
             .into_iter()

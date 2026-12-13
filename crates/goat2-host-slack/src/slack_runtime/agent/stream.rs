@@ -192,8 +192,7 @@ pub(super) async fn flush(
             .stream_active = true;
     }
     live.run_id = host
-        .inner
-        .store
+        .store()
         .card(&ThreadId::new(thread_id.to_owned()))
         .and_then(|c| c.active_run_id)
         .map(|run| run.as_str().to_owned());

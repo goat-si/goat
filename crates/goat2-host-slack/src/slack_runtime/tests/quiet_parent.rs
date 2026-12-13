@@ -44,7 +44,7 @@ async fn three_routine_slack_conversations_never_wake_the_main_bot() {
         })
         .await;
         let thread = ThreadId::new(conversation.thread_id);
-        let parent = h.host.inner.store.card(&thread).unwrap().parent.unwrap();
+        let parent = h.host.store().card(&thread).unwrap().parent.unwrap();
         assert_eq!(parent.thread_id, main);
         assert_eq!(parent.wake_policy, ParentWakePolicy::EscalationOnly);
         assert!(
@@ -57,8 +57,8 @@ async fn three_routine_slack_conversations_never_wake_the_main_bot() {
 
     let main_events = || {
         h.host
-            .inner
-            .store
+            
+            .store()
             .read_after(&main, 0)
             .unwrap()
             .into_iter()

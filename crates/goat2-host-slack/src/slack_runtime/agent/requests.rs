@@ -204,7 +204,7 @@ pub(super) async fn request_open(
     thread_id: &ThreadId,
     request_id: &str,
 ) -> bool {
-    let reading = rt.reading_store(host.inner.store.clone());
+    let reading = rt.reading_store(host.store().clone());
     let tid = thread_id.clone();
     tokio::task::spawn_blocking(move || reading.store().fold(&tid))
         .await
@@ -238,7 +238,7 @@ pub(crate) async fn post_card(
             || (request.kind == RequestKind::Approval && request.code_cell_approval.is_none()))
         && let Some(item_id) = request.item_id.clone()
     {
-        let reading = rt.reading_store(host.inner.store.clone());
+        let reading = rt.reading_store(host.store().clone());
         let tid = thread_id.clone();
         let lookup_id = item_id.clone();
         filed = tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &lookup_id))
@@ -442,7 +442,7 @@ pub(super) async fn resolve_click(
     click: &Click<'_>,
 ) -> Clicked {
     let thread_id = ThreadId::new(conversation.thread_id.clone());
-    let reading = rt.reading_store(host.inner.store.clone());
+    let reading = rt.reading_store(host.store().clone());
     let tid = thread_id.clone();
     let read = tokio::task::spawn_blocking(move || {
         let store = reading.store();
@@ -480,7 +480,7 @@ pub(super) async fn resolve_click(
         }
         let filed = if request.item.is_none() {
             if let Some(item_id) = request.item_id.clone() {
-                let reading = rt.reading_store(host.inner.store.clone());
+                let reading = rt.reading_store(host.store().clone());
                 let tid = thread_id.clone();
                 let lookup_id = item_id.clone();
                 tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &lookup_id))
@@ -559,7 +559,7 @@ pub(super) async fn question_for_click(
         return Some(question);
     }
     let item_id = request.item_id.clone()?;
-    let reading = rt.reading_store(host.inner.store.clone());
+    let reading = rt.reading_store(host.store().clone());
     let tid = thread_id.clone();
     let filed = tokio::task::spawn_blocking(move || stored_item(reading.store(), &tid, &item_id))
         .await

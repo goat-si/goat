@@ -87,7 +87,7 @@ fn posts_of(h: &Harness, text: &str) -> usize {
 }
 
 fn lines(h: &Harness, thread: &ThreadId) -> Vec<goat2_contracts::LogLine> {
-    h.host.inner.store.read_after(thread, 0).unwrap()
+    h.host.store().read_after(thread, 0).unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -137,8 +137,8 @@ async fn stop_in_slack_interrupts_the_run_only_for_an_allowed_person() {
     turn_of(&h, &thread).await;
     let active = |h: &Harness| {
         h.host
-            .inner
-            .store
+            
+            .store()
             .card(&thread)
             .and_then(|c| c.active_run_id)
     };
@@ -259,8 +259,8 @@ fn click(
 
 fn open_requests(h: &Harness, thread: &ThreadId) -> Vec<String> {
     h.host
-        .inner
-        .store
+        
+        .store()
         .fold(thread)
         .map(|f| {
             f.open_requests
@@ -516,8 +516,8 @@ async fn approval_cards_omit_and_refuse_session_grant_when_disallowed() {
     }))
     .unwrap();
     h.host
-        .inner
-        .store
+        
+        .store()
         .append(&thread_cell, vec![LogEvent::RequestOpened(opened_cell)])
         .unwrap();
     super::super::flow::scan_thread(&h.host, &rt, thread_cell.as_str()).await;
@@ -929,8 +929,8 @@ async fn non_single_choice_questions_post_needs_you_in_goat_fallback_cards() {
         }))
         .unwrap();
         h.host
-            .inner
-            .store
+            
+            .store()
             .append(&thread, vec![LogEvent::RequestOpened(opened)])
             .unwrap();
         super::super::flow::scan_thread(&h.host, &rt, thread.as_str()).await;
@@ -1126,8 +1126,8 @@ async fn a_streamed_answer_is_not_posted_again_after_a_restart() {
     turn_of(&h, &thread).await;
     let run = h
         .host
-        .inner
-        .store
+        
+        .store()
         .card(&thread)
         .and_then(|c| c.active_run_id)
         .expect("active run");
@@ -1428,16 +1428,16 @@ async fn workspace_unlinked_user_cannot_stop_full_access_session() {
         .unwrap();
     let active = |h: &Harness| {
         h.host
-            .inner
-            .store
+            
+            .store()
             .card(&thread)
             .and_then(|c| c.active_run_id)
     };
     wait_for(|| active(&h)).await;
     assert_eq!(
         h.host
-            .inner
-            .store
+            
+            .store()
             .card(&thread)
             .unwrap()
             .engine

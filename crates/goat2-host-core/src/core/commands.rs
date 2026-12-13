@@ -78,6 +78,7 @@ use self::refresh::*;
 pub use self::refresh::*;
 pub use self::routing::*;
 use self::secrets::*;
+pub use self::send::{AgentSendError, send_with_agent_attachments};
 pub(crate) use self::send::*;
 pub use self::thread_change::*;
 use self::turn_item::*;

@@ -18,9 +18,9 @@ pub struct BotState {
     inbox_feed: inbox_feed::InboxFeed,
     /// One bot reconciliation pass at a time (see [crate::bot::models]).
     reconcile_lock: tokio::sync::Mutex<()>,
-    /// Slack channel runtime (S4a, `crate::channels::slack_runtime`), opened at host start; None
+    /// Slack channel runtime (S4a, `goat2-host-slack`), opened at host start; None
     /// before start or when its state could not open.
-    slack: Mutex<Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
+    slack: Mutex<Option<Arc<dyn crate::channels::slack_runtime::SlackRuntimeHandle>>>,
     /// Unified multi-platform bot channels manager (Slack, Discord, Telegram), opened at host start.
     bot_channels:
         Mutex<Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>>>,
@@ -82,10 +82,10 @@ impl BotState {
     }
 
     /// Locks the Slack runtime slot; the caller handles a poisoned lock as it did on `.lock()`.
-    pub(crate) fn lock_slack(
+    pub fn lock_slack(
         &self,
     ) -> std::sync::LockResult<
-        std::sync::MutexGuard<'_, Option<Arc<crate::channels::slack_runtime::SlackRuntime>>>,
+        std::sync::MutexGuard<'_, Option<Arc<dyn crate::channels::slack_runtime::SlackRuntimeHandle>>>,
     > {
         self.slack.lock()
     }
@@ -156,7 +156,7 @@ impl Host {
     ) -> Option<Arc<goat2_host_channels::unified_manager::UnifiedBotChannelsManager>> {
         self.inner.bot.lock_bot_channels().clone()
     }
-    pub(crate) fn start_bot_channels(&self) {
+    pub fn start_bot_channels(&self) {
         let Some(rt) = crate::channels::slack_runtime::runtime(self) else {
             return;
         };
@@ -179,7 +179,7 @@ impl Host {
             mgr.shutdown().await;
         }
     }
-    pub(crate) async fn pause_for_channel_unlink(
+    pub async fn pause_for_channel_unlink(
         &self,
     ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, crate::api::CommandError> {
         let fence = self
@@ -213,9 +213,7 @@ impl Host {
         goat2_host_channels::unified_manager::ChannelOpContext {
             local_host_base_url: base,
             holder_machine_id: holder,
-            slack_bridge: Some(Arc::new(crate::channels::slack_runtime::HostSlackBridge(
-                self.clone(),
-            ))),
+            slack_bridge: crate::channels::slack_runtime::bridge(self),
             ..Default::default()
         }
     }
