@@ -505,4 +505,40 @@ describe("chat card and composer button", () => {
     expect(view.container.querySelectorAll("[data-media-tile]")).toHaveLength(1);
     await view.unmount();
   });
+
+  it("restores focus to the navigated tile on reduced-motion Lightbox close and closes MediaMaskPainter on Escape", async () => {
+    document.documentElement.dataset.reducedMotion = "true";
+    try {
+      stubHost({ items: [item("ml_a"), item("ml_b")] });
+      const MediaStudioMode = await loadStudio();
+      const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: STAGE_LAYOUT, openSettings: vi.fn() }));
+      await settle();
+
+      await act(async () => {
+        (view.container.querySelector('[data-media-tile="ml_a"]') as HTMLElement).click();
+      });
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      });
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      });
+      expect(document.querySelector("[data-media-lightbox]")).toBeNull();
+      expect(document.querySelector("[data-media-lightbox-closing]")).toBeNull();
+      expect(document.activeElement?.getAttribute("data-media-tile")).toBe("ml_b");
+      await view.unmount();
+
+      const { MediaMaskPainter } = await import("../slot-features/media-studio/MediaMaskPainter.tsx");
+      const onCancel = vi.fn();
+      const maskView = await mountNode(createElement(MediaMaskPainter, { src: "data:image/png;base64,AA==", onCancel, onDone: vi.fn() }));
+      expect(document.querySelector('[aria-label="Small"]')).not.toBeNull();
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      });
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      await maskView.unmount();
+    } finally {
+      delete document.documentElement.dataset.reducedMotion;
+    }
+  });
 });

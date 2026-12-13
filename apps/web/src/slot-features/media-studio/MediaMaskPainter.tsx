@@ -90,32 +90,33 @@ export function MediaMaskPainter({
 
   const stableCancel = useStableCallback(onCancel);
   const stableUndo = useStableCallback(undoStroke);
+  const attachMaskDialog = useStableCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    node.focus();
+    function onKey(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        stableCancel();
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
+        event.preventDefault();
+        stableUndo();
+      }
+    }
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      if (previous && previous.isConnected) previous.focus();
+    };
+  });
 
   return createPortal(
     <div
-      ref={(node) => {
-        if (!node) return;
-        const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        node.focus();
-        function onKey(event: KeyboardEvent) {
-          if (event.defaultPrevented || event.isComposing) return;
-          const target = event.target as HTMLElement | null;
-          if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            stableCancel();
-          } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
-            event.preventDefault();
-            stableUndo();
-          }
-        }
-        window.addEventListener("keydown", onKey, true);
-        return () => {
-          window.removeEventListener("keydown", onKey, true);
-          if (previous && previous.isConnected) previous.focus();
-        };
-      }}
+      ref={attachMaskDialog}
       tabIndex={-1}
       className="ms-mask"
       role="dialog"

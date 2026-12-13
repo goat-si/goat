@@ -157,11 +157,13 @@ function MediaTile({
 }) {
   const t = useWebT();
   const [confirm, setConfirm] = useState(false);
-  const [shouldEnter] = useState(() => !seenTileIds.has(item.id) || isNew);
+  const [shouldEnter] = useState(() => !seenTileIds.has(item.id));
   const isVideo = item.kind === "video";
-  const src = useMediaFileSrc(isVideo ? item.url : (item.thumbUrl ?? item.url));
+  const rawUrl = isVideo ? item.url : (item.thumbUrl ?? item.url);
+  const src = useMediaFileSrc(rawUrl);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(() => (src && decodedMediaSrcs.has(src) ? src : null));
-  const ready = src !== null && (loadedSrc === src || decodedMediaSrcs.has(src));
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const ready = !rawUrl || (src !== null && (loadedSrc === src || failedSrc === src || decodedMediaSrcs.has(src)));
   const aspect = mediaAspect(item.aspectRatio, item.width, item.height);
   const duration = formatMediaDuration(item.durationMs);
   const open = () => (picking ? actions.onReference(item) : actions.onOpen(item));
@@ -169,6 +171,10 @@ function MediaTile({
   function markReady(resolvedSrc: string): void {
     rememberBounded(decodedMediaSrcs, resolvedSrc);
     if (loadedSrc !== resolvedSrc) setLoadedSrc(resolvedSrc);
+  }
+
+  function markError(resolvedSrc: string): void {
+    if (failedSrc !== resolvedSrc) setFailedSrc(resolvedSrc);
   }
 
   const saveLabel = item.saved ? t("mediaGen.action.unsave") : t("mediaGen.action.save");
@@ -218,7 +224,7 @@ function MediaTile({
             preload="metadata"
             onLoadedMetadata={() => markReady(src)}
             onLoadedData={() => markReady(src)}
-            onError={() => markReady(src)}
+            onError={() => markError(src)}
           />
         ) : (
           <img
@@ -232,7 +238,7 @@ function MediaTile({
             decoding="async"
             draggable={false}
             onLoad={() => markReady(src)}
-            onError={() => markReady(src)}
+            onError={() => markError(src)}
           />
         )}
       </MediaRevealFrame>

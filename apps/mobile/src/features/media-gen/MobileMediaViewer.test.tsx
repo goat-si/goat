@@ -257,6 +257,25 @@ describe("media viewer", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     close();
   });
+  it("resets dismiss state on cancelled pull gesture and guards against duplicate close calls", () => {
+    viewerHarness.gestures.length = 0;
+    const onClose = vi.fn();
+    const { host, close } = render(base, undefined, [base], onClose);
+    const dismissPan = viewerHarness.gestures.findLast((gesture) => gesture.kind === "pan")!;
+    act(() => {
+      dismissPan.handlers.onStart?.();
+      dismissPan.handlers.onUpdate?.({ translationY: 60 });
+      dismissPan.handlers.onFinalize?.();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    const closeBtn = host.querySelector('[aria-label="Close"]') as HTMLButtonElement;
+    act(() => {
+      closeBtn.click();
+      closeBtn.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    close();
+  });
   it("frees paging when Before/After replaces a zoomed image", () => {
     viewerHarness.gestures.length = 0;
     viewerHarness.scrollProps.length = 0;

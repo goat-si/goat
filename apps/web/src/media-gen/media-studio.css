@@ -236,7 +236,10 @@ html.dark {
 
 .ms-reveal-inline[data-goat-media-frame] {
   display: block;
-  width: 100%;
+  margin-inline: auto;
+  max-height: 24rem;
+  max-width: 100%;
+  width: auto;
 }
 
 .ms-reveal-fill > [data-goat-media-layer],

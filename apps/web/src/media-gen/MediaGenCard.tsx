@@ -129,7 +129,7 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
         {data.status === "running" ? (
           <div
             data-media-gen-loading="true"
-            className="relative flex w-full items-end overflow-hidden bg-muted/40 p-3"
+            className="relative mx-auto flex max-h-[24rem] w-full items-end overflow-hidden bg-muted/40 p-3"
             style={{ aspectRatio: cardAspect }}
           >
             <div className="ms-pending-bg" aria-hidden="true">
@@ -165,7 +165,7 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
                 alt={data.prompt ?? ""}
                 onLoad={() => setLoadedSrc(mediaSrc)}
                 onError={() => setLoadedSrc(mediaSrc)}
-                className="block max-h-[24rem] w-full object-contain"
+                className="block h-full max-h-[24rem] w-full object-contain"
               />
             </MediaRevealFrame>
           )

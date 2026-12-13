@@ -105,6 +105,7 @@ export function MediaLightbox({
   const src = useMediaFileSrc(shown?.url);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const lastOpenedIdRef = useRef<string | null>(null);
   const wasOpenRef = useRef(false);
 
   // ratchet-allow react-effect-hooks -- the lightbox owns window keys (arrows, Escape), focus restoration, and its 135ms exit timer.
@@ -114,6 +115,7 @@ export function MediaLightbox({
         previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         dialogRef.current?.focus();
       }
+      lastOpenedIdRef.current = activeId;
       wasOpenRef.current = true;
       function onKey(event: KeyboardEvent) {
         if (event.defaultPrevented || event.isComposing) return;
@@ -137,8 +139,10 @@ export function MediaLightbox({
     if (wasOpenRef.current) {
       wasOpenRef.current = false;
       const fallback = previousFocusRef.current;
+      const focusTargetId = lastOpenedIdRef.current ?? snapshot.activeId;
       previousFocusRef.current = null;
-      restoreTileFocus(snapshot.activeId, fallback);
+      lastOpenedIdRef.current = null;
+      restoreTileFocus(focusTargetId, fallback);
     }
 
     if (!isClosing) return;
@@ -148,7 +152,7 @@ export function MediaLightbox({
       );
     }, LIGHTBOX_EXIT_MS);
     return () => window.clearTimeout(timer);
-  }, [isOpen, isClosing, onClose, onNavigate, prev, next, snapshot.activeId]);
+  }, [activeId, isOpen, isClosing, onClose, onNavigate, prev, next, snapshot.activeId]);
 
   if (!item || !shown) return null;
   const position = index >= 0 && total > 0 ? t("mediaGen.lightbox.position", { index: index + 1, total }) : "";

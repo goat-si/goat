@@ -41,22 +41,24 @@ function StudioShimmerOverlay({ active }: { readonly active: boolean }) {
   useEffect(() => {
     if (!active || reduceMotion) {
       cancelAnimation(opacity);
-      opacity.value = MEDIA_STUDIO_MOTION.shimmerMinOpacity;
+      opacity.set(MEDIA_STUDIO_MOTION.shimmerMinOpacity);
       return;
     }
-    opacity.value = withRepeat(
-      withSequence(
-        withTiming(
-          MEDIA_STUDIO_MOTION.shimmerMaxOpacity,
-          mediaTimingConfig(MEDIA_STUDIO_MOTION.shimmerHalfCycleMs),
+    opacity.set(
+      withRepeat(
+        withSequence(
+          withTiming(
+            MEDIA_STUDIO_MOTION.shimmerMaxOpacity,
+            mediaTimingConfig(MEDIA_STUDIO_MOTION.shimmerHalfCycleMs),
+          ),
+          withTiming(
+            MEDIA_STUDIO_MOTION.shimmerMinOpacity,
+            mediaTimingConfig(MEDIA_STUDIO_MOTION.shimmerHalfCycleMs),
+          ),
         ),
-        withTiming(
-          MEDIA_STUDIO_MOTION.shimmerMinOpacity,
-          mediaTimingConfig(MEDIA_STUDIO_MOTION.shimmerHalfCycleMs),
-        ),
+        -1,
+        false,
       ),
-      -1,
-      false,
     );
     return () => {
       cancelAnimation(opacity);

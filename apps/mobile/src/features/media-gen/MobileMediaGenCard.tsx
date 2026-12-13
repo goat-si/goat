@@ -1,5 +1,5 @@
-import { useEffect, type ComponentProps } from "react";
-import { Pressable, View } from "react-native";
+import { useEffect, useState, type ComponentProps } from "react";
+import { AccessibilityInfo, Pressable, View } from "react-native";
 import Animated, {
   FadeIn,
   ReduceMotion,
@@ -71,9 +71,36 @@ function CardRunningPlaceholder({
   readonly heading: string;
   readonly aspectRatio: number;
 }) {
+  const [reduceMotion, setReduceMotion] = useState(true);
   const pulse = useSharedValue<number>(MEDIA_STUDIO_MOTION.shimmerMinOpacity);
 
   useEffect(() => {
+    let active = true;
+    const query = AccessibilityInfo?.isReduceMotionEnabled;
+    if (typeof query === "function") {
+      void query().then(
+        (enabled) => {
+          if (active) setReduceMotion(Boolean(enabled));
+        },
+        () => {
+          if (active) setReduceMotion(false);
+        },
+      );
+    }
+    const sub = AccessibilityInfo?.addEventListener?.("reduceMotionChanged", (enabled) => {
+      if (active) setReduceMotion(Boolean(enabled));
+    });
+    return () => {
+      active = false;
+      sub?.remove?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (reduceMotion) {
+      pulse.set(MEDIA_STUDIO_MOTION.shimmerMinOpacity);
+      return;
+    }
     let high = true;
     const timing = mediaTimingConfig(MEDIA_STUDIO_MOTION.shimmerHalfCycleMs);
     pulse.set(withTiming(MEDIA_STUDIO_MOTION.shimmerMaxOpacity, timing));
@@ -89,7 +116,7 @@ function CardRunningPlaceholder({
     return () => {
       clearInterval(timer);
     };
-  }, [pulse]);
+  }, [pulse, reduceMotion]);
 
   const shimmerStyle = useAnimatedStyle(() => ({
     opacity: pulse.value,

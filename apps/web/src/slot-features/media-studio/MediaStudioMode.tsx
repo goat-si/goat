@@ -229,7 +229,7 @@ export function MediaStudioMode(props: ThreadStageSlotProps) {
       t("mediaGen.studio.noHost"),
       t("mediaGen.studio.noHostHint"),
       t("mediaGen.studio.openSettings"),
-      () => props.openSettings(SETTINGS_SECRETS_PATH),
+      () => props.openSettings("/settings/machines"),
     );
   } else if (state.status === "error" && state.items.length === 0) {
     canvas = renderStateNotice(

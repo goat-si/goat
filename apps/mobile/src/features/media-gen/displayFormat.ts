@@ -24,6 +24,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
 
 const RAW_JSON_OR_STACK = /^\s*[{[]|\n\s*at\s+\S+|\bHTTP\s+\d{3}\b/i;
 const RAW_CODE_TOKEN = /^[a-z][a-z0-9_.:-]{2,}$/;
+const RAW_ENV_SECRET = /\b[A-Z]{2,}_(?:API_KEY|KEY|TOKEN|SECRET)\b/;
 
 export function formatMobileProviderName(
   provider: string | null | undefined,
@@ -106,11 +107,12 @@ export function sanitizeMobileMediaError(
     lower.includes("rate_limit") ||
     lower.includes("rate limit") ||
     lower.includes("too many requests") ||
-    lower.includes("429")
+    /\b429\b/.test(lower)
   ) {
     return gt("Too many requests. Please wait a moment and try again.");
   }
   if (
+    RAW_ENV_SECRET.test(text) ||
     lower.includes("unauthorized") ||
     lower.includes("invalid_api_key") ||
     lower.includes("invalid api key") ||

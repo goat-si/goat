@@ -142,11 +142,16 @@ function ViewerMedia(props: {
         offsetY.value = withSpring(0, MEDIA_VIEWER_SPRING);
       }
     });
-  // Vertical pull-to-dismiss only activates while unzoomed and fails on horizontal paging swipes.
+  const dismissCommitted = useSharedValue(0);
+  // Vertical pull-to-dismiss only activates while unzoomed (1 finger) and fails on horizontal paging swipes.
   const dismissPan = Gesture.Pan()
     .enabled(!zoomed)
+    .maxPointers(1)
     .activeOffsetY([-12, 12])
     .failOffsetX([-12, 12])
+    .onStart(() => {
+      dismissCommitted.set(0);
+    })
     .onUpdate((event) => {
       dismissY.set(event.translationY);
     })
@@ -155,6 +160,7 @@ function ViewerMedia(props: {
         Math.abs(event.translationY) > MEDIA_STUDIO_MOTION.dismissThresholdY ||
         Math.abs(event.velocityY) > MEDIA_STUDIO_MOTION.dismissVelocityY;
       if (shouldDismiss) {
+        dismissCommitted.set(1);
         if (reduceMotion) {
           runOnJS(onDismissImmediate)();
         } else {
@@ -163,13 +169,16 @@ function ViewerMedia(props: {
             withTiming(
               direction * 360,
               mediaTimingConfig(MEDIA_STUDIO_MOTION.disclosureExitMs),
-              () => {
-                runOnJS(onDismissImmediate)();
+              (finished) => {
+                if (finished !== false) runOnJS(onDismissImmediate)();
               },
             ),
           );
         }
-      } else {
+      }
+    })
+    .onFinalize(() => {
+      if (dismissCommitted.value === 0) {
         dismissY.set(reduceMotion ? 0 : withSpring(0, MEDIA_VIEWER_SPRING));
       }
     });
@@ -246,6 +255,7 @@ export function MobileMediaViewer(props: {
   const [zoomedKey, setZoomedKey] = useState<string | null>(null);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closingRef = useRef(false);
   const openProgress = useSharedValue(reduceMotion ? 1 : 0);
   const dismissY = useSharedValue(0);
 
@@ -301,17 +311,25 @@ export function MobileMediaViewer(props: {
     return { opacity: openProgress.value * dragFade };
   });
 
+  function finishClose() {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    props.onClose();
+  }
+
   function requestClose() {
+    if (closingRef.current) return;
     if (reduceMotion) {
-      props.onClose();
+      finishClose();
       return;
     }
+    closingRef.current = true;
     openProgress.set(
       withTiming(
         0,
         mediaTimingConfig(MEDIA_STUDIO_MOTION.disclosureExitMs),
-        () => {
-          runOnJS(props.onClose)();
+        (finished) => {
+          if (finished !== false) runOnJS(props.onClose)();
         },
       ),
     );
@@ -446,7 +464,7 @@ export function MobileMediaViewer(props: {
                     active={item.id === current?.id}
                     reduceMotion={reduceMotion}
                     dismissY={dismissY}
-                    onDismissImmediate={props.onClose}
+                    onDismissImmediate={finishClose}
                     onZoomChange={(zoomed) =>
                       setZoomedKey((previous) =>
                         zoomed ? key : previous === key ? null : previous,

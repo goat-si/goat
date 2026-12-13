@@ -57,7 +57,19 @@ vi.mock("react-native-reanimated", async () => {
     FadeIn: chainable(),
     FadeOut: chainable(),
     useReducedMotion: () => false,
-    useSharedValue: (value: number) => React.useRef({ value }).current,
+    useSharedValue: (initial: number) => {
+      const ref = React.useRef<{ value: number; set: (next: number) => void } | null>(null);
+      if (!ref.current) {
+        const sv = {
+          value: initial,
+          set(next: number) {
+            sv.value = next;
+          },
+        };
+        ref.current = sv;
+      }
+      return ref.current;
+    },
     useAnimatedStyle: () => ({}),
     withTiming: (value: number) => value,
     withSpring: (value: number) => value,
