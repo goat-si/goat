@@ -255,7 +255,7 @@ async fn replace_index_with_selection(
                 "--quiet",
                 "HEAD",
                 "--",
-                ":/",
+                ".",
             ]
         } else {
             &["-c", "core.splitIndex=false", "read-tree", "--empty"]
