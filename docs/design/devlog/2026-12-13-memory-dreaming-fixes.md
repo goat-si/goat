@@ -117,3 +117,6 @@
   - Reviewer 1 (`antigravity / gemini-4-neon`): **APPROVED** (`thr_f469dd58e0d6660a26293a4e3ba2aabb`).
   - Reviewer 2 (`codex / anthropic/claude-opus-5-5`): **APPROVED** (`thr_f25227a2a3a47b038b6d1381f1087a76`, confirming `77db01464f` resolved the pending-approval pruning issue; final sign-off `thr_fc516a91fb1d9571be27e9698973aa78`).
 - **UI Screenshots:** Captured and visually verified Light & Dark screenshots of `Settings > Memory & Storage > Configure` (`MemoryDreamingBar` + default-ON `Provider access` toggles) via Playwright against `apps/web/dist`.
+- **PR #5933 Fast CI Gate Fix:**
+  - Addressed the residual non-additive pending `MEMORY.md` carry-over case in `l1_plan.rs` (only re-filtering from `base_content` when the prior pending proposal is purely additive; preserving `seed_content = existing.proposed_content` for removals/condensations, verified by `c_gate_opus_p1_deterministic_dream_preserves_pending_memory_md_that_removes_or_condenses_lines`).
+  - Split `agentic.rs` (`-> agentic_patch.rs`), `agentic_mcp.rs` (`-> agentic_mcp_policy.rs`), and `agentic_tests.rs` (`-> agentic_fixes_tests.rs`) so all 6 files stay `< 975` lines (`rust-file-lines-over-1000: 132 / 134`).

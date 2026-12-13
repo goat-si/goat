@@ -1,6 +1,6 @@
 use super::*;
 use crate::memory::dream::AgenticDreamBounds;
-use goat2_contracts::{ApprovalOption, RequestId, TurnItemStatus};
+use goat2_contracts::{ApprovalOption, ProviderRequestKind, RequestId, TurnItem, TurnItemStatus};
 
 fn test_turn_item(id: &str, body: TurnItemBody) -> TurnItem {
     TurnItem {
