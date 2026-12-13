@@ -26,6 +26,33 @@ const FORBIDDEN_IDLE_PACKAGES = [
   "expo-sharing",
 ];
 
+const FORBIDDEN_IDLE_FILES = [
+  "apps/mobile/modules/goat-pen/index.ts",
+  "apps/mobile/src/native/lazy/penNative.ts",
+];
+
+const FUNCTIONS = new Set([
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "FunctionDeclaration",
+  "ObjectMethod",
+  "ClassMethod",
+  "ClassPrivateMethod",
+]);
+
+function runsAtInit(path: { parentPath: { node: { type: string; callee?: unknown }; parentPath: unknown } | null }): boolean {
+  for (
+    let current = path.parentPath;
+    current !== null;
+    current = current.parentPath as typeof current
+  ) {
+    if (!FUNCTIONS.has(current.node.type)) continue;
+    const parent = (current.parentPath as { node?: { type?: string; callee?: unknown } } | null)?.node;
+    if (parent?.type !== "CallExpression" || parent.callee !== current.node) return false;
+  }
+  return true;
+}
+
 function staticImportsOf(file: string): ReadonlyArray<string> {
   const ast = babel.parseSync(NodeFS.readFileSync(file, "utf8"), {
     babelrc: false,
@@ -59,29 +86,53 @@ function staticImportsOf(file: string): ReadonlyArray<string> {
       const node = (path as { node: { exportKind?: string } }).node;
       if (node.exportKind !== "type") pushSource(node as never);
     },
+    CallExpression: (path: unknown) => {
+      const typed = path as {
+        node: {
+          callee?: { type?: string; name?: string };
+          arguments?: ReadonlyArray<{ type?: string; value?: unknown }>;
+        };
+        parentPath: { node: { type: string; callee?: unknown }; parentPath: unknown } | null;
+      };
+      const first = typed.node.arguments?.[0];
+      if (
+        typed.node.callee?.type === "Identifier" &&
+        typed.node.callee.name === "require" &&
+        first?.type === "StringLiteral" &&
+        typeof first.value === "string" &&
+        runsAtInit(typed)
+      ) {
+        specifiers.push(first.value);
+      }
+    },
   });
   return specifiers;
 }
 
-function resolveRelative(fromFile: string, specifier: string): string | null {
+function resolveRelative(fromFile: string, specifier: string, platform: "ios" | "android"): string | null {
   const base = NodePath.resolve(NodePath.dirname(fromFile), specifier);
   const candidates = [
     base,
     base.replace(/\.[cm]?js$/, ".ts"),
     base.replace(/\.[cm]?js$/, ".tsx"),
-    `${base}.ios.ts`,
-    `${base}.ios.tsx`,
+    `${base}.${platform}.ts`,
+    `${base}.${platform}.tsx`,
     `${base}.native.ts`,
     `${base}.native.tsx`,
     `${base}.ts`,
     `${base}.tsx`,
+    NodePath.join(base, `index.${platform}.ts`),
+    NodePath.join(base, `index.${platform}.tsx`),
     NodePath.join(base, "index.ts"),
     NodePath.join(base, "index.tsx"),
   ];
   return candidates.find((c) => NodeFS.statSync(c, { throwIfNoEntry: false })?.isFile()) ?? null;
 }
 
-function collectTransitiveExternalPackages(entries: ReadonlyArray<string>): ReadonlySet<string> {
+function collectTransitiveGraph(
+  entries: ReadonlyArray<string>,
+  platform: "ios" | "android",
+): { readonly files: ReadonlySet<string>; readonly packages: ReadonlySet<string> } {
   const seen = new Set<string>();
   const packages = new Set<string>();
   const queue = entries.map((entry) => NodePath.join(WORKSPACE_ROOT, entry));
@@ -92,7 +143,7 @@ function collectTransitiveExternalPackages(entries: ReadonlyArray<string>): Read
     if (!/\.[cm]?[jt]sx?$/.test(file) || file.endsWith(".d.ts")) continue;
     for (const specifier of staticImportsOf(file)) {
       if (specifier.startsWith(".")) {
-        const next = resolveRelative(file, specifier);
+        const next = resolveRelative(file, specifier, platform);
         if (next) queue.push(next);
       } else {
         const parts = specifier.split("/");
@@ -100,7 +151,10 @@ function collectTransitiveExternalPackages(entries: ReadonlyArray<string>): Read
       }
     }
   }
-  return packages;
+  return {
+    files: new Set([...seen].map((file) => NodePath.relative(WORKSPACE_ROOT, file))),
+    packages,
+  };
 }
 
 describe("useDetailRoutePreload", () => {
@@ -136,12 +190,16 @@ describe("useDetailRoutePreload", () => {
     expect(preload).not.toHaveBeenCalled();
   });
 
-  it("never pulls react-native-webview, expo-video, or lazy native packages into idle detail preloads", () => {
-    const packages = collectTransitiveExternalPackages([
+  it("never pulls react-native-webview, expo-video, or lazy native packages/files into idle detail preloads on iOS or Android", () => {
+    const entries = [
       "apps/mobile/src/features/review/ReviewSheet.tsx",
       "apps/mobile/src/features/terminal/ThreadTerminalRouteScreen.tsx",
       "apps/mobile/src/features/notes/NotesRouteScreen.tsx",
-    ]);
-    expect(FORBIDDEN_IDLE_PACKAGES.filter((pkg) => packages.has(pkg))).toEqual([]);
+    ];
+    for (const platform of ["ios", "android"] as const) {
+      const graph = collectTransitiveGraph(entries, platform);
+      expect(FORBIDDEN_IDLE_PACKAGES.filter((pkg) => graph.packages.has(pkg)), platform).toEqual([]);
+      expect(FORBIDDEN_IDLE_FILES.filter((file) => graph.files.has(file)), platform).toEqual([]);
+    }
   });
 });

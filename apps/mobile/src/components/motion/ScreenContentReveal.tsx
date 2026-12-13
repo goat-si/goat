@@ -182,8 +182,12 @@ export function ScreenContentReveal(props: ScreenContentRevealProps) {
     revealOnMount,
   ]);
 
+  const opacityOnly = props.opacityOnly === true;
   const contentAnimatedStyle = useSafeAnimatedStyle(() => {
     "worklet";
+    if (opacityOnly) {
+      return { opacity: contentOpacity.value };
+    }
     return {
       opacity: contentOpacity.value,
       transform: [{ translateY: contentTranslateY.value }],

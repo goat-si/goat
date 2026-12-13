@@ -17,32 +17,70 @@ function useFallbackReducedMotion(): boolean {
 const useSystemReducedMotion =
   readReanimatedExport("useReducedMotion") ?? useFallbackReducedMotion;
 
+type AccessibilityInfoLike = {
+  readonly isReduceMotionEnabled?: () => Promise<boolean>;
+  readonly addEventListener?: (
+    eventName: "reduceMotionChanged",
+    handler: (enabled: boolean) => void,
+  ) => { readonly remove?: () => void };
+};
+
+let latestReducedMotion: boolean | null = null;
+const listeners = new Set<(enabled: boolean) => void>();
+let nativeSubscription: { readonly remove?: () => void } | null = null;
+
+function publishReducedMotion(enabled: boolean): void {
+  latestReducedMotion = enabled;
+  for (const listener of listeners) listener(enabled);
+}
+
+function subscribeReducedMotion(listener: (enabled: boolean) => void): () => void {
+  const info = readOptionalExport(ReactNative, "AccessibilityInfo") as
+    | AccessibilityInfoLike
+    | undefined;
+  if (typeof info?.addEventListener !== "function") {
+    return () => undefined;
+  }
+  listeners.add(listener);
+  if (listeners.size === 1) {
+    const subscription = info.addEventListener("reduceMotionChanged", (enabled) => {
+      publishReducedMotion(Boolean(enabled));
+    });
+    nativeSubscription = subscription;
+    if (typeof info.isReduceMotionEnabled === "function") {
+      void info.isReduceMotionEnabled().then(
+        (enabled) => {
+          if (nativeSubscription === subscription) {
+            publishReducedMotion(Boolean(enabled));
+          }
+        },
+        () => undefined,
+      );
+    }
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      nativeSubscription?.remove?.();
+      nativeSubscription = null;
+      latestReducedMotion = null;
+    }
+  };
+}
+
 /**
- * Synchronous frame-0 Reduce Motion state (via Reanimated's `useReducedMotion`) combined with
- * live `AccessibilityInfo` updates when the user toggles Reduce Motion while the app is open.
+ * Synchronous frame-0 Reduce Motion state (via Reanimated's `useReducedMotion`) combined with a
+ * shared live `AccessibilityInfo` subscription so late-mounting screens never see a stale startup
+ * snapshot after Reduce Motion toggles mid-session.
  */
 export function useMotionReduced(): boolean {
   const initialReduced = useSystemReducedMotion();
-  const [liveReduced, setLiveReduced] = useState<boolean | null>(null);
+  const [liveReduced, setLiveReduced] = useState<boolean | null>(() => latestReducedMotion);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- subscribes to OS reduce-motion toggles for live motion compliance
+  // oxlint-disable-next-line goat/react-effect-budget -- subscribes to shared OS reduce-motion updates for live motion compliance
   useEffect(() => {
-    const info = readOptionalExport(ReactNative, "AccessibilityInfo") as
-      | {
-          readonly addEventListener?: (
-            eventName: "reduceMotionChanged",
-            handler: (enabled: boolean) => void,
-          ) => { readonly remove?: () => void };
-        }
-      | undefined;
-    if (typeof info?.addEventListener !== "function") return;
-    const subscription = info.addEventListener("reduceMotionChanged", (enabled) => {
-      setLiveReduced(Boolean(enabled));
-    });
-    return () => {
-      subscription?.remove?.();
-    };
+    return subscribeReducedMotion(setLiveReduced);
   }, []);
 
-  return liveReduced ?? initialReduced;
+  return liveReduced ?? latestReducedMotion ?? initialReduced;
 }

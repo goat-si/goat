@@ -1059,8 +1059,10 @@ export const RootStack = RootStackConfig.with(function AdaptiveRootStack({ Navig
   const usesSplitView = deriveLayout({ width, height, nativeMetrics }).usesSplitView;
   const reducedMotion = useMotionReduced();
   const themeVariables = useUniwindTheme();
-  const screenBackgroundColor = String(themeVariables["--color-screen"]);
-  const sheetBackgroundColor = String(themeVariables["--color-sheet"]);
+  const screenToken = themeVariables["--color-screen"];
+  const sheetToken = themeVariables["--color-sheet"];
+  const screenBackgroundColor = typeof screenToken === "string" ? screenToken : undefined;
+  const sheetBackgroundColor = typeof sheetToken === "string" ? sheetToken : undefined;
 
   /* oxlint-disable react/no-unstable-nested-components -- React Navigation invokes screenLayout as a render callback. */
   return (

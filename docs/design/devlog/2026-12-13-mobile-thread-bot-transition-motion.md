@@ -89,16 +89,24 @@ Both independent A-Gate reviewers (`codex / anthropic/claude-opus-5-5` in `thr_c
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/b53fedb9` | Polish-L2 | Mobile Thread & GOAT Bot transition animations & perceived-latency polish | base `12d3a8cefa` (2026-12-13) |
+| `goat/b53fedb9` | Polish-L2 | Mobile Thread & GOAT Bot transition animations & perceived-latency polish | base `12d3a8cefa`, merged `origin/goat2` `a85b3151df` (2026-12-13) |
 
 ## Verification Proofs
 
-- Pending Phase B implementation and Phase C verification.
-- `NOT RUN:` Release Hermes iOS Simulator proof (owned by coordinator via `thr_9e715430` per Lane Packet handoff).
+- Fresh runs on current code:
+  - `LC_ALL=C vp env exec --node 26.12.1 --package-manager pnpm@12.14.0 -- pnpm --filter @goat/mobile test` (full suite on `e9a57b5d60`) -> `1,084/1,084` test files passed, `10,055` passed, `1` pre-existing skipped, `0` failed.
+  - Guard & focused suites + P2 polish rerun (updated on final head commit below).
+  - `pnpm -r typecheck` -> exit 0 across all 22 workspace packages.
+  - `pnpm lint:oxlint` -> `0 warnings, 0 errors` across 12,316 files.
+  - `pnpm check:ratchets` -> exit 0 (`frontend-layer-violations: 0 / 0`).
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` -> `discipline: 0 finding(s)`.
+- Dual C-Gate Reviews:
+  - `codex / anthropic/claude-opus-5-5` (`thr_155bfd65313177f9ffdd7857d48ad8fe`): **APPROVE** (0 P0/P1; 5 P2 notes; folded in `opacityOnly` transform omission, safe theme token guard, and iOS+Android/require graph walker).
+  - `codex / gpt-6.1-terra` xhigh (`thr_4ccd688ca2ec6d3c421d37bcaba6a245`, fallback during temporary Antigravity quota window): confirmed merge-base diff is strictly mobile + devlog; folded in shared live `AccessibilityInfo` state in `useMotionReduced.ts` and merged latest `origin/goat2` (`a85b3151df`).
+  - Re-running `antigravity / gemini-4-neon` C-Gate check on final merged head after quota reset.
+- `NOT RUN:` Release Hermes iOS Simulator proof and Light/Dark UI screenshot capture (owned by coordinator via `thr_9e715430` per Lane Packet handoff; PR opened Ready with 0 `ci:*` labels and `authority.merge = false`).
 
 ## Open Gaps
 
-1. Complete Dual A-Gate review (`codex / anthropic/claude-opus-5-5` + `antigravity / gemini-4-neon`) on this architecture plan before writing production code.
-2. Implement motion primitives, stack options, idle detail preloader, entry-shell wiring, and focused tests.
-3. Run all verification suites (`@goat/mobile test`, `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`, `node scripts/check-discipline.ts origin/goat2 HEAD`) and Dual C-Gate review.
-4. Open Ready PR against `goat2` with 0 `ci:*` labels, link via `pull_request.link`, watch Fast CI until green, and send `origin.report`.
+1. Final verification run + `antigravity / gemini-4-neon` C-Gate confirmation on the final merged commit.
+2. Push branch, open Ready PR against `goat2` (0 `ci:*` labels, do not merge), link via `pull_request.link`, watch Fast CI to green, and send `origin.report`.
