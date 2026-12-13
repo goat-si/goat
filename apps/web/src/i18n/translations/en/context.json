@@ -6,6 +6,7 @@
   "context.auto": "Context compacts automatically when needed.",
   "context.autoModel": "Context for {model} compacts automatically when needed.",
   "context.autoThreshold": "Compacts automatically at about {value} tokens.",
+  "context.autoThresholdPercent": "Compacts at {percent} ({value} tokens).",
   "context.cacheMiss": "Cache miss",
   "context.cancelled": "Compaction was cancelled.",
   "context.cannotAccept": "This thread cannot accept input right now.",

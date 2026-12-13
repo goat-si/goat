@@ -616,7 +616,9 @@ impl MemoryDreamEngine {
                     facts_extracted = facts_extracted.saturating_add(1);
 
                     // Invariant #1: STRICTLY `src: user` claims may EVER promote to `USER.md` / `MEMORY.md`!
-                    if entry.scope != "shared" || !entry.provenance.is_user() {
+                    if !matches!(entry.scope.as_str(), "shared" | "user")
+                        || !entry.provenance.is_user()
+                    {
                         continue;
                     }
                     if scan_for_secrets_and_pii(clean).is_err() {

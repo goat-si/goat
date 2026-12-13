@@ -6,6 +6,7 @@
   "context.auto": "Le contexte est compacté automatiquement si nécessaire.",
   "context.autoModel": "Le contexte de {model} est compacté automatiquement si nécessaire.",
   "context.autoThreshold": "Compactage automatique à environ {value} jetons.",
+  "context.autoThresholdPercent": "Compression à {percent} ({value} jetons).",
   "context.cacheMiss": "Cache manqué",
   "context.cancelled": "Le compactage a été annulé.",
   "context.cannotAccept": "Ce fil ne peut pas recevoir de saisie pour le moment.",

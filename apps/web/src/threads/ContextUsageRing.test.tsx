@@ -46,6 +46,22 @@ function render(node: ReturnType<typeof createElement>) {
 }
 
 describe("ContextUsageRing", () => {
+  it.each([0, -1, Number.NaN, 220_000])("ignores invalid compaction threshold %s", (autoCompactThreshold) => {
+    const summary = summarizeContextUsage({ usedTokens: 2, maxTokens: 200_000, autoCompactThreshold });
+    expect(summary?.autoCompactRatio).toBeNull();
+  });
+
+  it("keeps unavailable diagnostics out of the popover and hides unrecognized raw causes", () => {
+    const host = render(createElement(ContextUsageRing, {
+      usage: { usedTokens: 100, autoCompactThreshold: 160_000, compactsAutomatically: true, cacheMissCause: "free form" },
+    }));
+    act(() => host.querySelector<HTMLButtonElement>("[data-context-usage-btn]")!.click());
+    expect(document.querySelector("[data-context-ceiling]")).toBeNull();
+    const miss = document.querySelector("[data-context-cache-miss]");
+    expect(miss?.textContent).toContain("Unknown cause");
+    expect(miss?.textContent).not.toContain("free form");
+  });
+
   it("formats tokens, percentages, remaining share, and costs accurately", () => {
     expect(formatContextTokens(850)).toBe("850");
     expect(formatContextTokens(12400)).toBe("12k");

@@ -81,13 +81,14 @@ export function summarizeContextUsage(
   const autoCompactThreshold =
     typeof usage.autoCompactThreshold === "number" &&
     Number.isFinite(usage.autoCompactThreshold) &&
-    usage.autoCompactThreshold > 0
+    usage.autoCompactThreshold > 0 &&
+    (maxTokens === null || usage.autoCompactThreshold <= maxTokens)
       ? usage.autoCompactThreshold
       : null;
   const budget = summarizeComposerContextBudget({ usedTokens, maxTokens });
   const autoCompactRatio =
     autoCompactThreshold !== null && maxTokens !== null
-      ? Math.min(1, Math.max(0, autoCompactThreshold / maxTokens))
+      ? autoCompactThreshold / maxTokens
       : null;
   return {
     usedTokens,
@@ -165,8 +166,8 @@ export function ContextUsageRing(props: {
   }, [open]);
   const summary = summarizeContextUsage(props.usage, props.fallbackMaxTokens);
   const threshold = summary?.autoCompactThreshold;
-  const ceiling = threshold && summary?.maxTokens && threshold <= summary.maxTokens
-    ? new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(threshold / summary.maxTokens)
+  const ceiling = open && summary?.autoCompactRatio != null
+    ? new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(summary.autoCompactRatio)
     : null;
   const miss = props.usage?.cacheMissCause;
   const unreported = props.unreportedMessage ?? t("context.unreported");
@@ -339,13 +340,14 @@ export function ContextUsageRing(props: {
             </div>
           ) : null}
           {summary?.compactsAutomatically ? (
-            <div style={{ marginTop: 6, color: "var(--goat2-faint, #8A8A90)", fontSize: 12, lineHeight: "15px" }}>
-              {threshold && (!summary.maxTokens || ceiling)
-                ? t("context.autoThreshold", { value: threshold.toLocaleString(locale) })
-                : props.modelName
-                  ? t("context.autoModel", { model: props.modelName })
-                  : t("context.auto")}
-              {ceiling ? <strong data-context-ceiling="" style={{ color: "var(--fg-secondary)" }}> {ceiling}</strong> : null}
+            <div data-context-ceiling={ceiling ?? undefined} style={{ marginTop: 6, color: "var(--fg-muted)", fontSize: 12, lineHeight: 1.4 }}>
+              {threshold && ceiling
+                ? t("context.autoThresholdPercent", { value: threshold.toLocaleString(locale), percent: ceiling })
+                : threshold
+                  ? t("context.autoThreshold", { value: threshold.toLocaleString(locale) })
+                  : props.modelName
+                    ? t("context.autoModel", { model: props.modelName })
+                    : t("context.auto")}
             </div>
           ) : null}
           {props.onCompact ? <div style={{ marginTop: 8 }}>

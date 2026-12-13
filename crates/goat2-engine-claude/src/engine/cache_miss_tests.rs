@@ -49,3 +49,28 @@ fn lane_d_message_scoped_cache_miss_cause() {
     assert_eq!(next()["cacheMissCause"], "unknown");
     assert!(events.try_recv().is_err());
 }
+
+#[test]
+fn compacted_usage_cannot_recover_a_late_cache_miss() {
+    let inner = tool_redaction_tests::test_inner("fixture", &[]);
+    let mut state = inner.state.lock().unwrap();
+    state.turn = Some(Turn::new("turn".into(), None, None, None));
+    inner.on_stream_event(
+        &mut state,
+        &json!({"event":{"type":"message_start","message":{
+            "id":"one","usage":{"input_tokens":20}
+        }}}),
+    );
+    inner.on_system(
+        &mut state,
+        &json!({"subtype":"compact_boundary","compact_metadata":{"post_tokens":8}}),
+    );
+    inner.on_assistant(
+        &mut state,
+        &json!({"message":{"id":"one","usage":{"input_tokens":20},
+        "diagnostics":{"cache_miss_cause":"messages_changed"}}}),
+    );
+    let turn = state.turn.as_ref().unwrap();
+    assert!(matches!(turn.last_usage, Some(UsageSample::Count(8))));
+    assert!(turn.cache_miss_cause.is_none());
+}

@@ -6,6 +6,7 @@
   "context.auto": "Контекст сжимается автоматически при необходимости.",
   "context.autoModel": "Контекст для {model} сжимается автоматически при необходимости.",
   "context.autoThreshold": "Автоматическое сжатие при примерно {value} токенах.",
+  "context.autoThresholdPercent": "Сжатие при {percent} ({value} токенов).",
   "context.cacheMiss": "Промах кеша",
   "context.cancelled": "Сжатие отменено.",
   "context.cannotAccept": "Этот тред сейчас не может принимать ввод.",

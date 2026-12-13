@@ -6,6 +6,7 @@
   "context.auto": "コンテキストは、必要に応じて自動的に圧縮されます。",
   "context.autoModel": "{model} のコンテキストは、必要に応じて自動的に圧縮されます。",
   "context.autoThreshold": "約 {value} トークンで自動的に圧縮されます。",
+  "context.autoThresholdPercent": "{percent}（{value} トークン）で自動圧縮します。",
   "context.cacheMiss": "キャッシュミス",
   "context.cancelled": "圧縮はキャンセルされました。",
   "context.cannotAccept": "このスレッドは現在、入力を受け付けられません。",

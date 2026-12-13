@@ -205,6 +205,10 @@ impl Inner {
                 .stream_usage
                 .as_ref()
                 .is_some_and(|(id, _)| *id == message_id);
+        if same && matches!(turn.stream_usage, Some((_, None))) {
+            // Compaction invalidates this message, including diagnostics arriving later.
+            return;
+        }
         if !same {
             if !message_id.is_empty() && !turn.measured_messages.insert(message_id.clone()) {
                 return;

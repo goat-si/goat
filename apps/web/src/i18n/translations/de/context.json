@@ -6,6 +6,7 @@
   "context.auto": "Der Kontext wird bei Bedarf automatisch komprimiert.",
   "context.autoModel": "Der Kontext für {model} wird bei Bedarf automatisch komprimiert.",
   "context.autoThreshold": "Wird bei etwa {value} Tokens automatisch komprimiert.",
+  "context.autoThresholdPercent": "Automatische Komprimierung bei {percent} ({value} Token).",
   "context.cacheMiss": "Cache-Fehltreffer",
   "context.cancelled": "Die Komprimierung wurde abgebrochen.",
   "context.cannotAccept": "Dieser Thread kann gerade keine Eingaben annehmen.",

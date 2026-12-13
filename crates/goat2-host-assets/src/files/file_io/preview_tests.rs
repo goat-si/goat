@@ -20,6 +20,8 @@ fn lane_d_korean_preview_preserves_versions_boundaries_and_read_only_status() {
     assert_eq!(first.next_offset, Some(5));
     assert_eq!(page(5, 8).unwrap().contents, "글 갂\n");
     assert!(page(4, 4).is_err());
+    // The trail byte of 0x8141 looks like ASCII if read in isolation.
+    assert!(page(9, 2).is_err());
     let capped = read(cwd, "ko.txt", false, None, None, 6).unwrap();
     assert_eq!(capped.contents, "// 한");
     assert_eq!(capped.next_offset, Some(5));

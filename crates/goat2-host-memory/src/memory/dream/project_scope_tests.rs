@@ -124,3 +124,22 @@ async fn lane_d_project_dream_never_becomes_a_global_rule() {
         }
     }
 }
+
+#[test]
+fn legacy_project_records_require_a_validated_page_binding() {
+    let mut entries = Vec::new();
+    for path in ["projects/alpha.md", "projects/../beta.md", "MEMORY.md", ""] {
+        let record = serde_json::json!({
+            "id":"record","at":"2026-12-12T00:00:00Z","deviceId":"home",
+            "actor":"user","scope":"project","path":path,"text":"Only alpha uses the blue release."
+        });
+        parse_legacy_jsonl_episodic_shard(
+            &record.to_string(),
+            "2026-12-12",
+            &BTreeSet::new(),
+            &mut entries,
+        );
+    }
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].project_key.as_deref(), Some("alpha"));
+}

@@ -6,6 +6,7 @@
   "context.auto": "필요할 때 컨텍스트를 자동으로 압축해요.",
   "context.autoModel": "필요할 때 {model}의 컨텍스트를 자동으로 압축해요.",
   "context.autoThreshold": "약 {value} 토큰에서 자동으로 압축해요.",
+  "context.autoThresholdPercent": "{percent}({value}토큰)에서 자동 압축됩니다.",
   "context.cacheMiss": "캐시 미스",
   "context.cancelled": "압축이 취소됐어요.",
   "context.cannotAccept": "지금은 이 스레드에 입력할 수 없어요.",

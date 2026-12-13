@@ -6,6 +6,7 @@
   "context.auto": "上下文会在需要时自动压缩。",
   "context.autoModel": "{model} 的上下文会在需要时自动压缩。",
   "context.autoThreshold": "约在 {value} 个 token 时自动压缩。",
+  "context.autoThresholdPercent": "达到 {percent}（{value} 个词元）时自动压缩。",
   "context.cacheMiss": "缓存未命中",
   "context.cancelled": "压缩已取消。",
   "context.cannotAccept": "此线程目前无法接收输入。",

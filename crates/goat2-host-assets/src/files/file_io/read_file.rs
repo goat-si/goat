@@ -476,9 +476,20 @@ pub(super) fn read_page(
     if bytes.contains(&0) {
         return Err(FileFailure::BinaryFile);
     }
-    // An ASCII page decodes identically in both encodings. For non-ASCII, classify from
-    // byte zero on the same open handle so a page beginning mid-sequence cannot change codec.
-    if size <= READ_MAX_BYTES && !bytes.is_ascii() {
+    // A CP949 trail byte may itself be ASCII. Check the preceding byte before skipping
+    // detection, so a range cannot expose half a Korean syllable as an ASCII letter.
+    let maybe_trail = if size <= READ_MAX_BYTES
+        && offset > 0
+        && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+    {
+        file.seek(SeekFrom::Start(offset - 1)).or_else(failed)?;
+        let mut previous = [0];
+        file.read_exact(&mut previous).or_else(failed)?;
+        !previous[0].is_ascii()
+    } else {
+        false
+    };
+    if size <= READ_MAX_BYTES && (maybe_trail || !bytes.is_ascii()) {
         let mut full = Vec::new();
         let source = if offset == 0 && got as u64 == size {
             &bytes

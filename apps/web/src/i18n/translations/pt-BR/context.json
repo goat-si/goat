@@ -6,6 +6,7 @@
   "context.auto": "O contexto é compactado automaticamente quando necessário.",
   "context.autoModel": "O contexto de {model} é compactado automaticamente quando necessário.",
   "context.autoThreshold": "Compacta automaticamente com cerca de {value} tokens.",
+  "context.autoThresholdPercent": "Compactação em {percent} ({value} tokens).",
   "context.cacheMiss": "Falha de cache",
   "context.cancelled": "A compactação foi cancelada.",
   "context.cannotAccept": "Esta conversa não pode receber entradas agora.",

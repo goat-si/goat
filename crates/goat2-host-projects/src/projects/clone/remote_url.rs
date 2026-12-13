@@ -282,12 +282,20 @@ pub fn validate_and_normalize_ws_clone_url(
             return Err(invalid());
         }
         // Examine the original path before URL normalization can erase dot segments.
-        let authority_and_path = raw.split_once("://").ok_or_else(invalid)?.1;
+        let authority_and_path = raw
+            .split_once("://")
+            .ok_or_else(invalid)?
+            .1
+            .split(['?', '#'])
+            .next()
+            .ok_or_else(invalid)?;
+        if scheme != "file" && authority_and_path.starts_with('/') {
+            return Err(invalid());
+        }
         let raw_path = authority_and_path
             .find('/')
             .map(|i| &authority_and_path[i..])
             .ok_or_else(invalid)?;
-        let raw_path = raw_path.split(['?', '#']).next().unwrap_or("");
         let decoded = percent_decode(raw_path).ok_or_else(invalid)?;
         if decoded.contains('\\')
             || decoded.chars().any(char::is_control)
@@ -384,5 +392,16 @@ fn lane_d_git_transport_is_explicit_and_credentials_do_not_reach_git() {
         "git:///repo",
     ] {
         assert!(validate_and_normalize_ws_clone_url(invalid, None).is_err());
+    }
+}
+
+#[test]
+fn paths_cannot_start_inside_clone_query_or_fragment() {
+    for url in [
+        "git://example.org?ref=/private",
+        "https://host#token=/secret",
+        "https:////user:pass@host/team/repo",
+    ] {
+        assert!(validate_and_normalize_ws_clone_url(url, None).is_err());
     }
 }
