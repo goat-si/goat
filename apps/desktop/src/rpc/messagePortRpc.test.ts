@@ -144,10 +144,18 @@ describe("MessagePort RPC unification", () => {
     // Push events fan out to both main window and thread popout.
     const seenMain: unknown[] = [];
     const seenPopout: unknown[] = [];
-    const unsubMain = mainClient.subscribe("memory:watchdog", (p) => seenMain.push(p));
-    const unsubPopout = popoutClient.subscribe("memory:watchdog", (p) => seenPopout.push(p));
+    const mainDone = Promise.withResolvers<void>();
+    const popoutDone = Promise.withResolvers<void>();
+    const unsubMain = mainClient.subscribe("memory:watchdog", (p) => {
+      seenMain.push(p);
+      mainDone.resolve();
+    });
+    const unsubPopout = popoutClient.subscribe("memory:watchdog", (p) => {
+      seenPopout.push(p);
+      popoutDone.resolve();
+    });
     rpc.publish("memory:watchdog", { severity: "warning", reason: "rss_high" });
-    await new Promise((r) => setTimeout(r, 15));
+    await Promise.all([mainDone.promise, popoutDone.promise]);
     assert.deepEqual(seenMain, [{ severity: "warning", reason: "rss_high" }]);
     assert.deepEqual(seenPopout, [{ severity: "warning", reason: "rss_high" }]);
     unsubMain();
