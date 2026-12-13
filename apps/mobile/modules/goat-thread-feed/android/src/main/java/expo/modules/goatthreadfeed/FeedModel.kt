@@ -196,6 +196,10 @@ fun feedValidateRow(value: JsonValue?): FeedRow? {
   return FeedRow(id, kind, lanes[FeedLane.TEXT], lanes[FeedLane.OUTPUT], obj)
 }
 
+private val ALL_LANES = FeedLane.values()
+
+private data class TextKey(val id: String, val lane: FeedLane)
+
 fun laneKey(id: String, lane: FeedLane): String = id + ":" + lane.wire
 
 /** The feed's rows and revision. `apply` is all-or-nothing and returns the exact list diff. */
@@ -223,7 +227,7 @@ class FeedModel {
     if (from == null || to == null || ops == null) return FeedBatchOutcome.Rejected(revision, FeedRejection.INVALID, -1)
     if (from != revision) return FeedBatchOutcome.Rejected(revision, FeedRejection.REVISION_GAP, -1)
     if (to <= from) return FeedBatchOutcome.Rejected(revision, FeedRejection.INVALID, -1)
-    val work = Work(rows.toMutableList(), HashMap(positions))
+    val work = Work(rows, positions)
     for ((index, op) in ops.withIndex()) {
       try {
         work.apply(op)
@@ -231,22 +235,122 @@ class FeedModel {
         return FeedBatchOutcome.Rejected(revision, rejection.reason, index)
       }
     }
+    work.finish()
     val diff = work.diff(rows)
-    rows = work.rows
-    positions = work.positions
+    rows = work.finalRows()
+    positions = work.finalPositions()
     revision = to
     return FeedBatchOutcome.Applied(to, diff)
   }
 
-  private class Work(val rows: MutableList<FeedRow>, val positions: HashMap<String, Int>) {
+  /**
+   * Doubly-linked row order keyed by id for a batch's structural ops: each insert or remove costs O(rows named)
+   * instead of shifting an ArrayList and reindexing all positions on every op (which made catch-up batches
+   * O(ops * rows) on the main thread after returning from the background).
+   */
+  private class LinkedRows(initial: List<FeedRow>) {
+    class Node(var row: FeedRow, var prev: Node? = null, var next: Node? = null)
+
+    val byId = HashMap<String, Node>(initial.size * 2)
+    var head: Node? = null
+    var tail: Node? = null
+
+    init {
+      for (row in initial) linkAfter(row, tail)
+    }
+
+    fun linkAfter(row: FeedRow, after: Node?): Node {
+      val following = if (after != null) after.next else head
+      val node = Node(row, prev = after, next = following)
+      byId[row.id] = node
+      if (after != null) after.next = node else head = node
+      if (following != null) following.prev = node else tail = node
+      return node
+    }
+
+    fun unlink(id: String) {
+      val node = byId.remove(id) ?: return
+      val before = node.prev
+      val after = node.next
+      if (before != null) before.next = after else head = after
+      if (after != null) after.prev = before else tail = before
+      node.prev = null
+      node.next = null
+    }
+
+    fun toOrderedList(): ArrayList<FeedRow> {
+      val out = ArrayList<FeedRow>(byId.size)
+      var cursor = head
+      while (cursor != null) {
+        out.add(cursor.row)
+        cursor = cursor.next
+      }
+      return out
+    }
+  }
+
+  private class Work(
+    private val baseRows: List<FeedRow>,
+    private val basePositions: Map<String, Int>,
+  ) {
+    private var workingRows: ArrayList<FeedRow>? = null
+    private var workingPositions: HashMap<String, Int>? = null
+    /** Lazily built on the batch's first non-empty insert or remove; `finish()` lays it back out once. */
+    private var linked: LinkedRows? = null
+    private var structural = false
     val removedDuringBatch = HashSet<String>()
     val updated = HashSet<String>()
-    val textKeys = HashSet<String>()
+    val textLanes = HashSet<TextKey>()
     var reset = false
 
-    fun reindex() {
-      positions.clear()
-      rows.forEachIndexed { index, row -> positions[row.id] = index }
+    fun finalRows(): List<FeedRow> = workingRows ?: baseRows
+    fun finalPositions(): Map<String, Int> = workingPositions ?: basePositions
+
+    private fun currentRows(): List<FeedRow> = workingRows ?: baseRows
+    private fun currentPositions(): Map<String, Int> = workingPositions ?: basePositions
+
+    private fun contains(id: String): Boolean = linked?.byId?.containsKey(id) ?: currentPositions().containsKey(id)
+
+    private fun row(id: String): FeedRow? {
+      val order = linked
+      if (order != null) return order.byId[id]?.row
+      val position = currentPositions()[id] ?: return null
+      return currentRows()[position]
+    }
+
+    private fun setRow(row: FeedRow) {
+      val order = linked
+      if (order != null) {
+        order.byId[row.id]?.row = row
+        return
+      }
+      val position = currentPositions()[row.id] ?: return
+      val list = workingRows ?: ArrayList(baseRows).also { workingRows = it }
+      list[position] = row
+    }
+
+    private fun ensureLinked(): LinkedRows {
+      val existing = linked
+      if (existing != null) return existing
+      val created = LinkedRows(currentRows())
+      linked = created
+      workingRows = null
+      workingPositions = null
+      return created
+    }
+
+    private fun buildPositions(list: List<FeedRow>): HashMap<String, Int> {
+      val map = HashMap<String, Int>(list.size * 2)
+      list.forEachIndexed { index, row -> map[row.id] = index }
+      return map
+    }
+
+    fun finish() {
+      val order = linked ?: return
+      val ordered = order.toOrderedList()
+      workingRows = ordered
+      workingPositions = buildPositions(ordered)
+      linked = null
     }
 
     private fun reject(reason: FeedRejection): Nothing = throw Rejection(reason)
@@ -259,15 +363,17 @@ class FeedModel {
           val raw = obj["rows"]?.array ?: reject(FeedRejection.INVALID)
           if (after != JsonValue.Null && after.string == null) reject(FeedRejection.INVALID)
           val incoming = raw.map { feedValidateRow(it) ?: reject(FeedRejection.INVALID) }
-          val seen = HashSet<String>()
+          val seen = HashSet<String>(incoming.size * 2)
           for (row in incoming) {
-            if (row.id in seen || positions.containsKey(row.id)) reject(FeedRejection.DUPLICATE_ID)
-            seen.add(row.id)
+            if (!seen.add(row.id) || contains(row.id)) reject(FeedRejection.DUPLICATE_ID)
           }
           val afterId = after.string
-          val at = if (afterId == null) 0 else (positions[afterId] ?: reject(FeedRejection.UNKNOWN_ID)) + 1
-          rows.addAll(at, incoming)
-          reindex()
+          if (afterId != null && !contains(afterId)) reject(FeedRejection.UNKNOWN_ID)
+          if (incoming.isEmpty()) return
+          val order = ensureLinked()
+          var anchor = if (afterId == null) null else order.byId[afterId]
+          for (row in incoming) anchor = order.linkAfter(row, anchor)
+          structural = true
         }
         "appendText" -> {
           val id = obj["id"]?.string ?: reject(FeedRejection.INVALID)
@@ -275,8 +381,7 @@ class FeedModel {
           val offset = obj["offset"]?.count ?: reject(FeedRejection.INVALID)
           val base = obj["base"]?.count ?: reject(FeedRejection.INVALID)
           val text = obj["text"]?.string ?: reject(FeedRejection.INVALID)
-          val position = positions[id] ?: reject(FeedRejection.UNKNOWN_ID)
-          val row = rows[position]
+          val row = row(id) ?: reject(FeedRejection.UNKNOWN_ID)
           if (lane !in row.kind.lanes) reject(FeedRejection.INVALID)
           val held = row.lane(lane) ?: TextLane(0, "")
           if (offset != held.end) reject(FeedRejection.OFFSET_MISMATCH)
@@ -287,46 +392,50 @@ class FeedModel {
           if (drop > 0 && drop < joined.length && Character.isHighSurrogate(joined[drop - 1]) && Character.isLowSurrogate(joined[drop])) {
             reject(FeedRejection.INVALID)
           }
-          rows[position] = row.withLane(lane, TextLane(base, joined.substring(drop)))
-          textKeys.add(laneKey(id, lane))
+          setRow(row.withLane(lane, TextLane(base, joined.substring(drop))))
+          textLanes.add(TextKey(id, lane))
         }
         "replaceText" -> {
           val id = obj["id"]?.string ?: reject(FeedRejection.INVALID)
           val lane = FeedLane.of(obj["lane"]?.string) ?: reject(FeedRejection.INVALID)
           val base = obj["base"]?.count ?: reject(FeedRejection.INVALID)
           val text = obj["text"]?.string ?: reject(FeedRejection.INVALID)
-          val position = positions[id] ?: reject(FeedRejection.UNKNOWN_ID)
-          if (lane !in rows[position].kind.lanes) reject(FeedRejection.INVALID)
-          rows[position] = rows[position].withLane(lane, TextLane(base, text))
-          textKeys.add(laneKey(id, lane))
+          val row = row(id) ?: reject(FeedRejection.UNKNOWN_ID)
+          if (lane !in row.kind.lanes) reject(FeedRejection.INVALID)
+          setRow(row.withLane(lane, TextLane(base, text)))
+          textLanes.add(TextKey(id, lane))
         }
         "updateItem" -> {
           var incoming = feedValidateRow(obj["row"]) ?: reject(FeedRejection.INVALID)
-          val position = positions[incoming.id] ?: reject(FeedRejection.UNKNOWN_ID)
-          val held = rows[position]
+          val held = row(incoming.id) ?: reject(FeedRejection.UNKNOWN_ID)
           if (held.kind != incoming.kind) reject(FeedRejection.INVALID)
           if (incoming.text == null) incoming = incoming.copy(text = held.text)
           if (incoming.output == null) incoming = incoming.copy(output = held.output)
-          rows[position] = incoming
+          setRow(incoming)
           updated.add(incoming.id)
         }
         "remove" -> {
           val raw = obj["ids"]?.array ?: reject(FeedRejection.INVALID)
           val ids = raw.mapNotNull { it.string }
-          if (ids.size != raw.size || ids.toSet().size != ids.size) reject(FeedRejection.INVALID)
-          for (id in ids) if (!positions.containsKey(id)) reject(FeedRejection.UNKNOWN_ID)
-          val gone = ids.toSet()
-          rows.removeAll { it.id in gone }
-          removedDuringBatch.addAll(gone)
-          reindex()
+          if (ids.size != raw.size) reject(FeedRejection.INVALID)
+          val unique = HashSet<String>(ids.size * 2)
+          for (id in ids) if (!unique.add(id)) reject(FeedRejection.INVALID)
+          for (id in ids) if (!contains(id)) reject(FeedRejection.UNKNOWN_ID)
+          if (ids.isEmpty()) return
+          val order = ensureLinked()
+          for (id in ids) order.unlink(id)
+          removedDuringBatch.addAll(ids)
+          structural = true
         }
         "resetWindow" -> {
           val raw = obj["rows"]?.array ?: reject(FeedRejection.INVALID)
           val incoming = raw.map { feedValidateRow(it) ?: reject(FeedRejection.INVALID) }
-          if (incoming.map { it.id }.toSet().size != incoming.size) reject(FeedRejection.DUPLICATE_ID)
-          rows.clear()
-          rows.addAll(incoming)
-          reindex()
+          val seen = HashSet<String>(incoming.size * 2)
+          for (row in incoming) if (!seen.add(row.id)) reject(FeedRejection.DUPLICATE_ID)
+          linked = null
+          val nextRows = ArrayList(incoming)
+          workingRows = nextRows
+          workingPositions = buildPositions(nextRows)
           reset = true
         }
         else -> reject(FeedRejection.INVALID)
@@ -335,22 +444,49 @@ class FeedModel {
 
     fun diff(old: List<FeedRow>): FeedDiff {
       if (reset) return FeedDiff(reset = true)
-      val oldIds = old.mapTo(HashSet()) { it.id }
+      val rows = finalRows()
+      val positions = finalPositions()
+      if (!structural) {
+        val updatedIds = when {
+          updated.isEmpty() -> emptyList()
+          updated.size == 1 -> updated.toList()
+          else -> updated.sortedBy { positions[it] ?: Int.MAX_VALUE }
+        }
+        val text = if (textLanes.isEmpty()) {
+          emptyList()
+        } else {
+          val kept = ArrayList<TextKey>(textLanes.size)
+          for (key in textLanes) {
+            if (key.id !in updated) kept.add(key)
+          }
+          if (kept.size > 1) {
+            kept.sortWith(compareBy<TextKey>({ positions[it.id] ?: Int.MAX_VALUE }, { it.lane.ordinal }))
+          }
+          kept.map { laneKey(it.id, it.lane) }
+        }
+        return FeedDiff(false, emptyList(), emptyList(), emptyList(), updatedIds, text)
+      }
+      val oldIds = HashSet<String>(old.size * 2)
+      for (row in old) oldIds.add(row.id)
       val inserted = ArrayList<String>()
       val reloaded = ArrayList<String>()
       val updatedIds = ArrayList<String>()
       val text = ArrayList<String>()
+      val hasText = textLanes.isNotEmpty()
       for (row in rows) {
         when {
           row.id !in oldIds -> inserted.add(row.id)
           row.id in removedDuringBatch -> reloaded.add(row.id)
           row.id in updated -> updatedIds.add(row.id)
-          else -> for (lane in FeedLane.values()) {
-            if (laneKey(row.id, lane) in textKeys) text.add(laneKey(row.id, lane))
+          hasText -> for (lane in ALL_LANES) {
+            if (TextKey(row.id, lane) in textLanes) text.add(laneKey(row.id, lane))
           }
         }
       }
-      val removed = old.filter { !positions.containsKey(it.id) }.map { it.id }
+      val removed = ArrayList<String>()
+      for (row in old) {
+        if (!positions.containsKey(row.id)) removed.add(row.id)
+      }
       return FeedDiff(false, inserted, removed, reloaded, updatedIds, text)
     }
   }

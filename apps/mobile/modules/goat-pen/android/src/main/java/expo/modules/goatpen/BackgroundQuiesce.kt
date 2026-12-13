@@ -26,22 +26,29 @@ internal class BackgroundQuiesce(
     val current = ++generation
     for (mark in listOf(PEER_RELEASE_MS, DIRECT_CLOSE_MS)) {
       cancellations.add(schedule(mark) {
-        synchronized(this) {
-          if (active && !destroyed && generation == current) emit(mark)
+        // Release the monitor before emitting so foreground() on the Android main thread never blocks on sendEvent.
+        val shouldEmit = synchronized(this) {
+          active && !destroyed && generation == current
         }
+        if (shouldEmit) emit(mark)
       })
     }
   }
 
-  @Synchronized fun foreground() {
+  private fun clearMarks(markDestroyed: Boolean): List<() -> Unit> = synchronized(this) {
+    if (markDestroyed) destroyed = true
     active = false
     generation++
-    cancellations.forEach { it() }
+    val pending = cancellations.toList()
     cancellations.clear()
+    pending
   }
 
-  @Synchronized fun destroy() {
-    destroyed = true
-    foreground()
+  fun foreground() {
+    clearMarks(markDestroyed = false).forEach { it() }
+  }
+
+  fun destroy() {
+    clearMarks(markDestroyed = true).forEach { it() }
   }
 }

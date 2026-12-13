@@ -11,6 +11,9 @@ import com.facebook.react.bridge.NativeModule
 import com.facebook.react.uimanager.ThemedReactContext
 import expo.modules.kotlin.AppContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -151,5 +154,175 @@ class GoatThreadFeedViewTest {
     val answers = mutableListOf<String>()
     runRowBatch("{}", direct, post, { null }, ok, BatchSettlement({ answers += "resolve"; throw IllegalStateException() }, { code, _ -> answers += code }), {})
     assertEquals(listOf("resolve"), answers)
+  }
+
+  private fun statusRow(id: String, text: String) =
+    """{"id":"$id","kind":"status","tone":"info","text":{"base":0,"value":"$text"}}"""
+
+  private fun separatorRow(id: String, label: String) =
+    """{"id":"$id","kind":"separator","label":"$label"}"""
+
+  private fun relayout(feed: GoatThreadFeedView) {
+    feed.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(2000, View.MeasureSpec.EXACTLY))
+    feed.layout(0, 0, 1080, 2000)
+    idle()
+  }
+
+  private fun holderAt(feed: GoatThreadFeedView, list: RecyclerView, position: Int): FeedHolder {
+    list.scrollToPosition(position)
+    relayout(feed)
+    val holder = list.findViewHolderForAdapterPosition(position) as? FeedHolder
+    assertNotNull("expected attached FeedHolder at position $position", holder)
+    return holder!!
+  }
+
+  private fun boundRowIds(list: RecyclerView, count: Int): List<String> =
+    (0 until count).map { pos ->
+      val holder = list.findViewHolderForAdapterPosition(pos) as? FeedHolder
+      assertNotNull("expected holder at $pos", holder)
+      holder!!.row!!.id
+    }
+
+  @Test
+  fun catchUpBatch3000RowsMaintainsOrderAndReplacesReloadedViewHolder() {
+    val (feed, list) = mountFeed()
+    val held = 3000
+    val initRows = (0 until held).joinToString(",") { statusRow("h$it", "row $it") }
+    val initRes = apply(feed, """{"fromRevision":0,"revision":1,"hasMore":false,"ops":[{"op":"insert","afterId":null,"rows":[$initRows]}]}""")
+    assertEquals(true, initRes["accepted"])
+    val adapter = list.adapter!!
+    assertEquals(held, adapter.itemCount)
+
+    // Lay out h1000 on screen before the reload so RecyclerView holds an attached STATUS holder for it.
+    val oldH0StableId = adapter.getItemId(0)
+    val oldH1000StableId = adapter.getItemId(1000)
+    val oldH1000Holder = holderAt(feed, list, 1000)
+    assertEquals(FeedKind.STATUS.ordinal, oldH1000Holder.itemViewType)
+    assertEquals("h1000", oldH1000Holder.row?.id)
+
+    // Parity with iOS PR #5958 checkCatchUpBatch: insert after every 3rd row, remove last 200, reload 50 as separator.
+    val ops = ArrayList<String>()
+    val expectedIds = ArrayList<String>(held + 1000)
+    for (i in 0 until held - 200) {
+      expectedIds.add("h$i")
+      if (i % 3 == 0) {
+        ops.add("""{"op":"insert","afterId":"h$i","rows":[${statusRow("n$i-0", "row $i")}]}""")
+        expectedIds.add("n$i-0")
+      }
+    }
+    ops.add("""{"op":"remove","ids":[${(held - 200 until held).joinToString(",") { "\"h$it\"" }}]}""")
+    ops.add("""{"op":"remove","ids":[${(1000 until 1050).joinToString(",") { "\"h$it\"" }}]}""")
+    ops.add("""{"op":"insert","afterId":"h999","rows":[${(1000 until 1050).joinToString(",") { separatorRow("h$it", "again $it") }}]}""")
+    // Moving h1000..h1049 after h999 puts them right after h999 (before n999-0!).
+    val expectedAfter = ArrayList<String>(expectedIds.size)
+    for (id in expectedIds) {
+      if (id.startsWith("h") && id.substring(1).toInt() in 1000 until 1050) continue
+      expectedAfter.add(id)
+      if (id == "h999") {
+        for (k in 1000 until 1050) expectedAfter.add("h$k")
+      }
+    }
+
+    val decoded = JsonValue.parse("""{"fromRevision":1,"revision":2,"hasMore":false,"ops":[${ops.joinToString(",")}]}""")
+    val t0 = System.nanoTime()
+    val res = feed.apply(decoded)
+    idle()
+    val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+    println("Robolectric catch-up batch ($held held rows, ${ops.size} ops): ${"%.2f".format(elapsedMs)} ms")
+    assertEquals(true, res["accepted"])
+    assertEquals(expectedAfter.size, adapter.itemCount)
+    // Surviving non-reloaded row h0 keeps its stableId.
+    assertEquals(oldH0StableId, adapter.getItemId(0))
+
+    val newH1000Pos = expectedAfter.indexOf("h1000")
+    assertNotEquals(oldH1000StableId, adapter.getItemId(newH1000Pos))
+    val newH1000Holder = holderAt(feed, list, newH1000Pos)
+    assertEquals(FeedKind.SEPARATOR.ordinal, newH1000Holder.itemViewType)
+    assertNotSame(oldH1000Holder, newH1000Holder)
+    assertEquals("h1000", newH1000Holder.row?.id)
+    assertEquals(FeedKind.SEPARATOR, newH1000Holder.row?.kind)
+    // Spot-check neighbors around the reloaded block: h999 before h1000, n999-0 after h1049.
+    assertEquals("h999", holderAt(feed, list, newH1000Pos - 1).row?.id)
+    assertEquals("n999-0", holderAt(feed, list, newH1000Pos + 50).row?.id)
+  }
+
+  @Test
+  fun movedReloadAndSwappedReloadsOrderCorrectlyWithFreshStableIds() {
+    // 1. Single moved reload (PR #5958 regression): [u1, st1, a1] -> [a1, u1, st1]
+    val (feed, list) = mountFeed()
+    apply(feed, """{"fromRevision":0,"revision":1,"hasMore":false,"ops":[{"op":"insert","afterId":null,"rows":[${row("u1", "user", "q")},${statusRow("st1", "s")},${row("a1", "assistant", "a")}]}]}""")
+    val adapter = list.adapter!!
+    val u1Id = adapter.getItemId(0)
+    val st1Id = adapter.getItemId(1)
+    val a1Id = adapter.getItemId(2)
+    val res = apply(feed, """{"fromRevision":1,"revision":2,"hasMore":false,"ops":[{"op":"remove","ids":["a1"]},{"op":"insert","afterId":null,"rows":[${row("a1", "assistant", "a")}]}]}""")
+    assertEquals(true, res["accepted"])
+    relayout(feed)
+    assertEquals(listOf("a1", "u1", "st1"), boundRowIds(list, 3))
+    assertNotEquals(a1Id, adapter.getItemId(0))
+    assertEquals(u1Id, adapter.getItemId(1))
+    assertEquals(st1Id, adapter.getItemId(2))
+
+    // 2. Crossed swapped reloads: [a1, u1, st1] -> [st1, u1, a1]
+    val u1BeforeSwap = adapter.getItemId(1)
+    val swapRes = apply(feed, """{"fromRevision":2,"revision":3,"hasMore":false,"ops":[{"op":"remove","ids":["a1","st1"]},{"op":"insert","afterId":null,"rows":[${statusRow("st1", "s2")}]},{"op":"insert","afterId":"u1","rows":[${row("a1", "assistant", "a2")}]}]}""")
+    assertEquals(true, swapRes["accepted"])
+    relayout(feed)
+    assertEquals(listOf("st1", "u1", "a1"), boundRowIds(list, 3))
+    assertEquals(u1BeforeSwap, adapter.getItemId(1))
+    assertNotEquals(st1Id, adapter.getItemId(0))
+
+    // 3. Adjacent swap: [a, b] -> [b, a]
+    val (adjFeed, adjList) = mountFeed()
+    apply(adjFeed, """{"fromRevision":0,"revision":1,"hasMore":false,"ops":[{"op":"insert","afterId":null,"rows":[${row("a", "user", "A")},${row("b", "assistant", "B")}]}]}""")
+    val adjRes = apply(adjFeed, """{"fromRevision":1,"revision":2,"hasMore":false,"ops":[{"op":"remove","ids":["a","b"]},{"op":"insert","afterId":null,"rows":[${row("b", "assistant", "B")},${row("a", "user", "A")}]}]}""")
+    assertEquals(true, adjRes["accepted"])
+    relayout(adjFeed)
+    assertEquals(listOf("b", "a"), boundRowIds(adjList, 2))
+  }
+
+  @Test
+  fun resetWindowReplacesKindChangedHolderAndPreservesSameKindStableId() {
+    val (feed, list) = mountFeed()
+    apply(feed, """{"fromRevision":0,"revision":1,"hasMore":false,"ops":[{"op":"insert","afterId":null,"rows":[${row("u1", "user", "Hi")},${row("a1", "assistant", "Hello")},${statusRow("s1", "Info")}]}]}""")
+    relayout(feed)
+    val adapter = list.adapter!!
+    val u1Stable = adapter.getItemId(0)
+    val a1Stable = adapter.getItemId(1)
+    val s1Stable = adapter.getItemId(2)
+    val oldA1Holder = holderAt(feed, list, 1)
+    assertTrue("a1 starts as MarkdownHolder", oldA1Holder is MarkdownHolder)
+
+    // Cross-class kind swap on resetWindow: ASSISTANT (MarkdownHolder) -> SEPARATOR (CardHolder).
+    val resetRes = apply(feed, """{"fromRevision":1,"revision":2,"hasMore":false,"ops":[{"op":"resetWindow","rows":[${row("u1", "user", "Hi")},${separatorRow("a1", "Now a separator")},${statusRow("s1", "Info")}]}]}""")
+    assertEquals(true, resetRes["accepted"])
+    relayout(feed)
+    assertEquals(u1Stable, adapter.getItemId(0))
+    assertNotEquals("kind-changed row on resetWindow must get a fresh stableId", a1Stable, adapter.getItemId(1))
+    assertEquals(s1Stable, adapter.getItemId(2))
+    val newA1Holder = holderAt(feed, list, 1)
+    assertNotSame("kind-changed row on resetWindow must not reuse old ViewHolder", oldA1Holder, newA1Holder)
+    assertTrue("a1 must now be a CardHolder, got ${newA1Holder.javaClass.simpleName}", newA1Holder is CardHolder)
+    assertEquals(FeedKind.SEPARATOR.ordinal, newA1Holder.itemViewType)
+    assertEquals(FeedKind.SEPARATOR, newA1Holder.row?.kind)
+  }
+
+  @Test
+  fun disjointResetWindow3000RowsReplacesAllRowsCleanly() {
+    val (feed, list) = mountFeed()
+    val count = 3000
+    val firstRows = (0 until count).joinToString(",") { statusRow("old$it", "old $it") }
+    apply(feed, """{"fromRevision":0,"revision":1,"hasMore":false,"ops":[{"op":"insert","afterId":null,"rows":[$firstRows]}]}""")
+    val secondRows = (0 until count).joinToString(",") { statusRow("new$it", "new $it") }
+    val decoded = JsonValue.parse("""{"fromRevision":1,"revision":2,"hasMore":false,"ops":[{"op":"resetWindow","rows":[$secondRows]}]}""")
+    val t0 = System.nanoTime()
+    val res = feed.apply(decoded)
+    idle()
+    val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+    println("Robolectric disjoint resetWindow ($count rows -> $count rows): ${"%.2f".format(elapsedMs)} ms")
+    assertEquals(true, res["accepted"])
+    assertEquals(count, list.adapter!!.itemCount)
+    assertEquals("new0", holderAt(feed, list, 0).row?.id)
+    assertEquals("new2999", holderAt(feed, list, count - 1).row?.id)
   }
 }

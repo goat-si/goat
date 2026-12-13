@@ -202,41 +202,66 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun apply(decoded: JsonValue?): Map<String, Any> {
-    val before = model.rows.map { it.id }
+    // O(1) snapshot reference: FeedModel.apply never mutates the previous rows list in place.
+    val beforeRows = model.rows
     return when (val outcome = model.apply(decoded)) {
       is FeedBatchOutcome.Rejected ->
         mapOf("accepted" to false, "revision" to outcome.revision, "reason" to outcome.reason.wire, "opIndex" to outcome.opIndex)
       is FeedBatchOutcome.Applied -> {
-        update(before, outcome.diff)
+        update(beforeRows, outcome.diff)
         mapOf("accepted" to true, "revision" to outcome.revision)
       }
     }
   }
 
-  private fun update(before: List<String>, diff: FeedDiff) {
+  private fun update(beforeRows: List<FeedRow>, diff: FeedDiff) {
     if (diff.reset) {
-      val after = model.rows.map { it.id }
-      before.filter { it !in after.toSet() }.forEach(::forget)
-      after.forEach { markdownCaches.remove(it) }
-      DiffUtil.calculateDiff(object : DiffUtil.Callback() {
-        override fun getOldListSize() = before.size
-        override fun getNewListSize() = after.size
-        override fun areItemsTheSame(oldItem: Int, newItem: Int) = before[oldItem] == after[newItem]
-        override fun areContentsTheSame(oldItem: Int, newItem: Int) = false
-      }, false).dispatchUpdatesTo(adapter)
+      val after = model.rows
+      // One map for the whole reset: building a set per row made a reset O(rows^2) on the main thread.
+      val afterById = HashMap<String, FeedRow>(after.size * 2)
+      for (row in after) afterById[row.id] = row
+      var keptSameKind = 0
+      for (old in beforeRows) {
+        val next = afterById[old.id]
+        if (next == null || next.kind != old.kind) {
+          forget(old.id)
+        } else {
+          keptSameKind++
+        }
+      }
+      markdownCaches.clear()
+      collapsedOverrides.clear()
+      if (keptSameKind == 0) {
+        // Completely disjoint reset (e.g. thread switch): avoid O((N+M)*D) Myers diff on main.
+        if (beforeRows.isNotEmpty()) adapter.notifyItemRangeRemoved(0, beforeRows.size)
+        if (after.isNotEmpty()) adapter.notifyItemRangeInserted(0, after.size)
+      } else {
+        DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+          override fun getOldListSize() = beforeRows.size
+          override fun getNewListSize() = after.size
+          override fun areItemsTheSame(oldItem: Int, newItem: Int) =
+            beforeRows[oldItem].id == after[newItem].id && beforeRows[oldItem].kind == after[newItem].kind
+          override fun areContentsTheSame(oldItem: Int, newItem: Int) = false
+        }, false).dispatchUpdatesTo(adapter)
+      }
       followTailIfPinned()
       // A scroll asked for inside the layout that binds the new rows is dropped; follow again once they are measured.
       list.post { followTailIfPinned() }
       return
     }
     // Removals by old position (last first), then inserts by new position (first first), then changes.
-    val oldPositions = before.withIndex().associate { it.value to it.index }
-    val gone = (diff.removed + diff.reloaded).mapNotNull { oldPositions[it] }.sortedDescending()
-    for (position in gone) adapter.notifyItemRemoved(position)
-    diff.removed.forEach(::forget)
-    diff.reloaded.forEach(::forget)
+    if (diff.removed.isNotEmpty() || diff.reloaded.isNotEmpty()) {
+      val oldPositions = HashMap<String, Int>(beforeRows.size * 2)
+      beforeRows.forEachIndexed { index, row -> oldPositions[row.id] = index }
+      val gone = (diff.removed + diff.reloaded).mapNotNull { oldPositions[it] }.sortedDescending()
+      notifyDescendingRemovals(gone)
+      diff.removed.forEach(::forget)
+      diff.reloaded.forEach(::forget)
+    }
     // Ascending new position: every index already exists when it is announced.
-    for ((_, position) in model.listInsertions(diff)) adapter.notifyItemInserted(position)
+    if (diff.inserted.isNotEmpty() || diff.reloaded.isNotEmpty()) {
+      notifyAscendingInsertions(model.listInsertions(diff))
+    }
     for (id in diff.updated) {
       markdownCaches.remove(id)
       collapsedOverrides.remove(id)
@@ -255,9 +280,39 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     list.post { emitVisibleRange() }
   }
 
+  /** Coalesces strictly descending removal positions into maximal contiguous range removals. */
+  private fun notifyDescendingRemovals(positions: List<Int>) {
+    var index = 0
+    while (index < positions.size) {
+      var runStart = positions[index]
+      var count = 1
+      while (index + count < positions.size && positions[index + count] == runStart - 1) {
+        runStart--
+        count++
+      }
+      adapter.notifyItemRangeRemoved(runStart, count)
+      index += count
+    }
+  }
+
+  /** Coalesces strictly ascending insertion positions into maximal contiguous range insertions. */
+  private fun notifyAscendingInsertions(insertions: List<Pair<String, Int>>) {
+    var index = 0
+    while (index < insertions.size) {
+      val runStart = insertions[index].second
+      var count = 1
+      while (index + count < insertions.size && insertions[index + count].second == runStart + count) {
+        count++
+      }
+      adapter.notifyItemRangeInserted(runStart, count)
+      index += count
+    }
+  }
+
   private fun forget(id: String) {
     markdownCaches.remove(id)
     collapsedOverrides.remove(id)
+    stableIds.remove(id)
     webViews.remove(id)
   }
 
