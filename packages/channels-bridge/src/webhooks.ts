@@ -1,7 +1,5 @@
 import {
   constantTimeEqualText,
-  hexEncode,
-  hmacSha256,
   isRecord,
   jsonResponse,
   randomBase64Url,
@@ -11,6 +9,7 @@ import {
 } from "./crypto.ts";
 import { verifyTelegramDeepLinkNonce } from "./oauth.ts";
 import { claimChannelBinding } from "./oauthState.ts";
+import { handleSlackSlashCommandParams } from "./slackCommands.ts";
 import {
   buildManagedBotInboundEvent,
   extractManagedBotServiceMessage,
@@ -19,199 +18,30 @@ import {
 import {
   BridgeError,
   MAX_WEBHOOK_BODY_BYTES,
-  type BridgeHostFrame,
-  type ChannelBindingRow,
-  type D1Database,
   type D1PreparedStatement,
   type Env,
+  type ExecutionContextLike,
   type NormalizedAttachmentRef,
   type NormalizedInboundEvent,
-  type Platform,
 } from "./types.ts";
+import {
+  commitAtomicWebhookDelivery,
+  deliverToHostHub,
+  isWebhookDedupRecorded,
+  lookupActiveBinding,
+  lookupAnyBinding,
+  preparePendingWebhookDelivery,
+  prepareStrictWebhookDedup,
+  pushFrameToHostHub,
+  verifySlackSignature,
+  WEBHOOK_TIMESTAMP_WINDOW_SECS,
+  type DeliverableBridgeHostFrame,
+  type WebhookRuntime,
+} from "./webhookDelivery.ts";
 
-const WEBHOOK_TIMESTAMP_WINDOW_SECS = 300;
-const WEBHOOK_DEDUP_TTL_SECS = 24 * 3600;
-const PENDING_WEBHOOK_DELIVERY_TTL_SECS = 24 * 3600;
+export type { WebhookRuntime };
+
 const TELEGRAM_HANDOFF_TTL_SECS = 300;
-
-export interface WebhookRuntime {
-  readonly nowSec: () => number;
-}
-
-type DeliverableBridgeHostFrame = Extract<BridgeHostFrame, { readonly deliveryId: string }>;
-
-async function isWebhookDedupRecorded(db: D1Database, dedupKey: string): Promise<boolean> {
-  const row = await db
-    .prepare("SELECT dedup_key FROM webhook_dedup WHERE dedup_key = ?")
-    .bind(dedupKey)
-    .first<{ readonly dedup_key: string }>();
-  return row !== null;
-}
-
-function prepareStrictWebhookDedup(
-  db: D1Database,
-  dedupKey: string,
-  platform: Platform,
-  nowSec: number,
-): D1PreparedStatement {
-  return db
-    .prepare("INSERT INTO webhook_dedup (dedup_key, platform, expires_at) VALUES (?, ?, ?)")
-    .bind(dedupKey, platform, nowSec + WEBHOOK_DEDUP_TTL_SECS);
-}
-
-async function lookupActiveBinding(
-  db: D1Database,
-  platform: Platform,
-  externalScopeId: string,
-): Promise<ChannelBindingRow | null> {
-  return db
-    .prepare(
-      "SELECT platform, external_scope_id, account_id, host_node_id, connection_id, status, version, bound_at, updated_at " +
-        "FROM channel_bindings WHERE platform = ? AND external_scope_id = ? AND status = 'active'",
-    )
-    .bind(platform, externalScopeId)
-    .first<ChannelBindingRow>();
-}
-
-async function lookupAnyBinding(
-  db: D1Database,
-  platform: Platform,
-  externalScopeId: string,
-): Promise<ChannelBindingRow | null> {
-  return db
-    .prepare(
-      "SELECT platform, external_scope_id, account_id, host_node_id, connection_id, status, version, bound_at, updated_at " +
-        "FROM channel_bindings WHERE platform = ? AND external_scope_id = ?",
-    )
-    .bind(platform, externalScopeId)
-    .first<ChannelBindingRow>();
-}
-
-function preparePendingWebhookDelivery(
-  db: D1Database,
-  hostNodeId: string,
-  platform: Platform,
-  frame: DeliverableBridgeHostFrame,
-  nowSec: number,
-): D1PreparedStatement {
-  return db
-    .prepare(
-      "INSERT INTO pending_webhook_deliveries (delivery_id, node_id, platform, payload_json, created_at, expires_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(
-      frame.deliveryId,
-      hostNodeId,
-      platform,
-      JSON.stringify(frame),
-      nowSec,
-      nowSec + PENDING_WEBHOOK_DELIVERY_TTL_SECS,
-    );
-}
-
-async function pushFrameToHostHub(
-  env: Env,
-  hostNodeId: string,
-  frame: DeliverableBridgeHostFrame,
-): Promise<{ readonly delivered: boolean; readonly queued: boolean }> {
-  try {
-    const id = env.HOST_HUB.idFromName(hostNodeId);
-    const stub = env.HOST_HUB.get(id);
-    const resp = await stub.fetch("https://host-hub/deliver", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(frame),
-    });
-    if (resp.status === 200) {
-      return { delivered: true, queued: false };
-    }
-  } catch {
-    // Row is already durably persisted in pending_webhook_deliveries; DO alarm/reconnect will drain it.
-  }
-  return { delivered: false, queued: true };
-}
-
-async function commitAtomicWebhookDelivery(
-  env: Env,
-  hostNodeId: string,
-  platform: Platform,
-  dedupKey: string,
-  frame: DeliverableBridgeHostFrame,
-  nowSec: number,
-  extraStmts: readonly D1PreparedStatement[] = [],
-): Promise<{ readonly duplicate: boolean; readonly delivered: boolean; readonly queued: boolean }> {
-  try {
-    await env.DB.batch([
-      prepareStrictWebhookDedup(env.DB, dedupKey, platform, nowSec),
-      ...extraStmts,
-      preparePendingWebhookDelivery(env.DB, hostNodeId, platform, frame, nowSec),
-    ]);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "";
-    if (msg.includes("UNIQUE") && msg.includes("webhook_dedup")) {
-      return { duplicate: true, delivered: false, queued: false };
-    }
-    const alreadyRecorded = await isWebhookDedupRecorded(env.DB, dedupKey).catch(() => false);
-    if (alreadyRecorded) {
-      return { duplicate: true, delivered: false, queued: false };
-    }
-    throw new BridgeError(
-      503,
-      "delivery_unavailable",
-      "Failed to atomically commit webhook delivery",
-    );
-  }
-  const pushed = await pushFrameToHostHub(env, hostNodeId, frame);
-  return { duplicate: false, delivered: pushed.delivered, queued: pushed.queued };
-}
-
-async function deliverToHostHub(
-  env: Env,
-  hostNodeId: string,
-  event: NormalizedInboundEvent,
-  nowSec: number,
-  extraStmts: readonly D1PreparedStatement[] = [],
-): Promise<{ readonly duplicate: boolean; readonly delivered: boolean; readonly queued: boolean }> {
-  const deliveryId = randomBase64Url(18);
-  return commitAtomicWebhookDelivery(
-    env,
-    hostNodeId,
-    event.platform,
-    event.dedupKey,
-    { type: "inbound_event", deliveryId, event },
-    nowSec,
-    extraStmts,
-  );
-}
-
-async function verifySlackSignature(
-  request: Request,
-  rawBody: string,
-  env: Env,
-  nowSec: number,
-): Promise<void> {
-  const secret = env.SLACK_SIGNING_SECRET?.trim() ?? "";
-  if (secret.length === 0) {
-    throw new BridgeError(503, "slack_unconfigured", "SLACK_SIGNING_SECRET is not configured");
-  }
-  const tsHeader = request.headers.get("x-slack-request-timestamp")?.trim() ?? "";
-  const sigHeader = request.headers.get("x-slack-signature")?.trim() ?? "";
-  if (tsHeader.length === 0 || sigHeader.length === 0) {
-    throw new BridgeError(401, "invalid_signature", "Missing Slack signature headers");
-  }
-  if (!/^\d+$/.test(tsHeader)) {
-    throw new BridgeError(401, "timestamp_out_of_window", "Invalid Slack timestamp");
-  }
-  const ts = Number.parseInt(tsHeader, 10);
-  if (Math.abs(nowSec - ts) > WEBHOOK_TIMESTAMP_WINDOW_SECS) {
-    throw new BridgeError(401, "timestamp_out_of_window", "Slack signature timestamp outside 300s window");
-  }
-  const mac = await hmacSha256(secret, `v0:${tsHeader}:${rawBody}`);
-  const expected = `v0=${hexEncode(mac)}`;
-  if (!constantTimeEqualText(sigHeader, expected)) {
-    throw new BridgeError(401, "invalid_signature", "Invalid Slack request signature");
-  }
-}
 
 function extractSlackAttachments(filesRaw: unknown): NormalizedAttachmentRef[] {
   if (!Array.isArray(filesRaw)) {
@@ -327,7 +157,23 @@ export async function handleSlackEventsWebhook(
     return jsonResponse({ ok: true, routed: false });
   }
 
+  const subtype = readStringField(eventObj, "subtype");
+  const botId = readStringField(eventObj, "bot_id");
+  const appId = readStringField(eventObj, "app_id");
+  if (
+    eventObj["hidden"] === true ||
+    botId !== undefined ||
+    eventObj["bot_profile"] !== undefined ||
+    appId !== undefined ||
+    subtype === "bot_message" ||
+    (subtype !== undefined && subtype !== "file_share")
+  ) {
+    return jsonResponse({ ok: true, ignored: true });
+  }
+
   const threadId = readStringField(eventObj, "thread_ts");
+  const clientMsgId = readStringField(eventObj, "client_msg_id");
+  const channelType = readStringField(eventObj, "channel_type");
   const senderId = readStringField(eventObj, "user");
   const text = readStringField(eventObj, "text");
   const normalized: NormalizedInboundEvent = {
@@ -336,9 +182,12 @@ export async function handleSlackEventsWebhook(
     externalScopeId: teamId,
     connectionId: binding.connection_id,
     dedupKey,
+    ...(eventType.length > 0 ? { eventType } : {}),
+    ...(channelType !== undefined ? { channelType } : {}),
     ...(channelId !== undefined ? { channelId } : {}),
     ...(threadId !== undefined ? { threadId } : {}),
     ...(eventTs.length > 0 ? { messageId: eventTs } : {}),
+    ...(clientMsgId !== undefined ? { clientMsgId } : {}),
     ...(senderId !== undefined ? { senderId } : {}),
     ...(text !== undefined ? { text } : {}),
     attachments: extractSlackAttachments(eventObj["files"]),
@@ -356,6 +205,7 @@ export async function handleSlackInteractionsWebhook(
   request: Request,
   env: Env,
   runtime: WebhookRuntime,
+  ctx?: ExecutionContextLike,
 ): Promise<Response> {
   const rawBody = await readBodyWithLimit(request, MAX_WEBHOOK_BODY_BYTES);
   const nowSec = runtime.nowSec();
@@ -365,6 +215,9 @@ export async function handleSlackInteractionsWebhook(
   const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
   if (contentType.includes("application/x-www-form-urlencoded")) {
     const params = new URLSearchParams(rawBody);
+    if (!params.has("payload") && params.has("command")) {
+      return handleSlackSlashCommandParams(params, request, env, nowSec, ctx);
+    }
     payloadStr = params.get("payload") ?? "";
   }
   let payload: unknown;

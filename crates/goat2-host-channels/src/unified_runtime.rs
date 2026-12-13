@@ -36,9 +36,13 @@ use crate::discord::{DiscordChannelManager, DiscordInboundEvent, DiscordIngestOu
 use crate::slack::{
     SLACK_OWNER_ACCOUNT_ID, SlackChannelManager, SlackInboundEvent, SlackIngestOutcome,
 };
+use crate::slack_agent::AgentState;
 use crate::slack_attachments_extract::{append_failure_notices, extract_slack_attachments};
+use crate::slack_bridge::short_hash;
+use crate::slack_native::routing::{contains_bot_mention, strip_bot_mention};
 use crate::slack_oauth::{
-    SlackOAuthTokenStore, build_slack_thread_spec, slack_conversation_key_and_address,
+    SlackOAuthTokenStore, build_slack_thread_spec, clear_inbound_auth_notice_cooldown,
+    inbound_auth_notice, slack_conversation_key_and_address,
 };
 use crate::telegram::bot_api::{TelegramApiError, TelegramUpdate};
 use crate::telegram::config_store::{TelegramConversation, TelegramOutboxEnqueueRequest};
@@ -230,6 +234,9 @@ struct SupervisorState {
     bridge_worker: Option<SupervisedTask>,
     outbound_worker: Option<SupervisedTask>,
 }
+type SlackDmEpochKey = (String, String, String);
+type SlackDmEpochMap = BTreeMap<SlackDmEpochKey, String>;
+
 #[derive(Clone)]
 struct RuntimeDeps {
     slack: Arc<SlackChannelManager>,
@@ -247,7 +254,9 @@ struct RuntimeDeps {
     managed_outbox_notify: Arc<Notify>,
     managed_flush_ticks: watch::Sender<u64>,
     leases: Arc<Mutex<ActiveLeases>>,
+    slack_agent: Arc<AgentState>,
     managed_slack_convs: Arc<Mutex<BTreeMap<String, ManagedSlackConv>>>,
+    managed_slack_dm_epochs: Arc<Mutex<SlackDmEpochMap>>,
 }
 
 /// Supervises BYOB Discord Gateway loops, BYOB Telegram polling loops, outbox flushers,
@@ -288,7 +297,9 @@ impl UnifiedChannelSupervisor {
                 managed_outbox_notify: Arc::new(Notify::new()),
                 managed_flush_ticks,
                 leases: Arc::new(Mutex::new(ActiveLeases::default())),
+                slack_agent: Arc::new(AgentState::default()),
                 managed_slack_convs: Arc::new(Mutex::new(BTreeMap::new())),
+                managed_slack_dm_epochs: Arc::new(Mutex::new(BTreeMap::new())),
             },
             state: Mutex::new(SupervisorState::default()),
         }
@@ -481,6 +492,13 @@ impl UnifiedChannelSupervisor {
             return;
         };
         let need = self.has_managed_connections() || self.deps.pending_oauth.len() > 0;
+        if st
+            .bridge_worker
+            .as_ref()
+            .is_some_and(|w| w.handles.iter().all(JoinHandle::is_finished))
+        {
+            st.bridge_worker = None;
+        }
         if need && let Some((_, nid)) = resolve_runtime_creds(&self.deps, sink.as_ref()) {
             if st.bridge_worker.is_none() {
                 st.bridge_worker = Some(spawn_bridge_ws_worker(self.deps.clone(), sink, nid));
@@ -1595,21 +1613,40 @@ async fn handle_bridge_frame(
     }
 }
 
+fn parse_new_conversation_command(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    if trimmed.eq_ignore_ascii_case("/new") {
+        return Some("");
+    }
+    if trimmed.len() > 4 && trimmed[..4].eq_ignore_ascii_case("/new") {
+        let rest = &trimmed[4..];
+        if rest.starts_with(char::is_whitespace) {
+            return Some(rest.trim());
+        }
+    }
+    None
+}
+
 async fn process_managed_slack_frame(
     deps: &RuntimeDeps,
     sink: &Arc<dyn UnifiedChannelInboundSink>,
     v: &Value,
 ) -> Result<(), String> {
+    let kind = v.get("kind").and_then(Value::as_str);
     let team_id = jstr(v, "externalScopeId")
         .or_else(|| jstr(v, "teamId"))
         .unwrap_or_default();
     let Some(cid) = resolve_managed_slack_cid(deps, jstr(v, "connectionId"), &team_id) else {
+        tracing::warn!(
+            connection_id = ?jstr(v, "connectionId"),
+            team_id = %team_id,
+            kind = ?kind,
+            "managed slack frame ignored: no matching enabled slack connection"
+        );
         return Ok(());
     };
-    if matches!(
-        v.get("kind").and_then(Value::as_str),
-        Some("app_uninstalled" | "tokens_revoked")
-    ) {
+    if matches!(kind, Some("app_uninstalled" | "tokens_revoked")) {
+        tracing::warn!(connection_id = %cid, team_id = %team_id, kind = ?kind, "managed slack workspace uninstalled or tokens revoked");
         let _ = deps.slack_oauth.remove(&cid);
         let _ = deps.slack.record_error_status(
             &cid,
@@ -1618,34 +1655,102 @@ async fn process_managed_slack_frame(
         );
         return Ok(());
     }
+    if !matches!(
+        kind,
+        None | Some("message" | "app_mention" | "slash_command")
+    ) {
+        tracing::info!(connection_id = %cid, team_id = %team_id, kind = ?kind, "managed slack frame ignored: unsupported kind");
+        return Ok(());
+    }
     let Some(lease_seq) = ensure_slack_lease(deps, &cid) else {
         return Err("failed to acquire slack lease".into());
     };
+    let is_slash_command = kind == Some("slash_command");
     let channel_id = jstr(v, "channelId").unwrap_or_default();
     let message_ts = jstr(v, "messageId")
         .or_else(|| jstr(v, "messageTs"))
         .or_else(|| jstr(v, "ts"))
+        .or_else(|| jstr(v, "interactionId"))
+        .or_else(|| jstr(v, "dedupKey"))
         .unwrap_or_else(|| format!("{}.000001", now_ms() / 1000));
-    let thread_ts = jstr(v, "threadId").or_else(|| jstr(v, "threadTs"));
+    let thread_ts = if is_slash_command {
+        None
+    } else {
+        jstr(v, "threadId").or_else(|| jstr(v, "threadTs"))
+    };
     let user_id = jstr(v, "senderId")
         .or_else(|| jstr(v, "userId"))
         .unwrap_or_default();
+    let bot_user_id = deps
+        .slack
+        .get_connection(&cid, now_ms())
+        .ok()
+        .flatten()
+        .and_then(|c| c.bot_user_id)
+        .or_else(|| {
+            deps.slack_oauth
+                .load(&cid)
+                .ok()
+                .flatten()
+                .and_then(|b| b.bot_user_id)
+        })
+        .or_else(|| jstr(v, "botUserId").or_else(|| jstr(v, "bot_user_id")));
+    if bot_user_id
+        .as_deref()
+        .is_some_and(|b| !b.is_empty() && b == user_id.trim())
+    {
+        tracing::info!(connection_id = %cid, team_id = %team_id, channel_id = %channel_id, user_id = %user_id, "managed slack inbound ignored: own bot message");
+        return Ok(());
+    }
+    let is_direct_message = channel_id.starts_with('D')
+        || v.get("isDirectMessage").and_then(Value::as_bool) == Some(true)
+        || jstr(v, "channelType").as_deref() == Some("im");
+    let raw_text = jstr(v, "text").unwrap_or_default();
+    let event_type = jstr(v, "eventType");
+    if !is_slash_command && !is_direct_message && event_type.as_deref() == Some("message") {
+        if bot_user_id
+            .as_deref()
+            .is_some_and(|b| !b.is_empty() && contains_bot_mention(&raw_text, b))
+        {
+            tracing::info!(connection_id = %cid, team_id = %team_id, channel_id = %channel_id, "managed slack inbound ignored: handled by app_mention");
+            return Ok(());
+        }
+        let tracked = thread_ts.as_deref().is_some_and(|ts| {
+            deps.managed_slack_convs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .values()
+                .any(|c| {
+                    c.connection_id == cid
+                        && c.reply_address.channel_id == channel_id
+                        && c.reply_address.thread_ts.as_deref() == Some(ts)
+                })
+        });
+        if !tracked {
+            tracing::info!(connection_id = %cid, team_id = %team_id, channel_id = %channel_id, "managed slack inbound ignored: untracked channel message");
+            return Ok(());
+        }
+    }
+    let stripped_text = match bot_user_id.as_deref() {
+        Some(bot_uid) if !bot_uid.is_empty() => strip_bot_mention(&raw_text, bot_uid),
+        _ => raw_text,
+    };
     let ev = SlackInboundEvent {
         connection_id: cid.clone(),
         holder_machine_id: deps.holder_id.clone(),
         lease_seq,
         event_id: jstr(v, "eventId").or_else(|| jstr(v, "dedupKey")),
-        client_msg_id: None,
+        client_msg_id: jstr(v, "clientMsgId").or_else(|| jstr(v, "client_msg_id")),
         team_id: team_id.clone(),
-        is_direct_message: channel_id.starts_with('D'),
+        is_direct_message,
         channel_id: channel_id.clone(),
         user_id: user_id.clone(),
-        bot_id: None,
-        app_id: None,
+        bot_id: jstr(v, "botId").or_else(|| jstr(v, "bot_id")),
+        app_id: jstr(v, "appId").or_else(|| jstr(v, "app_id")),
         thread_ts,
         message_ts: message_ts.clone(),
         reply_broadcast: false,
-        text: jstr(v, "text").unwrap_or_default(),
+        text: stripped_text,
         requested_runtime_mode: None,
     };
     let outcome = deps
@@ -1653,11 +1758,17 @@ async fn process_managed_slack_frame(
         .admit_event(ev.clone(), now_ms())
         .map_err(|e| e.to_string())?;
     let SlackIngestOutcome::Accepted(acc) = outcome else {
-        return if matches!(outcome, SlackIngestOutcome::RejectedStaleLease { .. }) {
-            Err("stale slack lease".into())
-        } else {
-            Ok(())
-        };
+        return handle_managed_slack_non_accepted(
+            deps,
+            &cid,
+            &team_id,
+            &channel_id,
+            &user_id,
+            lease_seq,
+            is_slash_command,
+            &ev,
+            outcome,
+        );
     };
     let mut inb = extract_slack_attachments(v);
     if inb.refs.is_empty()
@@ -1685,7 +1796,71 @@ async fn process_managed_slack_frame(
             });
         }
     }
-    let text = append_failure_notices(acc.text.clone(), &inb.pre_rejected, BLOB_THRESHOLD_BYTES);
+    let (base_conv_key, mut addr) = slack_conversation_key_and_address(&ev, acc.linked);
+    if is_slash_command {
+        addr.thread_ts = None;
+    }
+    let dm_scope_key = (
+        cid.clone(),
+        channel_id.clone(),
+        if acc.linked {
+            "linked".to_owned()
+        } else {
+            format!("unlinked:{user_id}")
+        },
+    );
+    let (conv_key, body_text, update_dm_epoch) = if let Some(prompt) =
+        parse_new_conversation_command(&acc.text)
+    {
+        let token = short_hash(&[ev.event_id.as_deref().unwrap_or(&ev.message_ts)]);
+        let fresh_key = format!("{base_conv_key}:new:{token}");
+        if prompt.is_empty() && inb.refs.is_empty() && inb.pre_rejected.is_empty() {
+            let ack_text = if ev.is_direct_message {
+                "Started a new conversation. Send your next message to continue."
+            } else {
+                "Started a new conversation. Mention me or run `/new <prompt>` to start a thread."
+            };
+            let notice_key = format!("new:{}:{}:{}", ev.team_id, ev.channel_id, ev.message_ts);
+            deps.slack
+                .enqueue_reply(
+                    &cid,
+                    &deps.holder_id,
+                    lease_seq,
+                    notice_key,
+                    addr,
+                    ack_text.to_owned(),
+                    now_ms(),
+                )
+                .map_err(|e| e.to_string())?;
+            if ev.is_direct_message {
+                deps.managed_slack_dm_epochs
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(dm_scope_key, fresh_key);
+            }
+            deps.managed_outbox_notify.notify_one();
+            let _ = deps.slack.commit_admitted(&acc.dedup_keys, now_ms());
+            return Ok(());
+        }
+        (fresh_key, prompt.to_owned(), ev.is_direct_message)
+    } else {
+        if acc.text.trim().is_empty() && inb.refs.is_empty() && inb.pre_rejected.is_empty() {
+            tracing::info!(connection_id = %cid, team_id = %team_id, channel_id = %channel_id, "managed slack inbound ignored: empty message");
+            return Ok(());
+        }
+        let active_key = if ev.is_direct_message {
+            deps.managed_slack_dm_epochs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&dm_scope_key)
+                .cloned()
+                .unwrap_or(base_conv_key)
+        } else {
+            base_conv_key
+        };
+        (active_key, acc.text.clone(), false)
+    };
+    let text = append_failure_notices(body_text, &inb.pre_rejected, BLOB_THRESHOLD_BYTES);
     let auth_header_value = if inb.refs.is_empty() {
         None
     } else {
@@ -1695,12 +1870,11 @@ async fn process_managed_slack_frame(
             .flatten()
             .map(|b| b.bot_token)
     };
-    let (conv_key, addr) = slack_conversation_key_and_address(&ev, acc.linked);
-    let (suggested_tid, _, _) = build_slack_thread_spec(&cid, &conv_key, acc.linked, &acc.text);
+    let (suggested_tid, _, _) = build_slack_thread_spec(&cid, &conv_key, acc.linked, &text);
     let msg = UnifiedInboundMessage {
         platform: ChannelPlatform::Slack,
         connection_id: cid.clone(),
-        conversation_key: conv_key,
+        conversation_key: conv_key.clone(),
         existing_thread_id: None,
         suggested_thread_id: suggested_tid.as_str().to_owned(),
         input_source: acc.input_source.clone(),
@@ -1714,6 +1888,12 @@ async fn process_managed_slack_frame(
         auth_header_value,
     };
     let tid = sink.deliver_inbound(msg).await?;
+    if update_dm_epoch {
+        deps.managed_slack_dm_epochs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(dm_scope_key, conv_key);
+    }
     deps.managed_slack_convs
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -1724,6 +1904,69 @@ async fn process_managed_slack_frame(
             notified_seq: 0,
         });
     let _ = deps.slack.commit_admitted(&acc.dedup_keys, now_ms());
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)] // discipline-allow: suppression-reason explicit structured context for managed Slack non-accepted outcomes
+fn handle_managed_slack_non_accepted(
+    deps: &RuntimeDeps,
+    cid: &str,
+    team_id: &str,
+    channel_id: &str,
+    user_id: &str,
+    lease_seq: u64,
+    is_slash_command: bool,
+    ev: &SlackInboundEvent,
+    outcome: SlackIngestOutcome,
+) -> Result<(), String> {
+    match &outcome {
+        SlackIngestOutcome::RejectedStaleLease { error } => {
+            tracing::warn!(connection_id = %cid, team_id = %team_id, %error, "managed slack inbound rejected: stale lease");
+            return Err("stale slack lease".into());
+        }
+        SlackIngestOutcome::AccountLinked {
+            goat_account_id,
+            slack_user_id,
+            ..
+        } => {
+            tracing::info!(connection_id = %cid, team_id = %team_id, slack_user_id = %slack_user_id, goat_account_id = %goat_account_id, "managed slack account linked via DM code");
+        }
+        SlackIngestOutcome::LinkCodeRejected { .. } => {
+            tracing::warn!(connection_id = %cid, team_id = %team_id, channel_id = %channel_id, user_id = %user_id, "managed slack link code rejected");
+        }
+        SlackIngestOutcome::Denied { reason } => {
+            tracing::warn!(connection_id = %cid, team_id = %team_id, channel_id = %channel_id, user_id = %user_id, ?reason, "managed slack inbound denied");
+        }
+        SlackIngestOutcome::Duplicate { matched_by } => {
+            tracing::info!(connection_id = %cid, team_id = %team_id, channel_id = %channel_id, ?matched_by, "managed slack inbound ignored: duplicate");
+            return Ok(());
+        }
+        SlackIngestOutcome::OwnMessage => {
+            tracing::info!(connection_id = %cid, team_id = %team_id, channel_id = %channel_id, user_id = %user_id, "managed slack inbound ignored: own or bot message");
+            return Ok(());
+        }
+        SlackIngestOutcome::Accepted(_) => return Ok(()),
+    }
+    if let Some((mut addr, txt)) = inbound_auth_notice(&outcome, ev, &deps.slack_agent, cid) {
+        if is_slash_command {
+            addr.thread_ts = None;
+        }
+        let notice_key = format!("notice:{}:{}:{}", ev.team_id, ev.channel_id, ev.message_ts);
+        if let Err(err) = deps.slack.enqueue_reply(
+            cid,
+            &deps.holder_id,
+            lease_seq,
+            notice_key,
+            addr,
+            txt.to_owned(),
+            now_ms(),
+        ) {
+            clear_inbound_auth_notice_cooldown(&outcome, ev, &deps.slack_agent, cid);
+            tracing::warn!(connection_id = %cid, team_id = %team_id, error = %err, "failed to enqueue managed slack auth notice");
+            return Err(err.to_string());
+        }
+        deps.managed_outbox_notify.notify_one();
+    }
     Ok(())
 }
 
