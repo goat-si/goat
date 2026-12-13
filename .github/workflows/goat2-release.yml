@@ -1868,6 +1868,9 @@ else:
           if [ -n "${PROMOTED_NIGHTLY_TAG:-}" ]; then
             assemble_args+=(--promoted-from-tag "$PROMOTED_NIGHTLY_TAG")
           fi
+          if [ "$CHANNEL" = "stable" ] && [ "${STAGE:-stable}" = "rc" ]; then
+            assemble_args+=(--stage rc)
+          fi
           pub_key_file=""
           if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
             pub_key_file="$RUNNER_TEMP/release-public-key.pem"

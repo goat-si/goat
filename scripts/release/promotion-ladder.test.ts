@@ -514,6 +514,8 @@ NodeTest.test("promotion and rollback workflows enforce pinned actions, workflow
     "goat2-promote.yml must check GOAT2_STABLE_HOLD before minting the write-scoped App token",
   );
   NodeAssert.match(releaseYml, /stage:/, "goat2-release.yml must expose workflow_dispatch stage input (stable|rc)");
+  NodeAssert.match(releaseYml, /assemble_args\+=\(--stage rc\)/, "goat2-release.yml assemble must pass --stage rc so RC latest.json is signed with channel rc");
+  NodeAssert.match(releaseYml, /publish_args\+=\(--stage rc\)/, "goat2-release.yml publish must pass --stage rc");
 
   // goat2-release.yml must check GOAT2_STABLE_HOLD fail-closed (case-insensitive) and never accept Hotfix-Override from git tag trailers.
   NodeAssert.doesNotMatch(releaseYml, /Hotfix-Override:/, "hotfix override must never come from a git tag trailer");
