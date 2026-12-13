@@ -68,7 +68,10 @@ pub(crate) fn phone_call_action(method: PhoneMethod) -> Option<AgentCursorAction
         PhoneMethod::PhoneType | PhoneMethod::PhonePress | PhoneMethod::PhonePressKey => {
             Some(AgentCursorAction::Typing)
         }
-        PhoneMethod::PhoneSwipe => Some(AgentCursorAction::Swiping),
+        PhoneMethod::PhoneSwipe
+        | PhoneMethod::PhoneScrollUntilVisible
+        | PhoneMethod::PhonePinch
+        | PhoneMethod::PhoneRotate => Some(AgentCursorAction::Swiping),
         PhoneMethod::PhoneOpenApp => Some(AgentCursorAction::Navigating),
         PhoneMethod::PhoneBind
         | PhoneMethod::PhoneDescribe

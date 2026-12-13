@@ -20,10 +20,12 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use goat2_phone::GRACEFUL_SHUTDOWN_GRACE;
 use goat2_phone::provision::{dev_bin_override_from_env, dev_dex_override_from_env};
 use goat2_phone::{
-    ProvisionError, ProvisionRequest, SidecarFailure, SidecarFailureKind, TargetPlatform,
-    provision_sidecar,
+    ProvisionError, ProvisionRequest, SidecarFailure, SidecarFailureKind, StderrRingBuffer,
+    TargetPlatform, provision_sidecar,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Child;
@@ -33,8 +35,8 @@ use super::PhysicalIosError;
 
 /// Wait for the daemon's readiness line after spawn.
 pub(crate) const DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(10);
-/// Bounded wait for the daemon to exit after a kill.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// Bounded wait for the daemon to exit after force-kill (`SIGKILL`).
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
 /// Idle window during which recent `screen.phone()` activity protects a shared daemon from
 /// `PhysicalIosService` idle reclamation.
 const SHARED_IDLE_GRACE: Duration = Duration::from_secs(300);
@@ -152,9 +154,39 @@ struct Running {
     tree: goat2_engine_api::spawn_guard::ProcessTree,
     endpoint: DaemonWsEndpoint,
     drain: tokio::task::JoinHandle<()>,
+    stderr_drain: Option<tokio::task::JoinHandle<()>>,
     /// Records the daemon's process group in host.json while it runs: its stdin is null, so if the
     /// host is SIGKILLed before it ends the daemon, the app or the next host start must (A9).
     _group: Option<goat2_engine_api::owned_groups::OwnedGroup>,
+}
+
+/// Sends `SIGTERM` to the daemon's process group on Unix so it can release CoreDevice/USB
+/// sessions cleanly before [`end_tree`] escalates to `SIGKILL`.
+#[cfg(unix)]
+fn send_sigterm_tree(child: &Child) {
+    if let Some(pgid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok())
+        && pgid > 1
+    {
+        // SAFETY: signals only the process group led by our unreaped child (`process_group(0)`).
+        unsafe {
+            libc::killpg(pgid, libc::SIGTERM);
+        }
+    }
+}
+
+fn spawn_daemon_stderr_drain(
+    mut stderr: tokio::process::ChildStderr,
+    ring: StderrRingBuffer,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut buf = [0u8; 4096];
+        loop {
+            match stderr.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => ring.push(&buf[..n]),
+            }
+        }
+    })
 }
 
 /// Ends everything the daemon started, not only the daemon: the Windows job, and on Unix its
@@ -194,6 +226,8 @@ pub struct NativeDaemon {
     shared: std::sync::atomic::AtomicBool,
     /// Shared privacy curtain gate unifying `PhysicalIosService` and `Goat2PhoneEngine`.
     privacy_curtain: std::sync::Arc<goat2_phone::PrivacyCurtainGate>,
+    /// Bounded `32 KiB` `stderr` ring buffer capturing actionable daemon crash diagnostics.
+    stderr_ring: StderrRingBuffer,
     config: DaemonConfig,
     run_dir: PathBuf,
     socket_path: PathBuf,
@@ -246,6 +280,7 @@ impl NativeDaemon {
             generation: std::sync::atomic::AtomicU64::new(0),
             shared: std::sync::atomic::AtomicBool::new(false),
             privacy_curtain: std::sync::Arc::new(goat2_phone::PrivacyCurtainGate::new()),
+            stderr_ring: StderrRingBuffer::new(),
             run_dir,
             config,
             state: Mutex::new(DaemonState::default()),
@@ -276,6 +311,11 @@ impl NativeDaemon {
         &self.socket_path
     }
 
+    /// Returns the bounded `32 KiB` `stderr` tail captured from the supervised daemon.
+    pub fn last_stderr_tail(&self) -> String {
+        self.stderr_ring.snapshot()
+    }
+
     /// The running daemon's endpoint, without starting one.
     pub(crate) async fn current(&self) -> Option<DaemonWsEndpoint> {
         let mut st = self.state.lock().await;
@@ -289,6 +329,9 @@ impl NativeDaemon {
         if let Some(dead) = st.running.take() {
             end_tree(&dead.child, &dead.tree);
             dead.drain.abort();
+            if let Some(sd) = dead.stderr_drain {
+                sd.abort();
+            }
             self.remove_runtime_files();
         }
         None
@@ -307,6 +350,9 @@ impl NativeDaemon {
             if let Some(dead) = st.running.take() {
                 end_tree(&dead.child, &dead.tree);
                 dead.drain.abort();
+                if let Some(sd) = dead.stderr_drain {
+                    sd.abort();
+                }
             }
             self.remove_runtime_files();
         }
@@ -386,11 +432,29 @@ impl NativeDaemon {
     }
 
     async fn kill(mut r: Running) {
-        // agent-iphone ignores SIGINT/SIGTERM (observed on alpha.2): kill and reap, bounded.
+        // Graceful SIGTERM (1.5s grace) before escalating to SIGKILL + process-tree teardown.
+        #[cfg(unix)]
+        {
+            send_sigterm_tree(&r.child);
+            if tokio::time::timeout(GRACEFUL_SHUTDOWN_GRACE, r.child.wait())
+                .await
+                .is_ok()
+            {
+                r.tree.close();
+                r.drain.abort();
+                if let Some(sd) = r.stderr_drain {
+                    sd.abort();
+                }
+                return;
+            }
+        }
         end_tree(&r.child, &r.tree);
         let _ = r.child.start_kill();
         let _ = tokio::time::timeout(SHUTDOWN_GRACE, r.child.wait()).await;
         r.drain.abort();
+        if let Some(sd) = r.stderr_drain {
+            sd.abort();
+        }
     }
 
     /// Stops the daemon for good (later calls fail with `SidecarUnavailable`).
@@ -498,7 +562,7 @@ impl NativeDaemon {
         let mut cmd = tokio::process::Command::from(std_cmd);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
@@ -512,6 +576,10 @@ impl NativeDaemon {
                     "failed to start agent-iphone",
                 )
             })?;
+        let stderr_drain = child
+            .stderr
+            .take()
+            .map(|stderr| spawn_daemon_stderr_drain(stderr, self.stderr_ring.clone()));
         // On record before it is used; if it cannot be, it does not run (A9).
         let ready = match goat2_engine_api::owned_groups::register_child(&child) {
             Ok(group) => self
@@ -528,12 +596,24 @@ impl NativeDaemon {
                 tree,
                 endpoint,
                 drain,
+                stderr_drain,
                 _group: group,
             }),
             Err(err) => {
                 end_tree(&child, &tree);
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await;
+                if let Some(sd) = stderr_drain {
+                    let _ = tokio::time::timeout(Duration::from_millis(100), sd).await;
+                }
+                let tail = self.stderr_ring.snapshot();
+                if !tail.trim().is_empty() {
+                    tracing::warn!(
+                        target: "goat2_host_device::physical_ios::native_daemon",
+                        stderr_tail = %tail.trim(),
+                        "agent-iphone daemon failed before ready"
+                    );
+                }
                 self.remove_runtime_files();
                 Err(err)
             }
@@ -635,6 +715,9 @@ impl Drop for NativeDaemon {
             end_tree(&r.child, &r.tree);
             let _ = r.child.start_kill();
             r.drain.abort();
+            if let Some(sd) = r.stderr_drain {
+                sd.abort();
+            }
             // Reap off the dropping thread when a runtime exists; kill_on_drop covers the rest.
             if !matches!(r.child.try_wait(), Ok(Some(_)))
                 && let Ok(handle) = tokio::runtime::Handle::try_current()
@@ -754,3 +837,7 @@ fn verify_socket(path: &Path) -> Result<(), PhysicalIosError> {
     let _ = meta;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "native_daemon_lifecycle_tests.rs"]
+mod lifecycle_tests;

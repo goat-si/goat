@@ -87,6 +87,9 @@ pub(super) fn serialize_phone_error(error: &crate::screen::phone_port::PhoneErro
     if let Some(ms) = error.retry_after_ms() {
         err.insert("retryAfterMs".into(), json!(ms));
     }
+    if !error.candidates().is_empty() {
+        err.insert("candidates".into(), json!(error.candidates()));
+    }
     json!({"error": Value::Object(err)})
 }
 

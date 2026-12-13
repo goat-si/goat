@@ -1,9 +1,11 @@
 //! Layer-2 GOAT 2 phone automation sidecar client, SHA-256 provisioner, and hermetic
 //! in-process guard/mock runtime for the standalone `agent-iphone` sidecar binary.
 //!
-//! Zero private Rust dependencies and zero `unsafe` code.
+//! Zero private Rust dependencies; `unsafe` is forbidden on Unix and strictly scoped to
+//! Win32 `GetNamedPipeServerProcessId` peer verification on Windows.
 
-#![forbid(unsafe_code)]
+#![cfg_attr(not(windows), forbid(unsafe_code))]
+#![cfg_attr(windows, deny(unsafe_code))]
 
 mod adapter;
 mod adapter_helpers;
@@ -13,6 +15,10 @@ mod batch;
 pub mod chunked_typing;
 mod cover;
 mod engine;
+#[cfg(test)]
+mod frontier_regression_tests;
+#[cfg(test)]
+mod frontier_tests;
 mod guards;
 pub mod pin;
 mod protocol;
@@ -43,7 +49,8 @@ mod wait_tests;
 
 pub use adapter::{
     DeviceDiscoveryReport, Goat2PhoneAdapter, Goat2PhoneConfig, Goat2PhoneRuntime,
-    PlatformDiscoveryError, SwipeRequest, select_preferred_device_id,
+    PlatformDiscoveryError, SwipeRequest, command_payload_fingerprint, idempotency_key,
+    select_preferred_device_id,
 };
 pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
@@ -52,8 +59,9 @@ pub use guards::{
     DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES, DEFAULT_SENSITIVE_PHONE_BUNDLES, DenylistPolicyGuard,
     EmergencyStopDeviceError, EmergencyStopReport, InMemorySecretProvider, InMemoryVault,
     NeutralPolicyGuard, PixelGuard, PixelGuardConfig, PrivacyCurtainGate, PrivacyCurtainHold,
-    ResumeToken, SecretScopePolicy, TaintState, TaintTracker, WaitAuthChallenge,
-    WaitAuthController, WaitAuthIssue, WaitAuthRejection, WaitAuthResumed,
+    ResumeToken, SecretScopePolicy, SensitiveSurfaceLeak, TaintState, TaintTracker,
+    WaitAuthChallenge, WaitAuthController, WaitAuthIssue, WaitAuthRejection, WaitAuthResumed,
+    detect_sensitive_surface_leak,
 };
 pub use pin::{
     ANDROID_DEX, ArchiveDescriptor, DARWIN_ARM64, LINUX_ARM64, LINUX_X86_64,
@@ -62,10 +70,13 @@ pub use pin::{
 };
 pub use protocol::{
     ActionEffect, ActionReceipt, BatchActionReceipt, BatchActionRequest, BoundingBox,
-    CommandReceipt, CommandTarget, CommandVerdict, DeviceCapabilities, DeviceDescriptor,
-    DigitizerEdge, DriverCommand, ElementRef, ExecutionJournal, FillSecretMode, LiveInputEvent,
-    LockStateReport, Observation, ObservationMedia, ObserveCapture, ObservedElement, Orientation,
-    PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyContext, PolicyDecision, PolicyGuard,
+    CommandReceipt, CommandTarget, CommandVerdict, DEFAULT_SCROLL_MAX_SWIPES,
+    DEFAULT_SCROLL_MIN_VISIBLE_RATIO, DEFAULT_SCROLL_SPINNER_GRACE_MS, DEFAULT_SCROLL_STEP_RATIO,
+    DeviceCapabilities, DeviceDescriptor, DigitizerEdge, DriverCommand, ElementRef,
+    ExecutionJournal, FillSecretMode, ForegroundProbe, KeyboardSummary, LiveInputEvent,
+    LockStateReport, MAX_SCROLL_SWIPES, Observation, ObservationMedia, ObserveCapture,
+    ObservedElement, Orientation, PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyContext,
+    PolicyDecision, PolicyGuard, ScrollDirection, ScrollMovement, ScrollUntilVisibleOptions,
     SecretAccessScope, SecretAliasMeta, SecretHandle, SecretProvider, SecretValue, SnapshotId,
     SwipeMotion, redact_secure_element_values,
 };
@@ -75,10 +86,17 @@ pub use provision::{
     TargetPlatform, auto_install_enabled_from_env, auto_install_override_from_env, cache_dir_for,
     is_packaged_host, provision_sidecar, provision_sidecar_with_ops,
 };
-pub use refusal::secure_fill_refusal_code;
+pub use refusal::{
+    is_transient_busy_code, recovery_next_step, secure_fill_refusal_code,
+    sensitive_surface_refusal_code, transient_busy_code,
+};
 pub use sidecar::{
-    MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle, SidecarCapabilities, SidecarConfig,
-    SidecarDaemonProvider, SidecarTransport, UdsError, UdsRequest, UdsResponse,
+    GRACEFUL_SHUTDOWN_GRACE, MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle,
+    SIDECAR_STDERR_RING_BYTES, SidecarCapabilities, SidecarConfig, SidecarDaemonProvider,
+    SidecarTransport, StderrRingBuffer, UdsError, UdsRequest, UdsResponse,
+    WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_ALREADY_EXISTS, WIN32_ERROR_FILE_NOT_FOUND,
+    WIN32_ERROR_PIPE_BUSY, WINDOWS_PIPE_PREFIX, classify_windows_pipe_error,
+    derive_windows_pipe_name, is_windows_pipe_busy,
 };
 pub use sidecar_failure::{SidecarFailure, SidecarFailureKind};
 pub use wait::{wait_stable_receipt_is_clear, wait_stable_receipt_is_curtained};

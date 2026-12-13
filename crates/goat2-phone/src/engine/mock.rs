@@ -303,6 +303,7 @@ impl PhoneDriver for MockPhoneDriver {
             masked_regions: Vec::new(),
             viewport_width,
             viewport_height,
+            keyboard_summary: None,
             elements,
         })
     }

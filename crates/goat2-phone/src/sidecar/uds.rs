@@ -231,7 +231,17 @@ pub(super) async fn uds_roundtrip(
     .map_err(|_| PhoneError::Transport("UDS sidecar request timed out".to_owned()))?
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(super) async fn uds_roundtrip(
+    socket_path: &Path,
+    request: &UdsRequest,
+    timeout: Duration,
+    expected_peer: Option<UdsPeerIdentity>,
+) -> Result<(UdsResponse, UdsPeerIdentity), PhoneError> {
+    super::winpipe::winpipe_roundtrip(socket_path, request, timeout, expected_peer).await
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(super) async fn uds_roundtrip(
     _socket_path: &Path,
     _request: &UdsRequest,
@@ -239,7 +249,7 @@ pub(super) async fn uds_roundtrip(
     _expected_peer: Option<UdsPeerIdentity>,
 ) -> Result<(UdsResponse, UdsPeerIdentity), PhoneError> {
     Err(PhoneError::Unimplemented(
-        "UDS sidecar transport requires a Unix host".to_owned(),
+        "sidecar IPC transport requires Unix or Windows".to_owned(),
     ))
 }
 
@@ -262,8 +272,24 @@ pub(super) fn map_uds_error(err: Option<super::UdsError>) -> PhoneError {
         | "missing_control_epoch"
         | "privacy_curtain_active"
         | "wait_auth_pending" => PhoneError::ControlLocked(err.message),
-        "policy_denied" | "blocked_bundle" => PhoneError::PolicyDenied {
+        "policy_denied"
+        | "blocked_bundle"
+        | "hard_denied_app"
+        | "operation_id_conflict"
+        | "ambiguous_selector"
+        | "no_focused_field"
+        | "sensitive_window_visible"
+        | "recents_sensitive_preview"
+        | "sensitive_notification_shade"
+        | "secure_overlay_detected"
+        | "surface_metadata_invalid" => PhoneError::PolicyDenied {
             code: err.code,
+            reason: err.message,
+        },
+        code if crate::refusal::transient_busy_code(code).is_some() => PhoneError::Busy {
+            code: crate::refusal::transient_busy_code(code)
+                .unwrap_or("device_busy")
+                .to_owned(),
             reason: err.message,
         },
         "launch_rejected" => PhoneError::PolicyDenied {
@@ -419,10 +445,18 @@ pub(super) async fn wait_for_sidecar_ready(
             Err(SidecarFailure::new(Launch, &detail).into_phone_error())
         }
         Ok(Ok(_)) => {
-            if std::fs::symlink_metadata(socket_path).is_ok() {
+            #[cfg(windows)]
+            {
+                let _ = socket_path;
                 Ok(())
-            } else {
-                Err(SidecarFailure::new(Launch, "ready_without_socket").into_phone_error())
+            }
+            #[cfg(not(windows))]
+            {
+                if std::fs::symlink_metadata(socket_path).is_ok() {
+                    Ok(())
+                } else {
+                    Err(SidecarFailure::new(Launch, "ready_without_socket").into_phone_error())
+                }
             }
         }
         Ok(Err(_)) => Err(SidecarFailure::new(Launch, "readiness_read_failed").into_phone_error()),

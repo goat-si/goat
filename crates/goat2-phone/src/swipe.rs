@@ -29,6 +29,9 @@ pub(crate) struct CachedObservationGuard {
     /// The snapshot's elements for the `target_covered` recheck; `None` when the tree was
     /// partial or unreadable.
     pub cover_elements: Option<Arc<Vec<CoverElement>>>,
+    /// True only when this observation passed host multi-surface leak screening
+    /// (`detect_sensitive_surface_leak`) with no sensitive secondary surfaces present.
+    pub surface_screened: bool,
 }
 
 /// Returns `true` when the closed line segment `(x0, y0) -> (x1, y1)` intersects `b`
@@ -108,6 +111,7 @@ pub(crate) fn parse_cached_observation(receipt: &CommandReceipt) -> CachedObserv
         orientation,
         os_version,
         cover_elements: parse_cover_elements(&receipt.detail).map(Arc::new),
+        surface_screened: false,
     }
 }
 
@@ -273,6 +277,9 @@ pub(crate) fn apply_cached_observation_to_describe(
 pub(crate) fn swipe_error_code(err: &PhoneError) -> &'static str {
     match err {
         PhoneError::PolicyDenied { code, .. } => crate::refusal::policy_denied_code(code),
+        PhoneError::Busy { code, .. } => {
+            crate::refusal::transient_busy_code(code).unwrap_or("device_busy")
+        }
         PhoneError::TaintedSession { .. } => "tainted_session",
         PhoneError::ControlLocked(_) => "control_locked",
         PhoneError::StaleControlEpoch { .. } => "stale_control_epoch",

@@ -148,6 +148,44 @@ pub(super) fn parse_optional_snapshot_id(args: &Value) -> Result<Option<Snapshot
     }
 }
 
+pub(super) fn parse_optional_phone_ref_id(
+    args: &Value,
+    keys: &[&str],
+) -> Result<Option<String>, PhoneError> {
+    for key in keys {
+        let Some(candidate) = args.get(*key) else {
+            continue;
+        };
+        if candidate.is_null() {
+            continue;
+        }
+        let raw = if let Some(s) = candidate.as_str() {
+            s
+        } else if let Some(obj) = candidate.as_object() {
+            obj.get("ref")
+                .or_else(|| obj.get("refId"))
+                .or_else(|| obj.get("ref_id"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| invalid_arg("Phone target object must contain ref/refId."))?
+        } else {
+            return Err(invalid_arg(
+                "Phone target refId must be a string or target object.",
+            ));
+        };
+        let trimmed = raw.trim();
+        let valid = trimmed
+            .strip_prefix("@e")
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if !valid {
+            return Err(invalid_arg(
+                "Phone element target ref/refId must match @e<digits>.",
+            ));
+        }
+        return Ok(Some(trimmed.to_owned()));
+    }
+    Ok(None)
+}
+
 pub(super) fn unknown_phone_error(raw: &str) -> PhoneError {
     let token = SafeRefusalCode::parse_or_unknown(raw);
     PhoneError::new(
@@ -174,7 +212,19 @@ fn policy_code(code: &str) -> &str {
         | "secure_field_requires_fill_secret"
         | "control_disabled"
         | "foreground_app_unknown"
-        | "foreground_changed" => code,
+        | "foreground_changed"
+        | "sensitive_window_visible"
+        | "recents_sensitive_preview"
+        | "sensitive_notification_shade"
+        | "secure_overlay_detected"
+        | "operation_id_conflict"
+        | "ambiguous_selector"
+        | "no_focused_field"
+        | "uiautomation_busy"
+        | "accessibility_busy"
+        | "device_busy"
+        | "driver_busy"
+        | "input_busy" => code,
         _ => "policy_denied",
     }
 }
@@ -419,6 +469,77 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "Too little time is left in this cell to wait on the phone; nothing was sent.",
             "Wait in a new cell, which starts with a fresh time budget.",
         ),
+        "uiautomation_busy" | "accessibility_busy" => (
+            "uiautomation_busy",
+            "Phone accessibility service is momentarily busy; nothing was sent.",
+            goat2_phone::recovery_next_step("uiautomation_busy")
+                .unwrap_or("Wait briefly and retry; nothing was sent."),
+        ),
+        "device_busy" | "driver_busy" | "input_busy" => (
+            "device_busy",
+            "Phone input queue is momentarily busy; nothing was sent.",
+            goat2_phone::recovery_next_step("device_busy")
+                .unwrap_or("Wait briefly and retry; nothing was sent."),
+        ),
+        "operation_id_conflict" => (
+            "operation_id_conflict",
+            "This operationId was already used with a different command payload; nothing was sent.",
+            goat2_phone::recovery_next_step("operation_id_conflict")
+                .unwrap_or("Use a fresh operationId for a new command."),
+        ),
+        "ambiguous_selector" => (
+            "ambiguous_selector",
+            "Multiple elements matched the selector; nothing was sent.",
+            goat2_phone::recovery_next_step("ambiguous_selector")
+                .unwrap_or("Inspect the returned candidates or call phone.observe()."),
+        ),
+        "no_focused_field" => (
+            "no_focused_field",
+            "No text field is currently focused on the phone; nothing was sent.",
+            goat2_phone::recovery_next_step("no_focused_field")
+                .unwrap_or("Tap a text input candidate before typing."),
+        ),
+        "sensitive_window_visible" => (
+            "sensitive_window_visible",
+            "A sensitive app is visible in multi-window or split-screen mode; nothing was sent.",
+            goat2_phone::recovery_next_step("sensitive_window_visible")
+                .unwrap_or("Ask the person to close the sensitive window."),
+        ),
+        "recents_sensitive_preview" => (
+            "recents_sensitive_preview",
+            "Recents or app switcher shows a sensitive app preview; nothing was sent.",
+            goat2_phone::recovery_next_step("recents_sensitive_preview")
+                .unwrap_or("Ask the person to switch to an allowed app."),
+        ),
+        "sensitive_notification_shade" | "secure_overlay_detected" => (
+            if raw_code == "secure_overlay_detected" {
+                "secure_overlay_detected"
+            } else {
+                "sensitive_notification_shade"
+            },
+            "A sensitive notification shade or secure overlay is active; nothing was sent.",
+            goat2_phone::recovery_next_step(raw_code)
+                .unwrap_or("Ask the person to dismiss the overlay."),
+        ),
+        "surface_metadata_invalid" => (
+            "surface_metadata_invalid",
+            "Phone surface metadata was explicitly unattested or malformed; nothing was sent.",
+            goat2_phone::recovery_next_step("surface_metadata_invalid")
+                .unwrap_or("Call phone.observe() to re-verify the screen state."),
+        ),
+        "coord_space_uncalibrated" => (
+            "coord_space_uncalibrated",
+            "Screenshot coordinate space is not calibrated yet; nothing was sent.",
+            goat2_phone::recovery_next_step("coord_space_uncalibrated").unwrap_or(
+                "Call phone.observe({ screenshot: true }) before using coordSpace='screenshot'.",
+            ),
+        ),
+        "scroll_not_found" => (
+            "scroll_not_found",
+            "The requested target did not become visible within the scroll limit.",
+            goat2_phone::recovery_next_step("scroll_not_found")
+                .unwrap_or("Call phone.observe() to inspect the current screen."),
+        ),
         _ => (
             "phone_refused",
             "Phone command was refused before sending.",
@@ -631,6 +752,9 @@ pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> P
         AdapterError::PolicyDenied { code, .. } => {
             goat2_phone::secure_fill_refusal_code(code).unwrap_or_else(|| policy_code(code))
         }
+        AdapterError::Busy { code, .. } => {
+            goat2_phone::transient_busy_code(code).unwrap_or("device_busy")
+        }
         AdapterError::SecretScopeMismatch { .. } => "secret_scope_mismatch",
         AdapterError::DeviceNotFound(_) => "device_not_found",
         AdapterError::InvalidArgument(_) => "invalid_argument",
@@ -656,233 +780,5 @@ pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> P
 }
 
 #[cfg(test)]
-mod bind_error_tests {
-    use super::*;
-
-    #[test]
-    fn bind_transport_error_is_not_sent_while_shared_map_adapter_error_remains_unknown() {
-        let err = AdapterError::Transport("broken pipe".into());
-
-        let bind = map_bind_adapter_error(&err);
-        assert_eq!(bind.code(), "phone_unavailable");
-        assert_eq!(bind.effect(), Effect::NotSent);
-
-        // Post-bind input calls (including digitizer touch BEGIN which passes Effect::NotSent as
-        // default_effect) MUST still classify transport errors as Effect::Unknown.
-        let post_bind = map_adapter_error(&err, Effect::NotSent);
-        assert_eq!(post_bind.code(), "unknown_outcome");
-        assert_eq!(post_bind.effect(), Effect::Unknown);
-    }
-
-    /// #5820: the Ubuntu 22.04 loader failure reached bind as `unknown_outcome` /
-    /// `possibleCommit: true` with "observe again". Bind now refuses unsent with the reason,
-    /// while an input call that hits a transport error stays uncertain.
-    #[test]
-    fn bind_sidecar_abi_failure_is_a_specific_unsent_refusal_and_inputs_stay_uncertain() {
-        let failure = goat2_phone::SidecarFailure::new(
-            goat2_phone::SidecarFailureKind::HostAbi,
-            "glibc_2_39_required",
-        );
-        let err = failure.into_phone_error();
-
-        let bind = map_bind_adapter_error(&err);
-        assert_eq!(bind.code(), "phone_unavailable");
-        assert_eq!(bind.effect(), Effect::NotSent);
-        assert!(bind.nothing_sent());
-        assert_eq!(
-            bind.raw_code().map(SafeRefusalCode::as_str),
-            Some("sidecar_abi_unsupported")
-        );
-        assert_eq!(
-            bind.detail().map(SafeRefusalCode::as_str),
-            Some("glibc_2_39_required")
-        );
-        assert!(bind.message().contains("system libraries"));
-        assert!(
-            !bind.next_step().unwrap_or_default().contains("bserve"),
-            "must not send the agent back into the same failing bind"
-        );
-
-        // The discovery path receives the adapter error as a string.
-        let discovered = map_discovery_error(&err.to_string());
-        assert_eq!(
-            discovered.detail().map(SafeRefusalCode::as_str),
-            Some("glibc_2_39_required")
-        );
-        assert_eq!(discovered.effect(), Effect::NotSent);
-
-        for effect in [Effect::NotSent, Effect::Started, Effect::Unknown] {
-            let input = map_adapter_error(&err, effect);
-            assert_eq!(input.code(), "unknown_outcome");
-            assert_eq!(input.effect(), Effect::Unknown);
-            assert!(input.may_have_landed());
-        }
-    }
-
-    #[test]
-    fn bind_provision_and_launch_failures_name_their_step() {
-        use goat2_phone::{ProvisionError, SidecarFailureKind::Launch};
-        let download: AdapterError =
-            ProvisionError::DownloadFailed("curl: (6) Could not resolve host".into()).into();
-        let bind = map_bind_adapter_error(&download);
-        assert_eq!(bind.effect(), Effect::NotSent);
-        assert_eq!(
-            bind.raw_code().map(SafeRefusalCode::as_str),
-            Some("sidecar_provision_failed")
-        );
-        assert_eq!(
-            bind.detail().map(SafeRefusalCode::as_str),
-            Some("download_failed")
-        );
-        assert!(!bind.message().contains("curl"));
-
-        let launch = goat2_phone::SidecarFailure::new(Launch, "exit_status_101").into_phone_error();
-        let bind = map_bind_adapter_error(&launch);
-        assert_eq!(
-            bind.raw_code().map(SafeRefusalCode::as_str),
-            Some("sidecar_launch_failed")
-        );
-        assert_eq!(
-            bind.detail().map(SafeRefusalCode::as_str),
-            Some("exit_status_101")
-        );
-    }
-}
-
-#[cfg(test)]
-mod phone_guard_tests {
-    use super::*;
-
-    fn denied(code: &str) -> AdapterError {
-        AdapterError::PolicyDenied {
-            code: code.into(),
-            reason: "private reason".into(),
-        }
-    }
-
-    fn receipt(code: &str, detail: Value) -> CommandReceipt {
-        CommandReceipt {
-            verdict: CommandVerdict::Refused,
-            effect: ActionEffect::NotSent,
-            snapshot_id: None,
-            error_code: Some(code.into()),
-            nothing_sent: true,
-            detail,
-        }
-    }
-
-    #[test]
-    fn known_policy_refusals_have_fixed_human_or_recovery_steps() {
-        for (code, step) in [
-            ("hard_denied_app", "person"),
-            ("foreground_app_unknown", "phone.observe()"),
-            ("control_disabled", "phone.claimControl()"),
-            ("secure_screen_detected", "person"),
-            ("foreground_changed", "phone.observe()"),
-        ] {
-            let detail = json!({"code":code, "reason":"private reason"});
-            for err in [
-                map_adapter_error(&denied(code), Effect::NotSent),
-                map_receipt(receipt(code, detail.clone()), true).unwrap_err(),
-                map_receipt(receipt("policy_denied", detail), true).unwrap_err(),
-            ] {
-                assert_eq!(err.code(), code);
-                assert_eq!(err.raw_code().map(SafeRefusalCode::as_str), Some(code));
-                assert!(err.nothing_sent());
-                assert!(err.next_step().unwrap().contains(step));
-                assert!(!format!("{err:?}").contains("private"));
-            }
-        }
-    }
-
-    #[test]
-    fn unrecognized_policy_details_do_not_select_recovery_or_leak() {
-        for err in [
-            map_adapter_error(&denied("private_token"), Effect::NotSent),
-            map_receipt(
-                receipt("policy_denied", json!({"code":"private_token"})),
-                true,
-            )
-            .unwrap_err(),
-            map_receipt(
-                receipt("policy_denied", json!({"code":"stale_reference"})),
-                true,
-            )
-            .unwrap_err(),
-        ] {
-            assert_eq!(err.code(), "policy_denied");
-            assert!(err.next_step().unwrap().contains("person"));
-            assert!(!format!("{err:?}").contains("private"));
-        }
-    }
-
-    #[test]
-    fn uncertain_input_never_uses_unsent_recovery() {
-        let mut uncertain = receipt("hard_denied_app", Value::Null);
-        uncertain.effect = ActionEffect::Unknown;
-        uncertain.nothing_sent = false;
-        for err in [
-            map_adapter_error(&denied("hard_denied_app"), Effect::Unknown),
-            map_receipt(uncertain, true).unwrap_err(),
-        ] {
-            assert_eq!(err.effect(), Effect::Unknown);
-            assert!(!err.nothing_sent());
-            assert!(!err.message().contains("nothing was sent"));
-            let step = err.next_step().unwrap();
-            assert!(step.contains("new cell") && step.contains("Do not repeat"));
-        }
-    }
-
-    #[tokio::test]
-    async fn blocked_open_app_stops_batch_with_structured_next_step() {
-        use crate::screen::phone_port::{AllowAllPhonePolicy, AppLimits};
-        let driver = Arc::new(goat2_phone::MockPhoneDriver::default());
-        driver.set_locked(false);
-        let adapter = Arc::new(Goat2PhoneAdapter::default());
-        let device_id = driver.descriptor().device_id;
-        adapter
-            .register_device_driver(driver.descriptor(), driver)
-            .await;
-        let lease = adapter
-            .claim_control(&device_id, "policy-test")
-            .await
-            .unwrap();
-        let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
-        let ctx = PhoneCallCtx {
-            thread: ThreadId::new("policy-test"),
-            run_id: goat2_contracts::RunId::new("policy-test"),
-            turn_id: "turn".into(),
-            cell_id: "cell".into(),
-            call_id: 1,
-            binding: Some(PhoneBinding {
-                device_id,
-                control_epoch: Some(lease.control_epoch),
-                host: None,
-            }),
-            target_ref: None,
-            limits: AppLimits::default(),
-            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-            secret_requests: None,
-            cursor_batch_hook: None,
-        };
-        let reply = engine
-            .call(
-                ctx,
-                PhoneMethod::PhoneBatch,
-                json!({"steps":[
-                    {"method":"open_app","args":{"bundleId":"com.vivarepublica.cash"}},
-                    {"method":"observe"}
-                ]}),
-            )
-            .await
-            .unwrap();
-        assert_eq!(reply.effect, Effect::NotSent);
-        assert_eq!(reply.value["haltedAtStep"], 0);
-        assert_eq!(reply.value["refusal"]["code"], "hard_denied_app");
-        let next = &reply.value["refusal"]["nextStep"];
-        assert!(next.as_str().unwrap().contains("person"));
-        assert_eq!(*next, reply.value["steps"][0]["nextStep"]);
-        assert_eq!(reply.value["steps"].as_array().unwrap().len(), 1);
-        assert!(!reply.value.to_string().contains("vivarepublica"));
-    }
-}
+#[path = "phone_engine_support_tests.rs"]
+mod tests;

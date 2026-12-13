@@ -19,11 +19,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use crate::guards::{ControlLockDenied, ControlLockLease, ControlLockState, EmergencyStopReport};
 use crate::protocol::{
     ActionEffect, BatchActionReceipt, BatchActionRequest, CommandReceipt, CommandTarget,
-    DeviceDescriptor, LiveInputEvent, LockStateReport, Observation, ObserveCapture, PhoneCommand,
-    PhoneError,
+    DeviceDescriptor, LiveInputEvent, PhoneCommand, PhoneError,
 };
 use crate::provision::{
     ProvisionRequest, TargetPlatform, auto_install_enabled_from_env,
@@ -31,19 +29,28 @@ use crate::provision::{
     provision_sidecar,
 };
 
+mod control_rpc;
+mod ios_handle;
+mod lifecycle;
 mod secret_fill;
 mod uds;
+pub mod winpipe;
+pub use ios_handle::PhysicalIosSidecarHandle;
+pub use lifecycle::{GRACEFUL_SHUTDOWN_GRACE, SIDECAR_STDERR_RING_BYTES, StderrRingBuffer};
+use lifecycle::{graceful_shutdown_child, spawn_stderr_drain};
 pub(crate) use secret_fill::scrub_receipt_secret;
 pub use secret_fill::{PrepareFillSecretResult, SidecarCapabilities};
+pub use winpipe::{
+    WIN32_ERROR_ACCESS_DENIED, WIN32_ERROR_ALREADY_EXISTS, WIN32_ERROR_FILE_NOT_FOUND,
+    WIN32_ERROR_PIPE_BUSY, WINDOWS_PIPE_PREFIX, classify_windows_pipe_error,
+    derive_windows_pipe_name, is_windows_pipe_busy,
+};
 
 pub(crate) use uds::UdsPeerIdentity;
 #[cfg(all(test, unix))]
 pub(crate) use uds::make_uid_scoped_socket_dir_in;
 pub(crate) use uds::{SIDECAR_SOCKET_FILE, make_uid_scoped_socket_dir};
-use uds::{
-    map_fill_uds_error, map_uds_error, phone_err_to_lock_denied, uds_err_to_lock_denied,
-    uds_roundtrip, wait_for_sidecar_ready,
-};
+use uds::{map_fill_uds_error, map_uds_error, uds_roundtrip, wait_for_sidecar_ready};
 
 /// Hard maximum byte size of a single NDJSON UDS RPC line (`8 MiB`).
 pub const MAX_UDS_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -53,9 +60,6 @@ pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Startup readiness timeout waiting for a lazily spawned sidecar to bind its UDS socket.
 pub const SIDECAR_START_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Graceful shutdown wait before force-killing a spawned sidecar child.
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// NDJSON request envelope matching `agent-iphone`'s `uds.rs` wire protocol.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +191,7 @@ struct SpawnedSidecar {
     child: tokio::process::Child,
     socket_path: PathBuf,
     owned_socket_dir: Option<PathBuf>,
+    stderr_drain: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Identity of the live sidecar daemon instance bound to cached capabilities.
@@ -238,6 +243,7 @@ pub struct SidecarTransport {
     next_id: AtomicU64,
     daemon_generation: AtomicU64,
     last_peer_identity: StdMutex<Option<UdsPeerIdentity>>,
+    stderr_ring: StderrRingBuffer,
 }
 
 impl std::fmt::Debug for SidecarTransport {
@@ -258,6 +264,9 @@ impl Drop for SidecarTransport {
         if let Ok(mut guard) = self.spawned.try_lock()
             && let Some(mut s) = guard.take()
         {
+            if let Some(drain) = s.stderr_drain.take() {
+                drain.abort();
+            }
             let _ = s.child.start_kill();
             let _ = s.child.try_wait();
             cleanup_owned_socket(&s.socket_path, s.owned_socket_dir.as_deref());
@@ -292,7 +301,14 @@ impl SidecarTransport {
             next_id: AtomicU64::new(1),
             daemon_generation: AtomicU64::new(1),
             last_peer_identity: StdMutex::new(None),
+            stderr_ring: StderrRingBuffer::new(),
         }
+    }
+
+    /// Returns the bounded `32 KiB` `stderr` tail captured from the latest spawned sidecar
+    /// process for crash diagnostics.
+    pub fn last_stderr_tail(&self) -> String {
+        self.stderr_ring.snapshot()
     }
 
     fn bump_daemon_generation(&self) {
@@ -361,7 +377,8 @@ impl SidecarTransport {
         }
     }
 
-    /// Gracefully stops any lazily spawned `agent-iphone` sidecar child and reaps it cleanly.
+    /// Gracefully stops any lazily spawned `agent-iphone` sidecar child (`SIGTERM` with `1.5s`
+    /// grace before `SIGKILL` on Unix) and reaps it cleanly.
     pub async fn shutdown(&self) {
         self.bump_daemon_generation();
         if let Some(provider) = &self.config.daemon_provider {
@@ -375,8 +392,10 @@ impl SidecarTransport {
         let Some(mut s) = spawned else {
             return;
         };
-        let _ = s.child.start_kill();
-        let _ = tokio::time::timeout(SHUTDOWN_GRACE, s.child.wait()).await;
+        graceful_shutdown_child(&mut s.child).await;
+        if let Some(drain) = s.stderr_drain.take() {
+            drain.abort();
+        }
         cleanup_owned_socket(&s.socket_path, s.owned_socket_dir.as_deref());
     }
 
@@ -460,7 +479,7 @@ impl SidecarTransport {
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
@@ -471,11 +490,26 @@ impl SidecarTransport {
                 .into_phone_error()
         })?;
 
+        let stderr_drain = child
+            .stderr
+            .take()
+            .map(|stderr| spawn_stderr_drain(stderr, self.stderr_ring.clone()));
+
         // Wait for the sidecar to emit its readiness line or bind its UDS socket.
         let ready = wait_for_sidecar_ready(&mut child, &socket_path).await;
         if let Err(err) = ready {
-            let _ = child.start_kill();
-            let _ = tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await;
+            graceful_shutdown_child(&mut child).await;
+            if let Some(drain) = stderr_drain {
+                let _ = tokio::time::timeout(Duration::from_millis(100), drain).await;
+            }
+            let tail = self.stderr_ring.snapshot();
+            if !tail.trim().is_empty() {
+                tracing::warn!(
+                    target: "goat2_phone::sidecar",
+                    stderr_tail = %tail.trim(),
+                    "agent-iphone sidecar exited before ready"
+                );
+            }
             cleanup_owned_socket(&socket_path, owned_socket_dir.as_deref());
             return Err(err);
         }
@@ -485,6 +519,7 @@ impl SidecarTransport {
             child,
             socket_path: socket_path.clone(),
             owned_socket_dir,
+            stderr_drain,
         });
         Ok(socket_path)
     }
@@ -548,7 +583,11 @@ impl SidecarTransport {
             .map(|(resp, _)| resp)
     }
 
-    async fn call_result(&self, method: &str, params: Value) -> Result<Value, PhoneError> {
+    pub(super) async fn call_result(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, PhoneError> {
         self.call_result_mapped(method, params, None, map_uds_error)
             .await
     }
@@ -589,7 +628,7 @@ impl SidecarTransport {
         }
     }
 
-    async fn call_with_fallback(
+    pub(super) async fn call_with_fallback(
         &self,
         primary_method: &str,
         primary_params: Value,
@@ -759,400 +798,6 @@ impl SidecarTransport {
                 .map_err(|e| PhoneError::Transport(format!("invalid live_input response: {e}")))
         }
     }
-
-    pub async fn claim_control(
-        &self,
-        device_id: &str,
-        owner: &str,
-    ) -> Result<ControlLockLease, ControlLockDenied> {
-        let resp = self
-            .call_raw(
-                "claim_control",
-                json!({ "deviceId": device_id, "owner": owner }),
-            )
-            .await
-            .map_err(|e| phone_err_to_lock_denied(device_id, e))?;
-        let val = if resp.ok {
-            resp.result.unwrap_or(Value::Null)
-        } else if resp
-            .error
-            .as_ref()
-            .is_some_and(|e| e.code == "method_not_found")
-        {
-            let fb = self
-                .call_raw(
-                    "control",
-                    json!({ "action": "claim", "deviceId": device_id, "owner": owner }),
-                )
-                .await
-                .map_err(|e| phone_err_to_lock_denied(device_id, e))?;
-            if fb.ok {
-                fb.result.unwrap_or(Value::Null)
-            } else {
-                return Err(uds_err_to_lock_denied(device_id, fb.error));
-            }
-        } else {
-            return Err(uds_err_to_lock_denied(device_id, resp.error));
-        };
-        serde_json::from_value(val).map_err(|_| ControlLockDenied::ReadOnly {
-            device_id: device_id.to_owned(),
-        })
-    }
-
-    pub async fn release_control(
-        &self,
-        device_id: &str,
-        owner: Option<&str>,
-        expected_epoch: Option<u64>,
-    ) -> Result<u64, ControlLockDenied> {
-        if owner.is_some_and(|o| o.trim().is_empty()) {
-            return Err(ControlLockDenied::InvalidOwner);
-        }
-        let mut params = json!({ "action": "release", "deviceId": device_id });
-        if let Some(map) = params.as_object_mut() {
-            if let Some(o) = owner {
-                map.insert("owner".to_owned(), Value::String(o.to_owned()));
-            }
-            if let Some(ep) = expected_epoch {
-                map.insert("controlEpoch".to_owned(), json!(ep));
-            }
-        }
-        let resp = self
-            .call_raw("control", params)
-            .await
-            .map_err(|e| phone_err_to_lock_denied(device_id, e))?;
-        let val = if resp.ok {
-            resp.result.unwrap_or(Value::Null)
-        } else if owner.is_none()
-            && expected_epoch.is_none()
-            && resp.error.as_ref().is_some_and(|e| {
-                matches!(
-                    e.code.as_str(),
-                    "method_not_found" | "unimplemented" | "invalid_argument"
-                )
-            })
-        {
-            // Only unscoped releases (no owner/epoch guard) may fall back to legacy `revoke`;
-            // scoped releases require atomic daemon-side owner/epoch verification and fail closed
-            // rather than risking a TOCTOU revoke of a newer owner's lease.
-            return self
-                .revoke_control(device_id)
-                .await
-                .map_err(|e| phone_err_to_lock_denied(device_id, e));
-        } else {
-            return Err(uds_err_to_lock_denied(device_id, resp.error));
-        };
-        Ok(val
-            .get("controlEpoch")
-            .and_then(Value::as_u64)
-            .or_else(|| val.as_u64())
-            .unwrap_or(0))
-    }
-
-    pub async fn grant_control(
-        &self,
-        device_id: &str,
-        owner: &str,
-    ) -> Result<ControlLockLease, PhoneError> {
-        let val = self
-            .call_with_fallback(
-                "grant_control",
-                json!({ "deviceId": device_id, "owner": owner }),
-                "control",
-                json!({ "action": "grant", "deviceId": device_id, "owner": owner }),
-            )
-            .await?;
-        serde_json::from_value(val)
-            .map_err(|e| PhoneError::Transport(format!("invalid control lease: {e}")))
-    }
-
-    pub async fn revoke_control(&self, device_id: &str) -> Result<u64, PhoneError> {
-        let val = self
-            .call_with_fallback(
-                "revoke_control",
-                json!({ "deviceId": device_id }),
-                "control",
-                json!({ "action": "revoke", "deviceId": device_id }),
-            )
-            .await?;
-        Ok(val
-            .get("controlEpoch")
-            .and_then(Value::as_u64)
-            .or_else(|| val.as_u64())
-            .unwrap_or(0))
-    }
-
-    pub async fn pause(&self, device_id: &str) -> Result<u64, PhoneError> {
-        let val = self
-            .call_result(
-                "control",
-                json!({ "action": "pause", "deviceId": device_id }),
-            )
-            .await?;
-        Ok(val.get("controlEpoch").and_then(Value::as_u64).unwrap_or(0))
-    }
-
-    pub async fn resume(&self, device_id: &str) -> Result<u64, PhoneError> {
-        let val = self
-            .call_result(
-                "control",
-                json!({ "action": "resume", "deviceId": device_id }),
-            )
-            .await?;
-        Ok(val.get("controlEpoch").and_then(Value::as_u64).unwrap_or(0))
-    }
-
-    async fn call_optional(
-        &self,
-        method: &str,
-        params: Value,
-        tolerate_invalid_arg: bool,
-    ) -> Result<bool, PhoneError> {
-        let resp = self.call_raw(method, params).await?;
-        if resp.ok {
-            return Ok(true);
-        }
-        if resp.error.as_ref().is_some_and(|e| {
-            matches!(e.code.as_str(), "method_not_found" | "unimplemented")
-                || (tolerate_invalid_arg && e.code == "invalid_argument")
-        }) {
-            return Ok(false);
-        }
-        Err(map_uds_error(resp.error))
-    }
-
-    pub async fn resume_all(&self) -> Result<bool, PhoneError> {
-        self.call_optional("control", json!({ "action": "resume_all" }), true)
-            .await
-    }
-
-    pub async fn clear_taint(
-        &self,
-        device_id: &str,
-        snapshot_id: &crate::protocol::SnapshotId,
-    ) -> Result<bool, PhoneError> {
-        self.call_optional(
-            "clear_taint",
-            json!({ "deviceId": device_id, "snapshotId": snapshot_id.as_str() }),
-            false,
-        )
-        .await
-    }
-
-    pub async fn lock_state(&self, device_id: &str) -> Result<ControlLockState, PhoneError> {
-        let val = self
-            .call_result(
-                "control",
-                json!({ "action": "status", "deviceId": device_id }),
-            )
-            .await?;
-        serde_json::from_value(val)
-            .map_err(|e| PhoneError::Transport(format!("invalid lock_state: {e}")))
-    }
-
-    pub async fn emergency_stop_device(
-        &self,
-        device_id: &str,
-    ) -> Result<EmergencyStopReport, PhoneError> {
-        let started = std::time::Instant::now();
-        let val = self
-            .call_with_fallback(
-                "emergency_stop_device",
-                json!({ "deviceId": device_id }),
-                "control",
-                json!({ "action": "pause", "deviceId": device_id }),
-            )
-            .await?;
-        if let Ok(report) = serde_json::from_value::<EmergencyStopReport>(val.clone()) {
-            return Ok(report);
-        }
-        Ok(EmergencyStopReport {
-            stopped_devices: val
-                .get("stoppedDevices")
-                .and_then(Value::as_u64)
-                .map(|n| n as usize)
-                .unwrap_or(1),
-            elapsed_ms: val
-                .get("elapsedMs")
-                .and_then(Value::as_u64)
-                .unwrap_or_else(|| started.elapsed().as_millis() as u64),
-            privacy_curtain_active: val
-                .get("privacyCurtainActive")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-            errors: Vec::new(),
-        })
-    }
-
-    pub async fn emergency_stop_all(&self) -> Result<EmergencyStopReport, PhoneError> {
-        let val = self
-            .call_with_fallback("emergency_stop_all", json!({}), "estop", json!({}))
-            .await?;
-        if let Ok(report) = serde_json::from_value::<EmergencyStopReport>(val.clone()) {
-            return Ok(report);
-        }
-        let stopped_devices = val
-            .get("stoppedDevices")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
-        Ok(EmergencyStopReport {
-            stopped_devices,
-            elapsed_ms: val.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0),
-            privacy_curtain_active: val
-                .get("privacyCurtainActive")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
-            errors: Vec::new(),
-        })
-    }
-
-    pub async fn stop_video(&self, device_id: &str) -> Result<bool, PhoneError> {
-        self.call_optional("stop_video", json!({ "deviceId": device_id }), false)
-            .await
-    }
-
-    pub async fn list_displays(&self, device_id: &str) -> Result<Value, PhoneError> {
-        self.call_result("list_displays", json!({ "deviceId": device_id }))
-            .await
-    }
-
-    pub async fn set_display_id(
-        &self,
-        device_id: &str,
-        display_id: u32,
-    ) -> Result<Value, PhoneError> {
-        self.call_result(
-            "set_display_id",
-            json!({ "deviceId": device_id, "displayId": display_id }),
-        )
-        .await
-    }
-}
-
-/// Lightweight sidecar-backed physical iOS helper returned by
-/// [`crate::Goat2PhoneAdapter::physical_ios_driver`] for 100% API compatibility with
-/// `goat2-host-device`'s `NativeRustIosBackend`.
-#[derive(Debug, Clone)]
-pub struct PhysicalIosSidecarHandle {
-    transport: Arc<SidecarTransport>,
-}
-
-impl PhysicalIosSidecarHandle {
-    pub(crate) fn new(transport: Arc<SidecarTransport>) -> Self {
-        Self { transport }
-    }
-
-    /// Requests an observation capture (including optional PNG screenshot) from the sidecar.
-    ///
-    /// The daemon reads `includeImage` and returns the PNG as `screenshotBase64` in the receipt
-    /// detail. Secure element values are always redacted. The PNG is released only from a
-    /// confirmed receipt that explicitly reports `locked: false`, `secureScreenDetected: false`
-    /// and `privacyCurtainActive: false` and lists no secure element (the daemon's own rule);
-    /// anything missing or contradictory drops it.
-    pub async fn observe_capture(
-        &self,
-        device_id: &str,
-        include_screenshot: bool,
-    ) -> Result<ObserveCapture, PhoneError> {
-        let val = self
-            .transport
-            .call_result(
-                "observe",
-                json!({
-                    "deviceId": device_id,
-                    "includeImage": include_screenshot,
-                    "includeScreenshot": include_screenshot,
-                }),
-            )
-            .await?;
-        let receipt: CommandReceipt = serde_json::from_value(val)
-            .map_err(|e| PhoneError::Transport(format!("invalid observe_capture response: {e}")))?;
-        observe_capture_from_receipt(receipt, include_screenshot)
-    }
-
-    /// Best-effort keep-awake trigger (no-op unless sidecar is active).
-    pub fn start_keep_awake(&self, _device_id: &str, _interval: Option<Duration>) {}
-
-    /// Stops keep-awake on the target device via the sidecar when active.
-    pub async fn stop_keep_awake(&self, _device_id: &str) -> Result<(), PhoneError> {
-        Ok(())
-    }
-}
-
-/// Builds an [`ObserveCapture`] from a daemon `observe` receipt (see
-/// [`PhysicalIosSidecarHandle::observe_capture`] for the fail-closed rules).
-pub(crate) fn observe_capture_from_receipt(
-    receipt: CommandReceipt,
-    include_screenshot: bool,
-) -> Result<ObserveCapture, PhoneError> {
-    use base64::Engine as _;
-    if receipt.verdict != crate::protocol::CommandVerdict::Confirmed {
-        return Err(PhoneError::Transport(format!(
-            "observe_capture not confirmed ({})",
-            receipt.error_code.as_deref().unwrap_or("no error code")
-        )));
-    }
-    let mut detail = receipt.detail;
-    let screenshot_b64 = detail
-        .as_object_mut()
-        .and_then(|obj| obj.remove("screenshotBase64"));
-    let flag_false =
-        |detail: &Value, key: &str| detail.get(key).and_then(Value::as_bool) == Some(false);
-    let explicitly_clear =
-        flag_false(&detail, "secureScreenDetected") && flag_false(&detail, "privacyCurtainActive");
-    // Judge the raw element list and password/mask metadata before redaction rewrites anything:
-    // direct capture does not run host pixel redaction, so any secure element, password signal,
-    // masked region, or malformed metadata withholds pixels fail-closed.
-    let elements_malformed = detail
-        .get("elementsMalformed")
-        .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
-    let password_signal_active = detail
-        .get("hasPasswordField")
-        .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
-    let masked_regions_active = detail
-        .get("maskedRegions")
-        .is_some_and(|v| !v.is_null() && !v.as_array().is_some_and(Vec::is_empty));
-    let elements_clear = !elements_malformed
-        && !password_signal_active
-        && !masked_regions_active
-        && detail
-            .get("elements")
-            .and_then(Value::as_array)
-            .is_some_and(|items| {
-                items.iter().all(|item| {
-                    serde_json::from_value::<crate::protocol::ObservedElement>(item.clone())
-                        .is_ok_and(|el| !el.is_secure)
-                })
-            });
-    crate::protocol::redact_secure_element_values(&mut detail);
-    let lock_state = match detail.get("locked").and_then(Value::as_bool) {
-        Some(true) => LockStateReport::Locked,
-        Some(false) => LockStateReport::Unlocked,
-        None => LockStateReport::Unknown,
-    };
-    let mut observation = serde_json::from_value::<Observation>(detail).map_err(|e| {
-        PhoneError::Transport(format!("observe_capture missing observation payload: {e}"))
-    })?;
-    observation.redact_secure_values();
-    let screenshot_png = if include_screenshot
-        && lock_state == LockStateReport::Unlocked
-        && explicitly_clear
-        && elements_clear
-        && !observation.secure_screen_detected
-    {
-        screenshot_b64
-            .as_ref()
-            .and_then(Value::as_str)
-            .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
-            .filter(|png| png.starts_with(b"\x89PNG\r\n\x1a\n"))
-    } else {
-        None
-    };
-    Ok(ObserveCapture {
-        observation,
-        lock_state,
-        screenshot_png,
-    })
 }
 
 fn target_params(target: &CommandTarget) -> Value {

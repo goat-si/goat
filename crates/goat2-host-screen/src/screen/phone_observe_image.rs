@@ -222,11 +222,192 @@ fn reencode_to_fit(bytes: &[u8], limit: usize) -> Option<(Vec<u8>, f64)> {
     None
 }
 
-/// Cuts an observe reply's `elements` to `max_elements`, then drops trailing elements until the
-/// reply, wrapped as the cell wraps it, fits `return_bytes`. Records `totalElements` (before any
-/// cut), `returnedElements` and `elementsTruncated`. Only `elements` shrinks, so lock, secure
-/// and curtain flags always stay. When even an empty list does not fit, the reply is left over
-/// the limit and the cell refuses it `reply_too_large`.
+/// Priority tier for 4-tier bottom-bar-preserving observe element trimming:
+/// - Tier 1: `is_secure` elements and bottom 25% navigation/action bars
+/// - Tier 2: interactive controls (buttons, inputs, links, toggles, tabs, clickable nodes)
+/// - Tier 3: top 15% headers / navigation bars
+/// - Tier 4: remaining body content
+fn observe_element_tier(element: &Value, viewport_height: f64) -> u8 {
+    let is_secure = element
+        .get("isSecure")
+        .or_else(|| element.get("is_secure"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if is_secure {
+        return 1;
+    }
+
+    let role = element
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let enabled = element
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let clickable = element
+        .get("clickable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let center_y = element.get("bounds").and_then(|b| {
+        let y = b.get("y")?.as_f64()?;
+        let h = b.get("height")?.as_f64()?;
+        (y.is_finite() && h.is_finite() && h >= 0.0).then_some(y + h * 0.5)
+    });
+
+    let is_bottom_bar_role = matches!(
+        role.as_str(),
+        "tab_bar" | "tabbar" | "toolbar" | "bottom_bar" | "action_bar"
+    );
+    if is_bottom_bar_role
+        || (viewport_height > 0.0 && center_y.is_some_and(|cy| cy >= viewport_height * 0.75))
+    {
+        return 1;
+    }
+
+    let is_interactive_role = role.contains("button")
+        || role.contains("text_field")
+        || role.contains("textfield")
+        || role.contains("edit_text")
+        || role.contains("edittext")
+        || role.contains("search")
+        || role.contains("link")
+        || role.contains("switch")
+        || role.contains("check")
+        || role.contains("radio")
+        || role.contains("toggle")
+        || role.contains("tab")
+        || role.contains("menu_item")
+        || role.contains("menuitem")
+        || role.contains("slider")
+        || role.contains("spinner")
+        || role.contains("picker")
+        || role.contains("cell")
+        || role.contains("key")
+        || role.contains("input");
+    if enabled && (is_interactive_role || clickable) {
+        return 2;
+    }
+
+    let is_header_role = matches!(
+        role.as_str(),
+        "navigation_bar" | "navigationbar" | "header" | "heading" | "status_bar"
+    );
+    if is_header_role
+        || (viewport_height > 0.0 && center_y.is_some_and(|cy| cy <= viewport_height * 0.15))
+    {
+        return 3;
+    }
+
+    4
+}
+
+fn infer_viewport_height(value: &Value, elements: &[Value]) -> f64 {
+    for key in [
+        "viewportHeight",
+        "viewport_height",
+        "screenHeight",
+        "screen_height",
+    ] {
+        if let Some(h) = value
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|h| h.is_finite() && *h > 0.0)
+        {
+            return h;
+        }
+    }
+    for container in ["viewport", "screenSize", "screen_size", "geometry"] {
+        if let Some(obj) = value.get(container).and_then(Value::as_object) {
+            for key in ["pointHeight", "point_height", "height"] {
+                if let Some(h) = obj
+                    .get(key)
+                    .and_then(Value::as_f64)
+                    .filter(|h| h.is_finite() && *h > 0.0)
+                {
+                    return h;
+                }
+            }
+        }
+    }
+    elements
+        .iter()
+        .filter_map(|el| {
+            let b = el.get("bounds")?;
+            let y = b.get("y")?.as_f64()?;
+            let h = b.get("height")?.as_f64()?;
+            (y.is_finite() && h.is_finite() && h > 0.0).then_some(y + h)
+        })
+        .fold(0.0_f64, f64::max)
+}
+
+/// Normalizes optional sidecar `keyboard_summary` into `keyboardSummary`.
+pub(super) fn normalize_keyboard_summary(value: &mut Value) {
+    if let Some(obj) = value.as_object_mut()
+        && !obj.contains_key("keyboardSummary")
+        && let Some(kb) = obj.remove("keyboard_summary")
+    {
+        obj.insert("keyboardSummary".into(), kb);
+    }
+}
+
+/// Decodes the pixel dimensions `(width, height)` of an encoded PNG/JPEG screenshot without
+/// allocating the full pixel buffer.
+pub(super) fn image_pixel_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+        .filter(|&(w, h)| w > 0 && h > 0)
+}
+
+/// Extracts logical `(width, height)` viewport dimensions from an observe JSON payload, if present.
+pub(super) fn extract_logical_viewport(value: &Value) -> Option<(f64, f64)> {
+    let pair = |w: Option<f64>, h: Option<f64>| -> Option<(f64, f64)> {
+        let (w, h) = (w?, h?);
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+    };
+    for (wk, hk) in [
+        ("viewportWidth", "viewportHeight"),
+        ("viewport_width", "viewport_height"),
+        ("screenWidth", "screenHeight"),
+        ("screen_width", "screen_height"),
+    ] {
+        if let Some(dims) = pair(
+            value.get(wk).and_then(Value::as_f64),
+            value.get(hk).and_then(Value::as_f64),
+        ) {
+            return Some(dims);
+        }
+    }
+    for container in ["viewport", "screenSize", "screen_size", "geometry"] {
+        if let Some(obj) = value.get(container).and_then(Value::as_object) {
+            for (wk, hk) in [
+                ("pointWidth", "pointHeight"),
+                ("point_width", "point_height"),
+                ("width", "height"),
+            ] {
+                if let Some(dims) = pair(
+                    obj.get(wk).and_then(Value::as_f64),
+                    obj.get(hk).and_then(Value::as_f64),
+                ) {
+                    return Some(dims);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Cuts an observe reply's `elements` to `max_elements` and `return_bytes` using 4-tier
+/// bottom-bar-preserving priority (Tier 1: `is_secure` + bottom 25% navigation/action bars ->
+/// Tier 2: interactive controls -> Tier 3: top 15% headers/navigation -> Tier 4: body content),
+/// restoring original `@eN` document order among kept elements.
+///
+/// Records `totalElements` (before any cut), `returnedElements`, and `elementsTruncated`.
+/// Only `elements` shrinks, so lock, secure, curtain flags, and `keyboardSummary` always stay.
 ///
 /// Run after [`attach_observe_image`]: its secure-element check must see the full list.
 pub(super) fn fit_observe_elements(
@@ -234,40 +415,82 @@ pub(super) fn fit_observe_elements(
     max_elements: Option<usize>,
     return_bytes: usize,
 ) {
+    normalize_keyboard_summary(value);
     let Some(slot) = value.get_mut("elements").and_then(Value::as_array_mut) else {
         return;
     };
-    let mut elements = std::mem::take(slot);
+    let elements = std::mem::take(slot);
     let total = elements.len();
-    let by_count = max_elements.map_or(total, |max| max.min(total));
-    elements.truncate(by_count);
+    let max_count = max_elements.map_or(total, |max| max.min(total));
+    let viewport_height = infer_viewport_height(value, &elements);
+
     let Some(obj) = value.as_object_mut() else {
         return;
     };
     // Measure the rest of the reply with the widest count fields it can end up with: the count
     // only shrinks, and `false` is one byte longer than `true`.
     obj.insert("totalElements".into(), json!(total));
-    obj.insert("returnedElements".into(), json!(by_count));
+    obj.insert("returnedElements".into(), json!(max_count));
     obj.insert("elementsTruncated".into(), json!(false));
     let budget = return_bytes.saturating_sub(PHONE_RESULT_WRAPPER_BYTES);
-    let mut used = json_len(value);
-    let mut kept = 0;
-    for (index, element) in elements.iter().enumerate() {
-        // Compact JSON arrays are `[a,b,...]`: each element after the first adds one comma.
-        let next = used
-            .saturating_add(json_len(element))
-            .saturating_add(usize::from(index > 0));
-        if next > budget {
+    let base_used = json_len(value);
+
+    // Fast path: everything fits both count and byte budgets without reordering.
+    let sizes: Vec<usize> = elements.iter().map(json_len).collect();
+    let all_elements_bytes: usize = sizes
+        .iter()
+        .copied()
+        .sum::<usize>()
+        .saturating_add(total.saturating_sub(1));
+    if total <= max_count && base_used.saturating_add(all_elements_bytes) <= budget {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("returnedElements".into(), json!(total));
+            obj.insert("elementsTruncated".into(), json!(false));
+            obj.insert("elements".into(), Value::Array(elements));
+        }
+        return;
+    }
+
+    // 4-tier priority ranking: (tier ASC, original_index ASC).
+    let mut ranked: Vec<(u8, usize)> = elements
+        .iter()
+        .enumerate()
+        .map(|(idx, el)| (observe_element_tier(el, viewport_height), idx))
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut keep_flags = vec![false; total];
+    let mut used = base_used;
+    let mut kept = 0usize;
+    for (_tier, idx) in ranked {
+        if kept >= max_count {
             break;
         }
+        let next = used
+            .saturating_add(sizes[idx])
+            .saturating_add(usize::from(kept > 0));
+        if next > budget {
+            continue;
+        }
+        keep_flags[idx] = true;
         used = next;
-        kept = index + 1;
+        kept += 1;
     }
-    elements.truncate(kept);
+
+    // Restore original `@eN` document order among retained elements.
+    let kept_elements: Vec<Value> = elements
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, el)| keep_flags[idx].then_some(el))
+        .collect();
+
     if let Some(obj) = value.as_object_mut() {
-        obj.insert("returnedElements".into(), json!(kept));
-        obj.insert("elementsTruncated".into(), json!(kept < total));
-        obj.insert("elements".into(), Value::Array(elements));
+        obj.insert("returnedElements".into(), json!(kept_elements.len()));
+        obj.insert(
+            "elementsTruncated".into(),
+            json!(kept_elements.len() < total),
+        );
+        obj.insert("elements".into(), Value::Array(kept_elements));
     }
 }
 
@@ -546,352 +769,5 @@ fn redact_phone_image_regions(
 }
 
 #[cfg(test)]
-mod tier_b_tests {
-    use super::*;
-
-    fn make_red_png_base64(width: u32, height: u32) -> String {
-        let mut img = image::RgbaImage::new(width, height);
-        for pixel in img.pixels_mut() {
-            *pixel = image::Rgba([255, 0, 0, 255]);
-        }
-        let mut out = Vec::new();
-        PngEncoder::new(&mut out)
-            .write_image(img.as_raw(), width, height, image::ExtendedColorType::Rgba8)
-            .unwrap();
-        base64::engine::general_purpose::STANDARD.encode(out)
-    }
-
-    fn base_reply(b64: &str) -> PhoneReply {
-        PhoneReply {
-            value: json!({
-                "locked": false,
-                "secureScreenDetected": false,
-                "privacyCurtainActive": false,
-                "hasPasswordField": true,
-                "viewportWidth": 100.0,
-                "viewportHeight": 200.0,
-                "maskedRegions": [{ "x": 10.0, "y": 50.0, "width": 80.0, "height": 20.0 }],
-                "elements": [
-                    {
-                        "elementRef": { "snapshotId": "snap_1", "refId": "@e1" },
-                        "role": "static_text",
-                        "label": "Sign in",
-                        "value": "Sign in",
-                        "bounds": { "x": 10.0, "y": 10.0, "width": 80.0, "height": 20.0 },
-                        "enabled": true,
-                        "isSecure": false
-                    },
-                    {
-                        "elementRef": { "snapshotId": "snap_1", "refId": "@e2" },
-                        "role": "secure_text_field",
-                        "label": "Password",
-                        "value": null,
-                        "bounds": { "x": 10.0, "y": 50.0, "width": 80.0, "height": 20.0 },
-                        "enabled": true,
-                        "isSecure": true
-                    }
-                ],
-                "screenshotBase64": b64,
-            }),
-            effect: Effect::NotSent,
-            image: None,
-        }
-    }
-
-    #[test]
-    fn phone_observe_image_allows_tier_b_redacted_png_and_blocks_tier_a_curtain() {
-        let b64 = make_red_png_base64(200, 400);
-        let clear = CurtainSnapshot {
-            active: false,
-            epoch: 7,
-        };
-
-        // 1) Valid Tier-B password screen: host paints black over maskedRegions and keeps public pixels.
-        let mut ok_reply = base_reply(&b64);
-        attach_observe_image(&mut ok_reply, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(ok_reply.value["imageIncluded"], json!(true));
-        assert_eq!(ok_reply.value["tierBRedacted"], json!(true));
-        let image = ok_reply.image.expect("Tier-B redacted PNG attached");
-        assert_eq!(image.mime_type, "image/png");
-        let decoded = image::load_from_memory(&image.bytes).unwrap().into_rgba8();
-        // Inside secure field (x=10..90 -> px 20..180, y=50..70 -> px 100..140): solid black.
-        assert_eq!(*decoded.get_pixel(100, 120), image::Rgba([0, 0, 0, 255]));
-        // Inside public label (x=10..90 -> px 20..180, y=10..30 -> px 20..60): stays bright red.
-        assert_eq!(*decoded.get_pixel(100, 40), image::Rgba([255, 0, 0, 255]));
-
-        // 2) Tier-A curtain / lock / secureScreenDetected always fails closed even with maskedRegions.
-        for (field, val) in [
-            ("locked", json!(true)),
-            ("secureScreenDetected", json!(true)),
-            ("privacyCurtainActive", json!(true)),
-        ] {
-            let mut blocked = base_reply(&b64);
-            blocked.value[field] = val;
-            attach_observe_image(&mut blocked, true, clear, clear, 512 * 1024).unwrap();
-            assert_eq!(
-                blocked.value["imageIncluded"],
-                json!(false),
-                "Tier-A {field}=true must withhold pixels"
-            );
-            assert!(blocked.image.is_none());
-        }
-        let mut curtain_active = base_reply(&b64);
-        attach_observe_image(
-            &mut curtain_active,
-            true,
-            clear,
-            CurtainSnapshot {
-                active: true,
-                epoch: 8,
-            },
-            512 * 1024,
-        )
-        .unwrap();
-        assert_eq!(curtain_active.value["imageIncluded"], json!(false));
-        assert!(curtain_active.image.is_none());
-
-        // 3) Uncovered secure field or missing hasPasswordField / viewport fails closed.
-        let mut uncovered = base_reply(&b64);
-        uncovered.value["maskedRegions"] =
-            json!([{ "x": 10.0, "y": 50.0, "width": 20.0, "height": 20.0 }]);
-        attach_observe_image(&mut uncovered, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(uncovered.value["imageIncluded"], json!(false));
-        assert!(uncovered.image.is_none());
-
-        let mut no_flag = base_reply(&b64);
-        no_flag.value["hasPasswordField"] = json!(false);
-        attach_observe_image(&mut no_flag, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(no_flag.value["imageIncluded"], json!(false));
-        assert!(no_flag.image.is_none());
-
-        let mut no_viewport = base_reply(&b64);
-        no_viewport
-            .value
-            .as_object_mut()
-            .unwrap()
-            .remove("viewportWidth");
-        no_viewport
-            .value
-            .as_object_mut()
-            .unwrap()
-            .remove("viewportHeight");
-        attach_observe_image(&mut no_viewport, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(no_viewport.value["imageIncluded"], json!(false));
-        assert!(no_viewport.image.is_none());
-
-        // 4) P1-4: Empty elements list with hasPasswordField=true + valid maskedRegions MUST still
-        //    run host-side blackout (never pass raw unredacted pixels through).
-        let mut empty_els_with_regions = base_reply(&b64);
-        empty_els_with_regions.value["elements"] = json!([]);
-        attach_observe_image(&mut empty_els_with_regions, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(empty_els_with_regions.value["imageIncluded"], json!(true));
-        assert_eq!(empty_els_with_regions.value["tierBRedacted"], json!(true));
-        let empty_img = empty_els_with_regions.image.expect("host-redacted png");
-        let empty_dec = image::load_from_memory(&empty_img.bytes)
-            .unwrap()
-            .into_rgba8();
-        assert_eq!(*empty_dec.get_pixel(100, 120), image::Rgba([0, 0, 0, 255]));
-
-        // 5) P1-4: Contradictory or malformed metadata with empty secure elements MUST fail closed.
-        let mut pw_true_no_regions = base_reply(&b64);
-        pw_true_no_regions.value["elements"] = json!([]);
-        pw_true_no_regions.value["maskedRegions"] = json!([]);
-        attach_observe_image(&mut pw_true_no_regions, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(pw_true_no_regions.value["imageIncluded"], json!(false));
-        assert!(pw_true_no_regions.image.is_none());
-
-        let mut pw_false_with_regions = base_reply(&b64);
-        pw_false_with_regions.value["elements"] = json!([]);
-        pw_false_with_regions.value["hasPasswordField"] = json!(false);
-        attach_observe_image(&mut pw_false_with_regions, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(pw_false_with_regions.value["imageIncluded"], json!(false));
-        assert!(pw_false_with_regions.image.is_none());
-
-        let mut malformed_els = base_reply(&b64);
-        malformed_els.value["elements"] = json!([]);
-        malformed_els.value["hasPasswordField"] = json!(false);
-        malformed_els.value["maskedRegions"] = json!([]);
-        malformed_els.value["elementsMalformed"] = json!(true);
-        attach_observe_image(&mut malformed_els, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(malformed_els.value["imageIncluded"], json!(false));
-        assert!(malformed_els.image.is_none());
-    }
-
-    fn make_android_premasked_png_base64(
-        width: u32,
-        height: u32,
-        gray_rect: (u32, u32, u32, u32),
-    ) -> String {
-        let mut img = image::RgbaImage::new(width, height);
-        for (x, y, pixel) in img.enumerate_pixels_mut() {
-            if x >= gray_rect.0 && x < gray_rect.2 && y >= gray_rect.1 && y < gray_rect.3 {
-                *pixel = image::Rgba([0x80, 0x80, 0x80, 255]);
-            } else {
-                *pixel = image::Rgba([255, 0, 0, 255]);
-            }
-        }
-        let mut out = Vec::new();
-        PngEncoder::new(&mut out)
-            .write_image(img.as_raw(), width, height, image::ExtendedColorType::Rgba8)
-            .unwrap();
-        base64::engine::general_purpose::STANDARD.encode(out)
-    }
-
-    #[test]
-    fn tier_b_android_premasked_gray_png_requires_trusted_viewport_contract_and_preserves_valid_masks()
-     {
-        let clear = CurtainSnapshot {
-            active: false,
-            epoch: 3,
-        };
-        let b64_premasked = make_android_premasked_png_base64(200, 400, (10, 50, 90, 70));
-
-        // 1) Android payload with explicit pixel coordinate contract (`viewport_width`/
-        //    `viewport_height`, `geometry`, or `coordinateSpace: "pixels"`): preserved and
-        //    overpainted black.
-        for extra in [
-            json!({ "viewport_width": 200.0, "viewport_height": 400.0 }),
-            json!({ "geometry": { "pointWidth": 200.0, "pointHeight": 400.0 } }),
-            json!({ "coordinateSpace": "pixels" }),
-            json!({ "boundsInPixels": true }),
-        ] {
-            let mut android_ok = base_reply(&b64_premasked);
-            let obj = android_ok.value.as_object_mut().unwrap();
-            obj.remove("viewportWidth");
-            obj.remove("viewportHeight");
-            obj.insert("platform".into(), json!("physical_android"));
-            for (k, v) in extra.as_object().unwrap() {
-                obj.insert(k.clone(), v.clone());
-            }
-            attach_observe_image(&mut android_ok, true, clear, clear, 512 * 1024).unwrap();
-            assert_eq!(android_ok.value["imageIncluded"], json!(true), "{extra}");
-            assert_eq!(android_ok.value["tierBRedacted"], json!(true), "{extra}");
-            let img = android_ok
-                .image
-                .expect("Android pre-masked Tier-B PNG kept");
-            let dec = image::load_from_memory(&img.bytes).unwrap().into_rgba8();
-            assert_eq!(*dec.get_pixel(50, 60), image::Rgba([0, 0, 0, 255]));
-            assert_eq!(*dec.get_pixel(50, 20), image::Rgba([255, 0, 0, 255]));
-        }
-
-        // 2) Missing viewport/scale/coordinate-space contract MUST fail closed even on Android
-        //    with #808080 pixels and full-extent elements (never guess coordinate scale).
-        for plat in [
-            Some("physical_android"),
-            Some("android_emulator"),
-            Some("physical_ios"),
-            Some("ios_simulator"),
-            None,
-        ] {
-            let mut no_vp = base_reply(&b64_premasked);
-            let obj = no_vp.value.as_object_mut().unwrap();
-            obj.remove("viewportWidth");
-            obj.remove("viewportHeight");
-            if let Some(p) = plat {
-                obj.insert("platform".into(), json!(p));
-            }
-            obj["elements"].as_array_mut().unwrap().push(json!({
-                "elementRef": { "snapshotId": "snap_1", "refId": "@e3" },
-                "role": "button",
-                "label": "Submit",
-                "value": null,
-                "bounds": { "x": 0.0, "y": 350.0, "width": 200.0, "height": 50.0 },
-                "enabled": true,
-                "isSecure": false
-            }));
-            attach_observe_image(&mut no_vp, true, clear, clear, 512 * 1024).unwrap();
-            assert_eq!(
-                no_vp.value["imageIncluded"],
-                json!(false),
-                "platform {plat:?} without explicit viewport/scale contract must fail closed"
-            );
-            assert!(no_vp.image.is_none());
-        }
-
-        // 3) Contradictory or invalid viewport metadata MUST fail closed.
-        let b64_unmasked = make_red_png_base64(200, 400);
-        let mut android_contradictory = base_reply(&b64_premasked);
-        let obj = android_contradictory.value.as_object_mut().unwrap();
-        obj.insert("platform".into(), json!("physical_android"));
-        obj.insert("scaleFactor".into(), json!(3.0)); // contradicts 200/100 = 2.0
-        attach_observe_image(&mut android_contradictory, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(android_contradictory.value["imageIncluded"], json!(false));
-        assert!(android_contradictory.image.is_none());
-
-        let mut bad_coord_space = base_reply(&b64_premasked);
-        let obj = bad_coord_space.value.as_object_mut().unwrap();
-        obj.remove("viewportWidth");
-        obj.remove("viewportHeight");
-        obj.insert("coordinateSpace".into(), json!("unknown"));
-        attach_observe_image(&mut bad_coord_space, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(bad_coord_space.value["imageIncluded"], json!(false));
-        assert!(bad_coord_space.image.is_none());
-
-        // 4) High-scale (6x) 1pt-tolerance edge case: isSecure element extends 0.9pt beyond
-        //    maskedRegion; scale-aware enclosure + direct secure element blackout must cover every
-        //    pixel of the secure element (never leave an unredacted red edge).
-        let b64_hiscale = make_red_png_base64(600, 1200);
-        let mut hiscale = base_reply(&b64_hiscale);
-        hiscale.value["maskedRegions"] =
-            json!([{ "x": 10.9, "y": 50.9, "width": 78.2, "height": 18.2 }]);
-        attach_observe_image(&mut hiscale, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(hiscale.value["imageIncluded"], json!(true));
-        let hi_img = hiscale.image.expect("high-scale redacted PNG");
-        let hi_dec = image::load_from_memory(&hi_img.bytes).unwrap().into_rgba8();
-        // Element starts at x=10.0pt -> px 60, y=50.0pt -> px 300; must be solid black.
-        assert_eq!(*hi_dec.get_pixel(60, 300), image::Rgba([0, 0, 0, 255]));
-        assert_eq!(*hi_dec.get_pixel(539, 419), image::Rgba([0, 0, 0, 255]));
-
-        // 5) Out-of-bounds maskedRegion or contradictory viewportWidth vs scaleFactor fails closed.
-        let mut oob = base_reply(&b64_unmasked);
-        oob.value["maskedRegions"] = json!([{ "x": 10.0, "y": 50.0, "width": 80.0, "height": 20.0 }, { "x": 500.0, "y": 50.0, "width": 20.0, "height": 20.0 }]);
-        attach_observe_image(&mut oob, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(oob.value["imageIncluded"], json!(false));
-        assert!(oob.image.is_none());
-
-        let mut mismatch = base_reply(&b64_unmasked);
-        mismatch.value["scaleFactor"] = json!(3.0); // contradicts 200/100 = 2.0
-        attach_observe_image(&mut mismatch, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(mismatch.value["imageIncluded"], json!(false));
-        assert!(mismatch.image.is_none());
-
-        // 6) Even a small (4%) scale disagreement on a 1000x1000 image shifts coordinates by
-        //    ~40px (> 1px budget) and MUST fail closed.
-        let b64_1000 = make_red_png_base64(1000, 1000);
-        let mut subtle_drift = base_reply(&b64_1000);
-        subtle_drift.value["viewportWidth"] = json!(1000.0);
-        subtle_drift.value["viewportHeight"] = json!(1000.0);
-        subtle_drift.value["scaleFactor"] = json!(0.96);
-        subtle_drift.value["maskedRegions"] =
-            json!([{ "x": 800.0, "y": 50.0, "width": 100.0, "height": 20.0 }]);
-        subtle_drift.value["elements"][1]["bounds"] =
-            json!({ "x": 800.0, "y": 50.0, "width": 100.0, "height": 20.0 });
-        attach_observe_image(&mut subtle_drift, true, clear, clear, 512 * 1024).unwrap();
-        assert_eq!(subtle_drift.value["imageIncluded"], json!(false));
-        assert!(subtle_drift.image.is_none());
-
-        // 7) Contradictory coordinateSpace / boundsInPixels / camelCase vs snake_case aliases or
-        //    conflicting nested geometry dimension aliases MUST fail closed.
-        for bad_meta in [
-            json!({ "coordinateSpace": "points", "boundsInPixels": true }),
-            json!({ "coordinateSpace": "pixels", "coordinate_space": "points" }),
-            json!({ "boundsInPixels": true, "bounds_in_pixels": false }),
-            json!({ "geometry": { "pointWidth": 100.0, "pointHeight": 200.0, "width": 200.0, "height": 400.0 } }),
-        ] {
-            let mut conflict = base_reply(&b64_premasked);
-            let obj = conflict.value.as_object_mut().unwrap();
-            obj.remove("viewportWidth");
-            obj.remove("viewportHeight");
-            for (k, v) in bad_meta.as_object().unwrap() {
-                obj.insert(k.clone(), v.clone());
-            }
-            attach_observe_image(&mut conflict, true, clear, clear, 512 * 1024).unwrap();
-            assert_eq!(
-                conflict.value["imageIncluded"],
-                json!(false),
-                "contradictory metadata must fail closed: {bad_meta}"
-            );
-            assert!(conflict.image.is_none());
-        }
-    }
-}
+#[path = "phone_observe_image_tests.rs"]
+mod tier_b_tests;

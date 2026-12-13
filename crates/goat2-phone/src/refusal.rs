@@ -1,13 +1,7 @@
-//! Secret-fill target refusals of the phone sidecar.
-//!
-//! The sidecar checks a fill's target before it types: a text fill on an unlocked screen needs a
-//! secure field, a keypad fill needs the keypad. Those answers travel as
-//! [crate::PhoneError::PolicyDenied] with their own code, so the agent sees which target to pick
-//! next. On prepare_fill_secret (no secret sent yet) and on an act fill they are refusals with
-//! nothing sent; on commit_fill_secret, which carries the secret, they keep their code but the
-//! effect stays unknown and the session tainted.
+//! Refusal codes, transient busy classification, and deterministic recovery playbook hints
+//! for the phone sidecar and host engine.
 
-/// The canonical code of a secure-target refusal, or None for any other code.
+/// The canonical code of a secure-target refusal, or `None` for any other code.
 pub fn secure_fill_refusal_code(code: &str) -> Option<&'static str> {
     match code {
         "secure_target_required" => Some("secure_target_required"),
@@ -18,10 +12,93 @@ pub fn secure_fill_refusal_code(code: &str) -> Option<&'static str> {
     }
 }
 
-/// The receipt code of a [PhoneError::PolicyDenied] with this inner code.
+/// Canonical code for transient sidecar / accessibility busy conditions that never committed
+/// input (`Effect::NotSent`, safe to retry without tainting the session).
+pub fn transient_busy_code(code: &str) -> Option<&'static str> {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "uiautomation_busy" => Some("uiautomation_busy"),
+        "accessibility_busy" => Some("accessibility_busy"),
+        "device_busy" => Some("device_busy"),
+        "driver_busy" => Some("driver_busy"),
+        "input_busy" => Some("input_busy"),
+        "busy" => Some("device_busy"),
+        _ => None,
+    }
+}
+
+/// Returns `true` when `code` represents a transient busy condition whose effect is `NotSent`.
+pub fn is_transient_busy_code(code: &str) -> bool {
+    transient_busy_code(code).is_some()
+}
+
+/// Canonical code for sensitive-surface leak refusals raised by host guards.
+pub fn sensitive_surface_refusal_code(code: &str) -> Option<&'static str> {
+    match code {
+        "sensitive_window_visible" => Some("sensitive_window_visible"),
+        "recents_sensitive_preview" => Some("recents_sensitive_preview"),
+        "sensitive_notification_shade" => Some("sensitive_notification_shade"),
+        "secure_overlay_detected" => Some("secure_overlay_detected"),
+        "surface_metadata_invalid" => Some("surface_metadata_invalid"),
+        _ => None,
+    }
+}
+
+/// The receipt code of a [`crate::PhoneError::PolicyDenied`] with this inner code.
 pub(crate) fn policy_denied_code(code: &str) -> &'static str {
     match code {
         "launch_rejected" => "launch_rejected",
-        other => secure_fill_refusal_code(other).unwrap_or("policy_denied"),
+        "hard_denied_app" => "hard_denied_app",
+        "blocked_bundle" => "blocked_bundle",
+        "foreground_app_unknown" => "foreground_app_unknown",
+        "foreground_changed" => "foreground_changed",
+        "secure_screen_detected" => "secure_screen_detected",
+        "secure_element_blocked" => "secure_element_blocked",
+        "operation_id_conflict" => "operation_id_conflict",
+        "ambiguous_selector" => "ambiguous_selector",
+        "no_focused_field" => "no_focused_field",
+        other => secure_fill_refusal_code(other)
+            .or_else(|| sensitive_surface_refusal_code(other))
+            .or_else(|| transient_busy_code(other))
+            .unwrap_or("policy_denied"),
+    }
+}
+
+/// Deterministic `error_code -> next_step` recovery playbook shared across host surfaces.
+pub fn recovery_next_step(code: &str) -> Option<&'static str> {
+    match code {
+        "uiautomation_busy" | "accessibility_busy" => Some(
+            "Wait briefly for the conflicting accessibility client to finish, or call phone.releaseHid() and retry; nothing was sent.",
+        ),
+        "device_busy" | "driver_busy" | "input_busy" => Some(
+            "The device input queue was busy; nothing was sent. Wait briefly and retry the action.",
+        ),
+        "operation_id_conflict" => Some(
+            "This operationId was already used with a different command payload; use a fresh operationId for a new action.",
+        ),
+        "ambiguous_selector" => Some(
+            "Multiple elements matched the target. Inspect the returned top @eN candidates or call phone.observe() and target an exact @eN ref.",
+        ),
+        "no_focused_field" => Some(
+            "No text input is focused. Tap one of the suggested @eN input candidates (or call phone.observe()) before typing.",
+        ),
+        "sensitive_window_visible" => Some(
+            "A sensitive app is visible in split-screen or multi-window mode. Ask the person to close it before calling phone.observe().",
+        ),
+        "recents_sensitive_preview" => Some(
+            "App switcher or Recents shows a sensitive app preview. Ask the person to switch to an allowed app before calling phone.observe().",
+        ),
+        "sensitive_notification_shade" | "secure_overlay_detected" => Some(
+            "A sensitive notification shade or secure overlay is active. Ask the person to dismiss it before calling phone.observe().",
+        ),
+        "surface_metadata_invalid" => Some(
+            "Surface metadata was missing attestation or malformed; nothing was sent. Call phone.observe() to re-verify the screen state.",
+        ),
+        "coord_space_uncalibrated" => Some(
+            "Screenshot coordinate scaling requires a recent screenshot observation. Call phone.observe({ screenshot: true }) first or pass logical coordinates.",
+        ),
+        "scroll_not_found" => Some(
+            "The target did not appear within the scroll limit. Call phone.observe() to verify screen state or reverse scroll direction.",
+        ),
+        _ => None,
     }
 }

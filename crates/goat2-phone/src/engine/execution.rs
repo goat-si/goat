@@ -54,7 +54,8 @@ impl CommandEngine {
                     | PhoneError::Unimplemented(_)
                     | PhoneError::ControlLocked(_)
                     | PhoneError::StaleControlEpoch { .. }
-                    | PhoneError::PolicyDenied { .. }),
+                    | PhoneError::PolicyDenied { .. }
+                    | PhoneError::Busy { .. }),
                 ) => refused(
                     None,
                     error_code_for(&err),
@@ -454,6 +455,126 @@ impl CommandEngine {
                     },
                     detail,
                 )
+            }
+            PhoneCommand::Pinch {
+                center_x,
+                center_y,
+                scale,
+                span_pt,
+                duration_ms,
+            } => {
+                if !center_x.is_finite()
+                    || !center_y.is_finite()
+                    || !scale.is_finite()
+                    || scale <= 0.0
+                    || span_pt.is_some_and(|v| !v.is_finite() || v <= 0.0)
+                {
+                    return refused(
+                        active_snapshot,
+                        "invalid_argument",
+                        json!({ "method": method, "reason": "pinch parameters must be finite and positive" }),
+                    );
+                }
+                if let Some(obs) = last_obs.as_ref()
+                    && (obs.secure_screen_detected
+                        || point_hits_secure_element(obs, center_x, center_y))
+                {
+                    return refused(
+                        active_snapshot,
+                        "policy_denied",
+                        json!({ "method": method, "code": "secure_element_blocked" }),
+                    );
+                }
+                let detail = json!({
+                    "method": method,
+                    "centerX": center_x,
+                    "centerY": center_y,
+                    "scale": scale,
+                    "spanPt": span_pt,
+                    "durationMs": duration_ms,
+                });
+                (
+                    DriverCommand::Pinch {
+                        center_x,
+                        center_y,
+                        scale,
+                        span_pt,
+                        duration_ms,
+                    },
+                    detail,
+                )
+            }
+            PhoneCommand::Rotate {
+                center_x,
+                center_y,
+                angle_radians,
+                radius_pt,
+                duration_ms,
+            } => {
+                if !center_x.is_finite()
+                    || !center_y.is_finite()
+                    || !angle_radians.is_finite()
+                    || radius_pt.is_some_and(|v| !v.is_finite() || v <= 0.0)
+                {
+                    return refused(
+                        active_snapshot,
+                        "invalid_argument",
+                        json!({ "method": method, "reason": "rotate parameters must be finite" }),
+                    );
+                }
+                if let Some(obs) = last_obs.as_ref()
+                    && (obs.secure_screen_detected
+                        || point_hits_secure_element(obs, center_x, center_y))
+                {
+                    return refused(
+                        active_snapshot,
+                        "policy_denied",
+                        json!({ "method": method, "code": "secure_element_blocked" }),
+                    );
+                }
+                let detail = json!({
+                    "method": method,
+                    "centerX": center_x,
+                    "centerY": center_y,
+                    "angleRadians": angle_radians,
+                    "radiusPt": radius_pt,
+                    "durationMs": duration_ms,
+                });
+                (
+                    DriverCommand::Rotate {
+                        center_x,
+                        center_y,
+                        angle_radians,
+                        radius_pt,
+                        duration_ms,
+                    },
+                    detail,
+                )
+            }
+            PhoneCommand::ScrollUntilVisible { options } => {
+                if let Err(err) = options.validate() {
+                    return refused(
+                        active_snapshot,
+                        error_code_for(&err),
+                        json!({ "method": method, "reason": err.to_string() }),
+                    );
+                }
+                if let Some(obs) = last_obs.as_ref()
+                    && obs.secure_screen_detected
+                {
+                    return refused(
+                        active_snapshot,
+                        "secure_screen_detected",
+                        json!({ "method": method }),
+                    );
+                }
+                let detail = json!({
+                    "method": method,
+                    "direction": options.direction,
+                    "maxSwipes": options.max_swipes,
+                    "found": true,
+                });
+                (DriverCommand::ScrollUntilVisible { options }, detail)
             }
             PhoneCommand::PressKey { key } => {
                 let detail = json!({ "method": method, "key": key });

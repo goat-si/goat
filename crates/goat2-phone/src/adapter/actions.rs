@@ -49,6 +49,50 @@ impl Goat2PhoneAdapter {
         secret_override: Option<Arc<dyn SecretProvider>>,
         in_batch: bool,
     ) -> CommandReceipt {
+        let idempotency_ctx = if command.is_mutating()
+            && let Some(op_id) = target
+                .command_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            let fp = idempotency::command_payload_fingerprint(&target.device_id, &command);
+            let lookup = self
+                .idempotency
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .lookup(&target.device_id, op_id, &fp);
+            match lookup {
+                idempotency::IdempotencyLookup::Replay(cached) => return cached,
+                idempotency::IdempotencyLookup::Conflict => {
+                    return idempotency::operation_id_conflict_receipt(command.method_name());
+                }
+                idempotency::IdempotencyLookup::Miss => {
+                    Some((target.device_id.clone(), op_id.to_owned(), fp))
+                }
+            }
+        } else {
+            None
+        };
+        let receipt = self
+            .act_with_locked_options_inner(target, command, secret_override, in_batch)
+            .await;
+        if let Some((caller, op_id, fp)) = idempotency_ctx {
+            self.idempotency
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_if_consumed(&caller, &op_id, fp, &receipt);
+        }
+        receipt
+    }
+
+    async fn act_with_locked_options_inner(
+        &self,
+        target: CommandTarget,
+        command: PhoneCommand,
+        secret_override: Option<Arc<dyn SecretProvider>>,
+        in_batch: bool,
+    ) -> CommandReceipt {
         if command.is_mutating() && self.is_adapter_tainted(&target.device_id) {
             return CommandReceipt {
                 verdict: CommandVerdict::Refused,
@@ -392,7 +436,12 @@ impl Goat2PhoneAdapter {
                         &command,
                         PhoneCommand::Button { button } if button.trim().eq_ignore_ascii_case("home")
                     );
-                let require_fresh_boxes = matches!(command, PhoneCommand::Swipe { .. });
+                let require_fresh_boxes = matches!(
+                    command,
+                    PhoneCommand::Swipe { .. }
+                        | PhoneCommand::Pinch { .. }
+                        | PhoneCommand::Rotate { .. }
+                );
                 match self
                     .verify_sidecar_mutation_foreground_inner(
                         &target,
@@ -435,24 +484,87 @@ impl Goat2PhoneAdapter {
                     }),
                 };
             }
-            // Re-screen swipe trajectories against the freshly probed security state so a secure
-            // element that appeared since the last caller observation cannot be crossed.
-            if let PhoneCommand::Swipe {
-                start_x,
-                start_y,
-                end_x,
-                end_y,
-                ..
-            } = &command
-                && let Some(refusal) = self.check_cached_swipe_security_coords(
-                    &device_id,
-                    f64::from(*start_x),
-                    f64::from(*start_y),
-                    f64::from(*end_x),
-                    f64::from(*end_y),
-                )
-            {
-                return refusal;
+            // Re-screen swipe / pinch / rotate coordinates against freshly probed security state.
+            match &command {
+                PhoneCommand::Swipe {
+                    start_x,
+                    start_y,
+                    end_x,
+                    end_y,
+                    ..
+                } => {
+                    if let Some(refusal) = self.check_cached_swipe_security_coords(
+                        &device_id,
+                        f64::from(*start_x),
+                        f64::from(*start_y),
+                        f64::from(*end_x),
+                        f64::from(*end_y),
+                    ) {
+                        return refusal;
+                    }
+                }
+                PhoneCommand::Pinch {
+                    center_x,
+                    center_y,
+                    scale,
+                    span_pt,
+                    ..
+                } => {
+                    if !center_x.is_finite()
+                        || !center_y.is_finite()
+                        || !scale.is_finite()
+                        || *scale <= 0.0
+                        || span_pt.is_some_and(|v| !v.is_finite() || v <= 0.0)
+                    {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("invalid_argument".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({
+                                "method": method,
+                                "reason": "pinch center, scale, and spanPt must be finite and positive",
+                            }),
+                        };
+                    }
+                    if let Some(refusal) = self.check_cached_swipe_security_coords(
+                        &device_id, *center_x, *center_y, *center_x, *center_y,
+                    ) {
+                        return refusal;
+                    }
+                }
+                PhoneCommand::Rotate {
+                    center_x,
+                    center_y,
+                    angle_radians,
+                    radius_pt,
+                    ..
+                } => {
+                    if !center_x.is_finite()
+                        || !center_y.is_finite()
+                        || !angle_radians.is_finite()
+                        || radius_pt.is_some_and(|v| !v.is_finite() || v <= 0.0)
+                    {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("invalid_argument".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({
+                                "method": method,
+                                "reason": "rotate center, angleRadians, and radiusPt must be finite",
+                            }),
+                        };
+                    }
+                    if let Some(refusal) = self.check_cached_swipe_security_coords(
+                        &device_id, *center_x, *center_y, *center_x, *center_y,
+                    ) {
+                        return refusal;
+                    }
+                }
+                _ => {}
             }
             let act_fg = if matches!(command, PhoneCommand::OpenApp { .. }) {
                 None
@@ -460,22 +572,27 @@ impl Goat2PhoneAdapter {
                 verified_fg.as_ref().and_then(|v| v.bundle.as_deref())
             };
             let expected_peer = verified_fg.as_ref().and_then(|v| v.expected_peer);
-            match self
-                .sidecar
-                .act_with_foreground_bound(&target, &command, act_fg, expected_peer)
-                .await
-            {
-                Ok(r) => {
-                    if effect_bearing && r.effect.is_tainting() {
-                        self.mark_adapter_tainted(&device_id);
+            if let PhoneCommand::ScrollUntilVisible { ref options } = command {
+                self.scroll_until_visible_sidecar(&target, options, act_fg, expected_peer)
+                    .await
+            } else {
+                match self
+                    .sidecar
+                    .act_with_foreground_bound(&target, &command, act_fg, expected_peer)
+                    .await
+                {
+                    Ok(r) => {
+                        if effect_bearing && r.effect.is_tainting() {
+                            self.mark_adapter_tainted(&device_id);
+                        }
+                        r
                     }
-                    r
-                }
-                Err(err) => {
-                    if effect_bearing && matches!(err, PhoneError::Transport(_)) {
-                        self.mark_adapter_tainted(&device_id);
+                    Err(err) => {
+                        if effect_bearing && matches!(err, PhoneError::Transport(_)) {
+                            self.mark_adapter_tainted(&device_id);
+                        }
+                        sidecar_error_receipt(method, &err, effect_bearing)
                     }
-                    sidecar_error_receipt(method, &err, effect_bearing)
                 }
             }
         } else {
@@ -490,7 +607,27 @@ impl Goat2PhoneAdapter {
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
-            let guard = parse_cached_observation(&receipt);
+            if let Some(leak) = crate::guards::detect_sensitive_surface_leak(
+                &self.sensitive_denylist,
+                &receipt.detail,
+            ) {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some(leak.code.to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": "phone.observe",
+                        "reason": leak.reason,
+                        "privacyCurtainActive": true,
+                        "elements": [],
+                    }),
+                };
+            }
+            let mut guard = parse_cached_observation(&receipt);
+            guard.surface_screened =
+                crate::guards::detail_has_attested_surface_metadata(&receipt.detail);
             self.record_observed_snapshot(&device_id, guard, observe_started_gen);
         }
         receipt

@@ -366,6 +366,14 @@ pub fn remote_method(method: PhoneMethod) -> Result<RemotePhoneMethod, PhoneErro
                 "phone.waitAuth runs only on the phone's own machine; ask the person there. Nothing was sent.",
             ));
         }
+        PhoneMethod::PhoneScrollUntilVisible
+        | PhoneMethod::PhonePinch
+        | PhoneMethod::PhoneRotate => {
+            return Err(PhoneError::not_sent(
+                "remote_phone_unsupported",
+                "This phone gesture action runs only on the phone's own machine. Nothing was sent.",
+            ));
+        }
     })
 }
 

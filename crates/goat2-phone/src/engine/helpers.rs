@@ -128,6 +128,9 @@ pub(super) fn error_code_for(err: &PhoneError) -> &'static str {
         PhoneError::Unimplemented(_) => "unimplemented",
         PhoneError::StaleSnapshot { .. } => "stale_snapshot",
         PhoneError::PolicyDenied { code, .. } => crate::refusal::policy_denied_code(code),
+        PhoneError::Busy { code, .. } => {
+            crate::refusal::transient_busy_code(code).unwrap_or("device_busy")
+        }
         PhoneError::TaintedSession { .. } => "tainted_session",
         PhoneError::ControlLocked(_) => "control_locked",
         PhoneError::StaleControlEpoch { .. } => "stale_control_epoch",

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::{Value, json};
 
+pub use crate::adapter::idempotency::{command_payload_fingerprint, idempotency_key};
 pub use crate::adapter_helpers::{
     DeviceDiscoveryReport, PlatformDiscoveryError, SwipeRequest, select_preferred_device_id,
 };
@@ -136,8 +137,13 @@ pub struct Goat2PhoneAdapter {
     /// Per-device serialization lock for mutating input admission and taint/release recovery.
     device_recovery_locks: StdMutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// When true, mutating sidecar calls fail closed unless the sidecar explicitly advertises
-    /// `capabilities.foregroundBinding: true` (Wave 3 `AI-4` strict enforcement mode).
+    /// `capabilities.foregroundBinding: true`.
     require_device_foreground_binding: bool,
+    /// Bounded idempotency ledger enforcing payload fingerprint conflict detection and
+    /// `ActionEffect::NotSent` non-consumption.
+    idempotency: StdMutex<idempotency::IdempotencyLedger>,
+    /// Sensitive-app denylist used by secondary multi-window, Recents, and notification-shade guards.
+    sensitive_denylist: DenylistPolicyGuard,
 }
 
 impl fmt::Debug for Goat2PhoneAdapter {
@@ -193,6 +199,8 @@ impl Goat2PhoneAdapter {
             sidecar_caps: StdMutex::new(None),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
+            idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
+            sensitive_denylist: DenylistPolicyGuard::default_sensitive(),
         }
     }
 
@@ -257,6 +265,8 @@ impl Goat2PhoneAdapter {
             sidecar_caps: StdMutex::new(None),
             device_recovery_locks: StdMutex::new(BTreeMap::new()),
             require_device_foreground_binding: false,
+            idempotency: StdMutex::new(idempotency::IdempotencyLedger::new()),
+            sensitive_denylist: DenylistPolicyGuard::default_sensitive(),
         }
     }
 
@@ -720,6 +730,9 @@ impl Goat2PhoneAdapter {
 }
 
 mod actions;
+mod foreground;
+mod gestures;
+mod idempotency;
 mod input;
 mod state;
 

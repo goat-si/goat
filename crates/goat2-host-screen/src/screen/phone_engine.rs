@@ -25,14 +25,19 @@ pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::fro
 mod batch;
 #[path = "phone_engine_collab.rs"]
 mod collab;
+#[path = "phone_engine_gestures.rs"]
+mod gestures;
 #[path = "phone_engine_handlers.rs"]
 mod handlers;
+#[path = "phone_engine_recovery.rs"]
+mod recovery;
 #[path = "phone_engine_support.rs"]
 mod support;
 #[path = "phone_engine_wait_auth.rs"]
 mod wait_auth;
 #[path = "phone_engine_waits.rs"]
 mod waits;
+pub use self::recovery::LastPhoneAction;
 use self::support::*;
 
 /// Production Tier-1 [`PhoneEngine`] backed by [`Goat2PhoneAdapter`].
@@ -48,6 +53,8 @@ pub struct Goat2PhoneEngine {
     collab: crate::screen::collab::LiveCollabBoard,
     /// The open `phone.waitAuth` handoffs, published for the host (see [super::PhoneWaitAuthBoard]).
     wait_auths: super::PhoneWaitAuthBoard,
+    /// Per-device coordinate calibration, candidate hints, and bounded secret-free action ring.
+    diagnostics: recovery::PhoneEngineDiagnostics,
 }
 
 impl std::fmt::Debug for Goat2PhoneEngine {
@@ -99,7 +106,13 @@ impl Goat2PhoneEngine {
             host_secret_fill: true,
             collab: crate::screen::collab::LiveCollabBoard::default(),
             wait_auths: super::PhoneWaitAuthBoard::default(),
+            diagnostics: recovery::PhoneEngineDiagnostics::default(),
         }
+    }
+
+    /// Returns the bounded secret-free `lastActions` ring (last 10 actions) for `device_id`.
+    pub fn last_actions(&self, device_id: &str) -> Vec<LastPhoneAction> {
+        self.diagnostics.last_actions_for(device_id)
     }
 
     /// Turns host-secret-ref fills on (see [`Self::host_secret_fill`]'s field docs).
@@ -245,15 +258,8 @@ impl Goat2PhoneEngine {
             None => CommandTarget::new(&binding.device_id),
         }
     }
-}
 
-#[async_trait]
-impl PhoneEngine for Goat2PhoneEngine {
-    async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
-        self.access_policy().check_readiness(thread).await
-    }
-
-    async fn call(
+    async fn call_inner(
         &self,
         ctx: PhoneCallCtx,
         method: PhoneMethod,
@@ -289,6 +295,8 @@ impl PhoneEngine for Goat2PhoneEngine {
                 if let Some(obj) = summary.as_object_mut() {
                     obj.insert("collabState".into(), json!(collab.as_str()));
                 }
+                self.diagnostics
+                    .attach_last_actions(&binding.device_id, &mut summary);
                 Ok(PhoneReply {
                     value: summary,
                     effect: Effect::NotSent,
@@ -322,6 +330,27 @@ impl PhoneEngine for Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.handle_swipe(binding, &args).await
+            }
+            PhoneMethod::PhoneScrollUntilVisible => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.require_collab(&binding.device_id)?;
+                self.handle_scroll_until_visible(binding, &args).await
+            }
+            PhoneMethod::PhonePinch => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.require_collab(&binding.device_id)?;
+                self.handle_pinch(binding, &args).await
+            }
+            PhoneMethod::PhoneRotate => {
+                let binding = self.require_binding(&ctx)?;
+                self.require_mutation(&ctx.thread, &binding.device_id)
+                    .await?;
+                self.require_collab(&binding.device_id)?;
+                self.handle_rotate(binding, &args).await
             }
             PhoneMethod::PhonePress => {
                 let binding = self.require_binding(&ctx)?;
@@ -433,6 +462,53 @@ impl PhoneEngine for Goat2PhoneEngine {
                     effect: Effect::Started,
                     image: None,
                 })
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl PhoneEngine for Goat2PhoneEngine {
+    async fn readiness(&self, thread: &ThreadId) -> PhoneReadiness {
+        self.access_policy().check_readiness(thread).await
+    }
+
+    async fn call(
+        &self,
+        ctx: PhoneCallCtx,
+        method: PhoneMethod,
+        args: Value,
+    ) -> Result<PhoneReply, PhoneError> {
+        let device_id_hint = ctx.binding.as_ref().map(|b| b.device_id.clone());
+        let res = self.call_inner(ctx, method, args).await;
+        match res {
+            Ok(reply) => {
+                if let Some(dev_id) = device_id_hint
+                    .as_deref()
+                    .or_else(|| reply.value.get("deviceId").and_then(Value::as_str))
+                    && !matches!(method, PhoneMethod::PhoneBind | PhoneMethod::PhoneDescribe)
+                {
+                    self.diagnostics
+                        .record_action(dev_id, method, "ok", reply.effect, None);
+                }
+                Ok(reply)
+            }
+            Err(err) => {
+                let enriched = match device_id_hint.as_deref() {
+                    Some(dev_id) => {
+                        let e = self.diagnostics.enrich_error_candidates(dev_id, err);
+                        self.diagnostics.record_action(
+                            dev_id,
+                            method,
+                            "refused",
+                            e.effect(),
+                            Some(e.code()),
+                        );
+                        e
+                    }
+                    None => err,
+                };
+                Err(enriched)
             }
         }
     }

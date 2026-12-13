@@ -316,6 +316,11 @@ impl CommandEngine {
                     obj.insert("viewportWidth".into(), json!(vw));
                     obj.insert("viewportHeight".into(), json!(vh));
                 }
+                if let Some(ref kb) = obs.keyboard_summary
+                    && let Some(obj) = detail.as_object_mut()
+                {
+                    obj.insert("keyboardSummary".into(), json!(kb));
+                }
                 let mut state = self.state.lock().await;
                 if let Some(session) = state.sessions.get_mut(device_id) {
                     session.descriptor.orientation = obs.orientation;

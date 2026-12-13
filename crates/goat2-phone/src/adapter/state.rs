@@ -59,6 +59,15 @@ impl Goat2PhoneAdapter {
             .insert(device_id.to_owned(), guard);
     }
 
+    #[cfg(test)]
+    pub(crate) fn last_surface_screened_for_test(&self, device_id: &str) -> bool {
+        self.last_observed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(device_id)
+            .is_some_and(|g| g.surface_screened)
+    }
+
     pub(super) fn is_adapter_tainted(&self, device_id: &str) -> bool {
         self.adapter_tainted
             .lock()
@@ -496,6 +505,24 @@ impl Goat2PhoneAdapter {
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if receipt.verdict == CommandVerdict::Confirmed {
+            if let Some(leak) = crate::guards::detect_sensitive_surface_leak(
+                &self.sensitive_denylist,
+                &receipt.detail,
+            ) {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some(leak.code.to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": "phone.observe",
+                        "reason": leak.reason,
+                        "privacyCurtainActive": true,
+                        "elements": [],
+                    }),
+                };
+            }
             let fg_bundle = parse_cached_observation(&receipt).foreground_bundle;
             let platform = self.resolve_device_platform(&target.device_id).await;
             if let PolicyDecision::Deny { code, reason } =
@@ -554,7 +581,27 @@ impl Goat2PhoneAdapter {
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
         if receipt.verdict == CommandVerdict::Confirmed {
-            let guard = parse_cached_observation(&receipt);
+            if let Some(leak) = crate::guards::detect_sensitive_surface_leak(
+                &self.sensitive_denylist,
+                &receipt.detail,
+            ) {
+                return CommandReceipt {
+                    verdict: CommandVerdict::Refused,
+                    effect: ActionEffect::NotSent,
+                    snapshot_id: None,
+                    error_code: Some(leak.code.to_owned()),
+                    nothing_sent: true,
+                    detail: json!({
+                        "method": "phone.observe",
+                        "reason": leak.reason,
+                        "privacyCurtainActive": true,
+                        "elements": [],
+                    }),
+                };
+            }
+            let mut guard = parse_cached_observation(&receipt);
+            guard.surface_screened =
+                crate::guards::detail_has_attested_surface_metadata(&receipt.detail);
             let fg_bundle = guard.foreground_bundle.clone();
             self.record_observed_snapshot(&device_id, guard, capture_started_gen);
             let platform = self.resolve_device_platform(&device_id).await;
@@ -616,353 +663,5 @@ impl Goat2PhoneAdapter {
             .unwrap_or_else(|e| e.into_inner())
             .get(device_id)
             .and_then(|o| o.foreground_bundle.clone())
-    }
-
-    pub(crate) async fn sidecar_capabilities_with_peer(
-        &self,
-    ) -> (SidecarCapabilities, Option<UdsPeerIdentity>) {
-        let Ok(pre_key) = self.sidecar.instance_key().await else {
-            *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            return (SidecarCapabilities::default(), None);
-        };
-        if let Some((cached_key, cached_caps)) = self
-            .sidecar_caps
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            && *cached_key == pre_key
-        {
-            return (*cached_caps, Some(cached_key.peer_identity()));
-        }
-        match self.sidecar.probe_capabilities_with_identity().await {
-            Ok((probed, probe_peer)) => match self.sidecar.instance_key().await {
-                Ok(post_key) if pre_key.matches_probe_and_post(probe_peer, &post_key) => {
-                    let peer = post_key.peer_identity();
-                    *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some((post_key, probed));
-                    (probed, Some(peer))
-                }
-                _ => {
-                    // Daemon identity changed or disappeared mid-probe: never attach old capabilities
-                    // to a replacement daemon; fail closed until a clean probe completes.
-                    *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                    (SidecarCapabilities::default(), None)
-                }
-            },
-            Err(PhoneError::Unimplemented(_)) => {
-                // Legacy daemon lacking both `status` and `ping`: fail closed to default capabilities,
-                // caching only when the live daemon inode/path remained stable across the probe.
-                let caps = SidecarCapabilities::default();
-                if let Ok(post_key) = self.sidecar.instance_key().await {
-                    #[cfg(unix)]
-                    let stable = pre_key.socket_path == post_key.socket_path
-                        && pre_key.socket_dev == post_key.socket_dev
-                        && pre_key.socket_ino == post_key.socket_ino;
-                    #[cfg(not(unix))]
-                    let stable = pre_key.socket_path == post_key.socket_path;
-                    if stable {
-                        let peer = post_key.peer_identity();
-                        *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some((post_key, caps));
-                        return (caps, Some(peer));
-                    }
-                    *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                } else {
-                    *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                }
-                (caps, None)
-            }
-            Err(_) => {
-                *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                (SidecarCapabilities::default(), None)
-            }
-        }
-    }
-
-    pub(super) async fn sidecar_capabilities(&self) -> SidecarCapabilities {
-        self.sidecar_capabilities_with_peer().await.0
-    }
-
-    /// Merges live security fields from an internal `background: true` foreground probe into
-    /// `last_observed`. The caller's active `snapshot_id` and `cover_elements` stay intact: a ref
-    /// action keeps targeting the snapshot the caller saw, and the daemon checks every snapshot ID
-    /// it receives (`stale_snapshot` once it no longer holds it). The host cannot tell whether a
-    /// sidecar that does not advertise `backgroundObserve` honored `background: true`, and the
-    /// pinned agent-iphone (v0.1.0-alpha.14) honors it without advertising it, so clearing the
-    /// snapshot there refused every ref tap and fill.
-    fn merge_background_probe_into_cache(
-        &self,
-        device_id: &str,
-        mut probe: CachedObservationGuard,
-        allow_fg_update: bool,
-    ) {
-        let mut cache = self.last_observed.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = cache.get_mut(device_id) {
-            if allow_fg_update {
-                existing.foreground_bundle = probe.foreground_bundle;
-            }
-            if probe.locked.is_some() {
-                existing.locked = probe.locked;
-            }
-            existing.secure_screen_detected = probe.secure_screen_detected;
-            if probe.secure_boxes_complete {
-                // The probe read the whole tree: its secure boxes are the screen's, including none
-                // at all once a password screen is gone, whatever the caller observed before.
-                existing.secure_boxes = probe.secure_boxes;
-                existing.secure_boxes_complete = true;
-            } else {
-                // A probe without a readable tree cannot prove a box is gone: keep every box
-                // already screened and add the ones it did see.
-                for b in probe.secure_boxes {
-                    if !existing.secure_boxes.contains(&b) {
-                        existing.secure_boxes.push(b);
-                    }
-                }
-                existing.secure_boxes_complete = false;
-            }
-            if probe.platform.is_some() {
-                existing.platform = probe.platform;
-            }
-            if probe.orientation.is_some() {
-                existing.orientation = probe.orientation;
-            }
-            if probe.os_version.is_some() {
-                existing.os_version = probe.os_version;
-            }
-        } else {
-            probe.snapshot_id = None;
-            probe.cover_elements = None;
-            cache.insert(device_id.to_owned(), probe);
-        }
-    }
-
-    /// Refreshes live foreground bundle state from the sidecar and evaluates Tier-A `policy_guard`
-    /// fail-closed before dispatching any mutating sidecar command (`P1-3`).
-    ///
-    /// When `require_fresh_secure_boxes` is true (e.g., swipe trajectory screening), the fast path
-    /// requires the sidecar to also advertise `capabilities.atomicSwipeSecureScreening`; otherwise
-    /// a fresh background probe runs so newly appeared secure elements cannot be crossed.
-    pub(super) async fn verify_sidecar_mutation_foreground(
-        &self,
-        target: &CommandTarget,
-        method: &str,
-        open_app_bundle: Option<&str>,
-        require_fresh_secure_boxes: bool,
-    ) -> Result<VerifiedSidecarForeground, CommandReceipt> {
-        self.verify_sidecar_mutation_foreground_inner(
-            target,
-            method,
-            open_app_bundle,
-            require_fresh_secure_boxes,
-            false,
-        )
-        .await
-    }
-
-    pub(super) async fn verify_sidecar_mutation_foreground_inner(
-        &self,
-        target: &CommandTarget,
-        method: &str,
-        open_app_bundle: Option<&str>,
-        require_fresh_secure_boxes: bool,
-        allow_unlocked_home_escape: bool,
-    ) -> Result<VerifiedSidecarForeground, CommandReceipt> {
-        let device_id = &target.device_id;
-        let refused = |code: &str, reason: &str| CommandReceipt {
-            verdict: CommandVerdict::Refused,
-            effect: ActionEffect::NotSent,
-            snapshot_id: None,
-            error_code: Some(code.to_owned()),
-            nothing_sent: true,
-            detail: json!({ "method": method, "reason": reason }),
-        };
-        if let Some(bundle) = open_app_bundle {
-            let platform = self.resolve_device_platform(device_id).await;
-            if let PolicyDecision::Deny { code, reason } =
-                self.policy_guard.evaluate(&PolicyContext {
-                    device_id: device_id.clone(),
-                    platform,
-                    foreground_bundle: Some(bundle.to_owned()),
-                    allow_control: true,
-                    method: method.to_owned(),
-                    is_mutating: true,
-                    secret_handle: None,
-                })
-            {
-                return Err(refused(&code, &reason));
-            }
-            return Ok(VerifiedSidecarForeground {
-                bundle: Some(bundle.to_owned()),
-                expected_peer: None,
-            });
-        }
-
-        let (caps, expected_peer) = self.sidecar_capabilities_with_peer().await;
-        if self.require_device_foreground_binding && !caps.foreground_binding {
-            return Err(refused(
-                "foreground_binding_unsupported",
-                "sidecar does not advertise atomic on-device foregroundBinding capability",
-            ));
-        }
-
-        // Fast path ONLY when the sidecar explicitly advertises atomic `foregroundBinding` +
-        // `dispatchSecurityGuard` (and `atomicSwipeSecureScreening` when trajectory screening is
-        // required) AND we hold a verified `expected_peer` to bind the dispatch socket.
-        if caps.foreground_binding
-            && caps.dispatch_security_guard
-            && (!require_fresh_secure_boxes || caps.atomic_swipe_secure_screening)
-            && expected_peer.is_some()
-        {
-            let cached = self
-                .last_observed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(device_id)
-                .cloned();
-            if let Some(obs) = cached {
-                if obs.locked == Some(true) {
-                    return Err(refused(
-                        "device_locked",
-                        "device locked before mutating action",
-                    ));
-                }
-                if obs.secure_screen_detected {
-                    if !allow_unlocked_home_escape {
-                        return Err(refused(
-                            "secure_screen_detected",
-                            "secure screen detected before mutating action",
-                        ));
-                    }
-                    // Fall through to the live background probe so unlocked Home escape never
-                    // relies on stale cached lock or foreground state.
-                } else if obs.locked == Some(false)
-                    && let Some(fg) = obs.foreground_bundle
-                {
-                    let platform = self.resolve_device_platform(device_id).await;
-                    if let PolicyDecision::Deny { code, reason } =
-                        self.policy_guard.evaluate(&PolicyContext {
-                            device_id: device_id.clone(),
-                            platform,
-                            foreground_bundle: Some(fg.clone()),
-                            allow_control: true,
-                            method: method.to_owned(),
-                            is_mutating: true,
-                            secret_handle: None,
-                        })
-                    {
-                        return Err(refused(&code, &reason));
-                    }
-                    return Ok(VerifiedSidecarForeground {
-                        bundle: Some(fg),
-                        expected_peer,
-                    });
-                }
-            }
-        }
-
-        // Live security verification via `observe_background_with_identity` (`background: true`):
-        // verifies fresh lock state, secure-screen status, secure boxes, foreground bundle, and
-        // captures the answering daemon's peer identity so dispatch stays bound to that exact instance.
-        let prev_fg = self.last_foreground_bundle(device_id);
-        let (fresh_obs, probe_peer) =
-            match self.sidecar.observe_background_with_identity(target).await {
-                Ok((r, peer)) if r.verdict == CommandVerdict::Confirmed => (r, peer),
-                Ok((r, _)) => {
-                    let code = r.error_code.as_deref().unwrap_or("foreground_app_unknown");
-                    return Err(refused(
-                        code,
-                        "could not verify live foreground app before mutating",
-                    ));
-                }
-                Err(_) => {
-                    return Err(refused(
-                        "foreground_app_unknown",
-                        "could not verify live foreground app before mutating",
-                    ));
-                }
-            };
-        // If we already verified a capability peer above and the observation answered from a
-        // different daemon instance, fail closed instead of mixing capabilities across instances.
-        if let Some(cap_peer) = expected_peer
-            && cap_peer != probe_peer
-        {
-            *self.sidecar_caps.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            return Err(refused(
-                "control_locked",
-                "sidecar daemon identity changed during foreground verification; retry",
-            ));
-        }
-        let fresh_guard = parse_cached_observation(&fresh_obs);
-        if let Some(platform) = fresh_guard.platform {
-            self.note_device_platform(device_id, platform);
-        }
-        let fresh_fg = fresh_guard.foreground_bundle.clone();
-        let fresh_locked = fresh_guard.locked;
-        let fresh_secure = fresh_guard.secure_screen_detected;
-        let fresh_boxes_complete = fresh_guard.secure_boxes_complete;
-        let fg_changed = matches!(
-            (prev_fg.as_deref(), fresh_fg.as_deref()),
-            (Some(prev), Some(curr)) if !prev.eq_ignore_ascii_case(curr)
-        );
-        self.merge_background_probe_into_cache(device_id, fresh_guard, !fg_changed);
-
-        if fresh_locked == Some(true) {
-            return Err(refused(
-                "device_locked",
-                "device locked before mutating action",
-            ));
-        }
-        let has_nonempty_fg = fresh_fg
-            .as_deref()
-            .is_some_and(|bundle| !bundle.trim().is_empty());
-        let mut unlocked_home_escape = false;
-        if fresh_secure {
-            // Permit single-action Button("home") escape from an unlocked FLAG_SECURE screen
-            // ONLY when the device is explicitly unlocked, the live foreground bundle is known
-            // (non-empty) so PolicyGuard & atomic binding still apply, and the exact answering
-            // sidecar peer explicitly enforces atomic on-device foregroundBinding.
-            let can_escape = allow_unlocked_home_escape
-                && fresh_locked == Some(false)
-                && has_nonempty_fg
-                && caps.foreground_binding
-                && expected_peer == Some(probe_peer);
-            if !can_escape {
-                return Err(refused(
-                    "secure_screen_detected",
-                    "secure screen detected before mutating action",
-                ));
-            }
-            unlocked_home_escape = true;
-        }
-        let platform = self.resolve_device_platform(device_id).await;
-        if let PolicyDecision::Deny { code, reason } = self.policy_guard.evaluate(&PolicyContext {
-            device_id: device_id.clone(),
-            platform,
-            foreground_bundle: fresh_fg.clone(),
-            allow_control: true,
-            method: method.to_owned(),
-            is_mutating: true,
-            secret_handle: None,
-        }) {
-            return Err(refused(&code, &reason));
-        }
-        if !unlocked_home_escape && fg_changed {
-            return Err(refused(
-                "foreground_changed",
-                "foreground app changed since last observation; re-observe before acting",
-            ));
-        }
-        if require_fresh_secure_boxes && !fresh_boxes_complete {
-            // The probe did not account for every element, so a secure field that just appeared
-            // could be on the trajectory: screening needs the whole tree.
-            return Err(refused(
-                "policy_denied",
-                "live screen could not be fully read to screen the swipe for secure elements; observe and retry",
-            ));
-        }
-        Ok(VerifiedSidecarForeground {
-            bundle: fresh_fg,
-            expected_peer: Some(probe_peer),
-        })
     }
 }

@@ -92,7 +92,7 @@ class ScreenError extends __guestError {
     Object.defineProperty(this, 'code', { value: code, enumerable: true, writable: true, configurable: true });
     Object.defineProperty(this, 'nothingSent', { value: nothingSent, enumerable: true, writable: true, configurable: true });
     if (host)
-      for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'rawCode', 'recoveryAction', 'retryAfterMs', 'retryable', 'candidateWindows', 'evidence', 'receipts', 'limit', 'batchSummary'])
+      for (const key of ['callId', 'effectStarted', 'nextStep', 'safety', 'refused', 'detail', 'rawCode', 'recoveryAction', 'retryAfterMs', 'retryable', 'candidates', 'candidateWindows', 'evidence', 'receipts', 'limit', 'batchSummary'])
         if (host[key] !== undefined)
           Object.defineProperty(this, key, { value: __guestValue(host[key]), enumerable: true, writable: true, configurable: true });
   }
@@ -2976,7 +2976,7 @@ const __phone = (bound) => {
     identity: ref.id,
     ...(deviceId !== undefined ? { deviceId } : {}),
     environment: ref.environmentId,
-    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'batch']),
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'batch', 'scrollUntilVisible', 'pinch', 'rotate']),
     describe: (...extra) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
@@ -3017,7 +3017,20 @@ const __phone = (bound) => {
       }
       return value;
     },
-    tap: (target) => phoneCall('phone_tap', resolvePhoneTarget(target, true)),
+    tap: (target, opts) => {
+      const base = resolvePhoneTarget(target, true);
+      if (opts === undefined) return phoneCall('phone_tap', base);
+      const checked = __only('phone tap options', opts, ['coordSpace', 'holdMs']);
+      if (checked.coordSpace !== undefined && checked.coordSpace !== 'logical' && checked.coordSpace !== 'screenshot')
+        throw new ScreenError('invalid_argument', 'phone.tap coordSpace must be "logical" or "screenshot"; nothing was sent.', true);
+      if (checked.holdMs !== undefined && (!Number.isFinite(checked.holdMs) || checked.holdMs < 1 || checked.holdMs > 10000))
+        throw new ScreenError('invalid_argument', 'phone.tap holdMs must be a finite number from 1 to 10000; nothing was sent.', true);
+      return phoneCall('phone_tap', {
+        ...base,
+        ...(checked.coordSpace !== undefined ? { coordSpace: checked.coordSpace } : {}),
+        ...(checked.holdMs !== undefined ? { holdMs: Math.round(checked.holdMs) } : {}),
+      });
+    },
     type: (target, text) => {
       if (typeof text !== 'string')
         throw new ScreenError('invalid_argument', 'phone.type(target, text) requires a text string; nothing was sent.', true);
@@ -3026,13 +3039,15 @@ const __phone = (bound) => {
     swipe: (from, to, opts = {}) => {
       const start = __dragPoint(from, 'phone swipe from');
       const end = __dragPoint(to, 'phone swipe to');
-      const checked = __only('phone swipe options', opts, ['durationMs', 'motion', 'edge']);
+      const checked = __only('phone swipe options', opts, ['durationMs', 'motion', 'edge', 'coordSpace']);
       if (checked.durationMs !== undefined && (!Number.isFinite(checked.durationMs) || checked.durationMs < 1 || checked.durationMs > 30000))
         throw new ScreenError('invalid_argument', 'swipe durationMs must be a finite number from 1 to 30000; nothing was sent.', true);
       if (checked.motion !== undefined && checked.motion !== 'flick' && checked.motion !== 'place')
         throw new ScreenError('invalid_argument', 'swipe motion must be "flick" or "place"; nothing was sent.', true);
       if (checked.edge !== undefined && !['none', 'top', 'bottom', 'left', 'right'].includes(checked.edge))
         throw new ScreenError('invalid_argument', 'swipe edge must be "none", "top", "bottom", "left", or "right"; nothing was sent.', true);
+      if (checked.coordSpace !== undefined && checked.coordSpace !== 'logical' && checked.coordSpace !== 'screenshot')
+        throw new ScreenError('invalid_argument', 'swipe coordSpace must be "logical" or "screenshot"; nothing was sent.', true);
       return phoneCall('phone_swipe', {
         startX: start.x,
         startY: start.y,
@@ -3041,6 +3056,38 @@ const __phone = (bound) => {
         ...(checked.durationMs !== undefined ? { durationMs: Math.round(checked.durationMs) } : {}),
         ...(checked.motion !== undefined ? { motion: checked.motion } : {}),
         ...(checked.edge !== undefined ? { edge: checked.edge } : {}),
+        ...(checked.coordSpace !== undefined ? { coordSpace: checked.coordSpace } : {}),
+      });
+    },
+    scrollUntilVisible: (opts = {}) => {
+      const checked = __only('phone scrollUntilVisible options', opts, [
+        'targetText', 'targetRole', 'targetRefId', 'direction', 'maxSwipes', 'stepRatio',
+        'movement', 'centerTarget', 'spinnerGraceMs', 'minVisibleRatio', 'expectedForegroundBundle',
+      ]);
+      return phoneCall('phone_scroll_until_visible', checked);
+    },
+    pinch: (center, scale, opts = {}) => {
+      const pt = __dragPoint(center, 'phone pinch center');
+      if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0)
+        throw new ScreenError('invalid_argument', 'phone.pinch scale must be a finite positive number; nothing was sent.', true);
+      const checked = __only('phone pinch options', opts, ['spanPt', 'durationMs', 'coordSpace']);
+      return phoneCall('phone_pinch', {
+        centerX: pt.x,
+        centerY: pt.y,
+        scale,
+        ...checked,
+      });
+    },
+    rotate: (center, angleRadians, opts = {}) => {
+      const pt = __dragPoint(center, 'phone rotate center');
+      if (typeof angleRadians !== 'number' || !Number.isFinite(angleRadians))
+        throw new ScreenError('invalid_argument', 'phone.rotate angleRadians must be a finite number; nothing was sent.', true);
+      const checked = __only('phone rotate options', opts, ['radiusPt', 'durationMs', 'coordSpace']);
+      return phoneCall('phone_rotate', {
+        centerX: pt.x,
+        centerY: pt.y,
+        angleRadians,
+        ...checked,
       });
     },
     press: (button) => {
@@ -3472,6 +3519,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
     'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid', 'phone_wait_auth', 'phone_batch',
+    'phone_scroll_until_visible', 'phone_pinch', 'phone_rotate',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))

@@ -220,6 +220,13 @@ impl Goat2PhoneEngine {
             curtain_after,
             ctx.limits.image_bytes,
         )?;
+        self.diagnostics.record_observe(
+            &binding.device_id,
+            &reply.value,
+            reply.image.as_ref().map(|img| img.bytes.as_slice()),
+        );
+        self.diagnostics
+            .attach_last_actions(&binding.device_id, &mut reply.value);
 
         if let Some(mut target_ref) = ctx.target_ref.clone()
             && let Some(obj) = target_ref.as_object_mut()
@@ -254,11 +261,18 @@ impl Goat2PhoneEngine {
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_privacy_curtain(&binding.device_id)?;
-        if let (Some(x), Some(y)) = (
+        if let (Some(raw_x), Some(raw_y)) = (
             args.get("x").and_then(Value::as_f64),
             args.get("y").and_then(Value::as_f64),
         ) {
-            return self.tap_point(binding, x, y).await;
+            let (x, y) = self
+                .diagnostics
+                .resolve_point(&binding.device_id, args, raw_x, raw_y)?;
+            let hold_ms = args
+                .get("holdMs")
+                .or_else(|| args.get("hold_ms"))
+                .and_then(Value::as_u64);
+            return self.tap_point_with_hold(binding, x, y, hold_ms).await;
         }
         let (ref_id, snapshot_id) = parse_phone_ref_and_snapshot(args)?;
         // The snapshot the ref resolves against: the one named, else the one the adapter fills in.
@@ -308,15 +322,33 @@ impl Goat2PhoneEngine {
         map_receipt(receipt, true)
     }
 
-    /// Taps the point `(x, y)` with a touch begin, a short dwell and a touch end.
+    /// Taps the point `(x, y)` using the sidecar's atomic `tap_point` capability when advertised,
+    /// falling back to a touch begin, short dwell, and touch end otherwise.
     pub(super) async fn tap_point(
         &self,
         binding: &PhoneBinding,
         x: f64,
         y: f64,
     ) -> Result<PhoneReply, PhoneError> {
+        self.tap_point_with_hold(binding, x, y, None).await
+    }
+
+    async fn tap_point_with_hold(
+        &self,
+        binding: &PhoneBinding,
+        x: f64,
+        y: f64,
+        hold_ms: Option<u64>,
+    ) -> Result<PhoneReply, PhoneError> {
         if !x.is_finite() || !y.is_finite() {
             return Err(invalid_arg("Tap coordinates must be finite numbers."));
+        }
+        if let Some(receipt) = self
+            .adapter
+            .try_atomic_tap_point(Self::command_target(binding), x, y, hold_ms)
+            .await
+        {
+            return map_receipt(receipt, true);
         }
         let Some(epoch) = binding.control_epoch else {
             return Err(PhoneError::new(
@@ -425,22 +457,28 @@ impl Goat2PhoneEngine {
         args: &Value,
     ) -> Result<PhoneReply, PhoneError> {
         self.check_privacy_curtain(&binding.device_id)?;
-        let start_x = args
+        let raw_start_x = args
             .get("startX")
             .and_then(Value::as_f64)
             .ok_or_else(|| invalid_arg("swipe requires numeric startX."))?;
-        let start_y = args
+        let raw_start_y = args
             .get("startY")
             .and_then(Value::as_f64)
             .ok_or_else(|| invalid_arg("swipe requires numeric startY."))?;
-        let end_x = args
+        let raw_end_x = args
             .get("endX")
             .and_then(Value::as_f64)
             .ok_or_else(|| invalid_arg("swipe requires numeric endX."))?;
-        let end_y = args
+        let raw_end_y = args
             .get("endY")
             .and_then(Value::as_f64)
             .ok_or_else(|| invalid_arg("swipe requires numeric endY."))?;
+        let (start_x, start_y) =
+            self.diagnostics
+                .resolve_point(&binding.device_id, args, raw_start_x, raw_start_y)?;
+        let (end_x, end_y) =
+            self.diagnostics
+                .resolve_point(&binding.device_id, args, raw_end_x, raw_end_y)?;
         let duration_ms = args
             .get("durationMs")
             .and_then(Value::as_u64)
@@ -927,39 +965,4 @@ impl Goat2PhoneEngine {
             image: None,
         })
     }
-}
-
-fn parse_optional_phone_ref_id(args: &Value, keys: &[&str]) -> Result<Option<String>, PhoneError> {
-    for key in keys {
-        let Some(candidate) = args.get(*key) else {
-            continue;
-        };
-        if candidate.is_null() {
-            continue;
-        }
-        let raw = if let Some(s) = candidate.as_str() {
-            s
-        } else if let Some(obj) = candidate.as_object() {
-            obj.get("ref")
-                .or_else(|| obj.get("refId"))
-                .or_else(|| obj.get("ref_id"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| invalid_arg("Phone target object must contain ref/refId."))?
-        } else {
-            return Err(invalid_arg(
-                "Phone target refId must be a string or target object.",
-            ));
-        };
-        let trimmed = raw.trim();
-        let valid = trimmed
-            .strip_prefix("@e")
-            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
-        if !valid {
-            return Err(invalid_arg(
-                "Phone element target ref/refId must match @e<digits>.",
-            ));
-        }
-        return Ok(Some(trimmed.to_owned()));
-    }
-    Ok(None)
 }

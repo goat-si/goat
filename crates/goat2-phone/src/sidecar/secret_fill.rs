@@ -30,9 +30,17 @@ pub struct SidecarCapabilities {
     /// Sidecar atomically screens swipe trajectories against live secure elements on-device
     /// right before dispatch.
     pub atomic_swipe_secure_screening: bool,
+    /// Sidecar atomically screens secondary sensitive surfaces (split-screen, Recents,
+    /// notification shade, secure overlays) on-device right before dispatch.
+    pub atomic_surface_leak_guard: bool,
     /// Sidecar supports `observe { background: true }` without advancing or evicting its
     /// interactive snapshot ring.
     pub background_observe: bool,
+    /// Sidecar supports the atomic `tap_point` RPC (`capabilities.tapPoint`).
+    pub tap_point: bool,
+    /// Sidecar supports the lightweight `probe_foreground` RPC without a full AX dump
+    /// (`capabilities.probeForeground`).
+    pub probe_foreground: bool,
 }
 
 /// Result of `prepare_fill_secret` confirming the device is ready to accept a host-resolved secret.
@@ -342,8 +350,23 @@ impl SidecarTransport {
             .and_then(|c| c.get("atomicSwipeSecureScreening"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let atomic_surface_leak_guard = caps
+            .and_then(|c| {
+                c.get("atomicSurfaceLeakGuard")
+                    .or_else(|| c.get("atomic_surface_leak_guard"))
+            })
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let background_observe = caps
             .and_then(|c| c.get("backgroundObserve"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let tap_point = caps
+            .and_then(|c| c.get("tapPoint"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let probe_foreground = caps
+            .and_then(|c| c.get("probeForeground"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
         Ok((
@@ -352,7 +375,10 @@ impl SidecarTransport {
                 dispatch_security_guard,
                 atomic_swipe_motion_edge: atomic_swipe,
                 atomic_swipe_secure_screening,
+                atomic_surface_leak_guard,
                 background_observe,
+                tap_point,
+                probe_foreground,
             },
             peer_id,
         ))
@@ -369,6 +395,97 @@ impl SidecarTransport {
     /// support so the host knows whether on-device `expectedForegroundBundle` enforcement is active.
     pub async fn supports_foreground_binding(&self) -> Result<bool, PhoneError> {
         Ok(self.probe_capabilities().await?.foreground_binding)
+    }
+
+    /// Lightweight `probe_foreground` RPC returning foreground bundle, lock state, secure-screen,
+    /// and privacy curtain flags plus the raw wire payload without walking the full AX tree.
+    pub(crate) async fn probe_foreground_with_identity(
+        &self,
+        device_id: &str,
+    ) -> Result<
+        (
+            crate::protocol::ForegroundProbe,
+            Value,
+            super::uds::UdsPeerIdentity,
+        ),
+        PhoneError,
+    > {
+        let (resp, peer_id) = self
+            .call_raw_bound("probe_foreground", json!({ "deviceId": device_id }), None)
+            .await?;
+        if !resp.ok {
+            return Err(super::uds::map_uds_error(resp.error));
+        }
+        let val = resp.result.unwrap_or(Value::Null);
+        let probe: crate::protocol::ForegroundProbe =
+            serde_json::from_value(val.clone()).map_err(|e| {
+                PhoneError::Transport(format!("invalid probe_foreground response: {e}"))
+            })?;
+        Ok((probe, val, peer_id))
+    }
+
+    /// Atomic `tap_point` RPC with optional `holdMs` and `expectedForegroundBundle`.
+    pub(crate) async fn tap_point_bound(
+        &self,
+        target: &CommandTarget,
+        x: f64,
+        y: f64,
+        hold_ms: Option<u64>,
+        expected_foreground_bundle: Option<&str>,
+        expected_peer: Option<super::uds::UdsPeerIdentity>,
+    ) -> Result<CommandReceipt, PhoneError> {
+        let mut params = target_params(target);
+        if let Some(map) = params.as_object_mut() {
+            map.insert("x".to_owned(), json!(x));
+            map.insert("y".to_owned(), json!(y));
+            if let Some(ms) = hold_ms {
+                map.insert("holdMs".to_owned(), json!(ms));
+            }
+            if let Some(fg) = expected_foreground_bundle {
+                map.insert(
+                    "expectedForegroundBundle".to_owned(),
+                    Value::String(fg.to_owned()),
+                );
+            }
+        }
+        let val = self
+            .call_result_bound("tap_point", params, expected_peer)
+            .await?;
+        serde_json::from_value(val)
+            .map_err(|e| PhoneError::Transport(format!("invalid tap_point receipt: {e}")))
+    }
+
+    /// Sends one `scroll_until_visible` RPC with optional `expectedForegroundBundle`.
+    pub(crate) async fn scroll_until_visible_bound(
+        &self,
+        target: &CommandTarget,
+        options: &crate::protocol::ScrollUntilVisibleOptions,
+        expected_foreground_bundle: Option<&str>,
+        expected_peer: Option<super::uds::UdsPeerIdentity>,
+    ) -> Result<CommandReceipt, PhoneError> {
+        let mut params = target_params(target);
+        if let Some(map) = params.as_object_mut() {
+            map.insert(
+                "options".to_owned(),
+                serde_json::to_value(options).map_err(|e| {
+                    PhoneError::InvalidArgument(format!(
+                        "serialize scroll_until_visible options: {e}"
+                    ))
+                })?,
+            );
+            if let Some(fg) = expected_foreground_bundle {
+                map.insert(
+                    "expectedForegroundBundle".to_owned(),
+                    Value::String(fg.to_owned()),
+                );
+            }
+        }
+        let val = self
+            .call_result_bound("scroll_until_visible", params, expected_peer)
+            .await?;
+        serde_json::from_value(val).map_err(|e| {
+            PhoneError::Transport(format!("invalid scroll_until_visible receipt: {e}"))
+        })
     }
 }
 

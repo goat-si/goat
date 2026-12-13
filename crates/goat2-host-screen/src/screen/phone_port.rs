@@ -25,7 +25,7 @@ mod observe_image;
 mod remote;
 #[path = "phone_wait_auths.rs"]
 mod wait_auths;
-pub use engine::Goat2PhoneEngine;
+pub use engine::{Goat2PhoneEngine, LastPhoneAction};
 pub use remote::{
     RemotePhoneCaller, RemotePhoneOwner, RemotePhoneTransport, RemotePhoneTransportError,
     RoutingPhoneEngine, remote_method, serve_remote_phone_call,
@@ -64,10 +64,13 @@ pub enum PhoneMethod {
     PhoneReleaseHid,
     PhoneWaitAuth,
     PhoneBatch,
+    PhoneScrollUntilVisible,
+    PhonePinch,
+    PhoneRotate,
 }
 
 impl PhoneMethod {
-    pub const ALL: [PhoneMethod; 20] = [
+    pub const ALL: [PhoneMethod; 23] = [
         PhoneMethod::PhoneBind,
         PhoneMethod::PhoneDescribe,
         PhoneMethod::PhoneObserve,
@@ -88,6 +91,9 @@ impl PhoneMethod {
         PhoneMethod::PhoneReleaseHid,
         PhoneMethod::PhoneWaitAuth,
         PhoneMethod::PhoneBatch,
+        PhoneMethod::PhoneScrollUntilVisible,
+        PhoneMethod::PhonePinch,
+        PhoneMethod::PhoneRotate,
     ];
 
     pub fn wire_name(self) -> &'static str {
@@ -112,6 +118,9 @@ impl PhoneMethod {
             PhoneMethod::PhoneReleaseHid => "phone_release_hid",
             PhoneMethod::PhoneWaitAuth => "phone_wait_auth",
             PhoneMethod::PhoneBatch => "phone_batch",
+            PhoneMethod::PhoneScrollUntilVisible => "phone_scroll_until_visible",
+            PhoneMethod::PhonePinch => "phone_pinch",
+            PhoneMethod::PhoneRotate => "phone_rotate",
         }
     }
 
@@ -140,6 +149,9 @@ impl PhoneMethod {
                 | PhoneMethod::PhoneReleaseHid
                 | PhoneMethod::PhoneWaitAuth
                 | PhoneMethod::PhoneBatch
+                | PhoneMethod::PhoneScrollUntilVisible
+                | PhoneMethod::PhonePinch
+                | PhoneMethod::PhoneRotate
         )
     }
 }
@@ -230,10 +242,21 @@ pub struct PhoneReply {
     pub image: Option<AppImage>,
 }
 
+/// PII-safe `@eN` candidate hint attached to `ambiguous_selector` / `no_focused_field` refusals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneCandidateHint {
+    pub ref_id: String,
+    pub role: String,
+    pub label: String,
+}
+
 /// PII-safe refusal or failure returned by a [`PhoneEngine`].
 ///
 /// Static strings and bounded [`SafeRefusalCode`] tokens make it structurally impossible for
 /// raw secret values, typed text, or arbitrary runtime strings to leak into error frames.
+/// Optional diagnostic fields live behind a single boxed [`PhoneErrorExtra`] so `PhoneError`
+/// stays compact on the stack (`result_large_err`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PhoneError {
     code: &'static str,
@@ -241,10 +264,15 @@ pub struct PhoneError {
     effect: Effect,
     next_step: Option<&'static str>,
     raw_code: Option<SafeRefusalCode>,
+    extra: Option<Box<PhoneErrorExtra>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct PhoneErrorExtra {
     detail: Option<SafeRefusalCode>,
     recovery_action: Option<&'static str>,
-    /// u32 keeps the error small enough to return by value (clippy result_large_err).
     retry_after_ms: Option<std::num::NonZeroU32>,
+    candidates: Vec<PhoneCandidateHint>,
 }
 
 impl PhoneError {
@@ -255,9 +283,7 @@ impl PhoneError {
             effect,
             next_step: None,
             raw_code: None,
-            detail: None,
-            recovery_action: None,
-            retry_after_ms: None,
+            extra: None,
         }
     }
 
@@ -267,6 +293,11 @@ impl PhoneError {
             .with_next_step(next_step)
             .with_raw_code(token.clone())
             .with_detail(token)
+    }
+
+    fn extra_mut(&mut self) -> &mut PhoneErrorExtra {
+        self.extra
+            .get_or_insert_with(|| Box::new(PhoneErrorExtra::default()))
     }
 
     pub fn with_next_step(mut self, next_step: &'static str) -> Self {
@@ -280,20 +311,24 @@ impl PhoneError {
     }
 
     pub fn with_detail(mut self, detail: SafeRefusalCode) -> Self {
-        self.detail = Some(detail);
+        self.extra_mut().detail = Some(detail);
         self
     }
 
     pub fn with_recovery_action(mut self, recovery_action: &'static str) -> Self {
-        self.recovery_action = Some(recovery_action);
+        self.extra_mut().recovery_action = Some(recovery_action);
         self
     }
 
     /// Tells the agent how long to wait before retrying (a person is using the phone).
     /// Zero means "now" and sets nothing; values past u32::MAX ms saturate.
     pub fn with_retry_after_ms(mut self, retry_after_ms: u64) -> Self {
-        self.retry_after_ms =
-            std::num::NonZeroU32::new(u32::try_from(retry_after_ms).unwrap_or(u32::MAX));
+        let bounded = std::num::NonZeroU32::new(u32::try_from(retry_after_ms).unwrap_or(u32::MAX));
+        if let Some(ms) = bounded {
+            self.extra_mut().retry_after_ms = Some(ms);
+        } else if let Some(extra) = self.extra.as_mut() {
+            extra.retry_after_ms = None;
+        }
         self
     }
 
@@ -318,15 +353,33 @@ impl PhoneError {
     }
 
     pub fn detail(&self) -> Option<&SafeRefusalCode> {
-        self.detail.as_ref()
+        self.extra.as_ref().and_then(|e| e.detail.as_ref())
     }
 
     pub fn recovery_action(&self) -> Option<&'static str> {
-        self.recovery_action
+        self.extra.as_ref().and_then(|e| e.recovery_action)
     }
 
     pub fn retry_after_ms(&self) -> Option<u64> {
-        self.retry_after_ms.map(|ms| u64::from(ms.get()))
+        self.extra
+            .as_ref()
+            .and_then(|e| e.retry_after_ms)
+            .map(|ms| u64::from(ms.get()))
+    }
+
+    pub fn with_candidates(mut self, candidates: Vec<PhoneCandidateHint>) -> Self {
+        if candidates.is_empty() {
+            if let Some(extra) = self.extra.as_mut() {
+                extra.candidates.clear();
+            }
+        } else {
+            self.extra_mut().candidates = candidates;
+        }
+        self
+    }
+
+    pub fn candidates(&self) -> &[PhoneCandidateHint] {
+        self.extra.as_ref().map_or(&[], |e| e.candidates.as_slice())
     }
 
     /// True only when the engine is certain nothing reached the phone.
@@ -498,3 +551,7 @@ mod collab_tests;
 #[cfg(all(test, unix))]
 #[path = "phone_tap_cover_tests.rs"]
 mod tap_cover_tests;
+
+#[cfg(test)]
+#[path = "phone_frontier_tests.rs"]
+mod frontier_tests;

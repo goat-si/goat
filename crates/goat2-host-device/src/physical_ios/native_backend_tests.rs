@@ -172,6 +172,7 @@ impl PhoneDriver for ContractPhoneDriver {
             masked_regions: Vec::new(),
             viewport_width: Some(390.0),
             viewport_height: Some(844.0),
+            keyboard_summary: None,
             elements: vec![ObservedElement {
                 element_ref: ElementRef::new(snapshot_id.clone(), "@e1").unwrap(),
                 role: "button".to_owned(),
@@ -916,128 +917,5 @@ async fn native_backend_observe_drops_png_when_curtain_moves_during_capture() {
     );
 }
 
-#[tokio::test]
-async fn physical_tap_uses_contact_id_1_dwells_and_lifts_even_on_caller_cancel() {
-    let driver = ContractPhoneDriver::new(NATIVE_UDID);
-    let backend = Arc::new(
-        NativeRustIosBackend::with_driver(driver.descriptor.clone(), driver.clone()).await,
-    );
-
-    // A touch acts on a known foreground app: the default sensitive-app guard (#5051) refuses
-    // one before anything was observed, and no touch reaches the device.
-    let unobserved = backend
-        .send_input(
-            NATIVE_UDID,
-            PhysicalInputCommand::Tap { x: 0.5, y: 0.5 },
-            1,
-            Orientation::Portrait,
-        )
-        .await;
-    assert_eq!(unobserved.err().map(|e| e.code()), Some("forbidden"));
-    assert!(
-        driver.live_events().is_empty(),
-        "nothing reached the device"
-    );
-    backend
-        .observe(NATIVE_UDID, ObserveOptions::default())
-        .await
-        .unwrap();
-
-    let started = std::time::Instant::now();
-    backend
-        .send_input(
-            NATIVE_UDID,
-            PhysicalInputCommand::Tap { x: 0.5, y: 0.5 },
-            1,
-            Orientation::Portrait,
-        )
-        .await
-        .unwrap();
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed >= std::time::Duration::from_millis(75),
-        "physical tap must dwell before lifting (elapsed={elapsed:?})"
-    );
-    let events = driver.live_events();
-    assert_eq!(events.len(), 2, "touch begin + touch end");
-    assert!(matches!(
-        events[0],
-        LiveInputEvent::TouchBegin { contact_id: 1, .. }
-    ));
-    assert!(matches!(
-        events[1],
-        LiveInputEvent::TouchEnd { contact_id: 1, .. }
-    ));
-
-    // Caller cancellation during dwell must still lift the finger via the spawned lift task.
-    let cancel_backend = Arc::clone(&backend);
-    let tap_handle = tokio::spawn(async move {
-        cancel_backend
-            .send_input(
-                NATIVE_UDID,
-                PhysicalInputCommand::Tap { x: 0.25, y: 0.25 },
-                1,
-                Orientation::Portrait,
-            )
-            .await
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    tap_handle.abort();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
-    while driver.live_events().len() < 4 && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    let after_cancel = driver.live_events();
-    assert_eq!(
-        after_cancel.len(),
-        4,
-        "spawned lift task must still deliver TouchEnd after caller cancellation"
-    );
-    assert!(matches!(
-        after_cancel[2],
-        LiveInputEvent::TouchBegin { contact_id: 1, .. }
-    ));
-    assert!(matches!(
-        after_cancel[3],
-        LiveInputEvent::TouchEnd { contact_id: 1, .. }
-    ));
-}
-
-#[test]
-fn physical_ios_launch_rejected_error_mappings_and_http_contract() {
-    use axum::http::StatusCode;
-    use goat2_phone::{ActionEffect, CommandReceipt, CommandVerdict};
-
-    let err = PhysicalIosError::LaunchRejected;
-    assert_eq!(err.code(), "launch_rejected");
-    assert_eq!(err.http_status(), StatusCode::CONFLICT);
-    assert!(!err.retryable());
-    assert!(!err.public_message().is_empty());
-
-    let receipt = CommandReceipt {
-        verdict: CommandVerdict::Refused,
-        effect: ActionEffect::NotSent,
-        snapshot_id: None,
-        error_code: Some("launch_rejected".to_owned()),
-        nothing_sent: true,
-        detail: serde_json::json!({ "reason": "RAW_INTERNAL_DETAIL" }),
-    };
-    assert_eq!(
-        super::native_backend_map::map_receipt_error(&receipt),
-        Err(PhysicalIosError::LaunchRejected)
-    );
-    assert_eq!(
-        super::native_backend_map::map_phone_error(PhoneError::PolicyDenied {
-            code: "launch_rejected".to_owned(),
-            reason: "RAW_INTERNAL_DETAIL".to_owned(),
-        }),
-        PhysicalIosError::LaunchRejected
-    );
-    assert_eq!(
-        super::native_backend_uds::uds_error(Some(goat2_phone::UdsError {
-            code: "launch_rejected".to_owned(),
-            message: "RAW_INTERNAL_DETAIL".to_owned(),
-        })),
-        PhysicalIosError::LaunchRejected
-    );
-}
+#[path = "native_backend_tests_tap.rs"]
+mod tap_tests;

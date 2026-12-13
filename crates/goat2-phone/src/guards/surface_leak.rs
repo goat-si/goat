@@ -1,0 +1,463 @@
+//! Multi-window, split-screen, Recents preview, and SystemUI notification shade leak guards
+//! complementing the primary foreground bundle denylist.
+
+use serde_json::Value;
+
+use super::policy::DenylistPolicyGuard;
+
+/// Structured sensitive-surface leak refusal produced before releasing pixels or dispatching input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SensitiveSurfaceLeak {
+    pub code: &'static str,
+    pub reason: &'static str,
+}
+
+const SYSTEM_UI_BUNDLES: &[&str] = &["com.android.systemui"];
+
+const LAUNCHER_OR_SWITCHER_PREFIXES: &[&str] = &[
+    "com.android.launcher",
+    "com.google.android.apps.nexuslauncher",
+    "com.sec.android.app.launcher",
+    "com.miui.home",
+    "com.oneplus.launcher",
+    "com.oppo.launcher",
+    "com.apple.springboard",
+];
+
+const SENSITIVE_NOTIFICATION_TOKENS: &[&str] = &[
+    "verification code",
+    "one-time passcode",
+    "one-time code",
+    "otp",
+    "2fa",
+    "security code",
+    "passcode",
+    "인증번호",
+    "보안코드",
+    "비밀번호",
+    "일회용",
+];
+
+fn bool_field(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> bool {
+    keys.iter()
+        .any(|k| obj.get(*k).and_then(Value::as_bool) == Some(true))
+}
+
+fn str_field<'a>(obj: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|k| obj.get(*k).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn has_positive_visible_area(entry: &Value) -> bool {
+    let Some(obj) = entry.as_object() else {
+        return true;
+    };
+    if let Some(area) = obj
+        .get("visibleArea")
+        .or_else(|| obj.get("visible_area"))
+        .or_else(|| obj.get("area"))
+        .and_then(Value::as_f64)
+    {
+        return area.is_finite() && area > 0.0;
+    }
+    if let Some(bounds) = obj.get("bounds").and_then(Value::as_object) {
+        let w = bounds.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+        let h = bounds.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+        return w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0;
+    }
+    // Fail closed when a visible-window record omits explicit geometry.
+    true
+}
+
+fn entry_bundle_id(entry: &Value) -> Option<&str> {
+    if let Some(s) = entry.as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then_some(trimmed);
+    }
+    let obj = entry.as_object()?;
+    str_field(
+        obj,
+        &[
+            "bundleId",
+            "bundle_id",
+            "packageName",
+            "package_name",
+            "package",
+            "appId",
+            "app_id",
+        ],
+    )
+}
+
+fn entry_is_secure(entry: &Value) -> bool {
+    entry.as_object().is_some_and(|obj| {
+        bool_field(
+            obj,
+            &[
+                "isSecure",
+                "is_secure",
+                "secure",
+                "flagSecure",
+                "flag_secure",
+            ],
+        )
+    })
+}
+
+fn is_recents_or_switcher_context(obj: &serde_json::Map<String, Value>) -> bool {
+    if bool_field(
+        obj,
+        &[
+            "inRecents",
+            "in_recents",
+            "recentsActive",
+            "recents_active",
+            "appSwitcherActive",
+            "app_switcher_active",
+        ],
+    ) {
+        return true;
+    }
+    if let Some(surface) = str_field(obj, &["surface", "systemSurface", "system_surface"]) {
+        let lower = surface.to_ascii_lowercase();
+        if lower.contains("recents") || lower.contains("switcher") || lower.contains("overview") {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_launcher_bundle(fg: Option<&str>) -> bool {
+    let Some(fg) = fg else {
+        return false;
+    };
+    let lower = fg.trim().to_ascii_lowercase();
+    LAUNCHER_OR_SWITCHER_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+fn is_system_ui_bundle(fg: Option<&str>) -> bool {
+    let Some(fg) = fg else {
+        return false;
+    };
+    let lower = fg.trim().to_ascii_lowercase();
+    SYSTEM_UI_BUNDLES.contains(&lower.as_str())
+}
+
+fn contains_sensitive_notification_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    SENSITIVE_NOTIFICATION_TOKENS
+        .iter()
+        .any(|tok| lower.contains(tok))
+}
+
+const SURFACE_BOOL_KEYS: &[&str] = &[
+    "surfaceAttested",
+    "surface_attested",
+    "secureOverlay",
+    "secure_overlay",
+    "secureOverlayDetected",
+    "secure_overlay_detected",
+    "hasSecureOverlay",
+    "has_secure_overlay",
+    "recentsActive",
+    "recents_active",
+    "recentsVisible",
+    "recents_visible",
+    "inRecents",
+    "in_recents",
+    "appSwitcherActive",
+    "app_switcher_active",
+    "notificationShadeOpen",
+    "notification_shade_open",
+    "notificationCenterOpen",
+    "notification_center_open",
+    "notificationCenterActive",
+    "notification_center_active",
+    "shadeExpanded",
+    "shade_expanded",
+    "splitScreen",
+    "split_screen",
+    "multiWindow",
+    "multi_window",
+];
+
+const SURFACE_ARRAY_KEYS: &[&str] = &[
+    "windows",
+    "visibleWindows",
+    "visible_windows",
+    "windowRegionRects",
+    "window_region_rects",
+    "visibleApps",
+    "visible_apps",
+    "visibleBundles",
+    "visible_bundles",
+    "splitScreenBundles",
+    "split_screen_bundles",
+    "recentApps",
+    "recent_apps",
+    "recents",
+    "cards",
+    "notifications",
+    "activeNotifications",
+    "active_notifications",
+    "notificationPackages",
+    "notification_packages",
+    "overlayBundles",
+    "overlay_bundles",
+];
+
+const SURFACE_STRING_KEYS: &[&str] = &["surface", "systemSurface", "system_surface"];
+
+fn has_malformed_surface_field(obj: &serde_json::Map<String, Value>) -> bool {
+    for key in SURFACE_BOOL_KEYS {
+        if let Some(val) = obj.get(*key)
+            && !val.is_boolean()
+        {
+            return true;
+        }
+    }
+    for key in SURFACE_ARRAY_KEYS {
+        if let Some(val) = obj.get(*key)
+            && !val.is_array()
+        {
+            return true;
+        }
+    }
+    for key in SURFACE_STRING_KEYS {
+        if let Some(val) = obj.get(*key)
+            && !val.is_string()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_explicit_false_surface_attestation(obj: &serde_json::Map<String, Value>) -> bool {
+    ["surfaceAttested", "surface_attested"]
+        .iter()
+        .any(|k| matches!(obj.get(*k), Some(Value::Bool(false))))
+}
+
+/// Returns `true` when an observation or foreground-probe payload explicitly carries typed
+/// multi-surface attestation (`surfaceAttested: true`, or typed `visibleWindows`/`windows` array,
+/// `recentsActive`/`recentsVisible` bool, `notificationShadeOpen` bool, and
+/// `secureOverlayDetected`/`secureOverlay` bool), failing closed on `null`, wrong JSON types,
+/// or conflicting/explicit `false` attestation keys.
+pub fn detail_has_attested_surface_metadata(detail: &Value) -> bool {
+    let Some(obj) = detail.as_object() else {
+        return false;
+    };
+    if has_malformed_surface_field(obj) || has_explicit_false_surface_attestation(obj) {
+        return false;
+    }
+
+    if ["surfaceAttested", "surface_attested"]
+        .iter()
+        .any(|k| matches!(obj.get(*k), Some(Value::Bool(true))))
+    {
+        return true;
+    }
+
+    let has_windows = obj
+        .get("visibleWindows")
+        .or_else(|| obj.get("visible_windows"))
+        .or_else(|| obj.get("windows"))
+        .is_some_and(Value::is_array);
+    let has_recents = obj
+        .get("recentsActive")
+        .or_else(|| obj.get("recents_active"))
+        .or_else(|| obj.get("recentsVisible"))
+        .or_else(|| obj.get("recents_visible"))
+        .is_some_and(Value::is_boolean);
+    let has_shade = obj
+        .get("notificationShadeOpen")
+        .or_else(|| obj.get("notification_shade_open"))
+        .or_else(|| obj.get("notificationCenterActive"))
+        .or_else(|| obj.get("notification_center_active"))
+        .is_some_and(Value::is_boolean);
+    let has_overlay = obj
+        .get("secureOverlayDetected")
+        .or_else(|| obj.get("secure_overlay_detected"))
+        .or_else(|| obj.get("secureOverlay"))
+        .or_else(|| obj.get("secure_overlay"))
+        .is_some_and(Value::is_boolean);
+    has_windows && has_recents && has_shade && has_overlay
+}
+
+/// Inspects an observation `detail` object for secondary sensitive-surface leaks:
+/// - explicitly-negative (`surfaceAttested: false`) or malformed (`null` / wrong JSON type)
+///   surface metadata fields fail closed with `surface_metadata_invalid`
+/// - split-screen / multi-window / PiP / Recents preview cards showing a sensitive or secure app
+/// - SystemUI notification shade / secure overlay exposing sensitive app metadata or OTP/2FA text
+pub fn detect_sensitive_surface_leak(
+    guard: &DenylistPolicyGuard,
+    detail: &Value,
+) -> Option<SensitiveSurfaceLeak> {
+    let obj = detail.as_object()?;
+    if has_malformed_surface_field(obj) {
+        return Some(SensitiveSurfaceLeak {
+            code: "surface_metadata_invalid",
+            reason: "surface metadata field had a null or unexpected JSON type",
+        });
+    }
+    if has_explicit_false_surface_attestation(obj) {
+        return Some(SensitiveSurfaceLeak {
+            code: "surface_metadata_invalid",
+            reason: "surface metadata was explicitly reported as unattested",
+        });
+    }
+    let fg = str_field(obj, &["foregroundBundle", "foreground_bundle"]);
+
+    // 1. Explicit secure overlay flag.
+    if bool_field(
+        obj,
+        &[
+            "secureOverlay",
+            "secure_overlay",
+            "secureOverlayDetected",
+            "secure_overlay_detected",
+            "hasSecureOverlay",
+            "has_secure_overlay",
+        ],
+    ) {
+        return Some(SensitiveSurfaceLeak {
+            code: "secure_overlay_detected",
+            reason: "a secure system or app overlay is active on screen",
+        });
+    }
+
+    // 2. Recents / App Switcher preview cards.
+    let in_recents = is_recents_or_switcher_context(obj);
+    for key in ["recentApps", "recent_apps", "recents", "cards"] {
+        if let Some(items) = obj.get(key).and_then(Value::as_array) {
+            for item in items {
+                if !has_positive_visible_area(item) {
+                    continue;
+                }
+                let denied_bundle = entry_bundle_id(item).is_some_and(|b| guard.is_denied(b));
+                if denied_bundle || entry_is_secure(item) {
+                    return Some(SensitiveSurfaceLeak {
+                        code: "recents_sensitive_preview",
+                        reason: "a sensitive app preview is visible in Recents or app switcher",
+                    });
+                }
+            }
+        }
+    }
+
+    // 3. Multi-window / split-screen / PiP visible windows.
+    for key in [
+        "visibleWindows",
+        "visible_windows",
+        "windows",
+        "visibleApps",
+        "visible_apps",
+        "visibleBundles",
+        "visible_bundles",
+        "splitScreenBundles",
+        "split_screen_bundles",
+    ] {
+        if let Some(items) = obj.get(key).and_then(Value::as_array) {
+            for item in items {
+                if !has_positive_visible_area(item) {
+                    continue;
+                }
+                let denied_bundle = entry_bundle_id(item).is_some_and(|b| guard.is_denied(b));
+                if denied_bundle || entry_is_secure(item) {
+                    if in_recents || is_launcher_bundle(fg) {
+                        return Some(SensitiveSurfaceLeak {
+                            code: "recents_sensitive_preview",
+                            reason: "a sensitive app card is visible in Recents or launcher overview",
+                        });
+                    }
+                    return Some(SensitiveSurfaceLeak {
+                        code: "sensitive_window_visible",
+                        reason: "a sensitive app is visible in split-screen or multi-window mode",
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. SystemUI notification shade / notification center leak guard.
+    let shade_open = bool_field(
+        obj,
+        &[
+            "notificationShadeOpen",
+            "notification_shade_open",
+            "notificationCenterActive",
+            "notification_center_active",
+        ],
+    ) || is_system_ui_bundle(fg);
+
+    for key in [
+        "notifications",
+        "activeNotifications",
+        "active_notifications",
+        "overlayBundles",
+        "overlay_bundles",
+    ] {
+        if let Some(items) = obj.get(key).and_then(Value::as_array) {
+            for item in items {
+                let denied_bundle = entry_bundle_id(item).is_some_and(|b| guard.is_denied(b));
+                let flagged_sensitive = item.as_object().is_some_and(|m| {
+                    bool_field(
+                        m,
+                        &[
+                            "isSensitive",
+                            "is_sensitive",
+                            "isPrivate",
+                            "is_private",
+                            "isSecure",
+                            "is_secure",
+                        ],
+                    )
+                });
+                let sensitive_text = item.as_object().is_some_and(|m| {
+                    ["title", "text", "body", "label"]
+                        .iter()
+                        .filter_map(|k| m.get(*k).and_then(Value::as_str))
+                        .any(contains_sensitive_notification_text)
+                });
+                if denied_bundle || flagged_sensitive || (shade_open && sensitive_text) {
+                    return Some(SensitiveSurfaceLeak {
+                        code: "sensitive_notification_shade",
+                        reason: "notification shade or overlay exposes sensitive app or authentication content",
+                    });
+                }
+            }
+        }
+    }
+
+    // Also inspect visible AX elements when SystemUI notification shade is foreground.
+    if shade_open && let Some(elements) = obj.get("elements").and_then(Value::as_array) {
+        for el in elements {
+            let Some(m) = el.as_object() else {
+                continue;
+            };
+            if entry_bundle_id(el).is_some_and(|b| guard.is_denied(b)) {
+                return Some(SensitiveSurfaceLeak {
+                    code: "sensitive_notification_shade",
+                    reason: "notification shade contains an element from a sensitive app",
+                });
+            }
+            let has_sensitive_text = ["label", "value"]
+                .iter()
+                .filter_map(|k| m.get(*k).and_then(Value::as_str))
+                .any(contains_sensitive_notification_text);
+            if has_sensitive_text {
+                return Some(SensitiveSurfaceLeak {
+                    code: "sensitive_notification_shade",
+                    reason: "notification shade displays authentication or sensitive code text",
+                });
+            }
+        }
+    }
+
+    None
+}

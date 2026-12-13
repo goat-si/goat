@@ -264,6 +264,7 @@ async fn swipe_with_options_enforces_policy_guard_wait_auth_secure_screen_and_ta
                 masked_regions: Vec::new(),
                 viewport_width: Some(390.0),
                 viewport_height: Some(844.0),
+                keyboard_summary: None,
                 elements: vec![ObservedElement {
                     element_ref: ElementRef::new(snap, "@e1").unwrap(),
                     role: "secure_text_field".to_owned(),

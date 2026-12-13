@@ -489,8 +489,17 @@ impl CellActions {
         }
         match method {
             PhoneOpenApp => self.launch = true,
-            PhoneTap | PhoneType | PhoneSwipe | PhonePress | PhonePressKey | PhoneFillSecret
-            | PhoneFillLogin | PhoneBatch => self.input = true,
+            PhoneTap
+            | PhoneType
+            | PhoneSwipe
+            | PhoneScrollUntilVisible
+            | PhonePinch
+            | PhoneRotate
+            | PhonePress
+            | PhonePressKey
+            | PhoneFillSecret
+            | PhoneFillLogin
+            | PhoneBatch => self.input = true,
             PhoneBind | PhoneDescribe | PhoneObserve | PhoneClaimControl | PhoneReleaseControl
             | PhoneEmergencyStop | PhoneWaitFor | PhoneWaitGone | PhoneWaitStable
             | PhoneReleaseHid | PhoneWaitAuth => {}
@@ -502,6 +511,9 @@ impl CellActions {
             PhoneTap => "phoneTap",
             PhoneType => "phoneType",
             PhoneSwipe => "phoneSwipe",
+            PhoneScrollUntilVisible => "phoneScrollUntilVisible",
+            PhonePinch => "phonePinch",
+            PhoneRotate => "phoneRotate",
             PhonePress => "phonePress",
             PhoneOpenApp => "phoneOpenApp",
             PhoneFillSecret => "phoneFillSecret",

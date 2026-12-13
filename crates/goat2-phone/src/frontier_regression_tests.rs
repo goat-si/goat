@@ -1,0 +1,612 @@
+//! Regression tests for scroll-fallback effect aggregation & per-step command IDs, Windows
+//! named-pipe peer identity checks, `probeForeground` / cached-foreground multi-surface &
+//! `secureOverlayDetected` fail-closed guards, and `scroll_until_visible` validation parity.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::{Value, json};
+
+use crate::guards::detail_has_attested_surface_metadata;
+use crate::sidecar::winpipe::verify_windows_peer_identity;
+use crate::{
+    ActionEffect, CommandTarget, CommandVerdict, DenylistPolicyGuard, Goat2PhoneAdapter,
+    PhoneCommand, PhoneError, ScrollDirection, ScrollUntilVisibleOptions,
+    detect_sensitive_surface_leak,
+};
+
+#[test]
+fn scroll_until_visible_requires_target_text_or_ref_id() {
+    let role_only = ScrollUntilVisibleOptions {
+        target_role: Some("button".to_owned()),
+        ..ScrollUntilVisibleOptions::default()
+    };
+    assert!(
+        matches!(role_only.validate(), Err(PhoneError::InvalidArgument(_))),
+        "targetRole alone must be rejected without targetText or targetRefId"
+    );
+
+    let with_text = ScrollUntilVisibleOptions {
+        target_text: Some("Continue".to_owned()),
+        ..ScrollUntilVisibleOptions::default()
+    };
+    assert!(with_text.validate().is_ok());
+
+    let with_ref = ScrollUntilVisibleOptions {
+        target_ref_id: Some("@e3".to_owned()),
+        ..ScrollUntilVisibleOptions::default()
+    };
+    assert!(with_ref.validate().is_ok());
+}
+
+#[test]
+fn windows_pipe_peer_identity_fails_closed_on_missing_or_mismatched_pid() {
+    assert!(matches!(
+        verify_windows_peer_identity(None, None),
+        Err(PhoneError::ControlLocked(_))
+    ));
+    assert!(matches!(
+        verify_windows_peer_identity(Some(0), None),
+        Err(PhoneError::ControlLocked(_))
+    ));
+    let peer_a = verify_windows_peer_identity(Some(4242), None).expect("valid server pid");
+    assert_eq!(peer_a.peer_pid, Some(4242));
+    assert_eq!(
+        verify_windows_peer_identity(Some(4242), Some(peer_a)).unwrap(),
+        peer_a
+    );
+    assert!(matches!(
+        verify_windows_peer_identity(Some(9999), Some(peer_a)),
+        Err(PhoneError::ControlLocked(_))
+    ));
+}
+
+#[test]
+fn secure_overlay_detected_field_triggers_sensitive_surface_refusal() {
+    let guard = DenylistPolicyGuard::default_sensitive();
+
+    let camel = detect_sensitive_surface_leak(
+        &guard,
+        &json!({
+            "foregroundBundle": "com.example.shop",
+            "surfaceAttested": true,
+            "secureOverlayDetected": true
+        }),
+    )
+    .expect("secureOverlayDetected=true must trigger leak refusal");
+    assert_eq!(camel.code, "secure_overlay_detected");
+
+    let snake = detect_sensitive_surface_leak(
+        &guard,
+        &json!({
+            "foreground_bundle": "com.example.shop",
+            "secure_overlay_detected": true
+        }),
+    )
+    .expect("secure_overlay_detected=true must trigger leak refusal");
+    assert_eq!(snake.code, "secure_overlay_detected");
+
+    assert!(
+        detect_sensitive_surface_leak(
+            &guard,
+            &json!({
+                "foregroundBundle": "com.example.shop",
+                "surfaceAttested": true,
+                "secureOverlayDetected": false
+            })
+        )
+        .is_none()
+    );
+
+    // Typed surface-attestation validation rejects null and wrong JSON value types.
+    assert!(!detail_has_attested_surface_metadata(&json!({
+        "surfaceAttested": true,
+        "secureOverlayDetected": null
+    })));
+    assert!(!detail_has_attested_surface_metadata(&json!({
+        "surfaceAttested": true,
+        "windows": "not-an-array"
+    })));
+    assert!(!detail_has_attested_surface_metadata(&json!({
+        "visibleWindows": [],
+        "recentsActive": false,
+        "notificationShadeOpen": false,
+        "secureOverlayDetected": null
+    })));
+    assert!(!detail_has_attested_surface_metadata(&json!({
+        "surfaceAttested": true,
+        "surface_attested": false
+    })));
+    assert!(detail_has_attested_surface_metadata(&json!({
+        "visibleWindows": [],
+        "recentsActive": false,
+        "notificationShadeOpen": false,
+        "secureOverlayDetected": false
+    })));
+}
+
+#[cfg(unix)]
+async fn spawn_sidecar<F>(
+    handler: F,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    tokio::task::JoinHandle<()>,
+)
+where
+    F: Fn(&str, &Value) -> Value + Send + Sync + 'static,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+    let handler = Arc::new(handler);
+    let handle = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let h = Arc::clone(&handler);
+            tokio::spawn(async move {
+                let (read_half, mut write_half) = stream.into_split();
+                let mut reader = BufReader::new(read_half);
+                let mut line = String::new();
+                if let Ok(n) = reader.read_line(&mut line).await
+                    && n > 0
+                    && let Ok(req) = serde_json::from_str::<Value>(&line)
+                {
+                    let id = req.get("id").cloned().unwrap_or(Value::Null);
+                    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+                    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+                    let mut resp = h(method, &params);
+                    if let Some(obj) = resp.as_object_mut() {
+                        obj.insert("id".to_owned(), id);
+                    }
+                    let mut out = serde_json::to_vec(&resp).unwrap();
+                    out.push(b'\n');
+                    let _ = write_half.write_all(&out).await;
+                    let _ = write_half.flush().await;
+                }
+            });
+        }
+    });
+    (dir, sock_path, handle)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn scroll_fallback_aggregates_post_first_swipe_error_and_uses_distinct_step_ids() {
+    let swipe_cmd_ids: Arc<std::sync::Mutex<Vec<Option<String>>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ids_ref = Arc::clone(&swipe_cmd_ids);
+    let observe_count = Arc::new(AtomicUsize::new(0));
+    let obs_ref = Arc::clone(&observe_count);
+
+    let (_dir, sock_path, server) = spawn_sidecar(move |method, params| match method {
+        "status" => json!({
+            "ok": true,
+            "result": { "capabilities": { "foregroundBinding": true } }
+        }),
+        "scroll_until_visible" => json!({
+            "ok": false,
+            "error": { "code": "method_not_found", "message": "not implemented" }
+        }),
+        "observe" => {
+            let n = obs_ref.fetch_add(1, Ordering::SeqCst) + 1;
+            if n <= 3 {
+                json!({
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": format!("snap_{n}"),
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "deviceId": "dev-1",
+                            "foregroundBundle": "com.example.feed",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "viewportWidth": 390.0,
+                            "viewportHeight": 844.0,
+                            "elements": []
+                        }
+                    }
+                })
+            } else {
+                // Fail observe AFTER swipe 2 already landed.
+                json!({
+                    "ok": false,
+                    "error": { "code": "uiautomation_busy", "message": "busy after swipe" }
+                })
+            }
+        }
+        "act" => {
+            let cid = params
+                .get("commandId")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            ids_ref.lock().unwrap().push(cid);
+            json!({
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": null,
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": {}
+                }
+            })
+        }
+        _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+    })
+    .await;
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let mut target = CommandTarget::with_epoch("dev-1", 1);
+    target.command_id = Some("op-scroll-1".to_owned());
+
+    let cmd = PhoneCommand::ScrollUntilVisible {
+        options: ScrollUntilVisibleOptions {
+            target_text: Some("Bottom Item".to_owned()),
+            direction: ScrollDirection::Down,
+            max_swipes: 3,
+            ..ScrollUntilVisibleOptions::default()
+        },
+    };
+    let first = adapter.act(target.clone(), cmd.clone()).await;
+    assert_eq!(first.verdict, CommandVerdict::Refused);
+    assert_eq!(
+        first.effect,
+        ActionEffect::Unknown,
+        "post-swipe failure must never downgrade to NotSent"
+    );
+    assert!(!first.nothing_sent);
+    assert_eq!(first.detail["swipesPerformed"], json!(2));
+
+    let recorded_ids = swipe_cmd_ids.lock().unwrap().clone();
+    assert_eq!(
+        recorded_ids,
+        vec![
+            Some("op-scroll-1:step1".to_owned()),
+            Some("op-scroll-1:step2".to_owned()),
+        ]
+    );
+
+    // Retrying with the exact same operation_id must return the cached receipt (never replay swipes).
+    let replay = adapter.act(target, cmd).await;
+    assert_eq!(replay.effect, ActionEffect::Unknown);
+    assert_eq!(swipe_cmd_ids.lock().unwrap().len(), 2);
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unattested_probe_foreground_falls_back_to_observe_and_catches_split_screen_leak() {
+    let observe_calls = Arc::new(AtomicUsize::new(0));
+    let obs_ref = Arc::clone(&observe_calls);
+
+    let (_dir, sock_path, server) = spawn_sidecar(move |method, _params| match method {
+        "status" => json!({
+            "ok": true,
+            "result": {
+                "capabilities": {
+                    "foregroundBinding": true,
+                    "probeForeground": true,
+                    "tapPoint": true
+                }
+            }
+        }),
+        // Missing surfaceAttested / multi-window fields: must NOT bypass full background observe.
+        "probe_foreground" => json!({
+            "ok": true,
+            "result": {
+                "foregroundBundle": "com.example.notes",
+                "locked": false,
+                "secureScreenDetected": false,
+                "privacyCurtainActive": false
+            }
+        }),
+        "observe" => {
+            obs_ref.fetch_add(1, Ordering::SeqCst);
+            json!({
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": "snap_split",
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": {
+                        "deviceId": "dev-1",
+                        "foregroundBundle": "com.example.notes",
+                        "locked": false,
+                        "secureScreenDetected": false,
+                        "privacyCurtainActive": false,
+                        "visibleWindows": [
+                            { "bundleId": "com.example.notes", "visible": true },
+                            { "bundleId": "com.apple.Passwords", "visible": true }
+                        ],
+                        "elements": []
+                    }
+                }
+            })
+        }
+        _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+    })
+    .await;
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let target = CommandTarget::with_epoch("dev-1", 1);
+    let receipt = adapter
+        .act(
+            target,
+            PhoneCommand::Button {
+                button: "volume_up".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(receipt.verdict, CommandVerdict::Refused);
+    assert_eq!(receipt.effect, ActionEffect::NotSent);
+    assert_eq!(
+        receipt.error_code.as_deref(),
+        Some("sensitive_window_visible")
+    );
+    assert_eq!(
+        observe_calls.load(Ordering::SeqCst),
+        1,
+        "unattested probe_foreground must fall back to full background observe"
+    );
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cached_observation_without_atomic_sidecar_guard_does_not_bypass_live_surface_screening() {
+    let obs_calls = Arc::new(AtomicUsize::new(0));
+    let obs_ref = Arc::clone(&obs_calls);
+    let probe_calls = Arc::new(AtomicUsize::new(0));
+    let probe_ref = Arc::clone(&probe_calls);
+    let act_calls = Arc::new(AtomicUsize::new(0));
+    let act_ref = Arc::clone(&act_calls);
+
+    let (_dir, sock_path, server) = spawn_sidecar(move |method, _params| match method {
+        "status" => json!({
+            "ok": true,
+            "result": {
+                "capabilities": {
+                    "foregroundBinding": true,
+                    "dispatchSecurityGuard": true,
+                    "atomicSwipeSecureScreening": true,
+                    "atomicSurfaceLeakGuard": false,
+                    "probeForeground": true
+                }
+            }
+        }),
+        "observe" => {
+            let n = obs_ref.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                // First observe omits multi-surface attestation -> `surface_screened` stays false.
+                json!({
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_unattested",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "deviceId": "dev-1",
+                            "foregroundBundle": "com.example.notes",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "elements": []
+                        }
+                    }
+                })
+            } else {
+                // Second observe carries attested surface metadata -> `surface_screened` becomes true.
+                json!({
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_attested",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {
+                            "deviceId": "dev-1",
+                            "foregroundBundle": "com.example.notes",
+                            "locked": false,
+                            "secureScreenDetected": false,
+                            "privacyCurtainActive": false,
+                            "surfaceAttested": true,
+                            "secureOverlayDetected": false,
+                            "elements": []
+                        }
+                    }
+                })
+            }
+        }
+        // After observe was cached, a secure overlay appears while the same app remains foreground.
+        "probe_foreground" => {
+            probe_ref.fetch_add(1, Ordering::SeqCst);
+            json!({
+                "ok": true,
+                "result": {
+                    "foregroundBundle": "com.example.notes",
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "surfaceAttested": true,
+                    "secureOverlayDetected": true
+                }
+            })
+        }
+        "act" => {
+            act_ref.fetch_add(1, Ordering::SeqCst);
+            json!({
+                "ok": true,
+                "result": {
+                    "verdict": "confirmed",
+                    "effect": "done",
+                    "snapshotId": null,
+                    "errorCode": null,
+                    "nothingSent": false,
+                    "detail": {}
+                }
+            })
+        }
+        _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+    })
+    .await;
+
+    let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    let target = CommandTarget::with_epoch("dev-1", 1);
+
+    // 1. Unattested observe must NOT mark `surface_screened = true`.
+    let obs1 = adapter.observe(target.clone()).await;
+    assert_eq!(obs1.verdict, CommandVerdict::Confirmed);
+    assert!(!adapter.last_surface_screened_for_test("dev-1"));
+
+    // 2. Attested observe marks `surface_screened = true`.
+    let obs2 = adapter.observe(target.clone()).await;
+    assert_eq!(obs2.verdict, CommandVerdict::Confirmed);
+    assert!(adapter.last_surface_screened_for_test("dev-1"));
+
+    // 3. Even with a clean attested cache, without `atomicSwipeSecureScreening` the subsequent
+    // mutating action MUST NOT skip live screening; it probes live and catches the new overlay.
+    let receipt = adapter
+        .act(
+            target,
+            PhoneCommand::Button {
+                button: "volume_up".to_owned(),
+            },
+        )
+        .await;
+    assert_eq!(receipt.verdict, CommandVerdict::Refused);
+    assert_eq!(receipt.effect, ActionEffect::NotSent);
+    assert_eq!(
+        receipt.error_code.as_deref(),
+        Some("secure_overlay_detected")
+    );
+    assert_eq!(
+        probe_calls.load(Ordering::SeqCst),
+        1,
+        "cached observation without atomic sidecar screening must still run live surface screening"
+    );
+    assert_eq!(act_calls.load(Ordering::SeqCst), 0);
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn observe_background_refuses_fail_closed_on_malformed_or_false_surface_metadata() {
+    let cases = [
+        (
+            "null_secure_overlay",
+            json!({ "secureOverlayDetected": null }),
+        ),
+        (
+            "null_notification_center_active",
+            json!({ "notificationCenterActive": null }),
+        ),
+        ("corrupt_windows", json!({ "windows": "corrupt" })),
+        (
+            "corrupt_overlay_bundles",
+            json!({ "overlayBundles": "corrupt" }),
+        ),
+        (
+            "explicit_false_attested",
+            json!({ "surfaceAttested": false }),
+        ),
+        (
+            "conflicting_surface_attested_aliases",
+            json!({ "surfaceAttested": true, "surface_attested": false }),
+        ),
+    ];
+
+    for (label, extra_fields) in cases {
+        let act_calls = Arc::new(AtomicUsize::new(0));
+        let act_ref = Arc::clone(&act_calls);
+        let extra = extra_fields.clone();
+
+        let (_dir, sock_path, server) = spawn_sidecar(move |method, _params| match method {
+            "status" => json!({
+                "ok": true,
+                "result": {
+                    "capabilities": {
+                        "foregroundBinding": true
+                    }
+                }
+            }),
+            "observe" => {
+                let mut detail = json!({
+                    "deviceId": "dev-1",
+                    "foregroundBundle": "com.example.notes",
+                    "locked": false,
+                    "secureScreenDetected": false,
+                    "privacyCurtainActive": false,
+                    "elements": []
+                });
+                if let (Some(dst), Some(src)) = (detail.as_object_mut(), extra.as_object()) {
+                    for (k, v) in src {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+                json!({
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": "snap_bad",
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": detail
+                    }
+                })
+            }
+            "act" => {
+                act_ref.fetch_add(1, Ordering::SeqCst);
+                json!({
+                    "ok": true,
+                    "result": {
+                        "verdict": "confirmed",
+                        "effect": "done",
+                        "snapshotId": null,
+                        "errorCode": null,
+                        "nothingSent": false,
+                        "detail": {}
+                    }
+                })
+            }
+            _ => json!({ "ok": false, "error": { "code": "method_not_found", "message": "unknown" } }),
+        })
+        .await;
+
+        let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+        let receipt = adapter
+            .act(
+                CommandTarget::with_epoch("dev-1", 1),
+                PhoneCommand::Button {
+                    button: "volume_up".to_owned(),
+                },
+            )
+            .await;
+        assert_eq!(receipt.verdict, CommandVerdict::Refused, "{label}");
+        assert_eq!(receipt.effect, ActionEffect::NotSent, "{label}");
+        assert_eq!(
+            receipt.error_code.as_deref(),
+            Some("surface_metadata_invalid"),
+            "{label}"
+        );
+        assert_eq!(act_calls.load(Ordering::SeqCst), 0, "{label}");
+
+        server.abort();
+    }
+}
