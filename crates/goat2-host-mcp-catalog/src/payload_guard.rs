@@ -124,6 +124,23 @@ fn is_image_payload_object(obj: &Map<String, Value>) -> bool {
     has_image_mime && (is_non_empty_str(obj.get("data")) || is_non_empty_str(obj.get("blob")))
 }
 
+/// Fields of a top-level MCP content item that hold the item's own media payload. Only these keep
+/// the item's preserved status; an image nested anywhere else in the item is stripped.
+const MEDIA_PAYLOAD_FIELDS: &[&str] = &["data", "blob", "source", "url", "image_url", "resource"];
+
+/// A top-level MCP content item that is itself an image: an `image` block, or an embedded
+/// `resource` whose contents are an image.
+fn is_top_level_image_item(obj: &Map<String, Value>) -> bool {
+    match obj.get("type").and_then(Value::as_str) {
+        Some("image") => true,
+        Some("resource") => obj
+            .get("resource")
+            .and_then(Value::as_object)
+            .is_some_and(|resource| is_image_mime(resource.get("mimeType"))),
+        _ => false,
+    }
+}
+
 fn sanitize_payload_value(
     value: Value,
     depth: usize,
@@ -169,10 +186,12 @@ fn sanitize_payload_value(
             for (k, v) in entries {
                 let is_mcp_content_array =
                     depth == 0 && state.opts.preserve_top_level_mcp_content && k == "content";
+                let keeps_payload =
+                    is_top_level_mcp_content_item && MEDIA_PAYLOAD_FIELDS.contains(&k.as_str());
                 let sanitized_v = if is_mcp_content_array && v.is_array() {
                     sanitize_top_level_mcp_content_array(v, depth + 1, state)
                 } else {
-                    sanitize_payload_value(v, depth + 1, is_top_level_mcp_content_item, state)
+                    sanitize_payload_value(v, depth + 1, keeps_payload, state)
                 };
                 out.insert(k, sanitized_v);
             }
@@ -203,9 +222,7 @@ fn sanitize_top_level_mcp_content_array(
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        let is_top_image = item
-            .as_object()
-            .is_some_and(|obj| obj.get("type").and_then(Value::as_str) == Some("image"));
+        let is_top_image = item.as_object().is_some_and(is_top_level_image_item);
         out.push(sanitize_payload_value(item, depth + 1, is_top_image, state));
     }
     Value::Array(out)

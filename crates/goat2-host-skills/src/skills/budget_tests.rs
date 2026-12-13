@@ -138,3 +138,34 @@ fn custom_pool_enforces_independent_20000_char_cap() {
     assert!(index.custom_included > 0);
     assert!(index.custom_omitted > 0);
 }
+
+#[test]
+fn index_pools_count_utf16_units_including_header_and_omission_line() {
+    // Supplementary-plane characters are two UTF-16 units each.
+    let entries: Vec<GlobalSkillEntry> = (0..40)
+        .map(|i| {
+            make_entry(
+                &format!("skill-{i:02}"),
+                &format!("/ws/.agents/skills/skill-{i:02}"),
+                SkillSource::Workspace,
+                Some(&"\u{1F600}".repeat(30)),
+                true,
+                None,
+            )
+        })
+        .collect();
+    let budgets = SkillIndexBudgets {
+        builtin_max_chars: 20_000,
+        custom_max_chars: 600,
+        trigger_max_chars: 40,
+    };
+    let index = format_first_turn_skill_index_with_budgets(&entries, None, budgets);
+    let section_units = index.rendered.encode_utf16().count();
+    assert!(index.custom_omitted > 0);
+    assert!(index.rendered.contains("additional custom skills omitted"));
+    assert!(
+        section_units <= 600,
+        "custom section is {section_units} UTF-16 units, over its 600 cap"
+    );
+    assert_eq!(index.custom_chars, section_units);
+}

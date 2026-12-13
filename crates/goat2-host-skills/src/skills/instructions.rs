@@ -6,9 +6,13 @@
 //!   `canonicalize(workspace_root)` (`canon_target != canon_root && canon_target.starts_with(&canon_root)`).
 //! - Rejects escaping symlinks, chained escapes, prefix-confused sibling dirs, dangling symlinks,
 //!   symlink loops, directories, FIFOs/devices, oversized files, and invalid UTF-8 fail-closed.
-//! - On Unix, walks every canonicalized relative component from an `OwnedFd` on `canon_root` via
-//!   `libc::openat` with `O_NOFOLLOW | O_CLOEXEC` (and `O_NONBLOCK` on the final file) to close
-//!   both parent-directory and final-component TOCTOU races and prevent FIFO open hangs.
+//! - On Unix, opens the checked file by walking its canonical path from `/` with `libc::openat`
+//!   and `O_NOFOLLOW | O_CLOEXEC` on every component (`O_NONBLOCK` on the final file). A canonical
+//!   path holds no symlinks, so a workspace root, ancestor or parent folder swapped for a symlink
+//!   after the check makes the open fail instead of being followed, and a FIFO cannot hang it.
+//! - Elsewhere (Windows), the final component is opened without following a reparse point and the
+//!   path is resolved again after the open; a junction swapped into a parent folder in between is
+//!   still followed, so the race-free guarantee is Unix-only.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -115,25 +119,25 @@ fn open_confined_regular_file(
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
 
-    let rel = canon_target
-        .strip_prefix(canon_root)
-        .map_err(|_| InstructionLoadError::SymlinkEscape)?;
-    let components: Vec<&std::ffi::OsStr> = rel
-        .components()
-        .map(|c| match c {
-            Component::Normal(s) => Ok(s),
-            _ => Err(InstructionLoadError::SymlinkEscape),
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if components.is_empty() {
-        return Err(InstructionLoadError::NotAFile);
+    if canon_target == canon_root || !canon_target.starts_with(canon_root) {
+        return Err(InstructionLoadError::SymlinkEscape);
     }
+    // `canon_target` is fully resolved: none of its components may be a symlink now.
+    let mut components: Vec<&std::ffi::OsStr> = Vec::new();
+    for component in canon_target.components() {
+        match component {
+            Component::RootDir => {}
+            Component::Normal(s) => components.push(s),
+            _ => return Err(InstructionLoadError::InvalidPath),
+        }
+    }
+    let Some(last_idx) = components.len().checked_sub(1) else {
+        return Err(InstructionLoadError::NotAFile);
+    };
 
-    let c_root = CString::new(canon_root.as_os_str().as_bytes())
-        .map_err(|_| InstructionLoadError::InvalidWorkspaceRoot)?;
     let root_raw = unsafe {
         libc::open(
-            c_root.as_ptr(),
+            c"/".as_ptr(),
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
         )
     };
@@ -142,7 +146,6 @@ fn open_confined_regular_file(
     }
     let mut dir_fd = unsafe { OwnedFd::from_raw_fd(root_raw) };
 
-    let last_idx = components.len() - 1;
     for comp in &components[..last_idx] {
         let c_comp =
             CString::new(comp.as_bytes()).map_err(|_| InstructionLoadError::InvalidPath)?;
@@ -192,21 +195,35 @@ fn open_confined_regular_file(
     canon_root: &Path,
     canon_target: &Path,
 ) -> Result<File, InstructionLoadError> {
-    let lmeta = fs::symlink_metadata(canon_target).map_err(|e| match e.kind() {
+    if canon_target == canon_root || !canon_target.starts_with(canon_root) {
+        return Err(InstructionLoadError::SymlinkEscape);
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Open a symlink or junction itself instead of what it points at.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(canon_target).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => InstructionLoadError::NotFound,
         _ => InstructionLoadError::Io(e),
     })?;
-    if lmeta.file_type().is_symlink() {
+    let meta = file.metadata()?;
+    if meta.file_type().is_symlink() {
         return Err(InstructionLoadError::SymlinkEscape);
     }
-    if !lmeta.is_file() {
+    if !meta.is_file() {
         return Err(InstructionLoadError::NotAFile);
     }
+    // The path must still resolve to the file that was checked.
     let recheck = fs::canonicalize(canon_target).map_err(InstructionLoadError::Io)?;
-    if !recheck.starts_with(canon_root) || recheck == canon_root {
+    if recheck != canon_target {
         return Err(InstructionLoadError::SymlinkEscape);
     }
-    File::open(canon_target).map_err(InstructionLoadError::Io)
+    Ok(file)
 }
 
 /// Reads a workspace instruction file (`AGENTS.md`, etc.) fail-closed:

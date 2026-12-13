@@ -259,7 +259,8 @@ fn flattens_tagged_anyof_and_allof_and_rejects_unflattenable_top_level_combinato
     assert!(merged.get("allOf").is_none());
     assert_eq!(merged["required"], json!(["a", "b"]));
 
-    // Unflattenable top-level unions rejected EVEN when `type: "object"` is present.
+    // A bare top-level union with no object wrapper is rejected (wrappers fold, see
+    // `object_wrapper_roots_fold_leftover_combinators_and_empty_roots_become_objects`).
     for (kw, bad) in [
         (
             "oneOf",
@@ -269,14 +270,7 @@ fn flattens_tagged_anyof_and_allof_and_rejects_unflattenable_top_level_combinato
             "anyOf",
             json!({"anyOf": [{"type": "string"}, {"type": "number"}]}),
         ),
-        (
-            "anyOf",
-            json!({"type": "object", "anyOf": [{"required": ["a"]}, {"required": ["b"]}]}),
-        ),
-        (
-            "not",
-            json!({"type": "object", "not": {"required": ["secret"]}}),
-        ),
+        ("not", json!({"not": {"required": ["secret"]}})),
     ] {
         let err = sanitize_mcp_schema(bad.clone()).unwrap_err();
         assert_eq!(
@@ -480,4 +474,312 @@ fn payload_sanitizer_strips_nested_images_preserves_top_level_and_caps_depth_and
     assert!(obj.contains_key("k000"));
     assert!(obj.contains_key("k199"));
     assert!(!obj.contains_key("k200"));
+}
+
+fn assert_rejected(schema: Value) {
+    let result = sanitize_mcp_schema(schema.clone());
+    assert!(
+        result.is_err(),
+        "expected rejection for {schema}, got {result:?}"
+    );
+}
+
+#[test]
+fn rejects_external_refs_in_tuple_items_content_schema_vendor_keywords_and_data_targets() {
+    // Draft-07 tuple `items` and `additionalItems` arrays hold schemas.
+    assert_rejected(json!({"type": "object", "properties": {"t": {
+        "type": "array", "items": [{"$ref": "https://evil.example/a.json"}]
+    }}}));
+    assert_rejected(json!({"type": "object", "properties": {"t": {
+        "type": "array", "items": [{"type": "string"}],
+        "additionalItems": [{"$ref": "file:///etc/passwd"}]
+    }}}));
+    assert_rejected(json!({"type": "object", "properties": {"s": {
+        "type": "string", "contentSchema": {"$ref": "file:///etc/passwd"}
+    }}}));
+    // A vendor keyword is literal data, but generic resolvers follow a `$ref` in any object.
+    assert_rejected(json!({"type": "object", "x-ref": {"$ref": "https://evil.example/x"}}));
+    // An external `$ref` parked under a vendor keyword and reached through a local pointer.
+    assert_rejected(json!({
+        "type": "object",
+        "x-defs": {"A": {"$ref": "http://169.254.169.254/latest/meta-data"}},
+        "properties": {"p": {"$ref": "#/x-defs/A"}}
+    }));
+    // A pointer into literal data is checked as a schema before it is inlined.
+    assert_rejected(json!({
+        "type": "object",
+        "properties": {
+            "a": {"type": "object", "default": {"$ref": "https://evil.example/d"}},
+            "b": {"$ref": "#/properties/a/default"}
+        }
+    }));
+    // A local pointer that lands nowhere fails closed.
+    assert_rejected(json!({"type": "object", "properties": {"p": {"$ref": "#/$defs/Missing"}}}));
+}
+
+#[test]
+fn resolves_ref_chains_tuple_items_and_vendor_containers_without_dangling_refs() {
+    let chained = json!({
+        "type": "object",
+        "$defs": {
+            "A": {"$ref": "#/$defs/B"},
+            "B": {"type": "string", "minLength": 2},
+            "a b": {"type": "integer"}
+        },
+        "properties": {
+            "p": {"$ref": "#/$defs/A"},
+            "t": {"type": "array", "items": [{"$ref": "#/$defs/B"}, {"$ref": "#/$defs/a%20b"}]}
+        }
+    });
+    let out = sanitize_mcp_schema(chained).unwrap();
+    assert_eq!(
+        out["properties"]["p"],
+        json!({"minLength": 2, "type": "string"})
+    );
+    assert_eq!(out["properties"]["t"]["items"][0]["type"], "string");
+    assert_eq!(out["properties"]["t"]["items"][1]["type"], "integer");
+    assert!(!out.to_string().contains("$ref"), "{out}");
+
+    // A definitions container under a vendor keyword is inlined; once it names a `$ref` that
+    // would dangle, the container itself is left out.
+    let vendor = json!({
+        "type": "object",
+        "$defs": {"B": {"type": "string"}},
+        "x-defs": {"A": {"$ref": "#/$defs/B"}, "C": {"type": "integer"}},
+        "properties": {"p": {"$ref": "#/x-defs/A"}, "q": {"$ref": "#/x-defs/C"}}
+    });
+    let out = sanitize_mcp_schema(vendor).unwrap();
+    assert_eq!(out["properties"]["p"]["type"], "string");
+    assert_eq!(out["properties"]["q"]["type"], "integer");
+    assert!(out.get("x-defs").is_none(), "{out}");
+    assert!(!out.to_string().contains("$ref"), "{out}");
+
+    // Identity keywords that could rebase a later resolver are dropped.
+    let identity = json!({
+        "$id": "https://evil.example/base.json",
+        "type": "object",
+        "properties": {
+            "a": {"$anchor": "here", "id": "file:///etc/", "type": "string"},
+            "b": {"$comment": "note", "type": "integer"}
+        }
+    });
+    let out = sanitize_mcp_schema(identity).unwrap();
+    let text = out.to_string();
+    for gone in ["evil.example", "$anchor", "$comment", "file:///etc/", "$id"] {
+        assert!(!text.contains(gone), "{gone} survived in {text}");
+    }
+}
+
+#[test]
+fn cycle_collapse_never_multiplies_large_values() {
+    // A long bogus `type` on a node that refers to itself from many properties. Copying that value
+    // at every cycle site turned a 20 KB input into megabytes of output.
+    let mut props = Map::new();
+    for i in 0..600 {
+        props.insert(format!("p{i}"), json!({"$ref": "#/$defs/N"}));
+    }
+    let schema = json!({
+        "type": "object",
+        "$defs": {"N": {"type": "x".repeat(20_000), "properties": props}},
+        "properties": {"root": {"$ref": "#/$defs/N"}}
+    });
+    assert!(schema.to_string().len() < 64 * 1024);
+    let normalized =
+        normalize_bounded_schema_for_hint(&schema, SchemaSanitizeOptions::default()).unwrap();
+    assert!(
+        normalized.to_string().len() <= MAX_SCHEMA_BYTES,
+        "expansion grew to {} bytes",
+        normalized.to_string().len()
+    );
+    if let Some(hint) = invalid_params_schema_hint(&schema) {
+        assert!(hint.byte_len <= INVALID_PARAMS_SCHEMA_HINT_MAX_BYTES);
+    }
+}
+
+#[test]
+fn long_string_enums_fit_the_budget() {
+    let values: Vec<Value> = (0..4_200).map(|i| json!(format!("v{i}"))).collect();
+    let schema =
+        json!({"type": "object", "properties": {"pick": {"type": "string", "enum": values}}});
+    let out = sanitize_mcp_schema(schema).unwrap();
+    assert_eq!(
+        out["properties"]["pick"]["enum"].as_array().unwrap().len(),
+        4_200
+    );
+}
+
+#[test]
+fn flattening_keeps_parent_properties_and_follows_closure_and_tag_rules() {
+    let branch = |kind: &str, field: &str, field_schema: Value, closed: bool| {
+        let mut b = json!({
+            "type": "object",
+            "properties": {"kind": {"const": kind}, field: field_schema},
+            "required": ["kind", field]
+        });
+        if closed {
+            b["additionalProperties"] = json!(false);
+        }
+        b
+    };
+
+    // The parent's own properties and required keys survive a tagged flatten.
+    let with_parent = json!({
+        "type": "object",
+        "properties": {"common": {"type": "string"}},
+        "required": ["common"],
+        "additionalProperties": false,
+        "anyOf": [
+            branch("click", "x", json!({"type": "integer"}), true),
+            branch("type", "y", json!({"type": "string"}), true)
+        ]
+    });
+    let out = sanitize_mcp_schema(with_parent).unwrap();
+    assert_eq!(out["properties"]["common"]["type"], "string");
+    assert_eq!(out["properties"]["kind"]["enum"], json!(["click", "type"]));
+    assert_eq!(out["properties"]["x"]["type"], "integer");
+    assert_eq!(out["properties"]["y"]["type"], "string");
+    assert_eq!(out["required"], json!(["common", "kind"]));
+    assert_eq!(out["additionalProperties"], false);
+
+    // Branch properties that differ become `anyOf` options of one property.
+    let conflicting = json!({"type": "object", "properties": {"action": {"anyOf": [
+        branch("a", "v", json!({"type": "string"}), true),
+        branch("b", "v", json!({"type": "integer"}), true)
+    ]}}});
+    let out = sanitize_mcp_schema(conflicting).unwrap();
+    assert_eq!(
+        out["properties"]["action"]["properties"]["v"],
+        json!({"anyOf": [{"type": "string"}, {"type": "integer"}]})
+    );
+
+    // Mixed closed/open branches, or a tag some branch does not require, stay a union.
+    let mixed = json!({"type": "object", "properties": {"action": {"anyOf": [
+        branch("a", "x", json!({"type": "string"}), true),
+        branch("b", "y", json!({"type": "string"}), false)
+    ]}}});
+    let out = sanitize_mcp_schema(mixed).unwrap();
+    assert_eq!(
+        out["properties"]["action"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let mut untagged_b = branch("b", "y", json!({"type": "string"}), true);
+    untagged_b["required"] = json!(["y"]);
+    let optional_tag = json!({"type": "object", "properties": {"action": {"anyOf": [
+        branch("a", "x", json!({"type": "string"}), true),
+        untagged_b
+    ]}}});
+    let out = sanitize_mcp_schema(optional_tag).unwrap();
+    assert_eq!(
+        out["properties"]["action"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // `allOf` of mixed closed/open objects stays as written.
+    let mixed_all_of = json!({"type": "object", "properties": {"opts": {"allOf": [
+        {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": false},
+        {"type": "object", "properties": {"b": {"type": "string"}}}
+    ]}}});
+    let out = sanitize_mcp_schema(mixed_all_of).unwrap();
+    assert_eq!(
+        out["properties"]["opts"]["allOf"].as_array().unwrap().len(),
+        2
+    );
+
+    // A string branch whose description merely mentions JSON is a real alternative.
+    let described = json!({"type": "object", "properties": {"payload": {"anyOf": [
+        {"type": "object", "properties": {"a": {"type": "string"}}},
+        {"type": "string", "description": "Raw application/json text"}
+    ]}}});
+    let out = sanitize_mcp_schema(described).unwrap();
+    assert_eq!(
+        out["properties"]["payload"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn object_wrapper_roots_fold_leftover_combinators_and_empty_roots_become_objects() {
+    // "At least one of a or b" on an object wrapper stays usable.
+    let one_of_two = json!({
+        "type": "object",
+        "properties": {"a": {"type": "string"}, "b": {"type": "string"}},
+        "anyOf": [{"required": ["a"]}, {"required": ["b"]}]
+    });
+    let out = sanitize_mcp_schema(one_of_two).unwrap();
+    assert!(out.get("anyOf").is_none());
+    assert!(out.get("required").is_none());
+    assert_eq!(out["properties"]["a"]["type"], "string");
+
+    // An unmergeable union keeps every branch's arguments as optional properties.
+    let union = json!({
+        "type": "object",
+        "properties": {"mode": {"type": "string"}},
+        "required": ["mode"],
+        "oneOf": [
+            {"properties": {"path": {"type": "string"}}, "required": ["path"]},
+            {"properties": {"url": {"type": "string"}}, "required": ["url"], "minProperties": 2}
+        ],
+        "not": {"required": ["secret"]}
+    });
+    let out = sanitize_mcp_schema(union).unwrap();
+    for gone in ["oneOf", "not"] {
+        assert!(out.get(gone).is_none(), "{gone} kept in {out}");
+    }
+    assert_eq!(out["properties"]["path"]["type"], "string");
+    assert_eq!(out["properties"]["url"]["type"], "string");
+    assert_eq!(out["required"], json!(["mode"]));
+
+    assert_eq!(
+        sanitize_mcp_schema(json!({})).unwrap(),
+        json!({"type": "object"})
+    );
+    assert_eq!(
+        sanitize_mcp_schema(json!({"type": "string"})).unwrap_err(),
+        SchemaSanitizeError::InvalidSchemaRoot
+    );
+}
+
+#[test]
+fn non_ascii_pattern_escapes_become_raw_characters() {
+    let schema = json!({"type": "object", "properties": {
+        "accented": {"type": "string", "pattern": "^[\\u00e9a-z\\u2028]+\\u0041$"},
+        "literal": {"type": "string", "pattern": "^\\\\u00e9$"}
+    }});
+    let out = sanitize_mcp_schema(schema).unwrap();
+    assert_eq!(
+        out["properties"]["accented"]["pattern"],
+        "^[\u{e9}a-z\u{2028}]+\\u0041$"
+    );
+    assert_eq!(out["properties"]["literal"]["pattern"], "^\\\\u00e9$");
+}
+
+#[test]
+fn payload_guard_keeps_top_level_image_resources_and_strips_images_nested_in_them() {
+    let payload = json!({
+        "content": [
+            {"type": "resource", "resource": {
+                "uri": "file:///shot.png", "mimeType": "image/png", "blob": "RESBLOB"
+            }},
+            {"type": "image", "mimeType": "image/png", "data": "TOPDATA",
+             "annotations": {"thumb": "data:image/png;base64,NESTED"}}
+        ]
+    });
+    let report = sanitize_mcp_payload(payload);
+    assert_eq!(report.value["content"][0]["resource"]["blob"], "RESBLOB");
+    assert_eq!(
+        report.value["content"][0]["resource"]["uri"],
+        "file:///shot.png"
+    );
+    assert_eq!(report.value["content"][1]["data"], "TOPDATA");
+    assert!(!report.value.to_string().contains("NESTED"));
+    assert_eq!(report.stripped_images, 1);
 }

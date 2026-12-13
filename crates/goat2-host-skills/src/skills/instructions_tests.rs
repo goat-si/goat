@@ -136,3 +136,39 @@ fn rejects_traversal_oversized_and_invalid_utf8_files() {
         Err(InstructionLoadError::InvalidUtf8)
     ));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_root_or_ancestor_swapped_for_a_symlink_after_the_check_is_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    // Work from the canonical temp folder: on macOS the temp path itself sits behind a symlink.
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let real_ws = base.join("real-ws");
+    fs::create_dir_all(&real_ws).unwrap();
+    fs::write(real_ws.join("AGENTS.md"), "outside the checked root\n").unwrap();
+
+    // The checked root path is now a symlink (as if swapped after canonicalize).
+    let swapped_root = base.join("ws");
+    symlink(&real_ws, &swapped_root).unwrap();
+    let err = open_confined_regular_file(&swapped_root, &swapped_root.join("AGENTS.md"))
+        .expect_err("a symlinked root must not be followed");
+    assert!(!matches!(err, InstructionLoadError::NotFound), "{err:?}");
+
+    // Same for a symlinked ancestor of the root.
+    let real_parent = base.join("real-parent");
+    fs::create_dir_all(real_parent.join("ws")).unwrap();
+    fs::write(
+        real_parent.join("ws/AGENTS.md"),
+        "behind an ancestor link\n",
+    )
+    .unwrap();
+    let parent_link = base.join("parent");
+    symlink(&real_parent, &parent_link).unwrap();
+    let root = parent_link.join("ws");
+    assert!(open_confined_regular_file(&root, &root.join("AGENTS.md")).is_err());
+
+    // The real, symlink-free path still opens.
+    assert!(open_confined_regular_file(&real_ws, &real_ws.join("AGENTS.md")).is_ok());
+}

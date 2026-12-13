@@ -587,7 +587,7 @@ fn builtin_skill_turn_budget_is_isolated_and_never_evicts_custom_skills() {
     let data_dir = tmp.path().join("data");
     let ws = tmp.path().join("ws");
     let skills = GlobalSkills::for_data_dir(&data_dir);
-    // Two large custom workspace skills totaling ~27,000 chars (like $aside-jun + $test-goat-mobile).
+    // Two large custom workspace skills totaling ~27,000 chars.
     write_skill(
         &ws.join(".agents/skills"),
         "custom-alpha",
@@ -679,3 +679,97 @@ fn builtin_skill_turn_budget_is_isolated_and_never_evicts_custom_skills() {
 }
 
 include!("discovery_tests.rs");
+
+fn builtin_block<'a>(rendered: &'a str, name: &str) -> Option<&'a str> {
+    let open = format!("<goat_skill name=\"{name}\">");
+    let start = rendered.find(&open)?;
+    let end = rendered[start..].find("</goat_skill>")? + "</goat_skill>".len();
+    Some(&rendered[start..start + end])
+}
+
+#[test]
+fn named_builtin_skills_alone_load_in_full() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let skills = GlobalSkills::for_data_dir(&data_dir);
+    let search_roots = discover_skill_roots(&data_dir, None, None, true);
+    let ctx = TurnSkillContext {
+        disabled_global_skills: &[],
+        disabled_built_in_skills: &[],
+        search_roots: &search_roots,
+        discovered_roots: &[],
+        workspace_boundary: None,
+    };
+    let names = ["phone-use", "goat-discipline", "goat-docs"];
+    let rendered = skills.read_for_turn_with_roots(
+        &names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>(),
+        &ctx,
+        |_| true,
+    );
+    let mut combined = 0usize;
+    for name in names {
+        let block = builtin_block(&rendered, name)
+            .unwrap_or_else(|| panic!("{name} missing from a turn with no custom skills"));
+        combined += block.encode_utf16().count();
+    }
+    assert!(
+        !rendered.contains("Read these skills in full"),
+        "built-ins alone must load untruncated: {}",
+        &rendered[rendered.len().saturating_sub(200)..]
+    );
+    // Guard: the named built-ins must keep fitting a turn on their own.
+    assert!(
+        combined + 8 <= MAX_TOTAL,
+        "named built-ins grew to {combined} UTF-16 units"
+    );
+}
+
+#[test]
+fn a_skill_that_does_not_fit_is_left_out_whole_so_later_skills_still_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let ws = tmp.path().join("ws");
+    let skills = GlobalSkills::for_data_dir(&data_dir);
+    write_skill(
+        &ws.join(".agents/skills"),
+        "custom-a",
+        &format!("CUSTOM_A_START\n{}", "a".repeat(30_000)),
+    );
+    write_skill(
+        &ws.join(".agents/skills"),
+        "custom-b",
+        &format!("CUSTOM_B_START\n{}", "b".repeat(30_000)),
+    );
+    let search_roots = discover_skill_roots(&data_dir, Some(&ws), None, true);
+    let ctx = TurnSkillContext {
+        disabled_global_skills: &[],
+        disabled_built_in_skills: &[],
+        search_roots: &search_roots,
+        discovered_roots: &[],
+        workspace_boundary: Some(&ws),
+    };
+    let rendered = skills.read_for_turn_with_roots(
+        &[
+            "custom-a".into(),
+            "custom-b".into(),
+            "goat-discipline".into(),
+        ],
+        &ctx,
+        |_| true,
+    );
+    assert!(rendered.contains("CUSTOM_A_START"));
+    assert!(
+        !rendered.contains("CUSTOM_B_START"),
+        "a skill that does not fit is left out whole, never cut to fill the space"
+    );
+    assert!(
+        builtin_block(&rendered, "goat-discipline").is_some(),
+        "a later skill that fits still loads"
+    );
+    assert!(rendered.encode_utf16().count() <= MAX_TOTAL);
+    let notice = rendered.rsplit("\n\n").next().unwrap_or_default();
+    assert!(
+        notice.contains("custom-a") && notice.contains("custom-b"),
+        "{notice}"
+    );
+}

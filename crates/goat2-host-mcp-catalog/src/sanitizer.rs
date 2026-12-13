@@ -12,6 +12,8 @@
 //!   sorting for KV-cache prefix stability.
 //! - Re-exports depth-32 nested image stripping and 200-key object capping (`payload_guard.rs`).
 
+use std::collections::HashSet;
+
 use serde_json::{Map, Value, json};
 
 #[path = "payload_guard.rs"]
@@ -62,6 +64,7 @@ pub(super) const SINGLE_SCHEMA_KEYWORDS: &[&str] = &[
     "items",
     "additionalItems",
     "contains",
+    "contentSchema",
     "not",
     "if",
     "then",
@@ -77,11 +80,31 @@ pub(super) const SCHEMA_ARRAY_KEYWORDS: &[&str] = &["anyOf", "oneOf", "allOf", "
 /// Literal data keywords whose contents must never be treated as schema keywords.
 const DATA_KEYWORDS: &[&str] = &["const", "enum", "default", "examples"];
 
+/// Reference keywords: only local JSON pointers into the same document are accepted.
+const REF_KEYWORDS: &[&str] = &["$ref", "$dynamicRef", "$recursiveRef"];
+
+/// Keywords that set a base URI, name an anchor or carry vocabulary metadata. They are dropped
+/// from the output so no later resolver can rebase a reference onto another document.
+const IDENTITY_KEYWORDS: &[&str] = &[
+    "$id",
+    "$anchor",
+    "$dynamicAnchor",
+    "$recursiveAnchor",
+    "$vocabulary",
+    "$comment",
+];
+
+/// JSON Schema primitive type names a collapsed cyclic reference may keep.
+const SCHEMA_TYPE_NAMES: &[&str] = &[
+    "object", "array", "string", "number", "integer", "boolean", "null",
+];
+
 /// Errors returned by [`sanitize_mcp_schema`] and [`sanitize_mcp_schema_with_options`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaSanitizeError {
     InvalidSchemaRoot,
     ExternalRefRejected { field: &'static str, value: String },
+    UnresolvedRef { value: String },
     TopLevelCombinatorRejected { keyword: &'static str },
     DepthLimitExceeded { max_depth: usize },
     NodeBudgetExceeded { max_nodes: usize },
@@ -94,6 +117,12 @@ impl std::fmt::Display for SchemaSanitizeError {
             Self::InvalidSchemaRoot => write!(f, "schema root must be a JSON object"),
             Self::ExternalRefRejected { field, value } => {
                 write!(f, "rejected external or unsafe {field}: {value}")
+            }
+            Self::UnresolvedRef { value } => {
+                write!(
+                    f,
+                    "rejected $ref that does not resolve in this schema: {value}"
+                )
             }
             Self::TopLevelCombinatorRejected { keyword } => {
                 write!(f, "rejected unsupported top-level combinator: {keyword}")
@@ -170,6 +199,12 @@ impl SchemaBudget {
                 max_nodes: self.max_nodes,
             });
         }
+        self.charge_bytes(extra_bytes)
+    }
+
+    /// Charges serialized bytes only. Literal scalars cost bytes, never nodes, so a long enum of
+    /// short strings fits while the byte budget still bounds it.
+    fn charge_bytes(&mut self, extra_bytes: usize) -> Result<(), SchemaSanitizeError> {
         self.bytes = self.bytes.saturating_add(extra_bytes);
         if self.bytes > self.max_bytes {
             return Err(SchemaSanitizeError::ByteBudgetExceeded {
@@ -179,6 +214,19 @@ impl SchemaBudget {
         Ok(())
     }
 
+    fn charge_key(&mut self, key: &str) -> Result<(), SchemaSanitizeError> {
+        self.charge_bytes(key.len().saturating_add(4))
+    }
+
+    /// A fresh budget with the same limits, for checking one `$ref` target on its own.
+    fn fresh(&self) -> Self {
+        Self {
+            nodes: 0,
+            bytes: 0,
+            ..*self
+        }
+    }
+
     fn charge_data_value(
         &mut self,
         value: &Value,
@@ -186,10 +234,10 @@ impl SchemaBudget {
     ) -> Result<(), SchemaSanitizeError> {
         self.check_depth(depth)?;
         match value {
-            Value::Null => self.charge_node(4),
-            Value::Bool(b) => self.charge_node(if *b { 4 } else { 5 }),
-            Value::Number(n) => self.charge_node(n.to_string().len()),
-            Value::String(s) => self.charge_node(s.len().saturating_add(2)),
+            Value::Null => self.charge_bytes(4),
+            Value::Bool(b) => self.charge_bytes(if *b { 4 } else { 5 }),
+            Value::Number(n) => self.charge_bytes(n.to_string().len()),
+            Value::String(s) => self.charge_bytes(s.len().saturating_add(2)),
             Value::Array(items) => {
                 self.charge_node(2)?;
                 for item in items {
@@ -200,12 +248,7 @@ impl SchemaBudget {
             Value::Object(map) => {
                 self.charge_node(2)?;
                 for (k, v) in map {
-                    self.bytes = self.bytes.saturating_add(k.len().saturating_add(4));
-                    if self.bytes > self.max_bytes {
-                        return Err(SchemaSanitizeError::ByteBudgetExceeded {
-                            max_bytes: self.max_bytes,
-                        });
-                    }
+                    self.charge_key(k)?;
                     self.charge_data_value(v, depth + 1)?;
                 }
                 Ok(())
@@ -243,39 +286,10 @@ fn sort_json_keys_bounded(value: Value, depth: usize, max_depth: usize) -> Value
     }
 }
 
-/// Compact canonical JSON string with recursively sorted object keys.
+/// Compact canonical JSON string with recursively sorted object keys (depth-bounded like
+/// [`sort_json_keys`]).
 pub fn canonical_json_string(value: &Value) -> String {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let mut out = String::from("{");
-            for (idx, k) in keys.into_iter().enumerate() {
-                if idx > 0 {
-                    out.push(',');
-                }
-                out.push_str(&Value::String(k.clone()).to_string());
-                out.push(':');
-                if let Some(v) = map.get(k) {
-                    out.push_str(&canonical_json_string(v));
-                }
-            }
-            out.push('}');
-            out
-        }
-        Value::Array(items) => {
-            let mut out = String::from("[");
-            for (idx, item) in items.iter().enumerate() {
-                if idx > 0 {
-                    out.push(',');
-                }
-                out.push_str(&canonical_json_string(item));
-            }
-            out.push(']');
-            out
-        }
-        other => other.to_string(),
-    }
+    sort_json_keys(value.clone()).to_string()
 }
 
 /// Sanitizes an external MCP tool `inputSchema` with default diet and security rules.
@@ -291,21 +305,10 @@ pub fn sanitize_mcp_schema_with_options(
     let mut normalized = normalize_bounded_schema_for_hint(&schema, opts)?;
     sanitizer_diet::diet_schema_node(&mut normalized, false, opts, 0)?;
 
-    // Post-flattening root validation: reject any remaining top-level combinator regardless of `type`.
     let Some(root_obj) = normalized.as_object_mut() else {
         return Err(SchemaSanitizeError::InvalidSchemaRoot);
     };
-    for kw in ["oneOf", "anyOf", "allOf", "not"] {
-        if root_obj.contains_key(kw) {
-            return Err(SchemaSanitizeError::TopLevelCombinatorRejected { keyword: kw });
-        }
-    }
-    if root_obj.get("type").is_none() && root_obj.contains_key("properties") {
-        root_obj.insert("type".to_owned(), json!("object"));
-    }
-    if root_obj.get("type").and_then(Value::as_str) != Some("object") {
-        return Err(SchemaSanitizeError::InvalidSchemaRoot);
-    }
+    sanitizer_diet::finalize_root(root_obj)?;
 
     let sorted = sort_json_keys_bounded(normalized, 0, opts.max_depth.saturating_add(4));
     let serialized_len = sorted.to_string().len();
@@ -332,8 +335,8 @@ pub(crate) fn normalize_bounded_schema_for_hint(
     validate_schema_node(schema, 0, &mut validation_budget)?;
 
     let mut expand_budget = SchemaBudget::new(opts);
-    let mut active = Vec::new();
-    let mut expanded = expand_schema_node(schema, schema, 0, &mut active, &mut expand_budget)?;
+    let mut refs = RefState::default();
+    let mut expanded = expand_schema_node(schema, schema, 0, &mut refs, &mut expand_budget)?;
     if let Some(obj) = expanded.as_object_mut() {
         obj.remove("$defs");
         obj.remove("definitions");
@@ -391,6 +394,46 @@ fn validate_schema_meta(value: &Value) -> Result<(), SchemaSanitizeError> {
     })
 }
 
+fn ref_field(key: &str) -> Option<&'static str> {
+    REF_KEYWORDS.iter().copied().find(|kw| *kw == key)
+}
+
+/// Checks literal data under an unknown or vendor keyword. Generic resolvers follow a `$ref` in
+/// any object, so every string `$ref` here must still be a local pointer and every `$schema` an
+/// allowlisted draft.
+fn validate_unknown_value(
+    value: &Value,
+    depth: usize,
+    budget: &mut SchemaBudget,
+) -> Result<(), SchemaSanitizeError> {
+    budget.check_depth(depth)?;
+    match value {
+        Value::Object(map) => {
+            budget.charge_node(2)?;
+            for (k, v) in map {
+                budget.charge_key(k)?;
+                if let Some(field) = ref_field(k)
+                    && v.is_string()
+                {
+                    validate_local_ref(field, v)?;
+                } else if k == "$schema" && v.is_string() {
+                    validate_schema_meta(v)?;
+                }
+                validate_unknown_value(v, depth + 1, budget)?;
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            budget.charge_node(2)?;
+            for item in items {
+                validate_unknown_value(item, depth + 1, budget)?;
+            }
+            Ok(())
+        }
+        scalar => budget.charge_data_value(scalar, depth),
+    }
+}
+
 /// Keyword-aware recursive validator for schema nodes.
 fn validate_schema_node(
     node: &Value,
@@ -403,16 +446,13 @@ fn validate_schema_node(
     };
     budget.charge_node(2)?;
     for (k, v) in obj {
-        budget.bytes = budget.bytes.saturating_add(k.len().saturating_add(4));
-        if budget.bytes > budget.max_bytes {
-            return Err(SchemaSanitizeError::ByteBudgetExceeded {
-                max_bytes: budget.max_bytes,
-            });
-        }
+        budget.charge_key(k)?;
         match k.as_str() {
-            "$ref" => validate_local_ref("$ref", v)?,
-            "$dynamicRef" => validate_local_ref("$dynamicRef", v)?,
-            "$recursiveRef" => validate_local_ref("$recursiveRef", v)?,
+            key if ref_field(key).is_some() => {
+                if let Some(field) = ref_field(key) {
+                    validate_local_ref(field, v)?;
+                }
+            }
             "$schema" => validate_schema_meta(v)?,
             key if DATA_KEYWORDS.contains(&key) => {
                 budget.charge_data_value(v, depth + 1)?;
@@ -421,27 +461,18 @@ fn validate_schema_node(
                 if let Some(map) = v.as_object() {
                     budget.charge_node(2)?;
                     for (prop_name, child) in map {
-                        budget.bytes = budget
-                            .bytes
-                            .saturating_add(prop_name.len().saturating_add(4));
-                        if budget.bytes > budget.max_bytes {
-                            return Err(SchemaSanitizeError::ByteBudgetExceeded {
-                                max_bytes: budget.max_bytes,
-                            });
-                        }
+                        budget.charge_key(prop_name)?;
                         validate_schema_node(child, depth + 1, budget)?;
                     }
                 } else {
-                    budget.charge_data_value(v, depth + 1)?;
+                    validate_unknown_value(v, depth + 1, budget)?;
                 }
             }
             "dependencies" => {
                 if let Some(map) = v.as_object() {
                     budget.charge_node(2)?;
                     for (dep_name, dep_val) in map {
-                        budget.bytes = budget
-                            .bytes
-                            .saturating_add(dep_name.len().saturating_add(4));
+                        budget.charge_key(dep_name)?;
                         if dep_val.is_object() || dep_val.is_boolean() {
                             validate_schema_node(dep_val, depth + 1, budget)?;
                         } else {
@@ -449,11 +480,19 @@ fn validate_schema_node(
                         }
                     }
                 } else {
-                    budget.charge_data_value(v, depth + 1)?;
+                    validate_unknown_value(v, depth + 1, budget)?;
                 }
             }
             key if SINGLE_SCHEMA_KEYWORDS.contains(&key) => {
-                validate_schema_node(v, depth + 1, budget)?;
+                // Drafts 4-7 spell a tuple as an `items` (or `additionalItems`) array of schemas.
+                if let Some(items) = v.as_array() {
+                    budget.charge_node(2)?;
+                    for item in items {
+                        validate_schema_node(item, depth + 1, budget)?;
+                    }
+                } else {
+                    validate_schema_node(v, depth + 1, budget)?;
+                }
             }
             key if SCHEMA_ARRAY_KEYWORDS.contains(&key) => {
                 if let Some(items) = v.as_array() {
@@ -462,23 +501,97 @@ fn validate_schema_node(
                         validate_schema_node(item, depth + 1, budget)?;
                     }
                 } else {
-                    budget.charge_data_value(v, depth + 1)?;
+                    validate_unknown_value(v, depth + 1, budget)?;
                 }
             }
             _ => {
-                budget.charge_data_value(v, depth + 1)?;
+                validate_unknown_value(v, depth + 1, budget)?;
             }
         }
     }
     Ok(())
 }
 
+/// Decodes the `%XX` escapes a JSON pointer carries inside a URI fragment (RFC 6901 §6).
+fn percent_decode_fragment(fragment: &str) -> Option<String> {
+    if !fragment.contains('%') {
+        return Some(fragment.to_owned());
+    }
+    let bytes = fragment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            let hex = fragment.get(idx + 1..idx + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            idx += 3;
+        } else {
+            out.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 fn lookup_local_pointer<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
-    let pointer = reference.strip_prefix('#')?;
+    let pointer = percent_decode_fragment(reference.strip_prefix('#')?)?;
     if pointer.is_empty() {
         return Some(root);
     }
-    root.pointer(pointer)
+    root.pointer(&pointer)
+}
+
+/// `$ref` bookkeeping during expansion: the chain being inlined (cycle detection) and the
+/// targets already checked as schemas.
+#[derive(Default)]
+struct RefState {
+    active: Vec<String>,
+    validated_targets: HashSet<String>,
+}
+
+/// Keys a schema node never carries into the output: definitions (inlined), references (resolved
+/// or dropped), `$schema` and identity keywords. Draft-04 `id` counts when it holds a string.
+fn is_dropped_schema_key(key: &str, value: &Value) -> bool {
+    matches!(key, "$defs" | "definitions" | "$schema")
+        || REF_KEYWORDS.contains(&key)
+        || IDENTITY_KEYWORDS.contains(&key)
+        || (key == "id" && value.is_string())
+}
+
+/// The `type` a collapsed cyclic reference keeps. Only well-formed type names are copied, so a
+/// hostile target cannot multiply a large `type` value through every cycle site.
+fn collapsed_type(target: &Value, ref_str: &str) -> Option<Value> {
+    let is_type_name = |v: &Value| v.as_str().is_some_and(|s| SCHEMA_TYPE_NAMES.contains(&s));
+    match target.get("type") {
+        Some(kind) if is_type_name(kind) => return Some(kind.clone()),
+        Some(Value::Array(kinds))
+            if !kinds.is_empty()
+                && kinds.len() <= SCHEMA_TYPE_NAMES.len()
+                && kinds.iter().all(is_type_name) =>
+        {
+            return Some(Value::Array(kinds.clone()));
+        }
+        Some(_) => return None,
+        None => {}
+    }
+    (ref_str == "#" || target.get("properties").is_some()).then(|| json!("object"))
+}
+
+/// True when literal data still names a `$ref`. Such data would dangle once definitions are
+/// inlined, so expansion leaves it out.
+fn data_names_ref(value: &Value, depth: usize, max_depth: usize) -> bool {
+    if depth > max_depth {
+        return true;
+    }
+    match value {
+        Value::Object(map) => map.iter().any(|(k, v)| {
+            (ref_field(k).is_some() && v.is_string()) || data_names_ref(v, depth + 1, max_depth)
+        }),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| data_names_ref(item, depth + 1, max_depth)),
+        _ => false,
+    }
 }
 
 /// Keyword-aware, budget-bounded internal `$ref` expansion.
@@ -486,7 +599,7 @@ fn expand_schema_node(
     root: &Value,
     node: &Value,
     depth: usize,
-    active: &mut Vec<String>,
+    refs: &mut RefState,
     budget: &mut SchemaBudget,
 ) -> Result<Value, SchemaSanitizeError> {
     budget.check_depth(depth)?;
@@ -494,108 +607,71 @@ fn expand_schema_node(
         budget.charge_data_value(node, depth)?;
         return Ok(node.clone());
     };
+    budget.charge_node(2)?;
+    let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) else {
+        let mut out = Map::with_capacity(obj.len());
+        expand_siblings_into(root, obj, &mut out, depth, refs, budget)?;
+        return Ok(Value::Object(out));
+    };
 
-    if let Some(ref_str) = obj.get("$ref").and_then(Value::as_str) {
-        let is_cycle = active.iter().any(|r| r == ref_str) || active.len() >= MAX_REF_HOPS;
-        if is_cycle {
-            let mut collapsed = Map::new();
-            budget.charge_node(16)?;
-            if let Some(target) = lookup_local_pointer(root, ref_str) {
-                if let Some(kind) = target.get("type") {
-                    collapsed.insert("type".to_owned(), kind.clone());
-                } else if ref_str == "#" || target.get("properties").is_some() {
-                    collapsed.insert("type".to_owned(), json!("object"));
-                }
-            } else if ref_str == "#" {
-                collapsed.insert("type".to_owned(), json!("object"));
-            }
-            for (k, v) in obj {
-                if k == "$ref" || k == "$dynamicRef" || k == "$recursiveRef" || k == "$schema" {
-                    continue;
-                }
-                if !collapsed.contains_key(k) {
-                    collapsed.insert(
-                        k.clone(),
-                        expand_schema_field(root, k, v, depth + 1, active, budget)?,
-                    );
-                }
-            }
-            return Ok(Value::Object(collapsed));
-        }
-
-        match lookup_local_pointer(root, ref_str) {
-            Some(Value::Object(target_obj)) => {
-                active.push(ref_str.to_owned());
-                let mut merged = Map::new();
-                budget.charge_node(2)?;
-                for (k, v) in obj {
-                    if k == "$ref"
-                        || k == "$dynamicRef"
-                        || k == "$recursiveRef"
-                        || k == "$schema"
-                        || k == "$defs"
-                        || k == "definitions"
-                    {
-                        continue;
-                    }
-                    let expanded_v = expand_schema_field(root, k, v, depth + 1, active, budget)?;
-                    merged.insert(k.clone(), expanded_v);
-                }
-                for (k, v) in target_obj {
-                    if k == "$defs" || k == "definitions" || k == "$schema" {
-                        continue;
-                    }
-                    if !merged.contains_key(k) {
-                        let expanded_v =
-                            expand_schema_field(root, k, v, depth + 1, active, budget)?;
-                        merged.insert(k.clone(), expanded_v);
-                    }
-                }
-                active.pop();
-                return Ok(Value::Object(merged));
-            }
-            Some(Value::Bool(b)) => {
-                budget.charge_node(5)?;
-                return Ok(Value::Bool(*b));
-            }
-            _ => {
-                let mut cleaned = Map::new();
-                budget.charge_node(2)?;
-                for (k, v) in obj {
-                    if k == "$ref"
-                        || k == "$dynamicRef"
-                        || k == "$recursiveRef"
-                        || k == "$schema"
-                        || k == "$defs"
-                        || k == "definitions"
-                    {
-                        continue;
-                    }
-                    cleaned.insert(
-                        k.clone(),
-                        expand_schema_field(root, k, v, depth + 1, active, budget)?,
-                    );
-                }
-                return Ok(Value::Object(cleaned));
-            }
-        }
+    // Fail closed: a reference must land on a schema inside this document.
+    let unresolved = || SchemaSanitizeError::UnresolvedRef {
+        value: ref_str.to_owned(),
+    };
+    let target = lookup_local_pointer(root, ref_str).ok_or_else(unresolved)?;
+    if !target.is_object() && !target.is_boolean() {
+        return Err(unresolved());
+    }
+    // A pointer may land inside literal data the schema walk never checked; check it as a schema.
+    if refs.validated_targets.insert(ref_str.to_owned()) {
+        validate_schema_node(target, 0, &mut budget.fresh())?;
     }
 
-    let mut out = Map::with_capacity(obj.len());
-    budget.charge_node(2)?;
+    let is_cycle = refs.active.iter().any(|r| r == ref_str) || refs.active.len() >= MAX_REF_HOPS;
+    if is_cycle {
+        let mut collapsed = Map::new();
+        if let Some(kind) = collapsed_type(target, ref_str) {
+            budget.charge_data_value(&kind, depth + 1)?;
+            collapsed.insert("type".to_owned(), kind);
+        }
+        expand_siblings_into(root, obj, &mut collapsed, depth, refs, budget)?;
+        return Ok(Value::Object(collapsed));
+    }
+
+    refs.active.push(ref_str.to_owned());
+    let resolved = expand_schema_node(root, target, depth + 1, refs, budget);
+    refs.active.pop();
+    match resolved? {
+        Value::Object(mut merged) => {
+            // Keywords written next to `$ref` win over the target's own.
+            let mut siblings = Map::new();
+            expand_siblings_into(root, obj, &mut siblings, depth, refs, budget)?;
+            merged.extend(siblings);
+            Ok(Value::Object(merged))
+        }
+        other => Ok(other),
+    }
+}
+
+/// Expands every keyword of `obj` that the output keeps into `out`, leaving keys already in
+/// `out` alone.
+fn expand_siblings_into(
+    root: &Value,
+    obj: &Map<String, Value>,
+    out: &mut Map<String, Value>,
+    depth: usize,
+    refs: &mut RefState,
+    budget: &mut SchemaBudget,
+) -> Result<(), SchemaSanitizeError> {
     for (k, v) in obj {
-        if k == "$defs"
-            || k == "definitions"
-            || k == "$schema"
-            || k == "$dynamicRef"
-            || k == "$recursiveRef"
-        {
+        if is_dropped_schema_key(k, v) || out.contains_key(k) {
             continue;
         }
-        let expanded_v = expand_schema_field(root, k, v, depth + 1, active, budget)?;
-        out.insert(k.clone(), expanded_v);
+        if let Some(expanded) = expand_schema_field(root, k, v, depth + 1, refs, budget)? {
+            out.insert(k.clone(), expanded);
+        }
     }
-    Ok(Value::Object(out))
+    Ok(())
 }
 
 fn expand_schema_field(
@@ -603,19 +679,14 @@ fn expand_schema_field(
     key: &str,
     val: &Value,
     depth: usize,
-    active: &mut Vec<String>,
+    refs: &mut RefState,
     budget: &mut SchemaBudget,
-) -> Result<Value, SchemaSanitizeError> {
+) -> Result<Option<Value>, SchemaSanitizeError> {
     budget.check_depth(depth)?;
-    budget.bytes = budget.bytes.saturating_add(key.len().saturating_add(4));
-    if budget.bytes > budget.max_bytes {
-        return Err(SchemaSanitizeError::ByteBudgetExceeded {
-            max_bytes: budget.max_bytes,
-        });
-    }
+    budget.charge_key(key)?;
     if DATA_KEYWORDS.contains(&key) {
         budget.charge_data_value(val, depth)?;
-        return Ok(val.clone());
+        return Ok(Some(val.clone()));
     }
     if SCHEMA_MAP_KEYWORDS.contains(&key)
         && let Some(map) = val.as_object()
@@ -623,20 +694,13 @@ fn expand_schema_field(
         budget.charge_node(2)?;
         let mut out = Map::with_capacity(map.len());
         for (prop_name, child) in map {
-            budget.bytes = budget
-                .bytes
-                .saturating_add(prop_name.len().saturating_add(4));
-            if budget.bytes > budget.max_bytes {
-                return Err(SchemaSanitizeError::ByteBudgetExceeded {
-                    max_bytes: budget.max_bytes,
-                });
-            }
+            budget.charge_key(prop_name)?;
             out.insert(
                 prop_name.clone(),
-                expand_schema_node(root, child, depth + 1, active, budget)?,
+                expand_schema_node(root, child, depth + 1, refs, budget)?,
             );
         }
-        return Ok(Value::Object(out));
+        return Ok(Some(Value::Object(out)));
     }
     if key == "dependencies"
         && let Some(map) = val.as_object()
@@ -647,30 +711,35 @@ fn expand_schema_field(
             if dep_val.is_object() || dep_val.is_boolean() {
                 out.insert(
                     dep_name.clone(),
-                    expand_schema_node(root, dep_val, depth + 1, active, budget)?,
+                    expand_schema_node(root, dep_val, depth + 1, refs, budget)?,
                 );
             } else {
                 budget.charge_data_value(dep_val, depth + 1)?;
                 out.insert(dep_name.clone(), dep_val.clone());
             }
         }
-        return Ok(Value::Object(out));
+        return Ok(Some(Value::Object(out)));
     }
-    if SINGLE_SCHEMA_KEYWORDS.contains(&key) {
-        return expand_schema_node(root, val, depth, active, budget);
-    }
-    if SCHEMA_ARRAY_KEYWORDS.contains(&key)
-        && let Some(items) = val.as_array()
-    {
+    let schema_array = SCHEMA_ARRAY_KEYWORDS.contains(&key)
+        || (SINGLE_SCHEMA_KEYWORDS.contains(&key) && val.is_array());
+    if schema_array && let Some(items) = val.as_array() {
         budget.charge_node(2)?;
         let mut out = Vec::with_capacity(items.len());
         for item in items {
-            out.push(expand_schema_node(root, item, depth + 1, active, budget)?);
+            out.push(expand_schema_node(root, item, depth + 1, refs, budget)?);
         }
-        return Ok(Value::Array(out));
+        return Ok(Some(Value::Array(out)));
+    }
+    if SINGLE_SCHEMA_KEYWORDS.contains(&key) {
+        return expand_schema_node(root, val, depth, refs, budget).map(Some);
+    }
+    // An unknown keyword, or a known one holding a non-schema value: literal data. Data that still
+    // names a `$ref` would dangle once definitions are inlined, so it is left out.
+    if data_names_ref(val, depth, budget.max_depth) {
+        return Ok(None);
     }
     budget.charge_data_value(val, depth)?;
-    Ok(val.clone())
+    Ok(Some(val.clone()))
 }
 
 #[cfg(test)]

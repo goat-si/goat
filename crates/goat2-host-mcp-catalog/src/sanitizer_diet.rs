@@ -62,18 +62,13 @@ fn is_application_json_string_fallback(schema: &Value) -> bool {
     if obj.get("type").and_then(Value::as_str) != Some("string") {
         return false;
     }
-    for key in ["contentMediaType", "mediaType", "format"] {
-        if obj
-            .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
-        {
-            return true;
-        }
-    }
-    obj.get("description")
-        .and_then(Value::as_str)
-        .is_some_and(|d| d.to_ascii_lowercase().contains("application/json"))
+    ["contentMediaType", "mediaType", "format"]
+        .iter()
+        .any(|key| {
+            obj.get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
+        })
 }
 
 fn infer_primitive_type_from_enum(values: &[Value]) -> Option<&'static str> {
@@ -121,6 +116,60 @@ fn unwrap_single_branch(parent: &mut Map<String, Value>, branch: Value) {
     }
 }
 
+/// Keys a union branch may carry and still merge into one object without losing a constraint.
+const MERGEABLE_BRANCH_KEYS: &[&str] = &[
+    "type",
+    "properties",
+    "required",
+    "additionalProperties",
+    "description",
+    "title",
+];
+
+/// Root keywords an MCP `inputSchema` may not keep (checked in this order).
+const ROOT_COMBINATORS: [&str; 4] = ["oneOf", "anyOf", "allOf", "not"];
+
+/// A union branch that is a plain object: typed (or implied) `object`, open or closed by a boolean,
+/// and carrying only [`MERGEABLE_BRANCH_KEYS`].
+fn plain_object_branch(branch: &Value) -> Option<&Map<String, Value>> {
+    let obj = branch.as_object()?;
+    let is_object = match obj.get("type") {
+        Some(kind) => kind.as_str() == Some("object"),
+        None => obj.contains_key("properties"),
+    };
+    let boolean_closure = matches!(obj.get("additionalProperties"), None | Some(Value::Bool(_)));
+    let only_mergeable = obj
+        .keys()
+        .all(|k| MERGEABLE_BRANCH_KEYS.contains(&k.as_str()));
+    (is_object && boolean_closure && only_mergeable).then_some(obj)
+}
+
+/// An object (or untyped) schema node, the only kind that can take a merged object shape.
+fn is_object_node(obj: &Map<String, Value>) -> bool {
+    obj.get("type")
+        .is_none_or(|kind| kind.as_str() == Some("object"))
+}
+
+fn is_closed(obj: &Map<String, Value>) -> bool {
+    obj.get("additionalProperties") == Some(&Value::Bool(false))
+}
+
+fn properties_of(obj: &Map<String, Value>) -> Option<&Map<String, Value>> {
+    obj.get("properties").and_then(Value::as_object)
+}
+
+fn required_of(obj: &Map<String, Value>) -> BTreeSet<String> {
+    obj.get("required")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn extract_single_string_tag(prop: &Value) -> Option<String> {
     let obj = prop.as_object()?;
     if let Some(s) = obj.get("const").and_then(Value::as_str) {
@@ -135,202 +184,321 @@ fn extract_single_string_tag(prop: &Value) -> Option<String> {
     None
 }
 
-fn try_flatten_tagged_anyof(branches: &[Value]) -> Option<Map<String, Value>> {
+/// Adds `option` as another accepted shape of a property merged from union branches: equal
+/// shapes collapse, different ones become (or extend) a bare `anyOf`.
+fn merge_property_option(existing: &mut Value, option: &Value) {
+    let option_key = canonical_json_string(option);
+    let bare_any_of = existing
+        .as_object()
+        .filter(|obj| obj.len() == 1)
+        .and_then(|obj| obj.get("anyOf"))
+        .and_then(Value::as_array)
+        .cloned();
+    let mut options = bare_any_of.unwrap_or_else(|| vec![existing.clone()]);
+    if options
+        .iter()
+        .any(|seen| canonical_json_string(seen) == option_key)
+    {
+        return;
+    }
+    options.push(option.clone());
+    *existing = json!({ "anyOf": options });
+}
+
+/// An object shape merged from a union or intersection, ready to replace the parent's
+/// `properties`, `required` and closure.
+pub(super) struct MergedObject {
+    properties: BTreeMap<String, Value>,
+    required: BTreeSet<String>,
+    closed: bool,
+}
+
+/// Writes a merged shape onto its parent, keeping every other parent keyword.
+fn apply_merged_object(obj: &mut Map<String, Value>, merged: MergedObject) {
+    obj.insert("type".to_owned(), json!("object"));
+    obj.insert(
+        "properties".to_owned(),
+        Value::Object(merged.properties.into_iter().collect()),
+    );
+    if merged.required.is_empty() {
+        obj.remove("required");
+    } else {
+        obj.insert(
+            "required".to_owned(),
+            Value::Array(merged.required.into_iter().map(Value::String).collect()),
+        );
+    }
+    if merged.closed {
+        obj.insert("additionalProperties".to_owned(), Value::Bool(false));
+    }
+}
+
+/// Flattens a tagged union of plain objects into one object on `parent`: each property once,
+/// the tag listing every value. Every branch must require the tag and all branches must be closed
+/// or all open; a branch property that conflicts with the parent's own definition aborts.
+fn try_flatten_tagged_anyof(
+    branches: &[Value],
+    parent: &Map<String, Value>,
+) -> Option<MergedObject> {
     if branches.len() < 2 {
         return None;
     }
-    let mut branch_objs = Vec::with_capacity(branches.len());
-    for b in branches {
-        let obj = b.as_object()?;
-        let is_obj = obj.get("type").and_then(Value::as_str) == Some("object")
-            || obj.contains_key("properties");
-        if !is_obj
-            || obj.contains_key("anyOf")
-            || obj.contains_key("oneOf")
-            || obj.contains_key("allOf")
-        {
-            return None;
-        }
-        let props = obj.get("properties").and_then(Value::as_object)?;
-        if props.is_empty() {
-            return None;
-        }
-        branch_objs.push((obj, props));
+    let objs: Vec<&Map<String, Value>> = branches
+        .iter()
+        .map(plain_object_branch)
+        .collect::<Option<_>>()?;
+    let closed = objs.iter().filter(|obj| is_closed(obj)).count();
+    if closed != 0 && closed != objs.len() {
+        return None;
     }
+    let branch_props: Vec<&Map<String, Value>> = objs
+        .iter()
+        .map(|obj| properties_of(obj))
+        .collect::<Option<_>>()?;
+    let branch_required: Vec<BTreeSet<String>> = objs.iter().map(|obj| required_of(obj)).collect();
 
-    // Find a shared discriminator property present in every branch with distinct single string values.
-    let first_props = branch_objs[0].1;
-    let mut candidate_keys: Vec<&String> = first_props.keys().collect();
+    let mut candidate_keys: Vec<&String> = branch_props[0].keys().collect();
     candidate_keys.sort();
-    let mut chosen_tag: Option<(String, Vec<String>)> = None;
-    for key in candidate_keys {
-        let mut tags = Vec::with_capacity(branch_objs.len());
+    let (tag_key, tag_values) = candidate_keys.into_iter().find_map(|key| {
+        let mut tags = Vec::with_capacity(objs.len());
         let mut seen = BTreeSet::new();
-        let mut ok = true;
-        for (_, props) in &branch_objs {
-            let Some(prop) = props.get(key.as_str()) else {
-                ok = false;
-                break;
-            };
-            let Some(tag_val) = extract_single_string_tag(prop) else {
-                ok = false;
-                break;
-            };
-            if !seen.insert(tag_val.clone()) {
-                ok = false;
-                break;
+        for (props, required) in branch_props.iter().zip(&branch_required) {
+            if !required.contains(key.as_str()) {
+                return None;
             }
-            tags.push(tag_val);
+            let tag = extract_single_string_tag(props.get(key.as_str())?)?;
+            if !seen.insert(tag.clone()) {
+                return None;
+            }
+            tags.push(tag);
         }
-        if ok {
-            tags.sort();
-            chosen_tag = Some((key.clone(), tags));
-            break;
-        }
-    }
-    let (tag_key, tag_values) = chosen_tag?;
+        tags.sort();
+        Some((key.clone(), tags))
+    })?;
 
-    let mut merged_props: BTreeMap<String, Value> = BTreeMap::new();
-    for (_, props) in &branch_objs {
-        for (k, v) in *props {
-            if k == &tag_key {
+    let parent_props = properties_of(parent);
+    if parent_props.is_some_and(|props| props.contains_key(&tag_key)) {
+        return None;
+    }
+    let mut properties: BTreeMap<String, Value> = parent_props
+        .map(|props| props.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    for props in &branch_props {
+        for (name, prop) in *props {
+            if name == &tag_key {
                 continue;
             }
-            if let Some(existing) = merged_props.get(k) {
-                if canonical_json_string(existing) != canonical_json_string(v) {
+            if let Some(own) = parent_props.and_then(|p| p.get(name)) {
+                if canonical_json_string(own) != canonical_json_string(prop) {
                     return None;
                 }
-            } else {
-                merged_props.insert(k.clone(), v.clone());
+                continue;
+            }
+            match properties.get_mut(name) {
+                Some(existing) => merge_property_option(existing, prop),
+                None => {
+                    properties.insert(name.clone(), prop.clone());
+                }
             }
         }
     }
-    merged_props.insert(
-        tag_key,
-        json!({
-            "type": "string",
-            "enum": tag_values,
-        }),
+    properties.insert(
+        tag_key.clone(),
+        json!({ "type": "string", "enum": tag_values }),
     );
 
-    // Intersection of required keys across all branches.
-    let mut req_intersection: Option<BTreeSet<String>> = None;
-    for (obj, _) in &branch_objs {
-        let branch_req: BTreeSet<String> = obj
-            .get("required")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        req_intersection = Some(match req_intersection {
-            None => branch_req,
-            Some(prev) => prev.intersection(&branch_req).cloned().collect(),
-        });
+    let mut shared = branch_required[0].clone();
+    for required in &branch_required[1..] {
+        shared = shared.intersection(required).cloned().collect();
     }
-    let required: Vec<Value> = req_intersection
-        .unwrap_or_default()
-        .into_iter()
-        .map(Value::String)
-        .collect();
-
-    let all_closed = branch_objs
-        .iter()
-        .all(|(obj, _)| obj.get("additionalProperties") == Some(&Value::Bool(false)));
-
-    let mut out = Map::new();
-    out.insert("type".to_owned(), json!("object"));
-    out.insert(
-        "properties".to_owned(),
-        Value::Object(merged_props.into_iter().collect()),
-    );
-    if !required.is_empty() {
-        out.insert("required".to_owned(), Value::Array(required));
-    }
-    if all_closed {
-        out.insert("additionalProperties".to_owned(), Value::Bool(false));
-    }
-    Some(out)
+    let mut required = required_of(parent);
+    required.extend(shared);
+    required.insert(tag_key);
+    Some(MergedObject {
+        properties,
+        required,
+        closed: closed == objs.len() || is_closed(parent),
+    })
 }
 
+/// Merges an `allOf` of plain objects into `parent`: properties must not conflict, `required`
+/// is the union, and the branches must be all closed or all open.
 fn try_flatten_simple_allof(
     branches: &[Value],
-    existing_props: Option<&Map<String, Value>>,
-    existing_req: Option<&[Value]>,
-) -> Option<Map<String, Value>> {
+    parent: &Map<String, Value>,
+) -> Option<MergedObject> {
     if branches.is_empty() {
         return None;
     }
-    let mut merged_props: BTreeMap<String, Value> = BTreeMap::new();
-    let mut required_union: BTreeSet<String> = BTreeSet::new();
-    let mut any_closed = false;
-
-    if let Some(props) = existing_props {
-        for (k, v) in props {
-            merged_props.insert(k.clone(), v.clone());
-        }
+    let objs: Vec<&Map<String, Value>> = branches
+        .iter()
+        .map(plain_object_branch)
+        .collect::<Option<_>>()?;
+    let closed = objs.iter().filter(|obj| is_closed(obj)).count();
+    if closed != 0 && closed != objs.len() {
+        return None;
     }
-    if let Some(req) = existing_req {
-        for r in req.iter().filter_map(Value::as_str) {
-            required_union.insert(r.to_owned());
-        }
-    }
-
-    for b in branches {
-        let obj = b.as_object()?;
-        if obj.contains_key("anyOf")
-            || obj.contains_key("oneOf")
-            || obj.contains_key("allOf")
-            || obj.contains_key("not")
-        {
-            return None;
-        }
-        let is_obj = obj.get("type").and_then(Value::as_str) == Some("object")
-            || obj.contains_key("properties")
-            || obj.contains_key("required");
-        if !is_obj {
-            return None;
-        }
-        if let Some(props) = obj.get("properties").and_then(Value::as_object) {
-            for (k, v) in props {
-                if let Some(existing) = merged_props.get(k) {
-                    if canonical_json_string(existing) != canonical_json_string(v) {
-                        return None;
-                    }
-                } else {
-                    merged_props.insert(k.clone(), v.clone());
+    let mut properties: BTreeMap<String, Value> = properties_of(parent)
+        .map(|props| props.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    let mut required = required_of(parent);
+    for obj in &objs {
+        for (name, prop) in properties_of(obj).into_iter().flatten() {
+            match properties.get(name) {
+                Some(existing)
+                    if canonical_json_string(existing) != canonical_json_string(prop) =>
+                {
+                    return None;
+                }
+                Some(_) => {}
+                None => {
+                    properties.insert(name.clone(), prop.clone());
                 }
             }
         }
-        if let Some(req) = obj.get("required").and_then(Value::as_array) {
-            for r in req.iter().filter_map(Value::as_str) {
-                required_union.insert(r.to_owned());
+        required.extend(required_of(obj));
+    }
+    Some(MergedObject {
+        properties,
+        required,
+        closed: (closed > 0 && closed == objs.len()) || is_closed(parent),
+    })
+}
+
+/// Folds the branches of a root union the diet could not flatten into the object wrapper as
+/// optional properties, so the model still sees every argument a branch accepts. The parent's own
+/// property definitions stay as they are; only keys every branch requires stay required.
+fn fold_union_into_wrapper(obj: &mut Map<String, Value>, branches: &[Value]) {
+    let mut properties: Map<String, Value> = properties_of(obj).cloned().unwrap_or_default();
+    let parent_keys: BTreeSet<String> = properties.keys().cloned().collect();
+    let mut shared: Option<BTreeSet<String>> = None;
+    for branch in branches {
+        let branch_obj = branch.as_object();
+        for (name, prop) in branch_obj.and_then(properties_of).into_iter().flatten() {
+            if parent_keys.contains(name) {
+                continue;
+            }
+            match properties.get_mut(name) {
+                Some(existing) => merge_property_option(existing, prop),
+                None => {
+                    properties.insert(name.clone(), prop.clone());
+                }
             }
         }
-        if obj.get("additionalProperties") == Some(&Value::Bool(false)) {
-            any_closed = true;
+        let branch_required = branch_obj.map(required_of).unwrap_or_default();
+        shared = Some(match shared {
+            None => branch_required,
+            Some(prev) => prev.intersection(&branch_required).cloned().collect(),
+        });
+    }
+    let mut required = required_of(obj);
+    required.extend(shared.unwrap_or_default());
+    apply_merged_object(
+        obj,
+        MergedObject {
+            properties: properties.into_iter().collect(),
+            required,
+            closed: false,
+        },
+    );
+}
+
+/// Folds a root `allOf` the diet could not merge into the wrapper: every branch applies, so
+/// its properties are added (the parent's own definitions win) and its required keys kept.
+fn fold_all_of_into_wrapper(obj: &mut Map<String, Value>, branches: &[Value]) {
+    let mut properties: Map<String, Value> = properties_of(obj).cloned().unwrap_or_default();
+    let mut required = required_of(obj);
+    for branch_obj in branches.iter().filter_map(Value::as_object) {
+        for (name, prop) in properties_of(branch_obj).into_iter().flatten() {
+            properties
+                .entry(name.clone())
+                .or_insert_with(|| prop.clone());
+        }
+        required.extend(required_of(branch_obj));
+    }
+    apply_merged_object(
+        obj,
+        MergedObject {
+            properties: properties.into_iter().collect(),
+            required,
+            closed: false,
+        },
+    );
+}
+
+/// Root rule for an MCP `inputSchema`: it is an object. A combinator root with no object wrapper
+/// is rejected; combinators left on an object wrapper after the diet are folded into it, and an
+/// untyped root such as `{}` becomes an empty object schema.
+pub(super) fn finalize_root(obj: &mut Map<String, Value>) -> Result<(), SchemaSanitizeError> {
+    let declared = obj.get("type");
+    let is_wrapper = match declared {
+        Some(kind) => kind.as_str() == Some("object"),
+        None => obj.contains_key("properties"),
+    };
+    if !is_wrapper {
+        if let Some(keyword) = ROOT_COMBINATORS.iter().find(|kw| obj.contains_key(**kw)) {
+            return Err(SchemaSanitizeError::TopLevelCombinatorRejected { keyword });
+        }
+        if declared.is_some() {
+            return Err(SchemaSanitizeError::InvalidSchemaRoot);
         }
     }
+    obj.insert("type".to_owned(), json!("object"));
+    for union_kw in ["anyOf", "oneOf"] {
+        if let Some(Value::Array(branches)) = obj.remove(union_kw) {
+            fold_union_into_wrapper(obj, &branches);
+        }
+    }
+    if let Some(Value::Array(branches)) = obj.remove("allOf") {
+        fold_all_of_into_wrapper(obj, &branches);
+    }
+    obj.remove("not");
+    obj.remove("anyOf");
+    obj.remove("oneOf");
+    obj.remove("allOf");
+    Ok(())
+}
 
-    let mut out = Map::new();
-    out.insert("type".to_owned(), json!("object"));
-    out.insert(
-        "properties".to_owned(),
-        Value::Object(merged_props.into_iter().collect()),
-    );
-    if !required_union.is_empty() {
-        out.insert(
-            "required".to_owned(),
-            Value::Array(required_union.into_iter().map(Value::String).collect()),
-        );
+/// Rewrites `\uXXXX` escapes for non-ASCII characters in a `pattern` as the raw character: RE2,
+/// which some model providers check tool schemas with, has no `\u` escape. Escaped backslashes and
+/// ASCII escapes stay as written.
+pub(super) fn portable_pattern(pattern: &str) -> Option<String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len());
+    let mut changed = false;
+    let mut idx = 0;
+    while idx < chars.len() {
+        if chars[idx] != '\\' {
+            out.push(chars[idx]);
+            idx += 1;
+            continue;
+        }
+        let run_start = idx;
+        while idx < chars.len() && chars[idx] == '\\' {
+            idx += 1;
+        }
+        let run = idx - run_start;
+        let escapes_u = run % 2 == 1 && chars.get(idx) == Some(&'u');
+        let hex: Option<String> = escapes_u
+            .then(|| chars.get(idx + 1..idx + 5))
+            .flatten()
+            .filter(|digits| digits.iter().all(char::is_ascii_hexdigit))
+            .map(|digits| digits.iter().collect());
+        let decoded = hex
+            .and_then(|digits| u32::from_str_radix(&digits, 16).ok())
+            .filter(|code| *code >= 0x80)
+            .and_then(char::from_u32);
+        match decoded {
+            Some(ch) => {
+                out.extend(std::iter::repeat_n('\\', run - 1));
+                out.push(ch);
+                idx += 5;
+                changed = true;
+            }
+            None => out.extend(std::iter::repeat_n('\\', run)),
+        }
     }
-    if any_closed {
-        out.insert("additionalProperties".to_owned(), Value::Bool(false));
-    }
-    Some(out)
+    changed.then_some(out)
 }
 
 pub(super) fn diet_schema_node(
@@ -434,10 +602,14 @@ pub(super) fn diet_schema_node(
         }
     }
     for single_kw in SINGLE_SCHEMA_KEYWORDS {
-        if let Some(child) = obj.get_mut(*single_kw)
-            && child.is_object()
-        {
-            diet_schema_node(child, false, opts, depth + 1)?;
+        match obj.get_mut(*single_kw) {
+            Some(child @ Value::Object(_)) => diet_schema_node(child, false, opts, depth + 1)?,
+            Some(Value::Array(items)) => {
+                for item in items.iter_mut() {
+                    diet_schema_node(item, false, opts, depth + 1)?;
+                }
+            }
+            _ => {}
         }
     }
     for arr_kw in SCHEMA_ARRAY_KEYWORDS {
@@ -492,51 +664,28 @@ pub(super) fn diet_schema_node(
         }
     }
 
-    // Flatten simple tagged `anyOf` object branches.
-    if let Some(Value::Array(branches)) = obj.get("anyOf")
-        && let Some(flattened) = try_flatten_tagged_anyof(branches)
+    // Flatten tagged `anyOf` object branches and plain `allOf` objects into this node, keeping
+    // the node's own keywords. Only an object (or untyped) node can take the merged shape.
+    if is_object_node(obj)
+        && let Some(Value::Array(branches)) = obj.get("anyOf")
+        && let Some(merged) = try_flatten_tagged_anyof(branches, obj)
     {
         obj.remove("anyOf");
-        let saved_desc = obj.remove("description");
-        let saved_title = obj.remove("title");
-        obj.clear();
-        for (k, v) in flattened {
-            obj.insert(k, v);
-        }
-        if let Some(desc) = saved_desc {
-            obj.insert("description".to_owned(), desc);
-        }
-        if let Some(title) = saved_title {
-            obj.insert("title".to_owned(), title);
-        }
+        apply_merged_object(obj, merged);
+    }
+    if is_object_node(obj)
+        && let Some(Value::Array(branches)) = obj.get("allOf")
+        && let Some(merged) = try_flatten_simple_allof(branches, obj)
+    {
+        obj.remove("allOf");
+        apply_merged_object(obj, merged);
     }
 
-    // Flatten simple mergeable `allOf` object branches (aborting if root properties conflict).
-    if let Some(Value::Array(branches)) = obj.get("allOf")
-        && let Some(merged) = try_flatten_simple_allof(
-            branches,
-            obj.get("properties").and_then(Value::as_object),
-            obj.get("required")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice),
-        )
+    // RE2 has no `\u` escape: write non-ASCII pattern characters raw.
+    if let Some(Value::String(pattern)) = obj.get("pattern")
+        && let Some(portable) = portable_pattern(pattern)
     {
-        let root_closed = obj.get("additionalProperties") == Some(&Value::Bool(false));
-        let saved_desc = obj.remove("description");
-        let saved_title = obj.remove("title");
-        obj.clear();
-        for (k, v) in merged {
-            obj.insert(k, v);
-        }
-        if root_closed {
-            obj.insert("additionalProperties".to_owned(), Value::Bool(false));
-        }
-        if let Some(desc) = saved_desc {
-            obj.insert("description".to_owned(), desc);
-        }
-        if let Some(title) = saved_title {
-            obj.insert("title".to_owned(), title);
-        }
+        obj.insert("pattern".to_owned(), Value::String(portable));
     }
 
     // Strip non-string enum noise.

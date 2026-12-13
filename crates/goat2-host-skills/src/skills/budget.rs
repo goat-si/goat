@@ -7,11 +7,18 @@ use goat2_contracts::{GlobalSkillEntry, SkillSource};
 
 use super::prompt_paths::compress_path_with_home;
 
-/// Independent character budget for the built-in platform skill pool in the first-turn index.
+// Budgets here are UTF-16 code units (a JavaScript string's `length`), the unit every skill
+// prompt budget in this crate uses.
+
+/// Independent budget for the built-in platform skill pool in the first-turn index, counting its
+/// section header and omission line.
 pub const BUILTIN_SKILL_INDEX_BUDGET_CHARS: usize = 20_000;
-/// Independent character budget for the user/workspace custom skill pool in the first-turn index.
+/// Independent budget for the user/workspace custom skill pool in the first-turn index, counting
+/// its section header and omission line.
 pub const CUSTOM_SKILL_INDEX_BUDGET_CHARS: usize = 20_000;
-/// Independent UTF-16 budget ceiling for built-in skills on a turn (preserving >= 28,000 for custom).
+/// Built-in skill budget on a turn while custom skills need the room: custom skills always keep
+/// `MAX_TOTAL - BUILTIN_SKILL_TURN_BUDGET_CHARS` (28,000), and built-ins may use whatever the
+/// custom skills mentioned in that turn leave free.
 pub const BUILTIN_SKILL_TURN_BUDGET_CHARS: usize = 20_000;
 /// Maximum built-in skill slots per turn (reserving >= 5 of 8 slots for custom skills).
 pub const MAX_BUILTIN_SKILLS_PER_TURN: usize = 3;
@@ -36,7 +43,8 @@ impl Default for SkillIndexBudgets {
     }
 }
 
-/// Rendered first-turn skill index with per-pool accounting.
+/// Rendered first-turn skill index with per-pool accounting (`*_chars` are UTF-16 code units of
+/// each rendered section, header and omission line included).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FirstTurnSkillIndex {
     pub rendered: String,
@@ -85,30 +93,79 @@ fn format_index_line(
     }
 }
 
-fn pack_pool(
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn omission_line(omitted: usize, label: &str) -> String {
+    format!("\n({omitted} additional {label} skills omitted due to pool budget)")
+}
+
+/// One rendered index section: `header`, as many entry lines as fit, and an omission line when
+/// some do not. The whole section, header and omission line included, stays within `max_units`.
+struct PackedSection {
+    rendered: String,
+    included: usize,
+    omitted: usize,
+    units: usize,
+}
+
+fn pack_section(
+    header: &str,
+    label: &str,
     entries: &[&GlobalSkillEntry],
     home_dir: Option<&Path>,
-    max_chars: usize,
+    max_units: usize,
     trigger_max_chars: usize,
-) -> (Vec<String>, usize, usize, usize) {
-    let mut lines = Vec::new();
-    let mut used_chars = 0usize;
-    let mut omitted = 0usize;
+) -> PackedSection {
+    let all_lines: Vec<String> = entries
+        .iter()
+        .map(|entry| format_index_line(entry, home_dir, trigger_max_chars))
+        .collect();
+    // Each line costs its own length plus the newline before it.
+    let full_units = utf16_len(header)
+        + all_lines
+            .iter()
+            .map(|line| 1 + utf16_len(line))
+            .sum::<usize>();
+    // When something must be left out, room for the longest omission line is kept back first.
+    let reserve = if full_units <= max_units {
+        0
+    } else {
+        utf16_len(&omission_line(entries.len(), label))
+    };
 
-    for entry in entries {
-        let line = format_index_line(entry, home_dir, trigger_max_chars);
-        let line_chars = line.chars().count();
-        let sep = usize::from(!lines.is_empty());
-        if used_chars.saturating_add(sep).saturating_add(line_chars) <= max_chars {
-            used_chars = used_chars.saturating_add(sep).saturating_add(line_chars);
+    let mut lines = Vec::new();
+    let mut used = utf16_len(header);
+    let mut omitted = 0usize;
+    for line in all_lines {
+        let cost = 1 + utf16_len(&line);
+        if used.saturating_add(cost).saturating_add(reserve) <= max_units {
+            used += cost;
             lines.push(line);
         } else {
-            omitted = omitted.saturating_add(1);
+            omitted += 1;
         }
     }
-
-    let included = lines.len();
-    (lines, included, omitted, used_chars)
+    if lines.is_empty() {
+        return PackedSection {
+            rendered: String::new(),
+            included: 0,
+            omitted,
+            units: 0,
+        };
+    }
+    let mut rendered = format!("{header}\n{}", lines.join("\n"));
+    if omitted > 0 {
+        rendered.push_str(&omission_line(omitted, label));
+    }
+    let units = utf16_len(&rendered);
+    PackedSection {
+        rendered,
+        included: lines.len(),
+        omitted,
+        units,
+    }
 }
 
 /// Renders a compact first-turn skill index with strictly isolated built-in (`20,000`-char)
@@ -142,49 +199,37 @@ pub fn format_first_turn_skill_index_with_budgets(
         }
     }
 
-    let (custom_lines, custom_included, custom_omitted, custom_chars) = pack_pool(
+    let custom = pack_section(
+        "## Workspace & User Skills",
+        "custom",
         &custom_entries,
         home_dir,
         budgets.custom_max_chars,
         budgets.trigger_max_chars,
     );
-    let (builtin_lines, builtin_included, builtin_omitted, builtin_chars) = pack_pool(
+    let builtin = pack_section(
+        "## Built-in Skills",
+        "built-in",
         &builtin_entries,
         home_dir,
         budgets.builtin_max_chars,
         budgets.trigger_max_chars,
     );
 
-    let mut sections = Vec::new();
-    if !custom_lines.is_empty() {
-        let mut block = String::from("## Workspace & User Skills\n");
-        block.push_str(&custom_lines.join("\n"));
-        if custom_omitted > 0 {
-            block.push_str(&format!(
-                "\n({custom_omitted} additional custom skills omitted due to pool budget)"
-            ));
-        }
-        sections.push(block);
-    }
-    if !builtin_lines.is_empty() {
-        let mut block = String::from("## Built-in Skills\n");
-        block.push_str(&builtin_lines.join("\n"));
-        if builtin_omitted > 0 {
-            block.push_str(&format!(
-                "\n({builtin_omitted} additional built-in skills omitted due to pool budget)"
-            ));
-        }
-        sections.push(block);
-    }
+    let rendered = [custom.rendered.as_str(), builtin.rendered.as_str()]
+        .into_iter()
+        .filter(|section| !section.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
 
     FirstTurnSkillIndex {
-        rendered: sections.join("\n\n"),
-        builtin_included,
-        builtin_omitted,
-        builtin_chars,
-        custom_included,
-        custom_omitted,
-        custom_chars,
+        rendered,
+        builtin_included: builtin.included,
+        builtin_omitted: builtin.omitted,
+        builtin_chars: builtin.units,
+        custom_included: custom.included,
+        custom_omitted: custom.omitted,
+        custom_chars: custom.units,
     }
 }
 
