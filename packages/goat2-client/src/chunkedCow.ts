@@ -42,6 +42,14 @@ export interface ChunkedCowMap<V> {
 const DEFAULT_CHUNK_COUNT = 16;
 const MAX_CHUNK_COUNT = 256;
 
+function setOwn<V>(obj: Record<string, V>, key: string, value: V): void {
+  if (key === "__proto__") {
+    Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+  } else {
+    obj[key] = value;
+  }
+}
+
 function normalizeChunkCount(requested?: number): number {
   const target = requested ?? DEFAULT_CHUNK_COUNT;
   if (!Number.isFinite(target) || target <= 1) return 1;
@@ -162,7 +170,7 @@ class ChunkedCowMapImpl<V> implements ChunkedCowMap<V> {
         } else {
           target = currentBucket as Record<string, V>;
         }
-        target[write.key] = write.value;
+        setOwn(target, write.key, write.value);
         if (!existed) nextSize += 1;
       }
     }
@@ -174,7 +182,7 @@ class ChunkedCowMapImpl<V> implements ChunkedCowMap<V> {
     const out: Record<string, V> = {};
     for (const bucket of this.chunks) {
       for (const [key, value] of Object.entries(bucket)) {
-        out[key] = value;
+        setOwn(out, key, value);
       }
     }
     return out;
@@ -199,7 +207,7 @@ export function createChunkedCowMap<V>(options?: {
     for (const [key, value] of Object.entries(initial)) {
       const bucket = chunks[chunkIndexOf(key, mask)];
       if (bucket !== undefined) {
-        bucket[key] = value;
+        setOwn(bucket, key, value);
         size += 1;
       }
     }
@@ -429,6 +437,7 @@ export function createStreamingDeltaDraft(): StreamingDeltaDraft {
       const changedToolOutputs = new Set<string>();
       for (const [threadId, items] of toolOutputs) {
         if (items.size === 0) continue;
+        if (state.threads[threadId] === undefined) continue;
         const prevMap = state.toolOutput[threadId];
         const nextMap: Record<string, ToolOutput> = { ...prevMap };
         for (const [itemId, entry] of items) {

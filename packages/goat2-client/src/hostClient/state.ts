@@ -53,6 +53,10 @@ export abstract class HostClientState {
   protected readonly streamDraft: StreamingDeltaDraft = createStreamingDeltaDraft();
   /** Chunked CoW mirror of published ThreadViews for O(chunks) structural diffing. */
   protected threadChunks: ChunkedCowMap<ThreadView> = createChunkedCowMap<ThreadView>();
+  protected lastNotifiedThreadChunks: ChunkedCowMap<ThreadView> = this.threadChunks;
+  /** Monotonic version incremented on every publishCards() so subscribeCards still wakes when cardsShared === false. */
+  protected cardsPublishVersion = 0;
+  protected lastNotifiedCardsPublishVersion = 0;
   /** Threads no view shows any more, oldest first (their lines are dropped past CLOSED_THREADS_KEPT). */
   protected closedThreads: string[] = [];
   protected watched = new Map<string, number>();

@@ -129,6 +129,7 @@ export abstract class HostClientSnapshot extends HostClientState {
     this.cardChangeIds = d.ids;
     // The new map has not left the client yet (set it before setState: a listener may read it at once).
     this.cardsShared = false;
+    this.cardsPublishVersion += 1;
     try {
       let next: HostState = { ...s, cards: d.cards };
       for (const [id, ended] of d.clearEnded) {
@@ -215,6 +216,7 @@ export abstract class HostClientSnapshot extends HostClientState {
     this.notify();
   }
   private notify() {
+    this.notifyScheduled = false;
     this.flushStreamDrafts();
     const perf = this.platform.perfHook();
     const t0 = perf ? this.platform.monotonicNow() : 0;
@@ -222,8 +224,13 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (this.toolOutputTimer !== null) { this.platform.timers.clearTimeout(this.toolOutputTimer); this.toolOutputTimer = null; }
     const before = this.lastNotifiedSnapshot ?? this.snapshot;
     const after = this.snapshot;
+    const prevCardsPublishVersion = this.lastNotifiedCardsPublishVersion;
+    const prevThreadChunks = this.lastNotifiedThreadChunks;
     this.lastNotifiedSnapshot = after;
+    this.lastNotifiedCardsPublishVersion = this.cardsPublishVersion;
     this.syncThreadChunks(before.state.threads, after.state.threads);
+    const changedThreadChunks = this.threadChunks.changedChunksSince(prevThreadChunks);
+    this.lastNotifiedThreadChunks = this.threadChunks;
     for (const cb of this.listeners) cb();
 
     const globalChanged =
@@ -231,7 +238,7 @@ export abstract class HostClientSnapshot extends HostClientState {
       before.fromCache !== after.fromCache ||
       before.accessRefused !== after.accessRefused;
 
-    if (this.threadListeners.size > 0 && (globalChanged || before.state.threads !== after.state.threads)) {
+    if (this.threadListeners.size > 0 && (globalChanged || changedThreadChunks.length > 0)) {
       for (const [threadId, cbs] of [...this.threadListeners]) {
         if (globalChanged || before.state.threads[threadId] !== after.state.threads[threadId]) {
           for (const cb of [...cbs]) {
@@ -254,6 +261,7 @@ export abstract class HostClientSnapshot extends HostClientState {
     if (
       this.cardsListeners.size > 0 &&
       (globalChanged ||
+        prevCardsPublishVersion !== this.cardsPublishVersion ||
         before.state.cards !== after.state.cards ||
         before.state.bots !== after.state.bots ||
         before.state.cardsCaughtUp !== after.state.cardsCaughtUp ||

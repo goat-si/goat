@@ -266,21 +266,43 @@ export function useClientActions(): HostClientActions {
   return client.actions ?? (client as unknown as HostClientActions);
 }
 
-const threadSubscribersByClient = new WeakMap<object, Map<string, (cb: () => void) => () => void>>();
+interface RefCountedSubscriber {
+  readonly subscribe: (cb: () => void) => () => void;
+  active: number;
+}
+const threadSubscribersByClient = new WeakMap<object, Map<string, RefCountedSubscriber>>();
 function threadSubscriberFor(client: HostClient, threadId: string | null): (cb: () => void) => () => void {
-  if (threadId === null) return NOOP_SUBSCRIBE;
+  if (!threadId) return NOOP_SUBSCRIBE;
   if (typeof client.subscribeThread !== "function") return client.subscribe;
   let byId = threadSubscribersByClient.get(client);
   if (!byId) {
     byId = new Map();
     threadSubscribersByClient.set(client, byId);
   }
-  let sub = byId.get(threadId);
-  if (!sub) {
-    sub = (cb: () => void) => client.subscribeThread(threadId, cb);
-    byId.set(threadId, sub);
+  let entry = byId.get(threadId);
+  if (!entry) {
+    const map = byId;
+    const holder: RefCountedSubscriber = {
+      active: 0,
+      subscribe(cb: () => void) {
+        holder.active += 1;
+        const off = client.subscribeThread(threadId, cb);
+        let released = false;
+        return () => {
+          if (released) return;
+          released = true;
+          off();
+          holder.active -= 1;
+          if (holder.active === 0 && map.get(threadId) === holder) {
+            map.delete(threadId);
+          }
+        };
+      },
+    };
+    entry = holder;
+    byId.set(threadId, entry);
   }
-  return sub;
+  return entry.subscribe;
 }
 
 function cardsSubscriberFor(client: HostClient): (cb: () => void) => () => void {

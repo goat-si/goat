@@ -284,4 +284,56 @@ describe("HostClientCore on its platform", () => {
     expect(client.actions).toBe(actionsRef);
     client.actions.close();
   });
+
+  it("wakes subscribeCards on consecutive card batches even when no listener calls getSnapshot synchronously (cardsShared === false)", () => {
+    const { client, timers, deliver } = setup({ raf: false });
+    const subId = client.getSnapshot().state.cardsSubId;
+    const cardWakes = vi.fn();
+    client.subscribeCards(cardWakes);
+
+    // Batch 1: cards cloned (C0 -> C1), cardsShared becomes false; cardWakes does NOT call getSnapshot().
+    deliver({ type: "card_changed", subId, card: { id: "c1", title: "First", updatedAt: "2026-12-13T00:00:01Z" } as never });
+    for (const t of [...timers]) {
+      if (!t.cleared) {
+        t.cleared = true;
+        t.run();
+      }
+    }
+    expect(cardWakes).toHaveBeenCalledTimes(1);
+
+    // Batch 2: cardsShared is still false, so stageCardWrite mutates C1 in place; subscribeCards MUST still wake!
+    deliver({ type: "card_changed", subId, card: { id: "c1", title: "Second", updatedAt: "2026-12-13T00:00:02Z" } as never });
+    for (const t of [...timers]) {
+      if (!t.cleared) {
+        t.cleared = true;
+        t.run();
+      }
+    }
+    expect(cardWakes).toHaveBeenCalledTimes(2);
+    expect(client.getSnapshot().state.cards["c1"]?.title).toBe("Second");
+  });
+
+  it("does not fire a redundant no-op rAF wake after toolOutputTimer already flushed and notified", () => {
+    const { client, sent, timers, deliver, flushRaf } = setup({ raf: true });
+    client.watchThread("t1");
+    flushRaf();
+    const sub1 = sent.find((f) => f.type === "subscribe_thread" && f.threadId === "t1") as { subId: string };
+
+    const allWakes = vi.fn();
+    client.subscribe(allWakes);
+
+    // Queue a toolOutput timer first, then a streaming delta that schedules rAF.
+    deliver({ type: "text_append", subId: sub1.subId, threadId: "t1", itemId: "cmd1", offset: 0, text: "out", streamKind: "command_output" });
+    deliver({ type: "text_append", subId: sub1.subId, threadId: "t1", itemId: "m1", offset: 0, text: "hi" });
+    const toolTimer = timers.findLast((t) => t.ms === TOOL_OUTPUT_BATCH_MS && !t.cleared);
+    expect(toolTimer).toBeDefined();
+
+    // Firing toolOutputTimer flushes both drafts and notifies once, clearing notifyScheduled.
+    toolTimer!.run();
+    expect(allWakes).toHaveBeenCalledTimes(1);
+
+    // The already-queued rAF callback must now be a no-op (no duplicate wake).
+    flushRaf();
+    expect(allWakes).toHaveBeenCalledTimes(1);
+  });
 });

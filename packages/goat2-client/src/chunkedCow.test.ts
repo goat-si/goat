@@ -289,6 +289,51 @@ describe("StreamingDeltaDraft (Chunked CoW streaming coalescer)", () => {
     const batchFlushed = draft.flush(base);
     expect(batchFlushed.state.toolOutput["t1"]?.["big-cmd"]).toEqual(seqState.toolOutput["t1"]?.["big-cmd"]);
   });
+
+  it("handles __proto__ keys safely in ChunkedCowMap without prototype corruption and skips missing threads on toolOutput flush", () => {
+    const valA = { id: "a" };
+    const valB = { id: "b" };
+    const initial: Record<string, { id: string }> = Object.create(null);
+    initial["__proto__"] = valA;
+    const m0 = createChunkedCowMap<{ id: string }>({ initial });
+    expect(m0.has("__proto__")).toBe(true);
+    expect(m0.get("__proto__")).toBe(valA);
+    expect(m0.size).toBe(1);
+
+    const m1 = m0.applyBatch([{ key: "__proto__", value: valB }, { key: "normal", value: valA }]);
+    expect(m1.has("__proto__")).toBe(true);
+    expect(m1.get("__proto__")).toBe(valB);
+    expect(m1.size).toBe(2);
+    const rec = m1.toRecord();
+    expect(Object.prototype.hasOwnProperty.call(rec, "__proto__")).toBe(true);
+    expect(rec["__proto__"]).toBe(valB);
+    expect(m1.delete("__proto__").has("__proto__")).toBe(false);
+
+    // Missing thread during flush must not materialize orphan toolOutput entries.
+    const base: HostState = {
+      ...emptyState(),
+      threads: {
+        t1: emptyThread("t1", "s1"),
+        t2: emptyThread("t2", "s2"),
+      },
+    };
+    const draft = createStreamingDeltaDraft();
+    expect(
+      draft.stage(base, {
+        type: "text_append",
+        subId: "s1",
+        threadId: "t1",
+        itemId: "cmd1",
+        offset: 0,
+        text: "hello",
+        streamKind: "command_output",
+      }),
+    ).toBe("tool_output");
+    const withoutT1: HostState = { ...base, threads: { t2: base.threads["t2"]! } };
+    const flushed = draft.flush(withoutT1);
+    expect(flushed.state).toBe(withoutT1);
+    expect(flushed.state.toolOutput["t1"]).toBeUndefined();
+  });
 });
 
 describe("hostStore thread_event_batch single-pass CoW parity", () => {

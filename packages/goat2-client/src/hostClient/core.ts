@@ -4,7 +4,9 @@
 // (apps/web/src/host/client/hostClient.ts) is this class with the browser platform.
 import { hydrateCachedState } from "../cacheHydration.ts";
 import { CLOSED_THREADS_KEPT } from "../clientSharedTypes.ts";
+import { createChunkedCowMap } from "../chunkedCow.ts";
 import { INITIAL_COMPUTER_USE_STATE } from "../computerUseState.ts";
+import type { ThreadView } from "../hostStore.ts";
 import { applyHostStatusFlagStage, readHostStatusFlags } from "../hostStatusFlags.ts";
 import type { HostClientOptions, HostClientTransport } from "./platform.ts";
 import { createHostClientActions, type HostClientActions } from "./actions.ts";
@@ -28,6 +30,8 @@ export class HostClientCore extends HostClientFrames {
     }
     this.snapshot = { state, connection: transport.state, everConnected: transport.state === "open", disconnectCount: 0, intentionallyClosed: false, fromCache: cached !== null, accessRefused: refusedAtStart, outbox: this.outbox.list(), demo: opts.demo, usageLedger: null, computerUseState: INITIAL_COMPUTER_USE_STATE };
     this.lastNotifiedSnapshot = this.snapshot;
+    this.threadChunks = createChunkedCowMap<ThreadView>({ initial: state.threads });
+    this.lastNotifiedThreadChunks = this.threadChunks;
     this.actions = createHostClientActions(this);
     this.outbox.subscribe(() => {
       const sending = this.outbox.list().some((entry) => entry.status === "sending");
