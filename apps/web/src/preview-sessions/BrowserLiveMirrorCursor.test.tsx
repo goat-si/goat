@@ -247,9 +247,9 @@ describe("BrowserLiveMirrorCursor", () => {
   });
 
   it("strictly prioritizes exact runtimeTabId, never leaks unrelated tabs when runtimeTabId is set, and matches external-engine IDs", () => {
-    const exactRuntime = JSON.stringify(["env-1", "t-1", "tab-9", 1]);
-    const otherEnvSameTab = JSON.stringify(["env-2", "t-1", "tab-9", 1]);
-    const unrelatedTab = JSON.stringify(["env-1", "t-1", "tab-other", 1]);
+    const exactRuntime = JSON.stringify(["env-1", "t-1", null, "tab-9"]);
+    const otherEnvSameTab = JSON.stringify(["env-2", "t-1", null, "tab-9"]);
+    const unrelatedTab = JSON.stringify(["env-1", "t-1", null, "tab-other"]);
     const chromeExternal = "chrome:ext-tab-42";
 
     const byThreadId: Record<string, Record<string, AgentCursorSnapshot>> = {
