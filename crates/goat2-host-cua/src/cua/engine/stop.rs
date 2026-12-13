@@ -415,6 +415,24 @@ impl CuaAppEngine {
         )
     }
 
+    /// Whether computer use may capture screen pixels (`HostSettings.enable_computer_screen_capture`,
+    /// default true; Part 90 G-01). Read live, so a change applies to the next capture.
+    pub fn screen_capture_enabled(&self) -> bool {
+        self.settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_none_or(|rx| rx.borrow().enable_computer_screen_capture)
+    }
+
+    pub(super) fn screen_capture_disabled_error() -> AppError {
+        not_sent(
+            "screen_capture_disabled",
+            "Screen capture is turned off in Settings > Computer use, so no screenshot was taken.",
+            "Use observe() or the accessibility tree instead; only the person can turn screen capture back on.",
+        )
+    }
+
     /// Attach the desktop's permission guide (once).
     pub fn set_guide(&self, guide: Arc<dyn PermissionGuide>) {
         let _ = self.guide.set(guide);

@@ -541,6 +541,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             automatic_runtime_updates,
             automatic_server_updates,
             computer_use_enabled,
+            enable_computer_screen_capture,
             cua_strict_input_guards,
             final_confirm,
             prompt_suggestions,
@@ -597,6 +598,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && automatic_runtime_updates.is_none()
                 && automatic_server_updates.is_none()
                 && computer_use_enabled.is_none()
+                && enable_computer_screen_capture.is_none()
                 && cua_strict_input_guards.is_none()
                 && final_confirm.is_none()
                 && enable_agent_browser_access.is_none()

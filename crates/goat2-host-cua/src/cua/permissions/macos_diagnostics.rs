@@ -13,6 +13,103 @@ pub const AUTOMATION_SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation";
 pub const AUTOMATION_SETTINGS_PANE: &str = "Automation";
 
+/// The Privacy & Security pane that holds the grant computer use needs to control other apps
+/// (Part 90 G-08). macOS 27.0 renamed Accessibility to "Device Control and Data Access"; macOS 27.3
+/// split it, and apps that control other apps through `AXUIElement` now need "System & App
+/// Protection Override" while Accessibility is for assistive technology. On 27.3 the old
+/// `Privacy_Accessibility` link opens the wrong list and the app is added by hand with +, so the
+/// pane opens at Privacy & Security and the name tells the person where to go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacosTccPaneKind {
+    /// macOS 26 and earlier, or an unknown version: "Accessibility".
+    LegacyAccessibility,
+    /// macOS 27.0 through 27.2.
+    DeviceControlAndDataAccess,
+    /// macOS 27.3 and later.
+    SystemAndAppProtection,
+}
+
+impl MacosTccPaneKind {
+    pub fn for_version(version: Option<(u32, u32)>) -> Self {
+        match version {
+            Some((major, minor)) if major > 27 || (major == 27 && minor >= 3) => {
+                Self::SystemAndAppProtection
+            }
+            Some((27, _)) => Self::DeviceControlAndDataAccess,
+            _ => Self::LegacyAccessibility,
+        }
+    }
+
+    /// The pane for the macOS this host runs.
+    pub fn current() -> Self {
+        Self::for_version(current_macos_version())
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::LegacyAccessibility => "Accessibility",
+            Self::DeviceControlAndDataAccess => "Device Control and Data Access",
+            Self::SystemAndAppProtection => "System & App Protection Override",
+        }
+    }
+
+    pub fn settings_url(self) -> &'static str {
+        match self {
+            Self::LegacyAccessibility | Self::DeviceControlAndDataAccess => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            Self::SystemAndAppProtection => {
+                "x-apple.systempreferences:com.apple.preference.security"
+            }
+        }
+    }
+}
+
+/// Parses a macOS product version (`27.3`, `27.3.1`, `26`) into major and minor.
+pub fn parse_macos_product_version(raw: &str) -> Option<(u32, u32)> {
+    let mut parts = raw.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = match parts.next() {
+        Some(m) => m.parse().ok()?,
+        None => 0,
+    };
+    Some((major, minor))
+}
+
+/// The running macOS version from the public `kern.osproductversion` sysctl (read once); None off
+/// macOS or when it cannot be read.
+pub fn current_macos_version() -> Option<(u32, u32)> {
+    #[cfg(target_os = "macos")]
+    {
+        static VERSION: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+        *VERSION.get_or_init(|| {
+            let mut buf = [0u8; 64];
+            let mut len = buf.len();
+            // SAFETY: the name is NUL-terminated, buf and len describe a writable buffer, and no new
+            // value is passed.
+            let rc = unsafe {
+                libc::sysctlbyname(
+                    c"kern.osproductversion".as_ptr(),
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if rc != 0 {
+                return None;
+            }
+            let text = buf.get(..len)?;
+            let text = text.split(|b| *b == 0).next()?;
+            parse_macos_product_version(std::str::from_utf8(text).ok()?)
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GatekeeperPolicy {
     Advisory,

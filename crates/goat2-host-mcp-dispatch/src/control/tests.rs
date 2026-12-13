@@ -1922,6 +1922,7 @@ fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_sec
         "keepAwakeWhileAgentsWork",
         "enableAgentThemeWrites",
         "cuaStrictInputGuards",
+        "enableComputerScreenCapture",
         "finalConfirm",
         "enableAgentBrowserAccess",
         "showAgentCursor",
@@ -2128,6 +2129,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("cursorNameLabel".to_owned(), json!("always"));
     patch.insert("cursorWindowBorder".to_owned(), json!(false));
     patch.insert("cuaStrictInputGuards".to_owned(), json!(false));
+    patch.insert("enableComputerScreenCapture".to_owned(), json!(false));
     patch.insert("enableAgentBrowserAccess".to_owned(), json!(false));
     patch.insert("memoryEnabled".to_owned(), json!(false));
     patch.insert("memorySyncEnabled".to_owned(), json!(true));
@@ -2170,6 +2172,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             cursor_name_label,
             cursor_window_border,
             cua_strict_input_guards,
+            enable_computer_screen_capture,
             final_confirm: _,
             prompt_suggestions: _,
             enable_agent_browser_access,
@@ -2236,6 +2239,7 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(cursor_name_label, Some(CursorNameLabel::Always));
             assert_eq!(cursor_window_border, Some(false));
             assert_eq!(cua_strict_input_guards, Some(false));
+            assert_eq!(enable_computer_screen_capture, Some(false));
             assert_eq!(enable_agent_browser_access, Some(false));
             assert_eq!(memory_enabled, Some(false));
             assert_eq!(memory_sync_enabled, Some(true));

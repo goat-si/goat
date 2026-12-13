@@ -110,8 +110,7 @@ pub(super) async fn execute_2(
             use goat2_contracts::{AgentSurfaceErrorCode as Code, CheckpointRevertResult};
 
             let is_undo = undo == Some(true);
-            let valid_args = (is_undo && turn.is_none()) || (!is_undo && turn.is_some());
-            if !valid_args {
+            if is_undo == turn.is_some() {
                 return Err(command_error(
                     Reason::InvalidRequest,
                     "Specify either a turn number or undo=true.",

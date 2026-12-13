@@ -9515,6 +9515,10 @@
           "description": "Sets [crate::HostSettings::enable_agent_theme_writes]. Absent leaves it as it is; null is invalid.",
           "type": "boolean"
         },
+        "enableComputerScreenCapture": {
+          "description": "Sets [crate::HostSettings::enable_computer_screen_capture]. Absent leaves it; null\nis invalid. A person's setting: when false, computer use never captures pixels.",
+          "type": "boolean"
+        },
         "finalConfirm": {
           "description": "Sets [crate::HostSettings::final_confirm]. Absent leaves it; null is invalid.\nA person's setting: controls whether normal threads ask before external actions.",
           "type": "boolean"

@@ -1105,6 +1105,13 @@ pub trait McpHost: Send + Sync + 'static {
     fn bot_proposals_enabled(&self) -> bool {
         false
     }
+    /// Whether any screen surface (computer use, agent browser access or agent device access) is
+    /// on for agents. When all three are off, goat_screen_run leaves tools/list and goat_describe
+    /// hides screen.run, so an agent pays 0 bytes for surfaces it cannot use; a direct call keeps
+    /// its per-surface refusal. The default keeps the screen tools listed.
+    async fn screen_tools_enabled(&self) -> bool {
+        true
+    }
     /// Whether the durable artifact store is open, which turns the `artifact.*` tools on (GOAT
     /// Artifacts P1-B; switch `GOAT2_ARTIFACTS_STORE`).
     fn artifacts_enabled(&self) -> bool {

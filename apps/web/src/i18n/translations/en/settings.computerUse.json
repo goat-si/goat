@@ -178,6 +178,8 @@
   "settings.computerUse.revealFailed": "Could not reveal helper in Finder.",
   "settings.computerUse.safetyNote": "Agents only interact with apps you approve. Press Esc anytime to stop.",
   "settings.computerUse.saveFailed": "Could not save computer-use setting.",
+  "settings.computerUse.screenCapture.description": "On by default. Computer use may take screenshots of the windows it controls. Off keeps it to the accessibility tree: screenshots are refused and no pixels reach the agent.",
+  "settings.computerUse.screenCapture.title": "Screen capture",
   "settings.computerUse.setup.accessibility.detail": "Reads buttons and fields, and clicks or types in apps you approve.",
   "settings.computerUse.setup.accessibility.title": "Accessibility",
   "settings.computerUse.setup.allSet": "All set",

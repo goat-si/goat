@@ -247,6 +247,12 @@ impl McpHost for McpSurface {
     fn bot_proposals_enabled(&self) -> bool {
         self.options().bot_proposals_enabled
     }
+    async fn screen_tools_enabled(&self) -> bool {
+        let settings = self.settings_store().get();
+        settings.computer_use_enabled
+            || settings.enable_agent_browser_access
+            || self.devices().any_agent_access_allowed().await
+    }
     fn artifacts_enabled(&self) -> bool {
         self.artifact_store().is_some()
     }

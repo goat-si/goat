@@ -130,10 +130,10 @@ fn granted_in_a_goat_app_is_ready_with_no_next_step() {
     assert_eq!(v["screenRecording"], "granted");
     assert_eq!(v["nextStep"], Value::Null);
     assert_eq!(v["checkedAt"], 7);
-    assert_eq!(
-        v["panes"]["accessibility"]["url"],
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-    );
+    // The control pane follows the running macOS (Part 90 G-08: renamed in 27.0, split in 27.3).
+    let control = crate::cua::permissions::MacosTccPaneKind::current();
+    assert_eq!(v["panes"]["accessibility"]["url"], control.settings_url());
+    assert_eq!(v["panes"]["accessibility"]["name"], control.display_name());
     assert_eq!(
         v["panes"]["screenRecording"]["url"],
         "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
