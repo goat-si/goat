@@ -454,7 +454,8 @@ mod remote_launch_person_turn {
 
         // 2. Unattended host System wake (background-wait takes the exact same `HOST_WAKE_SYSTEM_PREFIXES`
         //    path as `pr-watch:`, which needs a registered PR watch on the host): MUST fail closed.
-        h.pr_watch_wake(&tid, "background-wait:checks:batch-1", None).await;
+        h.pr_watch_wake(&tid, "background-wait:checks:batch-1", None)
+            .await;
         let pr_run = h.caller(&tid, Some(&turn1.run_id)).await;
         assert!(!h.desk.full_access_run(&tid, &pr_run.run_id).await);
         assert_eq!(
@@ -492,8 +493,12 @@ mod remote_launch_person_turn {
         ));
 
         // 4. A host System wake steered into the person's run MUST NOT strip FullAccess authority.
-        h.pr_watch_wake(&tid, "background-wait:checks:batch-2", Some(InputMode::Steer))
-            .await;
+        h.pr_watch_wake(
+            &tid,
+            "background-wait:checks:batch-2",
+            Some(InputMode::Steer),
+        )
+        .await;
         h.steered(&tid, &human_run.run_id, "background-wait:checks:batch-2")
             .await;
         assert!(h.desk.full_access_run(&tid, &human_run.run_id).await);
@@ -544,8 +549,12 @@ mod remote_launch_person_turn {
 
         // 8. Remote `thread.send` (`from: System`) steered into the person's active run MUST
         //    immediately revoke FullAccess CUA!
-        h.remote_agent_send(&tid, "remote:mbp-hub:thr_hub_origin_1:send:call-1", Some(InputMode::Steer))
-            .await;
+        h.remote_agent_send(
+            &tid,
+            "remote:mbp-hub:thr_hub_origin_1:send:call-1",
+            Some(InputMode::Steer),
+        )
+        .await;
         h.steered(
             &tid,
             &human_run.run_id,
@@ -581,7 +590,8 @@ mod remote_launch_person_turn {
         );
         // Also verify `child_from_t1` returns `app_needs_approval` end-to-end.
         assert_eq!(
-            h.launch_app_code(&child_from_t1, "com.example.notepad").await,
+            h.launch_app_code(&child_from_t1, "com.example.notepad")
+                .await,
             ASKS
         );
     }
@@ -615,7 +625,8 @@ mod remote_launch_person_turn {
         ));
         let child_before = h.launch_local_child(&turn1, "child-before-steer").await;
         assert_eq!(
-            h.launch_app_code(&child_before, "com.example.notepad").await,
+            h.launch_app_code(&child_before, "com.example.notepad")
+                .await,
             ASKS
         );
 
@@ -672,7 +683,8 @@ mod remote_launch_person_turn {
             ADMITTED
         );
         assert_eq!(
-            h.launch_app_code(&child_before, "com.example.notepad").await,
+            h.launch_app_code(&child_before, "com.example.notepad")
+                .await,
             ASKS,
             "later person steer must never launder a child launched before it"
         );
@@ -718,8 +730,16 @@ mod remote_launch_person_turn {
         // 2. Remote `task.create` worker (`ThreadKind::Worker`, `DelegateTask`) AND
         //    `ThreadKind::User` with `DelegateTask` via: both fail closed.
         for (tag, kind, via) in [
-            ("remote-task-worker", ThreadKind::Worker, LaunchLineageVia::DelegateTask),
-            ("remote-delegate-user", ThreadKind::User, LaunchLineageVia::DelegateTask),
+            (
+                "remote-task-worker",
+                ThreadKind::Worker,
+                LaunchLineageVia::DelegateTask,
+            ),
+            (
+                "remote-delegate-user",
+                ThreadKind::User,
+                LaunchLineageVia::DelegateTask,
+            ),
         ] {
             let tid = h.create_remote_launched_thread(
                 tag,
@@ -803,7 +823,9 @@ mod remote_launch_person_turn {
         let fg_turn = h.caller(&fg_deny_tid, None).await;
         let fg_handoff_id = match h.mcp_cua_foreground(&fg_turn).await {
             SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
-            other => panic!("expected foreground approval card on unattended Turn 1, got {other:?}"),
+            other => {
+                panic!("expected foreground approval card on unattended Turn 1, got {other:?}")
+            }
         };
         h.host
             .command(Harness::cmd(serde_json::json!({
@@ -826,7 +848,11 @@ mod remote_launch_person_turn {
         h.steered(&fg_deny_tid, &fg_turn.run_id, "person-steer-fg-deny")
             .await;
         assert!(h.desk.full_access_run(&fg_deny_tid, &fg_turn.run_id).await);
-        assert!(h.desk.foreground_denied(&fg_deny_tid, &fg_turn.run_id).await);
+        assert!(
+            h.desk
+                .foreground_denied(&fg_deny_tid, &fg_turn.run_id)
+                .await
+        );
         assert!(
             matches!(
                 h.mcp_cua_foreground(&fg_turn).await,

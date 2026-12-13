@@ -27,7 +27,6 @@ pub use late_cards::{
     LateCarry, app_revoked_since, carry_app_always_allows, carry_late_answers, close_person_cards,
     foreground_card, is_late_card_answer, late_answer_text, person_card_due, person_card_expired,
 };
-pub use log_reads::{inspect_run_inputs_before, inspect_run_inputs_with_origin};
 pub use log_reads::{
     ChildWakeRef, DispatchedInputRef, RemoteLaunchOrigin, RequestState, RunInputProvenance,
     active_run_allowed_app, always_allowed_apps_in, always_allowed_in, answer_of,
@@ -36,6 +35,7 @@ pub use log_reads::{
     mentioned_app_admitted_in, person_facing_thread, person_started_in, request_state_in,
     run_inputs_authorized_in,
 };
+pub use log_reads::{inspect_run_inputs_before, inspect_run_inputs_with_origin};
 pub use provenance::{
     CuaProvenanceHost, DispatchPoint, DispatchedInputRuns, DispatchedSender,
     full_access_cua_ancestry, is_full_access_cua_run_with_views, is_full_access_cua_thread,

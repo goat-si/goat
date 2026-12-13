@@ -180,7 +180,12 @@ mod full_access_run_gate {
         )
     }
 
-    fn call_ctx(thread: &ThreadId, run: &RunId, binding: Option<AppBinding>, target_ref: Option<Value>) -> AppCallCtx {
+    fn call_ctx(
+        thread: &ThreadId,
+        run: &RunId,
+        binding: Option<AppBinding>,
+        target_ref: Option<Value>,
+    ) -> AppCallCtx {
         AppCallCtx {
             binding_hints: crate::screen::ScreenBindingHints::default(),
             thread: thread.clone(),
@@ -197,7 +202,8 @@ mod full_access_run_gate {
     }
 
     #[tokio::test]
-    async fn full_access_run_admits_bind_bring_to_front_secret_fill_and_live_view_without_local_ancestry() {
+    async fn full_access_run_admits_bind_bring_to_front_secret_fill_and_live_view_without_local_ancestry()
+     {
         let desk = Arc::new(SplitFullAccessDesk {
             local_thread_full_access: std::sync::atomic::AtomicBool::new(false),
             run_full_access: std::sync::atomic::AtomicBool::new(true),
@@ -232,7 +238,9 @@ mod full_access_run_gate {
                 json!({"window_id": 7001}),
             )
             .await
-            .expect("direct human turn on Pen-2 FullAccess thread must bind without app_needs_approval");
+            .expect(
+                "direct human turn on Pen-2 FullAccess thread must bind without app_needs_approval",
+            );
         let target_ref = json!({
             "id": "win-7001",
             "generation": 1
@@ -252,11 +260,7 @@ mod full_access_run_gate {
             )
             .await
             .expect("direct human turn on Pen-2 FullAccess thread must allow bringToFront");
-        assert_eq!(
-            btf.value["result"]["activated"],
-            json!(true),
-            "btf={btf:?}"
-        );
+        assert_eq!(btf.value["result"]["activated"], json!(true), "btf={btf:?}");
 
         // 3. Foreground `prepare_secret_fill_context` (`secret_fill.rs:459-469`) passes the
         //    foreground gate when `full_access_run` is true (even when `desk.full_access` is false).
@@ -271,7 +275,9 @@ mod full_access_run_gate {
                     &fg_args,
                 )
                 .await
-                .expect("foreground secret_fill must pass foreground gate when full_access_run is true");
+                .expect(
+                    "foreground secret_fill must pass foreground gate when full_access_run is true",
+                );
             assert_eq!(prep.3.as_deref(), Some("foreground"));
         }
 
@@ -291,7 +297,10 @@ mod full_access_run_gate {
         assert!(
             matches!(
                 crate::cua::live_frames::frame_gate(&snap, &mask),
-                crate::cua::live_frames::FrameGate::Open { window_id: 7001, .. }
+                crate::cua::live_frames::FrameGate::Open {
+                    window_id: 7001,
+                    ..
+                }
             ),
             "live frames must open when active_run_full_access == Some(true)"
         );
@@ -341,7 +350,9 @@ mod full_access_run_gate {
                 &control, &thread,
             )
             .await
-            .expect_err("live control must immediately revoke when active_run_full_access == Some(false)");
+            .expect_err(
+                "live control must immediately revoke when active_run_full_access == Some(false)",
+            );
         assert_eq!(closed_ctl.code, "not_allowed");
 
         *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);

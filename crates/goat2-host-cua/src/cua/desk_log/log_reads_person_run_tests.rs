@@ -71,12 +71,7 @@ fn parse_child_wake_run_id_supports_local_report_and_question_and_rejects_remote
     );
 }
 
-fn accepted(
-    id: &str,
-    from: serde_json::Value,
-    key: &str,
-    extra: serde_json::Value,
-) -> LogEvent {
+fn accepted(id: &str, from: serde_json::Value, key: &str, extra: serde_json::Value) -> LogEvent {
     let mut v = serde_json::json!({
         "inputId": id,
         "from": from,
@@ -281,7 +276,12 @@ fn person_run_with_ancestor_agent_inputs_needs_no_sender_run_verification() {
             started("run_1", &["in_a", "in_p"]),
         ];
         assert_eq!(
-            inspect_run_inputs_in(events.iter(), &RunId::new("run_1"), &allowed, allow_child_wakes),
+            inspect_run_inputs_in(
+                events.iter(),
+                &RunId::new("run_1"),
+                &allowed,
+                allow_child_wakes
+            ),
             no_deps
         );
         // A launched run the person then steered into.
@@ -292,7 +292,12 @@ fn person_run_with_ancestor_agent_inputs_needs_no_sender_run_verification() {
             steered("run_1", "in_p"),
         ];
         assert_eq!(
-            inspect_run_inputs_in(events.iter(), &RunId::new("run_1"), &allowed, allow_child_wakes),
+            inspect_run_inputs_in(
+                events.iter(),
+                &RunId::new("run_1"),
+                &allowed,
+                allow_child_wakes
+            ),
             no_deps
         );
     }
@@ -302,7 +307,10 @@ fn person_run_with_ancestor_agent_inputs_needs_no_sender_run_verification() {
 fn agent_only_runs_and_non_ancestor_senders_keep_their_checks() {
     let allowed = ancestors(&["thr_coord"]);
     // No person: the ancestor's input stays a dependency the caller verifies recursively.
-    let events = [ancestor_send("in_a", "thr_coord"), started("run_1", &["in_a"])];
+    let events = [
+        ancestor_send("in_a", "thr_coord"),
+        started("run_1", &["in_a"]),
+    ];
     assert!(matches!(
         inspect_run_inputs_in(events.iter(), &RunId::new("run_1"), &allowed, true),
         RunInputProvenance::Authorized { ref agent_deps, .. } if agent_deps.len() == 1
@@ -402,17 +410,25 @@ fn person_steer_counts_only_once_the_engine_accepted_it() {
         person("in_p"),
         steering,
     ];
-    let one_dep = |result: RunInputProvenance| {
-        matches!(result, RunInputProvenance::Authorized { ref agent_deps, .. } if agent_deps.len() == 1)
-    };
+    let one_dep = |result: RunInputProvenance| matches!(result, RunInputProvenance::Authorized { ref agent_deps, .. } if agent_deps.len() == 1);
     // In flight: the launcher's input still needs its sender run verified.
-    assert!(one_dep(inspect_run_inputs_in(base.iter(), &run, &allowed, true)));
+    assert!(one_dep(inspect_run_inputs_in(
+        base.iter(),
+        &run,
+        &allowed,
+        true
+    )));
     for unsettled in [
         goat2_contracts::DeliveryOutcome::KnownUnknown,
         goat2_contracts::DeliveryOutcome::Declined,
     ] {
         let events: Vec<LogEvent> = base.iter().cloned().chain([outcome(unsettled)]).collect();
-        assert!(one_dep(inspect_run_inputs_in(events.iter(), &run, &allowed, true)));
+        assert!(one_dep(inspect_run_inputs_in(
+            events.iter(),
+            &run,
+            &allowed,
+            true
+        )));
     }
     // Accepted, then cancelled by the engine (requeued): the latest outcome decides.
     let events: Vec<LogEvent> = base
@@ -423,7 +439,12 @@ fn person_steer_counts_only_once_the_engine_accepted_it() {
             outcome(goat2_contracts::DeliveryOutcome::Declined),
         ])
         .collect();
-    assert!(one_dep(inspect_run_inputs_in(events.iter(), &run, &allowed, true)));
+    assert!(one_dep(inspect_run_inputs_in(
+        events.iter(),
+        &run,
+        &allowed,
+        true
+    )));
     let events: Vec<LogEvent> = base
         .iter()
         .cloned()
@@ -527,7 +548,9 @@ fn remote_launch_input_matching_is_exact_colon_safe_and_waived_only_in_started_s
 
     // Late person steer (dispatch point before steer) still fails closed.
     let late: std::collections::HashSet<goat2_contracts::InputId> =
-        [goat2_contracts::InputId::new("in_p")].into_iter().collect();
+        [goat2_contracts::InputId::new("in_p")]
+            .into_iter()
+            .collect();
     assert_eq!(
         inspect_run_inputs_with_origin(events.iter(), &run, &none, true, &late, Some(&origin)),
         RunInputProvenance::Unauthorized

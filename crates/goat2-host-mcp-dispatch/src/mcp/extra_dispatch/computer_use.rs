@@ -342,7 +342,9 @@ pub(super) async fn handle_computer_use_foreground_request(
             false,
         ),
         CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => granted_ok(),
-        state @ (CuaRequestState::None | CuaRequestState::Open(_) | CuaRequestState::ClosedAt(_)) => {
+        state @ (CuaRequestState::None
+        | CuaRequestState::Open(_)
+        | CuaRequestState::ClosedAt(_)) => {
             if full_access && caller_full_access_cua_run(host, caller).await {
                 return granted_ok();
             }
