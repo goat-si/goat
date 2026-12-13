@@ -1,0 +1,281 @@
+name: GOAT 2 Stable Emergency Rollback (T+75m)
+
+# Fail-closed, dry-run-first emergency rollback workflow for Stable releases (PRD Part 10-03).
+#
+# Security & environment boundaries:
+# - Keeps GOAT2_RELEASE_ED25519_PRIVATE_KEY strictly inside `environment: goat2-release-assemble`
+#   so signing keys never leave CI onto an operator workstation.
+# - Checks out rollback policy scripts and trusted public keys from ${{ github.workflow_sha }}.
+# - Executing (`execute == true`) must run from a protected `goat2-v*` tag ref, requires explicit
+#   `confirm_rollback` matching `<broken_tag>-to-<target_tag>` (or `<broken_tag>-freeze-only`),
+#   engages `GOAT2_STABLE_HOLD=true`, demotes the broken release, re-points `/releases/latest` to
+#   PKG, and syncs a freshly signed `feeds/latest.json` with strictly monotonic `serial`.
+# - Shares concurrency group `goat2-release-publish` with `goat2-release.yml` and `goat2-promote.yml`.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Rollback mode (rollback to verified PKG, or freeze-only for first-ever v1.0.0)
+        required: true
+        default: rollback
+        type: choice
+        options:
+          - rollback
+          - freeze-only
+      incident:
+        description: Mandatory incident ID or issue reference (e.g. INC-20261213-01)
+        required: true
+        type: string
+      broken_tag:
+        description: Broken Stable release tag to demote (e.g. goat2-v1.0.1)
+        required: true
+        type: string
+      target_tag:
+        description: Prior-Known-Good Stable release tag (required for mode=rollback, leave empty for freeze-only)
+        required: false
+        type: string
+      confirm_rollback:
+        description: Exact confirmation token required when execute=true (<broken_tag>-to-<target_tag> or <broken_tag>-freeze-only)
+        required: false
+        type: string
+      execute:
+        description: Execute live rollback (default false = dry-run verification only)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  plan_rollback:
+    name: Validate T+75m rollback plan (dry-run)
+    if: github.repository == 'goat-si/goat'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted rollback policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            apps/desktop/resources/release-public-key.pem
+            crates/goat2-host-service/src/update
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Validate PKG checksums, ML-DSA-65 continuity, and monotonic rollback serial
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REF: ${{ github.ref }}
+          MODE: ${{ inputs.mode }}
+          INCIDENT: ${{ inputs.incident }}
+          BROKEN_TAG: ${{ inputs.broken_tag }}
+          TARGET_TAG: ${{ inputs.target_tag }}
+          EXECUTE: ${{ inputs.execute }}
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          if [ "$EXECUTE" = "true" ] && [[ "$GITHUB_REF" != refs/tags/goat2-v* ]]; then
+            echo "::error::Live rollback (execute=true) must be dispatched on a protected goat2-v* tag ref (got '$GITHUB_REF')."
+            exit 1
+          fi
+          pub_key_file="apps/desktop/resources/release-public-key.pem"
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_key_file="$RUNNER_TEMP/trusted-release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_key_file"
+          fi
+          args=(
+            scripts/release/rollback-stable.ts
+            --mode "$MODE"
+            --incident "$INCIDENT"
+            --broken-tag "$BROKEN_TAG"
+            --trusted-public-key-file "$pub_key_file"
+            --dry-run
+          )
+          if [ -n "$(printf '%s' "${TARGET_TAG:-}" | tr -d '[:space:]')" ]; then
+            args+=(--target-tag "$TARGET_TAG")
+          fi
+          mldsa_pub="crates/goat2-host-service/src/update/release-mldsa65-public-key.pem"
+          if [ -f "$mldsa_pub" ]; then
+            args+=(--trusted-mldsa65-public-key-file "$mldsa_pub")
+          fi
+          node "${args[@]}"
+
+  sign_rollback_feed:
+    name: Sign monotonic rollback feed
+    needs: [plan_rollback]
+    if: >-
+      !cancelled() && needs.plan_rollback.result == 'success' &&
+      inputs.execute == true &&
+      vars.GOAT2_RELEASES_PUBLISH == 'true'
+    environment: goat2-release-assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted rollback policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            apps/desktop/resources/release-public-key.pem
+            crates/goat2-host-service/src/update
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Sign rollback desktop feed with bumped monotonic serial
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.mode }}
+          INCIDENT: ${{ inputs.incident }}
+          BROKEN_TAG: ${{ inputs.broken_tag }}
+          TARGET_TAG: ${{ inputs.target_tag }}
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+          GOAT2_RELEASE_ED25519_PRIVATE_KEY: ${{ secrets.GOAT2_RELEASE_ED25519_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p rollback
+          pub_key_file="apps/desktop/resources/release-public-key.pem"
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_key_file="$RUNNER_TEMP/trusted-release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_key_file"
+          fi
+          args=(
+            scripts/release/rollback-stable.ts
+            --mode "$MODE"
+            --incident "$INCIDENT"
+            --broken-tag "$BROKEN_TAG"
+            --trusted-public-key-file "$pub_key_file"
+            --signing-key-env GOAT2_RELEASE_ED25519_PRIVATE_KEY
+            --out-feed rollback/latest.json
+            --dry-run
+          )
+          if [ -n "$(printf '%s' "${TARGET_TAG:-}" | tr -d '[:space:]')" ]; then
+            args+=(--target-tag "$TARGET_TAG")
+          fi
+          mldsa_pub="crates/goat2-host-service/src/update/release-mldsa65-public-key.pem"
+          if [ -f "$mldsa_pub" ]; then
+            args+=(--trusted-mldsa65-public-key-file "$mldsa_pub")
+          fi
+          node "${args[@]}"
+
+      - name: Upload signed rollback feed
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: goat2-rollback-bundle
+          path: rollback/latest.json
+          retention-days: 1
+          if-no-files-found: error
+
+  execute_rollback:
+    name: Execute Stable rollback on goat2-releases
+    needs: [plan_rollback, sign_rollback_feed]
+    if: >-
+      !cancelled() && needs.plan_rollback.result == 'success' &&
+      needs.sign_rollback_feed.result == 'success' &&
+      inputs.execute == true &&
+      vars.GOAT2_RELEASES_PUBLISH == 'true'
+    environment: goat2-release-publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    concurrency:
+      group: goat2-release-publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted rollback policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            apps/desktop/resources/release-public-key.pem
+            crates/goat2-host-service/src/update
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Download signed rollback feed
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: goat2-rollback-bundle
+          path: rollback
+
+      - name: Confirm GOAT2_STABLE_HOLD is active before mutating live feeds
+        shell: bash
+        env:
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+        run: |
+          set -euo pipefail
+          hold_norm="$(printf '%s' "${GOAT2_STABLE_HOLD:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          if [ -z "$hold_norm" ] || [ "$hold_norm" = "false" ] || [ "$hold_norm" = "0" ] || [ "$hold_norm" = "off" ]; then
+            echo "::error::Set repository variable GOAT2_STABLE_HOLD=true on goat-si/goat BEFORE executing live rollback (T+0..T+5m)."
+            exit 1
+          fi
+
+      - name: Create goat2-releases App token
+        id: app_token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.GOAT_RELEASES_APP_ID }}
+          private-key: ${{ secrets.GOAT_RELEASES_APP_PRIVATE_KEY }}
+          owner: goat-si
+          repositories: goat2-releases
+
+      - name: Apply rollback to GitHub Releases and feeds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOAT_RELEASES_TOKEN: ${{ steps.app_token.outputs.token }}
+          MODE: ${{ inputs.mode }}
+          INCIDENT: ${{ inputs.incident }}
+          BROKEN_TAG: ${{ inputs.broken_tag }}
+          TARGET_TAG: ${{ inputs.target_tag }}
+          CONFIRM_ROLLBACK: ${{ inputs.confirm_rollback }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT2_RELEASE_PUBLIC_KEY: ${{ vars.GOAT2_RELEASE_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          pub_key_file="apps/desktop/resources/release-public-key.pem"
+          if [ -n "$(printf '%s' "${GOAT2_RELEASE_PUBLIC_KEY:-}" | tr -d '[:space:]')" ]; then
+            pub_key_file="$RUNNER_TEMP/trusted-release-public-key.pem"
+            printf '%s\n' "$GOAT2_RELEASE_PUBLIC_KEY" > "$pub_key_file"
+          fi
+          args=(
+            scripts/release/rollback-stable.ts
+            --mode "$MODE"
+            --incident "$INCIDENT"
+            --broken-tag "$BROKEN_TAG"
+            --trusted-public-key-file "$pub_key_file"
+            --signed-feed-file rollback/latest.json
+            --confirm-rollback "$CONFIRM_ROLLBACK"
+            --execute
+          )
+          if [ -n "$(printf '%s' "${TARGET_TAG:-}" | tr -d '[:space:]')" ]; then
+            args+=(--target-tag "$TARGET_TAG")
+          fi
+          mldsa_pub="crates/goat2-host-service/src/update/release-mldsa65-public-key.pem"
+          if [ -f "$mldsa_pub" ]; then
+            args+=(--trusted-mldsa65-public-key-file "$mldsa_pub")
+          fi
+          node "${args[@]}"

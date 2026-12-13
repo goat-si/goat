@@ -76,6 +76,10 @@ on:
         description: Optional plain-text release highlights rendered in GitHub Release notes
         required: false
         type: string
+      hotfix_override:
+        description: Optional incident ID and reason (>=8 chars) to waive the 24h soak gate on Stable promotion; never bypasses GOAT2_STABLE_HOLD or release-blocker issues
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -117,6 +121,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_NIGHTLY_TAG: ${{ inputs.nightly_tag }}
           INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
         run: |
           set -euo pipefail
@@ -391,8 +396,9 @@ jobs:
             fi
 
             if [ "$dry_run" = "false" ]; then
-              if [ "${GOAT2_STABLE_HOLD:-}" = "true" ]; then
-                echo "::error::Stable release blocked: GOAT2_STABLE_HOLD is true"
+              hold_norm="$(printf '%s' "${GOAT2_STABLE_HOLD:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+              if [ -n "$hold_norm" ] && [ "$hold_norm" != "false" ] && [ "$hold_norm" != "0" ] && [ "$hold_norm" != "off" ]; then
+                echo "::error::Stable release blocked: GOAT2_STABLE_HOLD is active ('$GOAT2_STABLE_HOLD')"
                 exit 1
               fi
 
@@ -400,6 +406,37 @@ jobs:
                 --jq '[.[] | select(.pull_request | not)] | length' | awk '{s+=$1} END {print s+0}')"
               if [ "$blockers" -gt 0 ]; then
                 echo "::error::Stable release blocked: $blockers open release-blocker issue(s) on goat-si/goat"
+                exit 1
+              fi
+
+              nightly_published_at="$(printf '%s' "$nightly_rel_json" | jq -r '.published_at // empty')"
+              if [ -z "$nightly_published_at" ]; then
+                echo "::error::Stable release blocked: promoted nightly '$promoted_nightly_tag' has no published_at timestamp for 24h soak verification"
+                exit 1
+              fi
+              soak_status="$(PUBLISHED_AT="$nightly_published_at" HOTFIX="${INPUT_HOTFIX_OVERRIDE:-}" python3 -c '
+import datetime, os, sys
+raw = os.environ["PUBLISHED_AT"].strip().replace("Z", "+00:00")
+pub = datetime.datetime.fromisoformat(raw)
+now = datetime.datetime.now(datetime.timezone.utc)
+elapsed_s = (now - pub).total_seconds()
+hotfix = os.environ.get("HOTFIX", "").strip()
+if elapsed_s < 0:
+    print("future")
+elif elapsed_s >= 24 * 3600:
+    print("ok")
+elif len(hotfix) >= 8:
+    print("waived")
+else:
+    print(f"young:{elapsed_s / 3600:.2f}")
+')"
+              if [ "$soak_status" = "future" ]; then
+                echo "::error::Stable release blocked: promoted nightly published_at ($nightly_published_at) is in the future"
+                exit 1
+              elif [ "$soak_status" = "waived" ]; then
+                echo "::notice::24h soak gate waived via explicit workflow_dispatch hotfix_override"
+              elif [ "$soak_status" != "ok" ]; then
+                echo "::error::Stable release blocked by 24h soak gate ($soak_status; published_at=$nightly_published_at). Wait 24h or dispatch with an audited hotfix_override (>=8 chars)."
                 exit 1
               fi
             fi
@@ -1853,8 +1890,7 @@ jobs:
       needs.assemble.result == 'success' &&
       needs.prepare.outputs.dry_run == 'false' &&
       vars.GOAT2_RELEASES_PUBLISH == 'true' &&
-      (github.event_name != 'workflow_dispatch' || inputs.publish == true) &&
-      (needs.prepare.outputs.channel != 'stable' || vars.GOAT2_STABLE_HOLD != 'true')
+      (github.event_name != 'workflow_dispatch' || inputs.publish == true)
     environment: goat2-release-publish
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -1898,9 +1934,12 @@ jobs:
           PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
         run: |
           set -euo pipefail
-          if [ "${GOAT2_STABLE_HOLD:-}" = "true" ]; then
-            echo "::error::Stable release blocked at publish: GOAT2_STABLE_HOLD is true"
-            exit 1
+          if [ -n "${GOAT2_STABLE_HOLD:-}" ]; then
+            hold_norm="$(printf '%s' "$GOAT2_STABLE_HOLD" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+            if [ -n "$hold_norm" ] && [ "$hold_norm" != "false" ] && [ "$hold_norm" != "0" ] && [ "$hold_norm" != "off" ]; then
+              echo "::error::Stable release blocked at publish: GOAT2_STABLE_HOLD is active ('$GOAT2_STABLE_HOLD')"
+              exit 1
+            fi
           fi
           nightly_tag_re='^goat2-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.([0-9]{8}\.)?(0|[1-9][0-9]*)$'
           if [[ ! "${PROMOTED_NIGHTLY_TAG:-}" =~ $nightly_tag_re ]]; then

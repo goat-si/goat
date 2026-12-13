@@ -10,6 +10,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
+import { assertMonotonicFeedSerial, parseFeedSerialFromJson } from "./desktop-feed.ts";
 import { RELEASE_PUBLIC_KEY_ASSET, renderChecksumVerification } from "./release-checksums.ts";
 
 export type ReleaseChannel = "nightly" | "stable";
@@ -69,6 +70,7 @@ export interface GitHubReleasesClient {
   uploadAsset(releaseId: number, name: string, bytes: Uint8Array): Promise<GitHubReleaseAsset>;
   downloadAsset(assetId: number): Promise<Uint8Array>;
   getContents(repoPath: string): Promise<GitHubContentsEntry | null>;
+  getLiveFeedJson?(repoPath: string): Promise<string | null>;
   putContents(repoPath: string, bytes: Uint8Array, tag: string, sha?: string): Promise<void>;
 }
 
@@ -695,6 +697,12 @@ export function createGitHubReleasesClient(
       const response = await request(`${base}/contents/${encodeRepoPath(repoPath)}?ref=main`, {}, true);
       return response.status === 404 ? null : parseGitHubContents(await readJson(response));
     },
+    getLiveFeedJson: async (repoPath: string) => {
+      const response = await request(`${base}/contents/${encodeRepoPath(repoPath)}?ref=main`, {}, true);
+      if (response.status === 404) return null;
+      const p = await readJson(response);
+      return isObjectRecord(p) && typeof p.content === "string" ? Buffer.from(p.content.replace(/\s+/g, ""), "base64").toString("utf8") : null;
+    },
     putContents: async (repoPath: string, bytes: Uint8Array, tag: string, sha?: string) => {
       await jsonRequest(`${base}/contents/${encodeRepoPath(repoPath)}`, "PUT", {
         message: `chore: sync ${repoPath} for ${tag}`,
@@ -818,21 +826,23 @@ export async function publishRelease(input: {
   const localByName = new Map(localAssets.map((asset) => [asset.name, asset]));
   const existingPublished = releases.find((r) => !r.draft && r.tag_name === options.tag);
 
+  const feedName = feedChannelFor(options.channel);
+  const liveSerial = client.getLiveFeedJson ? parseFeedSerialFromJson(await client.getLiveFeedJson(`feeds/${feedName}.json`)) : null;
+  const candidateSerial = liveSerial !== null ? parseFeedSerialFromJson(NodeFS.readFileSync(NodePath.join(options.dir, `${feedName}.json`), "utf8")) : null;
+
   if (existingPublished) {
-    const identical = await allRemoteAssetsMatch(client, existingPublished.id, localAssets);
-    if (!identical) {
+    if (!(await allRemoteAssetsMatch(client, existingPublished.id, localAssets))) {
       throw new PublishReleaseError(`Release tag ${options.tag} is already published with different bytes.`);
     }
-    // Repair any interrupted main-branch feed sync only if this release is still the newest in its channel.
-    if (findNewerPublishedVersion(releases, options.channel, options.version) === null) {
+    const serialSuperseded = liveSerial !== null && (candidateSerial === null || liveSerial > candidateSerial);
+    if (findNewerPublishedVersion(releases, options.channel, options.version) === null && !serialSuperseded) {
       await syncRepositoryFiles(client, options, localByName);
     }
-    return {
-      outcome: "already-published",
-      releaseUrl: existingPublished.html_url ?? fallbackUrl,
-      assetCount: localAssets.length,
-      notes,
-    };
+    return { outcome: "already-published", releaseUrl: existingPublished.html_url ?? fallbackUrl, assetCount: localAssets.length, notes };
+  }
+
+  try { assertMonotonicFeedSerial({ candidateSerial, liveSerial, channelLabel: options.channel }); } catch (error) {
+    throw new PublishReleaseError(error instanceof Error ? error.message : String(error));
   }
 
   const newerVersion = findNewerPublishedVersion(releases, options.channel, options.version);

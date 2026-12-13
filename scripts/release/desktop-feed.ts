@@ -36,6 +36,45 @@ export function desktopFeedSerial(builtAt: string): number {
   return Math.floor(builtMs / 1000);
 }
 
+/** Parses a positive safe integer `serial` from a desktop update feed JSON document (returns null if absent). */
+export function parseFeedSerialFromJson(rawJson: string | null | undefined): number | null {
+  if (rawJson === null || rawJson === undefined || rawJson.trim().length === 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error("Invalid JSON in desktop update feed while reading monotonic serial.");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Desktop update feed JSON must be an object.");
+  }
+  const serial = (parsed as Record<string, unknown>)["serial"];
+  if (serial === undefined) return null;
+  if (typeof serial !== "number" || !Number.isSafeInteger(serial) || serial <= 0) {
+    throw new Error(`Invalid desktop update feed serial: ${String(serial)}.`);
+  }
+  return serial;
+}
+
+/** Enforces strictly monotonic desktop feed serials so neither promotions nor publish retries regress live clients. */
+export function assertMonotonicFeedSerial(input: {
+  readonly candidateSerial: number | null;
+  readonly liveSerial: number | null;
+  readonly channelLabel: string;
+}): void {
+  if (input.liveSerial === null) return;
+  if (input.candidateSerial === null) {
+    throw new Error(
+      `Refusing ${input.channelLabel} feed without monotonic serial: live feed already carries serial ${input.liveSerial}.`,
+    );
+  }
+  if (input.candidateSerial <= input.liveSerial) {
+    throw new Error(
+      `Refusing non-monotonic ${input.channelLabel} feed serial ${input.candidateSerial} (live feed serial is ${input.liveSerial}).`,
+    );
+  }
+}
+
 function canonicalJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalJson);
   if (typeof value === "object" && value !== null) {
