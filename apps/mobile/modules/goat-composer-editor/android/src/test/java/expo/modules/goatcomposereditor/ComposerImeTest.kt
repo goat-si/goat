@@ -281,8 +281,15 @@ class ComposerImeTest {
   }
 
   private fun composerEditor(): SelectionAwareEditText {
-    val view = GoatComposerEditorView(RuntimeEnvironment.getApplication(), unsafeAppContext())
-    return (view.getChildAt(0) as SelectionAwareEditText).apply { textSize = 16f }
+    // GoatComposerEditorView needs a ReactContext; set the editor up the way its init does.
+    val editor = SelectionAwareEditText(RuntimeEnvironment.getApplication())
+    val gutter = composerCaretGutterPx(editor.resources.displayMetrics.density)
+    return editor.apply {
+      textSize = 16f
+      includeFontPadding = false
+      applyComposerLineBreaking(this)
+      setPadding(gutter, 0, gutter, 0)
+    }
   }
 
   private fun SelectionAwareEditText.layOut(width: Int) {
