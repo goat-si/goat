@@ -1,4 +1,5 @@
 import {
+  GOAT_BOT_NOT_ACCEPTED,
   goatBotChoiceLetter,
   goatBotReceiptLabel,
   goatBotRejectionText,
@@ -12,6 +13,7 @@ import { useEffect, type ReactNode } from "react";
 import { AccessibilityInfo, Platform, Pressable, Text, View } from "react-native";
 
 import { GoatWordmark } from "../../components/GoatWordmark";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { GoatBotProgressFace } from "./GoatBotFace";
 import { GoatBotMessageActions } from "./GoatBotMessageActions";
 import { goatBotPicture, goatBotPictureFontSize } from "./goatBotAvatarPicture";
@@ -222,6 +224,24 @@ export function GoatBotBotCaption(props: {
   );
 }
 
+function localizedGoatBotRejectionText(
+  reason: string | undefined,
+  botName: string,
+  gt: SafeGTFn,
+): string {
+  if (reason === undefined) return gt("Not Delivered");
+  if (reason === GOAT_BOT_NOT_ACCEPTED) {
+    return gt("{botName} did not accept this message", { botName });
+  }
+  if (reason === "Attachment expired. Please re-attach the file.") {
+    return gt("Attachment expired. Please re-attach the file.");
+  }
+  if (reason.toLowerCase().includes("larger than 64 kb")) {
+    return gt("Message is larger than 64 KB. Shorten it and send again.");
+  }
+  return goatBotRejectionText(reason, botName);
+}
+
 /**
  * The line under a person's message. Waiting, sending and failed sends say so; the latest read
  * message shows a quiet muted "Read" receipt alongside its time; otherwise the last message of a
@@ -232,15 +252,25 @@ export function GoatBotPersonCaption(props: {
   readonly botName: string;
   readonly canSend: boolean;
   readonly onRetry: (key: string) => void;
+  readonly onEdit?: ((key: string, text: string) => void) | undefined;
   readonly onDiscard?: ((key: string) => void) | undefined;
 }) {
   const { delivery } = props.row;
+  const gt = useSafeGT();
   const caption = useScaledTextRole("caption");
   if (delivery.state === "failed") {
+    const canEdit =
+      props.onEdit !== undefined &&
+      props.row.text.length > 0 &&
+      (props.row.attachments?.length ?? 0) === 0;
     return (
-      <View className="flex-row items-center gap-2">
-        <Text className="text-danger-foreground" style={caption}>
-          {goatBotRejectionText(delivery.rejectionReason, props.botName)}
+      <View className="flex-row flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+        <Text
+          accessibilityRole="alert"
+          className="flex-shrink text-right text-danger-foreground"
+          style={caption}
+        >
+          {localizedGoatBotRejectionText(delivery.rejectionReason, props.botName, gt)}
         </Text>
         {delivery.rejectionReason === undefined ? (
           <Pressable
@@ -249,7 +279,16 @@ export function GoatBotPersonCaption(props: {
             onPress={() => props.onRetry(delivery.clientKey)}
             className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
           >
-            <Text className="text-sm text-foreground">Retry</Text>
+            <Text className="text-sm text-foreground">{gt("Retry")}</Text>
+          </Pressable>
+        ) : null}
+        {canEdit ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => props.onEdit?.(delivery.clientKey, props.row.text)}
+            className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
+          >
+            <Text className="text-sm text-foreground">{gt("Edit")}</Text>
           </Pressable>
         ) : null}
         <Pressable
@@ -257,7 +296,7 @@ export function GoatBotPersonCaption(props: {
           onPress={() => props.onDiscard?.(delivery.clientKey)}
           className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center px-3 active:opacity-70"
         >
-          <Text className="text-sm text-foreground">Discard</Text>
+          <Text className="text-sm text-foreground">{gt("Discard")}</Text>
         </Pressable>
       </View>
     );

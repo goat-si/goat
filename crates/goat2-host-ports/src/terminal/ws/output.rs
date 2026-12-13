@@ -161,7 +161,7 @@ impl Out {
 /// What a stream does after a kept terminal lost its program.
 enum AfterLoss {
     /// A newer attach to follow (the new shell).
-    Follow(Subscription),
+    Follow(Box<Subscription>),
     /// The terminal's end for good (the core finished it, or it is no longer GOAT's): the reason.
     Final(Value),
     Stop,
@@ -218,7 +218,7 @@ async fn wait_for_new_shell(
             .subscribe(&out.terminal_id, None, REPLAY_CHUNK, cols, rows)
             .await
         {
-            Ok(sub) if sub.attach.id() != attach.id() => return AfterLoss::Follow(sub),
+            Ok(sub) if sub.attach.id() != attach.id() => return AfterLoss::Follow(Box::new(sub)),
             Ok(_) => {}
             Err(e) => {
                 out.error(e).await;
@@ -339,7 +339,12 @@ pub(super) async fn stream(
                             }
                         }
                         Ok(TerminalEvent::Exited { reason }) => break reason,
-                        Ok(TerminalEvent::Restarted | TerminalEvent::Finished { .. }) => {}
+                        Ok(
+                            TerminalEvent::Restarted
+                            | TerminalEvent::Finished { .. }
+                            | TerminalEvent::LeaseHolderChanged(_)
+                            | TerminalEvent::ProgramStateChanged { .. },
+                        ) => {}
                         Err(broadcast::error::RecvError::Closed) => {
                             break json!({"reason": "core_disconnected"});
                         }
@@ -360,7 +365,7 @@ pub(super) async fn stream(
         match reason["reason"].as_str() {
             Some("signaled") => {
                 match wait_for_new_shell(&service, &out, &attach, &mut events, cols, rows).await {
-                    AfterLoss::Follow(sub) => pending = Some(sub),
+                    AfterLoss::Follow(sub) => pending = Some(*sub),
                     AfterLoss::Final(reason) => {
                         let _ = out
                             .send(exit_frame(&out.sub_id, &out.terminal_id, &reason))

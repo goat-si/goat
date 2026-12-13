@@ -47,6 +47,7 @@ pub struct DiscordInboundEvent {
     pub username: Option<String>,
     pub author_is_bot: bool,
     pub text: String,
+    pub has_attachments: bool,
     pub requested_runtime_mode: Option<RuntimeMode>,
 }
 
@@ -66,6 +67,7 @@ pub struct AcceptedDiscordInput {
     pub conversation_key: String,
     pub existing_thread_id: Option<String>,
     pub suggested_thread_id: String,
+    pub start_new_conversation: bool,
     pub input_source: InputSource,
     pub text: String,
     pub goat_account_id: Option<String>,
@@ -285,34 +287,50 @@ impl DiscordChannelManager {
             });
         }
 
-        // 3. Direct-message `link <CODE>` redemption flow (with 5-attempt lockout).
-        if event.is_direct_message
-            && let Some(code) = parse_dm_link_code(&event.text)
-        {
-            if let Some(kind) = self.check_event_duplicate(&event, now_ms)? {
-                return Ok(DiscordIngestOutcome::Duplicate { key_kind: kind });
+        // 3. Link-code redemption (`/link <CODE>` in DM or slash interaction; bare `link <CODE>` DM-only).
+        let is_interaction = event.interaction_id.is_some();
+        match parse_link_command(&event.text, event.is_direct_message, is_interaction) {
+            LinkCommandMatch::Code(code) => {
+                if let Some(kind) = self.check_event_duplicate(&event, now_ms)? {
+                    return Ok(DiscordIngestOutcome::Duplicate { key_kind: kind });
+                }
+                return match self.store().redeem_link_code(
+                    &event.connection_id,
+                    user_id,
+                    code,
+                    event.username.as_deref(),
+                    now_ms,
+                )? {
+                    RedeemLinkOutcome::Linked { account_id } => {
+                        self.record_event_dedup(&event, now_ms)?;
+                        Ok(DiscordIngestOutcome::AccountLinked {
+                            account_id,
+                            external_user_id: user_id.to_owned(),
+                        })
+                    }
+                    RedeemLinkOutcome::InvalidOrExpired { remaining_attempts } => {
+                        Ok(DiscordIngestOutcome::LinkCodeRejected { remaining_attempts })
+                    }
+                    RedeemLinkOutcome::LockedOut { locked_until_ms } => {
+                        Ok(DiscordIngestOutcome::LinkCodeLockedOut { locked_until_ms })
+                    }
+                };
             }
-            return match self.store().redeem_link_code(
-                &event.connection_id,
-                user_id,
-                code,
-                event.username.as_deref(),
-                now_ms,
-            )? {
-                RedeemLinkOutcome::Linked { account_id } => {
-                    self.record_event_dedup(&event, now_ms)?;
-                    Ok(DiscordIngestOutcome::AccountLinked {
-                        account_id,
-                        external_user_id: user_id.to_owned(),
-                    })
-                }
-                RedeemLinkOutcome::InvalidOrExpired { remaining_attempts } => {
-                    Ok(DiscordIngestOutcome::LinkCodeRejected { remaining_attempts })
-                }
-                RedeemLinkOutcome::LockedOut { locked_until_ms } => {
-                    Ok(DiscordIngestOutcome::LinkCodeLockedOut { locked_until_ms })
-                }
-            };
+            LinkCommandMatch::Malformed => {
+                let conversation_key = build_conversation_key(
+                    event.guild_id.as_deref(),
+                    channel_id,
+                    event.discord_thread_id.as_deref(),
+                    event.is_direct_message,
+                );
+                return Ok(DiscordIngestOutcome::BotNotice {
+                    conversation_key,
+                    message:
+                        "Usage: /link <12-character code from GOAT Settings > Channels > Discord>"
+                            .into(),
+                });
+            }
+            LinkCommandMatch::None => {}
         }
 
         // 4. Channel scope enforcement (`Listed` restricts non-DM guild channels).
@@ -330,7 +348,8 @@ impl DiscordChannelManager {
             });
         }
 
-        // 5. Identity authorization (`Linked` default; `Workspace` clamps unlinked ceiling).
+        // 5. Identity authorization (`Linked` default; `Workspace` never admits unlinked DMs because
+        //    DMs carry no guild membership proof).
         let link = self
             .store()
             .lookup_user_link(&event.connection_id, user_id)?;
@@ -344,6 +363,11 @@ impl DiscordChannelManager {
                 true,
                 cap_runtime_mode(&requested_mode, &linked_user.runtime_mode_ceiling),
             ),
+            (_, None) if event.is_direct_message => {
+                return Ok(DiscordIngestOutcome::Denied {
+                    reason: DiscordAuthDenyReason::AccountNotLinked,
+                });
+            }
             (ChannelAuthMode::Linked, None) => {
                 return Ok(DiscordIngestOutcome::Denied {
                     reason: DiscordAuthDenyReason::AccountNotLinked,
@@ -361,16 +385,43 @@ impl DiscordChannelManager {
             return Ok(DiscordIngestOutcome::Duplicate { key_kind: kind });
         }
 
-        // 7. Pinned-conversation / deleted-bot / `bot_bindings` routing (GOAT 1 parity).
+        // 7. Pinned-conversation / deleted-bot / `bot_bindings` routing + `/goat` & `/new` parsing.
         let conversation_key = build_conversation_key(
             event.guild_id.as_deref(),
             channel_id,
             event.discord_thread_id.as_deref(),
             event.is_direct_message,
         );
-        let existing_conv = self
-            .store()
-            .get_conversation_by_key(&event.connection_id, &conversation_key)?;
+        let (normalized_text, start_new_conversation) = match parse_discord_prompt_command(
+            &event.text,
+        ) {
+            PromptCommandMatch::Goat(rest) => {
+                if rest.is_empty() && !event.has_attachments {
+                    return Ok(DiscordIngestOutcome::BotNotice {
+                            conversation_key,
+                            message: "Please include a message after /goat (for example: /goat summarize today's updates).".into(),
+                        });
+                }
+                (rest.to_owned(), false)
+            }
+            PromptCommandMatch::New(rest) => {
+                if rest.is_empty() && !event.has_attachments {
+                    return Ok(DiscordIngestOutcome::BotNotice {
+                            conversation_key,
+                            message: "Please include a message after /new to start a fresh GOAT conversation.".into(),
+                        });
+                }
+                (rest.to_owned(), true)
+            }
+            PromptCommandMatch::Plain => (event.text.clone(), false),
+        };
+
+        let existing_conv = if start_new_conversation {
+            None
+        } else {
+            self.store()
+                .get_conversation_by_key(&event.connection_id, &conversation_key)?
+        };
 
         let target_bot_id = if let Some(ref conv) = existing_conv {
             if let Some(ref pinned) = conv.pinned_bot_id {
@@ -450,8 +501,9 @@ impl DiscordChannelManager {
                 conversation_key,
                 existing_thread_id: existing_conv.map(|c| c.thread_id),
                 suggested_thread_id,
+                start_new_conversation,
                 input_source,
-                text: event.text,
+                text: normalized_text,
                 goat_account_id,
                 linked,
                 effective_runtime_mode,
@@ -695,17 +747,72 @@ fn format_reachable_bots(catalog: &DiscordBotCatalog) -> String {
     }
 }
 
-fn parse_dm_link_code(text: &str) -> Option<&str> {
+enum LinkCommandMatch<'a> {
+    Code(&'a str),
+    Malformed,
+    None,
+}
+
+fn parse_link_command(text: &str, is_dm: bool, is_interaction: bool) -> LinkCommandMatch<'_> {
     let mut parts = text.split_whitespace();
-    let cmd = parts.next()?;
-    if !cmd.eq_ignore_ascii_case("link") && !cmd.eq_ignore_ascii_case("/link") {
+    let Some(cmd) = parts.next() else {
+        return LinkCommandMatch::None;
+    };
+    let is_slash_link = cmd.eq_ignore_ascii_case("/link");
+    let is_bare_link = cmd.eq_ignore_ascii_case("link");
+    if is_slash_link && (is_dm || is_interaction) {
+        return match (parts.next(), parts.next()) {
+            (Some(code), None) => LinkCommandMatch::Code(code),
+            _ => LinkCommandMatch::Malformed,
+        };
+    }
+    if is_bare_link && is_dm {
+        return match (parts.next(), parts.next()) {
+            (Some(code), None) => LinkCommandMatch::Code(code),
+            _ => LinkCommandMatch::None,
+        };
+    }
+    LinkCommandMatch::None
+}
+
+/// Extracts the code from a Discord `/link <code>` or `link <code>` command for connection routing.
+pub(crate) fn extract_discord_link_code(text: &str) -> Option<&str> {
+    match parse_link_command(text, true, true) {
+        LinkCommandMatch::Code(code) => Some(code),
+        LinkCommandMatch::Malformed | LinkCommandMatch::None => None,
+    }
+}
+
+enum PromptCommandMatch<'a> {
+    Goat(&'a str),
+    New(&'a str),
+    Plain,
+}
+
+fn parse_discord_prompt_command(text: &str) -> PromptCommandMatch<'_> {
+    let trimmed = text.trim();
+    if let Some(rest) = strip_command_word(trimmed, "/goat") {
+        return PromptCommandMatch::Goat(rest);
+    }
+    if let Some(rest) = strip_command_word(trimmed, "/new") {
+        return PromptCommandMatch::New(rest);
+    }
+    PromptCommandMatch::Plain
+}
+
+fn strip_command_word<'a>(trimmed: &'a str, cmd: &str) -> Option<&'a str> {
+    let prefix = trimmed.get(..cmd.len())?;
+    if !prefix.eq_ignore_ascii_case(cmd) {
         return None;
     }
-    let code = parts.next()?;
-    if parts.next().is_some() {
-        return None;
+    let after = &trimmed[cmd.len()..];
+    if after.is_empty() {
+        return Some("");
     }
-    Some(code)
+    if after.chars().next().is_some_and(char::is_whitespace) {
+        return Some(after.trim_start());
+    }
+    None
 }
 
 fn cap_runtime_mode(requested: &RuntimeMode, ceiling: &RuntimeMode) -> RuntimeMode {

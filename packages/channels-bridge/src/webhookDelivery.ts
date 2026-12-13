@@ -11,6 +11,7 @@ import {
   type D1Database,
   type D1PreparedStatement,
   type Env,
+  type FetchLike,
   type NormalizedInboundEvent,
   type Platform,
 } from "./types.ts";
@@ -21,6 +22,7 @@ export const PENDING_WEBHOOK_DELIVERY_TTL_SECS = 24 * 3600;
 
 export interface WebhookRuntime {
   readonly nowSec: () => number;
+  readonly fetch?: FetchLike;
 }
 
 export interface DeliveryPushOptions {

@@ -10,11 +10,18 @@ import { HostClientForge } from "./forge.ts";
 const lost = () => new Error(LOST_BEFORE_ANSWER);
 
 export abstract class HostClientConnection extends HostClientForge {
+  /** Resets reconnect backoff and triggers an immediate reconnect attempt (H-41). */
+  reconnectNow(): void {
+    if (this.intentionallyClosed) return;
+    this.transport.reconnectNow?.();
+  }
+
   protected onRefusal(reason: HostAccessRefusal) {
     if (this.cardPublishTimer !== null) { this.platform.timers.clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
     if (this.cardPublishFrame !== null) this.platform.cancelAnimationFrame(this.cardPublishFrame);
     this.cardPublishFrame = null;
     this.cardDraft = null;
+    this.discardStreamDrafts();
     this.fullSync = null;
     this.closedThreads = [];
     this.cache?.setRefusal?.(reason);
@@ -29,6 +36,7 @@ export abstract class HostClientConnection extends HostClientForge {
 
   protected onState(s: HostConnectionState) {
     if (this.cardDraft) this.publishCards();
+    this.flushStreamDrafts();
     const change = connectionTransition(this.snapshot, s, this.intentionallyClosed);
     this.intentionallyClosed = change.intentionallyClosed;
     if (change.acceptsDevice) {

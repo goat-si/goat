@@ -239,6 +239,7 @@
   "desktop.trayRecentThreads": "최근 스레드",
   "desktop.trayRunningOne": "{name} · {count}개 실행 중",
   "desktop.trayRunningOther": "{name} · {count}개 실행 중",
+  "desktop.trayRunningThreads": "실행 중인 스레드",
   "desktop.trayStopComputerUseOne": "모든 컴퓨터 사용 중지 ({count})",
   "desktop.trayStopComputerUseOther": "모든 컴퓨터 사용 중지 ({count})",
   "desktop.trayStopFailed": "컴퓨터 사용을 중지하지 못했어요",

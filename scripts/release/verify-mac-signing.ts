@@ -1,5 +1,5 @@
 // Code signing and Info.plist checks for the macOS release verification (verify-release-artifacts.ts).
-import { lstat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, ReleaseChannel } from "./release-types.ts";
@@ -72,4 +72,20 @@ export async function verifyHostLauncherBundle(ctx: SignedCtx, appPath: string, 
     ctx.problems.push(`${hostLabel}: CFBundleIdentifier mismatch (expected ${expectedHostId}, got ${String(info.dict["CFBundleIdentifier"])})`);
   } else if (info.dict["LSBackgroundOnly"] !== true) ctx.problems.push(`${hostLabel}: LSBackgroundOnly is not true`);
   else ctx.checks.push(`${hostLabel}: CFBundleIdentifier and LSBackgroundOnly`);
+}
+
+/** Recursively finds any AppleDouble `._*` entries inside a macOS bundle tree. */
+export async function findAppleDoubleEntries(rootDir: string, prefix = ""): Promise<string[]> {
+  const found: string[] = [];
+  for (const entry of await readdir(rootDir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.name.startsWith("._")) {
+      found.push(rel);
+      continue;
+    }
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      found.push(...(await findAppleDoubleEntries(join(rootDir, entry.name), rel)));
+    }
+  }
+  return found.sort();
 }

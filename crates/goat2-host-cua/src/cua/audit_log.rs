@@ -10,6 +10,7 @@ use serde::Serialize;
 
 mod failure;
 mod files;
+mod reconcile;
 #[allow(unused_imports, reason = "the parent re-exports what failure defines")]
 pub use failure::*;
 #[allow(unused_imports, reason = "the parent re-exports what files defines")]

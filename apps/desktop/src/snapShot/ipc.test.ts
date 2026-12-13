@@ -26,6 +26,7 @@ import {
   type MacSnapShotOptions,
   type SnapShotBroadcastTarget,
 } from "./index.ts";
+import { preloadRequire } from "../testing/preloadRequire.ts";
 
 const VALID_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
 
@@ -66,7 +67,7 @@ function loadPreload(build: { commit: string; branch: string; builtAt: string | 
 
   const source = readFileSync(new URL("../preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-    require: () => ({
+    require: preloadRequire(() => ({
       ipcRenderer,
       contextBridge: {
         exposeInMainWorld: (name: string, value: unknown) => {
@@ -75,7 +76,7 @@ function loadPreload(build: { commit: string; branch: string; builtAt: string | 
       },
       webFrame: { getZoomFactor: () => 1 },
       webUtils: {},
-    }),
+    })),
     process,
     Date,
   });

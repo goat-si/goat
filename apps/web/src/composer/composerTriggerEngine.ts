@@ -14,7 +14,7 @@ import {
   serializeComposerFileLink,
   type ComposerTrigger,
   type ComposerTriggerKind,
-} from "../../../../packages/shared/src/composerTrigger.ts";
+} from "@goat2/client/composer-trigger";
 
 export {
   composerFileLinkPath,

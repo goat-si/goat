@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.73.1-goat.12"
+version = "0.73.1-goat.13"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -1400,6 +1400,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "toml 1.2.3+spec-1.1.0",
  "url",
  "uuid",
  "zip",
@@ -1414,6 +1415,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-secret-redaction",
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -1773,8 +1775,12 @@ dependencies = [
  "goat2-engine-api",
  "goat2-host-testkit",
  "goat2-thread-store",
+ "ignore",
+ "libc",
  "serde",
  "serde_json",
+ "sha1",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1951,6 +1957,7 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-store",
  "goat2-host-testkit",
+ "image",
  "libc",
  "regex",
  "rmcp",
@@ -2171,6 +2178,7 @@ dependencies = [
  "goat2-host-search",
  "goat2-host-secrets",
  "goat2-mesh",
+ "goat2-sandbox",
  "hmac",
  "jsonschema",
  "libc",
@@ -2211,7 +2219,6 @@ dependencies = [
  "futures-util",
  "goat2-contracts",
  "goat2-control",
- "goat2-engine-acp",
  "goat2-engine-api",
  "goat2-engine-claude",
  "goat2-engine-codex",
@@ -2596,6 +2603,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2637,6 +2645,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-engine-api",
  "libc",
+ "rand 0.9.5",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -2701,6 +2710,7 @@ version = "0.0.0"
 dependencies = [
  "chrono",
  "goat2-contracts",
+ "goat2-host-kit",
  "goat2-thread-store",
  "libc",
  "rusqlite",

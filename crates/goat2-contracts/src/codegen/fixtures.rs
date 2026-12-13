@@ -344,6 +344,14 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "proactive_briefing",
         "proactive_draft",
         "proactive_audit_entry",
+        "skill_modification_proposal",
+        "skill_approval_reply",
+        "skill_approval_tombstone",
+        "skill_approval_commit_outcome",
+        "genui_card_spec",
+        "genui_node",
+        "genui_state_binding",
+        "genui_intent",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }
@@ -427,8 +435,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
 fn fixture_type(root: &str) -> String {
     root.split('_')
         .map(|part| match part {
-            // Acronyms the generated type names keep in their own casing (McpOAuthLoginRequest).
+            // Acronyms the generated type names keep in their own casing (McpOAuthLoginRequest, GenUiCardSpec).
             "oauth" => "OAuth".to_owned(),
+            "genui" => "GenUi".to_owned(),
             _ => {
                 let mut c = part.chars();
                 c.next()

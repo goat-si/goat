@@ -8,6 +8,8 @@ import { needsYouCount } from '../requests/needsYouCount.ts';
 import { inboxCountReaderFor } from '../requests/inboxCountFeed.ts';
 import { botRows, cardsSettled, type ThreadView } from '../host/store.ts';
 import { threadKey } from '../host/threadIdentity.ts';
+import { threadProjectLabel } from '../threads/threadProject.ts';
+import type { Project } from '@goat2/contracts-rs';
 import { poolMainCard, poolMainReaderFor, poolMainRows, type PoolMain } from '../bot-home/poolMainBot.ts';
 import { poolBrainReaderFor, subscribeFailoverDismissals, visibleFailoverHere } from '../bot-home/poolBrain.ts';
 import { t } from '../i18n/index.ts';
@@ -39,6 +41,8 @@ export interface DeriveTrayMenuOptions {
   readonly poolMain?: PoolMain | null;
   /** The Pool's failover line, worded (trayPoolNotice). */
   readonly poolNotice?: string | null;
+  /** Optional tracked projects for resolving friendly project names in the Tray Thread Hub. */
+  readonly projects?: ReadonlyArray<Pick<Project, 'id' | 'title' | 'deletedAt'>>;
 }
 
 function normalizeToolName(raw: string): string {
@@ -241,8 +245,26 @@ export function deriveTrayMenu(
   options?: DeriveTrayMenuOptions,
 ): Payload {
   const eligible = cards.filter(card => card.archivedAt === null && !card.sideChatOf && !card.parent);
+  const projects = options?.projects ?? [];
   const recentThreads = eligible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 20)
-    .map(card => ({ threadId: threadKey(card.id, card.machine), title: Array.from(card.title).slice(0, 200).join(''), project: null }));
+    .map(card => {
+      const label = card.engine ? threadProjectLabel(card, projects).trim() : '';
+      const project = label.length > 0 ? Array.from(label).slice(0, 120).join('') : null;
+      const status: 'needs_you' | 'running' | 'idle' | undefined =
+        card.status === 'needs_you'
+          ? 'needs_you'
+          : (Boolean(card.activeRunId) || card.status === 'running') && !card.fenced
+            ? 'running'
+            : undefined;
+      const machineName = card.machine ? (card.machine.name.trim() || card.machine.nodeId) : '';
+      return {
+        threadId: threadKey(card.id, card.machine),
+        title: Array.from(card.title).slice(0, 200).join(''),
+        project,
+        ...(status !== undefined ? { status } : {}),
+        ...(machineName.length > 0 ? { machine: Array.from(machineName).slice(0, 120).join('') } : {}),
+      };
+    });
   const activeComputerUse = options?.computerUseEmergencyStopped === true
     ? { threadIds: [], appCount: 0 }
     : collectActiveComputerUse(cards, options?.threads, options?.activeDesktopCursorThreadIds);

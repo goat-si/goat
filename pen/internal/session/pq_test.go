@@ -280,9 +280,9 @@ func TestOffIgnoresAnOfferAndNeverMakesOne(t *testing.T) {
 		t.Fatal("an off responder upgraded", ierr, rerr)
 	}
 	exchange(t, is, rs)
-	line, offered, err := withOffer(Payload{V: 1, Stream: "mesh", PQ: pqKEM}, PQOff)
-	if err != nil || offered || string(line) != "{\"v\":1,\"stream\":\"mesh\"}\n" {
-		t.Fatalf("off payload %q offered %v", line, offered)
+	line, offered, err := withOffer(Payload{V: 1, Stream: "mesh", PQ: pqKEM}, PQOff, true)
+	if err != nil || offered || string(line) != "{\"v\":1,\"stream\":\"mesh\",\"rekey\":65536}\n" {
+		t.Fatalf("off payload %q offered %v err %v", line, offered, err)
 	}
 }
 
@@ -463,11 +463,11 @@ func TestTheOfferNeverPushesAPayloadOverTheOlderCap(t *testing.T) {
 			break
 		}
 	}
-	line, offered, err := withOffer(big, PQPrefer)
+	line, offered, err := withOffer(big, PQPrefer, true)
 	if err != nil || offered || len(line) != maxPayload {
 		t.Fatalf("prefer at the cap: %d bytes offered %v err %v", len(line), offered, err)
 	}
-	if _, _, err := withOffer(big, PQRequire); !errors.Is(err, ErrPQRequired) {
+	if _, _, err := withOffer(big, PQRequire, true); !errors.Is(err, ErrPQRequired) {
 		t.Fatalf("require at the cap: %v", err)
 	}
 	is, _, ierr, rerr, seen := againstScripted(t, PQPrefer, big, msg2Payload)
@@ -476,7 +476,7 @@ func TestTheOfferNeverPushesAPayloadOverTheOlderCap(t *testing.T) {
 	}
 	fits := big
 	fits.Name = fits.Name[:len(fits.Name)-len(",\"pq\":\"mlkem768\"")]
-	if line, offered, err := withOffer(fits, PQPrefer); err != nil || !offered || len(line) != maxPayload {
+	if line, offered, err := withOffer(fits, PQPrefer, true); err != nil || !offered || len(line) != maxPayload {
 		t.Fatalf("an offer that fits: %d bytes offered %v err %v", len(line), offered, err)
 	}
 }

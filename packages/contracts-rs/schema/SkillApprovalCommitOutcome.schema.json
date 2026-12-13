@@ -1,0 +1,149 @@
+{
+  "$defs": {
+    "SkillApprovalResolutionStatus": {
+      "description": "Terminal state recorded in an immutable [`SkillApprovalTombstone`].",
+      "oneOf": [
+        {
+          "enum": [
+            "approved_and_applied",
+            "rejected",
+            "aborted_base_drift"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "apply_failed",
+          "description": "Approved, but the apply step refused or failed (unsafe path, I/O error) before the skill\nfile changed.",
+          "type": "string"
+        }
+      ]
+    },
+    "SkillApprovalTombstone": {
+      "description": "Immutable resolved tombstone returned to subsequent replies once a proposal completes.\nDeliberately omits `decision_token` so secrets are never echoed in tombstones.",
+      "properties": {
+        "actualDiskSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "appliedContentSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "baseContentSha256": {
+          "type": "string"
+        },
+        "proposalId": {
+          "type": "string"
+        },
+        "resolvedAt": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SkillApprovalResolutionStatus"
+        },
+        "winningActor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "proposalId",
+        "baseContentSha256",
+        "status",
+        "winningActor",
+        "resolvedAt"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Result of attempting an atomic First-Reply-Wins CAS commit on a skill approval proposal.",
+  "oneOf": [
+    {
+      "description": "This reply won the CAS race and committed the terminal state.",
+      "properties": {
+        "outcome": {
+          "const": "committed",
+          "type": "string"
+        },
+        "tombstone": {
+          "$ref": "#/$defs/SkillApprovalTombstone"
+        }
+      },
+      "required": [
+        "outcome",
+        "tombstone"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A prior reply already resolved this proposal; returns the winning tombstone.",
+      "properties": {
+        "outcome": {
+          "const": "already_resolved",
+          "type": "string"
+        },
+        "tombstone": {
+          "$ref": "#/$defs/SkillApprovalTombstone"
+        }
+      },
+      "required": [
+        "outcome",
+        "tombstone"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Disk content drifted from `base_content_sha256` before apply; aborted fail-closed without\nmutating the skill file.",
+      "properties": {
+        "actualSha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectedSha256": {
+          "type": "string"
+        },
+        "outcome": {
+          "const": "aborted_base_drift",
+          "type": "string"
+        },
+        "tombstone": {
+          "$ref": "#/$defs/SkillApprovalTombstone"
+        }
+      },
+      "required": [
+        "outcome",
+        "tombstone",
+        "expectedSha256"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The approval won, but applying it failed before the skill file changed (a link appeared\non the path, or an I/O error).",
+      "properties": {
+        "outcome": {
+          "const": "apply_failed",
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "tombstone": {
+          "$ref": "#/$defs/SkillApprovalTombstone"
+        }
+      },
+      "required": [
+        "outcome",
+        "tombstone",
+        "reason"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "SkillApprovalCommitOutcome"
+}

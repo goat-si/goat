@@ -657,7 +657,7 @@ pub(crate) fn start_cancel_retries(host: &Host) {
     host.track(&task);
 }
 
-pub(super) async fn stop_remote(
+pub async fn stop_remote(
     host: &Host,
     caller: &Caller,
     peer_host: &str,
@@ -693,6 +693,10 @@ pub(super) async fn stop_remote(
     let any = client.supports(goat2_host_peer::peer::MESH_CAP_REMOTE_STOP_ANY);
     match &mut body {
         PeerRpcBody::StopThread {
+            caller_runtime_mode,
+            ..
+        }
+        | PeerRpcBody::ForceStopThread {
             caller_runtime_mode,
             ..
         }

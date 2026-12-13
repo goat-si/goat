@@ -41,7 +41,8 @@ import { useProviderUsage } from "../../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "../ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "../contextWindowCatalog.ts";
 import { useManualCompaction } from "../useManualCompaction.ts";
-import { deriveStatusBanners, StatusBanners } from "../StatusBanners.tsx";
+import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../StatusBanners.tsx";
+import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "../../surfaces.ts";
 import { useWorktreeHandoffFeedback, WorktreeHandoffResult } from "../WorktreeHandoff";
@@ -250,6 +251,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const usage = useProviderUsage(displayedSelection);
   const contextUsage = view?.usage?.usage ?? card?.contextUsage ?? null;
   const locale = useWebLocale();
+  const navigate = useNavigate();
+  const diskFull = useHostDiskCritical(client);
   const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
   const statusBanners = deriveStatusBanners({
     connection: snap.connection,
@@ -258,6 +261,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     intentionallyClosed: snap.intentionallyClosed,
     demo: snap.demo,
     fenced,
+    fencedReason: card?.fenced?.reason ?? null,
+    diskFull,
     // This host's quota is not another machine's (its own account and limits): none for a remote thread or draft.
     providerUsage: (card ? card.machine : newTarget.machine) ? null : usage,
     lines: view?.lines,
@@ -325,6 +330,19 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   });
   const { effectiveCuaStop, handleStopComputerUse, handleResumeComputerUse, showCuaStrip, handleReturnToBot } = useThreadComputerUse({ card, viewId, client, snap, desktopCursor, dock, thread, run, setError, locale });
   const followUpBehavior = useFollowUpBehavior();
+  const sendVisualFollowUp = useStableCallback(({ prompt }: { readonly prompt: string }) => {
+    const text = prompt.trim();
+    if (!text || !card || fenced) return;
+    if (dock.active !== null || editing !== null || modelChangePending(card.id)) {
+      setComposerDraftFromTimeline(text);
+      return;
+    }
+    client.sendMessage(
+      { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) },
+      text,
+      followUpModeOf(card, { followUpBehavior, running }),
+    );
+  });
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
   // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change
   // is pending the text stays where it is (sending would race the change); an open approval is declined only when the
@@ -714,6 +732,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
             enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(effectiveThreadCwd(card))}
             onSetComposerDraft={setComposerDraftFromTimeline}
+            onVisualFollowUp={fenced ? undefined : sendVisualFollowUp}
             botName={bot?.name ?? null} locale={locale}
             conversationSubagents={agents.entries}
             {...(sideChatOf === undefined ? { onOpenAgentsPanel: openAgentsPanel } : {})}
@@ -747,7 +766,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         </div>
       )}
       <div ref={attachComposerArea} data-chat-composer-area="" data-chat-composer-drop-target="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card || openingThread ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card || openingThread ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
-        <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
+        <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" onReconnect={() => client.reconnectNow()} onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })} workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {handoffFeedback && handoffFeedback.threadId === viewId && <div style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%" }}>
           <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
         </div>}

@@ -108,10 +108,16 @@ impl Service {
             };
             return invalid(e, message);
         }
+        if let Some(error) = safety_gate::enforce_mcp_call_safety_gate(&args) {
+            return error;
+        }
         if let Some(error) = decode::validate_decoding(path, args.clone(), e) {
             return error;
         }
         if let Some(error) = validate::validate_args(path, args.clone(), e) {
+            return error;
+        }
+        if let Some(error) = outbound_upload_guard::check_mcp_call_outbound_upload(path, &args) {
             return error;
         }
         let caller = match resolved_caller {

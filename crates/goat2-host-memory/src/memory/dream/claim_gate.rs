@@ -92,7 +92,7 @@ fn strip_history_claim_wrappers(line: &str) -> &str {
 /// 3. At least 80% substantive-token coverage of the old claim.
 /// 4. Every independent clause (`;` or `. `) with >= 2 substantive tokens retains >= 75% token
 ///    coverage across surviving `## Current` bullets.
-fn is_lossless_topic_synthesis(old_text: &str, new_claims: &[TopicClaim]) -> bool {
+pub(super) fn is_lossless_topic_synthesis(old_text: &str, new_claims: &[TopicClaim]) -> bool {
     let old_core = strip_bullet_metadata(old_text);
     if old_core.is_empty() {
         return true;

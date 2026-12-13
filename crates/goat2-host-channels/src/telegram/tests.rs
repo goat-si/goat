@@ -567,3 +567,285 @@ async fn managed_mode_metadata_only_no_token_leak_and_failsafe_remove_connection
     assert!(mgr.get_connection("tg-managed").unwrap().is_none());
     assert!(mgr.store().get_connection("tg-managed").unwrap().is_none());
 }
+
+#[test]
+fn new_command_createbot_command_and_html_safe_chunking() {
+    use super::format::{
+        TELEGRAM_HARD_MESSAGE_LIMIT, chunk_telegram_html_safe, markdown_to_telegram_html,
+        parse_createbot_command, parse_new_command,
+    };
+
+    assert_eq!(parse_new_command("/new", Some("trygoat_ai_bot")), Some(""));
+    assert_eq!(
+        parse_new_command("  /NEW@trygoat_ai_bot  ", Some("trygoat_ai_bot")),
+        Some("")
+    );
+    assert_eq!(
+        parse_new_command("/new@other_bot", Some("trygoat_ai_bot")),
+        None
+    );
+    assert_eq!(
+        parse_new_command("/new summarize PR", Some("trygoat_ai_bot")),
+        Some("summarize PR")
+    );
+    assert_eq!(
+        parse_new_command("/new@trygoat_ai_bot check logs", Some("trygoat_ai_bot")),
+        Some("check logs")
+    );
+    assert_eq!(parse_new_command("/newbot foo", None), None);
+    assert_eq!(parse_new_command("/newsletter", None), None);
+    assert_eq!(parse_new_command("/new@", None), None);
+
+    assert_eq!(
+        parse_createbot_command("/createbot", None),
+        Some((None, None))
+    );
+    assert_eq!(
+        parse_createbot_command("/createbot@trygoat_ai_bot", Some("trygoat_ai_bot")),
+        Some((None, None))
+    );
+    assert_eq!(
+        parse_createbot_command("/createbot@other_bot", Some("trygoat_ai_bot")),
+        None
+    );
+    assert_eq!(
+        parse_createbot_command("/createbot My Agent my_agent_bot", None),
+        Some((Some("My Agent".into()), Some("my_agent_bot".into())))
+    );
+    assert_eq!(
+        parse_createbot_command("/createbot Helper", None),
+        Some((Some("Helper".into()), None))
+    );
+    assert_eq!(
+        parse_createbot_command("/createbot 123_bot", None),
+        Some((Some("123_bot".into()), None))
+    );
+    assert_eq!(
+        parse_createbot_command("/createbot @dev_helper_bot", None),
+        Some((None, Some("dev_helper_bot".into())))
+    );
+    assert_eq!(parse_createbot_command("/createbots", None), None);
+
+    // Pathological oversized fence marker must terminate cleanly without infinite loop.
+    let long_fence = format!(
+        "{}\n{}\n{}",
+        "`".repeat(80),
+        "<".repeat(2_000),
+        "`".repeat(80)
+    );
+    let long_fence_chunks = chunk_telegram_html_safe(&long_fence);
+    assert!(!long_fence_chunks.is_empty());
+
+    // Both 2,000 '<' (raw < 3,900) and 3,000 '<' expand past 4,096 chars as '&lt;' in HTML —
+    // chunk_telegram_html_safe MUST split both so every rendered HTML chunk stays <= 4,096!
+    for n in [2_000usize, 3_000usize] {
+        let heavy_entities = format!("```xml\n{}\n```", "<".repeat(n));
+        let chunks = chunk_telegram_html_safe(&heavy_entities);
+        assert!(
+            chunks.len() >= 2,
+            "expected >= 2 chunks for {n} '<', got {}",
+            chunks.len()
+        );
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let html_len = markdown_to_telegram_html(chunk).chars().count();
+            assert!(
+                html_len <= TELEGRAM_HARD_MESSAGE_LIMIT,
+                "chunk {idx} rendered HTML length {html_len} exceeded {TELEGRAM_HARD_MESSAGE_LIMIT}"
+            );
+        }
+    }
+}
+
+#[test]
+fn new_command_resets_conversation_after_auth_empty_messages_ignored_and_createbot_dm_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = TelegramChannelManager::open_in_memory(
+        dir.path(),
+        TelegramBotApiClient::default(),
+        TelegramOutboxConfig::default(),
+    )
+    .unwrap();
+    mgr.complete_deeplink_managed(TelegramCompleteDeeplinkRequest {
+        connection_id: Some("tg-cmd".into()),
+        chat_id: "5001".into(),
+        chat_title: Some("Ops".into()),
+        bot_id: Some("main".into()),
+        bot_username: Some("trygoat_ai_bot".into()),
+        target_bot_id: None,
+        linked_external_user_id: Some("5001".into()),
+        linked_goat_account_id: Some("owner".into()),
+        now_ms: 1_000,
+    })
+    .unwrap();
+    // Non-numeric GOAT botId ("main") must never pollute telegram_connections.bot_id.
+    assert!(
+        mgr.store()
+            .get_connection("tg-cmd")
+            .unwrap()
+            .unwrap()
+            .bot_id
+            .is_none()
+    );
+    let (_, lease) = mgr.reconnect("tg-cmd", "mac-1", 1_100).unwrap();
+    mgr.store()
+        .insert_or_get_conversation(&TelegramConversation {
+            connection_id: "tg-cmd".into(),
+            conversation_key: "5001".into(),
+            thread_id: "thr_telegram_old_1".into(),
+            pinned_bot_id: None,
+            chat_id: "5001".into(),
+            message_thread_id: None,
+            notified_seq: 5,
+            created_at_ms: 1_200,
+        })
+        .unwrap();
+
+    // Security negative: unlinked user CANNOT reset the conversation with /new.
+    let mut unlinked_new = sample_event("tg-cmd", lease.lease_seq, "5001", "9999", "/new");
+    unlinked_new.update_id = Some(201);
+    assert!(matches!(
+        mgr.admit_event(unlinked_new, 1_300).unwrap(),
+        TelegramIngestOutcome::Denied {
+            reason: TelegramAuthDenyReason::AccountNotLinked
+        }
+    ));
+    assert!(
+        mgr.store()
+            .get_conversation_by_key("tg-cmd", "5001")
+            .unwrap()
+            .is_some(),
+        "unlinked /new must not delete conversation"
+    );
+
+    // Empty message (no text + no attachments) is ignored.
+    let mut empty_ev = sample_event("tg-cmd", lease.lease_seq, "5001", "5001", "   ");
+    empty_ev.update_id = Some(202);
+    assert!(matches!(
+        mgr.admit_event(empty_ev, 1_400).unwrap(),
+        TelegramIngestOutcome::EmptyMessage
+    ));
+
+    // Linked user /new resets conversation and returns ConversationReset.
+    let mut reset_ev = sample_event("tg-cmd", lease.lease_seq, "5001", "5001", "/new");
+    reset_ev.update_id = Some(203);
+    assert!(matches!(
+        mgr.admit_event(reset_ev, 1_500).unwrap(),
+        TelegramIngestOutcome::ConversationReset {
+            ref reply_chat_id,
+            reply_message_thread_id: None
+        } if reply_chat_id == "5001"
+    ));
+    assert!(
+        mgr.store()
+            .get_conversation_by_key("tg-cmd", "5001")
+            .unwrap()
+            .is_none()
+    );
+
+    // Linked user `/new fresh topic` resets existing conversation and accepts prompt directly.
+    mgr.store()
+        .insert_or_get_conversation(&TelegramConversation {
+            connection_id: "tg-cmd".into(),
+            conversation_key: "5001".into(),
+            thread_id: "thr_telegram_old_2".into(),
+            pinned_bot_id: None,
+            chat_id: "5001".into(),
+            message_thread_id: None,
+            notified_seq: 1,
+            created_at_ms: 1_600,
+        })
+        .unwrap();
+    let mut reset_with_prompt = sample_event(
+        "tg-cmd",
+        lease.lease_seq,
+        "5001",
+        "5001",
+        "/new fresh topic",
+    );
+    reset_with_prompt.update_id = Some(204);
+    let TelegramIngestOutcome::Accepted(acc) = mgr.admit_event(reset_with_prompt, 1_700).unwrap()
+    else {
+        panic!("expected Accepted for /new <prompt>");
+    };
+    assert_eq!(acc.text, "fresh topic");
+    assert!(
+        mgr.store()
+            .get_conversation_by_key("tg-cmd", "5001")
+            .unwrap()
+            .is_none()
+    );
+
+    // /createbot in DM returns ManagedBotRequested; in group it passes through normally.
+    let mut create_dm = sample_event(
+        "tg-cmd",
+        lease.lease_seq,
+        "5001",
+        "5001",
+        "/createbot Ops ops_goat_bot",
+    );
+    create_dm.update_id = Some(205);
+    assert!(matches!(
+        mgr.admit_event(create_dm, 1_800).unwrap(),
+        TelegramIngestOutcome::ManagedBotRequested {
+            ref reply_chat_id,
+            suggested_name: Some(ref n),
+            suggested_username: Some(ref u),
+        } if reply_chat_id == "5001" && n == "Ops" && u == "ops_goat_bot"
+    ));
+
+    let mut create_group = sample_event(
+        "tg-cmd",
+        lease.lease_seq,
+        "-1005001",
+        "5001",
+        "/createbot Ops ops_goat_bot",
+    );
+    create_group.is_direct_message = false;
+    create_group.update_id = Some(206);
+    assert!(matches!(
+        mgr.admit_event(create_group, 1_900).unwrap(),
+        TelegramIngestOutcome::Accepted(_)
+    ));
+
+    // Security negative: unlinked user in Workspace mode CANNOT trigger /createbot (no privilege escalation).
+    mgr.update_routing(TelegramUpdateRoutingRequest {
+        connection_id: "tg-cmd".into(),
+        auth_mode: Some(ChannelAuthMode::Workspace),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut unlinked_createbot = sample_event(
+        "tg-cmd",
+        lease.lease_seq,
+        "9999",
+        "9999",
+        "/createbot Evil evil_bot",
+    );
+    unlinked_createbot.update_id = Some(207);
+    assert!(
+        matches!(
+            mgr.admit_event(unlinked_createbot, 2_000).unwrap(),
+            TelegramIngestOutcome::Accepted(_)
+        ),
+        "unlinked Workspace user must never receive ManagedBotRequested"
+    );
+
+    // /new caption on a media attachment resets conversation AND still forwards the attachment.
+    let mut new_with_photo = sample_event("tg-cmd", lease.lease_seq, "5001", "5001", "/new");
+    new_with_photo.update_id = Some(208);
+    new_with_photo
+        .attachments
+        .push(TelegramInboundAttachmentMeta {
+            file_id: "photo-1".into(),
+            file_name: Some("pic.jpg".into()),
+            mime_type: Some("image/jpeg".into()),
+            file_size: Some(1234),
+        });
+    assert!(
+        matches!(
+            mgr.admit_event(new_with_photo, 2_100).unwrap(),
+            TelegramIngestOutcome::Accepted(ref acc) if acc.managed_attachment_notices.len() == 1
+        ),
+        "/new caption with attachment must not drop attachment"
+    );
+}

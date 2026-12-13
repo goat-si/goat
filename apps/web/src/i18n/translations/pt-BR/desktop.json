@@ -239,6 +239,7 @@
   "desktop.trayRecentThreads": "Conversas recentes",
   "desktop.trayRunningOne": "{name} · {count} em execução",
   "desktop.trayRunningOther": "{name} · {count} em execução",
+  "desktop.trayRunningThreads": "Threads em execução",
   "desktop.trayStopComputerUseOne": "Parar todo o uso do computador ({count})",
   "desktop.trayStopComputerUseOther": "Parar todo o uso do computador ({count})",
   "desktop.trayStopFailed": "Não foi possível interromper o uso do computador",

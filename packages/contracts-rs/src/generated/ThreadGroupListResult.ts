@@ -4,4 +4,4 @@ import type { ThreadGroup } from "./ThreadGroup.ts";
 /**
  * `thread_group.list`'s answer.
  */
-export type ThreadGroupListResult = { groups: Array<ThreadGroup>, };
+export type ThreadGroupListResult = { groups: Array<ThreadGroup>, nextCursor?: string, hasMore?: boolean, };

@@ -5,6 +5,7 @@
 
 #[cfg(unix)]
 pub mod anchored;
+pub mod archive;
 pub mod browse;
 pub mod file_io;
 pub mod git_status;
@@ -63,6 +64,27 @@ impl FilesService {
         directory_path: &str,
     ) -> Result<goat2_contracts::WorkspaceListing, FilesError> {
         list::list(&self.ignore, cwd, directory_path)
+    }
+
+    /// Safely inspects a workspace-confined ZIP archive read-only (zip-slip & bomb guarded).
+    pub fn inspect_archive(
+        &self,
+        root: &std::path::Path,
+        relative_path: &str,
+        internal: Option<&std::path::Path>,
+    ) -> Result<archive::SafeArchiveListing, archive::ArchiveInspectError> {
+        archive::inspect_workspace_zip(root, relative_path, internal)
+    }
+
+    /// Safely reads one UTF-8 text entry from a workspace-confined ZIP archive (bounded).
+    pub fn read_archive_entry_text(
+        &self,
+        root: &std::path::Path,
+        relative_path: &str,
+        entry_path: &str,
+        internal: Option<&std::path::Path>,
+    ) -> Result<archive::SafeArchiveTextPreview, archive::ArchiveInspectError> {
+        archive::read_workspace_zip_entry_text(root, relative_path, entry_path, internal)
     }
 
     pub fn list_excluding(

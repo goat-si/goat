@@ -348,6 +348,18 @@ final class DriverService {
   let privateMode = PrivateModeWatch()
   let frames = FrameCapture()
   let bundleId = Bundle.main.bundleIdentifier ?? ""
+  lazy var recording = NativeRecordingController(
+    goatPids: Set(
+      [
+        Int(ProcessInfo.processInfo.environment[HostIdentity.hostPidVariable] ?? ""),
+        Int(getppid()), Int(getpid()),
+      ].compactMap { $0 }.filter { $0 > 1 }))
+
+  init() {
+    privateMode.onPrivacyTriggered = { [weak self] reason in
+      self?.recording.abortIfActive(reason: reason)
+    }
+  }
   /// Agent sessions (ADR-0023 D3 amendment 3); the socket opens with the first one.
   lazy var sessions = AgentSessions(
     launchToken: Data(randomToken().utf8),
@@ -439,6 +451,72 @@ final class DriverService {
           throw HelperError(code: "unknown_method", message: "This macOS cannot capture windows.")
         }
         result = try frames.captureCheck(params)
+      case "captureEphemeralFrame":
+        guard frameCaptureAvailable else {
+          throw HelperError(code: "unknown_method", message: "This macOS cannot capture windows.")
+        }
+        result = try frames.captureEphemeralFrame(params)
+      case "displayLayout":
+        result = DisplayLayoutGuard.liveReport(strict: params["strict"] as? Bool == true)
+          .toDictionary()
+      case "readStructuredText":
+        guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
+          throw HelperError(code: "bad_request", message: "readStructuredText needs positive pid.")
+        }
+        let targetBundle = NSRunningApplication(processIdentifier: pid32)?.bundleIdentifier
+        let ownerPids = Set(
+          [
+            Int(ProcessInfo.processInfo.environment[HostIdentity.hostPidVariable] ?? ""),
+            Int(getppid()), Int(getpid()),
+          ].compactMap { $0 }.filter { $0 > 1 }.compactMap { Int32(exactly: $0) })
+        let ownership = PidOwnership.classify(
+          targetPid: pid32,
+          ownerPids: ownerPids,
+          referenceBundlePath: Bundle.main.executablePath)
+        if ownership.kind == .selfOrDescendant || ownership.kind == .sameBundleFamily
+          || targetBundle.map(HostIdentity.isGoatBundleId) == true
+          || HelperSafety.isBlockedApp(
+            bundleId: targetBundle,
+            extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+        {
+          throw HelperError(
+            code: "app_excluded", message: "Target app is excluded from structured text reads.")
+        }
+        guard let approved = params["apps"] as? [String], !approved.isEmpty else {
+          throw HelperError(
+            code: "app_not_approved",
+            message: "readStructuredText requires a non-empty approved apps allowlist.")
+        }
+        guard let targetBundle, !targetBundle.isEmpty,
+          approved.contains(where: { $0.caseInsensitiveCompare(targetBundle) == .orderedSame })
+        else {
+          throw HelperError(
+            code: "app_not_approved", message: "Target app is not approved for structured text.")
+        }
+        switch AXStructuredTextReader.readFocused(pid: pid32) {
+        case .success(let text):
+          var payload = text.toDictionary()
+          payload["pid"] = pid
+          result = payload
+        case .failure(let err):
+          throw HelperError(code: err.rawValue, message: "Structured text read refused.")
+        }
+      case "menubarShortcuts":
+        guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
+          throw HelperError(code: "bad_request", message: "menubarShortcuts needs positive pid.")
+        }
+        switch AXMenubarShortcuts.list(pid: pid32) {
+        case .success(let items):
+          result = ["pid": pid, "items": items.map { $0.toDictionary() }, "count": items.count]
+        case .failure(let err):
+          throw HelperError(code: err.rawValue, message: "Menubar shortcuts read refused.")
+        }
+      case "startRecording":
+        result = try recording.start(params)
+      case "stopRecording":
+        result = try recording.stop(params)
+      case "recordingStatus":
+        result = recording.status()
       default: throw HelperError(code: "unknown_method", message: "Unknown method \(method).")
       }
       emit(["id": id, "result": result])
@@ -637,6 +715,7 @@ final class DriverService {
   func shutDown() -> Never {
     queue.sync {
       privateMode.end()
+      recording.end()
       frames.end()
       sessions.closeAll()
       // Reaped here, so a clean exit leaves its launcher nothing to kill and its status stands.
@@ -671,8 +750,12 @@ final class DriverService {
         serve: { [unowned self] fd, sequence, request in serveSession(fd, sequence, request) })
       sessions.fenceAccepts = { [listener] in listener?.fence() ?? 0 }
     }
+    let compact = params["compact"] as? Bool == true
+    let readOnly = params["readOnly"] as? Bool == true
     try sessions.open(
-      id: id, token: Data(token.utf8), spec: AgentSessions.Spec(manifestPath: manifest, settable: settable))
+      id: id, token: Data(token.utf8),
+      spec: AgentSessions.Spec(
+        manifestPath: manifest, settable: settable, compact: compact, readOnly: readOnly))
     return [
       "sessionId": id, "socketPath": listener?.path ?? "", "servicePid": Int(getpid()),
       "launch": String(decoding: sessions.launchToken, as: UTF8.self),
@@ -706,7 +789,11 @@ final class DriverService {
         return McpNativeSession(
           driver: McpWire(driver.input, failure: end),
           provider: McpWire(provider, failure: end),
-          manifest: manifest, fail: end)
+          manifest: manifest,
+          flags: McpModeFlags(
+            compact: attachment.session.spec.compact,
+            readOnly: attachment.session.spec.readOnly),
+          fail: end)
       }
       switch attached {
       case .failure(let refusal): refuse(refusal)
@@ -761,6 +848,7 @@ final class PrivateModeWatch {
   var allowedPids: Set<Int> = []
   var excludedBundleIds: Set<String> = []
   var lastRedactRects: [RedactRect] = []
+  var onPrivacyTriggered: ((String) -> Void)?
 
   private func currentPrivateTarget() -> ((pid: Int, windowId: Int)?, [RedactRect]) {
     let enabled = HelperSafety.isPrivateModeEnabled(override: privateModeOverride)
@@ -897,6 +985,7 @@ final class PrivateModeWatch {
     let locked = currentScreenLocked()
     if locked != screenLocked {
       screenLocked = locked
+      if locked { onPrivacyTriggered?("paused") }
       sendScreenLocked(active: locked)
     }
     let (now, rects) = currentPrivateTarget()
@@ -905,6 +994,7 @@ final class PrivateModeWatch {
     if let now {
       active = now
       lastRedactRects = rects
+      onPrivacyTriggered?("private")
       send(active: true, target: now)
     }
   }
@@ -1034,7 +1124,9 @@ func runService() -> Never {
         ?? "",
       accessibility: AXIsProcessTrusted(),
       screenRecording: CGPreflightScreenCaptureAccess(),
-      inputMonitoring: CGPreflightListenEventAccess()))
+      inputMonitoring: CGPreflightListenEventAccess(),
+      nativeRecordingAvailable: NativeRecordingController.isAvailable,
+      extraFeatures: ["displayLayout", "ephemeralFrame", "axReliability", "menubarShortcuts"]))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {
     var buffer = Data()

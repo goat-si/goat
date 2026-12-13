@@ -57,6 +57,8 @@
   "search.palette.loadingFolders": "Carregando pastas...",
   "search.palette.lookup": "Procurar",
   "search.palette.needsSourceControl": "Esta conexão precisa de permissão para gravar no controle de versão e adicionar projetos.",
+  "search.palette.openInlineDiff": "Abrir diff inline",
+  "search.palette.pointAndAsk": "Apontar e perguntar (SnapShot)",
   "search.palette.projectName": "Nome do projeto",
   "search.palette.relativeNeedsProject": "Caminhos relativos exigem um projeto ativo.",
   "search.palette.repoPathHint": "Digite o caminho de um repositório e pressione Enter para procurá-lo.",

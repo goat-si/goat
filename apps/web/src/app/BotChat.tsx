@@ -51,7 +51,8 @@ import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplay
 import { useManualCompaction } from "../threads/useManualCompaction.ts";
 import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "../threads/compactAvailability.ts";
-import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
+import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../threads/StatusBanners.tsx";
+import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderEntries } from "../providers/context.tsx";
@@ -428,6 +429,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
   const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
   const remoteCommands = useRemoteThreadCommands();
+  const navigate = useNavigate();
+  const diskFull = useHostDiskCritical(client);
   const statusBanners = deriveStatusBanners({
     connection: snap.connection,
     everConnected: snap.everConnected,
@@ -435,6 +438,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     intentionallyClosed: snap.intentionallyClosed,
     demo: snap.demo,
     fenced,
+    fencedReason: bot.card?.fenced?.reason ?? null,
+    diskFull,
     providerUsage,
     lines: view?.lines,
     usageLimitRecovery: usageLimit !== null,
@@ -578,7 +583,9 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         <P.SentMessage key={o.clientRequestId} text={label} status={status}
           face={o.status === "unconfirmed" || o.status === "failed" ? null : <Face bot={bot} size={12} live reading />}
           actions={o.status === "unconfirmed" || o.status === "failed" ? <>
-            <TextButton label={webTForLocale("outbox.retry", undefined, locale)} onClick={() => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(o.clientRequestId); }} />
+            {o.retryable === false ? null : (
+              <TextButton label={webTForLocale("outbox.retry", undefined, locale)} onClick={() => { if (welcome.isBlocked() || modelChangePending(bot.threadId ?? `bot:${bot.botId}`)) { if (welcome.kind === "preference") setConfirmModel({ draftSignature: latestDraftSignature(), sendAfter: false }); else setModelPickerNonce((n) => n + 1); return; } client.resend(o.clientRequestId); }} />
+            )}
             <TextButton label={webTForLocale("outbox.copyToComposer", undefined, locale)} onClick={() => copyOutboxToComposer(o.text)} />
             <TextButton label={webTForLocale("outbox.delete", undefined, locale)} onClick={() => client.discard(o.clientRequestId)} />
           </> : null} />,
@@ -832,7 +839,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     <P.ChatColumn
       transcript={transcript}
       composer={<div style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", minWidth: 0, width: "100%" }}>
-        <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
+        <StatusBanners items={statusBanners} maxWidth={700} paddingInline={24} onReconnect={() => client.reconnectNow()} onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
         {bot.threadId && <PressureHoldBanner threadId={bot.threadId} machine={bot.card?.machine} />}
         {/* W2-Pool Step 3: the Pool's failover notice (only with host_status.poolBrain.failover). */}
         {bot.role === "main" ? <HostPoolFailoverBanner /> : null}

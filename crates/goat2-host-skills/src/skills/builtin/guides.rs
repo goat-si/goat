@@ -399,7 +399,7 @@ See references/sites.md for browser site notes, homepage-first anti-WAF, and Kor
 See references/errors.md for screen error codes, receipts, and recovery.\n\
 See references/workflows.md for common screen-code workflows.\n\n\
 ## Method signatures\n\
-- `await tab.observe(opts?)` returns `{{ text, mode, ... }}`: `text` lists elements as `[n] role name` and `obs.ref(n)` is the handle for `[n]`; there is no `obs.elements`. An empty text field shows its prompt as `placeholder=\"...\"` after its name. The next observe defaults to `diff: true` (`{{ diff: false }}` for a full list).\n\
+- `await tab.observe(opts?)` returns `{{ text, mode, ... }}`: `text` lists elements as `[n] role [states] name` (states such as `[disabled]` come before the name) and `obs.ref(n)` is the handle for `[n]`; there is no `obs.elements`. An empty text field shows its prompt as `placeholder=\"...\"` after its name. The next observe defaults to `diff: true` (`{{ diff: false }}` for a full list). A reply on a sign-in, bot-challenge or payment page carries `authWall` with a `nextStep`: that step is the person's.\n\
 - `await tab.type(text, target?)`: the text comes first, then the field.\n\
 - `await tab.select(target, value | string[] | {{ value?, label?, values? }})`: the control comes first. A bare string selects one option `value`, `{{ label }}` picks by visible text, and `string[]` or `{{ values: [...] }}` supports multi-select. An option that matches nothing is refused as `params_not_allowed`.\n\
 - `await tab.upload(target, [\"/abs/path\"])` and `await tab.setValue(target, value)`: the target comes first.\n\

@@ -172,6 +172,7 @@ fn webapp_bundle_matching() {
         "COM.APPLE.SAFARI.WEBAPP",
         "com.kagi.kagimacOS.WebApp",
         "com.kagi.kagimacOS.WebApp.123",
+        "com.example.App.WebApp.1",
     ] {
         assert!(crate::cua::desktop::webapp_shim::refusal(Some(id)).is_some());
     }
@@ -286,8 +287,16 @@ fn system_shortcuts_are_refused_on_every_os() {
         }
     }
     for (key, mods) in [
+        ("delete", &["cmd", "shift"][..]),
+        ("backspace", &["command", "shift"]),
+    ] {
+        assert!(blocked_on(HostOs::MacOs, key, mods), "mac {key:?} {mods:?}");
+    }
+    for (key, mods) in [
         ("backspace", &["ctrl", "alt"][..]),
         ("BackSpace", &["control", "alt"]),
+        ("q", &["ctrl"]),
+        ("l", &["ctrl", "alt"]),
         ("F1", &["ctrl", "alt"]),
         ("f7", &["lctrl", "ralt"]),
         ("f12", &["ctrl", "alt"]),

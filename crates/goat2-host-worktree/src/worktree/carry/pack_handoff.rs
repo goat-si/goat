@@ -20,6 +20,7 @@
 
 pub mod hardening;
 mod restore;
+pub mod rpc;
 pub mod staging;
 mod validate;
 

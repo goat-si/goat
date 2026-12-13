@@ -17,11 +17,9 @@
 // other sender as well (preview/ipc.ts).
 const { contextBridge, ipcRenderer, webFrame, webUtils } = require("electron") as typeof import("electron");
 import type { DesktopRendererDeepLink } from "./app/deepLinks.ts";
+import type { StageModeTilingPreset, StageModeTilingState } from "./window/stageModeTiling.ts";
 import type { PowerSaveBlockMode } from "./app/DesktopPowerGuard.ts";
-import type {
-  AvailableEditorsSnapshot,
-  OpenInEditorInput,
-} from "./shell/externalLauncher.ts";
+import type { AvailableEditorsSnapshot, OpenInEditorInput } from "./shell/externalLauncher.ts";
 import type {
   DesktopPreviewAnnotationCapturedEvent,
   DesktopPreviewAnnotationStartOptions,
@@ -188,6 +186,9 @@ const PREVIEW_CHANNELS = {
   PREVIEW_PICK_STATE_CHANNEL: "desktop:preview-pick-state",
   PREVIEW_CLEAR_COOKIES_CHANNEL: "desktop:preview-clear-cookies",
   PREVIEW_CLEAR_CACHE_CHANNEL: "desktop:preview-clear-cache",
+  PREVIEW_CERT_TRUST_LIST_CHANNEL: "desktop:preview-cert-trust-list",
+  PREVIEW_CERT_TRUST_REVOKE_CHANNEL: "desktop:preview-cert-trust-revoke",
+  PREVIEW_CERT_TRUST_REVOKE_ALL_CHANNEL: "desktop:preview-cert-trust-revoke-all",
   PREVIEW_DOWNLOADS_LIST_CHANNEL: "desktop:preview-downloads-list",
   PREVIEW_DOWNLOAD_CANCEL_CHANNEL: "desktop:preview-download-cancel",
   PREVIEW_DOWNLOAD_UPDATE_CHANNEL: "desktop:preview-download-update",
@@ -281,6 +282,12 @@ const preview: DesktopPreviewBridge = Object.freeze({
     ipcRenderer.invoke(C.PREVIEW_CLEAR_COOKIES_CHANNEL, input),
   clearCache: (input?: DesktopPreviewClearDataInput) =>
     ipcRenderer.invoke(C.PREVIEW_CLEAR_CACHE_CHANNEL, input),
+  certTrust: Object.freeze({
+    list: () => ipcRenderer.invoke(C.PREVIEW_CERT_TRUST_LIST_CHANNEL),
+    revoke: (input: { readonly partition: string; readonly origin: string; readonly fingerprint: string }) =>
+      ipcRenderer.invoke(C.PREVIEW_CERT_TRUST_REVOKE_CHANNEL, input),
+    revokeAll: () => ipcRenderer.invoke(C.PREVIEW_CERT_TRUST_REVOKE_ALL_CHANNEL),
+  }),
   onStateChange: (listener) => {
     const wrappedListener = (_event: Electron.IpcRendererEvent, tabId: unknown, state: unknown) => {
       if (typeof tabId !== "string" || typeof state !== "object" || state === null) return;
@@ -508,116 +515,7 @@ function normalizePermissionGuideTarget(
 }
 
 // Update state payload validation lives in ./updates/updateStateValidator.ts (zero Node builtins).
-
-function isSnapShotMode(value: unknown): boolean {
-  return value === "interactive" || value === "window" || value === "display" || value === "rect";
-}
-
-function isSnapShotAccessStatus(value: unknown): boolean {
-  return (
-    value === "granted" ||
-    value === "denied" ||
-    value === "restricted" ||
-    value === "not-determined" ||
-    value === "unknown"
-  );
-}
-
-function isSnapShotErrorCode(value: unknown): boolean {
-  return (
-    value === "UNSUPPORTED_PLATFORM" ||
-    value === "SCREEN_RECORDING_PERMISSION_DENIED" ||
-    value === "CAPTURE_CANCELLED" ||
-    value === "CAPTURE_TIMEOUT" ||
-    value === "CAPTURE_FAILED" ||
-    value === "CAPTURE_EMPTY" ||
-    value === "CAPTURE_INVALID_PNG" ||
-    value === "INVALID_OPTIONS" ||
-    value === "MODE_NOT_ALLOWED" ||
-    value === "CAPTURE_BUSY"
-  );
-}
-
-function isSnapShotTriggerSource(value: unknown): boolean {
-  return value === "shortcut" || value === "composer";
-}
-
-function isSnapShotContextPayload(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const c = value as Record<string, unknown>;
-  if (typeof c["capturedAt"] !== "string") return false;
-  if (c["appName"] !== undefined && typeof c["appName"] !== "string") return false;
-  if (c["windowTitle"] !== undefined && typeof c["windowTitle"] !== "string") return false;
-  if (c["bundleId"] !== undefined && typeof c["bundleId"] !== "string") return false;
-  if (c["accessibilitySummary"] !== undefined && typeof c["accessibilitySummary"] !== "string") return false;
-  return true;
-}
-
-function isSnapShotStatePayload(value: unknown): value is DesktopSnapShotState {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const s = value as Record<string, unknown>;
-  if (
-    typeof s["supported"] !== "boolean" ||
-    typeof s["platform"] !== "string" ||
-    (s["unsupportedReason"] !== null && typeof s["unsupportedReason"] !== "string") ||
-    !isSnapShotAccessStatus(s["screenRecordingStatus"]) ||
-    typeof s["accessibilityGranted"] !== "boolean" ||
-    typeof s["shortcutRegistered"] !== "boolean" ||
-    (s["shortcutError"] !== null && typeof s["shortcutError"] !== "string") ||
-    typeof s["capturing"] !== "boolean"
-  ) {
-    return false;
-  }
-  const settings = s["settings"];
-  if (typeof settings !== "object" || settings === null || Array.isArray(settings)) return false;
-  const cfg = settings as Record<string, unknown>;
-  return (
-    typeof cfg["enabled"] === "boolean" &&
-    typeof cfg["shortcut"] === "string" &&
-    typeof cfg["includeAccessibility"] === "boolean" &&
-    (cfg["defaultMode"] === "interactive" || cfg["defaultMode"] === "window") &&
-    typeof cfg["playSound"] === "boolean"
-  );
-}
-
-function isDesktopSnapShotEventPayload(value: unknown): value is DesktopSnapShotEvent {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const e = value as Record<string, unknown>;
-  if (e["type"] === "capturing") {
-    return isSnapShotTriggerSource(e["source"]) && isSnapShotMode(e["mode"]);
-  }
-  if (e["type"] === "cancelled") {
-    return isSnapShotTriggerSource(e["source"]);
-  }
-  if (e["type"] === "error") {
-    return (
-      isSnapShotTriggerSource(e["source"]) &&
-      isSnapShotErrorCode(e["code"]) &&
-      typeof e["message"] === "string" &&
-      (e["accessStatus"] === undefined || isSnapShotAccessStatus(e["accessStatus"]))
-    );
-  }
-  if (e["type"] === "state") {
-    return isSnapShotStatePayload(e["state"]);
-  }
-  if (e["type"] === "captured") {
-    if (!isSnapShotTriggerSource(e["source"])) return false;
-    const result = e["result"];
-    if (typeof result !== "object" || result === null || Array.isArray(result)) return false;
-    const r = result as Record<string, unknown>;
-    return (
-      r["ok"] === true &&
-      r["mimeType"] === "image/png" &&
-      isSnapShotMode(r["mode"]) &&
-      typeof r["byteLength"] === "number" &&
-      Number.isFinite(r["byteLength"]) &&
-      r["byteLength"] >= 0 &&
-      typeof r["base64"] === "string" &&
-      (r["context"] === undefined || isSnapShotContextPayload(r["context"]))
-    );
-  }
-  return false;
-}
+// SnapShot event payload validation lives in ./snapShot/snapShotStateValidator.ts (zero Node builtins).
 
 const UPDATE_STATUSES = new Set([
   "disabled", "idle", "checking", "up-to-date", "up_to_date", "available", "downloading", "staging", "ready", "downloaded",
@@ -648,6 +546,51 @@ function isReleaseNotesArray(value: unknown): boolean {
       (n["releasedAt"] === undefined || typeof n["releasedAt"] === "string")
     );
   });
+}
+
+const SNAPSHOT_MODES = new Set(["interactive", "window", "display", "rect"]);
+const SNAPSHOT_ACCESS = new Set(["granted", "denied", "restricted", "not-determined", "unknown"]);
+const SNAPSHOT_ERRS = new Set([
+  "UNSUPPORTED_PLATFORM", "SCREEN_RECORDING_PERMISSION_DENIED", "CAPTURE_CANCELLED", "CAPTURE_TIMEOUT",
+  "CAPTURE_FAILED", "CAPTURE_EMPTY", "CAPTURE_INVALID_PNG", "INVALID_OPTIONS", "MODE_NOT_ALLOWED", "CAPTURE_BUSY",
+]);
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isSnapShotSource = (v: unknown): boolean => v === "shortcut" || v === "composer";
+function isSnapShotContextPayload(v: unknown): boolean {
+  if (!isObj(v) || typeof v["capturedAt"] !== "string") return false;
+  return (v["appName"] === undefined || typeof v["appName"] === "string")
+    && (v["windowTitle"] === undefined || typeof v["windowTitle"] === "string")
+    && (v["bundleId"] === undefined || typeof v["bundleId"] === "string")
+    && (v["accessibilitySummary"] === undefined || typeof v["accessibilitySummary"] === "string");
+}
+function isSnapShotStatePayload(v: unknown): v is DesktopSnapShotState {
+  if (!isObj(v) || !isObj(v["settings"])) return false;
+  const cfg = v["settings"];
+  return typeof v["supported"] === "boolean" && typeof v["platform"] === "string"
+    && (v["unsupportedReason"] === null || typeof v["unsupportedReason"] === "string")
+    && typeof v["screenRecordingStatus"] === "string" && SNAPSHOT_ACCESS.has(v["screenRecordingStatus"])
+    && typeof v["accessibilityGranted"] === "boolean" && typeof v["shortcutRegistered"] === "boolean"
+    && (v["shortcutError"] === null || typeof v["shortcutError"] === "string") && typeof v["capturing"] === "boolean"
+    && typeof cfg["enabled"] === "boolean" && typeof cfg["shortcut"] === "string"
+    && typeof cfg["includeAccessibility"] === "boolean"
+    && (cfg["defaultMode"] === "interactive" || cfg["defaultMode"] === "window") && typeof cfg["playSound"] === "boolean";
+}
+function isDesktopSnapShotEventPayload(v: unknown): v is DesktopSnapShotEvent {
+  if (!isObj(v)) return false;
+  if (v["type"] === "capturing") return isSnapShotSource(v["source"]) && typeof v["mode"] === "string" && SNAPSHOT_MODES.has(v["mode"]);
+  if (v["type"] === "cancelled") return isSnapShotSource(v["source"]);
+  if (v["type"] === "state") return isSnapShotStatePayload(v["state"]);
+  if (v["type"] === "error") {
+    return isSnapShotSource(v["source"]) && typeof v["code"] === "string" && SNAPSHOT_ERRS.has(v["code"])
+      && typeof v["message"] === "string" && (v["accessStatus"] === undefined || (typeof v["accessStatus"] === "string" && SNAPSHOT_ACCESS.has(v["accessStatus"])));
+  }
+  if (v["type"] === "captured" && isSnapShotSource(v["source"]) && isObj(v["result"])) {
+    const r = v["result"];
+    return r["ok"] === true && r["mimeType"] === "image/png" && typeof r["mode"] === "string" && SNAPSHOT_MODES.has(r["mode"])
+      && typeof r["byteLength"] === "number" && Number.isFinite(r["byteLength"]) && r["byteLength"] >= 0
+      && typeof r["base64"] === "string" && (r["context"] === undefined || isSnapShotContextPayload(r["context"]));
+  }
+  return false;
 }
 
 function isNonNegOpt(v: unknown): boolean {
@@ -920,6 +863,10 @@ const trustedDesktopApi = Object.freeze({
     ipcRenderer.invoke("goat2:update-confirm-workspace"),
   captureMacSnapShot: (options: MacSnapShotOptions): Promise<MacSnapShotIpcResult> =>
     ipcRenderer.invoke("goat2:mac-snapshot-capture", options),
+  setStageModeTiling: (preset: StageModeTilingPreset): Promise<StageModeTilingState> =>
+    ipcRenderer.invoke("goat2:stage-mode-tile", { preset }),
+  getStageModeTilingState: (): Promise<StageModeTilingState> =>
+    ipcRenderer.invoke("goat2:stage-mode-get-state"),
   getSnapShotState: (): Promise<DesktopSnapShotState> =>
     ipcRenderer.invoke("goat2:snapshot-get-state"),
   updateSnapShotSettings: (patch: DesktopSnapShotSettingsPatch): Promise<DesktopSnapShotState> =>
@@ -995,6 +942,6 @@ contextBridge.exposeInMainWorld(
       return () => ipcRenderer.removeListener("goat2:notification-click", wrapped);
     },
     openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke("goat2:open-external", url),
-    ...(info.build === null ? {} : trustedDesktopApi),
+    ...(info.build === null ? {} : { ...trustedDesktopApi, docViewer: (require("./security/docViewerPreload.ts") as typeof import("./security/docViewerPreload.ts")).docViewerBridge(ipcRenderer) }),
   }),
 );

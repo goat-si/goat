@@ -18,6 +18,7 @@ import {
   mergeMediaLibraryItems,
   type MediaLibraryFilter,
 } from "./mediaLibrary.ts";
+import { createStaticActionsStore } from "./reactiveStore.ts";
 
 export type MediaStudioGenerateRequest =
   | { readonly operation: "generate_image"; readonly args: MediaGenerateImageArgs }
@@ -66,9 +67,7 @@ export interface MediaStudioState {
   readonly lastCreatedId: string | null;
 }
 
-export interface MediaStudioStore {
-  getState(): MediaStudioState;
-  subscribe(listener: () => void): () => void;
+export interface MediaStudioActions {
   setFilter(filter: MediaLibraryFilter): void;
   /** Loads the first page of the current filter again (keeps the shown items until it answers). */
   refresh(): Promise<void>;
@@ -85,6 +84,13 @@ export interface MediaStudioStore {
   retry(jobId: string): string | null;
   /** Aborts every in-flight request (the view unmounting for good). */
   dispose(): void;
+}
+
+export interface MediaStudioStore extends MediaStudioActions {
+  getState(): MediaStudioState;
+  subscribe(listener: () => void): () => void;
+  /** Frozen static action bundle separated from reactive MediaStudioState (H-21). */
+  readonly actions: Readonly<MediaStudioActions>;
 }
 
 export interface MediaStudioStoreOptions<S extends MediaAbortSignal> {
@@ -119,12 +125,12 @@ export function createMediaStudioStore<S extends MediaAbortSignal>(
   const now = options.now ?? (() => Date.now());
   const pageSize = options.pageSize ?? 60;
   const newRequestId = options.newRequestId ?? defaultRequestId;
-  const listeners = new Set<() => void>();
   const controllers = new Map<string, MediaAbortHandle<S>>();
   let listController: MediaAbortHandle<S> | null = null;
   let listEpoch = 0;
   let disposed = false;
-  let state: MediaStudioState = {
+
+  const initialState: MediaStudioState = {
     filter: "all",
     items: [],
     status: "idle",
@@ -136,164 +142,177 @@ export function createMediaStudioStore<S extends MediaAbortSignal>(
     lastCreatedId: null,
   };
 
-  function set(patch: Partial<MediaStudioState>): void {
-    state = { ...state, ...patch };
-    for (const listener of listeners) listener();
-  }
-
-  /** `limit` lets a link refresh reload as many items as are shown (up to one 100-item page). */
-  async function loadFirst(limit: number = pageSize): Promise<void> {
-    listController?.abort();
-    const controller = createAbort();
-    listController = controller;
-    const epoch = ++listEpoch;
-    const filter = state.filter;
-    set({ status: state.items.length > 0 && state.status === "ready" ? "ready" : "loading", error: null });
-    try {
-      const page = await api.list(buildMediaLibraryQuery({ filter, limit }), controller.signal);
-      if (epoch !== listEpoch || disposed) return;
-      set({ items: page.items, nextCursor: page.nextCursor ?? null, total: page.total, status: "ready", error: null, loadingMore: false });
-    } catch (err) {
-      if (epoch !== listEpoch || disposed || isAbort(err)) return;
-      set({ status: "error", error: errorMessage(err, "Could not load the library.") });
+  const store = createStaticActionsStore<MediaStudioState, MediaStudioActions>(initialState, ({ get, set: setState }) => {
+    function set(patch: Partial<MediaStudioState>): void {
+      setState((current) => ({ ...current, ...patch }));
     }
-  }
 
-  function updateItem(id: string, patch: Partial<MediaLibraryItem> | null): void {
-    if (patch === null) {
-      const before = state.items.length;
-      const items = state.items.filter((item) => item.id !== id);
-      set({ items, total: Math.max(0, state.total - (before - items.length)) });
-      return;
+    /** `limit` lets a link refresh reload as many items as are shown (up to one 100-item page). */
+    async function loadFirst(limit: number = pageSize): Promise<void> {
+      listController?.abort();
+      const controller = createAbort();
+      listController = controller;
+      const epoch = ++listEpoch;
+      const cur = get();
+      const filter = cur.filter;
+      set({ status: cur.items.length > 0 && cur.status === "ready" ? "ready" : "loading", error: null });
+      try {
+        const page = await api.list(buildMediaLibraryQuery({ filter, limit }), controller.signal);
+        if (epoch !== listEpoch || disposed) return;
+        set({ items: page.items, nextCursor: page.nextCursor ?? null, total: page.total, status: "ready", error: null, loadingMore: false });
+      } catch (err) {
+        if (epoch !== listEpoch || disposed || isAbort(err)) return;
+        set({ status: "error", error: errorMessage(err, "Could not load the library.") });
+      }
     }
-    set({ items: state.items.map((item) => (item.id === id ? { ...item, ...patch } : item)) });
-  }
 
-  /** `reuseId` keeps a retried job's idempotency key, so a request that did finish on the host is not run (or billed) again. */
-  function startJob(request: MediaStudioGenerateRequest, reuseId?: string): string {
-    const id = reuseId ?? newRequestId();
-    const controller = createAbort();
-    controllers.set(id, controller);
-    const args = { ...request.args, clientRequestId: id } as MediaStudioGenerateRequest["args"];
-    const sent = { operation: request.operation, args } as MediaStudioGenerateRequest;
-    const job: MediaPendingJob = {
-      id,
-      kind: request.operation === "generate_video" ? "video" : "image",
-      request,
-      prompt: request.args.prompt,
-      aspectRatio: request.args.aspectRatio ?? null,
-      startedAtMs: now(),
-      status: "running",
-      error: null,
+    function updateItem(id: string, patch: Partial<MediaLibraryItem> | null): void {
+      const cur = get();
+      if (patch === null) {
+        const before = cur.items.length;
+        const items = cur.items.filter((item) => item.id !== id);
+        set({ items, total: Math.max(0, cur.total - (before - items.length)) });
+        return;
+      }
+      set({ items: cur.items.map((item) => (item.id === id ? { ...item, ...patch } : item)) });
+    }
+
+    /** `reuseId` keeps a retried job's idempotency key, so a request that did finish on the host is not run (or billed) again. */
+    function startJob(request: MediaStudioGenerateRequest, reuseId?: string): string {
+      const id = reuseId ?? newRequestId();
+      const controller = createAbort();
+      controllers.set(id, controller);
+      const args = { ...request.args, clientRequestId: id } as MediaStudioGenerateRequest["args"];
+      const sent = { operation: request.operation, args } as MediaStudioGenerateRequest;
+      const job: MediaPendingJob = {
+        id,
+        kind: request.operation === "generate_video" ? "video" : "image",
+        request,
+        prompt: request.args.prompt,
+        aspectRatio: request.args.aspectRatio ?? null,
+        startedAtMs: now(),
+        status: "running",
+        error: null,
+      };
+      set({ pending: [job, ...get().pending] });
+      void api.generate(sent, controller.signal).then(
+        async (result) => {
+          controllers.delete(id);
+          if (disposed || controller.signal.aborted) return;
+          const cur = get();
+          set({ pending: cur.pending.filter((p) => p.id !== id), lastCreatedId: result.libraryItemId ?? cur.lastCreatedId });
+          await loadFirst();
+        },
+        (err: unknown) => {
+          controllers.delete(id);
+          if (disposed || controller.signal.aborted || isAbort(err)) return;
+          set({
+            pending: get().pending.map((p) =>
+              p.id === id ? { ...p, status: "failed" as const, error: errorMessage(err, "Generation failed.") } : p,
+            ),
+          });
+        },
+      );
+      return id;
+    }
+
+    return {
+      setFilter(filter) {
+        const cur = get();
+        if (filter === cur.filter && cur.status !== "idle") return;
+        set({ filter, items: cur.items.filter((item) => mediaItemMatchesFilter(item, filter)), nextCursor: null, status: "loading" });
+        void loadFirst();
+      },
+      refresh: () => loadFirst(),
+      async loadMore() {
+        const cur = get();
+        if (!cur.nextCursor || cur.loadingMore || cur.status !== "ready") return;
+        const epoch = listEpoch;
+        const filter = cur.filter;
+        const cursor = cur.nextCursor;
+        set({ loadingMore: true });
+        try {
+          const page = await api.list(buildMediaLibraryQuery({ filter, cursor, limit: pageSize }));
+          if (epoch !== listEpoch || disposed) return;
+          set({ items: mergeMediaLibraryItems(get().items, page.items), nextCursor: page.nextCursor ?? null, total: page.total, loadingMore: false });
+        } catch (err) {
+          if (epoch !== listEpoch || disposed) return;
+          set({ loadingMore: false, error: errorMessage(err, "Could not load more.") });
+        }
+      },
+      refreshIfStale(nowMs = now()) {
+        const cur = get();
+        if (cur.status === "ready" && mediaLibraryUrlsStale(cur.items, nowMs)) {
+          void loadFirst(Math.min(100, Math.max(pageSize, cur.items.length)));
+        }
+      },
+      async setSaved(id, saved) {
+        const cur = get();
+        const before = cur.items.find((item) => item.id === id);
+        if (!before) return;
+        if (cur.filter === "saved" && !saved) updateItem(id, null);
+        else updateItem(id, { saved });
+        try {
+          const fresh = await api.update(id, { saved });
+          if (disposed) return;
+          const after = get();
+          if (mediaItemMatchesFilter(fresh, after.filter) && after.items.some((item) => item.id === id)) updateItem(id, fresh);
+        } catch (err) {
+          if (disposed) return;
+          const after = get();
+          const wasRemoved = !after.items.some((item) => item.id === id);
+          set({
+            items: mergeMediaLibraryItems(after.items.filter((item) => item.id !== id), [before]),
+            total: wasRemoved ? after.total + 1 : after.total,
+            error: errorMessage(err, "Could not update the item."),
+          });
+        }
+      },
+      async remove(id) {
+        const before = get().items.find((item) => item.id === id);
+        updateItem(id, null);
+        try {
+          await api.remove(id);
+        } catch (err) {
+          if (disposed || !before) return;
+          const after = get();
+          set({ items: mergeMediaLibraryItems(after.items, [before]), total: after.total + 1, error: errorMessage(err, "Could not delete the item.") });
+        }
+      },
+      generate(request, count = 1) {
+        const n = request.operation === "generate_video" ? 1 : Math.max(1, Math.min(MAX_PARALLEL, Math.floor(count)));
+        const ids: string[] = [];
+        for (let i = 0; i < n; i += 1) ids.push(startJob(request));
+        return ids;
+      },
+      cancel(jobId) {
+        controllers.get(jobId)?.abort();
+        controllers.delete(jobId);
+        set({ pending: get().pending.filter((p) => p.id !== jobId) });
+      },
+      dismiss(jobId) {
+        set({ pending: get().pending.filter((p) => p.id !== jobId) });
+      },
+      retry(jobId) {
+        const cur = get();
+        const job = cur.pending.find((p) => p.id === jobId && p.status === "failed");
+        if (!job) return null;
+        set({ pending: cur.pending.filter((p) => p.id !== jobId) });
+        return startJob(job.request, job.id);
+      },
+      dispose() {
+        disposed = true;
+        listController?.abort();
+        for (const controller of controllers.values()) controller.abort();
+        controllers.clear();
+      },
     };
-    set({ pending: [job, ...state.pending] });
-    void api.generate(sent, controller.signal).then(
-      async (result) => {
-        controllers.delete(id);
-        if (disposed || controller.signal.aborted) return;
-        set({ pending: state.pending.filter((p) => p.id !== id), lastCreatedId: result.libraryItemId ?? state.lastCreatedId });
-        await loadFirst();
-      },
-      (err: unknown) => {
-        controllers.delete(id);
-        if (disposed || controller.signal.aborted || isAbort(err)) return;
-        set({
-          pending: state.pending.map((p) =>
-            p.id === id ? { ...p, status: "failed" as const, error: errorMessage(err, "Generation failed.") } : p,
-          ),
-        });
-      },
-    );
-    return id;
-  }
+  });
 
   return {
-    getState: () => state,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    setFilter(filter) {
-      if (filter === state.filter && state.status !== "idle") return;
-      set({ filter, items: state.items.filter((item) => mediaItemMatchesFilter(item, filter)), nextCursor: null, status: "loading" });
-      void loadFirst();
-    },
-    refresh: () => loadFirst(),
-    async loadMore() {
-      if (!state.nextCursor || state.loadingMore || state.status !== "ready") return;
-      const epoch = listEpoch;
-      const filter = state.filter;
-      set({ loadingMore: true });
-      try {
-        const page = await api.list(buildMediaLibraryQuery({ filter, cursor: state.nextCursor, limit: pageSize }));
-        if (epoch !== listEpoch || disposed) return;
-        set({ items: mergeMediaLibraryItems(state.items, page.items), nextCursor: page.nextCursor ?? null, total: page.total, loadingMore: false });
-      } catch (err) {
-        if (epoch !== listEpoch || disposed) return;
-        set({ loadingMore: false, error: errorMessage(err, "Could not load more.") });
-      }
-    },
-    refreshIfStale(nowMs = now()) {
-      if (state.status === "ready" && mediaLibraryUrlsStale(state.items, nowMs)) {
-        void loadFirst(Math.min(100, Math.max(pageSize, state.items.length)));
-      }
-    },
-    async setSaved(id, saved) {
-      const before = state.items.find((item) => item.id === id);
-      if (!before) return;
-      if (state.filter === "saved" && !saved) updateItem(id, null);
-      else updateItem(id, { saved });
-      try {
-        const fresh = await api.update(id, { saved });
-        if (disposed) return;
-        if (mediaItemMatchesFilter(fresh, state.filter) && state.items.some((item) => item.id === id)) updateItem(id, fresh);
-      } catch (err) {
-        if (disposed) return;
-        const wasRemoved = !state.items.some((item) => item.id === id);
-        set({
-          items: mergeMediaLibraryItems(state.items.filter((item) => item.id !== id), [before]),
-          total: wasRemoved ? state.total + 1 : state.total,
-          error: errorMessage(err, "Could not update the item."),
-        });
-      }
-    },
-    async remove(id) {
-      const before = state.items.find((item) => item.id === id);
-      updateItem(id, null);
-      try {
-        await api.remove(id);
-      } catch (err) {
-        if (disposed || !before) return;
-        set({ items: mergeMediaLibraryItems(state.items, [before]), total: state.total + 1, error: errorMessage(err, "Could not delete the item.") });
-      }
-    },
-    generate(request, count = 1) {
-      const n = request.operation === "generate_video" ? 1 : Math.max(1, Math.min(MAX_PARALLEL, Math.floor(count)));
-      const ids: string[] = [];
-      for (let i = 0; i < n; i += 1) ids.push(startJob(request));
-      return ids;
-    },
-    cancel(jobId) {
-      controllers.get(jobId)?.abort();
-      controllers.delete(jobId);
-      set({ pending: state.pending.filter((p) => p.id !== jobId) });
-    },
-    dismiss(jobId) {
-      set({ pending: state.pending.filter((p) => p.id !== jobId) });
-    },
-    retry(jobId) {
-      const job = state.pending.find((p) => p.id === jobId && p.status === "failed");
-      if (!job) return null;
-      set({ pending: state.pending.filter((p) => p.id !== jobId) });
-      return startJob(job.request, job.id);
-    },
-    dispose() {
-      disposed = true;
-      listController?.abort();
-      for (const controller of controllers.values()) controller.abort();
-      controllers.clear();
-    },
+    getState: store.getSnapshot,
+    subscribe: store.subscribe,
+    actions: store.actions,
+    ...store.actions,
   };
 }

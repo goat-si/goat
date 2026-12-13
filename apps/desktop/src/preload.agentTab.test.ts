@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { it } from "node:test";
 import { runInNewContext } from "node:vm";
+import { preloadRequire } from "./testing/preloadRequire.ts";
 
 it("drops an agent-tab request delivered past its deadline or under a stepped-back clock", () => {
   const listeners = new Map<string, (event: unknown, payload: unknown) => void>();
@@ -24,7 +25,7 @@ it("drops an agent-tab request delivered past its deadline or under a stepped-ba
   }
   const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-    require: () => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (name: string, value: unknown) => { exposed[name] = value; } }, webUtils: {} }),
+    require: preloadRequire(() => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (name: string, value: unknown) => { exposed[name] = value; } }, webUtils: {} })),
     process,
     Date: FakeDate,
   });
@@ -59,7 +60,7 @@ it("forwards an open request's profileId and drops a malformed one", () => {
   };
   const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-    require: () => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (name: string, value: unknown) => { exposed[name] = value; } }, webUtils: {} }),
+    require: preloadRequire(() => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (name: string, value: unknown) => { exposed[name] = value; } }, webUtils: {} })),
     process,
     Date,
   });

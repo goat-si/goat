@@ -207,11 +207,14 @@ export interface NormalizedInboundEvent {
     | "telegram_bound"
     | "managed_bot_created";
   readonly externalScopeId: string;
+  readonly guildId?: string;
+  readonly isDirectMessage?: boolean;
   readonly connectionId: string;
   readonly dedupKey: string;
   readonly eventType?: string;
   readonly channelType?: string;
   readonly channelId?: string;
+  readonly chatTitle?: string;
   readonly threadId?: string;
   readonly messageId?: string;
   readonly clientMsgId?: string;

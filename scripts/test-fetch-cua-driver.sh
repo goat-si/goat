@@ -3,7 +3,7 @@
 # a token reached it, passes "attestation verify" unless told not to, refuses anything else) and a fake curl that serves
 # the pinned gh archive and the fake driver release (archive, SHA256SUMS, provenance bundle) from temp dirs. Copies of
 # the scripts run in a scratch tree; only the copies' pinned driver sha256 and gh checksum line are rewritten to the
-# fakes' hashes. The driver comes from the public goat-si/goat-cu-releases repo over plain HTTPS, and its provenance is
+# fakes' hashes. The driver comes from the public goat-si/goat-cu repo over plain HTTPS, and its provenance is
 # checked offline from the mirrored Sigstore bundle, so neither step may use a GitHub token.
 # usage: scripts/test-fetch-cua-driver.sh
 # Checks read "cond && ok ... || fail ...": ok only echoes, so fail runs exactly when cond is false (SC2015).
@@ -62,7 +62,7 @@ use_driver() {
   echo '{"fake":"sigstore bundle"}' > "$REL/current/$BUNDLE"
 }
 BUNDLE="cua-driver-rs-${VERSION}.intoto.jsonl"
-REL_URL="https://github.com/goat-si/goat-cu-releases/releases/download/$TAG"
+REL_URL="https://github.com/goat-si/goat-cu/releases/download/$TAG"
 use_driver linux-x86_64
 
 cat > "$WORK/fake-gh" <<EOF
@@ -216,7 +216,7 @@ driver_urls() { printf '%s\n' "$REL_URL/$DRIVER_ARCHIVE" "$REL_URL/SHA256SUMS" "
 # verify_line <gh path regex>: the one attestation verify call, offline from the bundle and with no token, pinned
 # to the commit, the release tag's ref and goat-cu's workflow.
 verify_line() {
-  echo "^$1\|token=\|attestation verify $DRIVER_ARCHIVE --bundle $BUNDLE -R goat-si/goat-cu --source-digest [0-9a-f]{40} --source-ref refs/tags/$TAG --signer-workflow goat-si/goat-cu/.github/workflows/goat-ci.yml\$"
+  echo "^$1\|token=\|attestation verify $DRIVER_ARCHIVE --bundle $BUNDLE -R goat-si/goat-cu-src --source-digest [0-9a-f]{40} --source-ref refs/tags/$TAG --signer-workflow goat-si/goat-cu-src/.github/workflows/goat-ci.yml\$"
 }
 NOGH="$WORK/curlbin:$SYS"
 URL="https://github.com/cli/cli/releases/download/v2.106.1/$GH_ASSET"
@@ -245,14 +245,14 @@ run "$T" "$NOGH"
 DL_GH="^$WORK/rt/goat2-gh\.[^/]*/x/$GH_INNER\|token=[a-z]*\|"
 grep -Eq "$DL_GH--version\$" "$WORK/gh.log" && ok "downloaded gh version checked" || fail "no version check"
 [[ "$(cat "$WORK/curl.log")" == "$(printf '%s\n' "$URL"; driver_urls)" ]] \
-  && ok "curl fetched gh, then archive, SHA256SUMS and bundle from goat-si/goat-cu-releases" \
+  && ok "curl fetched gh, then archive, SHA256SUMS and bundle from goat-si/goat-cu" \
   || fail "curl log: $(cat "$WORK/curl.log")"
 grep -Eq "$(verify_line "$WORK/rt/goat2-gh\.[^/]*/x/$GH_INNER")" "$WORK/gh.log" \
   && ok "downloaded gh verified the provenance offline from the bundle, with no token" \
   || fail "attestation verify: $(cat "$WORK/gh.log")"
 [[ "$(wc -l < "$WORK/gh.log")" -eq 2 ]] && ok "exactly those two gh calls (no release download)" \
   || fail "gh log: $(cat "$WORK/gh.log")"
-! grep -q 'github.com/goat-si/goat-cu/' "$WORK/curl.log" && ok "nothing fetched from the private source repo" \
+! grep -q 'github.com/goat-si/goat-cu-src/' "$WORK/curl.log" && ok "nothing fetched from the private source repo" \
   || fail "curl log: $(cat "$WORK/curl.log")"
 no_tmp_left && ok "temp dir removed" || fail "left in RUNNER_TEMP: $(ls -A "$WORK/rt")"
 
