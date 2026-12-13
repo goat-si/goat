@@ -118,14 +118,7 @@ fn resolve_user_home(host: &crate::core::Host) -> Option<PathBuf> {
 /// or with a live engine session (its process may have files open there).
 fn holder_now(host: &crate::core::Host, path: &Path) -> Option<String> {
     let ctx = host_context(host).ok()?;
-    let alive: Vec<String> = host
-        .runtime_table()
-        .lock()
-        .expect("runtime")
-        .iter()
-        .filter(|(_, rt)| rt.session_alive)
-        .map(|(id, _)| id.as_str().to_string())
-        .collect();
+    let alive = host.session_alive_thread_ids();
     threads_within(&ctx.threads, path)
         .into_iter()
         .find_map(|t| {

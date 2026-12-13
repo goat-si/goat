@@ -68,6 +68,18 @@ impl Host {
             .collect()
     }
 
+    /// Threads whose engine session is currently open.
+    pub fn session_alive_thread_ids(&self) -> Vec<String> {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, rt)| rt.session_alive)
+            .map(|(id, _)| id.as_str().to_string())
+            .collect()
+    }
+
     /// Whether `thread_id` is fenced after a log write failure.
     pub fn is_thread_fenced(&self, thread_id: &ThreadId) -> bool {
         self.inner
