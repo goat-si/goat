@@ -1,49 +1,4 @@
 use super::*;
-
-pub(super) fn default_cwd() -> Result<String, String> {
-    if cfg!(windows) {
-        windows_default_cwd(crate::config::home_dir(), std::env::current_dir)
-    } else {
-        Ok(std::env::var("HOME").unwrap_or_else(|_| "/".to_owned()))
-    }
-}
-
-fn windows_default_cwd(
-    home: Option<PathBuf>,
-    current_dir: impl FnOnce() -> std::io::Result<PathBuf>,
-) -> Result<String, String> {
-    let qualified = |path: PathBuf| {
-        path.to_str()
-            .filter(|_| path.is_absolute())
-            .map(str::to_owned)
-    };
-    // A slash without a drive prefix is not an absolute Windows working directory.
-    home.and_then(qualified)
-        .or_else(|| current_dir().ok().and_then(qualified))
-        .ok_or_else(|| "Could not find an absolute Windows working directory.".to_owned())
-}
-
-#[cfg(all(test, windows))]
-mod default_cwd_tests {
-    use super::*;
-
-    #[test]
-    fn uses_the_qualified_windows_profile_for_the_default_cwd() {
-        let profile = r"C:\Users\QA User";
-        let cwd = windows_default_cwd(Some(PathBuf::from(profile)), || {
-            panic!("a valid profile should not need a fallback")
-        });
-        assert_eq!(cwd.as_deref(), Ok(profile));
-    }
-
-    #[test]
-    fn falls_back_to_the_process_directory_when_the_home_lacks_a_drive() {
-        let process_dir = r"D:\GOAT QA";
-        let cwd = windows_default_cwd(Some(PathBuf::from("/")), || Ok(PathBuf::from(process_dir)));
-        assert_eq!(cwd.as_deref(), Ok(process_dir));
-    }
-}
-
 /// Authenticated endpoint serving ephemeral, line-preserving redacted code cell scripts
 /// referenced by `RequestOpened.code_cell_approval.script_blob_id` (`D-2026-12-01-R` §9.5 #3).
 /// Returns 401 without valid UI bearer token, 200 `{ "script": "..." }` while the approval is

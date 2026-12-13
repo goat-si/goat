@@ -315,6 +315,34 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Default working directory for threads created without a project or an explicit cwd.
+pub fn default_thread_cwd() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        windows_default_cwd(home_dir(), std::env::current_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(std::env::var("HOME").unwrap_or_else(|_| "/".to_owned()))
+    }
+}
+
+#[cfg(windows)]
+fn windows_default_cwd(
+    home: Option<PathBuf>,
+    current_dir: impl FnOnce() -> std::io::Result<PathBuf>,
+) -> Result<String, String> {
+    let qualified = |path: PathBuf| {
+        path.to_str()
+            .filter(|_| path.is_absolute())
+            .map(str::to_owned)
+    };
+    // A slash without a drive prefix is not an absolute Windows working directory.
+    home.and_then(qualified)
+        .or_else(|| current_dir().ok().and_then(qualified))
+        .ok_or_else(|| "Could not find an absolute Windows working directory.".to_owned())
+}
+
 /// The home whose `.ssh` the system ssh reads: every ssh path GOAT uses (its pins and confs, `~/.ssh/config`, the
 /// check before each ssh) must name the same folder. Unix: `HOME`, as OpenSSH. Windows: the profile folder of this
 /// process's account, found the way OpenSSH for Windows finds `~` (contrib/win32/win32compat/pwd.c `get_passwd`,
@@ -408,6 +436,24 @@ fn windows_profile_dir() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn uses_the_qualified_windows_profile_for_the_default_cwd() {
+        let profile = r"C:\Users\QA User";
+        let cwd = super::windows_default_cwd(Some(profile.into()), || {
+            panic!("a valid profile should not need a fallback")
+        });
+        assert_eq!(cwd.as_deref(), Ok(profile));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn falls_back_to_the_process_directory_when_the_home_lacks_a_drive() {
+        let process_dir = r"D:\GOAT QA";
+        let cwd = super::windows_default_cwd(Some("/".into()), || Ok(process_dir.into()));
+        assert_eq!(cwd.as_deref(), Ok(process_dir));
+    }
+
     #[test]
     fn a_relative_data_dir_becomes_absolute() {
         let cfg = super::HostConfig::from_env_and_args([

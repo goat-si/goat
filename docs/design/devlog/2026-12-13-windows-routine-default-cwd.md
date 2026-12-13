@@ -12,7 +12,7 @@ Fix #5814 at standalone host startup. Unbound routines with no project use the h
 
 ## Build
 
-Use the shared profile lookup in the Windows host and require a fully qualified working directory. Fall back to the process cwd when the profile is unavailable or invalid. Newly created run threads pick up the corrected path.
+Resolve the default thread cwd alongside the shared profile lookup in host-service configuration. Require a fully qualified Windows path and fall back to the process cwd when the profile is unavailable or invalid. Newly created run threads pick up the corrected path. The host façade only calls the shared helper and stays within its line budget.
 
 ## Check
 
