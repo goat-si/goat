@@ -6,6 +6,7 @@ import type { EnvironmentId, HostStatusEntry } from "@goat2/contracts";
 import type { FleetHeatTier } from "@goat2/client/fleet-rows";
 import { cpuPercent, loadPerCore, memoryPercent } from "./hostMetrics";
 import { useWebT, webT as translate } from "../i18n/index.ts";
+import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { isControlPlaneDegraded } from "./fleetControlMeta.ts";
 import {
   fleetHostRows,
@@ -128,8 +129,8 @@ export interface FleetAnalysisProps {
 }
 
 function errorMessageOf(err: unknown): string {
-  if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
-  if (typeof err === "string" && err.trim().length > 0) return err.trim();
+  if (err instanceof Error && err.message.trim().length > 0) return formatFleetErrorMessage(err.message.trim());
+  if (typeof err === "string" && err.trim().length > 0) return formatFleetErrorMessage(err.trim());
   return translate("fleet.analysis.requestFailed");
 }
 
@@ -321,11 +322,11 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
           <h1 style={{ margin: 0, color: INK, fontFamily: SANS, fontSize: 18, fontWeight: 600, lineHeight: "22px" }}>
             {webT("fleet.title")}
           </h1>
-          <div style={{ ...label(11), color: ACCENT }}>{webT("fleet.analysis.telemetryBadge")}</div>
+          <div style={{ ...label(12), color: ACCENT }}>{webT("fleet.analysis.telemetryBadge")}</div>
         </div>
         <div role="status" style={mono(DIM)}>
           {props.unavailable !== null ? (
-            webT("fleet.status.lastKnownReason", { reason: props.unavailable })
+            webT("fleet.status.lastKnownReason", { reason: formatFleetErrorMessage(props.unavailable) })
           ) : (
             <>
               {view.runningKnown

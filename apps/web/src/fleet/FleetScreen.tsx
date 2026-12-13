@@ -562,6 +562,7 @@ export function FleetScreen(props: FleetScreenProps) {
 
         {props.tab === "devices" && props.devicesPanel !== undefined ? (
           <div
+            key="devices"
             role="tabpanel"
             id="fleet-devices-panel"
             aria-labelledby="fleet-tab-devices"
@@ -572,6 +573,7 @@ export function FleetScreen(props: FleetScreenProps) {
           </div>
         ) : props.tab === "routing" && props.routingPanel !== undefined ? (
           <div
+            key="routing"
             role="tabpanel"
             id="fleet-routing-panel"
             aria-labelledby="fleet-tab-routing"
@@ -593,6 +595,7 @@ export function FleetScreen(props: FleetScreenProps) {
           </>
         ) : (
           <div
+            key="table"
             role="tabpanel"
             id="fleet-table-panel"
             aria-labelledby="fleet-tab-table"

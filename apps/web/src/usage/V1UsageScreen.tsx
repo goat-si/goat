@@ -477,7 +477,7 @@ export function V1UsageScreen({
           ) : null}
 
           {tab === "remaining" ? (
-            <div data-usage-tab-panel="remaining" data-goat-view-enter="" className="flex flex-col gap-6">
+            <div key="remaining" data-usage-tab-panel="remaining" data-goat-view-enter="" className="flex flex-col gap-6">
               {isFleetAllMachines && usageScope.fleetView ? (
                 <AccountQuotaDistribution
                   fleetView={usageScope.fleetView}
@@ -606,7 +606,7 @@ export function V1UsageScreen({
               </div>
             )
           ) : (
-            <div data-usage-tab-panel="tokens" data-goat-view-enter="" className="flex flex-col gap-6">
+            <div key="tokens" data-usage-tab-panel="tokens" data-goat-view-enter="" className="flex flex-col gap-6">
               {activeLedgerUnavailable ? (
                 // The last history answer stays on screen, marked as no longer current (v1 state/usage.ts:73-80, :218-246).
                 <div role="status" data-usage-ledger-status="unavailable" className="text-xs text-muted-foreground">

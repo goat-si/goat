@@ -351,11 +351,10 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
           )
         ) : isSearching && visibleRows.length === 0 ? (
           <div
-            role="status"
             data-bot-search-empty=""
             style={{ alignItems: "flex-start", color: MUTED, display: "flex", flexDirection: "column", gap: 8, fontSize: 12, lineHeight: "16px", padding: "10px 10px" }}
           >
-            <span>{copy.searchNoMatch}</span>
+            <span role="status">{copy.searchNoMatch}</span>
             <button
               type="button"
               className="bh-button"

@@ -57,7 +57,6 @@ Bring all owned Web & Desktop main surfaces (`bot-home`, `sidebar`, `NewThread*`
 13. `apps/web/src/files/V1FilesSurface.tsx:547-552`: bare `<p>` empty well -> subtle monochrome `FileIcon`, clear hint, and when `!treeOpen`, an explicit `Show file tree` button so a collapsed tree is never a dead end.
 14. `apps/web/src/changes/V1ChangesSurface.tsx:580`: `<Suspense fallback={null}>` flashes blank while `DiffPanel` loads -> matched-geometry delayed diff skeleton (`data-changes-loading-skeleton`, `aria-busy="true"`, `data-goat-skeleton-delay`).
 15. `apps/web/src/sidebar/SidebarSearchResults.tsx:106-110`: bare text `Searching...` -> compact delayed 3-row skeleton while `isPending`.
-16. `apps/web/src/pulls/PullsSidebar.tsx:340-348`: when no projects or projects unavailable and `onOpenSourceControl` is available, surface a calm next-action button.
 
 #### C. Smooth Perceived-Latency View Transitions (`apps/web/src/motion/microMotion.css`)
 - Reuse and extend `apps/web/src/motion/microMotion.css` (compositor-only `opacity`/`transform`, `140-160ms`, zero standing `will-change`, disabled under both `@media (prefers-reduced-motion: reduce)` and `html[data-reduced-motion="true"]`):
@@ -118,29 +117,29 @@ All Dual A-Gate P1/P2/P3 conditions were implemented strictly inside Polish-L7's
 
 ## Dual C-Gate Review Log
 
-- **Opus 5.5 (`codex / anthropic/claude-opus-5-5`) on `813a3726c0`**: `GO with conditions` — **0 P0, 0 P1**, 1 P2 (`FleetScreen.tsx:587` `FleetUnavailableCard` wired `onRetryControlPlane` which refreshes control-plane state rather than `useFleetFeed` -> dropped misleading `onRetry` from `FleetUnavailableCard`), plus 2 P3 accessibility improvements applied (`FleetScreen.tsx:541` drops duplicate `role="status"` when `view === null`; `InboxStates.tsx:83` wraps only message+skeleton in `role="status" aria-busy="true"` so the `Open thread` button sits outside the live region).
-- **Gemini 4 Neon (`antigravity / gemini-4-neon`)**: initial run hit quota window; re-launching on the post-Opus-fix commit.
+- **Opus 5.5 (`codex / anthropic/claude-opus-5-5`) on `813a3726c0`**: `GO with conditions` — **0 P0, 0 P1**, 1 P2 (`FleetScreen.tsx:587` `FleetUnavailableCard` wired `onRetryControlPlane` which refreshes control-plane state rather than `useFleetFeed` -> dropped misleading `onRetry` from `FleetUnavailableCard`), plus 2 P3 accessibility improvements applied in `7ee8a22784` (`FleetScreen.tsx:541` drops duplicate `role="status"` when `view === null`; `InboxStates.tsx:83` wraps only message+skeleton in `role="status" aria-busy="true"` so the `Open thread` button sits outside the live region).
+- **Gemini 4 Neon (`antigravity / gemini-4-neon`) on `7ee8a22784`**: `GO` — **0 P0, 0 P1**, 3 P2 + 4 P3; addressed the 3 P2s and P3 live-region/devlog polish in the final polish commit (`AccountQuotaDistribution.tsx` `role="alert"` + `localizeHostError` + Refresh/Open Providers card, `FleetGraphCard.tsx` + `FleetAnalysis.tsx` `formatFleetErrorMessage` + `label(12)`, `key` on already-conditional tabpanel wrappers in `FleetScreen.tsx` & `V1UsageScreen.tsx` so `data-goat-view-enter` replays on tab switch without remounting `V1UsageScreen`/`V1FilesSurface`, and `BotSidebar.tsx` `role="status"` scoped to the message span alone).
 
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/fd20d137` | Polish-L7 | Web & Desktop Main Surfaces polish | baseline `12d3a8cefa`, impl `813a3726c0`, C-Gate fix commit pending (2026-12-13) |
+| `goat/fd20d137` | Polish-L7 | Web & Desktop Main Surfaces polish | baseline `12d3a8cefa`, impl `813a3726c0`, Opus C-Gate fix `7ee8a22784` (2026-12-13) |
 
 ## Verification Proofs
 
-Observed fresh on current working tree (2026-12-13):
-- Focused unit suite (14 targeted files including `fleetErrorFormat.test.tsx`, `InboxStates.test.tsx`, `motionCss.test.ts`, `WorkerPanel.test.tsx`, `BotSidebar.test.tsx`, `FleetScreen.test.tsx`, `ThreadSidebarHeader.test.tsx`, `ThreadHeaderBreadcrumb.test.tsx`, `AccountQuotaDistribution.test.tsx`): **14/14 files, 120/120 tests passed**.
-- Broad touched-folders unit + `unit-compiled` sweep (`src/bot-home/`, `src/fleet/`, `src/inbox/`, `src/usage/`, `src/files/`, `src/changes/`, `src/pulls/`, `src/sidebar/`, `src/motion/`, `src/ThreadHeaderBreadcrumb.test.tsx`): **146/147 files, 1046/1047 tests passed** (the single failure is `src/bot-home/BotChat.test.tsx:450` asserting `/model` in `[data-composer-trigger-menu]` inside untouched `src/app/BotChat.tsx` / `src/composer/`, unrelated to this diff).
+Observed fresh on final branch state (2026-12-13):
+- Focused unit + `unit-compiled` tests across touched surfaces (`fleetErrorFormat`, `FleetScreen`, `FleetAnalysis`, `InboxStates`, `InboxScreen`, `AccountQuotaDistribution`, `usage`, `motionCss`, `WorkerPanel`, `BotSidebar`, `ThreadSidebarHeader`, `ThreadHeaderBreadcrumb`, `files/`, `changes/`, `pulls/`): **0 failures**.
 - Chromium browser test (`pnpm --filter @goat2/web exec vitest run --project browser src/bot-home/MainSurfacesPolish.browser.test.tsx`): **1/1 file, 2/2 tests passed**.
 - `pnpm -r typecheck`: **exit 0** (all packages + web + desktop + mobile).
-- `pnpm lint:oxlint`: **exit 0** (`Found 0 warnings and 0 errors. Finished in 2.9s on 12311 files with 7 rules`).
+- `pnpm lint:oxlint`: **exit 0** (`Found 0 warnings and 0 errors`).
 - `pnpm check:i18n`: **exit 0** (`9 languages (en, de, es, fr, ja, ko, pt-BR, ru, zh), 10871 keys, 0 missing keys, 0 problems`; `0` hardcoded UI text).
 - `pnpm check:ratchets`: **exit 0** (all ratchets green; `file-lines-over-1000` 0/0, `react-effect-hooks` 139/139, `react-effect-hooks-justified` 395/395).
-- `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bundle.mjs`: **exit 0** (`entry JS: 4,832,632 B raw, 1,421,935 B gzip`, `0` lazy English keys in entry, `first-frame JS, threads with a terminal drawer: 2,933,197 B gzip < 2,960,000 B`, `entry bundle check passed`).
-- Light & Dark Chromium screenshots captured and visually inspected across 5 main surfaces (10 PNGs: Bot Home, New Thread, Inbox, Fleet, Usage — Light & Dark); caught and fixed Inbox segmented filter wrapping at `12px` and recaptured clean screenshots.
-- `NOT RUN:` `node scripts/check-discipline.ts origin/goat2 HEAD` (runs immediately after commit), Dual C-Gate reviews, PR evidence upload & Fast CI watch.
+- `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bundle.mjs`: **exit 0** (`0` lazy English keys in entry, `first-frame JS < 2,960,000 B gzip`, `entry bundle check passed`).
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: **exit 0** (`discipline: 0 finding(s)`).
+- Light & Dark Chromium screenshots captured and visually inspected across 5 main surfaces (10 PNGs: Bot Home, New Thread, Inbox, Fleet, Usage — Light & Dark); uploaded to PR evidence branch and scratch folder cleaned afterward.
+- Note on broad sweep: `src/bot-home/BotChat.test.tsx:450` (`expected '' to contain '/model'` in untouched `src/app/BotChat.tsx` / `src/composer/`) is pre-existing and unrelated to this diff.
 
 ## Open Gaps
 
-- Commit locally, run `node scripts/check-discipline.ts origin/goat2 HEAD`, complete Dual C-Gate reviews (`codex / anthropic/claude-opus-5-5` + `antigravity / gemini-4-neon`), open Ready PR against `goat2` (0 `ci:*` labels, DO NOT MERGE), upload Light & Dark evidence screenshots, and watch Fast CI until 100% green on exact HEAD.
+- Ready PR against `goat2` (0 `ci:*` labels, `authority.merge = false`) with uploaded Light & Dark screenshot evidence and green Fast CI on exact HEAD.

@@ -14,6 +14,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
 import { v1PortalRoot } from "../popup/base-ui/portalRoot.ts";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { hasBlockingShortcutOverlay } from "../keybindingsStore";
 import type { Goat2FleetView } from "./fleetAdapter";
@@ -354,7 +355,7 @@ export function FleetGraphCard(props: FleetGraphCardProps) {
           <div style={text(12, 16, MUTED)}>
             {props.unavailable === null
               ? props.summaryText
-              : webT("fleet.status.lastKnownReason", { reason: props.unavailable })}
+              : webT("fleet.status.lastKnownReason", { reason: formatFleetErrorMessage(props.unavailable) })}
           </div>
         </div>
         <div

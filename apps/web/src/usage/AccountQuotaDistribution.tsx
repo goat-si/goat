@@ -5,6 +5,7 @@ import { Fragment, useState } from "react";
 import type { TimestampFormat } from "@goat2/contracts";
 import { formatCount } from "./usageNumberFormat";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors";
 import type {
   FleetAccountQuotaCard,
   FleetProviderQuotaGroup,
@@ -391,8 +392,22 @@ export function AccountQuotaDistribution({
 
   if (providersRefused && fleetView.accounts.length === 0 && fleetView.reporting.reportingMachines === 0) {
     return (
-      <div role="status" className="py-6 text-sm text-muted-foreground">
-        {providersRefused}
+      <div
+        role="alert"
+        data-usage-fleet-error=""
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/8 px-4 py-3.5 text-sm text-foreground"
+      >
+        <span>{localizeHostError(providersRefused)}</span>
+        <div className="flex items-center gap-2">
+          <Button size="xs" variant="outline" disabled={refreshing} onClick={onRefresh}>
+            {t("usage.fleet.retry")}
+          </Button>
+          {onOpenProviderSettings ? (
+            <Button size="xs" variant="outline" onClick={() => onOpenProviderSettings()}>
+              {t("providers.modelChip.openProviders")}
+            </Button>
+          ) : null}
+        </div>
       </div>
     );
   }
