@@ -91,11 +91,15 @@ export async function findCachedFileBySha256(cacheDir: string, sha256Hex: string
   throw new DeltaFallback("no cached base installer matches the delta");
 }
 
+/**
+ * Downloads, verifies and applies a delta. Returns the path of a new exclusive scratch file in cacheDir holding the
+ * reconstructed installer; the caller verifies it again as a full installer and renames it. Every failure throws
+ * DeltaFallback (or another error the caller also treats as "use the full installer").
+ */
 export async function applyVerifiedDelta(input: {
   readonly delta: DeltaOffer;
   readonly urlPolicy: ValidateFeedUrlOptions;
   readonly cacheDir: string;
-  readonly destinationPath: string;
   readonly basePath: string;
   readonly expectedSha256: string | null;
   readonly expectedSha512Hex: string | null;
@@ -103,8 +107,8 @@ export async function applyVerifiedDelta(input: {
   readonly requirePatchSignature: boolean;
   readonly trustedPublicKeysPem: readonly string[];
   readonly maxBytes: number;
-  readonly fetchValidated: (url: string, init: { timeoutMs?: number; urlPolicy: ValidateFeedUrlOptions }) => Promise<Response>;
-}): Promise<void> {
+  readonly fetchValidated: (url: string, init: { urlPolicy: ValidateFeedUrlOptions }) => Promise<Response>;
+}): Promise<string> {
   const url = validateFeedUrl(input.delta.url, input.urlPolicy);
   if (input.requirePatchSignature && input.delta.signature === null) {
     throw new DeltaFallback("delta signature is required when the manifest is unsigned");
@@ -112,64 +116,82 @@ export async function applyVerifiedDelta(input: {
   if (input.delta.size > input.maxBytes || input.expectedSize > input.maxBytes) {
     throw new DeltaFallback("delta or target exceeds the download cap");
   }
-  const nonce = randomBytes(8).toString("hex");
-  const patchPath = join(input.cacheDir, `.delta.${process.pid}.${nonce}.patch`);
-  try {
-    const response = await input.fetchValidated(url.toString(), { urlPolicy: input.urlPolicy });
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new DeltaFallback(`delta download status ${response.status}`);
-    }
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length !== input.delta.size || bytes.length > input.maxBytes) {
-      throw new DeltaFallback("delta size does not match the feed");
-    }
-    const exclusiveWrite = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
-    const patchFd = await open(patchPath, exclusiveWrite, 0o600);
-    try {
-      await patchFd.writeFile(bytes);
-    } finally {
-      await patchFd.close();
-    }
-    const hashed = await hashFileOnDisk(patchPath);
-    if (hashed.sha256Hex !== input.delta.sha256 || (input.delta.sha512Hex !== null && hashed.sha512Hex !== input.delta.sha512Hex)) {
-      throw new DeltaFallback("delta digest does not match the feed");
-    }
-    if (input.delta.signature !== null || input.requirePatchSignature) {
-      if (input.delta.signature === null || input.trustedPublicKeysPem.length === 0) {
-        throw new DeltaFallback("delta signature cannot be checked");
-      }
-      const ok = verifyDetachedSignatureBytes(bytes, input.delta.signature, input.trustedPublicKeysPem, input.delta.signatureAlgorithm);
-      if (!ok) throw new DeltaFallback("delta signature did not verify");
-    }
-    const container = gunzipSync(bytes, { maxOutputLength: input.maxBytes });
-    const base = await readFile(input.basePath);
-    if (base.length > input.maxBytes) throw new DeltaFallback("base installer is too large");
-    if (createHash("sha256").update(base).digest("hex") !== input.delta.baseSha256) {
-      throw new DeltaFallback("base installer does not match the delta");
-    }
-    const reconstructed = reconstruct(container, base);
-    if (reconstructed.length !== input.expectedSize) throw new DeltaFallback("reconstructed installer size mismatch");
-    const sha256 = createHash("sha256").update(reconstructed).digest("hex");
-    const sha512 = createHash("sha512").update(reconstructed).digest("hex");
-    if (input.expectedSha256 !== null && sha256 !== input.expectedSha256.toLowerCase()) {
-      throw new DeltaFallback("reconstructed installer sha256 mismatch");
-    }
-    if (input.expectedSha512Hex !== null && sha512 !== input.expectedSha512Hex.toLowerCase()) {
-      throw new DeltaFallback("reconstructed installer sha512 mismatch");
-    }
-    const outFd = await open(input.destinationPath, exclusiveWrite, 0o600);
-    try {
-      await outFd.writeFile(reconstructed);
-    } finally {
-      await outFd.close();
-    }
-  } finally {
-    await rm(patchPath, { force: true }).catch(() => undefined);
+  const response = await input.fetchValidated(url.toString(), { urlPolicy: input.urlPolicy });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new DeltaFallback(`delta download status ${response.status}`);
   }
+  // One buffer, capped while it streams: the digest, the signature and gunzip all read these exact bytes.
+  const bytes = await readCapped(response, input.delta.size);
+  if (bytes.length !== input.delta.size) throw new DeltaFallback("delta size does not match the feed");
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const sha512 = createHash("sha512").update(bytes).digest("hex");
+  if (sha256 !== input.delta.sha256 || (input.delta.sha512Hex !== null && sha512 !== input.delta.sha512Hex)) {
+    throw new DeltaFallback("delta digest does not match the feed");
+  }
+  if (input.delta.signature !== null || input.requirePatchSignature) {
+    if (input.delta.signature === null || input.trustedPublicKeysPem.length === 0) {
+      throw new DeltaFallback("delta signature cannot be checked");
+    }
+    const ok = verifyDetachedSignatureBytes(bytes, input.delta.signature, input.trustedPublicKeysPem, input.delta.signatureAlgorithm);
+    if (!ok) throw new DeltaFallback("delta signature did not verify");
+  }
+  let container: Buffer;
+  try {
+    container = gunzipSync(bytes, { maxOutputLength: input.maxBytes });
+  } catch {
+    throw new DeltaFallback("delta does not inflate within the cap");
+  }
+  const base = await readFile(input.basePath);
+  if (base.length > input.maxBytes) throw new DeltaFallback("base installer is too large");
+  if (createHash("sha256").update(base).digest("hex") !== input.delta.baseSha256) {
+    throw new DeltaFallback("base installer does not match the delta");
+  }
+  const reconstructed = reconstruct(container, base, input.expectedSize);
+  if (input.expectedSha256 !== null && createHash("sha256").update(reconstructed).digest("hex") !== input.expectedSha256.toLowerCase()) {
+    throw new DeltaFallback("reconstructed installer sha256 mismatch");
+  }
+  if (input.expectedSha512Hex !== null && createHash("sha512").update(reconstructed).digest("hex") !== input.expectedSha512Hex.toLowerCase()) {
+    throw new DeltaFallback("reconstructed installer sha512 mismatch");
+  }
+  const outPath = join(input.cacheDir, `.delta.${process.pid}.${randomBytes(8).toString("hex")}.reconstructed`);
+  const exclusiveWrite = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+  const outFd = await open(outPath, exclusiveWrite, 0o600);
+  try {
+    await outFd.writeFile(reconstructed);
+  } catch (error) {
+    await outFd.close().catch(() => undefined);
+    await rm(outPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  await outFd.close();
+  return outPath;
 }
 
-function reconstruct(container: Buffer, base: Buffer): Buffer {
+async function readCapped(response: Response, cap: number): Promise<Buffer> {
+  if (response.body === null) throw new DeltaFallback("delta response has no body");
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined) continue;
+      total += value.byteLength;
+      if (total > cap) {
+        await reader.cancel().catch(() => undefined);
+        throw new DeltaFallback("delta body exceeds its declared size");
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function reconstruct(container: Buffer, base: Buffer, expectedSize: number): Buffer {
   if (container.length < 8 || !container.subarray(0, 4).equals(MAGIC)) {
     throw new DeltaFallback("delta container magic mismatch");
   }
@@ -185,8 +207,8 @@ function reconstruct(container: Buffer, base: Buffer): Buffer {
   }
   if (!isRecord(header) || header["format"] !== 1) throw new DeltaFallback("delta format is not 1");
   const targetSize = header["targetSize"];
-  if (typeof targetSize !== "number" || !Number.isSafeInteger(targetSize) || targetSize < 0) {
-    throw new DeltaFallback("delta target size is invalid");
+  if (typeof targetSize !== "number" || !Number.isSafeInteger(targetSize) || targetSize !== expectedSize) {
+    throw new DeltaFallback("delta target size does not match the installer");
   }
   const ops = header["ops"];
   if (!Array.isArray(ops) || ops.length > MAX_OPS) throw new DeltaFallback("delta ops are invalid");

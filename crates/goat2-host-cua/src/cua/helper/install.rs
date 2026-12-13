@@ -717,18 +717,17 @@ pub(crate) async fn install_managed_helper_with_preverified(
     }
 
     if let Err(err) = ops.probe(&active, &input.bundle_id).await {
-        if let Some(ref prev) = kept {
-            if move_bundle(&active, &bundle_of(&wanted)).is_ok()
-                && move_bundle(&bundle_of(prev), &active).is_ok()
-            {
-                return HelperInstallResult::Found {
-                    path: active,
-                    source: HelperSource::Installed,
-                    note: Some(format!(
-                        "The updated helper failed its health check ({err}), so GOAT rolled back to the previous helper."
-                    )),
-                };
-            }
+        if let Some(ref prev) = kept
+            && move_bundle(&active, &bundle_of(&wanted)).is_ok()
+            && move_bundle(&bundle_of(prev), &active).is_ok()
+        {
+            return HelperInstallResult::Found {
+                path: active,
+                source: HelperSource::Installed,
+                note: Some(format!(
+                    "The updated helper failed its health check ({err}), so GOAT rolled back to the previous helper."
+                )),
+            };
         }
         super::upgrade_journal::remove_failed_fresh_install(&active);
         return HelperInstallResult::Found {

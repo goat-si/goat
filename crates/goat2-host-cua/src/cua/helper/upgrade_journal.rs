@@ -104,17 +104,22 @@ pub(super) fn recover_interrupted_helper_upgrade(
     Ok(Recovery::Settled)
 }
 
+/// Settles an upgrade whose writer is gone. Whatever sits at `active` was never health-checked, so it is never kept
+/// on trust: when the previous generation was moved aside it goes back, and a fresh install (no previous generation)
+/// is removed so the next resolve installs and probes it again.
 fn settle(root: &Path, journal: &UpgradeJournal) -> Result<(), String> {
     let active = root.join(&journal.app_name);
-    if let Some(prev) = journal.previous_generation.as_deref() {
-        let previous = root.join("generations").join(prev).join(&journal.app_name);
-        if !is_real_directory(&active) && is_real_directory(&previous) {
-            if let Some(parent) = active.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    match journal.previous_generation.as_deref() {
+        Some(prev) => {
+            let previous = root.join("generations").join(prev).join(&journal.app_name);
+            // Still at `active` when the swap never started: then there is nothing to undo.
+            if is_real_directory(&previous) {
+                remove_failed_fresh_install(&active);
+                fs::rename(&previous, &active)
+                    .map_err(|e| format!("cannot restore the previous helper generation: {e}"))?;
             }
-            fs::rename(&previous, &active)
-                .map_err(|e| format!("cannot restore the previous helper generation: {e}"))?;
         }
+        None => remove_failed_fresh_install(&active),
     }
     let staging = root.join("generations").join(&journal.staging_dir);
     if is_real_directory(&staging) {
@@ -130,10 +135,10 @@ fn validate(journal: &UpgradeJournal, app_name: &str) -> Result<(), String> {
     if !is_valid_cdhash(&journal.wanted_generation) {
         return Err("helper upgrade journal has a bad wanted generation".into());
     }
-    if let Some(prev) = journal.previous_generation.as_deref() {
-        if !is_valid_cdhash(prev) {
-            return Err("helper upgrade journal has a bad previous generation".into());
-        }
+    if let Some(prev) = journal.previous_generation.as_deref()
+        && !is_valid_cdhash(prev)
+    {
+        return Err("helper upgrade journal has a bad previous generation".into());
     }
     if !valid_staging(&journal.staging_dir) {
         return Err("helper upgrade journal has a bad staging directory".into());
@@ -254,6 +259,55 @@ mod tests {
         assert!(!own.exists());
         assert_eq!(fs::read_to_string(other.join("keep")).unwrap(), "sibling");
         assert!(!root.join(UPGRADE_JOURNAL_FILE).exists());
+    }
+
+    #[test]
+    fn a_crashed_fresh_install_is_removed_and_a_crashed_swap_goes_back() {
+        let app = "GOAT Computer Use.app";
+        let write = |root: &Path, previous: Option<&str>| {
+            let mut record = journal(".staging-aa");
+            record.pid = std::process::id().wrapping_add(1);
+            record.previous_generation = previous.map(str::to_owned);
+            fs::write(
+                root.join(UPGRADE_JOURNAL_FILE),
+                serde_json::to_vec(&record).unwrap(),
+            )
+            .unwrap();
+        };
+
+        // Fresh install: the swapped-in build was never probed, so it does not stay active.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(app).join("new")).unwrap();
+        write(dir.path(), None);
+        let recovery = recover_interrupted_helper_upgrade(dir.path(), app, |_| false, 10).unwrap();
+        assert_eq!(recovery, Recovery::Settled);
+        assert!(!dir.path().join(app).exists());
+
+        // Upgrade that crashed after the swap: the previous generation replaces the unprobed build.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(app)).unwrap();
+        fs::write(dir.path().join(app).join("which"), "new").unwrap();
+        let previous = dir.path().join("generations").join("prevhash1").join(app);
+        fs::create_dir_all(&previous).unwrap();
+        fs::write(previous.join("which"), "old").unwrap();
+        write(dir.path(), Some("prevhash1"));
+        recover_interrupted_helper_upgrade(dir.path(), app, |_| false, 10).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(app).join("which")).unwrap(),
+            "old"
+        );
+        assert!(!previous.exists());
+
+        // Upgrade that crashed before the swap: the active build is still the old one and stays.
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(app)).unwrap();
+        fs::write(dir.path().join(app).join("which"), "old").unwrap();
+        write(dir.path(), Some("prevhash1"));
+        recover_interrupted_helper_upgrade(dir.path(), app, |_| false, 10).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(app).join("which")).unwrap(),
+            "old"
+        );
     }
 
     #[test]

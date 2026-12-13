@@ -74,6 +74,8 @@ export interface ElectronUpdaterAdapterOptions {
   readonly downloadTimeoutMs?: number;
   readonly maxDownloadBytes?: number;
   readonly maxEd25519Bytes?: number;
+  /** Updater log line sink (delta fallback reasons). */
+  readonly log?: (line: string) => void;
   readonly now?: () => number;
   readonly nativeAutoUpdater?: NativeAutoUpdaterLike;
   /** Trusted PEM-encoded public keys used for detached artifact/manifest signature verification. */
@@ -465,17 +467,16 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
     }
   }
 
-  private async stageVerifiedDelta(offer: PendingOffer, cacheDir: string, partPath: string): Promise<void> {
+  private async stageVerifiedDelta(offer: PendingOffer, cacheDir: string): Promise<string> {
     if (offer.delta === undefined) throw new DeltaFallback("no delta");
     const trustedKeys = this.options.trustedPublicKeysPem ?? [];
     const mustVerifyArtifact =
       this.options.requireSignature === true || offer.signature !== null || trustedKeys.length > 0;
     const basePath = await findCachedFileBySha256(cacheDir, offer.delta.baseSha256, this.maxDownloadBytes);
-    await applyVerifiedDelta({
+    return applyVerifiedDelta({
       delta: offer.delta,
       urlPolicy: offer.urlPolicy,
       cacheDir,
-      destinationPath: partPath,
       basePath,
       expectedSha256: offer.sha256,
       expectedSha512Hex: offer.sha512Hex,
@@ -597,15 +598,15 @@ export class ElectronUpdaterAdapter implements UpdaterPort {
         throw new UpdateDiagnostic("updateDiagnostic50");
       }
       if (offer.delta !== undefined) {
-        let staged = false;
+        // Any delta failure falls back to the full installer; a resumable .part from an earlier attempt is left alone.
+        let reconstructed: string | null = null;
         try {
-          await this.stageVerifiedDelta(offer, cacheDir, partPath);
-          staged = true;
+          reconstructed = await this.stageVerifiedDelta(offer, cacheDir);
+          return await this.finishDownloadedFile(offer, cacheDir, reconstructed, finalPath, metaPath);
         } catch (deltaError) {
-          if (!(deltaError instanceof DeltaFallback)) throw deltaError;
-          await rm(partPath, { force: true }).catch(() => undefined);
+          this.options.log?.(`updates: delta not used (${deltaError instanceof DeltaFallback ? deltaError.message : "error"}); downloading the full installer`);
+          if (reconstructed !== null) await rm(reconstructed, { force: true }).catch(() => undefined);
         }
-        if (staged) return await this.finishDownloadedFile(offer, cacheDir, partPath, finalPath, metaPath);
       }
       let resumable = await this.readResumableState(partPath, metaPath, offer);
       const resumeIdentity = resumable.offset > 0 ? await partialIdentity(partPath) : null;

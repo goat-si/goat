@@ -29,6 +29,31 @@ struct FeedSerialRecord {
     channels: BTreeMap<String, u64>,
 }
 
+/// [commit_feed_serial] for a feed that carries a serial; for one that carries none, refuses once `channel` has a
+/// floor (checked under the same lock) and accepts it, recording nothing, while it has none.
+pub fn admit_feed_serial(
+    versions: &Path,
+    channel: &str,
+    serial: Option<u64>,
+) -> Result<(), String> {
+    if let Some(serial) = serial {
+        return commit_feed_serial(versions, channel, serial);
+    }
+    if !valid_channel(channel) {
+        return Err("feed serial channel is not a release channel name".into());
+    }
+    ensure_real_dir(versions)?;
+    let _lock = lock_serial(&versions.join(FEED_SERIAL_LOCK))?;
+    let record_path = versions.join(FEED_SERIAL_FILE);
+    refuse_non_regular(&record_path, true)?;
+    match read_record(&record_path)?.channels.get(channel).copied() {
+        Some(floor) if floor > 0 => Err(format!(
+            "refusing a release feed without a serial: this install already accepted serial {floor} for {channel}"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Records `serial` for `channel` when it is not below the stored floor.
 ///
 /// Equal to the floor is idempotent (the same signed feed again). Greater advances the floor.
@@ -218,6 +243,24 @@ mod tests {
         let err = commit_feed_serial(dir.path(), "stable", 9).unwrap_err();
         assert!(err.contains("stable"), "{err}");
         commit_feed_serial(dir.path(), "nightly", 150).unwrap();
+    }
+
+    #[test]
+    fn a_feed_without_a_serial_passes_only_until_its_channel_has_a_floor() {
+        let dir = versions();
+        admit_feed_serial(dir.path(), "nightly", None).unwrap();
+        assert!(
+            !dir.path().join(FEED_SERIAL_FILE).exists(),
+            "nothing recorded without a serial"
+        );
+        admit_feed_serial(dir.path(), "nightly", Some(40)).unwrap();
+        let err = admit_feed_serial(dir.path(), "nightly", None).unwrap_err();
+        assert!(
+            err.contains("without a serial") && err.contains("40"),
+            "{err}"
+        );
+        admit_feed_serial(dir.path(), "stable", None).unwrap();
+        assert!(admit_feed_serial(dir.path(), "nightly", Some(39)).is_err());
     }
 
     #[test]
