@@ -9,8 +9,14 @@
 // most IDLE_RECLAIM_PASS_TIMEOUT_MS (a hidden page may give no idle period until it is shown again), or at once where
 // the browser has none; candidates before it share it.
 
-/** What may start a reclaim pass: the desktop controller's candidates (ReclaimCandidate there). */
-export type IdleReclaimCandidate = "thread-switch" | "panel-close" | "stream-idle" | "window-hidden" | "window-blur";
+/** What may start a reclaim pass: the desktop controller's candidates (ReclaimCandidate there) plus low-memory watchdog signals. */
+export type IdleReclaimCandidate =
+  | "thread-switch"
+  | "panel-close"
+  | "stream-idle"
+  | "window-hidden"
+  | "window-blur"
+  | "memory-watchdog";
 
 export interface IdleReclaimPass {
   /** Date.now() when the pass runs. */

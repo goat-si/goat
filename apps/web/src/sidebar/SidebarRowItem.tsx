@@ -3,7 +3,9 @@
 import { memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { SortableThreadRow } from "../components/sidebar/SidebarThreadRow.tsx";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
+import { prewarmSidebarThread } from "../host/threadPrewarm.ts";
 import { SidebarThreadHoverPreview } from "../preview/SidebarThreadHoverPreview.tsx";
 import type { Goat2SidebarCard } from "./cardShell.ts";
 
@@ -16,9 +18,10 @@ export const SidebarRowItem = memo(function SidebarRowItem({ hoverCard, hoverKey
   readonly hoverDragging: boolean;
   readonly onOpenHoverThread: (threadKey: string) => void;
 }) {
+  const client = useOptionalHostClient();
   return (
     <SidebarThreadHoverPreview threadId={hoverCard.id} environmentId={row.thread.environmentId} threadKey={hoverKey} threadTitle={hoverCard.title} card={hoverCard}
-      isActive={row.isActive} dragging={hoverDragging} onOpenThread={(id) => onOpenHoverThread(threadKey(id, hoverCard.machine))}>
+      isActive={row.isActive} dragging={hoverDragging} onPrewarm={client ? () => prewarmSidebarThread(client, hoverKey) : undefined} onOpenThread={(id) => onOpenHoverThread(threadKey(id, hoverCard.machine))}>
       <SortableThreadRow {...row} />
     </SidebarThreadHoverPreview>
   );

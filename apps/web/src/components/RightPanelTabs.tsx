@@ -111,6 +111,8 @@ export interface RightPanelTabsProps {
   terminalLabelsById: ReadonlyMap<string, string>;
   agentsCount?: number;
   onActivate: (surface: RightPanelSurface) => void;
+  /** Optional Hook 4 (right-panel-tab): speculative prewarm when hovering/focusing an inactive tab. */
+  onPrewarmSurface?: ((surface: RightPanelSurface) => void) | undefined;
   onRenameDevice?: (surfaceId: string, title: string) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
   onCloseOtherSurfaces: (surface: RightPanelSurface) => void;
@@ -419,6 +421,9 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
     releaseTabLayout();
     props.onActivate(surface);
   });
+  const onPrewarmTab = useStableCallback((surface: RightPanelSurface) => {
+    props.onPrewarmSurface?.(surface);
+  });
   const onCloseTab = useStableCallback((surface: RightPanelSurface, pointer: boolean) => {
     if (pointer) prepareClose(surface.id);
     else releaseTabLayout();
@@ -550,6 +555,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                       tabId={tabIdOf(surface.id)}
                       panelId={panelId}
                       onActivate={onActivateTab}
+                      onPrewarm={props.onPrewarmSurface ? onPrewarmTab : undefined}
                       onClose={onCloseTab}
                       onAuxClick={onTabAuxClick}
                       onContextMenu={onTabContextMenu}

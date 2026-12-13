@@ -96,9 +96,36 @@ import { V1PullRequestsSurface } from "../forge/V1PullRequestsSurface";
 import { V1PullRequestDetailSurface } from "../forge/V1PullRequestDetailSurface";
 import { SpacesChip } from "../preview/SpacesChip";
 import type { Goat2BrowserAskPage } from "../browser/V1BrowserTab";
+import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
 
-const V1BrowserTab = lazy(() => import("../browser/V1BrowserTab").then((module) => ({ default: module.V1BrowserTab })));
-const V1DeviceTab = lazy(() => import("../device/V1DeviceTab").then((module) => ({ default: module.V1DeviceTab })));
+let browserTabLoad: Promise<{ readonly default: typeof import("../browser/V1BrowserTab").V1BrowserTab }> | null = null;
+const loadBrowserTab = () =>
+  (browserTabLoad ??= import("../browser/V1BrowserTab").then(
+    (module) => ({ default: module.V1BrowserTab }),
+    (error: unknown) => {
+      browserTabLoad = null;
+      throw error;
+    },
+  ));
+let deviceTabLoad: Promise<{ readonly default: typeof import("../device/V1DeviceTab").V1DeviceTab }> | null = null;
+const loadDeviceTab = () =>
+  (deviceTabLoad ??= import("../device/V1DeviceTab").then(
+    (module) => ({ default: module.V1DeviceTab }),
+    (error: unknown) => {
+      deviceTabLoad = null;
+      throw error;
+    },
+  ));
+const V1BrowserTab = lazy(loadBrowserTab);
+const V1DeviceTab = lazy(loadDeviceTab);
+
+function prewarmRightPanelSurface(surface: RightPanelSurface): void {
+  if (surface.kind === "preview") {
+    void runPerceivedPerfPrewarm("right-panel-tab", `preview:${surface.id}`, () => loadBrowserTab()).catch(() => undefined);
+  } else if (surface.kind === "device") {
+    void runPerceivedPerfPrewarm("right-panel-tab", `device:${surface.id}`, () => loadDeviceTab()).catch(() => undefined);
+  }
+}
 
 const NO_PENDING: ReadonlySet<string> = new Set();
 
@@ -758,6 +785,7 @@ function PresentRightPanel(
           focusTerminal(ref, surface.activeTerminalId);
         }
       }}
+      onPrewarmSurface={prewarmRightPanelSurface}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
       onCloseSurface={(surface) => closeSurfaces([surface], () => closes.closeSurface(surface))}
       onCloseOtherSurfaces={(surface) =>

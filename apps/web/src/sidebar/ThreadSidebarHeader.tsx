@@ -37,6 +37,8 @@ import { useClientSettings } from "../hooks/useSettings";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { openCommandPalette } from "../commandPaletteBus";
+import { OpenCommandPaletteDialog } from "../components/CommandPalette";
+import { usePerceivedPerfPrewarm } from "../hooks/usePerceivedPerfPrewarm";
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 import type { Goat2SidebarCard } from "./cardShell";
 import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects";
@@ -252,6 +254,11 @@ export function ThreadSidebarHeader(props: {
   const projectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
   const keybindings = useResolvedKeybindings();
   const hostClient = useOptionalHostClient();
+  const palettePrewarm = usePerceivedPerfPrewarm({
+    hook: "composer-palette",
+    key: "thread-sidebar-palette",
+    prewarm: () => OpenCommandPaletteDialog.preload(),
+  });
   // The picker owns the activity-order subscription, so a closed single/no-scope header stays quiet.
   const lastGroups = useRef<ReturnType<typeof sidebarProjectGroupsOf> | null>(null);
   const readGroups = () => {
@@ -336,7 +343,15 @@ export function ThreadSidebarHeader(props: {
     // v1 renders the header inside its SidebarProvider (its icon buttons are SidebarMenuButtons); GOAT 2's frame owns the
     // sidebar's open state, so this provider only answers those buttons. Stacked and full width as in v1's SidebarGroup.
     <SidebarProvider className="min-h-0 flex-col">
-      <SidebarThreadHeader
+      <div
+        ref={palettePrewarm.ref}
+        onPointerEnter={palettePrewarm.onPointerEnter}
+        onPointerLeave={palettePrewarm.onPointerLeave}
+        onPointerDown={palettePrewarm.onPointerDown}
+        onFocus={palettePrewarm.onFocus}
+        onBlur={palettePrewarm.onBlur}
+      >
+        <SidebarThreadHeader
         hasProjects={unavailable !== null || groups.length > 0}
         projectScope={projectScope}
         rowAction={props.quickTerminal}
@@ -354,6 +369,7 @@ export function ThreadSidebarHeader(props: {
         activeSearchResultIndex={active}
         onClearSearch={clear}
       />
+      </div>
     </SidebarProvider>
   );
 }

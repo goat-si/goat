@@ -15,29 +15,35 @@ import type { Goat2RailDestinationId } from "../surfaces.types.ts";
 import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
 import { modShortcutLabel } from "../ui-state/shortcuts.ts";
 import { SETTINGS_FLEET_PATH, SETTINGS_MEMORY_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
+import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 
 export const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (isImeComposingEvent(e)) return; if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
 });
 
-export function railTrigger(original: P.El, trigger: P.El): P.El {
-  return mergeProps<"div">(trigger, { role: "button", tabIndex: 0, ...original }) as P.El;
+export function railTrigger(original: P.El, trigger: P.El, extra?: P.El): P.El {
+  const merged = mergeProps<"div">(trigger, { role: "button", tabIndex: 0, ...original });
+  return (extra ? mergeProps<"div">(merged, extra) : merged) as P.El;
 }
 
 /** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */
 export const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
 /** Each rail destination's label, icon, badge and rail item; Workspace builds the rail and the More popover from it. */
-export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui }: {
+export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui, onPrewarmDestination }: {
   artifactsAvailable: boolean;
   inbox: ReturnType<typeof useV1InboxSummary>;
   locale: ReturnType<typeof useWebLocale>;
   setUi: ReturnType<typeof useUi>[1];
   ui: ReturnType<typeof useUi>[0];
+  onPrewarmDestination?: ((id: Goat2RailDestinationId) => void) | undefined;
 }) {
   // Read once: the rail items depend on these two fields, so a change elsewhere in ui keeps the record.
   const uiMode = ui.mode;
   const uiSettingsPath = ui.settingsPath;
+  const prewarm = usePerceivedPerfPrewarmList("rail-destination", onPrewarmDestination);
+  const prewarmFor = (id: Goat2RailDestinationId, active: boolean): P.El | undefined =>
+    onPrewarmDestination ? (prewarm.propsFor(id, !active) as unknown as P.El) : undefined;
   const meta: Record<Goat2RailDestinationId, {
     label: string;
     /** The rail tooltip when it says more than the label (a shortcut, a waiting count). */
@@ -71,7 +77,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
               "data-active": uiMode === "inbox",
               ...(uiMode === "inbox" ? { "aria-current": "page" as const } : {}),
             },
-          ), trigger)} />
+          ), trigger, prewarmFor("decisions", uiMode === "inbox"))} />
           {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
         </div>
       ),
@@ -98,8 +104,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
               "data-active": uiMode === "usage",
               ...(uiMode === "usage" ? { "aria-current": "page" as const } : {}),
             },
-          ), trigger)}
-        />
+          ), trigger, prewarmFor("usage", uiMode === "usage"))} />
       ),
     },
     pullRequests: {
@@ -126,8 +131,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
               "data-active": uiMode === "pulls",
               ...(uiMode === "pulls" ? { "aria-current": "page" as const } : {}),
             },
-          ), trigger)}
-        />
+          ), trigger, prewarmFor("pullRequests", uiMode === "pulls"))} />
       ),
     },
     memory: {
@@ -143,7 +147,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
         </svg>
       ),
       onOpen: () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })),
-      renderRailItem: (trigger) => <P.RailMemory key="memory" button={railTrigger(btn(webTForLocale("nav.memory", undefined, locale), () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))), trigger)} />,
+      renderRailItem: (trigger) => <P.RailMemory key="memory" button={railTrigger(btn(webTForLocale("nav.memory", undefined, locale), () => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))), trigger, prewarmFor("memory", uiMode === "settings" && uiSettingsPath === SETTINGS_MEMORY_PATH))} />,
     },
     scheduled: {
       label: webTForLocale("nav.routines", undefined, locale),
@@ -167,8 +171,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
               "data-active": uiMode === "routines",
               ...(uiMode === "routines" ? { "aria-current": "page" as const } : {}),
             },
-          ), trigger)}
-        />
+          ), trigger, prewarmFor("scheduled", uiMode === "routines"))} />
       ),
     },
     fleet: {
@@ -191,8 +194,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
               "data-active": uiMode === "settings" && uiSettingsPath === SETTINGS_FLEET_PATH,
               ...(uiMode === "settings" && uiSettingsPath === SETTINGS_FLEET_PATH ? { "aria-current": "page" as const } : {}),
             },
-          ), trigger)}
-        />
+          ), trigger, prewarmFor("fleet", uiMode === "settings" && uiSettingsPath === SETTINGS_FLEET_PATH))} />
       ),
     },
     artifacts: {
@@ -210,8 +212,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
               "data-active": uiMode === "artifacts",
               ...(uiMode === "artifacts" ? { "aria-current": "page" as const } : {}),
             },
-          ), trigger)}
-        />
+          ), trigger, prewarmFor("artifacts", uiMode === "artifacts"))} />
       ),
     },
     media: {
@@ -230,8 +231,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
               "data-rail-media": "",
               ...(uiMode === "media" ? { "aria-current": "page" as const } : {}),
             },
-          ), trigger)}
-        />
+          ), trigger, prewarmFor("media", uiMode === "media"))} />
       ),
     },
   };
