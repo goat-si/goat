@@ -143,7 +143,7 @@ import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
 import { createMainQuit } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
 import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, registerProtocolClients, setDesktopAboutPanel } from "./mainReady.ts";
-import { desktopSettingsDeps } from "./mainSettingsBridge.ts";
+import { registerDesktopSettingsIpc } from "./mainSettingsBridge.ts";
 import { desktopAppUserModelId } from "./notifications/desktopPlatformIdentity.ts";
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
 import { createAfterFirstPaint, FIRST_PAINT_CAP_MS } from "./app/afterFirstPaint.ts";
@@ -969,32 +969,11 @@ app.on("will-quit", (event) => {
   afterFirstPaint.cancel();
   mainQuit.finishWillQuit(event);
 });
-const settingsDeps = (event: Electron.IpcMainInvokeEvent) => desktopSettingsDeps(event, {
-  trustedInvoke, lazy, DATA_DIR, cuaSafetyBridge, log,
+registerDesktopSettingsIpc({
+  ipcMain,
+  trustedInvoke,
+  getLazy: () => lazy,
+  DATA_DIR,
+  getCuaSafetyBridge: () => cuaSafetyBridge,
+  log,
 });
-ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, (event, pane: unknown, target: unknown) =>
-  lazy.openSystemSettings(event, pane, settingsDeps(event), target),
-);
-ipcMain.handle(IPC_CHANNELS.OPEN_PERMISSION_GUIDE, (event, pane: unknown, target: unknown) =>
-  lazy.openPermissionGuide(event, pane, settingsDeps(event), target),
-);
-ipcMain.handle(IPC_CHANNELS.REQUEST_COMPUTER_USE_PERMISSION, (event) =>
-  lazy.requestComputerUsePermissionPrompt(event, {
-    trustedInvoke,
-    platform: process.platform,
-    requestHost: () => cuaSafetyBridge.requestPermissionPrompt(),
-  }),
-);
-ipcMain.handle(IPC_CHANNELS.CLOSE_PERMISSION_GUIDE, (event) =>
-  lazy.closePermissionGuideIpc(event, {
-    trustedInvoke,
-    platform: process.platform,
-    closeGuide: () => {
-      lazy.closeLocalPermissionGuide();
-      void cuaSafetyBridge.invalidateReadiness();
-    },
-  }),
-);
-// Legacy settings callers see the retired HUD as disabled, including on upgrades.
-ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, () => false);
-ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, () => false);

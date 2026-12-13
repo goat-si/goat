@@ -342,11 +342,15 @@ mod tests {
         std::fs::create_dir_all(&allowed).expect("mkdir allowed");
         std::fs::create_dir_all(&outside).expect("mkdir outside");
 
-        let ok_fresh = confine_path_to_roots(&allowed.join("wt-1"), &[allowed.clone()], false);
+        let ok_fresh =
+            confine_path_to_roots(&allowed.join("wt-1"), std::slice::from_ref(&allowed), false);
         assert!(ok_fresh.is_ok());
 
-        let err_traversal =
-            confine_path_to_roots(&allowed.join("../escape/wt-2"), &[allowed.clone()], false);
+        let err_traversal = confine_path_to_roots(
+            &allowed.join("../escape/wt-2"),
+            std::slice::from_ref(&allowed),
+            false,
+        );
         assert_eq!(err_traversal.expect_err("traversal").0, "path_not_allowed");
 
         let err_outside = confine_path_to_roots(&outside, &[allowed], true);

@@ -394,7 +394,14 @@ impl Shared {
                         shared.auth_required(None, Some(msg));
                     }
                     let formatted = sign_in_message
-                        .or_else(|| shared.flavor.format_prompt_error_override(&prompt_error))
+                        .or_else(|| {
+                            shared
+                                .flavor
+                                .format_prompt_error_override(&prompt_error, &shared.extra_secrets)
+                                .map(|m| {
+                                    crate::stderr::sanitize_error_text(&m, &shared.extra_secrets)
+                                })
+                        })
                         .unwrap_or_else(|| {
                             format_prompt_rpc_error(
                                 &error.message,
@@ -402,16 +409,33 @@ impl Shared {
                                 &shared.extra_secrets,
                             )
                         });
+                    // Compute UsageLimited payload; settle_with_options emits it atomically inside
+                    // finalize_checked only when this prompt actually settles the turn as Failed
+                    // (never when interrupted, superseded, or rolled back to a prior prompt).
+                    let usage_limit = shared
+                        .flavor
+                        .prompt_usage_limit(&prompt_error, &shared.extra_secrets);
                     // v1 `restartRuntimeAfterPromptError` (adapter.ts:6982-6989).
                     let restart = shared.flavor.restart_after_prompt_error(&prompt_error);
-                    if shared.settle_with_closing(
+                    let retire = shared
+                        .flavor
+                        .retire_session_after_prompt_error(&prompt_error);
+                    if shared.settle_with_options(
                         &task_turn_id,
                         prompt_seq,
                         Err(formatted),
                         restart,
-                    ) && restart
-                    {
-                        shared.terminate("restart after a prompt error".into());
+                        usage_limit,
+                    ) {
+                        if retire {
+                            let session_id = shared.session_id();
+                            if !session_id.is_empty() {
+                                shared.flavor.retire_session(&session_id);
+                            }
+                        }
+                        if restart {
+                            shared.terminate("restart after a prompt error".into());
+                        }
                     }
                 }
             }

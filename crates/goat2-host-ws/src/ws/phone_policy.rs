@@ -242,6 +242,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ListScheduledTasks { .. }
         | ClientFrame::ListBotProposals { .. }
         | ClientFrame::ListBotWork { .. }
+        | ClientFrame::ListQueued { .. }
         | ClientFrame::SurfaceIconUrl { .. } => PhoneFramePolicy::Scope("orchestration:read"),
 
         // A project script edit sets commands this machine runs: `settings:write` beside operate, as
@@ -272,6 +273,9 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::ResolveRequest { .. }
         | ClientFrame::StopAgents { .. }
         | ClientFrame::ResumeQueue { .. }
+        | ClientFrame::HoldQueue { .. }
+        | ClientFrame::CreateSideChat { .. }
+        | ClientFrame::PreCompactFork { .. }
         | ClientFrame::RetryThread { .. }
         | ClientFrame::ClearSession { machine: None, .. }
         | ClientFrame::ForkThread { .. }
@@ -525,6 +529,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             goat_bot_alerts,
             notifications,
             proactive_bot,
+            allowed_model_providers,
             storage_cleanup,
             worktree_cleanup,
             snooze_presets,
@@ -626,7 +631,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && disabled_built_in_skills.is_none()
                 && provider_order.is_none()
                 && remote_live_access.is_none()
-                && pull_request_watch_policy.is_none();
+                && pull_request_watch_policy.is_none()
+                && allowed_model_providers.is_none();
             if has_phone_patch && only_notifications {
                 PhoneFramePolicy::Scope("settings:write")
             } else {

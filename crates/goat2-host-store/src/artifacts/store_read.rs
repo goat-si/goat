@@ -46,6 +46,7 @@ impl ArtifactStore {
         if current_version > 0 && current_version < ARTIFACT_SCHEMA_VERSION {
             backup_artifact_db_before_migration(&writer, &root, &db_path)?;
         }
+        sqlite::backup_if_migrating(&writer, &db_path);
         sqlite::migrate(&mut writer)?;
         sqlite::ensure_list_indexes(&writer)?;
         sqlite::harden_files(&db_path)?;
@@ -92,7 +93,7 @@ impl ArtifactStore {
             }),
         };
         let report = recovery::recover(&store).map_err(ArtifactStoreError::from)?;
-        store.maintain();
+        store.maintain_after_commit();
         Ok((store, report))
     }
 

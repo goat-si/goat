@@ -222,55 +222,17 @@ pub(super) async fn execute_9(
             remote_live_access,
             notifications,
             proactive_bot,
+            allowed_model_providers,
             ..
         } => {
             let cleanup_settings_changed = storage_cleanup.is_some() || worktree_cleanup.is_some();
-            if github_account_choices.is_some() && github_account_choice_patch.is_some() {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "Choose one GitHub account update form.",
-                )
-                .into());
-            }
-            let github_account_choice_patch = if let Some(patch) = github_account_choice_patch {
-                if patch.len() != 1 {
-                    return Err(command_error(
-                        Reason::InvalidRequest,
-                        "Choose exactly one GitHub account host.",
-                    )
-                    .into());
-                }
-                let (host, login) = patch.into_iter().next().expect("one host");
-                let host =
-                    crate::forge::cli_credentials::normalize_host(&host).ok_or_else(|| {
-                        command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
-                    })?;
-                Some((host, login))
-            } else {
-                None
-            };
-            let github_account_choices = if let Some(choices) = github_account_choices {
-                let mut normalized = std::collections::BTreeMap::new();
-                for (host, login) in choices {
-                    let host =
-                        crate::forge::cli_credentials::normalize_host(&host).ok_or_else(|| {
-                            command_error(Reason::InvalidRequest, "Invalid GitHub account host.")
-                        })?;
-                    if normalized.insert(host, login).is_some() {
-                        return Err(command_error(
-                            Reason::InvalidRequest,
-                            "Duplicate GitHub account host.",
-                        )
-                        .into());
-                    }
-                }
-                Some(normalized)
-            } else {
-                None
-            };
-            if let Some(err) = proactive_bot.as_ref().and_then(|p| p.validate().err()) {
-                return Err(command_error(Reason::InvalidRequest, err).into());
-            }
+            let (github_account_choice_patch, github_account_choices) =
+                goat2_host_ports::control::settings::validate_update_settings_extras(
+                    github_account_choices,
+                    github_account_choice_patch,
+                    proactive_bot.as_deref(),
+                    crate::forge::cli_credentials::normalize_host,
+                )?;
             let mut next_memory_settings = None;
             let mut next_dream_model = None;
             let mut prev_auto_settle_on_merge = false;
@@ -454,6 +416,9 @@ pub(super) async fn execute_9(
                     }
                     if let Some(next_proactive) = proactive_bot {
                         s.proactive_bot = (*next_proactive).normalized();
+                    }
+                    if let Some(next_allowed) = allowed_model_providers {
+                        s.allowed_model_providers = *next_allowed;
                     }
                     next_memory_settings = Some((
                         s.memory_enabled,

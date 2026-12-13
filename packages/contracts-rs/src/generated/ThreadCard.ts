@@ -334,4 +334,19 @@ pullRequests?: Array<ThreadCardPullRequest>,
  * `latestRunBackgroundWake`, `threadShellProjection.ts:528-543` @ `064e2b2814d`). Feeds
  * desktop notifications' 5 s completion grace window. Omitted when false; stripped by store.
  */
-backgroundWake?: boolean, };
+backgroundWake?: boolean,
+/**
+ * Wire-only. True while the thread's input queue is held (paused). Projected by `serve_card`
+ * from the host's durable queue hold store; omitted when false and stripped by the store.
+ */
+queueHeld?: boolean,
+/**
+ * Wire-only. Monotonic queue revision for optimistic CAS (`expectedQueueRevision`). Projected
+ * by `serve_card`; omitted when None and stripped by the store.
+ */
+queueRevision?: number,
+/**
+ * Wire-only. True when context usage is at or above the 65% pre-compaction context fork
+ * threshold. Projected by `serve_card`; omitted when false and stripped by the store.
+ */
+preCompactionRecommended?: boolean, };

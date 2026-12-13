@@ -585,6 +585,7 @@ async fn failed_missing_base_allows_cancelling_the_unsent_input() {
             thread_id: id.clone(),
             input_id,
             machine: None,
+            expected_queue_revision: None,
         })
         .await
         .unwrap();

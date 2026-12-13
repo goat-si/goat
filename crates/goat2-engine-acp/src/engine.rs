@@ -334,39 +334,12 @@ struct PendingSteer {
     /// A model step ended (ACP `usage_update`) after this steer was written: a reply after it
     /// comes from a step that has the steer.
     step_ended_after_send: bool,
-    /// The steer was written while a model step was producing output, on an agent whose
-    /// `usage_update` ends each step: until that step ends, its trailing text or delayed calls
-    /// are not the agent reading the steer.
+    /// The steer was written while a model step was producing output (or a pre-steer tool was
+    /// still executing), on an agent whose `usage_update` ends each step: until that step ends,
+    /// its trailing text or delayed calls are not the agent reading the steer.
     needs_step_end: bool,
-}
-
-/// What a turn knows of the agent's model steps around its steers. ACP agents report
-/// `usage_update` at the end of each model step and send no `phase` on their messages.
-#[derive(Default)]
-struct SteerSteps {
-    /// The flavor reports the end of every model step with `usage_update`
-    /// ([AcpFlavor::reply_ends_with_usage_update]); without it a `usage_update` ends nothing.
-    usage_update_ends_steps: bool,
-    /// A steer of this turn was written to the agent.
-    steer_sent: bool,
-    /// A model step may be producing output: true from the moment a prompt or steer is
-    /// dispatched (inference starts) and on any output (text, reasoning, a tool call or its
-    /// update); only a step-ending `usage_update` clears it.
-    step_open: bool,
-    /// The projector's `assistant_text_seq` when each prompt's `session/prompt` answer was read
-    /// off the wire, so a superseded prompt settling later never closes text that came after it.
-    answered_at_text_seq: HashMap<u64, u64>,
-}
-
-impl SteerSteps {
-    fn for_flavor(flavor: &dyn AcpFlavor) -> Self {
-        Self {
-            usage_update_ends_steps: flavor.reply_ends_with_usage_update(),
-            // The turn's first prompt is dispatched as the turn starts: inference is under way.
-            step_open: true,
-            ..Self::default()
-        }
-    }
+    /// Minimum `SteerSteps::step_index` whose completed tool-only step may prove this steer read.
+    eligible_step: u64,
 }
 
 struct ActiveTurn {
@@ -709,6 +682,7 @@ mod outliving;
 mod session;
 mod session_engine;
 mod signin;
+mod step_boundary;
 mod support;
 #[cfg(test)]
 mod test_support;
@@ -719,6 +693,7 @@ use launch::*;
 pub(crate) use launch::{AUTH_REQUIRED_PREFIX, StartFailure, launch_for};
 pub use launch::{GOAT_ACP_BRIDGE_CALL_HINT, GOAT_ACP_TOOL_FALLBACK};
 use signin::*;
+use step_boundary::SteerSteps;
 pub use support::prompt_id_of;
 pub(crate) use support::read_frame;
 use support::*;

@@ -386,6 +386,10 @@ pub fn command_label(frame: &crate::api::Command) -> &'static str {
         crate::api::Command::ClearSession { .. } => "ClearSession",
         crate::api::Command::ResetBotMemory { .. } => "ResetBotMemory",
         crate::api::Command::ProactiveAction { .. } => "ProactiveAction",
+        crate::api::Command::HoldQueue { .. } => "HoldQueue",
+        crate::api::Command::ListQueued { .. } => "ListQueued",
+        crate::api::Command::CreateSideChat { .. } => "CreateSideChat",
+        crate::api::Command::PreCompactFork { .. } => "PreCompactFork",
     }
 }
 

@@ -561,6 +561,10 @@ impl McpHost for McpSurface {
         Some(self.options().data_dir.clone())
     }
 
+    fn redact_untrusted_value(&self, value: &mut serde_json::Value) {
+        crate::control::redact_host_value(self, value);
+    }
+
     fn keys(&self) -> Option<crate::mcp::keys::KeysHandle> {
         Some(Host::keys(self))
     }

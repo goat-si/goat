@@ -304,7 +304,9 @@ impl Host {
         }
         let (seq, result) = self.inner.store.delete_seq(id);
         if seq.is_some() {
-            self.set_queue_held(id, false);
+            if let Ok(mut qs) = self.inner.held_queues.lock() {
+                let _ = qs.forget(&self.inner.opts.data_dir, id);
+            }
             crate::bot::attention::forget(self, id);
         }
         (seq, result)
@@ -323,22 +325,58 @@ impl Host {
         self.inner
             .held_queues
             .lock()
-            .expect("held queues")
-            .contains(id)
+            .ok()
+            .is_some_and(|store| store.is_held(id))
+    }
+
+    pub fn queue_revision(&self, id: &ThreadId) -> u64 {
+        let applied_seq = self.inner.store.card(id).map_or(0, |card| card.applied_seq);
+        self.inner
+            .held_queues
+            .lock()
+            .ok()
+            .map_or(applied_seq, |store| store.current_revision(id, applied_seq))
+    }
+
+    pub fn queue_snapshot(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadQueueSnapshot> {
+        let card = self.inner.store.card(id)?;
+        let fold = self.inner.store.fold(id).unwrap_or_default();
+        let (held, rev) =
+            self.inner
+                .held_queues
+                .lock()
+                .ok()
+                .map_or((false, card.applied_seq), |store| {
+                    (
+                        store.is_held(id),
+                        store.current_revision(id, card.applied_seq),
+                    )
+                });
+        Some(
+            goat2_host_ports::core::queue_revision::build_queue_snapshot(
+                id.clone(),
+                rev,
+                held,
+                &fold,
+            ),
+        )
     }
 
     pub(crate) fn set_queue_held(&self, id: &ThreadId, held: bool) {
-        let mut set = self.inner.held_queues.lock().expect("held queues");
-        let changed = if held {
-            set.insert(id.clone())
-        } else {
-            set.remove(id)
+        let applied_seq = self.inner.store.card(id).map_or(0, |card| card.applied_seq);
+        let changed = match self.inner.held_queues.lock() {
+            Ok(mut store) => match store.set_held(&self.inner.opts.data_dir, id, held, applied_seq)
+            {
+                Ok((changed, _)) => changed,
+                Err(err) => {
+                    tracing::warn!(thread = %id, held, %err, "could not persist held queue state");
+                    false
+                }
+            },
+            Err(_) => false,
         };
-        if !changed {
-            return;
-        }
-        if let Err(err) = save_held_queues(&self.inner.opts.data_dir, &set) {
-            tracing::warn!(thread = %id, held, %err, "could not persist held queue state");
+        if changed {
+            self.refresh_overlay_card(id);
         }
     }
 

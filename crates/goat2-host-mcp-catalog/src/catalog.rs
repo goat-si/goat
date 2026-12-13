@@ -101,6 +101,10 @@ pub const SOURCES: &[Source] = &[
         json: include_str!("catalog/queue.json"),
     },
     Source {
+        name: "catalog/goal.json",
+        json: include_str!("catalog/goal.json"),
+    },
+    Source {
         name: "catalog/ssh.json",
         json: include_str!("catalog/ssh.json"),
     },

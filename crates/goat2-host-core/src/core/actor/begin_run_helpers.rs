@@ -84,8 +84,18 @@ impl Actor {
         &mut self,
         card: &ThreadCard,
     ) -> Result<Option<crate::engine::EngineInput>, String> {
-        let portable = if !self.portable_delivered
-            && card.latest_run_outcome == Some(goat2_contracts::LatestRunOutcome::Completed)
+        let checkpoint_summary_pending = self
+            .host
+            .inner
+            .store
+            .fold(&self.id)
+            .and_then(|fold| fold.pending_handoff)
+            .is_some_and(|pending| {
+                pending.strategy == goat2_contracts::HandoffStrategy::CheckpointSummary
+            });
+        let portable = if checkpoint_summary_pending
+            || (!self.portable_delivered
+                && card.latest_run_outcome == Some(goat2_contracts::LatestRunOutcome::Completed))
         {
             self.portable_delivered = true;
             Ok(None)
@@ -149,21 +159,21 @@ impl Actor {
                 )),
             );
             let store = self.host.inner.store.clone();
-            let thread_id = self.id.clone();
             let card_for_handoff = card.clone();
             let pending_for_handoff = pending.clone();
             let run_for_handoff = run_id.clone();
             let inputs_for_handoff = input_ids.to_vec();
             let values = self.host.inner.secrets.approval_values().clone();
+            let secret_values = self.host.inner.providers.redaction_values();
             let prepared = match tokio::task::spawn_blocking(move || {
-                crate::core::handoff::prepare_provider_handoff(
+                goat2_host_ports::core::handoff::prepare_provider_handoff_with_secrets(
                     store.as_ref(),
-                    &thread_id,
                     &card_for_handoff,
                     &pending_for_handoff,
                     &run_for_handoff,
                     &inputs_for_handoff,
                     &values,
+                    &secret_values,
                 )
             })
             .await

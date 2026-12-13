@@ -355,6 +355,7 @@ async fn the_actor_refuses_a_write_above_the_call_ceiling() {
             client_request_id: "ceiling-1".into(),
             thread_id: high.clone(),
             input_id: goat2_contracts::InputId::new(ids[0].clone()),
+            expected_queue_revision: None,
         },
     );
     let refused = with_call_ceiling(RuntimeMode::AutoAcceptEdits, cancel).await;

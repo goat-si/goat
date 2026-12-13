@@ -22,7 +22,6 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
-import { ModelPickerContent } from "./ModelPickerContent";
 import {
   retainedModelWhileProviderLocked,
   resolveModelPickerSelectedModel,
@@ -42,6 +41,14 @@ import { useEnvironment } from "../../state/environments";
 import { useEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+
+// The picker body loads on first open (or trigger hover/focus), keeping its virtualized list out of first-frame JS.
+const loadModelPickerContent = () => import("./ModelPickerContent");
+const LazyModelPickerContent = lazy(() =>
+  loadModelPickerContent().then((module) => ({
+    default: module.ModelPickerContent,
+  })),
+);
 
 // The wizard only loads once someone presses "Add provider" in the rail.
 const AddProviderInstanceDialog = lazy(() =>
@@ -288,6 +295,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
               props.triggerClassName,
             )}
             disabled={props.disabled}
+            onPointerEnter={() => {
+              void loadModelPickerContent();
+            }}
+            onFocus={() => {
+              void loadModelPickerContent();
+            }}
           />
         }
       >
@@ -367,44 +380,48 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         padding="none"
         touchBackdrop
       >
-        <ModelPickerContent
-          searchInputRef={searchInputRef}
-          environmentId={props.environmentId}
-          workspaceCwd={props.workspaceCwd ?? null}
-          activeInstanceId={activeInstanceId}
-          model={props.model}
-          {...(props.selectedModels !== undefined ? { selectedModels: props.selectedModels } : {})}
-          {...(props.onToggleModel
-            ? {
-                onToggleModel: (instanceId: ProviderInstanceId, model: string) => {
-                  if (!props.disabled) props.onToggleModel?.(instanceId, model);
-                },
+        <Suspense fallback={null}>
+          {isMenuOpen ? (
+            <LazyModelPickerContent
+              searchInputRef={searchInputRef}
+              environmentId={props.environmentId}
+              workspaceCwd={props.workspaceCwd ?? null}
+              activeInstanceId={activeInstanceId}
+              model={props.model}
+              {...(props.selectedModels !== undefined ? { selectedModels: props.selectedModels } : {})}
+              {...(props.onToggleModel
+                ? {
+                    onToggleModel: (instanceId: ProviderInstanceId, model: string) => {
+                      if (!props.disabled) props.onToggleModel?.(instanceId, model);
+                    },
+                  }
+                : {})}
+              lockedProvider={props.lockedProvider}
+              lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
+              instanceEntries={props.instanceEntries}
+              {...(props.keybindings ? { keybindings: props.keybindings } : {})}
+              modelOptionsByInstance={props.modelOptionsByInstance}
+              terminalOpen={props.terminalOpen ?? false}
+              onRequestClose={() => setIsMenuOpen(false)}
+              {...(addProviderEnvironmentId
+                ? {
+                    onAddProvider: openAddProvider,
+                    addProviderDisabledReason: canManageProviders
+                      ? null
+                      : `You don't have permission to manage providers on ${environmentLabel}.`,
+                    initialSelectedInstanceId: addedInstanceId,
+                  }
+                : {})}
+              {...(props.onOpenProviderSetup ? { onOpenProviderSetup: props.onOpenProviderSetup } : {})}
+              getModelDisabledReason={(instanceId, model) =>
+                props.disabled
+                  ? "Model picker is disabled"
+                  : (props.getModelDisabledReason?.(instanceId, model) ?? null)
               }
-            : {})}
-          lockedProvider={props.lockedProvider}
-          lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
-          instanceEntries={props.instanceEntries}
-          {...(props.keybindings ? { keybindings: props.keybindings } : {})}
-          modelOptionsByInstance={props.modelOptionsByInstance}
-          terminalOpen={props.terminalOpen ?? false}
-          onRequestClose={() => setIsMenuOpen(false)}
-          {...(addProviderEnvironmentId
-            ? {
-                onAddProvider: openAddProvider,
-                addProviderDisabledReason: canManageProviders
-                  ? null
-                  : `You don't have permission to manage providers on ${environmentLabel}.`,
-                initialSelectedInstanceId: addedInstanceId,
-              }
-            : {})}
-          {...(props.onOpenProviderSetup ? { onOpenProviderSetup: props.onOpenProviderSetup } : {})}
-          getModelDisabledReason={(instanceId, model) =>
-            props.disabled
-              ? "Model picker is disabled"
-              : (props.getModelDisabledReason?.(instanceId, model) ?? null)
-          }
-          onInstanceModelChange={handleInstanceModelChange}
-        />
+              onInstanceModelChange={handleInstanceModelChange}
+            />
+          ) : null}
+        </Suspense>
         {props.selectedModels === undefined ? (
           <ChatGptSharingControl provider={activeEntry?.snapshot ?? null} />
         ) : null}

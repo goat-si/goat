@@ -164,7 +164,7 @@ it("counts archived siblings when numbering new side chats and keeps labels perm
     getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
     command: async (body: { type: string; title?: string }) => {
       commands.push(body);
-      if (body.type === "start_thread") {
+      if (body.type === "create_side_chat") {
         cards["t-perm-2"] = card("t-perm-2", {
           title: body.title ?? "Side ?",
           sideChatOf: "t-parent-perm",
@@ -179,10 +179,9 @@ it("counts archived siblings when numbering new side chats and keeps labels perm
   expect(newSideChat(client, "t-parent-perm")).toBe(true);
   await vi.waitFor(() => {
     expect(commands).toContainEqual({
-      type: "start_thread",
-      kind: "user",
+      type: "create_side_chat",
+      threadId: "t-parent-perm",
       title: "Side 2",
-      sideChatOf: "t-parent-perm",
     });
   });
 
@@ -293,7 +292,7 @@ it("forwards local and remote @thread contextRecords from /side to the new side 
   const client = {
     getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
     command: async (body: { type?: string }) => {
-      if (body.type === "start_thread") {
+      if (body.type === "create_side_chat") {
         return {
           type: "command_result",
           reqId: "r-side-ctx",
@@ -355,7 +354,7 @@ it("blocks deferred /side remote @thread send when host lacks remoteThreadContex
     getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
     getRemoteThreadContextSupported: () => false,
     command: async (body: { type?: string }) => {
-      if (body.type === "start_thread") {
+      if (body.type === "create_side_chat") {
         return {
           type: "command_result",
           reqId: "r-side-legacy",
@@ -412,7 +411,7 @@ it("closing a side chat before its card arrives cancels the pending /side questi
   const client = {
     getSnapshot: () => ({ state: { cards, threads: {} }, outbox: [] }),
     command: (body: { type?: string }) => {
-      if (body.type === "start_thread") {
+      if (body.type === "create_side_chat") {
         return Promise.resolve({
           type: "command_result",
           reqId: "r-start",

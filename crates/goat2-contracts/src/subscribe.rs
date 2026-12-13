@@ -68,6 +68,8 @@ mod client_frame_thread_edits_memory;
 mod client_frame_remote_access;
 #[macro_use]
 mod client_frame_pull_request_writes;
+#[macro_use]
+mod client_frame_queue_precompact;
 mod client_frame_impl;
 
 macro_rules! client_frame_enum {
@@ -84,6 +86,7 @@ macro_rules! client_frame_enum {
         /// non-empty and at most 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply
         /// envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
         /// authoritative.
+        #[allow(clippy::large_enum_variant)] // discipline-allow: suppression-reason Keep the established UpdateSettings Rust API without breaking struct-variant callers.
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
         #[serde(
             tag = "type",

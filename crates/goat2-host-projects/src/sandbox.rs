@@ -18,6 +18,9 @@ use goat2_sandbox::{EnvPolicy, NetworkPolicy, ResourceLimits, SandboxError, Sand
 #[cfg(unix)]
 use goat2_sandbox::{MAX_POLICY_BYTES, is_dangerous_env_key};
 
+/// Re-export H-28 dynamic workflow sandbox engine under `sandbox::workflow_sandbox`.
+pub use crate::workflow_sandbox;
+
 /// Environment variable controlling host command sandboxing mode.
 pub const SANDBOX_MODE_ENV: &str = "GOAT2_SANDBOX_MODE";
 
@@ -221,10 +224,36 @@ pub struct SandboxTempDir {
     path: PathBuf,
 }
 
+/// Pick a temp base directory whose child directories are valid sandbox `write_paths`.
+///
+/// When a parent harness points `TMPDIR` inside a protected GOAT data directory (e.g.,
+/// `~/.goat2/...`), `goat2-sandbox` rightly forbids `write_paths` there. Falling back to `/tmp` on
+/// Unix keeps sandboxed scratch/staging directories outside protected home roots.
+pub(crate) fn sandbox_temp_base() -> PathBuf {
+    let default = std::env::temp_dir();
+    #[cfg(unix)]
+    {
+        let canonical = std::fs::canonicalize(&default).unwrap_or_else(|_| default.clone());
+        let probe_child = canonical.join("goat2-sandbox-probe");
+        let probe = goat2_sandbox::SandboxPolicy {
+            write_paths: vec![probe_child],
+            ..goat2_sandbox::SandboxPolicy::default()
+        };
+        if goat2_sandbox::validate_os_sandbox_plan(&probe).is_ok() {
+            return canonical;
+        }
+        let fallback = PathBuf::from("/tmp");
+        if fallback.is_dir() {
+            return std::fs::canonicalize(&fallback).unwrap_or(fallback);
+        }
+    }
+    default
+}
+
 impl SandboxTempDir {
-    /// Create a new private (`0700` on Unix) per-run directory under the system temp root.
+    /// Create a new private (`0700` on Unix) per-run directory under a sandbox-safe temp root.
     pub fn create() -> Result<Self, HostSandboxError> {
-        let base = std::env::temp_dir();
+        let base = sandbox_temp_base();
         let candidate = base.join(format!(
             "goat2-sandbox-tmp-{}",
             uuid::Uuid::new_v4().simple()
@@ -727,7 +756,9 @@ pub async fn wait_for_launch(
 }
 
 #[cfg(unix)]
-fn create_unlinked_policy_file(payload: &[u8]) -> Result<std::fs::File, HostSandboxError> {
+pub(crate) fn create_unlinked_policy_file(
+    payload: &[u8],
+) -> Result<std::fs::File, HostSandboxError> {
     if payload.len() > MAX_POLICY_BYTES {
         return Err(HostSandboxError::Policy(SandboxError::PolicyTooLarge {
             limit: MAX_POLICY_BYTES,
@@ -897,6 +928,8 @@ where
         })
     }
 }
+
+pub use crate::sandbox_capture::prepare_sandboxed_captured_tokio_command;
 
 #[cfg(test)]
 mod tests;

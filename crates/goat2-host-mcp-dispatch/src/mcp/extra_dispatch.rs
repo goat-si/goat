@@ -96,10 +96,19 @@ fn handle_host_boxed<'a>(
         }
         "computer_use.request" => Some(Box::pin(handle_computer_use_request(host, caller, args))),
         "computer_use.update" => Some(Box::pin(handle_computer_use_update(host, caller, args))),
+        "queue.hold" => Some(Box::pin(handle_queue_hold(host, caller, args))),
         "queue.edit" => Some(Box::pin(handle_queue_edit(host, caller, args))),
         "queue.cancel" => Some(Box::pin(handle_queue_cancel(host, caller, args))),
         "queue.reorder" => Some(Box::pin(handle_queue_reorder(host, caller, args))),
         "queue.resume" => Some(Box::pin(handle_queue_resume(host, caller, args))),
+        "goal.pause" => Some(Box::pin(handle_goal_pause(host, caller, args))),
+        "goal.resume" => Some(Box::pin(handle_goal_resume(host, caller, args))),
+        "thread.side_chat.create" => {
+            Some(Box::pin(handle_thread_side_chat_create(host, caller, args)))
+        }
+        "thread.pre_compact_fork" => {
+            Some(Box::pin(handle_thread_pre_compact_fork(host, caller, args)))
+        }
         "process.run" => Some(Box::pin(handle_process_run(host, caller, args))),
         "process.stop" => Some(Box::pin(handle_process_stop(host, caller, args))),
         "ssh.thread_launch" => Some(Box::pin(handle_ssh_thread_launch(host, caller, args))),
@@ -405,6 +414,9 @@ use crate::core::queue_ops::{
 };
 pub(crate) use queue::queue_with_host;
 use queue::*;
+
+mod goal_side_compact;
+use goal_side_compact::*;
 
 mod process;
 use process::*;

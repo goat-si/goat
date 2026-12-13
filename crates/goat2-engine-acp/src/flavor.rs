@@ -117,6 +117,10 @@ pub enum StderrLine {
     /// The agent can no longer run a turn (v1 an `onStderr` transport error): the open turn fails
     /// with this message and the process is replaced on the next turn.
     Fail(String),
+    /// The agent's persisted session history is poisoned (e.g. corrupted thinking signature): fail
+    /// the open turn, retire the current session id so the next turn opens a fresh session, and
+    /// replace the process.
+    FailAndRetire(String),
 }
 
 /// How a failed `authenticate` is reported (v1 `requiresSignIn`, adapter.ts:8419).
@@ -684,6 +688,12 @@ pub trait AcpFlavor: Send + Sync + 'static {
             None => StderrLine::Ignore,
         }
     }
+    /// Variant of [Self::stderr_line] that receives the session's `extra_secrets` so flavors
+    /// scrub opaque secrets before truncating or surfacing any failure message.
+    fn stderr_line_with_secrets(&self, line: &str, extra_secrets: &[String]) -> StderrLine {
+        let _ = extra_secrets;
+        self.stderr_line(line)
+    }
     /// v1 `requiresSignIn`: what a failed eager `authenticate` means.
     fn auth_failure(&self, _code: i32, _message: &str) -> AuthFailure {
         AuthFailure::Default
@@ -975,10 +985,37 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn restart_after_prompt_error(&self, _error: &PromptError) -> bool {
         false
     }
-    /// Optional flavor-specific user message override for classified mid-turn prompt failures
-    /// (such as structured quota reset timestamps or corrupted thinking signatures).
-    fn format_prompt_error_override(&self, _error: &PromptError) -> Option<String> {
+    /// Optional structured, secret-scrubbed user message overriding the raw `session/prompt`
+    /// JSON-RPC error text.
+    fn format_prompt_error_override(
+        &self,
+        _error: &PromptError,
+        _extra_secrets: &[String],
+    ) -> Option<String> {
         None
+    }
+    /// Whether a `session/prompt` error indicates an unrecoverable poisoned session history
+    /// (e.g. corrupted thinking signature) requiring the active session id to be retired so the
+    /// next turn opens a fresh session instead of resuming.
+    fn retire_session_after_prompt_error(&self, _error: &PromptError) -> bool {
+        false
+    }
+    /// When a `session/prompt` error indicates quota / rate-limit exhaustion, returns
+    /// `(message, optional_rfc3339_reset_at)` so the driver emits `EngineEvent::UsageLimited`.
+    fn prompt_usage_limit(
+        &self,
+        _error: &PromptError,
+        _extra_secrets: &[String],
+    ) -> Option<(String, Option<String>)> {
+        None
+    }
+    /// Record `session_id` as retired so subsequent handshakes open a fresh session instead of
+    /// resuming the poisoned history.
+    fn retire_session(&self, _session_id: &str) {}
+    /// True if `session_id` was retired and must not be resumed via `session/resume` or
+    /// `session/load`.
+    fn is_session_retired(&self, _session_id: &str) -> bool {
+        false
     }
     /// v1 `watchPromptOutcome`: runs before `session/prompt`; a failure the returned check reports
     /// fails the turn and restarts the agent before the next one.

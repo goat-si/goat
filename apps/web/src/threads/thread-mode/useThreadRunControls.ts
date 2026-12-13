@@ -1,5 +1,6 @@
 // Stop, held turn, background work and goal controls of a thread column (split from ThreadMode.tsx).
 import { useState } from "react";
+import { buildGoalControlCommand } from "@goat2/client/goal-control";
 import { threadKey } from "../../host/threadIdentity.ts";
 import { stopParentBackgroundWork } from "../../surfaces.ts";
 import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
@@ -71,12 +72,13 @@ export function useThreadRunControls({ card, viewId, activeRunId, running, fence
     if (!card || goalControlPending) return;
     setGoalControlPending(true);
     try {
-      const r = await run({
-        type: "goal_control",
-        threadId: card.id,
-        action,
-        ...(card.machine ? { machine: card.machine } : {}),
-      });
+      const r = await run(
+        buildGoalControlCommand({
+          threadId: card.id,
+          action,
+          machine: card.machine,
+        }),
+      );
       if (mounted.current) setError(r.ok ? null : r.error?.message || failureMessage);
     } catch (error) {
       if (mounted.current) setGoalControlPending(false);

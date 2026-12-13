@@ -47,6 +47,22 @@ impl ServerHandler for CircuitGuardedService {
                 )
                 .with_description(REPLIES_RESOURCE_DESCRIPTION)
                 .with_mime_type("application/json"),
+                rmcp::model::ResourceTemplate::new(
+                    events::MCP_EVENTS_URI,
+                    "mcp_events",
+                )
+                .with_description(
+                    "Redacted external MCP server notifications and supervisor lifecycle events. Subscribe with subscriptions/listen {resourceSubscriptions:[\"goat://mcp/events\"]} for push updates or call mcp.events to poll/long-poll.",
+                )
+                .with_mime_type("application/json"),
+                rmcp::model::ResourceTemplate::new(
+                    events::MCP_SERVER_EVENTS_URI_TEMPLATE,
+                    "mcp_server_events",
+                )
+                .with_description(
+                    "Redacted notifications and supervisor lifecycle events for one external MCP server. Subscribe with subscriptions/listen or call mcp.events.",
+                )
+                .with_mime_type("application/json"),
             ],
         ))
     }
@@ -55,6 +71,47 @@ impl ServerHandler for CircuitGuardedService {
         request: rmcp::model::ReadResourceRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::ReadResourceResponse, ErrorData> {
+        if let Some(target) = events::parse_mcp_events_uri(&request.uri) {
+            let grant = replies_grant(&ctx)?;
+            let host = self.inner.host.clone();
+            let outside = grant.client.clone();
+            let bus = Arc::clone(&self.inner.event_bus);
+            let value = crate::auth::ACTIVE_OUTSIDE_CLIENT
+                .scope(outside, async move {
+                    let _caller = host.caller(&grant).await.map_err(surface_to_mcp)?;
+                    let server = match target {
+                        events::McpEventsSubscriptionTarget::All => None,
+                        events::McpEventsSubscriptionTarget::Server(name) => Some(name),
+                    };
+                    let page = bus.poll(&events::McpEventsQuery {
+                        server,
+                        ..Default::default()
+                    });
+                    let mut page_json = json!(page);
+                    host.redact_untrusted_value(&mut page_json);
+                    let mut raw = SurfaceResult::ok(page_json);
+                    redact_surface_result_client_tokens(&mut raw);
+                    remote_mcp_policy::redact_surface_result_remote_tokens(&mut raw);
+                    match raw {
+                        SurfaceResult::Ok { value, .. } => Ok(value),
+                        SurfaceResult::Error { error } => Err(surface_to_mcp(error)),
+                        SurfaceResult::NeedsHuman { .. } => Err(ErrorData::internal_error(
+                            "mcp events read needs a person",
+                            None,
+                        )),
+                    }
+                })
+                .await?;
+            let mut contents = rmcp::model::ResourceContents::text(value.to_string(), request.uri);
+            if let rmcp::model::ResourceContents::TextResourceContents { mime_type, .. } =
+                &mut contents
+            {
+                *mime_type = Some("application/json".into());
+            }
+            return Ok(rmcp::model::ReadResourceResponse::Complete(
+                rmcp::model::ReadResourceResult::new(vec![contents]),
+            ));
+        }
         let thread = replies_thread(&request.uri)?;
         let grant = replies_grant(&ctx)?;
         let host = self.inner.host.clone();
@@ -94,7 +151,10 @@ impl ServerHandler for CircuitGuardedService {
             .resource_subscriptions
             .iter()
             .flatten()
-            .filter(|uri| goat2_contracts::parse_thread_replies_uri(uri).is_some())
+            .filter(|uri| {
+                goat2_contracts::parse_thread_replies_uri(uri).is_some()
+                    || events::parse_mcp_events_uri(uri).is_some()
+            })
             .take(MAX_REPLY_SUBSCRIPTIONS)
             .cloned()
             .collect();
@@ -123,15 +183,21 @@ impl ServerHandler for CircuitGuardedService {
             .listen_sessions
             .try_acquire(caller.thread_id.as_str().to_owned())?;
         let watch_host = host.clone();
+        let event_bus = Arc::clone(&self.inner.event_bus);
         let mut watches = crate::auth::ACTIVE_OUTSIDE_CLIENT
             .scope(outside.clone(), async move {
                 let mut watches = Vec::with_capacity(uris.len());
                 for uri in uris {
-                    let thread = replies_thread(&uri)?;
-                    let rx = watch_host
-                        .thread_replies_watch(&caller, &thread)
-                        .map_err(|e| surface_to_mcp(*e))?;
-                    watches.push((uri, rx));
+                    if let Some(target) = events::parse_mcp_events_uri(&uri) {
+                        let rx = event_bus.watch_target(target);
+                        watches.push((uri, rx));
+                    } else {
+                        let thread = replies_thread(&uri)?;
+                        let rx = watch_host
+                            .thread_replies_watch(&caller, &thread)
+                            .map_err(|e| surface_to_mcp(*e))?;
+                        watches.push((uri, rx));
+                    }
                 }
                 Ok::<_, ErrorData>(watches)
             })

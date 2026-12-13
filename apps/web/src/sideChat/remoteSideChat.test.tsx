@@ -70,9 +70,9 @@ async function mount(flags: Record<string, boolean>) {
 it("/side <question> on a remote thread starts Side 1 on its machine, opens its tab and asks there", async () => {
   const { transport, parentKey, chats } = await mount({ remoteThreadCommands: true, remoteSideChatFork: true });
   act(() => { chats().newSideChat({ prompt: "what changed?" }); });
-  const start = transport.sent.find((f) => f.type === "start_thread") as Record<string, unknown> & { reqId: string };
+  const start = transport.sent.find((f) => f.type === "create_side_chat") as Record<string, unknown> & { reqId: string };
   // Sent to the thread's machine: the parent by its own id there, and the machine.
-  expect(start).toMatchObject({ kind: "user", title: "Side 1", sideChatOf: "remote-1", machine: { nodeId: "studio-node" } });
+  expect(start).toMatchObject({ type: "create_side_chat", title: "Side 1", threadId: "remote-1", machine: { nodeId: "studio-node" } });
   await act(async () => {
     transport.emit({ type: "command_result", reqId: start.reqId, ok: true, value: { threadId: "side-9" } });
     await Promise.resolve();
@@ -98,7 +98,7 @@ it("/side <question> on a remote thread starts Side 1 on its machine, opens its 
 it("an older host says to update it instead of doing nothing", async () => {
   const { transport, host, chats } = await mount({ remoteThreadCommands: true });
   await act(async () => { chats().newSideChat({ prompt: "x" }); await Promise.resolve(); await Promise.resolve(); });
-  expect(transport.sent.some((f) => f.type === "start_thread")).toBe(false);
+  expect(transport.sent.some((f) => f.type === "create_side_chat" || f.type === "start_thread")).toBe(false);
   expect(host.querySelector("[data-notice]")!.getAttribute("data-notice")).toBe("Update GOAT 2 on this machine to open side chats on mac-studio.");
 });
 

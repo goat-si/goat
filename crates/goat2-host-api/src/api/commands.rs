@@ -30,6 +30,8 @@ pub struct Refusal {
     /// Set only by [Refusal::passing]: a refusal of a passing condition, given before the
     /// request wrote or sent anything, that the command dedupe lets a repeat run again.
     pub passing: bool,
+    /// Optional structured wire details forwarded to `CommandError::details`.
+    pub details: Option<serde_json::Value>,
 }
 
 impl Refusal {
@@ -38,7 +40,13 @@ impl Refusal {
             code,
             message: message.into(),
             passing: false,
+            details: None,
         }
+    }
+
+    pub fn with_details(mut self, details: serde_json::Value) -> Self {
+        self.details = Some(details);
+        self
     }
 
     /// A refusal of a passing condition (the terminal UI holds the thread, a service is
@@ -75,6 +83,8 @@ pub enum Reason {
     /// The thread received another run before settlement.
     StaleRun,
     IdempotencyConflict,
+    /// The caller's optimistic `expectedQueueRevision` does not match the thread's current queue revision.
+    QueueRevisionMismatch,
     NotQueued,
     /// `queued_run.start` on a thread that is not stopped (no Stop hold, or a run active or
     /// starting).
@@ -157,6 +167,7 @@ impl Reason {
             Self::SteerRefused => "steer_refused",
             Self::StaleRun => "stale_run",
             Self::IdempotencyConflict => "idempotency_conflict",
+            Self::QueueRevisionMismatch => "queue_revision_mismatch",
             Self::NotQueued => "not_queued",
             Self::ThreadRunning => "thread_running",
             Self::ResendHeld => "resend_held",
@@ -217,6 +228,7 @@ impl Reason {
             }
             Self::ThreadRunning | Self::ResendHeld => AgentSurfaceErrorCode::FailedPrecondition,
             Self::IdempotencyConflict
+            | Self::QueueRevisionMismatch
             | Self::NotQueued
             | Self::StaleRun
             | Self::NotesChanged
@@ -248,6 +260,7 @@ impl Reason {
         matches!(
             self,
             Self::ChildBudget
+                | Self::QueueRevisionMismatch
                 | Self::PhonesNotRevokedAtNode
                 | Self::SearchBusy
                 | Self::ScheduledTaskBusy

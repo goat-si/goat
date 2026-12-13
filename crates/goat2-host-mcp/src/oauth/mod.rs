@@ -119,6 +119,7 @@ impl McpOAuthBroker {
         data_dir: &std::path::Path,
         settings: Arc<SettingsStore>,
     ) -> Result<Self, goat2_host_secrets::store::StoreError> {
+        crate::mcp::events::global_mcp_event_bus().attach_data_dir(data_dir);
         Ok(Self::new(
             McpOAuthTokenStore::open(data_dir)?,
             settings,

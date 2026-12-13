@@ -262,6 +262,9 @@
       "client:create_scheduled_task": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): creating and permanently deleting a scheduled task stay on the desktop (a phone may only switch one on or off)"
       },
+      "client:create_side_chat": {
+        "mobile": "tracked:#5882"
+      },
       "client:delete_scheduled_task": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): creating and permanently deleting a scheduled task stay on the desktop (a phone may only switch one on or off)"
       },
@@ -284,6 +287,9 @@
       },
       "client:find_in_thread": {
         "mobile": "na: in-thread Cmd+F find bar is a desktop/web surface; mobile uses cross-thread history search"
+      },
+      "client:hold_queue": {
+        "mobile": "tracked:#5882"
       },
       "client:identity_read": {
         "mobile": "na: the host refuses it on a phone socket (phone_frame_policy LocalUiOnly in crates/goat2-host-ws/src/ws/phone.rs): the owner name and this machine's name are set at this computer (first run, Settings)"
@@ -328,6 +334,9 @@
       },
       "client:list_delete_receipts": {
         "mobile": "tracked:baseline"
+      },
+      "client:list_queued": {
+        "mobile": "tracked:#5882"
       },
       "client:list_worktrees": {
         "mobile": "tracked:baseline"
@@ -391,6 +400,9 @@
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",
         "hosted": "na: the macOS permission guide is shown by the packaged desktop app only",
         "mobile": "na: the macOS permission guide is shown by the packaged desktop app only"
+      },
+      "client:pre_compact_fork": {
+        "mobile": "tracked:#5882"
       },
       "client:purge_delete_receipt": {
         "mobile": "tracked:baseline"

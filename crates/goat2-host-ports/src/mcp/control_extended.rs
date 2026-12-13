@@ -21,6 +21,8 @@ pub fn handles(path: &str) -> bool {
             | "bot.update"
             | "mcp_server.list"
             | "mcp_server.status"
+            | "mcp.events"
+            | "workflow.run"
             | "skill.list"
             | "skill.set_enabled"
             | "secret.list"
@@ -136,6 +138,44 @@ pub struct McpServerListArgs {
 pub struct McpServerStatusArgs {
     #[serde(default)]
     pub name: Option<String>,
+}
+
+/// `mcp.events` arguments (cursor-based poll or bounded long-poll).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct McpEventsArgs {
+    #[serde(default)]
+    pub after_seq: Option<u64>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub server: Option<String>,
+    #[serde(default)]
+    pub kinds: Option<Vec<String>>,
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
+}
+
+/// `workflow.run` arguments (H-28 sandboxed dynamic workflow execution).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowRunArgs {
+    pub client_request_id: String,
+    pub interpreter: String,
+    #[serde(default)]
+    pub script_path: Option<String>,
+    #[serde(default)]
+    pub script: Option<String>,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub payload: Option<Value>,
+    #[serde(default)]
+    pub network: Option<String>,
+    #[serde(default)]
+    pub allow_workspace_write: Option<bool>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
 
 /// `skill.list` arguments.
@@ -399,7 +439,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 53] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 54] = [
     SettingSchemaSpec {
         key: "pullRequestWatchPolicy",
         value_type: "object",
@@ -893,6 +933,15 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 53] = [
             "Proactive bot harvesting, channel opt-ins, and briefing schedules are person-only.",
         ),
     },
+    SettingSchemaSpec {
+        key: "allowedModelProviders",
+        value_type: "string[]",
+        description: "Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this host (empty allows all configured providers).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Model provider allowlist policy is person-only."),
+    },
 ];
 
 pub fn find_schema_spec(key: &str) -> Option<&'static SettingSchemaSpec> {
@@ -926,28 +975,5 @@ pub fn validate_schema_keys(keys: &[String]) -> Result<(), SurfaceResult> {
 }
 
 #[cfg(test)]
-mod skill_set_enabled_tests {
-    use super::validate_skill_set_enabled;
-
-    #[test]
-    fn every_registered_built_in_skill_validates_in_built_in_scope() {
-        for name in [
-            "code-mode",
-            "phone-use",
-            "artifacts",
-            "browser",
-            "goat-docs",
-        ] {
-            assert_eq!(
-                validate_skill_set_enabled(name, Some("built_in")),
-                Ok(()),
-                "{name}"
-            );
-        }
-        let err = validate_skill_set_enabled("nope", Some("built_in")).unwrap_err();
-        assert!(
-            err.contains("code-mode") && err.contains("artifacts"),
-            "{err}"
-        );
-    }
-}
+#[path = "control_extended_tests.rs"]
+mod skill_set_enabled_tests;

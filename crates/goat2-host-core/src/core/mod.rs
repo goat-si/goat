@@ -92,12 +92,12 @@ pub use child_plan::{
     check_child_plan_support, check_child_plan_support_now, child_interaction_mode,
 };
 pub(crate) use folder_status::folders_not_responding;
+use goat2_host_ports::core::queue_revision::QueueHoldStore;
 use goat2_host_service::host_process::group_rss_snapshot as read_os_group_rss_snapshot;
 use host_adapters::{HostMemoryLabels, RegistryUsage, SignInValues};
 use host_options::platform_sandbox_probe;
 pub use host_options::{HostOptions, SandboxProbeRunner, StartDispatchHook, StopRequestHook};
 pub use queued_start::QueuedStart;
-use queued_start::{load_held_queues, save_held_queues};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -787,7 +787,7 @@ pub struct Inner {
     pub(crate) dedupe: Mutex<commands::DedupeCache>,
     /// Threads whose queued messages are held by a Stop (persisted to `<dataDir>/held-queues.json`
     /// so queued work does not auto-execute across a host restart).
-    held_queues: Mutex<HashSet<ThreadId>>,
+    held_queues: Mutex<QueueHoldStore>,
     /// Commands that run without the command lock and have not answered yet, by
     /// clientRequestId: a repeat waits for the running one's reply.
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,

@@ -328,6 +328,11 @@ struct State {
     /// Claude's own auto-memory writes per turn, undone with the turn by `rewind_files`
     /// ([crate::auto_memory]).
     auto_memory: crate::auto_memory::Journal,
+    /// Bounded prompt-cache miss telemetry records observed in this session (Claude `2.1.346+`).
+    cache_misses: VecDeque<crate::usage::CacheMissTelemetry>,
+    /// Bounded recent `message_id`s whose cache-miss diagnostic has already been recorded so
+    /// `stream_event(message_start)` + `assistant` snapshots do not double-count.
+    cache_miss_seen_ids: VecDeque<String>,
 }
 
 struct Inner {
@@ -386,6 +391,13 @@ pub struct ClaudeSession {
 }
 
 impl ClaudeSession {
+    /// Prompt-cache miss telemetry records observed in this Claude session (bounded ring buffer,
+    /// deduplicated by non-empty `message_id`).
+    pub fn cache_miss_telemetry(&self) -> Vec<crate::usage::CacheMissTelemetry> {
+        let state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.cache_misses.iter().cloned().collect()
+    }
+
     /// Whether this live Claude process still has background commands, async subagents, live
     /// subagent tasks, or a held wake turn running inside it.
     pub fn has_pending_background_work(&self) -> bool {
@@ -788,6 +800,8 @@ async fn start_session_parts_with_strict(
             prompt_effort: None,
             reported_windows: HashMap::new(),
             auto_memory: crate::auto_memory::Journal::default(),
+            cache_misses: VecDeque::new(),
+            cache_miss_seen_ids: VecDeque::new(),
         }),
         events,
         controls: Mutex::new(HashMap::new()),

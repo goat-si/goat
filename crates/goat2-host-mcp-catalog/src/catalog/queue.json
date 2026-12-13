@@ -1,6 +1,7 @@
 [
   {
     "path": "queue.list",
+    "aliases": ["thread.queue.list"],
     "hostRoutable": true,
     "name": "goat_queue_list",
     "summary": "List queued inputs and queue hold state for a thread",
@@ -64,6 +65,7 @@
   },
   {
     "path": "queue.edit",
+    "aliases": ["thread.queue.edit"],
     "hostRoutable": true,
     "name": "goat_queue_edit",
     "summary": "Edit the text of a queued input",
@@ -80,6 +82,7 @@
         "threadId": { "type": "string" },
         "queuedRunId": { "type": "string", "minLength": 1 },
         "text": { "type": "string", "minLength": 1 },
+        "expectedQueueRevision": { "type": "integer", "minimum": 0 },
         "clientRequestId": { "type": "string" }
       },
       "required": ["queuedRunId", "text"],
@@ -104,6 +107,7 @@
   },
   {
     "path": "queue.cancel",
+    "aliases": ["thread.queue.cancel"],
     "hostRoutable": true,
     "name": "goat_queue_cancel",
     "summary": "Cancel a queued input on a thread",
@@ -118,6 +122,7 @@
         "host": { "type": "string" },
         "threadId": { "type": "string" },
         "queuedRunId": { "type": "string", "minLength": 1 },
+        "expectedQueueRevision": { "type": "integer", "minimum": 0 },
         "clientRequestId": { "type": "string" }
       },
       "required": ["queuedRunId"],
@@ -140,6 +145,7 @@
   },
   {
     "path": "queue.reorder",
+    "aliases": ["thread.queue.reorder"],
     "hostRoutable": true,
     "name": "goat_queue_reorder",
     "summary": "Reorder queued inputs on a thread",
@@ -161,6 +167,7 @@
           "minItems": 1,
           "items": { "type": "string", "minLength": 1 }
         },
+        "expectedQueueRevision": { "type": "integer", "minimum": 0 },
         "clientRequestId": { "type": "string" }
       },
       "required": [],
@@ -198,6 +205,7 @@
       "properties": {
         "host": { "type": "string" },
         "threadId": { "type": "string" },
+        "expectedQueueRevision": { "type": "integer", "minimum": 0 },
         "clientRequestId": { "type": "string" }
       },
       "required": [],
@@ -212,6 +220,48 @@
     "guide": "Release a queue hold on your thread or an owned child thread so pending queued runs start executing. With host, threadId names a thread on that machine: the one this thread launched there, or any thread there whose runtime mode is not above yours (runtime_mode_escalation_denied otherwise); a worker member of the mesh reaches only the threads it launched there (not_authorized). A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read the queue with queue.list and host before trying again.",
     "annotations": {
       "title": "Resume a held thread queue",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "queue.hold",
+    "aliases": ["thread.queue.hold"],
+    "hostRoutable": true,
+    "name": "goat_queue_hold",
+    "summary": "Hold or release a thread input queue with optional queueRevision CAS",
+    "description": "Hold (pause) or release a thread's pending input queue before subsequent queued turns start, optionally guarded by expectedQueueRevision CAS.",
+    "effect": "write",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "queue.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": { "type": "string" },
+        "threadId": { "type": "string" },
+        "held": { "type": "boolean" },
+        "expectedQueueRevision": { "type": "integer", "minimum": 0 },
+        "clientRequestId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Hold the current thread's queue with CAS",
+        "args": {
+          "held": true,
+          "expectedQueueRevision": 5,
+          "clientRequestId": "queue-hold-1"
+        }
+      }
+    ],
+    "guide": "Pause (held: true, default) or resume (held: false) queued follow-up turns on your thread or an owned child thread. Pass expectedQueueRevision from queue.list for optimistic CAS; a mismatch returns queue_revision_mismatch with currentQueueRevision. Reconcile with queue.list.",
+    "annotations": {
+      "title": "Hold or release a thread queue",
       "idempotentHint": true,
       "openWorldHint": false
     }

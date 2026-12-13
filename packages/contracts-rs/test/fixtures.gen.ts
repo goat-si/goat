@@ -1404,6 +1404,15 @@ export const client_frame__create_secret = {
   "value": "fixture-placeholder-not-a-secret"
 } satisfies ClientFrame;
 
+export const client_frame__create_side_chat = {
+  "clientRequestId": "example",
+  "prompt": "Explain the architecture",
+  "reqId": "example",
+  "threadId": "example",
+  "title": "Architecture side chat",
+  "type": "create_side_chat"
+} satisfies ClientFrame;
+
 export const client_frame__delete_bot = {
   "botId": "bot-example",
   "clientRequestId": "example",
@@ -1720,6 +1729,15 @@ export const client_frame__handoff_worktree = {
   "type": "handoff_worktree"
 } satisfies ClientFrame;
 
+export const client_frame__hold_queue = {
+  "clientRequestId": "example",
+  "expectedQueueRevision": 2,
+  "held": true,
+  "reqId": "example",
+  "threadId": "example",
+  "type": "hold_queue"
+} satisfies ClientFrame;
+
 export const client_frame__identity_read = {
   "clientRequestId": "cli-identity-read-1",
   "reqId": "req-identity-read-1",
@@ -1962,6 +1980,13 @@ export const client_frame__list_desktop_apps = {
   "reqId": "r",
   "threadId": "thread-1",
   "type": "list_desktop_apps"
+} satisfies ClientFrame;
+
+export const client_frame__list_queued = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "list_queued"
 } satisfies ClientFrame;
 
 export const client_frame__list_refs = {
@@ -2486,6 +2511,15 @@ export const client_frame__pool_primary_set = {
   "primary": "dev-b",
   "reqId": "r",
   "type": "pool_primary_set"
+} satisfies ClientFrame;
+
+export const client_frame__pre_compact_fork = {
+  "clientRequestId": "example",
+  "force": false,
+  "reqId": "example",
+  "threadId": "example",
+  "title": "Forked checkpoint",
+  "type": "pre_compact_fork"
 } satisfies ClientFrame;
 
 export const client_frame__prepare_acp_registry_agent = {

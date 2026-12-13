@@ -537,6 +537,16 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<crate::ProactiveBotSettings>", optional)]
     pub proactive_bot: crate::ProactiveBotSettings,
+    /// Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this
+    /// host (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::allowed_model_providers::deserialize"
+    )]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    #[schemars(length(max = 128))]
+    pub allowed_model_providers: Vec<String>,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -687,6 +697,7 @@ impl Default for HostSettings {
             remote_live_access: crate::RemoteLiveAccess::default(),
             notifications: crate::HostNotificationSettings::default(),
             proactive_bot: crate::ProactiveBotSettings::default(),
+            allowed_model_providers: Vec::new(),
         }
     }
 }
@@ -826,6 +837,11 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         notifications: crate::HostNotificationSettings,
         #[serde(default)]
         proactive_bot: crate::ProactiveBotSettings,
+        #[serde(
+            default,
+            deserialize_with = "crate::allowed_model_providers::deserialize"
+        )]
+        allowed_model_providers: Vec<String>,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -883,6 +899,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         remote_live_access: f.remote_live_access,
         notifications: f.notifications.normalized(),
         proactive_bot: f.proactive_bot.normalized(),
+        allowed_model_providers: f.allowed_model_providers,
     })
 }
 

@@ -22,7 +22,7 @@ export {
   V1InboxScreen, V1InboxSidebar, v1Notifications, V1ProjectCloneToastCoordinator, V1ThreadRightPanel, V1TooltipProvider,
   V1WorktreeCleanupNotice, V1WorktreeSettingsSection, V1WorktreeTableSection,
 } from "./surfaces.shell.ts";
-import { lazy } from "react";
+import { createElement, lazy, Suspense } from "react";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";
 import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
 // The surfaces barrel: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there), whose
@@ -73,7 +73,6 @@ import {
   collapseCapabilityContextForDraft,
   expandCapabilityChipsForSend,
 } from "./composer/composerCapabilityContext.ts";
-import { ComposerTriggerMenu } from "./composer/ComposerTriggerMenu.tsx";
 import {
   ComposerStashBadge as StashBadge,
   ComposerStashMenu as StashMenu,
@@ -121,7 +120,13 @@ export const expandV1CapabilityChipsForSend: typeof Api.expandV1CapabilityChipsF
 export const collapseV1CapabilityContextForDraft: typeof Api.collapseV1CapabilityContextForDraft =
   collapseCapabilityContextForDraft;
 export const V1ComposerEditor: typeof Api.V1ComposerEditor = ComposerPromptEditor;
-export const V1ComposerTriggerMenu: typeof Api.V1ComposerTriggerMenu = ComposerTriggerMenu;
+const LazyComposerTriggerMenu = lazy(() =>
+  import("./composer/ComposerTriggerMenu.tsx").then((m) => ({ default: m.ComposerTriggerMenu })),
+);
+export const V1ComposerTriggerMenu: typeof Api.V1ComposerTriggerMenu = function V1ComposerTriggerMenu(props) {
+  if (!props.open) return null;
+  return createElement(Suspense, { fallback: null }, createElement(LazyComposerTriggerMenu, props));
+};
 export const V1ComposerStashBadge: typeof Api.V1ComposerStashBadge = StashBadge;
 export const V1ComposerStashMenu: typeof Api.V1ComposerStashMenu = StashMenu;
 export const useV1ThreadComposerState: typeof Api.useV1ThreadComposerState = useThreadComposerState;
@@ -208,22 +213,30 @@ import {
 export const ThreadComputerUseStrip: typeof Api.ThreadComputerUseStrip = ThreadComputerUseStripComp;
 export const hasActiveComputerUseStrip: typeof Api.hasActiveComputerUseStrip = hasActiveComputerUseStripFn;
 
-import { SoftDeletedThreadsShelf as SoftDeletedThreadsShelfComp } from "./sidebar/SoftDeletedThreadsShelf.tsx";
 import {
   notifyDeleteReceiptsChanged as notifyDeleteReceiptsChangedFn,
   showThreadDeletedUndoToast as showThreadDeletedUndoToastFn,
   subscribeDeleteReceiptsChanged as subscribeDeleteReceiptsChangedFn,
 } from "./sidebar/threadDeleteUndoToast.ts";
-export const V1SoftDeletedThreadsShelf: typeof Api.V1SoftDeletedThreadsShelf = SoftDeletedThreadsShelfComp;
+const LazySoftDeletedThreadsShelf = lazy(() =>
+  import("./sidebar/SoftDeletedThreadsShelf.tsx").then((m) => ({ default: m.SoftDeletedThreadsShelf })),
+);
+export const V1SoftDeletedThreadsShelf: typeof Api.V1SoftDeletedThreadsShelf = function V1SoftDeletedThreadsShelf(props) {
+  return createElement(Suspense, { fallback: null }, createElement(LazySoftDeletedThreadsShelf, props));
+};
 export const showThreadDeletedUndoToast: typeof Api.showThreadDeletedUndoToast = showThreadDeletedUndoToastFn;
 export const notifyDeleteReceiptsChanged: typeof Api.notifyDeleteReceiptsChanged = notifyDeleteReceiptsChangedFn;
 export const subscribeDeleteReceiptsChanged: typeof Api.subscribeDeleteReceiptsChanged = subscribeDeleteReceiptsChangedFn;
 
-import { ComposerQueuedMessages as ComposerQueuedMessagesComp } from "./composer/ComposerQueuedMessages.tsx";
 import { ThreadComposerBannerStack as ThreadComposerBannerStackComp } from "./composer/ThreadComposerBannerStack.tsx";
 import { deriveStopAgentsTargetsForChildren as deriveStopAgentsTargetsForChildrenFn, pendingBackgroundWorkHoldsTurn as pendingBackgroundWorkHoldsTurnFn, stopParentBackgroundWork as stopParentBackgroundWorkFn } from "./composer/threadComposerBanners.ts";
 import { cardActiveRun as cardActiveRunFn } from "./timeline/timelineHelpers.tsx";
-export const V1QueuedMessagesBanner: typeof Api.V1QueuedMessagesBanner = ComposerQueuedMessagesComp;
+const LazyComposerQueuedMessages = lazy(() =>
+  import("./composer/ComposerQueuedMessages.tsx").then((m) => ({ default: m.ComposerQueuedMessages })),
+);
+export const V1QueuedMessagesBanner: typeof Api.V1QueuedMessagesBanner = function V1QueuedMessagesBanner(props) {
+  return createElement(Suspense, { fallback: null }, createElement(LazyComposerQueuedMessages, props));
+};
 export const V1ThreadComposerBannerStack: typeof Api.V1ThreadComposerBannerStack = ThreadComposerBannerStackComp;
 export const deriveStopAgentsTargetsForChildren: typeof Api.deriveStopAgentsTargetsForChildren = deriveStopAgentsTargetsForChildrenFn;
 export const pendingBackgroundWorkHoldsTurn: typeof Api.pendingBackgroundWorkHoldsTurn = pendingBackgroundWorkHoldsTurnFn;

@@ -420,6 +420,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<CompactMediaGenRef>(&cfg)?;
         export::<MediaGenerationResult>(&cfg)?;
         export::<MediaModelCapability>(&cfg)?;
+        export::<MediaProviderCircuitState>(&cfg)?;
+        export::<MediaProviderCircuitStatus>(&cfg)?;
         export::<MediaProviderStatus>(&cfg)?;
         export::<MediaProviderPreferenceArgs>(&cfg)?;
         export::<MediaCapabilitiesResponse>(&cfg)?;

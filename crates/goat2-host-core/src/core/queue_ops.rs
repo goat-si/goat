@@ -50,6 +50,7 @@ pub async fn queue_effect(
                 thread_id: card.id.clone(),
                 input_id: args.queued_run_id,
                 text: args.text,
+                expected_queue_revision: args.expected_queue_revision,
             }
         }
         RemoteQueueCall::Cancel(args) => Command::CancelQueued {
@@ -58,6 +59,7 @@ pub async fn queue_effect(
             client_request_id: command_key(args.client_request_id.as_ref(), "mcp_qcancel"),
             thread_id: card.id.clone(),
             input_id: args.queued_run_id,
+            expected_queue_revision: args.expected_queue_revision,
         },
         RemoteQueueCall::Reorder(args) => {
             if let Err(res) = validate_queue_reorder_args(&args) {
@@ -99,13 +101,23 @@ pub async fn queue_effect(
                 client_request_id: command_key(args.client_request_id.as_ref(), "mcp_qreorder"),
                 thread_id: card.id.clone(),
                 input_ids,
+                expected_queue_revision: args.expected_queue_revision,
             }
         }
+        RemoteQueueCall::Hold(args) => Command::HoldQueue {
+            machine: None,
+            req_id: crate::util::new_id("mcp"),
+            client_request_id: command_key(args.client_request_id.as_ref(), "mcp_qhold"),
+            thread_id: card.id.clone(),
+            held: args.held,
+            expected_queue_revision: args.expected_queue_revision,
+        },
         RemoteQueueCall::Resume(args) => Command::ResumeQueue {
             machine: None,
             req_id: crate::util::new_id("mcp"),
             client_request_id: command_key(args.client_request_id.as_ref(), "mcp_qresume"),
             thread_id: card.id.clone(),
+            expected_queue_revision: args.expected_queue_revision,
         },
         RemoteQueueCall::PromoteToSteer(args) => {
             let before = fold();
@@ -141,6 +153,7 @@ pub async fn queue_effect(
                 "queuedRunId": args.queued_run_id,
                 "mode": "steer",
                 "remainingQueued": remaining_queued,
+                "queueRevision": host.queue_revision(&card.id),
             }));
         }
         RemoteQueueCall::Start(args) => {
@@ -150,6 +163,7 @@ pub async fn queue_effect(
                     "threadId": card.id,
                     "queuedRunId": args.queued_run_id,
                     "runId": started.run_id,
+                    "queueRevision": host.queue_revision(&card.id),
                 })),
                 Err(r) => {
                     let e = crate::api::command_error(r.code, r.message);
@@ -165,12 +179,14 @@ pub async fn queue_effect(
 pub fn queue_view(host: &Host, card: &ThreadCard, call: RemoteQueueCall) -> SurfaceResult {
     let fold = host.store().fold(&card.id).unwrap_or_default();
     let held = host.is_queue_held(&card.id);
+    let queue_revision = host.queue_revision(&card.id);
     match call {
         RemoteQueueCall::List(_) => SurfaceResult::ok(json!({
             "threadId": card.id,
             "queuedRuns": fold.queued_inputs,
             "items": fold.queued_inputs,
             "held": held,
+            "queueRevision": queue_revision,
         })),
         RemoteQueueCall::Read(args) => match fold
             .queued_inputs
@@ -182,6 +198,7 @@ pub fn queue_view(host: &Host, card: &ThreadCard, call: RemoteQueueCall) -> Surf
                 "queuedRun": item,
                 "item": item,
                 "held": held,
+                "queueRevision": queue_revision,
             })),
             None => SurfaceResult::err(
                 ErrorCode::NotFound,

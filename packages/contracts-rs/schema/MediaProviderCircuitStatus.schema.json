@@ -1,0 +1,53 @@
+{
+  "$defs": {
+    "MediaProviderCircuitState": {
+      "description": "Runtime circuit breaker state for a BYOK media provider.",
+      "enum": [
+        "closed",
+        "open",
+        "half_open"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Operator-visible circuit breaker health for a BYOK media provider.",
+  "properties": {
+    "failureCount": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "lastErrorCode": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastErrorSummary": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "retryAfterMs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "state": {
+      "$ref": "#/$defs/MediaProviderCircuitState"
+    }
+  },
+  "required": [
+    "state",
+    "failureCount"
+  ],
+  "title": "MediaProviderCircuitStatus",
+  "type": "object"
+}

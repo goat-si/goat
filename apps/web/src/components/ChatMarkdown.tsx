@@ -89,6 +89,7 @@ import {
   type ExpandedImagePreview,
 } from "./chat/ExpandedImagePreview";
 import { ExpandedImageDialog } from "../deferredExpandedImageDialog.ts";
+import { deferredSurface } from "../deferredSurface.ts";
 import { markdownImageGallery } from "./chat/markdownImageGallery";
 import { resolveProtocolRelativeMediaUrl } from "./media/mediaContent";
 import {
@@ -170,20 +171,29 @@ import {
   withExtraPlugins,
   type MarkdownSourceProps,
 } from "./chat/markdownSourceProps";
+import { parseLiveVisualFenceMeta } from "@goat2/client";
 import { MarkdownMermaidCodeBlock } from "./chat/MarkdownMermaidCodeBlock";
-import {
-  LiveVisualFrame,
-  type LiveVisualFixRequest,
-  type LiveVisualFollowUpRequest,
+import type {
+  LiveVisualFixRequest,
+  LiveVisualFollowUpRequest,
 } from "./chat/LiveVisualFrame";
-const LazyChartJsonCard = React.lazy(() =>
-  import("./chat/ChartJsonCard").then((mod) => ({ default: mod.ChartJsonCard })),
-);
 const LazyGenUiCardHost = React.lazy(() =>
   import("../genui/GenUiCardHost.tsx").then((mod) => ({ default: mod.GenUiCardHost })),
 );
-import { parseLiveHtmlFenceMeta } from "./chat/liveVisualShell";
 import { ChatMarkdownVisualScopeContext } from "./chat/chatMarkdownVisualScope";
+
+const DeferredChartJsonCard = deferredSurface<
+  ComponentProps<typeof import("./chat/ChartJsonCard").ChartJsonCard>
+>(
+  () => import("./chat/ChartJsonCard").then((m) => m.ChartJsonCard),
+  { failed: (props) => <>{props.fallback ?? null}</> },
+);
+const DeferredLiveVisualFrame = deferredSurface<
+  ComponentProps<typeof import("./chat/LiveVisualFrame").LiveVisualFrame>
+>(
+  () => import("./chat/LiveVisualFrame").then((m) => m.LiveVisualFrame),
+  { failed: () => null },
+);
 import { MarkdownTable } from "./chat/MarkdownTable";
 import { MarkdownDetails } from "./chat/MarkdownDetails";
 import {
@@ -1651,14 +1661,12 @@ const CHAT_MARKDOWN_COMPONENTS = {
       const isFinal = !isStreaming || closedCodeFence(node, text, codeBlock.code);
       return (
         <RenderErrorBoundary resetKeys={[codeBlock.code, isFinal]} fallback={highlightedCode}>
-          <Suspense fallback={highlightedCode}>
-            <LazyChartJsonCard
-              code={codeBlock.code}
-              isFinal={isFinal}
-              title={fenceTitle ?? undefined}
-              fallback={highlightedCode}
-            />
-          </Suspense>
+          <DeferredChartJsonCard
+            code={codeBlock.code}
+            isFinal={isFinal}
+            title={fenceTitle ?? undefined}
+            fallback={highlightedCode}
+          />
         </RenderErrorBoundary>
       );
     }
@@ -1689,7 +1697,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       );
     }
     if (languageLower === "live-html" && !inline) {
-      const { mode, title, compact } = parseLiveHtmlFenceMeta(fenceMeta);
+      const { mode, title, compact } = parseLiveVisualFenceMeta(fenceMeta);
       const isFinal = !isStreaming || closedCodeFence(node, text, codeBlock.code);
       // Offsets in the whole message, so a split message (streaming) and a whole one give a visual the same id.
       const offset = blockOffset + (node?.position?.start.offset ?? 0);
@@ -1707,7 +1715,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
           resetKeys={[visualId, isFinal]}
           fallback={highlightedCode}
         >
-          <LiveVisualFrame
+          <DeferredLiveVisualFrame
             id={visualId}
             html={codeBlock.code}
             isFinal={isFinal}
@@ -1998,4 +2006,7 @@ function ChatMarkdown({
     </Root>
   );
 }
-export default memo(ChatMarkdown);
+export default Object.assign(memo(ChatMarkdown), {
+  preloadVisuals: (): Promise<void> =>
+    Promise.all([DeferredChartJsonCard.preload(), DeferredLiveVisualFrame.preload()]).then(() => undefined, () => undefined),
+});

@@ -81,6 +81,7 @@ impl Host {
         );
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
         let settings = Arc::new(crate::settings::SettingsStore::open(&opts.data_dir));
+        providers.attach_settings_store(Arc::clone(&settings));
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
         // An agent theme left under review when the host stopped: revert it if its deadline passed,
         // otherwise revert it when it does (no window needs to be open).
@@ -395,7 +396,7 @@ impl Host {
             }
         }
         let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
-        let held_queues = load_held_queues(&opts.data_dir);
+        let held_queues = QueueHoldStore::load(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
             Arc::default();
         let fleet_pen_links = pen_links.clone();

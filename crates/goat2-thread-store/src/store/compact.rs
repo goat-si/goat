@@ -531,14 +531,22 @@ impl Store {
             }
             // G16: a started thread moves to another instance only with nothing in flight.
             LogEvent::ProviderSwitched(e) => {
+                // Pre-compaction context fork (`CheckpointSummary` on a fresh forked thread)
+                // legitimately seeds a same-provider checkpoint handoff before the fork's first run.
+                let pre_compact_fork = e.strategy
+                    == goat2_contracts::HandoffStrategy::CheckpointSummary
+                    && card.forked_from.is_some();
                 // "Started" is the same test thread.changed uses to refuse an instance change: an
                 // input, a run or an engine ref (a native fork starts with one), so exactly one of
                 // the two events can change a thread's instance.
-                if fold.counters.inputs == 0 && fold.counters.runs == 0 && card.engine_ref.is_none()
+                if !pre_compact_fork
+                    && fold.counters.inputs == 0
+                    && fold.counters.runs == 0
+                    && card.engine_ref.is_none()
                 {
                     return invalid("provider.switched: the thread has not started; change the instance with thread.changed".into());
                 }
-                if e.provider_instance_id == card.engine.provider_instance_id {
+                if !pre_compact_fork && e.provider_instance_id == card.engine.provider_instance_id {
                     return invalid(
                         "provider.switched: the thread is already on that instance".into(),
                     );

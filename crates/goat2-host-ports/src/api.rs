@@ -1128,6 +1128,9 @@ pub trait McpHost: Send + Sync + 'static {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// Redact host vault secrets and live approval values from an untrusted JSON value before
+    /// returning it over MCP resource reads (`goat://mcp/events*`, etc.).
+    fn redact_untrusted_value(&self, _value: &mut serde_json::Value) {}
     /// Live shared asset service for persisting generated media blobs under the host's index lock.
     fn asset_service(&self) -> Option<Arc<goat2_host_assets::assets::AssetService>> {
         None

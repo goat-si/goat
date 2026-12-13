@@ -21,6 +21,8 @@ export function QueuedMessages(props: {
   readonly expanded?: boolean | undefined;
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
   readonly remoteLockedReason?: string | null | undefined;
+  readonly queueHeld?: boolean | undefined;
+  readonly queueRevision?: number | undefined;
 }) {
   return <V1QueuedMessagesBanner {...props} />;
 }

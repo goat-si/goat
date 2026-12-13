@@ -512,6 +512,62 @@ pub struct ProviderGateSpec {
     pub handoff_title: String,
 }
 
+/// Deterministic single-call approval target binding `workflow.run`'s security-sensitive fields
+/// (interpreter, script path or inline digest, expected SHA-256, workspace write flag, network
+/// mode, and payload digest) so an approval cannot be reused for a different script or mode.
+pub fn workflow_run_gate_target(args: &crate::mcp::control_extended::WorkflowRunArgs) -> String {
+    let mut h = Sha256::new();
+    let interp = args.interpreter.trim();
+    let net = args.network.as_deref().unwrap_or("deny").trim();
+    let write = args.allow_workspace_write.unwrap_or(false);
+    h.update(b"workflow.run:v1\0");
+    h.update(interp.as_bytes());
+    h.update([0]);
+    if let Some(path) = args.script_path.as_deref() {
+        h.update(b"file\0");
+        h.update(path.as_bytes());
+    } else if let Some(script) = args.script.as_deref() {
+        h.update(b"inline\0");
+        h.update(script.as_bytes());
+    }
+    h.update([0]);
+    if let Some(expected) = args.expected_sha256.as_deref() {
+        h.update(expected.trim().to_ascii_lowercase().as_bytes());
+    }
+    h.update([0, u8::from(write), 0]);
+    h.update(net.as_bytes());
+    h.update([0]);
+    if let Some(payload) = &args.payload {
+        h.update(payload.to_string().as_bytes());
+    }
+    let digest = format!("{:x}", h.finalize());
+    let source_label = if let Some(path) = args.script_path.as_deref() {
+        let safe_name = std::path::Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("script");
+        let safe_short: String = safe_name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .take(32)
+            .collect();
+        format!(
+            "file:{}",
+            if safe_short.is_empty() {
+                "script"
+            } else {
+                safe_short.as_str()
+            }
+        )
+    } else {
+        "inline".to_owned()
+    };
+    format!(
+        "interp={interp};src={source_label};write={write};net={net};digest={}",
+        &digest[..16]
+    )
+}
+
 /// Compute per-action `GatePolicy` fields for provider/settings/machine write tools.
 pub fn gate_policy_spec(
     path: &str,
@@ -597,6 +653,25 @@ pub fn gate_policy_spec(
                 "This needs a person's {settings_write_scope} approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
             ),
         }),
+        "workflow.run" => {
+            let bound = target
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .ok_or("workflow.run requires a bound execution target.")?;
+            let scope = format!("workflow.run:{bound}");
+            Ok(ProviderGateSpec {
+                scope,
+                full_access_bypass: true,
+                allow_session: false,
+                summary: "Allow this agent to run a sandboxed workflow script?".to_owned(),
+                detail: format!(
+                    "The agent wants to execute a sandboxed dynamic workflow script via workflow.run ({bound}). Approve only if you trust this exact script, workspace write mode, and network setting."
+                ),
+                handoff_title: format!(
+                    "Running workflow.run ({bound}) needs a person's explicit single-call approval. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            })
+        }
         _ => {
             if let Some((node_id, label)) = target
                 .and_then(|t| t.strip_prefix("host:"))
@@ -783,5 +858,36 @@ mod tests {
             .expect("script");
         assert!(script.contains("openTab(\"https://accounts.google.com/o/oauth2/auth?a=1&b=2\")"));
         assert!(script.contains("handOff(tab,"));
+    }
+
+    #[test]
+    fn workflow_run_gate_policy_is_disjoint_from_settings_write_and_single_call_only() {
+        let args = crate::mcp::control_extended::WorkflowRunArgs {
+            client_request_id: "wf-gate-1".into(),
+            interpreter: "sh".into(),
+            script_path: Some("scripts/check.sh".into()),
+            script: None,
+            expected_sha256: Some("a".repeat(64)),
+            payload: Some(json!({ "env": "dev" })),
+            network: Some("loopback_only".into()),
+            allow_workspace_write: Some(true),
+            timeout_ms: Some(5000),
+        };
+        let target = workflow_run_gate_target(&args);
+        assert!(target.contains("interp=sh"), "{target}");
+        assert!(target.contains("write=true"), "{target}");
+        assert!(target.contains("net=loopback_only"), "{target}");
+        let spec = gate_policy_spec("workflow.run", Some(&target), "settings.write")
+            .expect("workflow.run gate spec");
+        assert!(spec.scope.starts_with("workflow.run:"), "{}", spec.scope);
+        assert_ne!(spec.scope, "settings.write");
+        assert!(!spec.allow_session, "workflow.run must never allow_session");
+        assert!(
+            spec.summary.to_lowercase().contains("workflow"),
+            "{}",
+            spec.summary
+        );
+        assert!(spec.detail.contains(&target), "{}", spec.detail);
+        assert!(gate_policy_spec("workflow.run", None, "settings.write").is_err());
     }
 }
