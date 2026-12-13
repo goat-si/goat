@@ -27,3 +27,11 @@ it("keeps only the UIKit foreground check on main and invalidates pending starts
   expect(source).toMatch(/didFinish utterance:[^\n]*\n\s*audioQueue\.async/);
   expect(source).toMatch(/didCancel utterance:[^\n]*\n\s*audioQueue\.async/);
 });
+
+it("settles an iOS stop during the foreground check without failing the call or starting late", () => {
+  const source = read("./ios/GoatLiveAudioModule.swift");
+  expect(source).toMatch(/AsyncFunction\("stop"\)[\s\S]*?self\.close\(intentional: true\)/);
+  expect(source).toMatch(/guard self\.owner == id else \{ return \}\s*self\.pendingStart = nil/);
+  expect(source).toMatch(/if intentional \{ pending\?\.resolve\(nil\) \}/);
+  expect(source).toMatch(/else \{ pending\?\.reject\("ERR_LIVE_INTERRUPTED"/);
+});

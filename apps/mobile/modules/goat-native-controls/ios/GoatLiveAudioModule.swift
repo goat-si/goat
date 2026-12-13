@@ -9,6 +9,7 @@ public final class GoatLiveAudioModule: Module {
   private var engine: AVAudioEngine?
   private var playback: LivePlayback?
   private var owner: String?
+  private var pendingStart: Promise?
   private var observers: [NSObjectProtocol] = []
 
   public func definition() -> ModuleDefinition {
@@ -28,7 +29,7 @@ public final class GoatLiveAudioModule: Module {
     }.runOnQueue(self.audioQueue)
 
     AsyncFunction("stop") { (id: String) in
-      if self.owner == id { self.close() }
+      if self.owner == id { self.close(intentional: true) }
     }.runOnQueue(self.audioQueue)
     OnDestroy {
       self.audioQueue.async {
@@ -47,14 +48,13 @@ public final class GoatLiveAudioModule: Module {
     }
     close()
     owner = id
+    pendingStart = promise
     observeInterruptions(id)
     DispatchQueue.main.async {
       let active = UIApplication.shared.applicationState == .active
       self.audioQueue.async {
-        guard self.owner == id else {
-          promise.reject("ERR_LIVE_INTERRUPTED", "Voice start cancelled")
-          return
-        }
+        guard self.owner == id else { return }
+        self.pendingStart = nil
         guard active else {
           self.close()
           promise.reject("ERR_LIVE_AUDIO", "Inactive")
@@ -66,6 +66,7 @@ public final class GoatLiveAudioModule: Module {
   }
 
   private func startCapture(_ id: String) throws {
+    dispatchPrecondition(condition: .onQueue(audioQueue))
     guard AVAudioApplication.shared.recordPermission == .granted else {
       throw LiveAudioError.unavailable
     }
@@ -119,8 +120,15 @@ public final class GoatLiveAudioModule: Module {
     }
   }
 
-  private func close() {
+  private func close(intentional: Bool = false) {
+    dispatchPrecondition(condition: .onQueue(audioQueue))
     owner = nil
+    // Silencing a reply while UIKit checks foreground state is a successful
+    // stop, just like silencing an utterance that is already playing.
+    let pending = pendingStart
+    pendingStart = nil
+    if intentional { pending?.resolve(nil) }
+    else { pending?.reject("ERR_LIVE_INTERRUPTED", "Voice start cancelled") }
     observers.forEach { NotificationCenter.default.removeObserver($0) }
     observers.removeAll()
     engine?.inputNode.removeTap(onBus: 0)
@@ -133,13 +141,17 @@ public final class GoatLiveAudioModule: Module {
 
 private enum LiveAudioError: Error { case unavailable }
 
-private final class LivePlayback: NSObject, AVSpeechSynthesizerDelegate {
-  let synth = AVSpeechSynthesizer()
+// The delegate can be called on arbitrary threads. Only audioQueue touches
+// the synthesizer and completion, including cancellation and delegate delivery.
+private final class LivePlayback: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+  private let synth: AVSpeechSynthesizer
   private let audioQueue: DispatchQueue
   private var completion: Promise?
 
   init(_ text: String, _ locale: String, _ promise: Promise, _ audioQueue: DispatchQueue) {
+    dispatchPrecondition(condition: .onQueue(audioQueue))
     self.audioQueue = audioQueue
+    self.synth = AVSpeechSynthesizer()
     super.init()
     completion = promise
     synth.delegate = self
@@ -149,6 +161,7 @@ private final class LivePlayback: NSObject, AVSpeechSynthesizerDelegate {
   }
 
   func interrupt() {
+    dispatchPrecondition(condition: .onQueue(audioQueue))
     let pending = completion
     completion = nil
     pending?.reject("ERR_LIVE_INTERRUPTED", "Voice playback interrupted")
@@ -160,6 +173,7 @@ private final class LivePlayback: NSObject, AVSpeechSynthesizerDelegate {
   }
 
   private func finish() {
+    dispatchPrecondition(condition: .onQueue(audioQueue))
     let pending = completion
     completion = nil
     pending?.resolve(nil)
