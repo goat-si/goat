@@ -31,6 +31,7 @@ import {
   type GoatBotRouteTo,
 } from "@goat2/client-runtime/goatBot";
 import { goatBotIngestInput } from "@goat2/client-runtime/state/channels";
+import { couldBeBotNoReplyPlaceholderPrefix } from "@goat2/client/bot-notify-dedup";
 import { hasGoat2ConfirmedClientRequestId } from "@goat2/client/thread-confirmation";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import {
@@ -924,7 +925,10 @@ export function useMobileGoatBotSession(
     () =>
       new Map<string, string>(
         visibleTurnItems.flatMap(({ item, sourceThreadId }) =>
-          item.type === "assistant_message" && item.streaming
+          item.type === "assistant_message" &&
+          item.streaming &&
+          item.text.trim().length > 0 &&
+          !couldBeBotNoReplyPlaceholderPrefix(item.text)
             ? [[item.id, sourceThreadId] as const]
             : [],
         ),

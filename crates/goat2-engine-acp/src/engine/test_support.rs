@@ -78,6 +78,7 @@ pub(super) fn test_shared_with(
         program_status_check: None,
         strict_mcp_only_tools: None,
         fork_points: Arc::default(),
+        idle_reclaimed: Arc::default(),
     });
     (shared, rx)
 }

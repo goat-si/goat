@@ -82,7 +82,11 @@ pub(super) async fn thread(
     // `sent` is the client's position: the last line queued for it. `last` is the last line this
     // subscription has seen (sent or dropped), which skips live lines the replay already carried.
     let mut last = sent.seq;
-    let mut streams = Streams::default();
+    let hold_bot_no_reply = host
+        .store()
+        .card(&id)
+        .is_some_and(|card| card.kind == goat2_contracts::ThreadKind::Bot);
+    let mut streams = Streams::new(hold_bot_no_reply);
     streams.load(host.as_ref(), &full, &sub, &id, snapshot);
     send_running(&full, &sub, &id, host.running_items(&id));
     // The agent cursor (P3-K): after the snapshot and in the same burst, the latest snapshot of each
@@ -164,6 +168,7 @@ pub(super) async fn thread(
                     // ending line reached or reaches the client after what was sent).
                     if let Some(item_id) = requested
                         && let Some(stream) = streams.live(host.as_ref(), &id, &item_id)
+                        && !stream.is_holding()
                     {
                         // The whole item, asked for by the client: a burst like a snapshot while
                         // the queue has room; otherwise the subscription resumes once the client
@@ -238,8 +243,7 @@ pub(super) async fn thread(
                         }
                     }
                     Ok(ThreadLive::TextDone { item_id }) => {
-                        streams.flush(host.as_ref(), &tx, &full, &sub, &id);
-                        streams.texts.remove(&item_id);
+                        streams.finish(host.as_ref(), &tx, &full, &sub, &id, &item_id);
                     }
                     Ok(ThreadLive::Reset { reason, .. }) => again = Some(Again::Reset(reason)),
                     Ok(_) => {}
@@ -267,7 +271,11 @@ pub(super) async fn thread(
             tx.wait_drained().await;
             let (new_rx, items) = host.watch_thread(&id);
             rx = new_rx;
-            streams = Streams::default();
+            let hold_bot_no_reply = host
+                .store()
+                .card(&id)
+                .is_some_and(|card| card.kind == goat2_contracts::ThreadKind::Bot);
+            streams = Streams::new(hold_bot_no_reply);
             let (after, forced) = match again {
                 Again::Resume => (Some(sent.clone()), None),
                 Again::Reset(reason) => (None, Some(reason)),

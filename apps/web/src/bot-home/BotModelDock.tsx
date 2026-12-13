@@ -28,6 +28,7 @@ import type { BotRowData } from "../host/store.ts";
 import type { InputModeKnown } from "../host/wire.ts";
 import { useBotModelPolicySupported } from "../host/botModelPolicyCapability.ts";
 import { t, type WebLocale } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useProviderEntries } from "../providers/context.tsx";
 import { openProviders } from "../providers/navigation.ts";
 import { Button, FAINT, INK, MUTED, text } from "../providers/ui.tsx";
@@ -161,7 +162,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
   const resolveHold = (outcome: "resend" | "dropped") => async (): Promise<string | null> => {
     if (refusal?.kind !== "run" || !refusal.requestId || !bot.threadId) return null;
     const r = await client.command({ type: "resolve_request", threadId: bot.threadId, requestId: refusal.requestId, outcome, ...(machine ? { machine } : {}) } as Parameters<HostClient["command"]>[0]);
-    return r.ok ? null : r.error?.message ?? t("botHome.modelDock.error.hostRefused", undefined, locale);
+    return r.ok ? null : (r.error?.message ? localizeHostError(r.error.message, locale) : t("botHome.modelDock.error.hostRefused", undefined, locale));
   };
   const useForReply = async (): Promise<string | null> => {
     if (!chosen || !refusal || supported !== true) return null;
@@ -197,7 +198,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
         args.onOpenBotSettings?.();
         return;
       case "reconnect_machine":
-        if (machine) void run(async () => { const r = await client.openMachine(machine); return r.ok ? null : r.error?.message ?? null; });
+        if (machine) void run(async () => { const r = await client.openMachine(machine); return r.ok ? null : (r.error?.message ? localizeHostError(r.error.message, locale) : null); });
         return;
       case "check_again":
         if (refusal?.kind === "run" && refusal.requestId) void run(resolveHold("resend"));
@@ -208,7 +209,7 @@ export function useBotModelDock(args: BotModelDockArgs): BotModelDockState {
           client.discard(e.clientRequestId);
           client.sendMessage(target, e.text, e.mode, e.attachments, e.contextRecords, e.modelOverride);
         }
-        else if (machine) void run(async () => { const r = await client.openMachine(machine); return r.ok ? null : r.error?.message ?? null; });
+        else if (machine) void run(async () => { const r = await client.openMachine(machine); return r.ok ? null : (r.error?.message ? localizeHostError(r.error.message, locale) : null); });
         return;
       case "use_for_reply":
         void run(useForReply);

@@ -175,3 +175,30 @@ it("keeps the timeline while a send is on its way and the shown thread moves per
   }
 });
 
+it("keeps streamingReplySources and rows quiet while a streaming reply is still a NO_REPLY prefix, and releases on divergence", async () => {
+  const env = EnvironmentId.make("env-nr");
+  harness.environments = [environment(env)];
+  harness.botRef = bot(env);
+  const [input, ack, card] = conversation({ environmentId: "env-nr", threadId: "worker-1" });
+  const meta = { conversationId: "conv-1", originKind: "goat" };
+  const reply = streamed(ack!, "reply", { ...meta, kind: "receipt", inReplyToInputId: "in-1" });
+  const items = [input!, ack!, card!];
+
+  harness.items = [...items, reply("NO")];
+  await render();
+  expect(botText("reply")).toEqual([]);
+  expect(view.session.streamingReplySources.has("reply")).toBe(false);
+  expect(view.session.streamingReplyIds.has("reply")).toBe(false);
+
+  harness.items = [...items, reply("NO_REPLY")];
+  await render();
+  expect(botText("reply")).toEqual([]);
+  expect(view.session.streamingReplySources.has("reply")).toBe(false);
+
+  harness.items = [...items, reply("NO_PROBLEM, checking now")];
+  await render();
+  expect(botText("reply")).toEqual(["NO_PROBLEM, checking now"]);
+  expect(view.session.streamingReplySources.get("reply")).toBe("bot");
+  await botSessions.disposeMobileGoatBotEnvironment(env);
+});
+

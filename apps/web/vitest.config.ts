@@ -100,6 +100,8 @@ export default defineConfig({
       "@betteroffice/pptx",
       "@betteroffice/xlsx",
       "@betteroffice/xlsx/headless",
+      // Office slide text (src/office/slide-text.ts): found mid-run on a cold cache, it reloaded every open browser test.
+      "effect/Function",
     ],
   },
   resolve: { alias: webAlias },

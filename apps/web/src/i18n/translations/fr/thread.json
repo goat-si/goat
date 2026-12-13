@@ -1,6 +1,8 @@
 {
   "thread.agentActivityLoading": "Chargement de l’activité de l’agent…",
   "thread.agentActivityUnavailable": "L’activité de l’agent n’est pas disponible",
+  "thread.breadcrumb.aria": "Fil d’Ariane du fil",
+  "thread.breadcrumb.parentFallback": "Fil parent",
   "thread.cancel": "Annuler",
   "thread.cancelEditing": "Annuler la modification",
   "thread.clearSessionFailed": "Impossible d'effacer la session.",

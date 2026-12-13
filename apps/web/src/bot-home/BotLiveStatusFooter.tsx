@@ -2,7 +2,7 @@
 // Strictly follows D3 pure chat (zero raw tool names, commands, or file paths) and `$dev-design` neutral ink restraint.
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { ContentStreamKind, LogLine, TurnItem } from "../host/wire.ts";
-import { createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
+import { couldBeBotNoReplyPlaceholderPrefix, createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";
 import { BotActiveWorkPill } from "./BotActiveWorkPill.tsx";
 import type { BotActiveWorkItem } from "./botActiveWork.ts";
 import { Face } from "./Face.tsx";
@@ -79,7 +79,7 @@ export function hasStreamedBotAssistantText(
   if (!streaming) return false;
   for (const [id, text] of Object.entries(streaming)) {
     const kind = streamKinds?.[id] ?? "assistant_text";
-    if (kind === "assistant_text" && text.trim().length > 0) return true;
+    if (kind === "assistant_text" && text.trim().length > 0 && !couldBeBotNoReplyPlaceholderPrefix(text)) return true;
   }
   return false;
 }

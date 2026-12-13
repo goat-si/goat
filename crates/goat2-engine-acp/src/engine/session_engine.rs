@@ -721,29 +721,36 @@ impl EngineSession for AcpSession {
 
     /// Part 4 P4-D (v1 ProviderSessionManager.ts:1839: an unload kills background terminals):
     /// work that ends with this process and that the host cannot see. A client terminal whose
-    /// command still runs after its turn (stopping the session disposes it), a wake the agent
-    /// sent that is still buffered here, or a turn this driver still holds open.
+    /// command still runs after its turn (stopping the session disposes it), an in-flight
+    /// MCP-over-ACP call, a wake the agent sent that is still buffered here, a turn start or open
+    /// request, a running subagent, or a turn/outliving command this driver still holds open.
     fn has_pending_background_work(&self) -> bool {
         if self
             .shared
             .terminals
             .as_ref()
             .is_some_and(|terminals| terminals.has_running())
+            || self
+                .shared
+                .mcp_over_acp
+                .get()
+                .is_some_and(|bridge| bridge.has_in_flight())
         {
             return true;
         }
         let mut state = self.shared.state.lock().expect("state");
-        state.turn.is_some()
-            || state.wake.is_some()
-            || state.subagents.has_running()
-            || state.outliving_commands.any_live(
-                std::time::Instant::now(),
-                self.shared.background_command_hold,
-            )
+        state.has_pending_work(
+            std::time::Instant::now(),
+            self.shared.background_command_hold,
+        )
     }
 
     async fn shutdown(&self) {
         self.shared.stop("shutdown".into()).await;
+    }
+
+    async fn shutdown_for_idle_reclaim(&self) {
+        self.shared.stop_for_idle_reclaim().await;
     }
     /// `shared_teardown.rs` `force_stop`: TERM, then KILL within 300 ms, the leader reaped. The wait is
     /// capped (a stuck MCP bridge or terminal dispose keeps running in the background): the thread's actor

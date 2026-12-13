@@ -295,5 +295,25 @@ describe("GOAT Bot timeline hold", () => {
       timeline(held).flatMap((row) => (row.kind === "artifact" ? [row.artifact] : [])),
     ).toEqual([{ artifactId: "art_notes1", title: "Release notes", version: 1 }]);
   });
+
+  it("rebuilds when a streaming reply diverges from a NO_REPLY placeholder prefix, and hides placeholder bubbles", () => {
+    const user = userJson(true);
+    const reply = (text: string, streaming = true) => replyJson("reply", 1, text, streaming);
+    const moved = play([
+      [user, reply("N")],
+      [user, reply("NO")],
+      [user, reply("NO_PROBLEM")],
+      [user, reply("NO_PROBLEM, on it")],
+    ]);
+    // "N" -> "NO" stays held (both hidden placeholder prefixes); "NO" -> "NO_PROBLEM" breaks the hold; further tokens hold.
+    expect(moved).toEqual([true, false, true, false]);
+    const hold = createGoatBotTimelineHold();
+    expect(
+      timeline(hold(projected([user, reply("NO_REPLY")]))).filter((row) => row.kind === "bot"),
+    ).toEqual([]);
+    expect(
+      timeline(hold(projected([user, reply("NO_PROBLEM")]))).filter((row) => row.kind === "bot"),
+    ).toHaveLength(1);
+  });
 });
 

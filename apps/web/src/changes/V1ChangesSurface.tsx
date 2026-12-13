@@ -57,6 +57,7 @@ import {
   type NormalizedChangeStatus,
 } from "./changesFilterStore";
 import { ReviewCommentBatchBar } from "./ReviewCommentBatchBar.tsx";
+import "../motion/microMotion.css";
 
 // v1 RightPanelSurfaceContent.tsx:30: the panel (and its diff workers) loads only when the tab opens.
 const DiffPanel = lazy(() => import("../components/DiffPanel"));
@@ -290,7 +291,7 @@ export function ChangesFilterToolbar({
                     type="button"
                     data-changes-file-jump={file.path}
                     onClick={() => onSelectFile(file.path)}
-                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded border border-border/60 bg-muted/30 px-1.5 py-0.5 font-mono text-[11px] text-foreground hover:border-border hover:bg-muted/70"
+                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded border border-border/60 bg-muted/30 px-1.5 py-0.5 font-mono text-xs text-foreground hover:border-border hover:bg-muted/70"
                   >
                     <span className={`font-semibold ${badge.className}`}>{badge.code}</span>
                     <span className="truncate">{file.path}</span>
@@ -482,14 +483,14 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
   const turnStatusBadge = isLiveTurnDiff ? (
     <span
       data-changes-turn-status="live"
-      className="inline-flex h-5 shrink-0 items-center rounded-md border border-border/70 bg-muted/40 px-1.5 text-[11px] font-medium text-muted-foreground"
+      className="inline-flex h-5 shrink-0 items-center rounded-md border border-border/70 bg-muted/40 px-1.5 text-xs font-medium text-muted-foreground"
     >
       {tr("changes.status.liveUpdating")}
     </span>
   ) : isSealedTurnDiff ? (
     <span
       data-changes-turn-status="sealed"
-      className="inline-flex h-5 shrink-0 items-center rounded-md border border-border/70 bg-muted/40 px-1.5 text-[11px] font-medium text-muted-foreground"
+      className="inline-flex h-5 shrink-0 items-center rounded-md border border-border/70 bg-muted/40 px-1.5 text-xs font-medium text-muted-foreground"
     >
       {tr("changes.status.sealed")}
     </span>
@@ -549,6 +550,7 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
       className="flex min-h-0 flex-1 flex-col"
       data-changes-filter-active={filterActive ? "true" : "false"}
       data-changes-mutation-revision={revision ?? ""}
+      data-goat-view-enter=""
     >
       <span className="sr-only" aria-live="polite" data-changes-sealed-live-region="">
         {sealedAnnouncement}
@@ -577,7 +579,30 @@ export function V1ChangesSurface({ threadId, cwd, visible }: { threadId: string;
       />
       <div className="flex min-h-0 flex-1 flex-col">
         <TimelineThreadContext.Provider value={threadId}>
-          <Suspense fallback={null}>
+          <Suspense
+            fallback={
+              <div
+                role="status"
+                aria-busy="true"
+                data-changes-loading-skeleton=""
+                className="flex flex-1 flex-col gap-3 p-3"
+              >
+                <span className="sr-only">{tr("changes.panel.loadingChanges")}</span>
+                <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="goat2-skeleton-bar h-6 w-40 rounded-md" />
+                    <span className="goat2-skeleton-bar h-6 w-24 rounded-md" />
+                  </div>
+                  <div className="flex flex-col gap-2 rounded-lg border border-border/60 p-3">
+                    <span className="goat2-skeleton-bar h-3.5 w-48" />
+                    <span className="goat2-skeleton-bar h-3 w-full" />
+                    <span className="goat2-skeleton-bar h-3 w-5/6" />
+                    <span className="goat2-skeleton-bar h-3 w-2/3" />
+                  </div>
+                </div>
+              </div>
+            }
+          >
             <DiffPanel
               key={threadKey}
               mode="embedded"

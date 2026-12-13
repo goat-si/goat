@@ -38,14 +38,47 @@ impl Shared {
     }
 
     pub(super) async fn stop(&self, reason: String) {
-        self.closing.store(true, Ordering::SeqCst);
-        if self.stopping.swap(true, Ordering::SeqCst) {
+        self.stop_inner(reason, false).await;
+    }
+
+    /// Planned idle engine reclaim shutdown: claims teardown ownership first, verifies zero
+    /// interrupted work (and zero expired unreported outliving commands) all the way through
+    /// `child.shutdown()` and `on_exit`, and only then records `(provider_instance_key, session_id)`
+    /// in [Shared::idle_reclaimed]. Any concurrent crash, non-idle stop, or budget-timeout drop
+    /// leaves no planned idle-reclaim marker behind.
+    pub(super) async fn stop_for_idle_reclaim(&self) {
+        self.stop_inner("idle".into(), true).await;
+    }
+
+    async fn stop_inner(&self, reason: String, planned_idle: bool) {
+        if self
+            .stopping
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            self.closing.store(true, Ordering::SeqCst);
             self.wait_teardown().await;
+            if !planned_idle && let Some(session_id) = self.session_id.get() {
+                self.idle_reclaimed
+                    .remove(&self.provider_instance_key, session_id);
+            }
             return;
         }
+        let was_closing = self.closing.swap(true, Ordering::SeqCst);
+        let terminals_running = self
+            .terminals
+            .as_ref()
+            .is_some_and(|terminals| terminals.has_running());
+        let mcp_in_flight = self
+            .mcp_over_acp
+            .get()
+            .is_some_and(|bridge| bridge.has_in_flight());
         // Take the child BEFORE signalling shutdown_tx so the connection exit task cannot grab
         // the `child` mutex and wait 2 s on `wait_stderr_closed` during an explicit stop.
         let child = self.child.lock().await.take();
+        // Require the child process group to still be alive before teardown so a crash right
+        // before `stop_for_idle_reclaim` claimed `stopping` cannot record a planned-reclaim marker.
+        let child_alive_before_stop = child.as_ref().is_none_or(|c| c.group_alive());
         if let Some(bridge) = self.mcp_over_acp.get() {
             bridge.dispose().await;
         }
@@ -72,7 +105,14 @@ impl Shared {
                 }
             }
         }
-        self.on_exit(reason);
+        self.on_exit_inner(
+            reason,
+            planned_idle
+                && !was_closing
+                && !terminals_running
+                && !mcp_in_flight
+                && child_alive_before_stop,
+        );
         self.teardown_done.send_replace(true);
     }
 
@@ -83,6 +123,10 @@ impl Shared {
         self.closing.store(true, Ordering::SeqCst);
         if self.stopping.swap(true, Ordering::SeqCst) {
             self.wait_teardown().await;
+            if let Some(session_id) = self.session_id.get() {
+                self.idle_reclaimed
+                    .remove(&self.provider_instance_key, session_id);
+            }
             return;
         }
         let child = self.child.lock().await.take();
@@ -112,6 +156,10 @@ impl Shared {
 
     /// The process or connection ended: fail an open turn, then `Exited` once.
     pub(super) fn on_exit(&self, reason: String) {
+        self.on_exit_inner(reason, false);
+    }
+
+    fn on_exit_inner(&self, reason: String, allow_idle_reclaim_marker: bool) {
         let _gate = self.wake_gate.lock().expect("wake gate");
         if self.exited.swap(true, Ordering::SeqCst) {
             return;
@@ -124,9 +172,12 @@ impl Shared {
             tokio::spawn(async move { terminals.dispose_all().await });
         }
         let mut out = Vec::new();
-        {
+        let clean_idle_reclaim = {
             let mut guard = self.state.lock().expect("state");
             let state = &mut *guard;
+            let clean_idle = allow_idle_reclaim_marker
+                && !state.has_pending_work(std::time::Instant::now(), self.background_command_hold)
+                && !state.outliving_commands.had_expired();
             if let Some(wake) = state.wake.take().filter(|wake| wake.offered) {
                 out.push(EngineEvent::ContinuationWithdrawn { key: wake.key });
             }
@@ -176,11 +227,19 @@ impl Shared {
                 out.push(EngineEvent::TurnFinished { turn_id, outcome });
             }
             self.cancel_pending(state, &mut out);
-        }
+            clean_idle
+        };
         for event in out {
             emit(self, event);
         }
         if let Some(session) = self.session_id.get() {
+            if clean_idle_reclaim {
+                self.idle_reclaimed
+                    .record(&self.provider_instance_key, session);
+            } else {
+                self.idle_reclaimed
+                    .remove(&self.provider_instance_key, session);
+            }
             self.flavor.release_runtime(session);
         }
         emit(self, EngineEvent::Exited { reason });

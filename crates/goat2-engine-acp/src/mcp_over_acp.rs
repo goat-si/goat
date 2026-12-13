@@ -87,6 +87,12 @@ impl McpOverAcp {
         self.stop.send_modify(|n| *n += 1);
     }
 
+    /// True while at least one MCP-over-ACP request or notification currently holds an in-flight
+    /// permit on this bridge.
+    pub fn has_in_flight(&self) -> bool {
+        !self.disposed.load(Ordering::SeqCst) && self.in_flight.available_permits() < MAX_IN_FLIGHT
+    }
+
     fn connection(&self, params: &Value) -> Result<Arc<Connection>, String> {
         if self.disposed.load(Ordering::SeqCst) {
             return Err(Self::unknown(params));
@@ -555,6 +561,7 @@ mod tests {
             .message(&json!({"connectionId": id, "method": "initialize", "params": {}}))
             .await
             .unwrap();
+        assert!(!bridge.has_in_flight());
         let call = {
             let bridge = Arc::clone(&bridge);
             tokio::spawn(async move {
@@ -567,10 +574,12 @@ mod tests {
         for _ in 0..8 {
             tokio::task::yield_now().await;
         }
+        assert!(bridge.has_in_flight());
         // Virtual time from here: the DELETE of the never-answering endpoint waits out its timeout.
         tokio::time::pause();
         let started = tokio::time::Instant::now();
         bridge.dispose().await;
+        assert!(!bridge.has_in_flight());
         assert!(
             started.elapsed() >= DISCONNECT_TIMEOUT,
             "dispose did not wait for the session's DELETE"

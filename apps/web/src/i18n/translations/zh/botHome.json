@@ -236,5 +236,10 @@
   "botHome.work.noProgress": "无进展 · {duration}",
   "botHome.work.queued": "排队中",
   "botHome.work.waitingReset": "等待用量重置",
-  "botHome.work.waitingResetUntil": "等待用量重置 · {time} 恢复"
+  "botHome.work.waitingResetUntil": "等待用量重置 · {time} 恢复",
+  "botHome.worker.stepsOne": "{count} 步",
+  "botHome.worker.stepsOther": "{count} 步",
+  "botHome.worker.stoppedAfter": "{elapsed} 后已停止",
+  "botHome.worker.workedFor": "工作了 {elapsed}",
+  "botHome.worker.workingFor": "已工作 {elapsed}"
 }

@@ -116,6 +116,10 @@ pub enum FakeCall {
     Shutdown {
         thread_id: ThreadId,
     },
+    /// `EngineSession::shutdown_for_idle_reclaim`; a `Shutdown` follows.
+    IdleReclaimShutdown {
+        thread_id: ThreadId,
+    },
     /// `EngineSession::force_shutdown` (`thread.force_stop`); a `Shutdown` follows.
     ForceShutdown {
         thread_id: ThreadId,

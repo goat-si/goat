@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
 import type { LogLine, TurnItem } from "../host/wire.ts";
-import { botDeliveredResultAt, deriveBotLiveStatus, hasActiveBotTool } from "./BotLiveStatusFooter.tsx";
+import { botDeliveredResultAt, deriveBotLiveStatus, hasActiveBotTool, hasStreamedBotAssistantText } from "./BotLiveStatusFooter.tsx";
 
 const at = (s: number) => new Date(Date.parse("2026-12-06T00:22:00.000Z") + s * 1000).toISOString();
 const started = (seq: number, runId: string): LogLine => makeLine(seq, at(seq), { type: "run.started", runId, inputIds: ["i-" + runId], generation: 1, engineRef: null });
@@ -59,5 +59,13 @@ describe("post-result footer", () => {
     expect(hasActiveBotTool({ send: running.send }, at(3))).toBe(false);
     expect(hasActiveBotTool(running, at(3))).toBe(true);
     expect(hasActiveBotTool({ send: running.send })).toBe(true);
+  });
+
+  it("does not treat a streaming NO_REPLY placeholder prefix as streamed assistant text", () => {
+    expect(hasStreamedBotAssistantText({ a1: "NO" })).toBe(false);
+    expect(hasStreamedBotAssistantText({ a1: "NO_REPLY" })).toBe(false);
+    expect(hasStreamedBotAssistantText({ a1: "  \nNo response." })).toBe(false);
+    expect(hasStreamedBotAssistantText({ a1: "NO_PROBLEM!" })).toBe(true);
+    expect(hasStreamedBotAssistantText({ a1: "NO_REPLY: actually" })).toBe(true);
   });
 });

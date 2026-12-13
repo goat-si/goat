@@ -333,7 +333,7 @@ export function UsageDailyChart({
           })}
         </div>
         {peak > 0 ? (
-          <span className="text-[11px] text-muted-foreground tabular-nums">
+          <span className="text-xs text-muted-foreground tabular-nums">
             {formatValue(peak)}
           </span>
         ) : null}
@@ -342,7 +342,7 @@ export function UsageDailyChart({
       <div className="flex items-stretch gap-2.5">
         <div
           aria-hidden
-          className="relative h-[200px] w-12 shrink-0 select-none text-right text-[11px] text-muted-foreground tabular-nums"
+          className="relative h-[200px] w-14 shrink-0 select-none text-right text-xs text-muted-foreground tabular-nums"
         >
           {scale.ticks.map((tick) => {
             const bottomPct = scale.max > 0 ? (tick / scale.max) * 100 : 0;
@@ -539,7 +539,7 @@ export function UsageDailyChart({
       <div
         aria-hidden
         className={cn(
-          "flex pl-14.5 text-[11px] text-muted-foreground tabular-nums",
+          "flex pl-16.5 text-xs text-muted-foreground tabular-nums",
           isLine ? "gap-0" : "gap-1.5",
         )}
       >

@@ -58,7 +58,7 @@ function DecommissionPillTag({ record }: { readonly record: MachineDecommissionR
             role="status"
             data-decommission-pill={record?.state}
             style={{
-              ...text(11, 14, pill.key === "fleet.decommission.pill.failed" ? "var(--signal-danger, var(--goat2-danger, #D83A3A))" : MUTED, 500),
+              ...text(12, 16, pill.key === "fleet.decommission.pill.failed" ? "var(--signal-danger, var(--goat2-danger, #D83A3A))" : MUTED, 500),
               borderRadius: 6,
               boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
               // Shrinks before the machine's name does; the tooltip shows the whole line.

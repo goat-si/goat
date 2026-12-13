@@ -9,6 +9,7 @@ import {
   type V1InboxFilter,
 } from "../surfaces.ts";
 import * as P from "../paper/parts.tsx";
+import "../motion/microMotion.css";
 
 export interface InboxModeProps {
   readonly top: ReactNode;
@@ -79,6 +80,7 @@ export function InboxMode({
       main={
         <V1Boundary
           data-inbox-main=""
+          data-goat-view-enter=""
           style={{
             display: "flex",
             flex: 1,

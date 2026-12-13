@@ -143,8 +143,8 @@
   border: 1px solid var(--goat2-border, #ECECEC);
   border-radius: 4px;
   color: var(--goat2-muted, #5D5D5D);
-  font-size: 11px;
-  line-height: 14px;
+  font-size: 12px;
+  line-height: 16px;
   margin-left: auto;
   padding: 0 4px;
 }
@@ -275,7 +275,7 @@
   display: inline-flex;
   font: inherit;
   font-family: var(--font-sans);
-  font-size: 11px;
+  font-size: 12px;
   gap: 4px;
   height: 24px;
   line-height: 14px;
@@ -1208,9 +1208,9 @@ button.bh-group-row:focus-visible,
   border-radius: 999px;
   color: var(--goat2-ink, #0D0D0D);
   display: inline-flex;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  height: 16px;
+  height: 18px;
   justify-content: center;
   line-height: 14px;
   margin-left: 5px;
@@ -1248,8 +1248,8 @@ button.bh-group-row:focus-visible,
 }
 .bh-inspector-hero-edit-pill {
   color: var(--goat2-muted, #5D5D5D);
-  font-size: 11px;
-  line-height: 14px;
+  font-size: 12px;
+  line-height: 16px;
   opacity: 0;
   transition: opacity 120ms ease;
 }
@@ -1364,9 +1364,9 @@ button.bh-group-row:focus-visible,
   color: var(--goat2-muted, #5D5D5D);
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
-  line-height: 14px;
+  line-height: 16px;
   padding: 3px 8px;
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
@@ -1461,8 +1461,8 @@ button.bh-group-row:focus-visible,
 }
 .bh-face-ai-hint {
   color: var(--goat2-muted, #5D5D5D);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: 12px;
+  line-height: 16px;
 }
 .bh-button[data-variant="primary"] {
   background: var(--goat2-ink, #0D0D0D);
@@ -1536,7 +1536,7 @@ button.bh-group-row:focus-visible,
 }
 .bh-face-upload-drop:hover { background: var(--goat2-surface-muted, #F3F3F3); }
 .bh-face-upload-title { font-size: 13px; font-weight: 500; line-height: 18px; }
-.bh-face-upload-sub { color: var(--goat2-muted, #5D5D5D); font-size: 11px; line-height: 15px; }
+.bh-face-upload-sub { color: var(--goat2-muted, #5D5D5D); font-size: 12px; line-height: 16px; }
 .bh-face-picker-error {
   color: var(--signal-danger-text, var(--goat2-danger, #D83A3A));
   font-size: 12px;

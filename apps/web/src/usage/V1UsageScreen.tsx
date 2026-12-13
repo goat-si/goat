@@ -5,6 +5,8 @@ import "../i18n/groups/devices.ts";
 import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
 import { raise } from "../lib/raise.ts";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
+import "../motion/microMotion.css";
 import { useUsageScope } from "./usageScopeContext.tsx";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageModelPriceOverride, UsageProviderKind } from "@goat2/contracts";
@@ -465,80 +467,86 @@ export function V1UsageScreen({
           {refreshError ? (
             <div
               role="alert"
-              className="rounded-lg border border-destructive/30 bg-destructive/8 px-4 py-2.5 text-xs text-destructive-foreground"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/8 px-4 py-2.5 text-xs text-destructive-foreground"
             >
-              {refreshError}
+              <span>{localizeHostError(refreshError)}</span>
+              <Button size="xs" variant="outline" disabled={refreshing} onClick={() => void handleRefresh()}>
+                {t("usage.fleet.retry")}
+              </Button>
             </div>
           ) : null}
 
           {tab === "remaining" ? (
-            isFleetAllMachines && usageScope.fleetView ? (
-              <AccountQuotaDistribution
-                fleetView={usageScope.fleetView}
-                providersRefused={providersRefused}
-                hasActiveFilter={hasActiveFilter}
-                now={now}
-                timestampFormat={timestampFormat}
-                refreshing={refreshing}
-                onRefresh={() => void handleRefresh()}
-                onClearProviderFilters={handleClearProviderFilters}
-                onSelectMachine={(nodeId) => usageScope.onSelectMachine(nodeId)}
-                onOpenProviderSettings={onOpenProviderSettings}
-              />
-            ) : selectedMachine && !selectedMachine.online && usageScope ? (
-              <div className="flex flex-col gap-4">
-                <div
-                  role="status"
-                  data-usage-machine-offline={selectedMachine.nodeId}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/30 px-4 py-5 text-sm text-muted-foreground"
-                >
-                  <span>{t("usage.fleet.machineOfflineDetail", { machine: selectedMachine.name })}</span>
-                  <div className="flex items-center gap-2">
-                    <Button size="xs" variant="outline" onClick={() => usageScope.onSelectMachine(null)}>
-                      {t("usage.fleet.returnAllMachines")}
-                    </Button>
-                    {onOpenProviderSettings ? (
-                      <Button size="xs" variant="outline" onClick={() => onOpenProviderSettings()}>
-                        {t("usage.sidebar.configureProviders")}
+            <div key="remaining" data-usage-tab-panel="remaining" data-goat-view-enter="" className="flex flex-col gap-6">
+              {isFleetAllMachines && usageScope.fleetView ? (
+                <AccountQuotaDistribution
+                  fleetView={usageScope.fleetView}
+                  providersRefused={providersRefused}
+                  hasActiveFilter={hasActiveFilter}
+                  now={now}
+                  timestampFormat={timestampFormat}
+                  refreshing={refreshing}
+                  onRefresh={() => void handleRefresh()}
+                  onClearProviderFilters={handleClearProviderFilters}
+                  onSelectMachine={(nodeId) => usageScope.onSelectMachine(nodeId)}
+                  onOpenProviderSettings={onOpenProviderSettings}
+                />
+              ) : selectedMachine && !selectedMachine.online && usageScope ? (
+                <div className="flex flex-col gap-4">
+                  <div
+                    role="status"
+                    data-usage-machine-offline={selectedMachine.nodeId}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/30 px-4 py-5 text-sm text-muted-foreground"
+                  >
+                    <span>{t("usage.fleet.machineOfflineDetail", { machine: selectedMachine.name })}</span>
+                    <div className="flex items-center gap-2">
+                      <Button size="xs" variant="outline" onClick={() => usageScope.onSelectMachine(null)}>
+                        {t("usage.fleet.returnAllMachines")}
                       </Button>
-                    ) : null}
+                      {onOpenProviderSettings ? (
+                        <Button size="xs" variant="outline" onClick={() => onOpenProviderSettings()}>
+                          {t("usage.sidebar.configureProviders")}
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
+                  {/* P3-2: the host's fleet usage feed keeps an offline machine's last readings; each shows its age. */}
+                  {quotaView.sections.length > 0 ? (
+                    <RemainingView
+                      entries={entries}
+                      providersRefused={providersRefused}
+                      quotaView={quotaView}
+                      hasActiveFilter={hasActiveFilter}
+                      now={now}
+                      timestampFormat={timestampFormat}
+                      refreshing={refreshing}
+                      onRefresh={() => void handleRefresh()}
+                      onClearProviderFilters={handleClearProviderFilters}
+                      onOpenProviderSettings={onOpenProviderSettings}
+                    />
+                  ) : null}
                 </div>
-                {/* P3-2: the host's fleet usage feed keeps an offline machine's last readings; each shows its age. */}
-                {quotaView.sections.length > 0 ? (
-                  <RemainingView
-                    entries={entries}
-                    providersRefused={providersRefused}
-                    quotaView={quotaView}
-                    hasActiveFilter={hasActiveFilter}
-                    now={now}
-                    timestampFormat={timestampFormat}
-                    refreshing={refreshing}
-                    onRefresh={() => void handleRefresh()}
-                    onClearProviderFilters={handleClearProviderFilters}
-                    onOpenProviderSettings={onOpenProviderSettings}
-                  />
-                ) : null}
-              </div>
-            ) : (
-              <RemainingView
-                entries={entries}
-                providersRefused={providersRefused}
-                quotaView={quotaView}
-                hasActiveFilter={hasActiveFilter}
-                now={now}
-                timestampFormat={timestampFormat}
-                refreshing={refreshing}
-                onRefresh={() => void handleRefresh()}
-                onClearProviderFilters={handleClearProviderFilters}
-                onOpenProviderSettings={onOpenProviderSettings}
-              />
-            )
+              ) : (
+                <RemainingView
+                  entries={entries}
+                  providersRefused={providersRefused}
+                  quotaView={quotaView}
+                  hasActiveFilter={hasActiveFilter}
+                  now={now}
+                  timestampFormat={timestampFormat}
+                  refreshing={refreshing}
+                  onRefresh={() => void handleRefresh()}
+                  onClearProviderFilters={handleClearProviderFilters}
+                  onOpenProviderSettings={onOpenProviderSettings}
+                />
+              )}
+            </div>
           ) : selectedRemote !== null && usageScope && !remoteReporting ? (
             <div
               role="status"
               data-usage-remote-tokens-notice={selectedRemote.nodeId}
               data-usage-remote-ledger-status={remoteEntry?.status ?? scoped?.status ?? "unsupported"}
+              data-goat-view-enter=""
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/30 px-4 py-5 text-sm text-muted-foreground"
             >
               <span>
@@ -564,42 +572,72 @@ export function V1UsageScreen({
               </div>
             </div>
           ) : breakdown === null ? (
-            <div role="status" data-usage-ledger-status={tokenStatus} className="py-6 text-sm text-muted-foreground">
-              {tokenStatus === "unavailable" ? t("usage.tokens.unavailable") : t("usage.tokens.reading")}
-            </div>
-          ) : (
-            <>
-            {activeLedgerUnavailable ? (
-              // The last history answer stays on screen, marked as no longer current (v1 state/usage.ts:73-80, :218-246).
-              <div role="status" data-usage-ledger-status="unavailable" className="text-xs text-muted-foreground">
-                {t("usage.tokens.unavailable")}
+            tokenStatus === "unavailable" ? (
+              <div
+                role="alert"
+                data-usage-ledger-status="unavailable"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/30 px-4 py-4 text-sm text-muted-foreground"
+              >
+                <span>{t("usage.tokens.unavailable")}</span>
+                <Button size="xs" variant="outline" disabled={refreshing} onClick={() => void handleRefresh()}>
+                  {t("usage.fleet.retry")}
+                </Button>
               </div>
-            ) : null}
-            <TokensCostView
-              breakdown={breakdown}
-              metric={tokensMetric}
-              onMetricChange={handleTokensMetricChange}
-              range={range}
-              onRangeChange={setRange}
-              chartSeries={chartSeries}
-              hourlySeries={hourlySeries}
-              heatmap={heatmap}
-              chartKind={chartKind}
-              longRangeView={longRangeView}
-              onChartViewChange={handleChartViewChange}
-              machineBreakdown={machineBreakdown}
-              ledgerGeneratedAt={activeLedger?.generatedAt ?? null}
-              timestampFormat={timestampFormat}
-              timeZone={fixedNow !== undefined ? "UTC" : timeZone}
-              hiddenProviders={effectiveHiddenProviders}
-              onClearProviderFilters={handleClearProviderFilters}
-              priceOverrides={priceOverrides}
-              onSaveOverride={handleSaveOverride}
-              onDeleteOverride={handleDeleteOverride}
-              onResetOverrides={handleResetOverrides}
-              onOpenThread={onOpenThread}
-            />
-            </>
+            ) : (
+              <div
+                role="status"
+                aria-busy="true"
+                data-usage-ledger-status={tokenStatus}
+                data-usage-tokens-skeleton=""
+                className="flex flex-col gap-5 py-2"
+              >
+                <span className="sr-only">{t("usage.tokens.reading")}</span>
+                <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-5">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="goat2-skeleton-bar h-7 w-44 rounded-lg" />
+                    <span className="goat2-skeleton-bar h-7 w-28 rounded-lg" />
+                  </div>
+                  <div className="flex flex-col gap-2">
+                    <span className="goat2-skeleton-bar h-9 w-40" />
+                    <span className="goat2-skeleton-bar h-3.5 w-52" />
+                  </div>
+                  <span className="goat2-skeleton-bar h-44 w-full rounded-xl" />
+                </div>
+              </div>
+            )
+          ) : (
+            <div key="tokens" data-usage-tab-panel="tokens" data-goat-view-enter="" className="flex flex-col gap-6">
+              {activeLedgerUnavailable ? (
+                // The last history answer stays on screen, marked as no longer current (v1 state/usage.ts:73-80, :218-246).
+                <div role="status" data-usage-ledger-status="unavailable" className="text-xs text-muted-foreground">
+                  {t("usage.tokens.unavailable")}
+                </div>
+              ) : null}
+              <TokensCostView
+                breakdown={breakdown}
+                metric={tokensMetric}
+                onMetricChange={handleTokensMetricChange}
+                range={range}
+                onRangeChange={setRange}
+                chartSeries={chartSeries}
+                hourlySeries={hourlySeries}
+                heatmap={heatmap}
+                chartKind={chartKind}
+                longRangeView={longRangeView}
+                onChartViewChange={handleChartViewChange}
+                machineBreakdown={machineBreakdown}
+                ledgerGeneratedAt={activeLedger?.generatedAt ?? null}
+                timestampFormat={timestampFormat}
+                timeZone={fixedNow !== undefined ? "UTC" : timeZone}
+                hiddenProviders={effectiveHiddenProviders}
+                onClearProviderFilters={handleClearProviderFilters}
+                priceOverrides={priceOverrides}
+                onSaveOverride={handleSaveOverride}
+                onDeleteOverride={handleDeleteOverride}
+                onResetOverrides={handleResetOverrides}
+                onOpenThread={onOpenThread}
+              />
+            </div>
           )}
         </WorkspacePageContainer>
       </main>

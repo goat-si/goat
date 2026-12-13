@@ -11,7 +11,9 @@ import { fleetMachineState } from "../fleet/machineState.ts";
 import { ChevronRightIcon, ComputerChromeIcon, ServerChromeIcon } from "./BotChromeChips.tsx";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { overviewConnection, type OverviewConnection } from "./taskListState.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import "./botHome.css";
+import "../motion/microMotion.css";
 
 /** Settings > Machines (settings/MachinesSettingsPage.tsx SETTINGS_MACHINES_PATH), kept here so App does not load that page. */
 export const BOT_HOME_MACHINES_SETTINGS_PATH = "/settings/machines";
@@ -96,7 +98,7 @@ function orderedRows(snapshot: FleetSnapshot): ComputerRow[] {
 
 function ComputersSkeleton({ label }: { readonly label: string }) {
   return (
-    <div className="bh-group-card" data-computers-loading="" role="status" aria-label={label} aria-busy="true">
+    <div className="bh-group-card" data-computers-loading="" data-goat-skeleton-delay="" role="status" aria-label={label} aria-busy="true">
       {[0, 1].map((i) => (
         <div key={i} aria-hidden="true" className="bh-group-row" data-divider={i > 0 ? "true" : undefined} style={{ minHeight: 40 }}>
           <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", borderRadius: 999, height: 8, width: 8 }} />
@@ -138,7 +140,7 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
     body =
       unavailable !== null ? (
         <div className="bh-group-card">
-          <div data-computers-unavailable="" role="status" className="bh-group-empty">{fillCopy(copy.computersUnavailable, { reason: unavailable })}</div>
+          <div data-computers-unavailable="" role="status" className="bh-group-empty">{fillCopy(copy.computersUnavailable, { reason: localizeHostError(unavailable) })}</div>
         </div>
       ) : connection === "offline" ? (
         <div className="bh-group-card">
@@ -156,7 +158,7 @@ export function BotOverviewComputers({ snapshot, unavailable, connection, onMana
       <div className="bh-group-card">
         {connection === "offline" ? <div data-computers-offline="" role="status" className="bh-group-status-bar">{copy.computersOfflineSaved}</div> : null}
         {unavailable !== null ? (
-          <div data-computers-unavailable="" role="status" className="bh-group-status-bar">{fillCopy(copy.computersUnavailable, { reason: unavailable })}</div>
+          <div data-computers-unavailable="" role="status" className="bh-group-status-bar">{fillCopy(copy.computersUnavailable, { reason: localizeHostError(unavailable) })}</div>
         ) : null}
         <ul data-computers-list="" className="bh-group-list">
           {visible.map((row, index) => {

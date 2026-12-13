@@ -5,6 +5,7 @@ import { Fragment, useState } from "react";
 import type { TimestampFormat } from "@goat2/contracts";
 import { formatCount } from "./usageNumberFormat";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors";
 import type {
   FleetAccountQuotaCard,
   FleetProviderQuotaGroup,
@@ -19,6 +20,7 @@ import { formatShortTimestamp } from "../timestampFormat";
 import { QuotaWindowRow } from "./QuotaWindowRow";
 import { staleReadingAge } from "./staleReading";
 import { asV1DriverKind } from "./usageData";
+import "../motion/microMotion.css";
 
 const INITIAL_VISIBLE_MACHINES = 6;
 
@@ -36,31 +38,35 @@ export interface AccountQuotaDistributionProps {
 }
 
 function FleetSkeleton() {
+  const t = useWebT();
   return (
-    <div data-usage-fleet-skeleton="" aria-busy="true" className="flex flex-col gap-4 py-2">
-      {[0, 1].map((index) => (
-        <div
-          key={index}
-          className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card/40 p-4"
-        >
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="size-6 animate-pulse rounded-md bg-muted" />
-              <div className="h-4 w-36 animate-pulse rounded bg-muted" />
+    <div role="status" data-usage-fleet-skeleton="" aria-busy="true" className="flex flex-col gap-4 py-2">
+      <span className="sr-only">{t("usage.remaining.loading")}</span>
+      <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-4">
+        {[0, 1].map((index) => (
+          <div
+            key={index}
+            className="flex flex-col gap-3 rounded-xl border border-border/60 bg-card/40 p-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="goat2-skeleton-bar size-6 rounded-md" />
+                <span className="goat2-skeleton-bar h-4 w-36" />
+              </div>
+              <span className="goat2-skeleton-bar h-3.5 w-24" />
             </div>
-            <div className="h-3.5 w-24 animate-pulse rounded bg-muted" />
+            <div className="flex flex-col gap-2">
+              <span className="goat2-skeleton-bar h-3.5 w-full rounded-full" />
+              <span className="goat2-skeleton-bar h-3.5 w-4/5 rounded-full" />
+            </div>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <span className="goat2-skeleton-bar h-6 w-20 rounded-md" />
+              <span className="goat2-skeleton-bar h-6 w-16 rounded-md" />
+              <span className="goat2-skeleton-bar h-6 w-16 rounded-md" />
+            </div>
           </div>
-          <div className="flex flex-col gap-2">
-            <div className="h-3.5 w-full animate-pulse rounded-full bg-muted/80" />
-            <div className="h-3.5 w-4/5 animate-pulse rounded-full bg-muted/80" />
-          </div>
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            <div className="h-6 w-20 animate-pulse rounded-md bg-muted/70" />
-            <div className="h-6 w-16 animate-pulse rounded-md bg-muted/70" />
-            <div className="h-6 w-16 animate-pulse rounded-md bg-muted/70" />
-          </div>
-        </div>
-      ))}
+        ))}
+      </div>
     </div>
   );
 }
@@ -235,7 +241,7 @@ function AccountCard({
             className="flex flex-col gap-0.5"
           >
             {group.heading !== null ? (
-              <h4 className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground/90">
+              <h4 className="mb-1 text-xs font-medium tracking-wide text-muted-foreground/90">
                 {group.heading}
               </h4>
             ) : null}
@@ -386,8 +392,22 @@ export function AccountQuotaDistribution({
 
   if (providersRefused && fleetView.accounts.length === 0 && fleetView.reporting.reportingMachines === 0) {
     return (
-      <div role="status" className="py-6 text-sm text-muted-foreground">
-        {providersRefused}
+      <div
+        role="alert"
+        data-usage-fleet-error=""
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/8 px-4 py-3.5 text-sm text-foreground"
+      >
+        <span>{localizeHostError(providersRefused)}</span>
+        <div className="flex items-center gap-2">
+          <Button size="xs" variant="outline" disabled={refreshing} onClick={onRefresh}>
+            {t("usage.fleet.retry")}
+          </Button>
+          {onOpenProviderSettings ? (
+            <Button size="xs" variant="outline" onClick={() => onOpenProviderSettings()}>
+              {t("providers.modelChip.openProviders")}
+            </Button>
+          ) : null}
+        </div>
       </div>
     );
   }

@@ -236,5 +236,10 @@
   "botHome.work.noProgress": "Aucun progrès · {duration}",
   "botHome.work.queued": "En file d’attente",
   "botHome.work.waitingReset": "En attente de la réinitialisation de la limite d’utilisation",
-  "botHome.work.waitingResetUntil": "En attente de la réinitialisation de la limite d’utilisation · reprise à {time}"
+  "botHome.work.waitingResetUntil": "En attente de la réinitialisation de la limite d’utilisation · reprise à {time}",
+  "botHome.worker.stepsOne": "{count} étape",
+  "botHome.worker.stepsOther": "{count} étapes",
+  "botHome.worker.stoppedAfter": "Arrêté après {elapsed}",
+  "botHome.worker.workedFor": "A travaillé pendant {elapsed}",
+  "botHome.worker.workingFor": "Travaille depuis {elapsed}"
 }

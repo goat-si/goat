@@ -14,6 +14,7 @@ import { shallowEqual, useClient, useHostContext, useHostSelector } from "../hos
 import { useHostCapability } from "../host/hostCapabilityHook.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { shortTime } from "../lib/format.ts";
 import { Button, INK, MUTED, text } from "../providers/ui.tsx";
 
@@ -103,10 +104,10 @@ export function BotStallDock({ botId, lines, onOpenTask }: {
       const r = await client.command(kind === "stop" ? { type: "work_stall_stop", ...tuple } : { type: "work_stall_wait", ...tuple });
       // not_found: the host no longer tracks this stall (the worker moved on or ended); nothing is left to decide.
       if (r.ok || r.error?.code === "not_found") setHandled((h) => new Set(h).add(s.key));
-      else setError({ key: s.key, message: r.error?.message ?? tr("botHome.stall.failed") });
+      else setError({ key: s.key, message: r.error?.message ? localizeHostError(r.error.message) : tr("botHome.stall.failed") });
     } catch (e) {
       // Inline cleanup as finally did, also when reporting the error throws (React Compiler cannot lower finally).
-      try { setError({ key: s.key, message: e instanceof Error && e.message ? e.message : tr("botHome.stall.failed") }); }
+      try { setError({ key: s.key, message: e instanceof Error && e.message ? localizeHostError(e.message) : tr("botHome.stall.failed") }); }
       catch (reportError) { setBusy(null); throw reportError; }
     }
     setBusy(null);

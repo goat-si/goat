@@ -323,6 +323,7 @@ impl AcpEngineFactory {
                     && !flavor.is_session_retired(&r.id)
             })
             .map(|r| r.id.clone());
+        let requested_resume_id = resume_id.clone();
         let setup_once = |resume_target: Option<String>| {
             let mcp_servers = mcp_servers.clone();
             let system_prompt = system_prompt.clone();
@@ -536,6 +537,9 @@ impl AcpEngineFactory {
                 // account re-login, or corrupted thinking signature after host restart): retire
                 // and fall back cleanly to a fresh session so the thread is never trapped.
                 if let Some(poisoned) = resume_id.take() {
+                    shared
+                        .idle_reclaimed
+                        .remove(&shared.provider_instance_key, &poisoned);
                     flavor.retire_session(&poisoned);
                 }
                 match setup_once(None).await {
@@ -578,6 +582,19 @@ impl AcpEngineFactory {
         };
         let session_id = setup.session_id.clone();
         let _ = shared.session_id.set(session_id.clone());
+        let eligible_for_idle_resume_clarification = resume_id.as_deref()
+            == Some(session_id.as_str())
+            && flavor.engine_driver() == goat2_contracts::EngineDriver::Antigravity
+            && !self.probe
+            && !self.text_generation
+            && self.sign_in.is_none()
+            && self.strict_mcp_only_tools.is_none();
+        let arm_idle_resume_clarification = eligible_for_idle_resume_clarification
+            && requested_resume_id.as_deref().is_some_and(|rid| {
+                shared
+                    .idle_reclaimed
+                    .take(&shared.provider_instance_key, rid)
+            });
         let opened = {
             let mut state = shared.state.lock().expect("state");
             state.subagents.set_session(&session_id);
@@ -593,6 +610,11 @@ impl AcpEngineFactory {
             // A resumed session already holds what its first prompt carried.
             state.preamble = (resume_id.is_none() && !preamble_parts.is_empty())
                 .then(|| preamble_parts.join("\n\n"));
+            if arm_idle_resume_clarification {
+                state.idle_reclaim_clarification =
+                    Some(idle_resume::ANTIGRAVITY_IDLE_RESUME_CLARIFICATION.to_owned());
+                state.pending_suppress_false_restart_notice = true;
+            }
             opened
         };
         if shared.probe || shared.suppress_instance_notifications {

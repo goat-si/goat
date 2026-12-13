@@ -4,6 +4,7 @@ import type {
   OrchestrationV2ThreadProjection,
   ScopedThreadRef,
 } from "@goat2/contracts";
+import { couldBeBotNoReplyPlaceholderPrefix } from "@goat2/client";
 import { isHandoffPending } from "@goat2/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -249,8 +250,12 @@ function quietForGoatBot(before: VisibleTurnItem, after: VisibleTurnItem): boole
   if (before.item.type !== "assistant_message" || after.item.type !== "assistant_message") {
     return true;
   }
+  const beforeHidden =
+    before.item.text.trim() === "" || couldBeBotNoReplyPlaceholderPrefix(before.item.text);
+  const afterHidden =
+    after.item.text.trim() === "" || couldBeBotNoReplyPlaceholderPrefix(after.item.text);
   return (
-    (before.item.text.trim() === "") === (after.item.text.trim() === "") &&
+    beforeHidden === afterHidden &&
     after.item.startedAt !== null &&
     after.item.channel?.taskId === undefined
   );

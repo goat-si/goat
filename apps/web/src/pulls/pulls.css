@@ -198,10 +198,10 @@
 .pl-sb-row-count {
   color: var(--goat2-faint, #8F8F8F);
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
-  line-height: 14px;
+  line-height: 16px;
 }
 
 .pl-sb-empty {

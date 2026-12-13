@@ -180,8 +180,16 @@ impl AcpSession {
                 .rewrite_user_text_for(std::mem::take(&mut first.text), &context)
                 .await;
         }
-        let preamble = shared.state.lock().expect("state").preamble.clone();
-        let (blocks, sent_preamble) = match shared.prompt_blocks(&inputs, preamble.clone()) {
+        let (preamble, clarification) = {
+            let state = shared.state.lock().expect("state");
+            (
+                state.preamble.clone(),
+                state.idle_reclaim_clarification.clone(),
+            )
+        };
+        let (blocks, sent_preamble, sent_clarification) = match shared
+            .prompt_blocks_with_clarification(&inputs, preamble.clone(), clarification.clone())
+        {
             Ok(prompt) => prompt,
             Err(reason) => return TurnStartResult::Declined { reason },
         };
@@ -196,7 +204,7 @@ impl AcpSession {
         } else {
             None
         };
-        let (turn_id, prompt_seq, turn_before) = {
+        let (turn_id, prompt_seq, turn_before, took_suppress_notice) = {
             let mut state = shared.state.lock().expect("state");
             if state.turn.is_some() {
                 return TurnStartResult::Declined {
@@ -229,6 +237,8 @@ impl AcpSession {
                 .with_redaction(Arc::clone(&shared.tool_redaction))
                 .with_workspace(shared.cwd.as_str(), shared.workspace_root.clone());
             let outgoing_prompt = outgoing_v2_prompt(shared.init.get(), &blocks);
+            let suppress_false_restart_notice =
+                sent_clarification && state.pending_suppress_false_restart_notice;
             state.turn = Some(ActiveTurn {
                 turn_id: turn_id.clone(),
                 continuation: false,
@@ -273,7 +283,18 @@ impl AcpSession {
             if sent_preamble {
                 state.preamble = None;
             }
-            (turn_id, state.prompt_counter, turn_before)
+            if sent_clarification {
+                state.idle_reclaim_clarification = None;
+                state.pending_suppress_false_restart_notice = false;
+                state.suppress_false_restart_notice_turn_id =
+                    suppress_false_restart_notice.then(|| turn_id.clone());
+            }
+            (
+                turn_id,
+                state.prompt_counter,
+                turn_before,
+                suppress_false_restart_notice,
+            )
         };
         match shared
             .send_prompt(
@@ -306,6 +327,17 @@ impl AcpSession {
                     not_written => {
                         if sent_preamble && state.preamble.is_none() {
                             state.preamble = preamble;
+                        }
+                        if sent_clarification && state.idle_reclaim_clarification.is_none() {
+                            state.idle_reclaim_clarification = clarification;
+                        }
+                        if took_suppress_notice {
+                            state.pending_suppress_false_restart_notice = true;
+                            if state.suppress_false_restart_notice_turn_id.as_deref()
+                                == Some(turn_id.as_str())
+                            {
+                                state.suppress_false_restart_notice_turn_id = None;
+                            }
                         }
                         if !turn_before {
                             shared.any_turn_started.store(false, Ordering::SeqCst);

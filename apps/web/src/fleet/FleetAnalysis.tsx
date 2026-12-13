@@ -6,6 +6,7 @@ import type { EnvironmentId, HostStatusEntry } from "@goat2/contracts";
 import type { FleetHeatTier } from "@goat2/client/fleet-rows";
 import { cpuPercent, loadPerCore, memoryPercent } from "./hostMetrics";
 import { useWebT, webT as translate } from "../i18n/index.ts";
+import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { isControlPlaneDegraded } from "./fleetControlMeta.ts";
 import {
   fleetHostRows,
@@ -49,13 +50,13 @@ const TIER: Record<FleetHeatTier, string> = {
 };
 const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
 
-const label = (size = 10): CSSProperties => ({
+const label = (size = 12): CSSProperties => ({
   boxSizing: "border-box",
   color: DIM,
   fontFamily: MONO,
-  fontSize: size,
-  letterSpacing: "0.12em",
-  lineHeight: "14px",
+  fontSize: Math.max(12, size),
+  letterSpacing: "0.08em",
+  lineHeight: "16px",
   whiteSpace: "pre",
 });
 
@@ -84,7 +85,7 @@ function Stat(props: {
     <div style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 2 }}>
       <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10 }}>
         <div style={{ backgroundColor: props.dot, borderRadius: 4, flexShrink: 0, height: 7, width: 7 }} />
-        <div style={{ ...label(11), color: INK }}>{props.name}</div>
+        <div style={{ ...label(12), color: INK }}>{props.name}</div>
         <div style={{ borderTop: "1px dotted var(--goat2-analysis-dotted, #C9D3DA)", flexGrow: 1, height: 0, marginTop: 2 }} />
         <div
           style={{
@@ -101,7 +102,7 @@ function Stat(props: {
         </div>
       </div>
       {props.line === undefined ? null : (
-        <div style={{ paddingLeft: 17, color: DIM, fontFamily: SANS, fontSize: 11, lineHeight: "15px" }}>
+        <div style={{ paddingLeft: 17, color: DIM, fontFamily: SANS, fontSize: 12, lineHeight: "16px" }}>
           {props.line}
         </div>
       )}
@@ -128,8 +129,8 @@ export interface FleetAnalysisProps {
 }
 
 function errorMessageOf(err: unknown): string {
-  if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
-  if (typeof err === "string" && err.trim().length > 0) return err.trim();
+  if (err instanceof Error && err.message.trim().length > 0) return formatFleetErrorMessage(err.message.trim());
+  if (typeof err === "string" && err.trim().length > 0) return formatFleetErrorMessage(err.trim());
   return translate("fleet.analysis.requestFailed");
 }
 
@@ -321,11 +322,11 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
           <h1 style={{ margin: 0, color: INK, fontFamily: SANS, fontSize: 18, fontWeight: 600, lineHeight: "22px" }}>
             {webT("fleet.title")}
           </h1>
-          <div style={{ ...label(11), color: ACCENT }}>{webT("fleet.analysis.telemetryBadge")}</div>
+          <div style={{ ...label(12), color: ACCENT }}>{webT("fleet.analysis.telemetryBadge")}</div>
         </div>
         <div role="status" style={mono(DIM)}>
           {props.unavailable !== null ? (
-            webT("fleet.status.lastKnownReason", { reason: props.unavailable })
+            webT("fleet.status.lastKnownReason", { reason: formatFleetErrorMessage(props.unavailable) })
           ) : (
             <>
               {view.runningKnown

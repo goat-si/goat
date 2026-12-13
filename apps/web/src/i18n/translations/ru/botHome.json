@@ -236,5 +236,10 @@
   "botHome.work.noProgress": "Нет прогресса · {duration}",
   "botHome.work.queued": "В очереди",
   "botHome.work.waitingReset": "Ожидание сброса лимита",
-  "botHome.work.waitingResetUntil": "Ожидание сброса лимита · продолжит в {time}"
+  "botHome.work.waitingResetUntil": "Ожидание сброса лимита · продолжит в {time}",
+  "botHome.worker.stepsOne": "{count} шаг",
+  "botHome.worker.stepsOther": "{count} шагов",
+  "botHome.worker.stoppedAfter": "Остановлено через {elapsed}",
+  "botHome.worker.workedFor": "Работало {elapsed}",
+  "botHome.worker.workingFor": "Работает {elapsed}"
 }

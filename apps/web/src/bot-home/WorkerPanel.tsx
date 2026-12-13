@@ -15,8 +15,11 @@ import { duration } from "../lib/format.ts";
 import { secondTick } from "../lib/clock.ts";
 import { V1BotMarkdown } from "../surfaces.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
+import { webT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
+import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "./copy.ts";
 import { taskListState } from "./taskListState.ts";
+import "../motion/microMotion.css";
 import {
   isWorkerToolTurnItem,
   presentTurnItemStep,
@@ -130,11 +133,13 @@ function WorkerActivityFold({
   nowIso,
   rawByKey,
   liveRunningSteps,
+  copy,
 }: {
   entry: Extract<TranscriptEntry, { kind: "work" }>;
   nowIso: string;
   rawByKey: ReadonlyMap<string, TurnItem>;
   liveRunningSteps: ReadonlyArray<PresentedWorkerStep>;
+  copy: BotHomeCopy;
 }) {
   // Default-collapsed so opening Activity shows a clean, scannable summary instead of dozens of raw tool rows.
   const [open, setOpen] = useState(false);
@@ -144,12 +149,13 @@ function WorkerActivityFold({
   const isRunningBatch = entry.finishedAt === null;
   const elapsed = duration(entry.startedAt, entry.finishedAt ?? nowIso);
   const heading = isRunningBatch
-    ? `Working for ${elapsed}`
+    ? fillCopy(copy.workerWorkingFor, { elapsed })
     : entry.outcome === "interrupted"
-      ? `You stopped after ${elapsed}`
-      : `Worked for ${elapsed}`;
+      ? fillCopy(copy.workerStoppedAfter, { elapsed })
+      : fillCopy(copy.workerWorkedFor, { elapsed });
   const count = completedSteps.length;
-  const countText = count > 0 ? `${count} ${count === 1 ? "step" : "steps"}` : null;
+  const countText =
+    count > 0 ? fillCopy(count === 1 ? copy.workerStepsOne : copy.workerStepsOther, { count }) : null;
   const latestLive = isRunningBatch ? liveRunningSteps.at(-1) ?? null : null;
 
   return (
@@ -231,7 +237,13 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
   const nowIso = clockAt(now, second);
   const run = t.lastRun;
   const activeStartedAt = isRunning ? (t.activeRunStartedAt ?? card?.activeRunStartedAt ?? null) : null;
-  const state = isRunning ? "Working" : card?.status === "failed" ? "Failed" : card?.status === "needs_you" ? "Needs you" : "Done";
+  const state = isRunning
+    ? copy.workerStatusWorking
+    : card?.status === "failed"
+      ? copy.peekOutcomeFailed
+      : card?.status === "needs_you"
+        ? copy.peekOutcomeNeedsYou
+        : copy.peekOutcomeDone;
   const took = activeStartedAt ? duration(activeStartedAt, nowIso) : run ? duration(run.startedAt, run.finishedAt ?? nowIso) : null;
   const meta = [state, took, card?.engine.modelSelection.model].filter(Boolean).join(" · ");
 
@@ -280,8 +292,20 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
     const settle = (next: StopState) => setStops((prev) => ({ ...prev, [key]: next }));
     settle({ pending: true, error: null });
     client.command({ type: "stop_thread", threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) }).then(
-      (result) => settle({ pending: false, error: result.ok ? null : (result.error?.message || result.error?.code || "unknown") }),
-      (error: unknown) => settle({ pending: false, error: error instanceof Error ? error.message : String(error) }),
+      (result) =>
+        settle({
+          pending: false,
+          error: result.ok
+            ? null
+            : result.error?.message
+              ? localizeHostError(result.error.message)
+              : webT("app.hostRefused"),
+        }),
+      (error: unknown) =>
+        settle({
+          pending: false,
+          error: error instanceof Error && error.message.trim() ? localizeHostError(error.message) : webT("app.hostRefused"),
+        }),
     );
   };
 
@@ -336,14 +360,31 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
   );
 
   const frame = (children: ReactNode) => (
-    <div className="bh-worker-frame" data-worker-frame="">
+    <div className="bh-worker-frame" data-worker-frame="" data-goat-view-enter="">
       {header}
       {children}
     </div>
   );
 
   if (!card) {
-    if (load === "loading") return frame(<div data-worker-state="loading" role="status" className="bh-worker-note">{copy.peekLoading}</div>);
+    if (load === "loading") {
+      return frame(
+        <div
+          data-worker-state="loading"
+          role="status"
+          aria-busy="true"
+          style={{ display: "flex", flexDirection: "column", gap: 12, paddingTop: 4 }}
+        >
+          <span className="bh-sr-only">{copy.peekLoading}</span>
+          <div data-goat-skeleton-delay="" aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <span className="goat2-skeleton-bar" style={{ height: 18, width: "68%" }} />
+            <span className="goat2-skeleton-bar" style={{ height: 12, width: "42%" }} />
+            <span className="goat2-skeleton-bar" style={{ height: 12, width: "92%", marginTop: 8 }} />
+            <span className="goat2-skeleton-bar" style={{ height: 12, width: "76%" }} />
+          </div>
+        </div>,
+      );
+    }
     return frame(
       <div data-worker-state={load === "offline" ? "offline" : "missing"} role="status" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         <div className="bh-worker-body">{load === "offline" ? copy.peekOfflineMissing : copy.peekMissing}</div>
@@ -359,13 +400,29 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
   const activityBody = view?.subscriptionError ? (
     <div data-worker-state="error" role="alert" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div className="bh-worker-body">{copy.peekLoadError}</div>
-      <div className="bh-worker-note">{view.subscriptionError}</div>
+      <div className="bh-worker-note">{localizeHostError(view.subscriptionError)}</div>
       <button type="button" onClick={() => client.retryThreadView(threadId)} className="bh-button" data-variant="outline" style={{ alignSelf: "flex-start" }}>{copy.peekRetry}</button>
     </div>
   ) : !t.caughtUp && activity.length === 0 && !trailingLiveStep ? (
-    <div data-worker-state={load === "offline" ? "offline-activity" : "loading-activity"} role="status" className="bh-worker-note">
-      {load === "offline" ? copy.peekOfflineActivity : copy.peekLoadingActivity}
-    </div>
+    load === "offline" ? (
+      <div data-worker-state="offline-activity" role="status" className="bh-worker-note">
+        {copy.peekOfflineActivity}
+      </div>
+    ) : (
+      <div
+        data-worker-state="loading-activity"
+        role="status"
+        aria-busy="true"
+        style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 4 }}
+      >
+        <span className="bh-sr-only">{copy.peekLoadingActivity}</span>
+        <div data-goat-skeleton-delay="" aria-hidden="true" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <span className="goat2-skeleton-bar" style={{ height: 12, width: "84%" }} />
+          <span className="goat2-skeleton-bar" style={{ height: 12, width: "62%" }} />
+          <span className="goat2-skeleton-bar" style={{ height: 12, width: "74%" }} />
+        </div>
+      </div>
+    )
   ) : (
     <>
       {load === "offline" ? <div data-worker-state="offline-activity" role="status" className="bh-worker-note">{copy.peekOfflineActivity}</div> : null}
@@ -381,6 +438,7 @@ export function WorkerPanel({ threadId, onBack, onOpen }: { threadId: string; on
             nowIso={nowIso}
             rawByKey={rawByKey}
             liveRunningSteps={idx === activity.length - 1 ? liveRunningSteps : []}
+            copy={copy}
           />
         ) : e.kind === "bot" ? (
           <P.PanelAnswer

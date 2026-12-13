@@ -20,6 +20,7 @@ import {
 } from "./inboxModel";
 import { inboxSourceAtom } from "./source";
 import "./inbox.css";
+import "../motion/microMotion.css";
 
 export interface InboxSidebarProps {
   readonly selectedKey: string | null;
@@ -36,27 +37,29 @@ function SidebarLoadingSkeleton() {
   return (
     <div
       role="status"
+      aria-busy="true"
       aria-label={t("inbox.loadingAria")}
       data-inbox-loading=""
       className="flex flex-col gap-1.5 px-1"
     >
       <span className="sr-only">{t("inbox.loadingSr")}</span>
-      {[0, 1, 2].map((row) => (
-        <div
-          key={row}
-          aria-hidden="true"
-          className="flex flex-col gap-2 rounded-lg border border-border/50 bg-card/40 px-2.5 py-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="h-3.5 w-32 animate-pulse rounded bg-muted" />
-            <div className="h-3 w-10 animate-pulse rounded bg-muted" />
+      <div data-goat-skeleton-delay="" aria-hidden="true" className="flex flex-col gap-1.5">
+        {[0, 1, 2].map((row) => (
+          <div
+            key={row}
+            className="flex flex-col gap-2 rounded-lg border border-border/50 bg-card/40 px-2.5 py-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="goat2-skeleton-bar h-3.5 w-32" />
+              <span className="goat2-skeleton-bar h-3 w-10" />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="goat2-skeleton-bar h-3.5 w-14" />
+              <span className="goat2-skeleton-bar h-3.5 w-36 max-w-full" />
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            <div className="h-3.5 w-14 animate-pulse rounded bg-muted" />
-            <div className="h-3.5 w-36 max-w-full animate-pulse rounded bg-muted" />
-          </div>
-        </div>
-      ))}
+        ))}
+      </div>
     </div>
   );
 }
@@ -139,7 +142,7 @@ function InboxSidebarCardRow({
     return (
       <li data-inbox-card={row.key} className="goat2-inbox-row-outdated">
         <p className="truncate text-xs font-medium text-foreground">{title}</p>
-        <p className="mt-0.5 text-2xs text-muted-foreground">
+        <p className="mt-0.5 text-xs text-muted-foreground">
           {t("inbox.updateRemote", { machine: row.machineName ?? "" })}
         </p>
         <p className="mt-0.5 truncate text-xs text-foreground/80">{summary}</p>
@@ -172,7 +175,7 @@ function InboxSidebarCardRow({
           <span className="goat2-inbox-kind-pill">{label}</span>
           <span className="goat2-inbox-row-summary">{secondaryText}</span>
           {row.asks > 1 ? (
-            <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
               {t("inbox.requestsOther", { count: row.asks })}
             </span>
           ) : null}
@@ -263,7 +266,7 @@ export function InboxSidebar({
         <div className="goat2-inbox-section-heading">
           <span data-inbox-waiting-count="">{t("inbox.waitingHeader", { count: totalRequests })}</span>
           {totalRequests > 0 ? (
-            <span className="text-2xs text-muted-foreground tabular-nums">
+            <span className="text-xs text-muted-foreground tabular-nums">
               {totalRequests === 1
                 ? t("inbox.countOne", { count: totalRequests })
                 : t("inbox.countOther", { count: totalRequests })}
@@ -332,8 +335,9 @@ export function InboxSidebar({
             </button>
           </div>
         ) : !snapshot.isLoading ? (
-          <div className="px-2.5 py-4 text-xs text-muted-foreground">
-            {t("inbox.emptyTitle")}
+          <div className="flex flex-col gap-1 px-2.5 py-4 text-xs text-muted-foreground">
+            <p className="m-0 font-medium text-foreground">{t("inbox.emptyTitle")}</p>
+            <p className="m-0 leading-relaxed">{t("inbox.emptyDescription")}</p>
           </div>
         ) : null}
       </div>

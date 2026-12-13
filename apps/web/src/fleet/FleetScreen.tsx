@@ -32,8 +32,11 @@ import {
 import { FleetMachineSessionsPanel } from "./FleetMachineSessionsPanel";
 import { FleetMachinesTable } from "./FleetMachinesTable";
 import { FleetRaftRecoveryBanner } from "./FleetRaftRecoveryBanner";
+import { FleetLoadingSkeleton, FleetOfflineCard, FleetUnavailableCard } from "./FleetScreenStates";
 import { FleetSummaryStrip } from "./FleetSummaryStrip";
+import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { fleetMachineVersions } from "./fleetVersions";
+import "../motion/microMotion.css";
 
 export type FleetTab = "table" | "devices" | "routing" | "analysis";
 
@@ -296,18 +299,10 @@ export function useGoat2FleetView(
   return snapshot === null ? null : adapt(snapshot, live, refused, providers, tr("fleet.graph.viaRelay"));
 }
 
-function Message({ children }: { readonly children: ReactNode }) {
-  return (
-    <div role="status" style={{ ...text(13, 18, MUTED), paddingBlock: 24 }}>
-      {children}
-    </div>
-  );
-}
-
 function errorMessageOf(err: unknown): string {
-  if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
-  if (typeof err === "string" && err.trim().length > 0) return err.trim();
-  return "request failed";
+  if (err instanceof Error && err.message.trim().length > 0) return formatFleetErrorMessage(err.message);
+  if (typeof err === "string" && err.trim().length > 0) return formatFleetErrorMessage(err);
+  return webT("fleet.analysis.requestFailed");
 }
 
 export function FleetScreen(props: FleetScreenProps) {
@@ -478,6 +473,7 @@ export function FleetScreen(props: FleetScreenProps) {
     return (
       <div
         data-fleet-screen=""
+        data-goat-view-enter=""
         style={{
           boxSizing: "border-box",
           display: "flex",
@@ -542,12 +538,14 @@ export function FleetScreen(props: FleetScreenProps) {
         <div style={{ alignItems: "end", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 12, width: "100%" }}>
           <div style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 200 }}>
             <h1 style={{ ...text(20, 26, INK, 600), margin: 0 }}>{tr("fleet.title")}</h1>
-            <div role="status" style={text(13, 18, MUTED)}>
+            <div role={view !== null ? "status" : undefined} style={text(13, 18, MUTED)}>
               {view === null
-                ? (props.unavailable ?? (props.live ? tr("fleet.status.checkingMachine") : tr("fleet.status.notConnected")))
+                ? (props.unavailable !== null
+                    ? formatFleetErrorMessage(props.unavailable)
+                    : (props.live ? tr("fleet.status.checkingMachine") : tr("fleet.status.notConnected")))
                 : props.unavailable === null
                   ? summaryLine(view, live, tr)
-                  : tr("fleet.status.lastKnownReason", { reason: props.unavailable })}
+                  : tr("fleet.status.lastKnownReason", { reason: formatFleetErrorMessage(props.unavailable) })}
             </div>
           </div>
           {props.headerAction}
@@ -564,18 +562,22 @@ export function FleetScreen(props: FleetScreenProps) {
 
         {props.tab === "devices" && props.devicesPanel !== undefined ? (
           <div
+            key="devices"
             role="tabpanel"
             id="fleet-devices-panel"
             aria-labelledby="fleet-tab-devices"
+            data-goat-view-enter=""
             style={{ display: "flex", flexDirection: "column", gap: 20, width: "100%" }}
           >
             {props.devicesPanel}
           </div>
         ) : props.tab === "routing" && props.routingPanel !== undefined ? (
           <div
+            key="routing"
             role="tabpanel"
             id="fleet-routing-panel"
             aria-labelledby="fleet-tab-routing"
+            data-goat-view-enter=""
             style={{ display: "flex", flexDirection: "column", gap: 20, width: "100%" }}
           >
             {props.routingPanel}
@@ -583,13 +585,21 @@ export function FleetScreen(props: FleetScreenProps) {
         ) : view === null ? (
           <>
             {raftBanner}
-            {props.unavailable !== null ? <Message>{props.unavailable}</Message> : null}
+            {props.unavailable !== null ? (
+              <FleetUnavailableCard reason={props.unavailable} />
+            ) : props.live ? (
+              <FleetLoadingSkeleton />
+            ) : (
+              <FleetOfflineCard />
+            )}
           </>
         ) : (
           <div
+            key="table"
             role="tabpanel"
             id="fleet-table-panel"
             aria-labelledby="fleet-tab-table"
+            data-goat-view-enter=""
             style={{ display: "flex", flexDirection: "column", gap: 20, width: "100%" }}
           >
             <FleetSummaryStrip

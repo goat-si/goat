@@ -104,7 +104,7 @@ function TotalMetricCell({
         {value}
       </span>
       {sublabel ? (
-        <span className="truncate text-[11px] text-muted-foreground tabular-nums">
+        <span className="truncate text-xs text-muted-foreground tabular-nums">
           {sublabel}
         </span>
       ) : null}
@@ -195,7 +195,7 @@ function TopThreadRow({
         <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
           <span>{row.providerLabel}</span>
           <span aria-hidden>·</span>
-          <span className="truncate font-mono text-[11px]">{row.model}</span>
+          <span className="truncate font-mono text-xs">{row.model}</span>
           {row.contextPercent !== null ? (
             <>
               <span aria-hidden>·</span>
@@ -615,7 +615,7 @@ export function TokensCostView({
                       const providerColor = providerColorForDriver(row.driver);
                       return (
                         <tr key={row.key}>
-                          <td className="py-2.5 pr-3 font-mono text-[11px] text-foreground">
+                          <td className="py-2.5 pr-3 font-mono text-xs text-foreground">
                             {row.model}
                           </td>
                           <td className="px-3 py-2.5 text-muted-foreground">

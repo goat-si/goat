@@ -8,6 +8,7 @@ import { EnvironmentId } from "@goat2/contracts";
 const viewerHarness = vi.hoisted(() => ({
   insets: { top: 0, bottom: 0, left: 0, right: 0 },
   width: 360,
+  reduceMotion: false,
   modalProps: [] as Array<Record<string, unknown>>,
   scrollProps: [] as Array<Record<string, unknown>>,
   gestures: [] as Array<{ kind: string; handlers: Record<string, (event?: unknown) => void> }>,
@@ -75,11 +76,42 @@ vi.mock("react-native-gesture-handler", () => {
 });
 vi.mock("react-native-reanimated", async () => {
   const React = await vi.importActual<typeof import("react")>("react");
+  const chainable = () => {
+    const obj: Record<string, unknown> = {};
+    obj.duration = () => obj;
+    obj.delay = () => obj;
+    obj.reduceMotion = () => obj;
+    return obj;
+  };
   return {
     default: { View: ({ children }: { children?: ReactNode }) => <div>{children}</div> },
+    Easing: { bezier: () => () => 0 },
+    Extrapolation: { CLAMP: "clamp" },
+    ReduceMotion: { System: "system" },
+    FadeIn: chainable(),
+    FadeOut: chainable(),
+    interpolate: (value: number) => value,
+    useReducedMotion: () => viewerHarness.reduceMotion,
     // Shared values live as long as the component, as in Reanimated.
-    useSharedValue: (value: number) => React.useRef({ value }).current,
+    useSharedValue: (initial: number) => {
+      const ref = React.useRef<{ value: number; set: (next: number) => void } | null>(null);
+      if (!ref.current) {
+        const sv = {
+          value: initial,
+          set(next: number) {
+            sv.value = next;
+          },
+        };
+        ref.current = sv;
+      }
+      return ref.current;
+    },
     useAnimatedStyle: () => ({}),
+    withSpring: (value: number) => value,
+    withTiming: (value: number, _config?: unknown, callback?: (finished?: boolean) => void) => {
+      callback?.(true);
+      return value;
+    },
     runOnJS:
       (fn: (...args: unknown[]) => void) =>
       (...args: unknown[]) =>
@@ -112,6 +144,7 @@ function render(
   item: MediaLibraryItem,
   source?: MediaLibraryItem,
   items: ReadonlyArray<MediaLibraryItem> = [item],
+  onClose: () => void = () => {},
 ) {
   const host = document.createElement("div");
   const root = createRoot(host);
@@ -122,7 +155,7 @@ function render(
         items={items}
         initialId={item.id}
         findItem={() => source}
-        onClose={() => {}}
+        onClose={onClose}
         onToggleSaved={() => {}}
         onDelete={() => {}}
         onEdit={() => {}}
@@ -199,6 +232,48 @@ describe("media viewer", () => {
     const tap = viewerHarness.gestures.findLast((gesture) => gesture.kind === "tap")!;
     act(() => tap.handlers.onEnd?.());
     expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(true);
+    close();
+  });
+  it("double-tap zoom toggles zoomed state cleanly when unzoomed", () => {
+    viewerHarness.gestures.length = 0;
+    viewerHarness.scrollProps.length = 0;
+    const { close } = render(base);
+    const tap = viewerHarness.gestures.findLast((gesture) => gesture.kind === "tap")!;
+    act(() => tap.handlers.onEnd?.());
+    expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(false);
+    act(() => tap.handlers.onEnd?.());
+    expect(viewerHarness.scrollProps.at(-1)?.scrollEnabled).toBe(true);
+    close();
+  });
+  it("supports pull-to-dismiss past threshold", () => {
+    viewerHarness.gestures.length = 0;
+    const onClose = vi.fn();
+    const { close } = render(base, undefined, [base], onClose);
+    const dismissPan = viewerHarness.gestures.findLast((gesture) => gesture.kind === "pan")!;
+    act(() => {
+      dismissPan.handlers.onUpdate?.({ translationY: 160 });
+      dismissPan.handlers.onEnd?.({ translationY: 160, velocityY: 200 });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    close();
+  });
+  it("resets dismiss state on cancelled pull gesture and guards against duplicate close calls", () => {
+    viewerHarness.gestures.length = 0;
+    const onClose = vi.fn();
+    const { host, close } = render(base, undefined, [base], onClose);
+    const dismissPan = viewerHarness.gestures.findLast((gesture) => gesture.kind === "pan")!;
+    act(() => {
+      dismissPan.handlers.onStart?.();
+      dismissPan.handlers.onUpdate?.({ translationY: 60 });
+      dismissPan.handlers.onFinalize?.();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    const closeBtn = host.querySelector('[aria-label="Close"]') as HTMLButtonElement;
+    act(() => {
+      closeBtn.click();
+      closeBtn.click();
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
     close();
   });
   it("frees paging when Before/After replaces a zoomed image", () => {

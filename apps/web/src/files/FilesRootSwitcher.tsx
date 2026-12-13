@@ -253,7 +253,7 @@ function FilesRootSwitcherBody({
         <span className="font-medium text-foreground">{t("files.rootSwitcher.title")}</span>
         {remoteMachine ? (
           <span
-            className="max-w-[140px] truncate rounded bg-muted/60 px-1.5 py-0.5 text-[11px] text-muted-foreground"
+            className="max-w-[140px] truncate rounded bg-muted/60 px-1.5 py-0.5 text-xs text-muted-foreground"
             data-files-root-machine={remoteMachine.nodeId}
           >
             {remoteMachine.name || remoteMachine.nodeId}
@@ -264,10 +264,10 @@ function FilesRootSwitcherBody({
       {isCustomRoot ? (
         <div className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2 py-1.5">
           <div className="min-w-0 flex-1">
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-xs text-muted-foreground">
               {t("files.rootSwitcher.currentCustom")}
             </div>
-            <div className="truncate font-mono text-[11px] text-foreground">
+            <div className="truncate font-mono text-xs text-foreground">
               {activeRoot}
             </div>
           </div>
@@ -305,7 +305,7 @@ function FilesRootSwitcherBody({
             <span className="block truncate font-medium text-foreground">
               {isWorktree ? t("files.rootSwitcher.worktreeRoot") : t("files.rootSwitcher.workspaceRoot")}
             </span>
-            <span className="block truncate font-mono text-[11px] text-muted-foreground">
+            <span className="block truncate font-mono text-xs text-muted-foreground">
               {defaultCwd}
             </span>
           </span>
@@ -327,7 +327,7 @@ function FilesRootSwitcherBody({
               <span className="block truncate font-medium text-foreground">
                 {t("files.rootSwitcher.projectRoot")}
               </span>
-              <span className="block truncate font-mono text-[11px] text-muted-foreground">
+              <span className="block truncate font-mono text-xs text-muted-foreground">
                 {projectRoot}
               </span>
             </span>
@@ -352,7 +352,7 @@ function FilesRootSwitcherBody({
               <span className="block truncate text-foreground">
                 {t("files.rootSwitcher.parentFolder")}
               </span>
-              <span className="block truncate font-mono text-[11px] text-muted-foreground">
+              <span className="block truncate font-mono text-xs text-muted-foreground">
                 {parentDir}
               </span>
             </span>
@@ -441,7 +441,7 @@ function FilesRootSwitcherBody({
                   type="button"
                   variant="ghost"
                   size="xs"
-                  className="h-5 px-1.5 text-[11px]"
+                  className="h-5 px-1.5 text-xs"
                   data-files-root-suggestion-open={entry.fullPath}
                   disabled={validating}
                   onClick={() => {
@@ -456,13 +456,13 @@ function FilesRootSwitcherBody({
         ) : null}
 
         {browseNotice ? (
-          <p className="text-[11px] leading-snug text-muted-foreground" data-files-root-notice>
+          <p className="text-xs leading-snug text-muted-foreground" data-files-root-notice>
             {browseNotice}
           </p>
         ) : null}
 
         {error ? (
-          <p role="alert" className="text-[11px] leading-snug text-destructive" data-files-root-error>
+          <p role="alert" className="text-xs leading-snug text-destructive" data-files-root-error>
             {error}
           </p>
         ) : null}
@@ -470,7 +470,7 @@ function FilesRootSwitcherBody({
 
       {projectChoices.length > 0 ? (
         <div className="flex flex-col gap-0.5 border-t border-border/60 pt-2">
-          <div className="px-2 pb-0.5 text-[11px] font-medium text-muted-foreground">
+          <div className="px-2 pb-0.5 text-xs font-medium text-muted-foreground">
             {t("files.rootSwitcher.projectsHeading")}
           </div>
           {projectChoices.slice(0, 6).map((project) => (
@@ -489,7 +489,7 @@ function FilesRootSwitcherBody({
                 <span className="block truncate text-foreground">
                   {project.title || folderDisplayName(project.workspaceRoot)}
                 </span>
-                <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                <span className="block truncate font-mono text-xs text-muted-foreground">
                   {project.workspaceRoot}
                 </span>
               </span>
@@ -503,7 +503,7 @@ function FilesRootSwitcherBody({
 
       {recentChoices.length > 0 ? (
         <div className="flex flex-col gap-0.5 border-t border-border/60 pt-2">
-          <div className="px-2 pb-0.5 text-[11px] font-medium text-muted-foreground">
+          <div className="px-2 pb-0.5 text-xs font-medium text-muted-foreground">
             {t("files.rootSwitcher.recentHeading")}
           </div>
           {recentChoices.map((root) => (
@@ -520,7 +520,7 @@ function FilesRootSwitcherBody({
               <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-foreground">{folderDisplayName(root)}</span>
-                <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                <span className="block truncate font-mono text-xs text-muted-foreground">
                   {root}
                 </span>
               </span>

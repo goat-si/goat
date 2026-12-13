@@ -26,6 +26,9 @@ pub(super) struct Coalesce {
 #[derive(Default)]
 pub(super) struct Streams {
     pub(super) texts: HashMap<ItemId, Stream>,
+    /// Bot threads hold leading assistant text while it still matches a no-reply placeholder
+    /// prefix (`NO_REPLY`, `No response.`, `[SILENT]`, etc.) so silent turns never flash on wire.
+    pub(super) hold_bot_no_reply: bool,
     /// A live line newer than the subscription's replay came (set after the flush that precedes
     /// it). Lines reach the feed in seq order, so every delta taken after it was sent after the
     /// replay's read, while its stream was live: a stream of such text that ended since ended
@@ -55,10 +58,16 @@ pub(super) struct Stream {
     pub(super) replace: bool,
     /// True once a `widget_html` stream hit `WIDGET_STREAM_MAX_BYTES` and emitted its truncation flag.
     pub(super) widget_truncated: bool,
+    /// Active prefix hold for bot assistant text streams; `None` once diverged or unused.
+    pub(super) hold: Option<goat2_host_kit::push::silence::BotNoReplyStreamHold>,
 }
 impl Stream {
     pub(super) fn is_widget(&self) -> bool {
         self.kind == goat2_contracts::ContentStreamKind::WidgetHtml
+    }
+
+    pub(super) fn is_holding(&self) -> bool {
+        self.hold.as_ref().is_some_and(|h| h.is_holding())
     }
 
     /// Cut a `command_output` tail back to the limit once it passed the limit plus the slack.
@@ -99,6 +108,13 @@ pub(super) fn cap_widget_text(text: &str) -> (String, bool) {
 }
 
 impl Streams {
+    pub(super) fn new(hold_bot_no_reply: bool) -> Self {
+        Self {
+            hold_bot_no_reply,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn has_pending_non_widget(&self) -> bool {
         self.pending
             .iter()
@@ -164,19 +180,33 @@ impl Streams {
                 } else {
                     (item.text, false)
                 };
-            send(
-                tx,
-                HostFrame::TextAppend {
-                    machine: None,
-                    sub_id: sub.into(),
-                    thread_id: id.clone(),
-                    item_id: item.item_id.clone(),
-                    offset: item.base,
-                    stream_kind: wire_kind(item.stream_kind),
-                    text: text.clone(),
-                    replace: true,
-                },
-            );
+            let hold = if self.hold_bot_no_reply
+                && item.stream_kind == goat2_contracts::ContentStreamKind::AssistantText
+                && item.base == 0
+            {
+                let mut candidate = goat2_host_kit::push::silence::BotNoReplyStreamHold::new();
+                match candidate.push(&text) {
+                    goat2_host_kit::push::silence::StreamHoldAction::Holding => Some(candidate),
+                    goat2_host_kit::push::silence::StreamHoldAction::Emit(_) => None,
+                }
+            } else {
+                None
+            };
+            if hold.is_none() {
+                send(
+                    tx,
+                    HostFrame::TextAppend {
+                        machine: None,
+                        sub_id: sub.into(),
+                        thread_id: id.clone(),
+                        item_id: item.item_id.clone(),
+                        offset: item.base,
+                        stream_kind: wire_kind(item.stream_kind),
+                        text: text.clone(),
+                        replace: true,
+                    },
+                );
+            }
             let units = item.base + raw_units;
             self.texts.insert(
                 item.item_id,
@@ -189,6 +219,7 @@ impl Streams {
                     unsent: None,
                     replace: false,
                     widget_truncated,
+                    hold,
                 },
             );
         }
@@ -211,6 +242,9 @@ impl Streams {
         {
             self.forget(&item_id);
         }
+        let hold_new = self.hold_bot_no_reply
+            && kind == goat2_contracts::ContentStreamKind::AssistantText
+            && offset == 0;
         let stream = self.texts.entry(item_id.clone()).or_insert_with(|| Stream {
             stream: stream_id,
             kind,
@@ -220,9 +254,28 @@ impl Streams {
             unsent: None,
             replace: false,
             widget_truncated: false,
+            hold: hold_new.then(goat2_host_kit::push::silence::BotNoReplyStreamHold::new),
         });
         if offset == stream.units {
             let units = utf16_len(&text);
+            if let Some(hold) = stream.hold.as_mut() {
+                stream.text.push_str(&text);
+                stream.units += units;
+                match hold.push(&text) {
+                    goat2_host_kit::push::silence::StreamHoldAction::Holding => return true,
+                    goat2_host_kit::push::silence::StreamHoldAction::Emit(emitted) => {
+                        stream.hold = None;
+                        if !emitted.is_empty() {
+                            if stream.unsent.is_none() {
+                                self.pending.push(item_id);
+                            }
+                            self.pending_bytes += emitted.len();
+                            stream.unsent = Some((stream.base, emitted));
+                        }
+                        return true;
+                    }
+                }
+            }
             if stream.is_widget() {
                 stream.units += units;
                 if stream.widget_truncated {
@@ -334,6 +387,43 @@ impl Streams {
                 && (stream.widget_truncated
                     || text_matches_at(&stream.text, offset - stream.base, &text))
         }
+    }
+
+    /// Finalize a completed stream (`ThreadLive::TextDone`): silently discard a held no-reply
+    /// placeholder, release a genuine short prefix reply (e.g. `"No"`) through `flush_matching`
+    /// (preserving the `past_replay` / `live_streams` guard without touching other held items),
+    /// and clean up pending state via `forget`.
+    pub(super) fn finish(
+        &mut self,
+        host: &dyn WsHost,
+        tx: &Tx,
+        full: &Tx,
+        sub: &str,
+        id: &ThreadId,
+        item_id: &ItemId,
+    ) {
+        let Some(stream) = self.texts.get_mut(item_id) else {
+            return;
+        };
+        let target_stream = stream.stream;
+        if let Some(hold) = stream.hold.take() {
+            match hold.finish() {
+                None => {
+                    self.forget(item_id);
+                    return;
+                }
+                Some(remaining) if !remaining.is_empty() => {
+                    if stream.unsent.is_none() {
+                        self.pending.push(item_id.clone());
+                    }
+                    self.pending_bytes += remaining.len();
+                    stream.unsent = Some((stream.base, remaining));
+                }
+                Some(_) => {}
+            }
+        }
+        self.flush_matching(host, tx, full, sub, id, |s| s.stream == target_stream);
+        self.forget(item_id);
     }
 
     pub(super) fn flush(

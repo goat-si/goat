@@ -19,17 +19,20 @@ use std::time::Instant;
 use super::*;
 
 /// The most commands one session keeps after their runs (each also expires after the hold).
-const MAX_OUTLIVING_COMMANDS: usize = 256;
+pub(super) const MAX_OUTLIVING_COMMANDS: usize = 256;
 
 /// What a run that ends with its commands still running says about them.
 pub(super) const DETACHED_COMMAND_NOTICE: &str = "A background command from this reply is still running. Its result will come to this thread when it finishes.";
 
 /// The native background commands of a session still running after their runs ended, with when
 /// each run ended. Bounded twice: an entry expires after the hold, and at most
-/// [MAX_OUTLIVING_COMMANDS] are kept.
+/// [MAX_OUTLIVING_COMMANDS] are kept. Also counts entries dropped solely because their hold
+/// expired without an end report, so planned idle reclaim never falsely claims zero interrupted
+/// work if an unreported background command may still be running inside the agent process.
 #[derive(Debug, Default)]
 pub(super) struct OutlivingCommands {
     since: HashMap<String, Instant>,
+    expired_count: u64,
 }
 
 impl OutlivingCommands {
@@ -49,6 +52,7 @@ impl OutlivingCommands {
                 .map(|(task, _)| task.clone())
         {
             self.since.remove(&oldest);
+            self.expired_count = self.expired_count.saturating_add(1);
         }
         self.since.insert(task.to_owned(), now);
     }
@@ -64,6 +68,11 @@ impl OutlivingCommands {
         !self.since.is_empty()
     }
 
+    /// True if at least one tracked outliving command expired past its hold without reporting end.
+    pub(super) fn had_expired(&self) -> bool {
+        self.expired_count > 0
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.since.is_empty()
     }
@@ -71,11 +80,16 @@ impl OutlivingCommands {
     /// The agent process ended: every command it ran ended with it.
     pub(super) fn clear(&mut self) {
         self.since.clear();
+        self.expired_count = 0;
     }
 
     fn prune(&mut self, now: Instant, hold: Duration) {
+        let before = self.since.len();
         self.since
             .retain(|_, since| now.saturating_duration_since(*since) < hold);
+        self.expired_count = self
+            .expired_count
+            .saturating_add((before - self.since.len()) as u64);
     }
 }
 
