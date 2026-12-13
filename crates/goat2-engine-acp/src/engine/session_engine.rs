@@ -491,6 +491,28 @@ impl EngineSession for AcpSession {
                 .pending
                 .remove(key)
                 .ok_or_else(|| EngineError::Unavailable(format!("no open request {key}")))?;
+            if answer.outcome == RequestOutcome::Accept
+                && let Pending::Elicitation {
+                    responder,
+                    form: None,
+                    url_attempt: Some(UrlAttempt { id, turn_id }),
+                    nested,
+                } = pending
+            {
+                let response = json!({"action":"accept"});
+                let sent = responder.respond(if nested {
+                    json!({"action":response})
+                } else {
+                    response
+                });
+                if sent.is_ok() && self.shared.wait_for_url(state, id, turn_id.clone()) {
+                    return Ok(());
+                }
+                drop(guard);
+                self.shared.rearm_idle_settlement_for(Some(&turn_id));
+                self.shared.rearm_transcript_settlement_for(Some(&turn_id));
+                return sent.map_err(|e| EngineError::Transport(e.to_string()));
+            }
             let permission = match &pending {
                 Pending::Permission {
                     options,
@@ -549,6 +571,7 @@ impl EngineSession for AcpSession {
                 responder,
                 form,
                 nested,
+                ..
             } => {
                 let response = match (answer.outcome, form) {
                     (

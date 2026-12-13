@@ -37,12 +37,24 @@ pub(crate) async fn rpc_update(cx: &Ctx, params: &Value) -> Result<Value, ForgeE
         .get("repository")
         .and_then(Value::as_str)
         .ok_or(ForgeError::Transport)?;
-    let route = repo_route(repository).ok_or(ForgeError::WritePrecondition)?;
     let number = params
         .get("number")
         .and_then(Value::as_u64)
         .filter(|n| *n > 0)
         .ok_or(ForgeError::Transport)?;
+    change_base(cx, repository, number, base).await?;
+    Ok(json!({}))
+}
+
+/// Both the panel and a stack retarget send this single base-only write.
+/// The stack caller also checks the returned head and base revisions.
+pub(super) async fn change_base(
+    cx: &Ctx,
+    repository: &str,
+    number: u64,
+    base: &str,
+) -> Result<Value, ForgeError> {
+    let route = repo_route(repository).ok_or(ForgeError::WritePrecondition)?;
     let result = cx
         .rest(
             Rest::new(
@@ -60,7 +72,7 @@ pub(crate) async fn rpc_update(cx: &Ctx, params: &Value) -> Result<Value, ForgeE
     {
         return Err(ForgeError::Transport);
     }
-    Ok(json!({}))
+    Ok(value)
 }
 
 pub(crate) async fn rpc_comment(cx: &Ctx, params: &Value) -> Result<Value, ForgeError> {

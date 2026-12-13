@@ -64,3 +64,17 @@ describe("mobilePresence", () => {
     });
   });
 });
+
+it("reports Live only on the paired machine while the app is active", () => {
+  const environmentId = EnvironmentId.make("voice-home");
+  const input = {
+    environmentId,
+    liveEnvironmentId: environmentId,
+    threadOnScreen: null,
+    appActive: true,
+    onInboxScreen: false,
+  };
+  expect(buildMobilePresencePayload(input).voiceActive).toBe(true);
+  expect(buildMobilePresencePayload({ ...input, appActive: false }).voiceActive).toBe(false);
+  expect(buildMobilePresencePayload({ ...input, environmentId: EnvironmentId.make("other") }).voiceActive).toBe(false);
+});

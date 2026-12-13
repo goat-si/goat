@@ -47,6 +47,8 @@ use super::windows::{
 };
 use crate::cua::driver::{EnvelopeReply, SizedImage};
 mod read_steps;
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod resilience;
 use read_steps::*;
 
 use crate::cua::screen_error::{OBSERVE_AND_RETRY, ScreenRunError, fail};
@@ -311,6 +313,7 @@ struct Reader<'a> {
     call: &'a ObserveCall,
     since: Option<String>,
     extras: DesktopReadExtras,
+    legacy_capture: bool,
     retired: bool,
     warnings: Vec<String>,
     driver_ms: i64,
@@ -352,10 +355,42 @@ impl Reader<'_> {
             effective_extras.diff_from_snapshot_id = None;
         }
         apply_desktop_read_extras(&mut args, &effective_extras);
-        let reply = self
+        if self.legacy_capture {
+            super::bound::strip_screenshot_options(&mut args);
+        }
+        let mut reply = self
             .driver
             .read(bound, args.clone(), self.call.deadline_ms)
             .await?;
+        // #5972. Never retry a transport failure, a different refusal, or a possibly
+        // delivered action. The downgrade lasts for this observe call only.
+        if cfg!(any(windows, target_os = "linux"))
+            && self.call.capture
+            && !self.legacy_capture
+            && matches!(
+                super::driver_replies::driver_refusal_code(&reply.envelope),
+                Some("invalid_argument" | "invalid_arguments")
+            )
+            && let Some(error) =
+                driver_error(&reply.envelope, Some("get_window_state"), Some(&args))
+            && matches!(error.code, "invalid_argument" | "driver_refused")
+            && !error.effect_started
+            && !error.safety.is_some_and(|s| s.possible_commit)
+            && !crate::cua::driver_outcome::driver_reply_evidence(
+                Some("get_window_state"),
+                &reply.envelope,
+                Some(&args),
+            )
+            .effect_started
+            && self.driver.now_ms() < self.call.deadline_ms
+            && super::bound::strip_screenshot_options(&mut args)
+        {
+            self.legacy_capture = true;
+            reply = self
+                .driver
+                .read(bound, args.clone(), self.call.deadline_ms)
+                .await?;
+        }
         super::browser_surface::record(bound, &args, driver_value(&reply.envelope));
         self.driver_ms += self.driver.now_ms() - sent_at;
         for warning in driver_warnings(&reply.envelope, WarningSource::Read) {
@@ -384,19 +419,46 @@ fn verify(
     query: bool,
 ) -> Result<Map<String, Value>, ObserveError> {
     let raw = driver_value(&reply.envelope).and_then(Value::as_object);
-    match check_window_reply_state(
+    let checked = check_window_reply_state(
         raw,
         bound.pid,
         expected_window_id,
         reader.call.capture,
         query,
-    ) {
+    );
+    // #5973. Some Windows refusals echo the target IDs. They are not successful
+    // tree reads. Mismatched identities and locked screens still take precedence.
+    if cfg!(windows)
+        && !reader.call.capture
+        && checked
+            .as_ref()
+            .err()
+            .is_none_or(|e| e.error.code == "downstream_failure")
+        && let Some(code @ ("unsupported" | "bounded_resource_outside_manifest")) =
+            super::driver_replies::driver_refusal_code(&reply.envelope)
+        && let Some(mut error) = driver_error(&reply.envelope, Some("get_window_state"), None)
+        && !error.effect_started
+        && matches!(error.code, "unsupported" | "driver_refused")
+    {
+        reader.retired = true;
+        retire(bound, observations);
+        error.code = "unsupported";
+        use crate::cua::refusal_routing::RecoveryAction;
+        if code == "bounded_resource_outside_manifest" {
+            error.detail = Some("outside_manifest".into());
+            error.recovery_action = Some(RecoveryAction::AskUser);
+        } else {
+            error.recovery_action = Some(RecoveryAction::UseDifferentTool);
+            error.detail = Some("accessibility_tree_unsupported".into());
+        }
+        return Err(Box::new(error).into());
+    }
+    match checked {
         Ok(()) => Ok(raw.cloned().unwrap_or_default()),
         Err(checked) => {
             reader.retired = true;
             retire(bound, observations);
-            // A read the driver refused or failed says so (#5789): only an answer that names no window at all is
-            // a shape failure.
+            // #5789. Preserve the driver's refusal when no window was returned.
             let error = match driver_error(&reply.envelope, Some("get_window_state"), None) {
                 Some(driver) if checked.error.code == "downstream_failure" => driver,
                 _ => checked.error,

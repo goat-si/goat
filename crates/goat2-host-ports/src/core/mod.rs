@@ -7,6 +7,8 @@ pub mod bot_reset_fence;
 pub mod command_lock;
 pub mod command_receipts;
 pub mod commands;
+/// Pure cross-thread escalation, bot-capability, and owner-interactive remote-launch helpers.
+pub mod cross_thread;
 /// Command dedupe cache and rebuilt-input matching (moved from goat2-host-core, host free).
 pub mod dedupe_cache;
 /// Disk free-space reads of the pressure monitor (moved from goat2-host-core, host free).

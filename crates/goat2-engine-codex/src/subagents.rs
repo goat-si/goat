@@ -810,6 +810,7 @@ impl Subagents {
                     strength: NativeRefStrength::Strong,
                     fingerprint: None,
                     ordinal: None,
+                    auto_review: None,
                 }),
                 parent_item_id: None,
                 ordinal: agent.ordinal,

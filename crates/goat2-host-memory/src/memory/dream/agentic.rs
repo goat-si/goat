@@ -449,6 +449,7 @@ pub struct DreamMemorySandbox {
     tool_calls: AtomicU32,
     max_tool_calls: u32,
     cleanup_migration_mode: bool,
+    global_only: bool,
 }
 
 impl DreamMemorySandbox {
@@ -457,7 +458,10 @@ impl DreamMemorySandbox {
         tombstones: Vec<ForgetTombstone>,
         bounds: &AgenticDreamBounds,
     ) -> Self {
-        Self::new_with_cleanup(service, tombstones, bounds, false)
+        Self {
+            global_only: false,
+            ..Self::new_with_cleanup(service, tombstones, bounds, false)
+        }
     }
 
     pub fn new_with_cleanup(
@@ -474,6 +478,7 @@ impl DreamMemorySandbox {
             tool_calls: AtomicU32::new(0),
             max_tool_calls: bounds.max_tool_calls,
             cleanup_migration_mode,
+            global_only: true,
         }
     }
 
@@ -532,9 +537,10 @@ impl DreamMemorySandbox {
         Ok(())
     }
 
-    fn is_visible_to_dream_agent(path: &str) -> bool {
+    fn is_visible_to_dream_agent(&self, path: &str) -> bool {
         if path.starts_with('.')
             || path == "forgotten.jsonl"
+            || (self.global_only && path.starts_with("projects/"))
             || path.starts_with("episodic/")
             || path.starts_with("bots/")
             || path.starts_with("threads/")
@@ -565,7 +571,7 @@ impl DreamMemorySandbox {
         let mut rows = Vec::new();
         let mut seen = BTreeSet::new();
         for e in entries {
-            if !Self::is_visible_to_dream_agent(&e.path) {
+            if !self.is_visible_to_dream_agent(&e.path) {
                 continue;
             }
             seen.insert(e.path.clone());
@@ -608,6 +614,9 @@ impl DreamMemorySandbox {
     async fn read_file_inner(&self, path: String) -> Result<Value, String> {
         self.consume_tool_call()?;
         let trimmed = path.trim();
+        if !self.is_visible_to_dream_agent(trimmed) {
+            return Err("Page outside dream scope".into());
+        }
         if trimmed != "TAXONOMY.md"
             && let Err(err) = validate_dream_target_path(trimmed)
         {
@@ -682,7 +691,7 @@ impl DreamMemorySandbox {
         let hits: Vec<Value> = projected
             .hits
             .into_iter()
-            .filter(|h| Self::is_visible_to_dream_agent(&h.path))
+            .filter(|h| self.is_visible_to_dream_agent(&h.path))
             .take(capped)
             .map(|h| {
                 json!({
@@ -724,6 +733,9 @@ impl DreamMemorySandbox {
             return Err("memory_edit requires either 'content' or at least one of 'append_current', 'edits', or 'move_to_history'".to_owned());
         }
         let trimmed = path.trim().to_owned();
+        if !self.is_visible_to_dream_agent(&trimmed) {
+            return Err("Page outside dream scope".into());
+        }
         if let Err(err) = validate_dream_target_path(&trimmed) {
             let legacy_existing = self.cleanup_migration_mode
                 && Self::is_safe_existing_legacy_path(&trimmed)
@@ -787,6 +799,9 @@ impl DreamMemorySandbox {
     ) -> Result<Value, String> {
         self.consume_tool_call()?;
         let trimmed = path.trim().to_owned();
+        if !self.is_visible_to_dream_agent(&trimmed) {
+            return Err("Page outside dream scope".into());
+        }
         if let Err(err) = validate_dream_target_path(&trimmed) {
             let legacy_existing = self.cleanup_migration_mode
                 && Self::is_safe_existing_legacy_path(&trimmed)

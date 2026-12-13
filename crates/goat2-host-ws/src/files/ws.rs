@@ -234,6 +234,7 @@ pub(crate) fn handle(
                         scope.as_ref(),
                         budget,
                     )
+                    .and_then(crate::files::file_io::checked_preview)
                     .map_err(|failure| Box::new(failure.to_command_error()))
                 })
                 .await;

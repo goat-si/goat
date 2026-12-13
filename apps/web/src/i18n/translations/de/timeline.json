@@ -1,4 +1,7 @@
 {
+  "timeline.autoReview.approved": "Automatisch genehmigt",
+  "timeline.autoReview.denied": "Automatisch abgelehnt",
+  "timeline.autoReview.escalated": "Zur Prüfung gesendet",
   "timeline.botSessionReset": "Bot-Sitzung zurückgesetzt",
   "timeline.compactingFor": "Wird seit {duration} komprimiert",
   "timeline.contextCleared": "Kontext geleert",

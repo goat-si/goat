@@ -72,36 +72,8 @@ pub async fn thread_organize_remote(
     }
     // The handshake can take a while: the caller must still be live, in the same mode and out of
     // Plan mode right before the request leaves (as thread_send_remote).
-    if let Err(e) = verify_caller_active(host, caller).await {
+    if let Err(e) = super::remote_queue::recheck_caller(host, caller, &caller_runtime_mode).await {
         return e;
-    }
-    match remote_send_ceiling(host, caller) {
-        Ok(now) if now == caller_runtime_mode => {}
-        Ok(now) => {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "caller_changed",
-                format!(
-                    "This thread's runtime mode changed from {} to {} during the call; nothing was changed on {}.",
-                    caller_runtime_mode.as_str(),
-                    now.as_str(),
-                    client.peer_name
-                ),
-                false,
-            );
-        }
-        Err(e) => return e,
-    }
-    if host.is_caller_in_plan_mode(caller) {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "caller_changed",
-            format!(
-                "This thread switched to Plan mode during the call; nothing was changed on {}.",
-                client.peer_name
-            ),
-            false,
-        );
     }
     // Under the last fence above: the Pool's main bot organizes only under its confirmed brain
     // fence, and only on a peer that checks it again.
@@ -119,20 +91,7 @@ pub async fn thread_organize_remote(
     };
     // A failure after sending is host_unavailable: the caller's key then stays taken and replays
     // outcome_unknown, so the same key never reaches the peer twice.
-    match send_peer_rpc(client, body).await {
-        Ok((resp, _, peer_name)) => {
-            if resp.ok {
-                let mut value = resp.value.unwrap_or_else(|| json!({}));
-                if let Some(obj) = value.as_object_mut() {
-                    obj.insert("host".to_owned(), json!(peer_name));
-                }
-                SurfaceResult::ok(value)
-            } else {
-                resp.into_surface()
-            }
-        }
-        Err(err) => err,
-    }
+    finish_peer_rpc_with_host(send_peer_rpc(client, body).await)
 }
 
 /// Remote `thread.resend` routed over Pen 2 ([MESH_CAP_REMOTE_RESEND]): answers the "The engine
@@ -181,36 +140,8 @@ pub async fn thread_resend_remote(
     }
     // The handshake can take a while: the caller must still be live, in the same mode and out of
     // Plan mode right before the request leaves (as thread_organize_remote).
-    if let Err(e) = verify_caller_active(host, caller).await {
+    if let Err(e) = super::remote_queue::recheck_caller(host, caller, &caller_runtime_mode).await {
         return e;
-    }
-    match remote_send_ceiling(host, caller) {
-        Ok(now) if now == caller_runtime_mode => {}
-        Ok(now) => {
-            return SurfaceResult::err(
-                ErrorCode::FailedPrecondition,
-                "caller_changed",
-                format!(
-                    "This thread's runtime mode changed from {} to {} during the call; nothing was sent to {}.",
-                    caller_runtime_mode.as_str(),
-                    now.as_str(),
-                    client.peer_name
-                ),
-                false,
-            );
-        }
-        Err(e) => return e,
-    }
-    if host.is_caller_in_plan_mode(caller) {
-        return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
-            "caller_changed",
-            format!(
-                "This thread switched to Plan mode during the call; nothing was sent to {}.",
-                client.peer_name
-            ),
-            false,
-        );
     }
     // Under the last fence above: the Pool's main bot resends or drops only under its confirmed
     // brain fence, and only on a peer that checks it again.
@@ -230,20 +161,7 @@ pub async fn thread_resend_remote(
     };
     // A failure after sending is host_unavailable: the caller's key then stays taken and replays
     // outcome_unknown, so the same key never reaches the peer twice.
-    match send_peer_rpc(client, body).await {
-        Ok((resp, _, peer_name)) => {
-            if resp.ok {
-                let mut value = resp.value.unwrap_or_else(|| json!({}));
-                if let Some(obj) = value.as_object_mut() {
-                    obj.insert("host".to_owned(), json!(peer_name));
-                }
-                SurfaceResult::ok(value)
-            } else {
-                resp.into_surface()
-            }
-        }
-        Err(err) => err,
-    }
+    finish_peer_rpc_with_host(send_peer_rpc(client, body).await)
 }
 
 /// Remote `thread.read` routed over Pen 2.
@@ -276,26 +194,42 @@ pub async fn thread_read_remote(
             args,
         }
     };
-    // A read carries no brain fence (only agent writes do).
-    match call_peer_rpc(
-        host.inner.mesh.remote_dispatch(),
-        peer_host,
-        body,
-        BrainStamp::NotGated,
+    let mut client =
+        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+            Ok(client) => client,
+            Err(err) => return err,
+        };
+    if let Err(e) = client.stamp(BrainStamp::NotGated).await {
+        return e;
+    }
+    let capability_fence = match crate::bot::capabilities::remote_cross_thread_write_fence(
+        host,
+        caller,
+        false,
+        "capability_denied",
+        "This thread cannot read other conversation history.",
     )
     .await
     {
-        Ok((resp, _, peer_name)) => {
-            if resp.ok {
-                let mut value = resp.value.unwrap_or_else(|| json!({}));
-                if let Some(obj) = value.as_object_mut() {
-                    obj.insert("host".to_owned(), json!(peer_name));
-                }
-                SurfaceResult::ok(value)
-            } else {
-                resp.into_surface()
+        Ok(fence) => fence,
+        Err(refused) => return refused,
+    };
+    // A read carries no brain fence (only agent writes do).
+    finish_peer_rpc_with_host(send_peer_rpc_releasing(client, body, capability_fence).await)
+}
+
+pub(super) fn finish_peer_rpc_with_host(
+    sent: Result<(PeerRpcResponse, String, String), SurfaceResult>,
+) -> SurfaceResult {
+    match sent {
+        Ok((resp, _, peer_name)) if resp.ok => {
+            let mut value = resp.value.unwrap_or_else(|| json!({}));
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("host".to_owned(), json!(peer_name));
             }
+            SurfaceResult::ok(value)
         }
+        Ok((resp, _, _)) => resp.into_surface(),
         Err(err) => err,
     }
 }

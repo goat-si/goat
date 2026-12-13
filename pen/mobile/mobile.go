@@ -337,7 +337,7 @@ func Pair(id *Identity, node *Node, service string, inviteSecret []byte, timeout
 		return nil, err
 	}
 	p := session.Payload{V: 1, Stream: "service-pair", Invite: session.ServiceInviteID(inviteSecret), Name: service}
-	s, err := open(id, node, session.KindJoin, psk, p, timeoutMs)
+	s, err := open(context.Background(), id, node, session.KindJoin, psk, p, timeoutMs)
 	if err != nil {
 		return nil, err
 	}
@@ -352,7 +352,50 @@ func Pair(id *Identity, node *Node, service string, inviteSecret []byte, timeout
 // right now (GOAT there quit, crashed, is updating or restarting; contract v1.15) answers ErrNotRegistered; any other
 // refusal, and any node older than those versions, stays the plain ErrNotAdmitted.
 func Dial(id *Identity, node *Node, service string, timeoutMs int) (*Stream, error) {
-	return open(id, node, session.KindSession, nil, session.Payload{V: 1, Stream: "service", Name: service, Refusal: 1}, timeoutMs)
+	return dial(context.Background(), id, node, service, timeoutMs)
+}
+
+// DialAttempt lets a native caller abandon a service dial before it has a
+// Stream to close. Its context is private so gomobile can bind the API.
+type DialAttempt struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// DialCancellation lets a request owner report cancellation directly at the
+// confirmation boundary. Canceled must be nonblocking and safe for concurrent use.
+type DialCancellation interface {
+	Canceled() bool
+}
+
+// NewDialAttempt creates a cancellation handle for one open. An optional
+// owner supplements Close when cancellation comes from another goroutine.
+func NewDialAttempt(owner DialCancellation) *DialAttempt {
+	parent := context.Background()
+	if owner != nil {
+		parent = pathrace.WithCancellationCheck(parent, owner.Canceled)
+	}
+	ctx, cancel := context.WithCancel(parent)
+	return &DialAttempt{ctx: ctx, cancel: cancel}
+}
+
+// Close cancels setup only. It is safe to call repeatedly, including after
+// Dial returned a stream, which now belongs to the caller.
+func (a *DialAttempt) Close() error {
+	a.cancel()
+	return nil
+}
+
+// Dial opens a service stream. Close interrupts the path race and handshake.
+func (a *DialAttempt) Dial(id *Identity, node *Node, service string, timeoutMs int) (*Stream, error) {
+	if err := a.ctx.Err(); err != nil {
+		return nil, err
+	}
+	return dial(a.ctx, id, node, service, timeoutMs)
+}
+
+func dial(ctx context.Context, id *Identity, node *Node, service string, timeoutMs int) (*Stream, error) {
+	return open(ctx, id, node, session.KindSession, nil, session.Payload{V: 1, Stream: "service", Name: service, Refusal: 1}, timeoutMs)
 }
 
 // phoneTunnels carries the phone's relay sessions on multiplexed tunnels where a relay offers them (contract
@@ -363,11 +406,11 @@ var phoneTunnels = relay.NewTunnels()
 // it after a network path change or a long background stay: a tunnel on the old path may be dead without knowing it.
 func RetireTunnels() { phoneTunnels.Retire() }
 
-func open(id *Identity, node *Node, kind byte, psk []byte, p session.Payload, timeoutMs int) (*Stream, error) {
+func open(parent context.Context, id *Identity, node *Node, kind byte, psk []byte, p session.Payload, timeoutMs int) (*Stream, error) {
 	if timeoutMs <= 0 {
 		timeoutMs = 15000
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+	ctx, cancel := context.WithTimeout(parent, time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
 	sec, used, err := openSecure(ctx, id, node, kind, psk, p)
 	if err != nil {

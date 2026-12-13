@@ -199,6 +199,31 @@ function scrubSecrets(raw: string, secrets: readonly string[]): string {
   return out;
 }
 
+// Preserve the upstream refusal so the owning host can schedule its durable outbox.
+// The bridge never retries a send. The host wire format uses whole seconds.
+function discordFailure(response: Response, body: unknown, secrets: readonly string[]): Response {
+  const error = isRecord(body) ? body : {};
+  const code = error["code"];
+  const bodyDelay = error["retry_after"];
+  const headerDelay = Number(response.headers.get("retry-after"));
+  const seconds = Math.max(
+    typeof bodyDelay === "number" && Number.isFinite(bodyDelay) ? bodyDelay : 0,
+    Number.isFinite(headerDelay) ? headerDelay : 0,
+  );
+  return jsonResponse(
+    {
+      error: "discord_upstream_error",
+      upstreamStatus: response.status,
+      ...(typeof code === "number" && Number.isSafeInteger(code) ? { upstreamCode: code } : {}),
+      ...(seconds > 0 && (code === 40003 || response.status === 429)
+        ? { retryAfterSecs: Math.min(300, Math.ceil(seconds)) }
+        : {}),
+      detail: scrubSecrets(readStringField(error, "message") ?? "Discord API error", secrets),
+    },
+    response.status >= 400 && response.status < 600 ? response.status : 502,
+  );
+}
+
 export async function handleDiscordOutboundSend(
   request: Request,
   env: Env,
@@ -293,19 +318,7 @@ export async function handleDiscordOutboundSend(
       parsed = null;
     }
     if (!upstreamResp.ok) {
-      const rawDetail = isRecord(parsed)
-        ? readStringField(parsed, "message") ?? "Discord API error"
-        : "Discord API error";
-      const code = isRecord(parsed) && typeof parsed["code"] === "number" ? parsed["code"] : undefined;
-      return jsonResponse(
-        {
-          error: "discord_upstream_error",
-          upstreamStatus: upstreamResp.status,
-          ...(code !== undefined ? { upstreamCode: code } : {}),
-          detail: scrubSecrets(rawDetail, [interactionToken, env.DISCORD_BOT_TOKEN?.trim() ?? ""]),
-        },
-        upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502,
-      );
+      return discordFailure(upstreamResp, parsed, [interactionToken, env.DISCORD_BOT_TOKEN?.trim() ?? ""]);
     }
     const msgId = isRecord(parsed) ? readStringField(parsed, "id") : undefined;
     return jsonResponse({
@@ -406,17 +419,7 @@ export async function handleDiscordOutboundSend(
     parsed = null;
   }
   if (!upstreamResp.ok) {
-    const rawDetail = isRecord(parsed)
-      ? readStringField(parsed, "message") ?? "Discord API error"
-      : "Discord API error";
-    return jsonResponse(
-      {
-        error: "discord_upstream_error",
-        upstreamStatus: upstreamResp.status,
-        detail: scrubSecrets(rawDetail, [botToken]),
-      },
-      upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502,
-    );
+    return discordFailure(upstreamResp, parsed, [botToken]);
   }
   const msgId = isRecord(parsed) ? readStringField(parsed, "id") : undefined;
   return jsonResponse({

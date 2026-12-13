@@ -27,14 +27,15 @@ pub use late_cards::{
     LateCarry, app_revoked_since, carry_app_always_allows, carry_late_answers, close_person_cards,
     foreground_card, is_late_card_answer, late_answer_text, person_card_due, person_card_expired,
 };
-pub use log_reads::inspect_run_inputs_before;
 pub use log_reads::{
-    ChildWakeRef, DispatchedInputRef, RequestState, RunInputProvenance, active_run_allowed_app,
-    always_allowed_apps_in, always_allowed_in, answer_of, inspect_run_inputs_in, is_desk_request,
-    is_dispatched_agent_input, is_host_wake_input, is_person_authored_input,
+    ChildWakeRef, DispatchedInputRef, RemoteLaunchOrigin, RequestState, RunInputProvenance,
+    active_run_allowed_app, always_allowed_apps_in, always_allowed_in, answer_of,
+    inspect_run_inputs_in, is_desk_request, is_dispatched_agent_input, is_host_wake_input,
+    is_person_authored_input, is_remote_launch_input_candidate, is_remote_launch_input_for,
     mentioned_app_admitted_in, person_facing_thread, person_started_in, request_state_in,
     run_inputs_authorized_in,
 };
+pub use log_reads::{inspect_run_inputs_before, inspect_run_inputs_with_origin};
 pub use provenance::{
     CuaProvenanceHost, DispatchPoint, DispatchedInputRuns, DispatchedSender,
     full_access_cua_ancestry, is_full_access_cua_run_with_views, is_full_access_cua_thread,
@@ -67,6 +68,11 @@ fn slim_desk_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::I
         slim.client_request_id = input.client_request_id.clone();
         return slim;
     }
+    if is_remote_launch_input_candidate(input) {
+        // Preserve the remote-launch key (`remote:...`) while dropping untrusted text/attachments.
+        slim.client_request_id = input.client_request_id.clone();
+        return slim;
+    }
     if !is_person_authored_input(input) {
         return slim;
     }
@@ -77,7 +83,10 @@ fn slim_desk_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::I
             | goat2_contracts::ComposerContextRecord::Window { app_bundle_id, .. } => app_bundle_id,
             _ => continue,
         };
-        if bundle_id.is_empty() || super::approvals::is_excluded(bundle_id) {
+        if bundle_id.is_empty()
+            || super::approvals::is_excluded(bundle_id)
+            || super::approvals::is_ephemeral_pid_key(bundle_id)
+        {
             continue;
         }
         if seen.insert(app_key(bundle_id)) {
@@ -155,7 +164,10 @@ impl crate::gate_log::Selector for DeskEvents {
                             } => app_bundle_id,
                             _ => continue,
                         };
-                        if !bundle_id.is_empty() && !super::approvals::is_excluded(bundle_id) {
+                        if !bundle_id.is_empty()
+                            && !super::approvals::is_excluded(bundle_id)
+                            && !super::approvals::is_ephemeral_pid_key(bundle_id)
+                        {
                             last_mention.insert(app_key(bundle_id), i);
                         }
                     }
@@ -181,6 +193,7 @@ impl crate::gate_log::Selector for DeskEvents {
                 LogEvent::RequestResolved(r) => {
                     if let Some((at, app)) = asked.remove(&r.request_id)
                         && r.outcome == RequestOutcome::AcceptForSession
+                        && !super::approvals::is_ephemeral_pid_key(&app)
                     {
                         last_allow.insert(app_key(&app), (at, i));
                     } else if let Some((rev_open, app)) = revokes.remove(&r.request_id)

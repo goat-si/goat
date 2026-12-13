@@ -1,6 +1,6 @@
 import type { MemoryDreamReviewState } from "./useMemoryDreamReview.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
-import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
+import { INK, MUTED, text } from "../../providers/ui.tsx";
 import { SettingsSkeleton } from "../SettingsPageShell.tsx";
 
 export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDreamReviewState }) {
@@ -14,9 +14,9 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
   }
   if (review.error && !review.proposal) {
     return (
-      <div role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)") }}>
+      <div role="alert" style={{ ...text(12, "var(--goat2-danger)") }}>
         {webT("settings.memory.dreamReview.loadFailed")} {review.error}
-        <button type="button" onClick={() => void review.reload()} style={{ all: "unset", cursor: "pointer", marginInlineStart: 8, minHeight: 44, textDecoration: "underline" }}>
+        <button type="button" onClick={() => void review.reload()} style={{ font: "inherit", color: "inherit", background: "transparent", border: 0, cursor: "pointer", marginInlineStart: 8, minHeight: 44, textDecoration: "underline" }}>
           {webT("settings.memory.dreamReview.retry")}
         </button>
       </div>
@@ -27,6 +27,7 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
     review.proposal.approvals && review.proposal.approvals.length > 0
       ? review.proposal.approvals
       : [review.proposal];
+  const defaultPath = webT("settings.memory.dreamReview.defaultFile");
   const hasMultiple = approvals.length > 1;
   const headingTitle = hasMultiple
     ? webT("settings.memory.dreamReview.titleMulti", { count: String(approvals.length) })
@@ -38,62 +39,29 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
       aria-label={headingTitle}
       data-memory-dream-review=""
       style={{
-        border: "1px solid var(--goat2-border, #ECECEC)",
+        border: "thin solid var(--border-subtle)",
         borderRadius: 10,
-        backgroundColor: "var(--goat2-surface, #FFFFFF)",
+        backgroundColor: "var(--surface-well)",
         display: "flex",
         flexDirection: "column",
         gap: 12,
         padding: 16,
       }}
     >
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span
-          data-memory-dream-review-pending=""
-          style={{
-            ...text(12, MUTED, 600),
-            backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-            border: "1px solid var(--goat2-border-strong, #DADADA)",
-            borderRadius: 999,
-            padding: "2px 8px",
-          }}
-        >
-          {webT("settings.memory.dreamReview.pendingBadge")}
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+        <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{webT("settings.memory.dreamReview.proposed")}</h2>
+        <span data-memory-dream-review-pending="" style={{ ...text(12, MUTED), marginInlineStart: "auto" }}>
+          {proposalTime ? webT("settings.memory.dreamReview.proposedAt", { time: proposalTime }) : webT("settings.memory.dreamReview.pendingBadge")}
         </span>
-        {approvals.map((item, idx) =>
-          item.path ? (
-            <span
-              key={`${item.path}-${idx}`}
-              data-memory-dream-review-path={item.path}
-              style={{
-                ...text(12, INK, 500),
-                fontFamily: "var(--font-mono, ui-monospace, monospace)",
-                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                border: "1px solid var(--goat2-border, #ECECEC)",
-                borderRadius: 6,
-                padding: "2px 7px",
-              }}
-            >
-              {item.path}
-            </span>
-          ) : null,
-        )}
-        <h2 style={{ ...text(15, INK, 600), margin: 0 }}>{headingTitle}</h2>
       </div>
       <p style={{ ...text(12, MUTED), margin: 0 }}>{webT("settings.memory.dreamReview.description")}</p>
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {approvals.map((item, idx) => (
           <div key={`${item.path ?? "l1"}-${idx}`} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            {hasMultiple && item.path ? (
-              <span
-                style={{
-                  ...text(12, MUTED, 600),
-                  fontFamily: "var(--font-mono, ui-monospace, monospace)",
-                }}
-              >
-                {item.path}
-              </span>
-            ) : null}
+            <span data-memory-dream-review-path={item.path ?? defaultPath}
+              style={{ ...text(12, MUTED, 500), fontFamily: "var(--font-mono)", overflowWrap: "anywhere" }}>
+              {item.path ?? defaultPath}
+            </span>
             <pre
               data-memory-dream-review-diff={item.path ?? ""}
               style={{
@@ -104,8 +72,8 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
                 overflow: "auto",
                 padding: 12,
                 borderRadius: 8,
-                backgroundColor: "var(--goat2-surface-muted, #F7F7F7)",
-                border: "1px solid var(--goat2-border, #ECECEC)",
+                backgroundColor: "var(--surface-code-well)",
+                border: "thin solid var(--border-subtle)",
                 whiteSpace: "pre-wrap",
                 overflowWrap: "anywhere",
               }}
@@ -116,9 +84,9 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
         ))}
       </div>
       {review.error ? (
-        <div role="alert" style={{ ...text(12, "var(--goat2-danger, #D83A3A)") }}>
+        <div role="alert" style={{ ...text(12, "var(--goat2-danger)") }}>
           {review.error}
-          <button type="button" onClick={() => void review.reload()} style={{ all: "unset", cursor: "pointer", marginInlineStart: 8, textDecoration: "underline" }}>
+          <button type="button" onClick={() => void review.reload()} style={{ font: "inherit", color: "inherit", background: "transparent", border: 0, cursor: "pointer", marginInlineStart: 8, textDecoration: "underline" }}>
             {webT("settings.memory.dreamReview.retry")}
           </button>
         </div>
@@ -129,7 +97,7 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
           data-memory-dream-review-dismiss=""
           disabled={review.resolving}
           onClick={() => void review.resolve(false)}
-          style={{ all: "unset", boxSizing: "border-box", cursor: review.resolving ? "default" : "pointer", minHeight: 36, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--goat2-border-strong, #DADADA)", ...text(12, MUTED, 500) }}
+          style={{ boxSizing: "border-box", cursor: review.resolving ? "default" : "pointer", minHeight: 36, paddingBlock: 8, paddingInline: 12, borderRadius: 8, background: "transparent", border: "thin solid var(--border-strong)", ...text(12, MUTED, 500) }}
         >
           {webT("settings.memory.dreamReview.dismiss")}
         </button>
@@ -138,12 +106,11 @@ export function MemoryDreamReviewCard({ review }: { readonly review: MemoryDream
           data-memory-dream-review-approve=""
           disabled={review.resolving}
           onClick={() => void review.resolve(true)}
-          style={{ all: "unset", boxSizing: "border-box", cursor: review.resolving ? "default" : "pointer", minHeight: 36, padding: "8px 12px", borderRadius: 8, border: "1px solid var(--goat2-border-strong, #DADADA)", ...text(12, INK, 600) }}
+          style={{ boxSizing: "border-box", cursor: review.resolving ? "default" : "pointer", minHeight: 36, paddingBlock: 8, paddingInline: 12, borderRadius: 8, border: "thin solid transparent", background: "var(--fg-primary)", ...text(12, "var(--fg-on-primary)", 600) }}
         >
           {review.resolving ? webT("settings.memory.dreamReview.resolving") : webT("settings.memory.dreamReview.approve")}
         </button>
       </div>
-      {proposalTime ? <span style={{ ...text(12, FAINT), margin: 0 }}>{webT("settings.memory.dreamReview.proposedAt", { time: proposalTime })}</span> : null}
     </section>
   );
 }

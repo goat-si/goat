@@ -313,6 +313,8 @@ impl CuaDriver {
             _active_helper: Some(active_helper),
             shared_session: Some(lease),
             mcp_flags: std::sync::atomic::AtomicU8::new(mcp_flags.to_bits()),
+            #[cfg(test)]
+            in_memory_test_driver: false,
         };
         if driver.version != pin::DRIVER_VERSION {
             let got = driver.version.clone();

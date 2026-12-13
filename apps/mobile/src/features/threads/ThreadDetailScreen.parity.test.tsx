@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@goat2/contracts";
+import { HeaderHeightContext } from "@react-navigation/elements";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ThreadDetailScreenProps } from "./ThreadDetailScreenProps";
+import { buildThreadFeed } from "../../lib/threadActivity";
+import { projected, userMessage } from "../../lib/threadActivity.testkit";
 
 const mocks = vi.hoisted(() => ({
+  feedTop: undefined as number | undefined,
+  stripLayout: undefined as NativeViewProps["onLayout"],
   startTurnCalls: [] as Array<unknown>,
   goalControlCalls: [] as Array<unknown>,
   floatingStatus: null as { readonly kind: string; readonly label?: string } | null,
@@ -19,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 type NativeViewProps = {
+  readonly onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
   readonly children?: ReactNode;
   readonly accessibilityLabel?: string;
   readonly className?: string;
@@ -32,8 +38,9 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios", isPad: false },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1, absoluteFill: {} },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
-  View: (props: NativeViewProps) =>
-    createElement(
+  View: (props: NativeViewProps) => {
+    if (props.testID === "thread-automation-slot") mocks.stripLayout = props.onLayout;
+    return createElement(
       "div",
       {
         "aria-label": props.accessibilityLabel,
@@ -45,7 +52,8 @@ vi.mock("react-native", () => ({
             : undefined,
       },
       props.children,
-    ),
+    );
+  },
 }));
 
 vi.mock("react-native-keyboard-controller", () => ({
@@ -295,7 +303,12 @@ vi.mock("./CloudTaskStatus", () => ({ CloudTaskStatus: () => null }));
 vi.mock("./UsageLimitRecoveryCard", () => ({ UsageLimitRecoveryCard: () => null }));
 vi.mock("./useGoat2UsageLimitRecovery", () => ({ useGoat2UsageLimitRecovery: () => ({ recovery: null, retry: vi.fn(), dismiss: vi.fn() }) }));
 vi.mock("./redirectDecline", () => ({ redirectDecline: () => null }));
-vi.mock("./ThreadFeed", () => ({ ThreadFeed: () => null }));
+vi.mock("./ThreadFeed", () => ({
+  ThreadFeed: (props: { contentTopInset?: number }) => {
+    mocks.feedTop = props.contentTopInset;
+    return null;
+  },
+}));
 vi.mock("../browser/ThreadBrowserFloat", () => ({ ThreadBrowserFloat: () => null }));
 vi.mock("./ThreadComposer", () => ({
   COMPOSER_COLLAPSED_CHROME: 56,
@@ -442,6 +455,40 @@ describe("ThreadDetailScreen stop & goal dispatch parity", () => {
 
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it("reserves the measured glass header exactly once as the automation strip appears and leaves", async () => {
+    const root = createRoot(document.createElement("div"));
+    const first = buildThreadFeed([projected(userMessage(), 0)]);
+    const show = (height: number, automatic = true, sent = true) => act(async () => {
+      root.render(
+        <HeaderHeightContext.Provider value={height}>
+          <ThreadDetailScreen {...makeProps(sent ? "run-1" : null, {
+            usesAutomaticContentInsets: automatic,
+            selectedThreadFeed: sent ? first : [],
+          })} />
+        </HeaderHeightContext.Provider>,
+      );
+    });
+    const strip = (height: number) => act(async () => {
+      mocks.stripLayout?.({ nativeEvent: { layout: { height } } });
+    });
+    try {
+      await show(0, true, false);
+      expect(mocks.feedTop).toBe(0);
+      await show(118, true, false);
+      expect(mocks.feedTop).toBe(118);
+      await show(118);
+      expect(mocks.feedTop).toBe(118);
+      await strip(160);
+      expect(mocks.feedTop).toBe(0);
+      await strip(0);
+      expect(mocks.feedTop).toBe(118);
+      await show(118, false);
+      expect(mocks.feedTop).toBe(0);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it("shows Stopping... on FloatingWorkingControl and guards duplicate Stop taps until run changes", async () => {

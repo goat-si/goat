@@ -27,6 +27,7 @@ import ns_computerUse from "./en/computerUse.json";
 import ns_confirm from "./en/confirm.json";
 import ns_confirmDialog from "./en/confirmDialog.json";
 import ns_context from "./en/context.json";
+import ns_contextUsage from "./en/contextUsage.json";
 import ns_cua from "./en/cua.json";
 import ns_desktop from "./en/desktop.json";
 import ns_details from "./en/details.json";
@@ -168,6 +169,7 @@ const catalog = {
   ...ns_confirm,
   ...ns_confirmDialog,
   ...ns_context,
+  ...ns_contextUsage,
   ...ns_cua,
   ...ns_desktop,
   ...ns_details,

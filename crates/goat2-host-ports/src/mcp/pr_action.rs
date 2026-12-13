@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrWriteMethod {
     RunAction,
+    StackAction,
     SubmitReview,
     SetLabels,
     RequestReviewers,
@@ -51,7 +52,7 @@ pub fn plan_pull_request_action(input: &PullRequestActionMcpInput) -> Result<PrA
     if input.url.is_some() && (input.repository.is_some() || input.number.is_some()) {
         return Err("Pass url, or repository and number, not both.".into());
     }
-    // Merge and close never act on whatever the thread happens to link at dispatch time: the
+    // Per-call grants never act on whatever the thread happens to link at dispatch time: the
     // approval is bound to the target named in the call (review R2 P1).
     if action.is_destructive()
         && input.url.is_none()
@@ -63,7 +64,13 @@ pub fn plan_pull_request_action(input: &PullRequestActionMcpInput) -> Result<PrA
     }
 
     let head_rule = match action {
-        A::Merge | A::Approve | A::RequestChanges | A::RerunFailedChecks => Some(true),
+        A::Restack
+        | A::Fold
+        | A::Retarget
+        | A::Merge
+        | A::Approve
+        | A::RequestChanges
+        | A::RerunFailedChecks => Some(true),
         A::Comment => Some(false),
         _ => None,
     };
@@ -128,6 +135,15 @@ pub fn plan_pull_request_action(input: &PullRequestActionMcpInput) -> Result<PrA
         _ => {}
     }
 
+    if !action.is_stack()
+        && (input.head_ref_name.is_some()
+            || input.expected_base_ref_name.is_some()
+            || input.parent_number.is_some()
+            || input.parent_ref_name.is_some()
+            || input.parent_head_sha.is_some())
+    {
+        return Err(format!("Stack arguments are not used by {name}."));
+    }
     let head = input.head_sha.clone();
     let run = |forge_action: &str| {
         let mut value = json!({ "action": forge_action });
@@ -149,6 +165,44 @@ pub fn plan_pull_request_action(input: &PullRequestActionMcpInput) -> Result<PrA
     };
     let plan = |method, input| PrActionPlan { method, input };
     Ok(match action {
+        A::Restack | A::Fold | A::Retarget => {
+            let (Some(repository), Some(child)) = (input.repository.as_deref(), input.number)
+            else {
+                return Err("Stack actions require the GitHub child repository and number.".into());
+            };
+            if repository.len() > 201
+                || repository.split('/').count() != 2
+                || !repository.split('/').all(|s| {
+                    !matches!(s, "" | "." | "..")
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+                })
+            {
+                return Err("Use a GitHub owner/repository for stack actions.".into());
+            }
+            let invalid = || {
+                format!(
+                    "{name} needs distinct GitHub PRs, full SHAs, headRefName, expectedBaseRefName, parentNumber, parentHeadSha and parentRefName."
+                )
+            };
+            let stack = goat2_contracts::PullRequestStackAction {
+                action,
+                head_sha: head.as_ref().ok_or_else(invalid)?.to_ascii_lowercase(),
+                head_ref_name: input.head_ref_name.clone().ok_or_else(invalid)?,
+                expected_base_ref_name: input.expected_base_ref_name.clone().ok_or_else(invalid)?,
+                parent_number: input.parent_number.ok_or_else(invalid)?,
+                parent_head_sha: input
+                    .parent_head_sha
+                    .as_ref()
+                    .ok_or_else(invalid)?
+                    .to_ascii_lowercase(),
+                parent_ref_name: input.parent_ref_name.clone().ok_or_else(invalid)?,
+            };
+            if !stack.valid_for(child) {
+                return Err(invalid());
+            }
+            plan(PrWriteMethod::StackAction, json!(stack))
+        }
         A::Merge => {
             let mut value = run("merge");
             if let Some(method) = &input.merge_method {
@@ -214,6 +268,58 @@ mod tests {
         plan_pull_request_action(&input(value))
     }
     const URL: &str = "https://github.com/acme/repo/pull/42";
+
+    #[test]
+    fn stack_actions_require_exact_named_layers() {
+        for action in ["restack", "fold", "retarget"] {
+            let args = json!({
+                "action": action, "repository": "acme/repo", "number": 42,
+                "headSha": SHA, "headRefName": "feature/top",
+                "expectedBaseRefName": if action == "retarget" { "old" } else { "feature/base" },
+                "parentNumber": 41, "parentHeadSha": "a".repeat(40),
+                "parentRefName": "feature/base"
+            });
+            let planned = plan(args.clone()).unwrap();
+            for key in [
+                "action",
+                "headSha",
+                "headRefName",
+                "expectedBaseRefName",
+                "parentNumber",
+                "parentHeadSha",
+                "parentRefName",
+            ] {
+                assert_eq!(planned.input[key], args[key]);
+            }
+            for key in [
+                "repository",
+                "number",
+                "headSha",
+                "headRefName",
+                "expectedBaseRefName",
+                "parentNumber",
+                "parentHeadSha",
+                "parentRefName",
+            ] {
+                let mut missing = args.clone();
+                missing.as_object_mut().unwrap().remove(key);
+                assert!(plan(missing).is_err(), "{key}");
+            }
+            for (key, bad) in [
+                ("parentNumber", json!(42)),
+                ("parentHeadSha", json!("abc")),
+                ("headRefName", json!("feature/base")),
+                ("parentRefName", json!("bad..name")),
+                ("expectedBaseRefName", json!("refs/heads/base")),
+                ("mergeMethod", json!("squash")),
+                ("action", json!("merge")),
+            ] {
+                let mut invalid = args.clone();
+                invalid[key] = bad;
+                assert!(plan(invalid).is_err(), "{key}");
+            }
+        }
+    }
 
     #[test]
     fn each_action_maps_onto_the_existing_host_write() {

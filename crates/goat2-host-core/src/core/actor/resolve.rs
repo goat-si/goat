@@ -325,6 +325,13 @@ impl Actor {
                 .map(|(k, _)| k.clone())
         });
         if let (Some(key), Some(session)) = (&engine_key, &self.session) {
+            if r.answered_by.is_some()
+                && let Phase::Running(run) = &self.phase
+            {
+                let tainted = run.run_id.clone();
+                self.host
+                    .runtime_update(&self.id, |rt| rt.agent_answered_run = Some(tainted));
+            }
             session
                 .session
                 .answer_request(
@@ -388,12 +395,21 @@ impl Actor {
             .ok_or_else(|| {
                 Refusal::new(Reason::InvalidRequest, "the question or answer is missing")
             })?;
+            let (from, created_by, creation_source) = if r.answered_by.is_some() {
+                (
+                    InputSource::System,
+                    Some(goat2_contracts::Actor::Agent),
+                    Some(goat2_contracts::CreationSource::Mcp),
+                )
+            } else {
+                (InputSource::User, None, None)
+            };
             Some(NewInput {
                 caller_run: None,
-                from: InputSource::User,
-                created_by: None,
+                from,
+                created_by,
                 sender_thread_id: None,
-                creation_source: None,
+                creation_source,
                 text,
                 attachments: Vec::new(),
                 context_records: Vec::new(),

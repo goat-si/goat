@@ -70,6 +70,7 @@ export type * from "./AttachmentImageMimeType.ts";
 export type * from "./AttachmentUploadRequest.ts";
 export type * from "./AttachmentUploadUrl.ts";
 export type * from "./AttentionGap.ts";
+export type * from "./AutoReviewDecision.ts";
 export type * from "./BackgroundProcessSummary.ts";
 export type * from "./BlobRef.ts";
 export type * from "./BotChannelOp.ts";

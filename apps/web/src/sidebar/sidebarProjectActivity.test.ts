@@ -90,7 +90,9 @@ it("recomputes group maxima after ties, decreases, removals and reinsertion", ()
   const grouping = { sidebarProjectGroupingMode: "separate" as const, sidebarProjectGroupingOverrides: {} };
   const card = (id: string, projectId: string, day: number) => ({ id, kind: "user", projectId, machine: null, archivedAt: null, updatedAt: `2026-12-0${day}T00:00:00Z` }) as unknown as Goat2SidebarCard;
   let cards: Record<string, Goat2SidebarCard> = { a1: card("a1", "a", 5), a2: card("a2", "a", 5), b: card("b", "b", 4) };
-  const read = () => sidebarProjectGroupsOf(projects, { grouping, sortOrder: "updated_at", cards }).map((g) => g.displayName);
+  const groups = () => sidebarProjectGroupsOf(projects, { grouping, sortOrder: "updated_at", cards });
+  const read = () => groups().map((g) => g.displayName);
+  const initial = groups();
   expect(read()).toEqual(["a", "b"]);
   const update = (key: string, value?: Goat2SidebarCard) => {
     const previous = cards; cards = { ...cards };
@@ -98,7 +100,12 @@ it("recomputes group maxima after ties, decreases, removals and reinsertion", ()
     publishCardRevision(previous as unknown as Record<string, ThreadCard>, cards as unknown as Record<string, ThreadCard>, new Set([key]));
   };
   update("a1", card("a1", "a", 1)); expect(read()).toEqual(["a", "b"]);
+  expect(groups()).toBe(initial);
   update("a2"); expect(read()).toEqual(["b", "a"]);
+  const reordered = groups();
+  update("b", card("b", "b", 5));
+  expect(groups()).toBe(reordered);
+  expect(initial.map((g) => g.displayName)).toEqual(["a", "b"]);
   update("a2", card("a2", "a", 6)); expect(read()).toEqual(["a", "b"]);
   update("a2"); update("a1"); expect(read()).toEqual(["b", "a"]);
 });

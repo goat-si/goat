@@ -419,6 +419,7 @@ impl Translator {
                 strength: NativeRefStrength::Strong,
                 fingerprint: None,
                 ordinal: None,
+                auto_review: None,
             }),
             parent_item_id: parent.map(|p| Self::item_id(turn, p)),
             ordinal,

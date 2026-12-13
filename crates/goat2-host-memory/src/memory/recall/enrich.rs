@@ -75,6 +75,39 @@ fn safe_read_bounded_page(root: &Path, rel: &Path) -> Option<String> {
     safe_read_to_string(root, rel).ok().flatten()
 }
 
+pub(super) fn in_session(path: &str, project: Option<&str>, thread: &str) -> bool {
+    if path.starts_with("projects/") {
+        return project.is_some_and(|key| {
+            goat2_memory::parts::page_family_root(path) == format!("projects/{key}.md")
+        });
+    }
+    if path.starts_with("threads/") {
+        return path == format!("threads/{thread}.md");
+    }
+    true
+}
+
+// A daily shard is shared across threads. Its path and an index excerpt cannot establish
+// ownership. Both exact and semantic matches carry the heading of the actual line read.
+fn visible_entry(section: Option<&str>, project: Option<&str>, thread: Option<&str>) -> bool {
+    let Some(section) = section else {
+        return false;
+    };
+    let mut project_tags = section
+        .split_whitespace()
+        .filter_map(|s| s.strip_prefix("project:"));
+    if let Some(owner) = project_tags.next() {
+        return project_tags.next().is_none() && !owner.is_empty() && project == Some(owner);
+    }
+    let mut threads = section
+        .split_whitespace()
+        .filter_map(|s| s.strip_prefix("thread:"));
+    threads
+        .next()
+        .is_some_and(|id| !id.is_empty() && thread == Some(id))
+        && threads.next().is_none()
+}
+
 /// Inspects the matched file (on a blocking thread, bounded to 64 KiB) to classify `## Current`
 /// vs `## History`, extract frontmatter `id` and explicit `observed:` dates (NEVER file mtime!).
 pub(super) fn enrich_shared_hit(
@@ -83,9 +116,11 @@ pub(super) fn enrich_shared_hit(
     substantive_terms: &[String],
     temporal_cue: bool,
     project_hint: Option<&str>,
+    thread: Option<&str>,
 ) -> Vec<RecalledChunk> {
     let hit = &recall_hit.hit;
     let semantic_cosine_bps = recall_hit.semantic_cosine_bps;
+    let shard = hit.path.starts_with("episodic/");
     let raw_doc = memory_root.and_then(|root| safe_read_bounded_page(root, Path::new(&hit.path)));
 
     let mut page_key = hit.path.clone();
@@ -121,7 +156,9 @@ pub(super) fn enrich_shared_hit(
         .flatten()
         .filter(|k| k != "entity");
         let section_matches =
-            find_matching_section_lines(raw, fm.body_start_offset, substantive_terms);
+            find_matching_section_lines(raw, fm.body_start_offset, substantive_terms, |heading| {
+                !shard || visible_entry(heading, project_hint, thread)
+            });
         if !section_matches.is_empty() {
             let mut out = Vec::new();
             for m in section_matches {
@@ -163,6 +200,9 @@ pub(super) fn enrich_shared_hit(
         // inspect the matched file around `hit.line` so `## History` temporal gating, `unverified`
         // suppression, section titles, and explicit `observed:` dates still work accurately!
         if let Some(m) = enrich_line_at(raw, fm.body_start_offset, hit.line) {
+            if shard && !visible_entry(m.section.as_deref(), project_hint, thread) {
+                return Vec::new();
+            }
             if m.is_history && !temporal_cue {
                 return Vec::new();
             }
@@ -198,6 +238,9 @@ pub(super) fn enrich_shared_hit(
         return Vec::new();
     }
 
+    if shard {
+        return Vec::new();
+    }
     // Fallback when file isn't readable on disk (e.g. mock `TurnRecallBackend` in tests).
     // Still NEVER uses file mtime — only explicit `observed:` or inline ISO date in excerpt.
     let lower_excerpt = hit.excerpt.to_ascii_lowercase();
@@ -338,6 +381,7 @@ fn find_matching_section_lines(
     raw: &str,
     body_start_offset: usize,
     substantive_terms: &[String],
+    visible: impl Fn(Option<&str>) -> bool,
 ) -> Vec<SectionLineMatch> {
     let mut current_section: Option<String> = None;
     let mut in_history = false;
@@ -396,6 +440,9 @@ fn find_matching_section_lines(
             continue;
         }
 
+        if !visible(current_section.as_deref()) {
+            continue;
+        }
         let stats = evaluate_term_matches(trimmed, substantive_terms);
         let obs = pending_observed
             .take()

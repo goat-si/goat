@@ -46,6 +46,7 @@ export function parseThreadOnScreen(
 
 export function buildMobilePresencePayload(input: {
   readonly environmentId: EnvironmentId;
+  readonly liveEnvironmentId?: EnvironmentId | undefined;
   readonly appActive: boolean;
   readonly threadOnScreen: string | null;
   readonly onInboxScreen: boolean;
@@ -60,7 +61,7 @@ export function buildMobilePresencePayload(input: {
     visible: input.appActive,
     activeThreadIds,
     viewingInbox: input.appActive && input.onInboxScreen,
-    voiceActive: false,
+    voiceActive: input.appActive && input.liveEnvironmentId === input.environmentId,
     bannersDeliverable: true,
   };
 }

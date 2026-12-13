@@ -39,6 +39,12 @@ pub async fn surface_with_host(
     if path == "thread.turn_diff"
         && goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_none()
         && !crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id).history
+        && !crate::bot::capabilities::owner_interactive_remote_launch_cross_thread(
+            host,
+            &caller.thread_id,
+            &caller.run_id,
+        )
+        .await
     {
         return Some(SurfaceResult::err(
             ErrorCode::PermissionDenied,
@@ -64,6 +70,7 @@ pub async fn surface_with_host(
         reaches: path,
         reconcile,
         redact: true,
+        recheck_history: path == "thread.turn_diff",
     };
     let (created, path, args) = (path == "schedule.create", path.to_owned(), sent);
     let body = move |caller_thread_id, mode| match mode {

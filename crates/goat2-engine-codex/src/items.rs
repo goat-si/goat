@@ -707,6 +707,7 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
             strength: NativeRefStrength::Strong,
             fingerprint: None,
             ordinal: None,
+            auto_review: None,
         }),
         parent_item_id: None,
         ordinal: ctx.ordinal,

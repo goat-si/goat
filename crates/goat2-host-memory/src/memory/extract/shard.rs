@@ -244,7 +244,11 @@ pub(super) fn append_entries_to_shard(
             entry.entry_id,
             entry.provenance.as_tag(),
             entry.observed_date,
-            entry.scope,
+            if safe_project.is_some() && entry.scope == "shared" {
+                "project"
+            } else {
+                &entry.scope
+            },
         ));
         for bullet in &entry.bullets {
             append_block.push_str("- ");

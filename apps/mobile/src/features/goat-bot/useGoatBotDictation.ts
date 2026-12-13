@@ -9,6 +9,8 @@ import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPrese
 /** Whose dictation the chat's mic starts, and where its speech may be transcribed. */
 export interface GoatBotVoiceTarget {
   /** One per chat and task, so another composer's recording never lands in this box. */
+  readonly botId?: string;
+  readonly liveDisabled?: boolean;
   readonly ownerKey: string;
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId | null;

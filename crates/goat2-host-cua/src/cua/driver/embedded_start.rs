@@ -19,14 +19,10 @@ impl CuaDriver {
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         let endpoint = prepare_daemon_endpoint(&launch.state_dir)
             .map_err(|e| CuaError::Start(format!("preparing embedded daemon endpoint: {e}")))?;
-        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-        let mut env = launch.environment_with_extra(std::env::vars(), extra_env);
+        #[cfg(not(target_os = "linux"))]
+        let env = launch.environment_with_extra(std::env::vars(), extra_env);
         #[cfg(target_os = "linux")]
-        {
-            hydrate_linux_display_env_if_needed(&mut env).await;
-            let gnome_major = crate::cua::permissions::probe_gnome_shell_major_for_env(&env);
-            apply_linux_wayland_env(&mut env, gnome_major);
-        }
+        let env = launch.linux_environment_with_extra(extra_env).await?;
 
         #[cfg(all(test, target_os = "macos"))]
         let mut command =
@@ -295,6 +291,8 @@ impl CuaDriver {
             _active_helper: None,
             shared_session: None,
             mcp_flags: std::sync::atomic::AtomicU8::new(mcp_flags.to_bits()),
+            #[cfg(test)]
+            in_memory_test_driver: false,
         };
 
         if !metadata.embedded {

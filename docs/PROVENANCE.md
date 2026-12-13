@@ -4891,3 +4891,7 @@ budget grows by 20 instead of opening the whole list. GOAT 1
 `packages/client-runtime/src/state/olderSettledThreads.ts:271-301` at that revision
 pages explicitly settled rows only. The new Rust card windows also cover idle
 project roots and use the card stream's machine identity.
+
+### Linux display listeners (2026-12-14)
+
+`crates/goat2-host-cua/src/cua/permissions/linux_display.rs` adapts the Unix socket reachability check and Wayland path resolution from `apps/server/src/cua/CuaDisplayCapability.ts:612–621,774–789` at `bd37d35b333b`. The nonblocking Linux connect, abstract X11 socket, peer identity and restart handling are new. GOAT 2 checks only the selected display and delegates X authorization to the driver.

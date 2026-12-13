@@ -29,6 +29,29 @@ pub fn is_excluded(app: &str) -> bool {
         || is_excluded_application(&app_key(app))
 }
 
+/// True when `app` is an ephemeral PID fallback key (`pid <digits>` or `pid:<digits>`, ASCII
+/// case-insensitive, outer whitespace ignored). Ephemeral PIDs must never persist into
+/// `AlwaysAllow` because OS PID reuse would silently transfer approval to a different process.
+pub fn is_ephemeral_pid_key(app: &str) -> bool {
+    let trimmed = app.trim();
+    if trimmed.len() < 5 {
+        return false;
+    }
+    let bytes = trimmed.as_bytes();
+    if !bytes[..3].eq_ignore_ascii_case(b"pid") {
+        return false;
+    }
+    let rest = &trimmed[3..];
+    let digits = if let Some(after_colon) = rest.strip_prefix(':') {
+        after_colon.trim_start_matches(|c: char| c.is_ascii_whitespace())
+    } else if rest.as_bytes().first().is_some_and(u8::is_ascii_whitespace) {
+        rest.trim_start_matches(|c: char| c.is_ascii_whitespace())
+    } else {
+        return false;
+    };
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
 fn excluded(app: &str) -> bool {
     is_excluded(app)
 }
@@ -92,6 +115,7 @@ impl AppApprovals {
             Some(AppAnswer::Deny) => AppVerdict::Denied,
             Some(_) => AppVerdict::Allowed,
             None if person_started
+                && !is_ephemeral_pid_key(&key)
                 && self
                     .always
                     .get(thread)
@@ -115,14 +139,20 @@ impl AppApprovals {
             return Err(AppVerdict::Excluded);
         }
         let key = app_key(app);
-        if answer == AppAnswer::AlwaysAllow {
+        let ephemeral = is_ephemeral_pid_key(&key);
+        let effective = if ephemeral && answer == AppAnswer::AlwaysAllow {
+            AppAnswer::AllowOnce
+        } else {
+            answer
+        };
+        if effective == AppAnswer::AlwaysAllow {
             self.always
                 .entry(thread.clone())
                 .or_default()
                 .insert(key.clone());
         }
         self.this_run
-            .insert((thread.clone(), run.clone(), key), answer);
+            .insert((thread.clone(), run.clone(), key), effective);
         Ok(())
     }
 
@@ -158,16 +188,25 @@ impl AppApprovals {
 
     pub fn snapshot(&self, thread: &ThreadId) -> ApprovalSnapshot {
         ApprovalSnapshot {
-            apps: self.always.get(thread).cloned().unwrap_or_default(),
+            apps: self
+                .always
+                .get(thread)
+                .map(|apps| {
+                    apps.iter()
+                        .filter(|a| !is_ephemeral_pid_key(a))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
-    /// Restores a stored snapshot; an app that is excluded now is dropped, never trusted.
+    /// Restores a stored snapshot; excluded apps and ephemeral PID keys are dropped, never trusted.
     pub fn restore(&mut self, thread: &ThreadId, snapshot: ApprovalSnapshot) {
         let apps: BTreeSet<String> = snapshot
             .apps
             .into_iter()
-            .filter(|a| !excluded(a))
+            .filter(|a| !excluded(a) && !is_ephemeral_pid_key(a))
             .map(|a| app_key(&a))
             .collect();
         self.always.insert(thread.clone(), apps);
@@ -360,6 +399,39 @@ mod tests {
         assert_eq!(
             a.snapshot(&t).apps,
             BTreeSet::from(["com.apple.textedit".to_owned()])
+        );
+    }
+
+    #[test]
+    fn ephemeral_pid_keys_never_persist_as_always_allow() {
+        let mut a = AppApprovals::default();
+        let (t, r1) = ids("t", "r1");
+        a.answer(&t, &r1, "pid 27016", AppAnswer::AlwaysAllow)
+            .unwrap();
+        assert_eq!(a.verdict(&t, &r1, "pid 27016"), AppVerdict::Allowed);
+        assert!(
+            a.snapshot(&t).apps.is_empty(),
+            "ephemeral pid keys must never enter AlwaysAllow snapshots"
+        );
+        a.run_ended(&t, &r1);
+        assert_eq!(
+            a.verdict(&t, &RunId::new("r2"), "pid 27016"),
+            AppVerdict::Ask,
+            "ephemeral pid keys must not carry over to a new run"
+        );
+        a.restore(
+            &t,
+            ApprovalSnapshot {
+                apps: BTreeSet::from([
+                    "pid 27016".into(),
+                    "pid:40332".into(),
+                    r"C:\Apps\Demo\electron.exe".into(),
+                ]),
+            },
+        );
+        assert_eq!(
+            a.snapshot(&t).apps,
+            BTreeSet::from([r"c:\apps\demo\electron.exe".to_owned()])
         );
     }
 }

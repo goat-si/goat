@@ -4,6 +4,9 @@ import * as Option from "effect/Option";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
+  openSocket: vi.fn(),
+  closeSocket: vi.fn(),
+  sendSpeech: vi.fn(),
   getItemAsync: vi.fn(),
   allowedRelays: vi.fn(),
   fetchToSink: vi.fn(),
@@ -24,6 +27,9 @@ vi.mock("expo-secure-store", () => ({
 }));
 
 vi.mock("@goat/mobile-pen-native", () => ({
+  openSocket: mocks.openSocket,
+  closeSocket: mocks.closeSocket,
+  sendSpeech: mocks.sendSpeech,
   allowedRelays: mocks.allowedRelays,
   fetchToSink: mocks.fetchToSink,
   upload: mocks.upload,
@@ -125,6 +131,7 @@ vi.mock("../state/presentation", () => ({
 }));
 
 import {
+  openPenSpeech,
   extractPenRequestPath,
   fetchPenAssetToCache,
   fetchPenToSink,
@@ -163,6 +170,9 @@ beforeEach(() => {
   resetPenMediaCacheForTests();
   mocks.getItemAsync.mockReset().mockResolvedValue("A".repeat(43));
   mocks.allowedRelays.mockReset().mockResolvedValue(["wss://relay.example"]);
+  mocks.openSocket.mockReset();
+  mocks.closeSocket.mockReset().mockResolvedValue(undefined);
+  mocks.sendSpeech.mockReset().mockResolvedValue(undefined);
   mocks.fetchToSink.mockReset();
   mocks.upload.mockReset();
   mocks.cancelOpen.mockReset().mockResolvedValue(undefined);
@@ -1117,4 +1127,33 @@ describe("Pen HTTP after resume", () => {
     expect(await resolvePenMediaStreamUrl(input)).toContain("route-2");
     expect(mocks.registerMediaProxyRoute).toHaveBeenCalledTimes(2);
   });
+});
+
+it("keeps paired speech on its own socket and refuses other routes", async () => {
+  const signal = new AbortController().signal;
+  await expect(openPenSpeech(penTarget, "/ws", signal)).rejects.toThrow("Invalid speech path");
+  expect(mocks.openSocket).not.toHaveBeenCalled();
+  mocks.openSocket.mockResolvedValue("voice");
+  const socket = await openPenSpeech(penTarget, "/ws/speech/live/live-1", signal);
+  expect(mocks.openSocket).toHaveBeenCalledWith(expect.objectContaining({
+    path: "/ws/speech/live/live-1", nodeId: penTarget.nodeId, service: "goat2",
+  }));
+  await socket.send("AQACAA==");
+  expect(mocks.sendSpeech).toHaveBeenCalledWith("voice", "AQACAA==");
+  await socket.close();
+  expect(mocks.closeSocket).toHaveBeenCalledWith("voice", 1000, "");
+});
+
+it("cancels a paired dial and closes a socket that opens after hangup", async () => {
+  const controller = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const dial = Promise.withResolvers<string>();
+  mocks.openSocket.mockImplementation(() => { started.resolve(); return dial.promise; });
+  const opening = openPenSpeech(penTarget, "/ws/speech/session-1", controller.signal);
+  await started.promise;
+  controller.abort();
+  dial.resolve("late");
+  await expect(opening).rejects.toThrow("Voice ended");
+  expect(mocks.cancelOpen).toHaveBeenCalledOnce();
+  expect(mocks.closeSocket).toHaveBeenCalledWith("late", 1000, "");
 });

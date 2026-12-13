@@ -25,6 +25,15 @@ crate::open_enum! {
     }
 }
 
+/// Provider-reported outcome for display only. Never grants permission to run a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoReviewDecision {
+    Approved,
+    Escalated,
+    Denied,
+}
+
 /// v1 `OrchestrationV2ProviderRef`: where the engine keeps this item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +47,9 @@ pub struct NativeItemRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ordinal: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub auto_review: Option<AutoReviewDecision>,
 }
 
 crate::open_enum! {
@@ -486,4 +498,32 @@ pub struct TurnItem {
     pub updated_at: String,
     #[serde(flatten)]
     pub body: TurnItemBody,
+}
+
+#[test]
+fn auto_review_round_trips_only_display_decisions_and_preserves_legacy_items() {
+    use serde_json::json;
+    let mut wire = json!({
+        "id": "tool-1", "threadId": "thread-1", "ordinal": 1,
+        "status": "completed", "updatedAt": "2026-12-14T00:00:00Z",
+        "type": "command_execution", "input": "ls",
+        "nativeItemRef": {"driver": "antigravity", "nativeId": "call", "strength": "weak"}
+    });
+    let round_trip = |value| {
+        let item: TurnItem = serde_json::from_value(value).unwrap();
+        serde_json::to_value(item).unwrap()
+    };
+    assert_eq!(
+        round_trip(wire.clone())["nativeItemRef"],
+        wire["nativeItemRef"]
+    );
+    for label in ["approved", "escalated", "denied"] {
+        wire["nativeItemRef"]["autoReview"] = json!(label);
+        assert_eq!(
+            round_trip(wire.clone())["nativeItemRef"],
+            wire["nativeItemRef"]
+        );
+    }
+    wire["nativeItemRef"]["autoReview"] = json!("auto_approve");
+    assert!(serde_json::from_value::<TurnItem>(wire).is_err());
 }

@@ -725,8 +725,7 @@ pub fn match_bind_window(
         .map(|a| a.iter().filter_map(Value::as_object).collect::<Vec<_>>());
     let asked = |a: &&Map<String, Value>| {
         if let Some(b) = bundle_id {
-            a.get("bundle_id").and_then(Value::as_str) == Some(b)
-                || a.get("executable").and_then(Value::as_str) == Some(b)
+            crate::cua::windows_identity::row_matches_app_id(a, b)
         } else {
             a.get("name").and_then(Value::as_str) == name
         }
@@ -803,6 +802,14 @@ pub fn match_bind_window(
     } else if rows.is_some() {
         (pid.is_some_and(|p| p > 0) && of_pid.iter().any(asked) && !owner)
             || (bundle_id.is_none() && app_name == name)
+            || (cfg!(windows)
+                && of_pid.is_empty()
+                && pid.is_some_and(|p| {
+                    p > 0
+                        && bundle_id.is_some_and(|b| {
+                            crate::cua::windows_identity::pid_matches_windows_app_id(p, b)
+                        })
+                }))
     } else if let Some(b) = bundle_id {
         first.get("bundle_id").and_then(Value::as_str) == Some(b)
             || app_name.is_some_and(|n| n.to_lowercase() == b.to_lowercase())

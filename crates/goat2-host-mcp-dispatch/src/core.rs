@@ -2,6 +2,7 @@
 
 pub use goat2_host_core::core::*;
 
+pub(crate) mod cross_thread_access;
 pub mod mcp_ops;
 
 // Tests of goat2-host-core's `core` that call McpHost on a whole Host.
@@ -20,9 +21,15 @@ mod mcp_telemetry_tests;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
 #[cfg(test)]
+mod pen2_cross_thread_tests;
+#[cfg(test)]
+mod pen2_cross_thread_wait_tests;
+#[cfg(test)]
 mod remote_mcp_tunnel_tests;
 #[cfg(test)]
 mod repo_map_tests;
+#[cfg(test)]
+mod thread_send_validation_tests;
 #[cfg(test)]
 mod thread_start_replay_tests;
 #[cfg(test)]

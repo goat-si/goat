@@ -553,6 +553,7 @@ pub fn parse_token_usage(value: &Value) -> Option<ThreadTokenUsageSnapshot> {
         tool_uses: None,
         duration_ms: None,
         auto_compact_threshold: None,
+        cache_miss_cause: None,
         compacts_automatically: None,
         cost: None,
     })

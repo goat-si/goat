@@ -136,9 +136,17 @@ function resolveRepositoryUrl(
   const trimmed = rawRepo.trim();
   if (!trimmed || /\s/.test(trimmed)) return null;
 
-  if (/^(?:https?|ssh|file):\/\//i.test(trimmed)) {
+  if (/^(?:https?|ssh|git|file):\/\//i.test(trimmed)) {
     try {
+      if (trimmed.includes("\\") || trimmed.includes("::")) return null;
       const parsed = new URL(trimmed);
+      // Check the supplied path before URL normalization can remove a traversal.
+      const rawPath = trimmed.slice(trimmed.indexOf("://") + 3).split(/[?#]/, 1)[0] ?? "";
+      if (decodeURIComponent(rawPath).split("/").some((part) => part === "." || part === "..")) return null;
+      parsed.password = "";
+      if (parsed.protocol !== "ssh:") parsed.username = "";
+      parsed.search = "";
+      parsed.hash = "";
       const cleanPath = parsed.pathname.replace(/^\/+|\/+$/g, "");
       if ((!parsed.hostname && parsed.protocol !== "file:") || !cleanPath) return null;
       const segments = cleanPath.split("/").filter(Boolean);
@@ -149,7 +157,7 @@ function resolveRepositoryUrl(
       const cloneUrl =
         protocol === "ssh" && (parsed.protocol === "https:" || parsed.protocol === "http:")
           ? `git@${parsed.hostname}:${cleanPath.endsWith(".git") ? cleanPath : `${cleanPath}.git`}`
-          : trimmed;
+          : parsed.href;
       return { cloneUrl, repoName };
     } catch {
       return null;

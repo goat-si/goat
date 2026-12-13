@@ -1,6 +1,12 @@
-use goat2_contracts::bot::{BotProfile, BotSessionCapabilities, BotTrustOrigin};
-use goat2_contracts::{ThreadId, ThreadKind};
+use goat2_contracts::bot::{BotSessionCapabilities, BotTrustOrigin};
+use goat2_contracts::{RunId, ThreadId, ThreadKind};
 use goat2_host_channels::slack::tools::{SlackLineage, lineage_sender_ok};
+pub use goat2_host_ports::core::cross_thread::{
+    EscalationRequest, EscalationVerdict, effective_bot_capabilities, evaluate_message_escalation,
+};
+use goat2_host_ports::core::cross_thread::{
+    is_external_channel_source, is_full_access_remote_launch_user_card, is_person_driven_run_in_log,
+};
 
 use crate::core::Host;
 
@@ -29,153 +35,22 @@ pub fn install_vault_policy(host: &Host) {
         }));
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct EscalationRequest {
-    pub sender_thread_id: ThreadId,
-    pub recipient_thread_id: ThreadId,
-    pub escalated_axes: Vec<String>,
-    pub approval_digest: String,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum EscalationVerdict {
-    Allow,
-    HardBlock {
-        reason: &'static str,
-        message: String,
-    },
-    NeedsHumanApproval(EscalationRequest),
-}
-
-#[allow(clippy::too_many_arguments)] // reason: one pure verdict over both cards, both capability sets and both tool profiles
-pub fn evaluate_message_escalation(
-    sender: &goat2_contracts::ThreadCard,
-    recipient: &goat2_contracts::ThreadCard,
-    sender_run_id: &goat2_contracts::RunId,
-    message: &str,
-    sender_caps: BotSessionCapabilities,
-    recipient_caps: BotSessionCapabilities,
-    sender_tools: Option<&goat2_contracts::BotTools>,
-    recipient_tools: Option<&goat2_contracts::BotTools>,
-    plan_mode: bool,
-    interactive: bool,
-) -> EscalationVerdict {
-    if sender.kind == ThreadKind::Worker
-        && plan_mode
-        && sender
-            .parent
-            .as_ref()
-            .is_none_or(|p| p.thread_id != recipient.id)
-    {
-        return EscalationVerdict::HardBlock {
-            reason: "read_only_worker_parent_only",
-            message: "A worker in Plan mode may only message its direct parent.".into(),
-        };
-    }
-    if !interactive
-        && sender_caps == BotSessionCapabilities::NO_PERSONAL_CAPABILITIES
-        && (recipient_caps.personal_memory
-            || recipient_caps.history
-            || recipient_caps.context_awareness
-            || recipient_caps.personal_skills
-            || recipient_caps.personal_vaults)
-    {
-        return EscalationVerdict::HardBlock {
-            reason: "cross_context_capability_denied",
-            message: "An isolated context cannot message a personal context.".into(),
-        };
-    }
-    let mut axes: Vec<String> = BotSessionCapabilities::escalated_bits(sender_caps, recipient_caps)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    if super::routing::exceeds(&sender.engine.runtime_mode, &recipient.engine.runtime_mode) {
-        axes.push("runtimeMode".into());
-    }
-    if goat2_contracts::BotTools::narrowed(recipient_tools, sender_tools) {
-        axes.push("tools".into());
-    }
-    if axes.is_empty() {
-        return EscalationVerdict::Allow;
-    }
-    if !interactive {
-        return EscalationVerdict::HardBlock {
-            reason: "cross_context_capability_denied",
-            message: "A non-interactive context cannot escalate its capabilities.".into(),
-        };
-    }
-    use sha2::{Digest, Sha256};
-    let message_hash = Sha256::digest(message.as_bytes());
-    let mut hash = Sha256::new();
-    for part in [
-        sender_run_id.as_str().as_bytes(),
-        recipient.id.as_str().as_bytes(),
-        message_hash.as_slice(),
-    ] {
-        hash.update((part.len() as u64).to_be_bytes());
-        hash.update(part);
-    }
-    let approval_digest = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    EscalationVerdict::NeedsHumanApproval(EscalationRequest {
-        sender_thread_id: sender.id.clone(),
-        recipient_thread_id: recipient.id.clone(),
-        escalated_axes: axes,
-        approval_digest,
-    })
-}
-
-pub fn effective_bot_capabilities(bot: &BotProfile) -> BotSessionCapabilities {
-    let ceiling = if bot.trust_origin == BotTrustOrigin::LocalOwner {
-        BotSessionCapabilities::PERSONAL_CAPABILITIES
-    } else {
-        BotSessionCapabilities::NO_PERSONAL_CAPABILITIES
-    };
-    let mut effective = ceiling.intersect(bot.capabilities.unwrap_or(ceiling));
-    if bot.exclude_shared_memory {
-        effective.personal_memory = false;
-    }
-    effective
-}
-
 /// Intersect the ceilings of every local ancestor. Missing or remote ancestry fails closed.
 pub fn effective_thread_capabilities(host: &Host, thread_id: &ThreadId) -> BotSessionCapabilities {
     thread_capabilities(host, thread_id).0
 }
 
-/// Whether a person's own composer context records (`@mention` pills) may reach `thread_id`
-/// although its context awareness is off, because the ONLY reason it is off is that another of
-/// the owner's linked machines launched this very thread from one of the person's own
-/// unrestricted threads.
-///
-/// Invariant: a remote launch always records a `NO_PERSONAL_CAPABILITIES` creation ceiling
-/// ([spawn_ceiling] overwrites any request, and a remote launch names no parent, side chat or
-/// bot), so that ceiling and the launch edge say nothing about the launcher. What the launcher
-/// was comes from the launch's origin binding: the launching peer must have vouched
-/// `personalOrigin` (a top-level person's thread with every personal capability and no requested
-/// restriction: `requires_remote_session_capabilities` false on the sender). A launch by a bot,
-/// worker, launched thread or outside MCP client, a request below personal capabilities, an
-/// older peer, or a binding written before the flag existed never qualifies. The live walk then
-/// skips exactly that launch edge and its ceiling on the thread itself and keeps every other
-/// check: Slack prefixes and unlinked Slack senders, the bot's trust origin and capabilities,
-/// missing cards, every other ancestor and every other ceiling (a worker or side chat under a
-/// remote-launched thread keeps its inherited ceiling and still refuses). The agent-facing
-/// capabilities ([effective_thread_capabilities]: memory, history, skills, vaults, context
-/// awareness) are unchanged; callers pair this with a person-composed input check.
-pub(crate) fn remote_launch_is_the_only_context_boundary(
+pub fn remote_launch_personal_capabilities(
     host: &Host,
     thread_id: &ThreadId,
-) -> bool {
-    let Some(card) = host.inner.store.card(thread_id) else {
-        return false;
-    };
-    if card
-        .launched_by
+    launch_only: bool,
+    require_live_peer_trust: bool,
+) -> Option<BotSessionCapabilities> {
+    let card = host.inner.store.card(thread_id)?;
+    card.launched_by
         .as_ref()
-        .is_none_or(|launch| launch.environment_id.is_none())
-    {
-        return false;
-    }
-    let personal_origin = host
+        .filter(|launch| launch.environment_id.is_some())?;
+    let origin_peer = host
         .inner
         .mesh
         .remote_dispatch()
@@ -185,22 +60,125 @@ pub(crate) fn remote_launch_is_the_only_context_boundary(
         .persisted
         .origin_bindings
         .get(thread_id.as_str())
-        .is_some_and(|binding| binding.personal_origin);
-    if !personal_origin {
-        return false;
+        .filter(|b| {
+            b.personal_origin
+                && (!launch_only
+                    || b.work_kind == crate::mcp::remote_dispatch::RemoteWorkKind::Launch)
+        })
+        .map(|b| b.origin_peer_node_id.clone())?;
+    if require_live_peer_trust
+        && !host.inner.secrets.memory().peer_access().is_some_and(|a| {
+            a.peer_may(
+                &origin_peer,
+                goat2_host_peer::peer::PeerCapability::ControlThreads,
+            )
+        })
+    {
+        return None;
     }
     let (caps, external_boundary) = walk_capabilities(host, thread_id, true, None);
-    caps.context_awareness && !external_boundary
+    (!external_boundary).then_some(caps)
 }
 
-/// Returns `true` when `source` came from an external messaging channel (Slack, Discord, or Telegram).
-fn is_external_channel_source(source: &goat2_contracts::InputSource) -> bool {
-    matches!(
-        source,
-        goat2_contracts::InputSource::Slack { .. }
-            | goat2_contracts::InputSource::Discord { .. }
-            | goat2_contracts::InputSource::Telegram { .. }
-    )
+pub(crate) fn remote_launch_is_the_only_context_boundary(
+    host: &Host,
+    thread_id: &ThreadId,
+) -> bool {
+    remote_launch_personal_capabilities(host, thread_id, false, false)
+        .is_some_and(|caps| caps.context_awareness)
+}
+
+fn remote_launch_user_eligible(host: &Host, thread_id: &ThreadId) -> bool {
+    host.inner.store.card(thread_id).is_some_and(|card| {
+        is_full_access_remote_launch_user_card(&card, host.supplied_card_in_plan_mode(&card))
+    }) && remote_launch_personal_capabilities(host, thread_id, true, true)
+        == Some(BotSessionCapabilities::PERSONAL_CAPABILITIES)
+}
+
+pub fn owner_interactive_remote_launch_cross_thread_sync(
+    host: &Host,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+    not_scheduled: bool,
+) -> bool {
+    not_scheduled
+        && remote_launch_user_eligible(host, thread_id)
+        && host
+            .runtime_of(thread_id)
+            .is_none_or(|rt| rt.agent_answered_run.as_ref() != Some(run_id))
+        && host
+            .inner
+            .store
+            .read_after(thread_id, 0)
+            .ok()
+            .is_some_and(|lines| is_person_driven_run_in_log(&lines, run_id))
+}
+
+pub(crate) async fn eligible_and_not_scheduled(
+    host: &Host,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+) -> bool {
+    remote_launch_user_eligible(host, thread_id)
+        && !host
+            .inner
+            .bot
+            .scheduled_tasks()
+            .is_scheduled_task_origin(host, thread_id, run_id)
+            .await
+            .unwrap_or(true)
+}
+
+pub async fn owner_interactive_remote_launch_cross_thread(
+    host: &Host,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+) -> bool {
+    if !eligible_and_not_scheduled(host, thread_id, run_id).await {
+        return false;
+    }
+    let _fence = host.inner.secrets.memory().send_fence_read().await;
+    owner_interactive_remote_launch_cross_thread_sync(host, thread_id, run_id, true)
+}
+
+pub(crate) async fn remote_cross_thread_write_fence(
+    host: &Host,
+    caller: &crate::api::Caller,
+    require_full_caps: bool,
+    reason: &'static str,
+    message: &'static str,
+) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>, crate::api::SurfaceResult> {
+    if goat2_host_ports::core::mcp_ops::outside_client_for_caller(caller).is_some() {
+        return Ok(None);
+    }
+    let raw_ok = || {
+        let caps = effective_thread_capabilities(host, &caller.thread_id);
+        if require_full_caps {
+            caps == BotSessionCapabilities::PERSONAL_CAPABILITIES
+        } else {
+            caps.history
+        }
+    };
+    let not_scheduled =
+        !raw_ok() && eligible_and_not_scheduled(host, &caller.thread_id, &caller.run_id).await;
+    let fence = host.inner.secrets.memory().send_fence_read().await;
+    if raw_ok() {
+        return Ok(None);
+    }
+    if owner_interactive_remote_launch_cross_thread_sync(
+        host,
+        &caller.thread_id,
+        &caller.run_id,
+        not_scheduled,
+    ) {
+        return Ok(Some(fence));
+    }
+    Err(crate::api::SurfaceResult::err(
+        crate::api::ErrorCode::PermissionDenied,
+        reason,
+        message,
+        false,
+    ))
 }
 
 /// Returns true ONLY when `thread_id` is a local non-external-channel worker whose direct parent exists

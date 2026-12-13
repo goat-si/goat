@@ -311,14 +311,18 @@
     },
     {
       "bundles": ["desktop"],
-      "license": "MIT AND MPL-2.0",
+      "includeInBundles": ["desktop", "web"],
+      "license": "MIT",
       "name": "Cua Driver",
-      "version": "0.62.0-goat.2",
-      "sourceUrl": "https://github.com/goat-si/goat-cu/tree/main/source/cua-driver-rs-v0.62.0-goat.2",
-      "noticeFiles": [
-        "apps/desktop/src/cua/notices/LICENSE.md",
-        "apps/desktop/src/cua/notices/THIRD_PARTY_NOTICES.md",
-        "apps/desktop/src/cua/notices/node-runtime-NOTICE.md"
+      "sourceUrl": "https://github.com/trycua/cua",
+      "generatedNotices": [
+        {
+          "licenseId": "MIT",
+          "copyrights": ["Copyright (c) 2025 Cua AI, Inc."],
+          "preamble": [
+            "GOAT 2 bundles the cua-driver computer-use driver (https://github.com/goat-si/goat-cu), vendors cua-driver-contract (vendor/cua-driver-contract/), and includes cursor motion logic in packages/agent-cursor/src/motion/, derived from Cua (https://github.com/trycua/cua)."
+          ]
+        }
       ]
     },
     {

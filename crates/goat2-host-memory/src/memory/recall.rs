@@ -326,6 +326,14 @@ pub async fn recall_for_turn_with_backend(
 
     let temporal_cue = has_temporal_cue(&req.current_user_message);
     let project_hint = resolve_project_hint(req.project_key.as_deref(), req.cwd.as_deref());
+    // A basename can rank results but cannot establish project membership.
+    let project = req
+        .project_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(goat2_memory::paths::sanitize_slug);
+    let thread = goat2_memory::paths::sanitize_slug(req.thread_id.as_str());
     let bot_scoped_thread = matches!(req.thread_kind, ThreadKind::Bot | ThreadKind::Worker)
         || req.bot_id.as_deref().is_some_and(|s| !s.trim().is_empty())
         || req.exclude_shared_memory;
@@ -362,6 +370,7 @@ pub async fn recall_for_turn_with_backend(
 
         let filtered_shared: Vec<RecallSearchHit> = shared_hits
             .into_iter()
+            .filter(|rh| enrich::in_session(&rh.hit.path, project.as_deref(), &thread))
             .filter(|rh| !is_excluded_shared_path(&rh.hit.path, rh.hit.kind, bot_id))
             .take(MEMORY_RECALL_MAX_HITS * 3)
             .collect();
@@ -371,7 +380,8 @@ pub async fn recall_for_turn_with_backend(
             Vec::new()
         } else {
             let terms_clone = substantive_terms.clone();
-            let project_clone = project_hint.clone();
+            let project_clone = project.clone();
+            let thread = thread.clone();
             tokio::task::spawn_blocking(move || {
                 let mut out = Vec::new();
                 for rh in &filtered_shared {
@@ -381,6 +391,7 @@ pub async fn recall_for_turn_with_backend(
                         &terms_clone,
                         temporal_cue,
                         project_clone.as_deref(),
+                        Some(&thread),
                     );
                     out.extend(chunks);
                 }
@@ -678,3 +689,6 @@ pub use prewarm::{PrewarmedRecallResult, TurnMemoryPrewarm, append_recalled_bloc
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod scope_tests;

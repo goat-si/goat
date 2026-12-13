@@ -218,6 +218,12 @@ pub(super) fn collect_unconsumed_episodic_after(
     Ok((all, bounded, reached_tail))
 }
 
+fn project_from_path(path: &str) -> Option<String> {
+    let key = path.strip_prefix("projects/")?.strip_suffix(".md")?;
+    goat2_memory::paths::validate_slug(key, path).ok()?;
+    (sanitize_slug(key) == key).then(|| key.to_owned())
+}
+
 pub(super) fn parse_markdown_episodic_shard(
     raw: &str,
     fallback_date: &str,
@@ -237,7 +243,11 @@ pub(super) fn parse_markdown_episodic_shard(
             {
                 out.push(entry);
             }
-            current_project = extract_header_kv(trimmed, "project:");
+            current_project = extract_header_kv(trimmed, "project:").or_else(|| {
+                extract_header_kv(trimmed, "path:")
+                    .as_deref()
+                    .and_then(project_from_path)
+            });
             current_thread = extract_header_kv(trimmed, "thread:");
             continue;
         }
@@ -267,7 +277,11 @@ pub(super) fn parse_markdown_episodic_shard(
                     scope = v.to_owned();
                 }
             }
-            if !entry_id.is_empty() {
+            // Thread-local and bot-private entries never belong in shared topics.
+            if !entry_id.is_empty()
+                && (matches!(scope.as_str(), "shared" | "user")
+                    || (scope == "project" && current_project.is_some()))
+            {
                 current = Some(CollectedEpisodicEntry {
                     entry_id,
                     provenance,
@@ -321,6 +335,16 @@ pub(super) fn parse_legacy_jsonl_episodic_shard(
             .filter(|d| parse_iso_date(d).is_some())
             .unwrap_or(fallback_date)
             .to_owned();
+        let project_key = match rec.scope.as_str() {
+            "project" => {
+                let Some(key) = rec.path.as_deref().and_then(project_from_path) else {
+                    continue;
+                };
+                Some(key)
+            }
+            "shared" | "user" => None,
+            _ => continue,
+        };
         let provenance = if rec.actor == "ui" || rec.actor.starts_with("user") {
             EpisodicProvenance::User
         } else {
@@ -331,7 +355,7 @@ pub(super) fn parse_legacy_jsonl_episodic_shard(
             provenance,
             observed_date,
             scope: rec.scope,
-            project_key: None,
+            project_key,
             thread_id: rec.source_id,
             bullets: vec![rec.text],
         });

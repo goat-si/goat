@@ -166,7 +166,10 @@ impl MemoryDreamEngine {
             let mut committed_seqs: BTreeSet<u64> = BTreeSet::new();
 
             for mut candidate in candidates {
-                let target_path = target_path_for_candidate(&candidate);
+                let Some(target_path) = target_path_for_candidate(&candidate) else {
+                    // An unbound project fact cannot be saved as a user-wide rule.
+                    continue;
+                };
                 let normalized_candidate_text = neutralize_memory_tags(candidate.text.trim());
 
                 // Pre-check exact duplicates against already-stored facts before consuming the

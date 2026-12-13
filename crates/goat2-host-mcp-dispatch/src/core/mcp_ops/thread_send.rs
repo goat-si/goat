@@ -42,6 +42,12 @@ impl McpSurface {
                 }
                 if crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
                     != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+                    && !crate::bot::capabilities::owner_interactive_remote_launch_cross_thread(
+                        self,
+                        &caller.thread_id,
+                        &caller.run_id,
+                    )
+                    .await
                 {
                     return err(
                         ErrorCode::PermissionDenied,
@@ -113,6 +119,7 @@ impl McpSurface {
         } else {
             None
         };
+        let mut used_remote_launch_override = false;
         if outside_client.is_none() {
             let Some(sender) = self.store().card(&caller.thread_id) else {
                 return err(
@@ -167,8 +174,22 @@ impl McpSurface {
                     .is_scheduled_task_origin(&self.0, &sender.id, &caller.run_id)
                     .await
                     .unwrap_or(true);
-            let sender_caps =
+            let raw_sender_caps =
                 crate::bot::capabilities::effective_thread_capabilities(self, &sender.id);
+            let sender_caps = if raw_sender_caps
+                != goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+                && crate::bot::capabilities::owner_interactive_remote_launch_cross_thread(
+                    self,
+                    &sender.id,
+                    &caller.run_id,
+                )
+                .await
+            {
+                used_remote_launch_override = true;
+                goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+            } else {
+                raw_sender_caps
+            };
             let recipient_caps =
                 crate::bot::capabilities::effective_thread_capabilities(self, &child.id);
             let sender_bot = crate::core::actor::resolve_owning_bot(self, &sender);
@@ -206,19 +227,15 @@ impl McpSurface {
                             "This message needs the person's approval, which cannot carry attachments; send it without them",
                         );
                     }
-                    if !sender_caps.chats {
+                    if used_remote_launch_override || !raw_sender_caps.chats {
                         return err(
                             ErrorCode::PermissionDenied,
                             "capability_denied",
                             "This thread cannot send chats.",
                         );
                     }
-                    if args.text.len() > BLOB_THRESHOLD_BYTES {
-                        return err(
-                            ErrorCode::InvalidRequest,
-                            "payload_too_large",
-                            "text is larger than 64 KB",
-                        );
+                    if let Err(refused) = crate::mcp::remote_dispatch::precheck_thread_send(&args) {
+                        return refused;
                     }
                     let _approval_lock = crate::bot::escalation::transaction().await;
                     let _fenced = match self.fence(caller).await {
@@ -320,12 +337,11 @@ impl McpSurface {
                 "this bot is archived; restore it before sending messages",
             );
         }
-        if args.text.len() > BLOB_THRESHOLD_BYTES {
-            return err(
-                ErrorCode::InvalidRequest,
-                "payload_too_large",
-                "text is larger than 64 KB",
-            );
+        // Validate typed local arguments (unknown mode, invalid clientRequestId, oversized text)
+        // BEFORE attachment admission, fence, keyed dedup replay (`input_with_key`), and
+        // idle-child registration (`Win-Stability-1` handoff).
+        if let Err(refused) = crate::mcp::remote_dispatch::precheck_thread_send(&args) {
+            return refused;
         }
         // Attachments (lane AT): every path admitted before anything moves; one call per key at a
         // time, so the keyed lookup below runs under the guard (design "Order and retry contract").
@@ -352,6 +368,22 @@ impl McpSurface {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        // Re-verify the remote-launch override under the caller's run fence BEFORE keyed dedup
+        // lookup, attachment upload, or child-round mutations (A-Gate Sec P1-3, #5975).
+        if used_remote_launch_override
+            && !crate::bot::capabilities::owner_interactive_remote_launch_cross_thread(
+                self,
+                &caller.thread_id,
+                &caller.run_id,
+            )
+            .await
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "cross_context_capability_denied",
+                "A restricted context cannot message this thread.",
+            );
+        }
         if outside_client.is_some() {
             let fresh_child = match self.own_child_or_launch(caller, &args.thread_id) {
                 Ok(c) => c,

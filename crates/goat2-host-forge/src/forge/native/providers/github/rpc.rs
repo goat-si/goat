@@ -15,7 +15,7 @@ use crate::forge::ForgeError;
 /// Every helper method the GitHub driver serves (reads, writes and candidates); the replay
 /// harness resolves fixture methods against it.
 #[cfg(test)]
-pub(crate) const METHODS: [&str; 48] = [
+pub(crate) const METHODS: [&str; 49] = [
     "pr.get",
     "pr.checkout_info",
     "pr.detail",
@@ -45,6 +45,7 @@ pub(crate) const METHODS: [&str; 48] = [
     "pr.routing_identity",
     "pr.merge_hold",
     "pr.run_action",
+    "pr.stack_action",
     "pr.update",
     "pr.comment",
     "pr.update_comment",
@@ -95,6 +96,7 @@ pub(crate) async fn call(cx: &Ctx, method: &str, params: &Value) -> Result<Value
         "pr.capabilities" => capabilities::rpc_capabilities(cx, params).await,
         "pr.routing_identity" => identity::rpc_routing_identity(cx, params).await,
         "pr.merge_hold" => capabilities::rpc_merge_hold(cx, params).await,
+        "pr.stack_action" => actions::layers::run(cx, params).await,
         "pr.run_action" => actions::rpc_run_action(cx, params).await,
         "pr.update" => review_writes::rpc_update(cx, params).await,
         "pr.comment" => review_writes::rpc_comment(cx, params).await,

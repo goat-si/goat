@@ -32,6 +32,8 @@ mod answer;
 pub use answer::*;
 
 mod bounded;
+#[cfg(all(test, windows))]
+mod restart_tests;
 use bounded::{Bounded, Deadlines, ProbeSlot};
 
 #[cfg(test)]
@@ -220,15 +222,48 @@ pub async fn read_waiting(
     let host_app_path = std::env::current_exe()
         .ok()
         .and_then(|exe| super::driver::enclosing_bundle(&exe));
+    #[cfg(target_os = "linux")]
+    let desktop = match super::driver::LinuxDesktop::current() {
+        Some(d) => Some(d),
+        None if launch.is_some() => {
+            tokio::task::spawn_blocking(super::permissions::probe_linux_session_gate)
+                .await
+                .ok()
+                .and_then(Result::ok)
+        }
+        None => None,
+    };
     let probe = match launch {
         None => Probe::NoDriver,
         Some(launch) => {
             let slot = launch_slot(&launch);
             let through_helper = launch.helper.is_some();
-            driver_check(&slot, wait, through_helper, move || async move {
+            // ProbeSlot spawns its owner in a new task. Bind the launch and any
+            // joining caller to their own snapshot for comparison on delivery.
+            #[cfg(target_os = "linux")]
+            let owner = desktop.clone();
+            let check = driver_check(&slot, wait, through_helper, move || async move {
+                #[cfg(target_os = "linux")]
+                {
+                    let answer = match &owner {
+                        Some(d) => d.clone().scope(Box::pin(probe(&launch))).await,
+                        None => probe(&launch).await,
+                    };
+                    LaunchProbe {
+                        answer,
+                        desktop: owner,
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
                 probe(&launch).await
-            })
-            .await
+            });
+            #[cfg(target_os = "linux")]
+            match &desktop {
+                Some(d) => d.clone().scope(Box::pin(check)).await,
+                None => check.await,
+            }
+            #[cfg(not(target_os = "linux"))]
+            check.await
         }
     };
     let driver_missing = matches!(probe, Probe::NoDriver)
@@ -240,10 +275,24 @@ pub async fn read_waiting(
         _ => None,
     };
     let platform_preflight = tokio::task::spawn_blocking(move || {
-        let diag = super::permissions::probe_platform_preflight_with_status(
-            driver_exe.as_deref(),
-            answered_status.as_ref(),
-        );
+        let preflight = || {
+            super::permissions::probe_platform_preflight_with_status(
+                driver_exe.as_deref(),
+                answered_status.as_ref(),
+            )
+        };
+        #[cfg(not(target_os = "linux"))]
+        let diag = preflight();
+        #[cfg(target_os = "linux")]
+        let diag = match desktop {
+            Some(d) => super::permissions::linux_preflight_for_session(
+                &d.env,
+                driver_exe.as_deref(),
+                answered_status.as_ref().and_then(|s| s.source.as_ref()),
+                answered_status.as_ref().and_then(|s| s.linux.as_deref()),
+            ),
+            None => preflight(),
+        };
         (!diag.is_empty() || diag.secure_desktop || diag.linux_session.is_some()).then_some(diag)
     })
     .await
@@ -274,8 +323,38 @@ pub async fn read_waiting(
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+type LaunchProbe = Probe;
+
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+struct LaunchProbe {
+    answer: Probe,
+    desktop: Option<std::sync::Arc<super::driver::LinuxDesktop>>,
+}
+
+#[cfg(target_os = "linux")]
+impl From<LaunchProbe> for Probe {
+    fn from(result: LaunchProbe) -> Self {
+        // Never transfer an answer across a display restart, including a join while
+        // the previous probe driver is shutting down or a late Settings answer.
+        if let Some(expected) = super::driver::LinuxDesktop::current()
+            && result.desktop.as_ref() != Some(&expected)
+        {
+            return Probe::Failed;
+        }
+        if result
+            .desktop
+            .is_some_and(|desktop| !desktop.still_current())
+        {
+            return Probe::Failed;
+        }
+        result.answer
+    }
+}
+
 /// The check slots by driver launch (executable, state dir).
-type LaunchSlots = HashMap<(PathBuf, PathBuf), ProbeSlot<Probe>>;
+type LaunchSlots = HashMap<(PathBuf, PathBuf), ProbeSlot<LaunchProbe>>;
 
 /// Test seam: occupies `launch`'s check slot with a check that has started (proved before this
 /// returns, with no clock advanced) and answers only when the returned sender fires. Keep the
@@ -312,7 +391,7 @@ pub(crate) async fn settle_driver_check(launch: &DriverLaunch) {
 /// The one check slot per driver launch (its executable and state dir): checks on the same
 /// launch share one driver, and a check never starts a driver on a state dir another check's
 /// driver still uses.
-fn launch_slot(launch: &DriverLaunch) -> ProbeSlot<Probe> {
+fn launch_slot(launch: &DriverLaunch) -> ProbeSlot<LaunchProbe> {
     static SLOTS: LazyLock<Mutex<LaunchSlots>> = LazyLock::new(Default::default);
     SLOTS
         .lock()
@@ -324,15 +403,16 @@ fn launch_slot(launch: &DriverLaunch) -> ProbeSlot<Probe> {
 
 /// Runs (or joins) the driver check in `slot`, waiting on it as `wait` says. Only
 /// [ProbeWait::Peek] and [ProbeWait::Soft] (status answers) take a late result.
-async fn driver_check<F, Fut>(
-    slot: &ProbeSlot<Probe>,
+async fn driver_check<F, Fut, T>(
+    slot: &ProbeSlot<T>,
     wait: ProbeWait,
     through_helper: bool,
     start: F,
 ) -> Probe
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Probe> + Send + 'static,
+    Fut: std::future::Future<Output = T> + Send + 'static,
+    T: Clone + Send + Sync + Into<Probe> + 'static,
 {
     let answer = match wait {
         ProbeWait::Peek => slot.run(PROBE_DEADLINES, Duration::ZERO, start).await,
@@ -350,7 +430,7 @@ where
 /// [Probe::Pending] before the hard deadline, a failed check past it. Neither reads as a grant.
 #[cfg(test)]
 async fn bounded_driver_probe<F, Fut>(
-    slot: &ProbeSlot<Probe>,
+    slot: &ProbeSlot<LaunchProbe>,
     deadlines: Deadlines,
     wait: Duration,
     through_helper: bool,
@@ -360,6 +440,16 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Probe> + Send + 'static,
 {
+    #[cfg(target_os = "linux")]
+    let start = move || {
+        let work = start();
+        async move {
+            LaunchProbe {
+                answer: work.await,
+                desktop: None,
+            }
+        }
+    };
     typed_probe(
         slot.run(deadlines, wait, start).await,
         deadlines,
@@ -368,9 +458,13 @@ where
 }
 
 /// A slot answer as a [Probe] (see [bounded_driver_probe]).
-fn typed_probe(answer: Bounded<Probe>, deadlines: Deadlines, through_helper: bool) -> Probe {
+fn typed_probe(
+    answer: Bounded<impl Into<Probe>>,
+    deadlines: Deadlines,
+    through_helper: bool,
+) -> Probe {
     match answer {
-        Bounded::Ready(probe) => probe,
+        Bounded::Ready(probe) => probe.into(),
         Bounded::Pending { waited } => {
             tracing::info!(target: "goat2_host::cua::status", "permissions check: still running after {}s", waited.as_secs());
             Probe::Pending {
@@ -810,3 +904,58 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 #[path = "status_driver_tests.rs"]
 mod driver_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+#[tokio::test]
+async fn linux_display_a_joiner_never_inherits_another_displays_answer() {
+    use super::driver::LinuxDesktop;
+    use std::sync::Arc;
+
+    let desktop = |display: &str| {
+        Arc::new(LinuxDesktop {
+            display: None,
+            env: vec![("DISPLAY".into(), display.to_owned())],
+        })
+    };
+    let first = desktop("localhost:10");
+    let second = desktop("localhost:11");
+    let slot = ProbeSlot::new();
+    let (release, held) = tokio::sync::oneshot::channel();
+    let peek = driver_check(&slot, ProbeWait::Peek, false, move || async move {
+        let answer = Probe::Answered(serde_json::from_value(json!({"x11": true})).unwrap());
+        held.await.unwrap();
+        LaunchProbe {
+            answer,
+            desktop: Some(first),
+        }
+    })
+    .await;
+    assert!(matches!(peek, Probe::Pending { .. }));
+    let join = second
+        .clone()
+        .scope(driver_check(&slot, ProbeWait::Full, false, || async {
+            panic!("the same launch slot must stay single-owner")
+        }));
+    tokio::pin!(join);
+    assert!(futures_util::poll!(&mut join).is_pending());
+    release.send(()).unwrap();
+    assert!(matches!(join.await, Probe::Failed));
+    assert_eq!(slot.started_probes(), 1);
+
+    // A later independent probe can succeed on the new display.
+    let answer = second
+        .clone()
+        .scope(driver_check(
+            &slot,
+            ProbeWait::Full,
+            false,
+            move || async move {
+                LaunchProbe {
+                    answer: Probe::Answered(serde_json::from_value(json!({"x11": true})).unwrap()),
+                    desktop: Some(second),
+                }
+            },
+        ))
+        .await;
+    assert!(matches!(answer, Probe::Answered(_)));
+}

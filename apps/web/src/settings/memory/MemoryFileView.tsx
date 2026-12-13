@@ -452,6 +452,9 @@ export function MemoryFileView({
   const updatedLabel = formatRelativeMemoryTime(file.updatedAt, nowMs);
   const showRemoveConfirm = Boolean(onRemoveFile) && confirmRemovePath === file.path;
   const activeDreamStage = dreamStage?.trim() ? dreamStage.trim() : null;
+  const scopeLabel = file.path.startsWith("projects/") ? webT("settings.memory.file.projectScope")
+    : file.path.startsWith("threads/") ? webT("settings.memory.file.threadScope")
+      : file.path === "MEMORY.md" || file.path === "USER.md" ? webT("settings.memory.file.globalScope") : null;
   const canEdit = file.kind !== "external" && file.kind !== "episodic" && !file.path.startsWith("external/");
 
   return (
@@ -509,6 +512,7 @@ export function MemoryFileView({
             </code>
           )}
           <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
+            {scopeLabel ? <>{scopeLabel} · </> : null}
             {webT("settings.memory.file.updated", { time: updatedLabel })} ·{" "}
             {formatMemoryBytes(file.bytes)} ·{" "}
             {file.synced

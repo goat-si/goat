@@ -199,7 +199,7 @@ async fn invalid_urls_and_destinations_are_refused_before_writes() {
         "--upload-pack=sh",
         "ssh://-oProxyCommand=evil/repo",
         "ftp://example.com/repo.git",
-        "git://example.com/repo.git",
+        "git://example.com/%2e%2e/repo.git",
     ]
     .iter()
     .enumerate()

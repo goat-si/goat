@@ -45,3 +45,26 @@ func TestOpenPathsWinnerNamesTheURLThatWon(t *testing.T) {
 		t.Fatalf("relay win: used %q winner %q, want the relay for both", used, winner)
 	}
 }
+
+func TestCanceledConfirmationDoesNotRememberRelay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	node, client := identities(t)
+	defer ForgetNodeRelayWinner(node.NodeID())
+	startRelayResponder(t, ctx, rs, node)
+	race, stop := context.WithCancel(ctx)
+	defer stop()
+	race = relay.WithTrace(race, func(event, _ string, _ time.Duration) {
+		if event == "confirmed" {
+			stop()
+		}
+	})
+	if used, err := raceOnce(race, node, client, []string{deadURL(t)}, []string{rs.URL}); err != context.Canceled || used != "" {
+		t.Fatalf("canceled at confirmation: path %q, err %v", used, err)
+	}
+	if RelayWonLast(node.NodeID()) {
+		t.Fatal("canceled dial changed the next race's head start")
+	}
+}

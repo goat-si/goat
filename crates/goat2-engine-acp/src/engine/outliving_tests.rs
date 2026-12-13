@@ -446,6 +446,7 @@ async fn has_pending_background_work_covers_starting_pending_requests_and_mcp_in
         Pending::Elicitation {
             responder,
             form: None,
+            url_attempt: None,
             nested: false,
         },
     );

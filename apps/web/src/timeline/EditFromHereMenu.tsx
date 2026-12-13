@@ -1,8 +1,8 @@
 // GOAT 2 seam: Anchored popover for "Edit from here" on a user message, offering
-// primary "Fork & edit from here" and secondary "Restore files in this thread".
+// fork, restore with editing, workspace-only revert and copy.
 import { useEffect, useRef } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
-import { GitForkIcon, RotateCcwIcon } from "../components/solar";
+import { GitForkIcon, PencilIcon, RotateCcwIcon } from "../components/solar";
 import { useWebT } from "../i18n/index.ts";
 import type { CheckpointRollbackDialogRequest } from "./CheckpointRollbackDialog.tsx";
 
@@ -16,7 +16,7 @@ export interface EditFromHereMenuProps {
   readonly state: EditFromHereMenuState;
   readonly busy: boolean;
   readonly onForkAndEdit: () => void;
-  readonly onRestoreFiles: () => void;
+  readonly onRestoreFiles: (request: CheckpointRollbackDialogRequest) => void;
   readonly onCopyPrompt: () => void;
   readonly checkpointPending: "hidden" | "checking" | "error" | null;
   readonly onRetry: () => void;
@@ -24,7 +24,6 @@ export interface EditFromHereMenuProps {
 }
 
 const MENU_WIDTH = 280;
-const MENU_HEIGHT = 120;
 const VIEWPORT_PADDING = 8;
 
 const ENABLED_MENU_ITEM_SELECTOR =
@@ -102,12 +101,18 @@ export function EditFromHereMenu({
     VIEWPORT_PADDING,
     Math.min(state.anchor.x, viewportWidth - MENU_WIDTH - VIEWPORT_PADDING),
   );
-  const top = Math.max(
-    VIEWPORT_PADDING,
-    Math.min(state.anchor.y + 6, viewportHeight - MENU_HEIGHT - VIEWPORT_PADDING),
-  );
+  const below = state.anchor.y <= viewportHeight * 2 / 3;
+  const edge = Math.max(VIEWPORT_PADDING, below ? state.anchor.y : viewportHeight - state.anchor.y);
+  const placement = below ? { top: edge } : { bottom: edge };
 
-  const forkDisabled = busy || !canFork || checkpointPending !== null;
+  const restoreDisabled = busy || checkpointPending !== null;
+  const forkDisabled = restoreDisabled || !canFork;
+  const restore = (edit: boolean) => {
+    if (restoreDisabled) return;
+    // Only the existing edit action should replace the current draft after confirmation.
+    const { messageText: _draft, ...workspaceOnly } = state.request;
+    onRestoreFiles(edit ? state.request : workspaceOnly);
+  };
 
   return (
     <div
@@ -115,8 +120,8 @@ export function EditFromHereMenu({
       role="menu"
       aria-label={tr("editFromHere.menuLabel")}
       data-edit-from-here-menu=""
-      style={{ position: "fixed", left, top, width: MENU_WIDTH }}
-      className="z-popover flex flex-col gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+      style={{ position: "fixed", left, ...placement, width: MENU_WIDTH, maxHeight: viewportHeight - edge - VIEWPORT_PADDING }}
+      className="z-popover flex flex-col overflow-y-auto gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
     >
       <button
         type="button"
@@ -144,22 +149,29 @@ export function EditFromHereMenu({
           ) : null}
         </span>
       </button>
-      <button
-        type="button"
-        role="menuitem"
-        data-edit-from-here-option="restore"
-        aria-disabled={busy || checkpointPending !== null || undefined}
-        onClick={() => { if (!busy && checkpointPending === null) onRestoreFiles(); }}
-        className="flex w-full cursor-pointer items-start gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
-      >
-        <RotateCcwIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate font-medium">{tr("editFromHere.restoreFiles")}</span>
-          <span className="text-xs text-muted-foreground">
-            {checkpointPending ? tr(checkpointPending === "error" ? "rollback.dialog.checkFailed" : "rollback.checkpoints.checking") : tr("editFromHere.restoreFilesSubtitle")}
+      {(["edit", "revert"] as const).map((mode) => (
+        <button
+          type="button"
+          role="menuitem"
+          key={mode}
+          data-edit-from-here-option={mode === "edit" ? "restore" : mode}
+          aria-disabled={restoreDisabled || undefined}
+          onClick={() => restore(mode === "edit")}
+          className="flex w-full cursor-pointer items-start gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground focus-visible:outline-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
+        >
+          {mode === "edit"
+            ? <PencilIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+            : <RotateCcwIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />}
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate font-medium">{tr(mode === "edit" ? "editFromHere.restoreFiles" : "editFromHere.revert")}</span>
+            <span className="text-xs text-muted-foreground">
+              {checkpointPending
+                ? tr(checkpointPending === "error" ? "rollback.dialog.checkFailed" : "rollback.checkpoints.checking")
+                : tr(mode === "edit" ? "editFromHere.restoreAndEdit" : "editFromHere.restoreFilesSubtitle")}
+            </span>
           </span>
-        </span>
-      </button>
+        </button>
+      ))}
       {checkpointPending === "error" ? <button type="button" role="menuitem" className="px-2.5 text-left text-xs text-muted-foreground underline" onClick={onRetry}>{tr("rollback.dialog.retry")}</button> : null}
       <button type="button" role="menuitem" data-edit-from-here-option="copy" className="rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-accent" onClick={onCopyPrompt}>{tr("rollback.checkpoints.copyPrompt")}</button>
     </div>

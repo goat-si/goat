@@ -30,13 +30,10 @@ const WINDOWS_FORBIDDEN_ENV_KEYS: &[&str] = &[
     "APPINIT_DLLS",
 ];
 
-/// Returns `true` if `key` is a dangerous Windows loader/CLR/runtime injection variable.
+/// Command overrides additionally exclude Windows loader and profiling hooks.
 pub fn is_dangerous_windows_env_key(key: &str) -> bool {
-    if is_dangerous_env_key(key) {
-        return true;
-    }
-    let upper = key.to_ascii_uppercase();
-    WINDOWS_FORBIDDEN_ENV_KEYS.contains(&upper.as_str())
+    is_dangerous_env_key(key)
+        || WINDOWS_FORBIDDEN_ENV_KEYS.contains(&key.to_ascii_uppercase().as_str())
 }
 
 /// Planned Windows environment isolation result (ASCII case-insensitively deduplicated).
@@ -72,20 +69,16 @@ pub fn scrub_windows_environment(
             continue;
         }
         let upper = key.to_ascii_uppercase();
-        if is_dangerous_windows_env_key(key) {
-            stripped_keys.push(key.clone());
-            continue;
-        }
-        if policy.mask_credentials && is_sensitive_credential_env_key(key) {
-            stripped_keys.push(key.clone());
-            continue;
-        }
-        if policy.env.scrub_all
-            && !policy
+        let allowed = !policy.env.scrub_all
+            || policy
                 .env
                 .allow_keys
                 .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(key))
+                .any(|k| k.eq_ignore_ascii_case(key));
+        if !allowed
+            || crate::policy::is_dangerous_inherited_env_key(key)
+            || WINDOWS_FORBIDDEN_ENV_KEYS.contains(&upper.as_str())
+            || (policy.mask_credentials && is_sensitive_credential_env_key(key))
         {
             stripped_keys.push(key.clone());
             continue;
@@ -104,14 +97,9 @@ pub fn scrub_windows_environment(
         by_upper.insert(upper, (key.clone(), value.clone()));
     }
 
-    let mut effective_env = BTreeMap::new();
-    for (_upper, (k, v)) in by_upper {
-        effective_env.insert(k, v);
-    }
-
     Ok(WindowsEnvIsolationPlan {
         scrub_all: policy.env.scrub_all,
-        effective_env,
+        effective_env: by_upper.into_values().collect(),
         stripped_keys,
     })
 }

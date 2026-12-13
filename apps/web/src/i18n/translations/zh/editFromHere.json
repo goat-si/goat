@@ -3,6 +3,8 @@
   "editFromHere.forkUnavailableFirstMessage": "第一条消息不可用",
   "editFromHere.forking": "正在分叉…",
   "editFromHere.menuLabel": "从此处编辑",
+  "editFromHere.restoreAndEdit": "恢复文件并载入提示词以供编辑",
   "editFromHere.restoreFiles": "在此线程中恢复文件",
-  "editFromHere.restoreFilesSubtitle": "仅改写文件，保留对话"
+  "editFromHere.restoreFilesSubtitle": "仅改写文件，保留对话",
+  "editFromHere.revert": "恢复到此处"
 }

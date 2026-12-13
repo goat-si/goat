@@ -39,6 +39,7 @@ import {
   type GoatBotTriggerSources,
 } from "./goatBotComposerTriggers";
 import type { GoatBotModelPillMenu } from "./goatBotModelPillMenu";
+import { LivePrimaryAction } from "../../components/LivePrimaryAction";
 import { useGoatBotDictation, type GoatBotVoiceTarget } from "./useGoatBotDictation";
 import type { GoatBotComposerStopControl } from "./useGoatBotTurnStop";
 
@@ -254,6 +255,11 @@ export function GoatBotComposer(props: {
   const hasSidebarTabBar = useSidebarWorkspaceTabs() === "picker";
   const composerChrome = hasSidebarTabBar ? MOBILE_COMPOSER.large : MOBILE_COMPOSER.regular;
   const controlSize = hasSidebarTabBar ? "large" : "regular";
+  // oxlint-disable-next-line goat/react-effect-budget -- Use the newly committed draft and its latest send guards once.
+  useLayoutEffect(() => {
+    if (voice.takeDictatedSend?.(props.text) && canSubmit) props.onSend();
+  });
+
   return (
     <Animated.View
       className="gap-2 px-[12px]"
@@ -395,7 +401,7 @@ export function GoatBotComposer(props: {
                   size={controlSize}
                   state={voice.state}
                   isAvailable={voiceAvailable}
-                  disabled={!props.editable}
+                  disabled={!props.editable || voice.liveActive}
                   onStart={voice.start}
                   onCancel={voice.cancel}
                 />
@@ -409,6 +415,14 @@ export function GoatBotComposer(props: {
                     onPress={turnStop.onStop}
                   />
                 ) : (
+                  <LivePrimaryAction
+                    size={controlSize}
+                    target={!hasDraft && props.voice?.environmentId && props.voice.threadId && props.voice.botId
+                      ? { environmentId: props.voice.environmentId, threadId: props.voice.threadId,
+                          title: props.title, botId: props.voice.botId }
+                      : null}
+                    disabled={!props.editable || voice.micBusy || props.voice?.liveDisabled === true}
+                  >
                   <ComposerActionButton
                     size={controlSize}
                     accessibilityLabel="Send message"
@@ -417,6 +431,7 @@ export function GoatBotComposer(props: {
                     disabled={!canSubmit}
                     onPress={props.onSend}
                   />
+                  </LivePrimaryAction>
                 )}
               </View>
             </View>
@@ -449,7 +464,7 @@ export function GoatBotComposer(props: {
                   state={voice.state}
                   presentation={presentation}
                   isAvailable={voiceAvailable}
-                  disabled={!props.editable}
+                  disabled={!props.editable || voice.liveActive}
                   onStart={voice.start}
                   onConfirm={voice.stop}
                   onCancel={voice.cancel}
@@ -462,6 +477,14 @@ export function GoatBotComposer(props: {
                     variant="danger"
                     disabled={turnStop.disabled}
                     onPress={turnStop.onStop}
+                  />
+                ) : voice.state.phase === "recording" ? (
+                  <ComposerActionButton
+                    size={controlSize}
+                    accessibilityLabel={gt("Stop and send")}
+                    icon="arrow.up"
+                    variant="primary"
+                    onPress={voice.stopAndSend}
                   />
                 ) : presentation.showsSend ? (
                   <ComposerActionButton

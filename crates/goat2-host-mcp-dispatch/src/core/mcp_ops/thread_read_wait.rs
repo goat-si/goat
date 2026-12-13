@@ -9,16 +9,16 @@ impl McpSurface {
         caller: &Caller,
         args: ThreadReadArgs,
     ) -> SurfaceResult {
-        if outside_client_for_caller(caller).is_none()
-            && (args.thread_id != caller.thread_id || args.host.is_some())
-            && !crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
-                .history
+        if let Err(denied) = crate::core::cross_thread_access::authorize_history_access(
+            self,
+            caller,
+            &args.thread_id,
+            args.host.is_some(),
+            false,
+        )
+        .await
         {
-            return err(
-                ErrorCode::PermissionDenied,
-                "capability_denied",
-                "This thread cannot read other conversation history.",
-            );
+            return denied.into();
         }
         let view = match args.view.as_deref().map(str::trim) {
             None => ThreadReadView::Default,
@@ -169,20 +169,19 @@ impl McpSurface {
         caller: &Caller,
         args: ThreadWaitArgs,
     ) -> SurfaceResult {
-        if args.host.is_some()
-            && outside_client_for_caller(caller).is_none()
-            && !crate::bot::capabilities::effective_thread_capabilities(self, &caller.thread_id)
-                .history
+        let has_host = args.host.is_some();
+        let used_override = match crate::core::cross_thread_access::authorize_history_access(
+            self,
+            caller,
+            &args.thread_id,
+            has_host,
+            true,
+        )
+        .await
         {
-            return err(
-                ErrorCode::PermissionDenied,
-                "capability_denied",
-                "This thread cannot read remote conversation history.",
-            );
-        }
-        if let Some(denied) = history_denial(self, caller, &args.thread_id) {
-            return denied.into();
-        }
+            Ok(used) => used,
+            Err(denied) => return denied.into(),
+        };
         if let Some(ref run_id) = args.run_id
             && run_id.as_str().trim().is_empty()
         {
@@ -201,8 +200,17 @@ impl McpSurface {
                 Err(e) => return e,
             };
         if let Some(peer_host) = remote_host {
-            return crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
-                .await;
+            let res =
+                crate::mcp::remote_dispatch::thread_wait_remote(self, caller, &peer_host, args)
+                    .await;
+            return crate::core::cross_thread_access::gate_wait_result_if_override(
+                self,
+                caller,
+                used_override,
+                true,
+                res,
+            )
+            .await;
         }
         let card = match self.readable_local_thread(&args.thread_id) {
             Ok(c) if c.id != caller.thread_id => c,
@@ -215,7 +223,15 @@ impl McpSurface {
             }
             Err(e) => return *e,
         };
-        self.run_wait_on(caller, card, &args, &|_| true).await
+        let res = self.run_wait_on(caller, card, &args, &|_| true).await;
+        crate::core::cross_thread_access::gate_wait_result_if_override(
+            self,
+            caller,
+            used_override,
+            false,
+            res,
+        )
+        .await
     }
 
     /// The [McpHost::authorize_thread_interrupt] effect.

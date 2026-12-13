@@ -1,3 +1,5 @@
+import { MAIN_BOT_ID } from "@goat2/contracts";
+import { HOST_MAIN_BOT_ID } from "./proactiveClient";
 import { utf8ByteLength } from "@goat2/client";
 import type {
   BotProfile,
@@ -397,6 +399,9 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       voice={
         visible && sendEnvironmentId !== null && sendThreadId !== null
           ? {
+              ...(taskId === undefined && answering.target === null && recipient === null
+                ? { botId: currentBotId === MAIN_BOT_ID ? HOST_MAIN_BOT_ID : currentBotId, liveDisabled: !canSend || holdsDraft || intake > 0 }
+                : {}),
               ownerKey: `goat-bot:${sendEnvironmentId}:${sendThreadId}:${taskId ?? ""}`,
               environmentId: sendEnvironmentId,
               threadId: sendThreadId,

@@ -29,6 +29,7 @@ goat2-thread-store.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
+encoding_rs = "0.8"
 # zip's deflate-flate2 needs a flate2 backend: the default rust_backend, which goat2-engine-acp (and so
 # goat2-host) already builds with.
 flate2 = "1"

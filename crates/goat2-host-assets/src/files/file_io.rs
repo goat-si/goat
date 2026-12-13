@@ -26,6 +26,8 @@ use super::paths;
 use super::policy::{self, AccessPurpose, InternalSubpathKind, ThreadInternalScope};
 
 mod create_dir;
+mod preview;
+pub use preview::checked_preview;
 mod read_file;
 mod write_file;
 pub use create_dir::{
@@ -130,7 +132,8 @@ impl FileFailure {
             reason: self.tag().to_owned(),
             message: self.message().to_owned(),
             retryable: false,
-            details: None,
+            details: matches!(self, Self::BinaryFile | Self::UnsupportedTextFormat)
+                .then(|| serde_json::json!({"non_text_reason": self.tag()})),
         }
     }
 }
@@ -971,3 +974,6 @@ mod device_name_tests {
         assert!(resolve_write_target_on(cwd, "NUL.txt", false).is_ok());
     }
 }
+
+#[cfg(test)]
+mod preview_tests;

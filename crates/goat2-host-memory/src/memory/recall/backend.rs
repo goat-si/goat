@@ -114,7 +114,14 @@ impl TurnRecallBackend for MemoryService {
                     let mut chunks = Vec::new();
                     for rh in &hits {
                         // History chunks are kept here; the caller applies temporal gating.
-                        chunks.extend(enrich_shared_hit(Some(&root), rh, &substantive, true, None));
+                        chunks.extend(enrich_shared_hit(
+                            Some(&root),
+                            rh,
+                            &substantive,
+                            true,
+                            None,
+                            None,
+                        ));
                     }
                     chunks
                 })

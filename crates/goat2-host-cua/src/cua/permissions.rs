@@ -12,6 +12,10 @@
 
 use serde_json::Value;
 
+#[cfg(target_os = "linux")]
+mod linux_display;
+#[cfg(target_os = "linux")]
+pub(crate) use linux_display::LinuxDisplay;
 mod linux_preflight;
 mod macos_diagnostics;
 mod signature;

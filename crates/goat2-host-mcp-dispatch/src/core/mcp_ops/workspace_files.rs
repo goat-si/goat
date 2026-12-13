@@ -426,7 +426,9 @@ impl McpSurface {
                 Some(range),
                 Some(&internal_dir),
                 256 * 1024 - 4096,
-            ) {
+            )
+            .and_then(file_io::checked_preview)
+            {
                 Ok(file) => {
                     let mut value = json!({
                         "path": file.relative_path,
@@ -451,7 +453,15 @@ impl McpSurface {
                 }
                 Err(failure) => {
                     let e = failure.to_command_error();
-                    err(e.code, &e.reason, e.message)
+                    SurfaceResult::Error {
+                        error: SurfaceError {
+                            code: e.code,
+                            reason: e.reason,
+                            message: e.message,
+                            retryable: e.retryable,
+                            details: e.details,
+                        },
+                    }
                 }
             }
         })

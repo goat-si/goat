@@ -21,7 +21,7 @@ use crate::forge::{
 };
 
 /// The write and candidate methods `HelperBackend::dispatch_pr_write` forwards.
-pub(crate) const WRITE_METHODS: [&str; 28] = [
+pub(crate) const WRITE_METHODS: [&str; 29] = [
     "issue.capabilities",
     "issue.candidates",
     "issue.create",
@@ -32,6 +32,7 @@ pub(crate) const WRITE_METHODS: [&str; 28] = [
     "pr.routing_identity",
     "pr.merge_hold",
     "pr.run_action",
+    "pr.stack_action",
     "pr.update",
     "pr.comment",
     "pr.update_comment",

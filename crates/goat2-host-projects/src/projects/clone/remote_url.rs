@@ -108,9 +108,10 @@ fn percent_encode_component(s: &str) -> String {
 /// v1 cloneUrlForProtocol (cloneUrl.ts:44-75): the same repository over the other protocol, or `None`
 /// when that cannot be done safely (custom port, an Azure path of another shape, a bad escape).
 pub fn clone_url_for_protocol(url: &str, protocol: CloneProtocol) -> Option<String> {
-    let parsed = parse_clone_url(url)?;
+    let clean = operational_url(url.trim());
+    let parsed = parse_clone_url(&clean)?;
     if parsed.protocol == protocol {
-        return Some(url.trim().to_owned());
+        return Some(clean);
     }
     if parsed.custom_port {
         return None;
@@ -223,6 +224,25 @@ fn redact_token(token: &str) -> String {
     }
 }
 
+/// Git writes its argument into remote.origin.url. Authentication belongs in Git's credential
+/// helper. SSH still needs the login to select the remote account.
+pub(super) fn operational_url(raw: &str) -> String {
+    let Some((scheme, rest)) = raw.split_once("://") else {
+        return raw.to_owned();
+    };
+    let clean = redact_remote_url(raw);
+    if scheme.eq_ignore_ascii_case("ssh") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        if let Some((login, _)) = authority.rsplit_once('@') {
+            let user = login.split(':').next().unwrap_or_default();
+            if !user.is_empty() && !user.contains('@') {
+                return clean.replacen("://", &format!("://{user}@"), 1);
+            }
+        }
+    }
+    clean
+}
+
 /// A URL accepted from the clone UI, with credentials removed for display.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedWsCloneUrl {
@@ -258,16 +278,24 @@ pub fn validate_and_normalize_ws_clone_url(
     let (clone_url, path) = if raw.contains("://") {
         let url = url::Url::parse(raw).map_err(|_| invalid())?;
         let scheme = url.scheme();
-        if !matches!(scheme, "http" | "https" | "ssh" | "file") {
+        if !matches!(scheme, "http" | "https" | "ssh" | "git" | "file") {
             return Err(invalid());
         }
         // Examine the original path before URL normalization can erase dot segments.
-        let authority_and_path = raw.split_once("://").ok_or_else(invalid)?.1;
+        let authority_and_path = raw
+            .split_once("://")
+            .ok_or_else(invalid)?
+            .1
+            .split(['?', '#'])
+            .next()
+            .ok_or_else(invalid)?;
+        if scheme != "file" && authority_and_path.starts_with('/') {
+            return Err(invalid());
+        }
         let raw_path = authority_and_path
             .find('/')
             .map(|i| &authority_and_path[i..])
             .ok_or_else(invalid)?;
-        let raw_path = raw_path.split(['?', '#']).next().unwrap_or("");
         let decoded = percent_decode(raw_path).ok_or_else(invalid)?;
         if decoded.contains('\\')
             || decoded.chars().any(char::is_control)
@@ -298,7 +326,7 @@ pub fn validate_and_normalize_ws_clone_url(
                 return Err(invalid());
             }
         }
-        (raw.to_owned(), decoded)
+        (operational_url(raw), decoded)
     } else if let Some((authority, path)) = raw.split_once(':') {
         let (user, host) = authority.split_once('@').ok_or_else(invalid)?;
         if !allowed_segment(user)
@@ -338,4 +366,42 @@ pub fn validate_and_normalize_ws_clone_url(
         clone_url,
         repo_name: name.to_owned(),
     })
+}
+
+#[test]
+fn lane_d_git_transport_is_explicit_and_credentials_do_not_reach_git() {
+    for scheme in ["git", "https", "http"] {
+        let url =
+            format!("{scheme}://alice:pass@example.com:9418/team/source.git?ref=private#frag");
+        let target = validate_and_normalize_ws_clone_url(&url, None).unwrap();
+        assert_eq!(
+            target.clone_url,
+            format!("{scheme}://example.com:9418/team/source.git")
+        );
+        assert_eq!(target.redacted_url, target.clone_url);
+    }
+    assert_eq!(
+        operational_url("ssh://git:pass@host/team/repo?key=x"),
+        "ssh://git@host/team/repo"
+    );
+    assert_eq!(operational_url("git@host:team/repo"), "git@host:team/repo");
+    assert!(clone_url_for_protocol("git://host/team/repo", CloneProtocol::Https).is_none());
+    for invalid in [
+        "git://-host/repo",
+        "git://example.com/%2e%2e/private",
+        "git:///repo",
+    ] {
+        assert!(validate_and_normalize_ws_clone_url(invalid, None).is_err());
+    }
+}
+
+#[test]
+fn paths_cannot_start_inside_clone_query_or_fragment() {
+    for url in [
+        "git://example.org?ref=/private",
+        "https://host#token=/secret",
+        "https:////user:pass@host/team/repo",
+    ] {
+        assert!(validate_and_normalize_ws_clone_url(url, None).is_err());
+    }
 }

@@ -117,6 +117,10 @@ impl CuaDriver {
 
     /// True when the child process is still running (neither exited/zombie nor reaped).
     pub fn is_child_running(&self) -> bool {
+        #[cfg(test)]
+        if self.in_memory_test_driver {
+            return true;
+        }
         if let Some(shared) = self.shared_session.as_ref() {
             return shared.is_alive();
         }

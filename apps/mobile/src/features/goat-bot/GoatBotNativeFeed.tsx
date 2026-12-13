@@ -48,6 +48,7 @@ const DOCK_MAX_HEIGHT = "45%";
 export interface GoatBotNativeFeedProps {
   /** The RN feed (GoatBotScreen's LegendList), drawn whenever this chat cannot use the native one. */
   readonly fallback: ReactNode;
+  readonly contentInsetTop: number;
   readonly handleRef: RefObject<GoatThreadFeedHandle | null>;
   readonly items: ReadonlyArray<GoatBotChatItem>;
   readonly environmentId: EnvironmentId | null;
@@ -380,6 +381,7 @@ export function GoatBotNativeFeed(props: GoatBotNativeFeedProps) {
         <GoatThreadFeedView
           ref={handleRef}
           theme={theme.theme}
+          {...(Platform.OS === "ios" ? { contentInsetTop: props.contentInsetTop } : {})}
           style={{ flex: 1 }}
           // As the RN feed: a downward drag takes the keyboard with it on iOS; Android puts it away on any drag.
           keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "onDrag"}

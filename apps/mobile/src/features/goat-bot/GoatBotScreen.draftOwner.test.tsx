@@ -115,7 +115,8 @@ it("text typed for GOAT Bot is cleared when the same chat moves to member Scout,
     move({ environmentId: "env", threadId: "scout-thread" });
     await chat.view.rerender(<GoatBotScreen visible member={scout} />);
     expect(chat.typed()).toBe("");
-    expect(chat.button("Send message")?.disabled).toBe(true);
+    expect(chat.button("Send message")).toBeUndefined();
+    expect(chat.button("Start live voice")).toBeDefined();
   } finally {
     await chat.close();
   }

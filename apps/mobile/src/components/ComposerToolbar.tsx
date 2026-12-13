@@ -311,17 +311,32 @@ export function ComposerActionButton(props: {
               : "bg-composer-send",
         )}
       >
-        <SymbolView
-          name={props.icon}
-          size={props.size === "large" ? Math.round(20 * scale) : smallIconSize}
-          weight="semibold"
-          tintColorClassName={
-            props.variant === "danger"
-              ? "accent-composer-stop-foreground"
-              : "accent-primary-foreground"
-          }
-          type="monochrome"
-        />
+        {props.icon === "waveform" && Platform.OS === "android" ? (
+          <View
+            className="flex-row items-center gap-0.5"
+            importantForAccessibility="no-hide-descendants"
+          >
+            {[7, 13, 17, 11, 6].map((height) => (
+              <View
+                key={height}
+                className="w-0.5 rounded-full bg-primary-foreground"
+                style={{ height: height * scale }}
+              />
+            ))}
+          </View>
+        ) : (
+          <SymbolView
+            name={props.icon}
+            size={props.size === "large" ? Math.round(20 * scale) : smallIconSize}
+            weight="semibold"
+            tintColorClassName={
+              props.variant === "danger"
+                ? "accent-composer-stop-foreground"
+                : "accent-primary-foreground"
+            }
+            type="monochrome"
+          />
+        )}
       </View>
     </Pressable>
   );

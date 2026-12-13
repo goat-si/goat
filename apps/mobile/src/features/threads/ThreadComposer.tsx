@@ -34,7 +34,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { collectProviderUsageLimits, hasProviderUsageLimits } from "@goat2/shared/usageLimits";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { useModelMentionOptions } from "./useModelMentionOptions";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Keyboard, Platform, View } from "react-native";
 import { useCompactComposerEditor } from "./useCompactComposerEditor";
 import { useComposerStopGuard } from "./useComposerStopGuard";
@@ -115,6 +115,8 @@ import {
   ComposerDictationStatus,
   ComposerDictationToolbar,
 } from "../voice-input/ComposerDictationControl";
+import { LivePrimaryAction } from "../../components/LivePrimaryAction";
+import { viewLiveThread } from "../../state/liveCall";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
 import { resolveVoiceComposerPresentation } from "../voice-input/voiceInputPresentation";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -386,6 +388,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onChangeDraftMessage: (text) => setComposerDraftText(composerDraftKey, text),
     onChangeSelection: composerMenu.onSelectionChange,
   });
+  const liveTarget = {
+    environmentId: props.selectedThread.environmentId,
+    threadId: props.selectedThread.id,
+    title: props.selectedThread.title,
+  };
   const isSubmissionLocked =
     props.interactionLocked === true || queuedEdit?.saving === true || voiceInput.blocksSubmission;
   const voicePresentation = resolveVoiceComposerPresentation(
@@ -626,6 +633,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   }, [navigation, settingsSheetPresentation.isVisible]);
 
   useFocusEffect(() => {
+    if (!props.hidden && !props.isDraft) {
+      viewLiveThread(liveTarget, props.canOperateThread && props.connectionState === "connected" &&
+        !isRemoteMachineThread(props.selectedThread) && !modelUnavailable && !props.interactionLocked);
+    }
     if (!settingsRoutePresentedRef.current) {
       return;
     }
@@ -691,6 +702,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       ) : null}
     </>
   ) : null;
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Use the newly committed draft and its latest send guards once.
+  useLayoutEffect(() => {
+    if (voiceInput.takeDictatedSend?.(draftMessage) && canSend) void handleSend();
+  });
 
   const modelControl = (
     <View className={compactEditor.isWide ? "min-w-0 shrink" : "shrink-0"}>
@@ -1017,7 +1033,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     size={hasSidebarTabBar ? "large" : "regular"}
                     state={voiceInput.state}
                     isAvailable={voiceInput.isAvailable}
-                    disabled={isSubmissionLocked}
+                    disabled={isSubmissionLocked || voiceInput.liveActive}
                     onStart={voiceInput.start}
                     onCancel={voiceInput.cancel}
                   />
@@ -1040,6 +1056,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     onPress={() => void handleResumeQueue()}
                   />
                 ) : (
+                  <LivePrimaryAction
+                    target={!hasContent && !props.isDraft && !layoutTokens.hideVoice && !queuedEdit ? liveTarget : null}
+                    size={hasSidebarTabBar ? "large" : "regular"}
+                    disabled={isSubmissionLocked || voiceInput.micBusy || !props.canOperateThread ||
+                      props.connectionState !== "connected" || isRemoteMachineThread(props.selectedThread) ||
+                      modelUnavailable || sendBlockedReason !== null}
+                  >
                   <SendActionButton
                     size={hasSidebarTabBar ? "large" : "regular"}
                     accessibilityLabel={sendBlockedReason ?? sendLabel}
@@ -1047,6 +1070,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     disabled={!canSend}
                     onSend={handleSend}
                   />
+                  </LivePrimaryAction>
                 )}
               </View>
             </ComposerDictationDraftContent>
@@ -1110,7 +1134,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     state={voiceInput.state}
                     presentation={voicePresentation}
                     isAvailable={voiceInput.isAvailable}
-                    disabled={isSubmissionLocked}
+                    disabled={isSubmissionLocked || voiceInput.liveActive}
                     onStart={voiceInput.start}
                     onConfirm={voiceInput.stop}
                     onCancel={voiceInput.cancel}
@@ -1124,7 +1148,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       disabled={stop.stopDisabled}
                       onPress={stop.stop}
                     />
-                  ) : showResumeAction && voicePresentation.showsSend ? (
+                ) : voiceInput.state.phase === "recording" ? (
+                  <ComposerActionButton
+                    size={hasSidebarTabBar ? "large" : "regular"}
+                    accessibilityLabel={gt("Stop and send")}
+                    icon="arrow.up"
+                    variant="primary"
+                    onPress={voiceInput.stopAndSend}
+                  />
+                ) : showResumeAction && voicePresentation.showsSend ? (
                     <ComposerActionButton
                       size={hasSidebarTabBar ? "large" : "regular"}
                       accessibilityLabel={gt("Resume thread")}

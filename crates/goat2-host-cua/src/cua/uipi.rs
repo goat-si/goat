@@ -164,6 +164,41 @@ pub fn host_elevated() -> Option<bool> {
     }
 }
 
+/// Fail-closed single-handle privilege check for Windows host-side process identity resolution
+/// (#5974). Returns `true` ONLY when both this host's token and `process_handle`'s token are
+/// readable AND the target runs at the same or lower integrity level without elevated or
+/// `uiAccess` privilege above the host. Any `AccessDenied`, probe error, null/sentinel handle,
+/// or unreadable own token returns `false`.
+///
+/// # Safety
+/// `process_handle` must be a live Win32 process `HANDLE` opened with at least
+/// `PROCESS_QUERY_LIMITED_INFORMATION` (not null and not `INVALID_HANDLE_VALUE`).
+#[cfg(windows)]
+pub(crate) unsafe fn is_handle_same_or_lower_privilege(
+    process_handle: *mut std::ffi::c_void,
+) -> bool {
+    // Defensively reject null and `INVALID_HANDLE_VALUE` (`-1`, which aliases `GetCurrentProcess()`
+    // on Windows and would otherwise fail open against our own token).
+    if process_handle.is_null() || process_handle == (-1isize as *mut std::ffi::c_void) {
+        return false;
+    }
+    let Some(own) = win::own_facts() else {
+        return false;
+    };
+    let Some(target) = win::facts_for_handle(process_handle) else {
+        return false;
+    };
+    target.integrity_rid <= own.integrity_rid
+        && (!target.elevated || own.elevated)
+        && (!target.ui_access || own.ui_access)
+}
+
+/// Live owner PID of `window_id` (`GetWindowThreadProcessId`), `None` if invalid or gone.
+#[cfg(windows)]
+pub(crate) fn window_owner_pid(window_id: u64) -> Option<u32> {
+    win::window_owner(window_id)
+}
+
 #[cfg(windows)]
 mod win {
     use super::{TargetProbe, TokenFacts};
@@ -317,6 +352,10 @@ mod win {
             elevated: read_u32(token.0, TOKEN_ELEVATION_CLASS)? != 0,
             ui_access: read_u32(token.0, TOKEN_UI_ACCESS_CLASS)? != 0,
         })
+    }
+
+    pub(super) fn facts_for_handle(process: Handle) -> Option<TokenFacts> {
+        facts(process).ok()
     }
 
     pub(super) fn own_facts() -> Option<TokenFacts> {
