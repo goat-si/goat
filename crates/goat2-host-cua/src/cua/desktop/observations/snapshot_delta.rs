@@ -177,20 +177,14 @@ impl Default for SnapshotStore {
 }
 
 fn ttl_from_env() -> Duration {
-    std::env::var(SNAPSHOT_TTL_ENV)
-        .ok()
-        .and_then(|raw| raw.parse::<u64>().ok())
-        .filter(|secs| (1..=86_400).contains(secs))
-        .unwrap_or(SNAPSHOT_TTL_DEFAULT_SECS)
-        .pipe(Duration::from_secs)
+    Duration::from_secs(
+        std::env::var(SNAPSHOT_TTL_ENV)
+            .ok()
+            .and_then(|raw| raw.parse::<u64>().ok())
+            .filter(|secs| (1..=86_400).contains(secs))
+            .unwrap_or(SNAPSHOT_TTL_DEFAULT_SECS),
+    )
 }
-
-trait Pipe: Sized {
-    fn pipe<T>(self, f: impl FnOnce(Self) -> T) -> T {
-        f(self)
-    }
-}
-impl<T> Pipe for T {}
 
 fn miss(reason: &str) -> ScreenRunError {
     let mut error = fail(

@@ -41,3 +41,10 @@ RED, on a2a894a9da plus the new tests and before this classification change: fiv
 GREEN: cargo fmt -p goat2-host-cua exited 0. cargo test -p goat2-host-cua --lib for the launch and open_file tests exited 0 (18 passed). cargo clippy -p goat2-host-cua --all-targets -- -D warnings exited 0.
 
 NOT RUN: full cargo test -p goat2-host-cua, cargo test -p goat2-contracts, hosted CI, a Windows DACL probe on a Windows machine, a real Linux launch through the driver.
+
+## CI on the open pull request
+The Windows target check failed to compile a symlink test that used the Unix symlink API. That assertion is now compiled only on Unix. The ratchet for unlocked pipes matched a helper named pipe in the snapshot TTL parser. The TTL is now built with Duration::from_secs directly.
+
+Observed: cargo test -p goat2-host-cua --lib for the snapshot delta tests and the secret-file open test passed (3). cargo clippy -p goat2-host-cua --all-targets -- -D warnings exited 0.
+
+NOT RUN: a local Windows cross check. This machine has no Windows SDK headers, so cargo check for x86_64-pc-windows-msvc stops in dependency C builds. The hosted Windows check is the proof for that target.

@@ -702,14 +702,17 @@ mod tests {
             .unwrap_err(),
             OpenFileDeny::SecretLocation
         );
-        let outside = dir.path().join("outside.txt");
-        std::fs::write(&outside, b"out").unwrap();
-        let link = docs.join("link.txt");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
-        assert_eq!(
-            check(link.to_str().unwrap(), &roots, None, &home).unwrap_err(),
-            OpenFileDeny::SymlinkEscape
-        );
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside.txt");
+            std::fs::write(&outside, b"out").unwrap();
+            let link = docs.join("link.txt");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert_eq!(
+                check(link.to_str().unwrap(), &roots, None, &home).unwrap_err(),
+                OpenFileDeny::SymlinkEscape
+            );
+        }
         assert_eq!(
             check(
                 note.to_str().unwrap(),
