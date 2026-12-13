@@ -13,12 +13,15 @@ func TestWaitUntilWallNoticesAClockJumpWithinOneSlice(t *testing.T) {
 	prev := wallSleepSlice
 	wallSleepSlice = 15 * time.Millisecond
 	t.Cleanup(func() { wallSleepSlice = prev })
-	start := time.Unix(1_700_000_000, 0)
+	// time.Now carries a monotonic clock. The jump is wall-only, which is what remains
+	// after wallTime strips that clock. A time.Unix start would hide a Sub that still
+	// prefers the monotonic clock.
+	start := time.Now()
 	var calls int
 	now := func() time.Time {
 		calls++
 		if calls >= 3 {
-			return start.Add(time.Hour)
+			return time.Unix(0, start.UnixNano()).Add(time.Hour)
 		}
 		return start
 	}
@@ -29,6 +32,10 @@ func TestWaitUntilWallNoticesAClockJumpWithinOneSlice(t *testing.T) {
 	}
 	if time.Since(began) > time.Second {
 		t.Fatal("a wall-clock jump waited out the original hour")
+	}
+	deadline := wallTime(start).Add(time.Minute)
+	if deadline.Sub(wallTime(time.Unix(0, start.UnixNano()).Add(time.Hour))) > 0 {
+		t.Fatal("wallTime kept a monotonic reading across an hour of wall time")
 	}
 }
 

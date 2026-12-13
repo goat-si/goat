@@ -363,7 +363,7 @@ func (d *Daemon) entitlementRefreshLoop(ctx context.Context) {
 
 		// Bound refresh frequency so repeated 403s or server outages never hammer auth.trygoat.ai.
 		if !lastAttempt.IsZero() {
-			if wait := backoff - d.now().Sub(lastAttempt); wait > 0 {
+			if wait := backoff - wallTime(d.now()).Sub(wallTime(lastAttempt)); wait > 0 {
 				switch waitUntilWall(ctx, wait, d.now, d.entRefreshCh, nil) {
 				case 0:
 					return
