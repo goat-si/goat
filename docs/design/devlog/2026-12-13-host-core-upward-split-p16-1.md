@@ -21,11 +21,19 @@ Reduce `crates/goat2-host-core/src` production line count from `119,794` (`119,8
 4. **Wave C1.4 (`scheduled_tasks/`)**: Moved `ScheduledTaskService` pure store/CRUD/origin checks into L4 `goat2-host-ports::scheduled_tasks::service`, moved `scheduled_tasks/gate.rs` into L7 `goat2-host-mcp-dispatch::scheduled_tasks::gate`, and moved the background ticker, dispatch runner, watch settlement, webhook consumer, and tests into new L6 `goat2-host-scheduler` behind `SchedulerPort` on `HostOptions::scheduler_runner`.
 5. **Wave C1.5 (`channels/slack_runtime/`)**: Moved `channels/slack_runtime*` + tests into new L6 `goat2-host-slack` behind `SlackRuntimeHandle` + `SlackRuntimePort` on `HostOptions::slack_runtime`.
 6. **Ratchet lock-in**: Lowered `host-core-src-lines` ceiling in `scripts/ratchets.json` from `119810` to `110330` (`-9,480` prod LOC in Wave C1).
+7. **Wave C2.1 (`control/`)**: Moved the control-plane runtime (`decommission/`, `fleet_http`, `gate`, `machine`, `provider`, `provider_diagnosis`, `remote_settings`, `repl`, `settings`, ~7.3k lines with their tests) into new L6 `goat2-host-control-runtime`, installed by `goat2-host` through `ControlRuntimePort` on `HostOptions::control_runtime`.
+   - The port carries only the three Pen RPC handlers host-core's peer dispatch answers (`apply_peer_drain_action`, `handle_peer_decommission`, `handle_peer_forget`); a host opened without the runtime answers them `unavailable`.
+   - `MachineDrainRegistry` and `DrainRegistryError` moved to `goat2-host-ports::control::machine`, with a `listen` guard that replaces the facade's own `DrainListenerGuard`.
+   - The per-data-dir registry cache, `drain_registry_for_host`, `machine_drain_state` and `admit_placement_for_host` stay in `goat2-host-core::control::machine` as the single copy (placement admission and peer drain reads run inside host-core); the runtime re-exports them.
+   - `authorize_control_write` became a free function in `goat2-host-control-runtime::control::gate` (an inherent `impl Host` cannot leave host-core); `McpSurface` and the control tests call it there.
+   - The remote providers read timeout test moved with `remote_settings` into the runtime crate.
+8. **Ratchet lock-in (C2.1)**: `host-core-src-lines` `110330` -> `103482` (`-6,848`), `goat2-host-src-lines` `14355` -> `14340`. `host-core-internal-deps` stays `35 / 35`.
 
 ## Active Branches/SHAs
 | Branch | Scope | Tip or landed SHA (date) |
 |---|---|---|
-| `goat/cf70eac8` | Wave C1 (`appearance`, `dev_import`, `ws`, `scheduled_tasks`, `slack_runtime`) | Wave C1 ready for review (base `3981a027f9`, 2026-12-13) |
+| `goat/cf70eac8` | Wave C1 (`appearance`, `dev_import`, `ws`, `scheduled_tasks`, `slack_runtime`) | landed `12240ab5fa` (#5842, 2026-12-13) |
+| `goat/cf70eac8-wave-c2` | Wave C2.1 (`control/` -> `goat2-host-control-runtime`) | base `ab4dc06082` (2026-12-13) |
 
 ## Verification Proofs
 All checks observed on `goat/cf70eac8` Wave C1:

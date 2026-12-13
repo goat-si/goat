@@ -387,7 +387,7 @@ pub(super) async fn peer_forget(host: &Host, hub: &str, device_id: &str) -> Mach
 
 /// Forgets `device_id` on this host: its binding (and hidden flag) and this host's own drain entry for it.
 pub(super) fn forget_locally(host: &Host, device_id: &str) -> bool {
-    let links = host.inner.mesh.pen_links();
+    let links = host.mesh_state().pen_links();
     let forgotten = links.is_some_and(|l| l.forget(device_id));
     let registry = crate::control::machine::drain_registry_for_host(host);
     if registry.state(device_id) != DrainState::Active
@@ -395,13 +395,13 @@ pub(super) fn forget_locally(host: &Host, device_id: &str) -> bool {
     {
         tracing::warn!(node = %device_id, %e, "could not drop a forgotten machine's drain entry");
     }
-    host.inner.sched.touch();
+    host.scheduler().touch();
     forgotten
 }
 
 pub(super) async fn stage_poweroff(host: &Host, rec: &MachineDecommissionRecord) -> Outcome {
     let (hook, argv) = match poweroff_command(
-        &host.inner.opts.data_dir,
+        &host.options().data_dir,
         &rec.node_id,
         rec.name.as_deref(),
         rec.pen_node_id.as_deref(),

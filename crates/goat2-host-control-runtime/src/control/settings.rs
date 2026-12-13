@@ -73,7 +73,7 @@ pub async fn read(
         }));
     }
 
-    let current = host.inner.settings.get();
+    let current = host.settings_store().get();
     let entries: Vec<Value> = selected_keys
         .iter()
         .map(|key| setting_entry_json(host, &current, key))
@@ -138,7 +138,7 @@ pub async fn update(
         return crate::control::command_error_to_surface(host, error);
     }
 
-    let current = host.inner.settings.get();
+    let current = host.settings_store().get();
     let entries: Vec<Value> = updated_keys
         .iter()
         .map(|key| setting_entry_json(host, &current, key))

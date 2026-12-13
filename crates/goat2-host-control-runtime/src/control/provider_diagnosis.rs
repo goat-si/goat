@@ -18,7 +18,7 @@ fn safe_result(host: &Host, mut value: Value) -> SurfaceResult {
 
 fn safe_dynamic(host: &Host, value: &str) -> String {
     let mut text = value.to_owned();
-    for secret in host.inner.providers.redaction_values() {
+    for secret in host.provider_registry().redaction_values() {
         if secret.chars().count() < crate::providers::MIN_SECRET_CHARS && text.contains(&secret) {
             text = text.replace(&secret, "[redacted]");
         }
@@ -188,14 +188,13 @@ pub async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> SurfaceResult 
         // v1: a matching instanceId refreshes that instance's snapshot first.
         Some(id) if current.iter().any(|p| p.instance_id.as_str() == id) => {
             if host
-                .inner
-                .providers
+                .provider_registry()
                 .refresh_for_command(
                     host,
                     Some(id),
                     crate::engine::ProbeOptions::default(),
-                    arrived + host.inner.opts.refresh_answer_within,
-                    arrived + host.inner.opts.refresh_busy_within,
+                    arrived + host.options().refresh_answer_within,
+                    arrived + host.options().refresh_busy_within,
                 )
                 .await
                 .is_err()
@@ -207,7 +206,7 @@ pub async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> SurfaceResult 
                     true,
                 );
             }
-            host.inner.providers.current().unwrap_or(current)
+            host.provider_registry().current().unwrap_or(current)
         }
         _ => current,
     };
@@ -225,7 +224,7 @@ pub async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> SurfaceResult 
     if diagnoses.is_empty()
         && let Some(id) = &args.instance_id
     {
-        if let Some(instance) = host.inner.providers.instance(id) {
+        if let Some(instance) = host.provider_registry().instance(id) {
             diagnoses.push(json!({"instanceId":safe_dynamic(host, id),"driver":safe_dynamic(host, &instance.driver),"configured":true,"ready":false,"checks":[{"id":"driver","status":"fail","reason":"driver_unavailable","summary":"This GOAT build cannot use the configured provider driver.","fix":{"actor":"human","instruction":"Use a GOAT build that supports this provider driver."}}]}));
         } else {
             diagnoses.push(json!({"instanceId":safe_dynamic(host, id),"driver":safe_dynamic(host, args.driver.as_deref().unwrap_or("unknown")),"configured":false,"ready":false,"checks":[{"id":"instance","status":"fail","reason":"instance_missing","summary":"No provider instance is configured with this ID.","fix":{"actor":"agent","instruction":"List configured providers and use one of their instance IDs.","path":"provider.list"}}]}));
@@ -351,7 +350,7 @@ pub async fn addable_list(host: &Host, args: ProviderAddableListArgs) -> Surface
             true,
         );
     };
-    let environment = match host.inner.secrets.memory().device_id().await {
+    let environment = match host.secrets_state().memory().device_id().await {
         Ok(id) => id,
         Err(_) => {
             return SurfaceResult::err(
@@ -362,7 +361,8 @@ pub async fn addable_list(host: &Host, args: ProviderAddableListArgs) -> Surface
             );
         }
     };
-    let drivers = project_addable_drivers(host, host.inner.providers.addable_drivers(), &entries);
+    let drivers =
+        project_addable_drivers(host, host.provider_registry().addable_drivers(), &entries);
     safe_result(
         host,
         json!({"environmentId":safe_dynamic(host, &environment),"drivers":drivers}),

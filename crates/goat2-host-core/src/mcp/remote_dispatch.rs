@@ -458,6 +458,7 @@ mod peer_dispatch;
 
 mod peer_ui;
 pub(crate) use peer_ui::*;
+pub use peer_ui::{FleetPeerCap, MachineDrainAnswer, fleet_peer_call, machine_drain_rpc};
 
 mod pool_replica;
 pub(crate) use pool_replica::pool_replica_push_rpc;
@@ -476,9 +477,7 @@ pub(crate) use ui_control::*;
 
 mod ui_panel;
 pub(crate) use ui_panel::*;
-#[cfg(test)]
-#[path = "remote_dispatch/unanswered_read_tests.rs"]
-mod unanswered_read_tests;
+pub use ui_panel::{ui_remote_patch_provider_instance, ui_remote_settings};
 
 mod peer_launch;
 pub use peer_launch::*;
