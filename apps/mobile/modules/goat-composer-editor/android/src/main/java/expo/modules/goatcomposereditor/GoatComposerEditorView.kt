@@ -13,6 +13,7 @@ import android.os.Build
 import android.text.Editable
 import android.text.InputType
 import android.text.InputFilter
+import android.text.Layout
 import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -110,7 +111,8 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
       InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
     editor.setTextColor(Color.BLACK)
     editor.setHintTextColor(Color.GRAY)
-    editor.setPadding(0, 0, 0, 0)
+    applyComposerLineBreaking(editor)
+    editor.setPadding(caretGutterPx(), 0, caretGutterPx(), 0)
     editor.filters = arrayOf(
       InputFilter { _, _, _, dest, start, end ->
         if (editor.readOnly && !applyingNativeValue) dest.subSequence(start, end) else null
@@ -560,8 +562,10 @@ class GoatComposerEditorView(context: Context, appContext: AppContext) : ExpoVie
   private fun applyContentInsetVertical() {
     contentInsetVertical =
       max(0, (contentInsetVerticalDp * resources.displayMetrics.density).toInt())
-    editor.setPadding(0, contentInsetVertical, 0, contentInsetVertical)
+    editor.setPadding(caretGutterPx(), contentInsetVertical, caretGutterPx(), contentInsetVertical)
   }
+
+  private fun caretGutterPx(): Int = composerCaretGutterPx(resources.displayMetrics.density)
 
   private fun applyLineHeight() {
     if (desiredLineHeightPx <= 0) return
@@ -811,6 +815,25 @@ internal fun resolveLaidOutContentSize(layout: android.text.Layout?): Pair<Int, 
   val contentHeight = layout.height
   val contentWidth = if (layout.lineCount == 1) layout.getLineMax(0).toInt() else 0
   return contentWidth to contentHeight
+}
+
+/**
+ * Room beside the text for the cursor. TextView fudges its clip by the cursor width, but with no
+ * padding a line that fills the width (Hangul, kana and Han glyphs are all one em, so they often
+ * end flush) still puts the cursor on the view's clipped border.
+ */
+internal fun composerCaretGutterPx(density: Float): Int = kotlin.math.ceil(2f * density).toInt()
+
+/**
+ * CJK wraps by character while typing: high-quality breaking, hyphenation and phrase-based
+ * Korean/Japanese breaking reflow earlier text or move whole words as each syllable lands.
+ */
+internal fun applyComposerLineBreaking(editor: EditText) {
+  editor.breakStrategy = Layout.BREAK_STRATEGY_SIMPLE
+  editor.hyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NONE
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    editor.lineBreakWordStyle = android.graphics.text.LineBreakConfig.LINE_BREAK_WORD_STYLE_NONE
+  }
 }
 
 private fun Context.resolveThemeColor(attribute: Int, fallback: Int): Int {

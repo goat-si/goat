@@ -260,6 +260,74 @@ do {
   print("Same-text redraw during an IME composition deferred")
 }
 
+// The user's report: Hangul fills the line to the right border and the caret sits on the edge.
+do {
+  let line = "가나다라마바사아자차카타파하"
+  let view = makeEditor(line)
+  view.frame = CGRect(x: 0, y: 0, width: 1000, height: 200)
+  view.layoutIfNeeded()
+  view.editor.selectedRange = NSRange(location: (line as NSString).length, length: 0)
+  guard let wideEnd = view.editor.selectedTextRange?.end else { fatalError("Harness has no caret") }
+  let lineWidth = view.editor.caretRect(for: wideEnd).minX - view.editor.textContainerInset.left
+  // Narrow the editor to the first width that still holds the whole line, so the line ends on
+  // the border, as in the report.
+  var width = floor(lineWidth)
+  var caret = CGRect.zero
+  repeat {
+    width += 0.25
+    view.frame = CGRect(x: 0, y: 0, width: width, height: 200)
+    view.layoutIfNeeded()
+    view.editor.selectedRange = NSRange(location: (line as NSString).length, length: 0)
+    guard let end = view.editor.selectedTextRange?.end else { fatalError("Harness has no caret") }
+    caret = view.editor.caretRect(for: end)
+  } while caret.minY > 10 && width < lineWidth + 20
+  check(caret.minY <= 10, "Harness could not fit the Hangul line on one line")
+  check(
+    caret.maxX <= view.editor.bounds.width && caret.minX >= 0,
+    "The caret after a full Hangul line is drawn past the editor edge: \(caret) in \(view.editor.bounds)"
+  )
+  print("Caret after a full Hangul line stays inside the editor passed")
+}
+
+// Japanese and Chinese keyboards keep the syllable marked while it wraps; the box must grow then.
+do {
+  let view = makeEditor("")
+  view.frame = CGRect(x: 0, y: 0, width: 160, height: 200)
+  view.setLineHeight(20)
+  view.layoutIfNeeded()
+  var composing = ""
+  var grewWhileMarked = false
+  for _ in 0..<40 {
+    composing += "か"
+    view.editor.setMarkedText(composing, selectedRange: NSRange(location: (composing as NSString).length, length: 0))
+    check(view.editor.markedTextRange != nil, "Harness could not keep the composition marked")
+    // JS echoes every change back; the echo must leave the composition alone.
+    view.apply(view.text, tokensJson: "[]", echo: true)
+    check(view.editor.markedTextRange != nil, "An echo during the composition committed it")
+    check(view.text == composing, "An echo during the composition rewrote it: \(view.text)")
+    if let height = view.onComposerContentSizeChange.payloads.last?["height"] as? CGFloat, height >= 39.5 {
+      grewWhileMarked = true
+      break
+    }
+  }
+  check(grewWhileMarked, "A wrapping composition never reported the second line's height")
+  check(view.onComposerChange.payloads.last?["value"] as? String == composing, "The wrapping composition was not sent to JS")
+  print("Height grows during a wrapping IME composition passed")
+}
+
+// Hangul wraps by syllable while typing, as Android does: a long word does not jump whole.
+do {
+  let view = makeEditor("가 " + String(repeating: "나", count: 40))
+  view.frame = CGRect(x: 0, y: 0, width: 200, height: 400)
+  view.layoutIfNeeded()
+  let layout = view.editor.layoutManager
+  layout.ensureLayout(for: view.editor.textContainer)
+  var firstLine = NSRange(location: 0, length: 0)
+  _ = layout.lineFragmentRect(forGlyphAt: 0, effectiveRange: &firstLine)
+  check(firstLine.length > 2, "The first Hangul line broke before the long word: \(firstLine)")
+  print("Hangul wraps by syllable passed")
+}
+
 private let gifBytes = Data(base64Encoded: "R0lGODlhAQABAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAAIBAABBAQAIfkEAAoAAAAsAAAAAAEAAQCBAP8AAAAAAAAAAAAACAQAAQQEADs=")!
 private let gifProvider = NSItemProvider()
 gifProvider.registerDataRepresentation(forTypeIdentifier: UTType.gif.identifier, visibility: .all) { completion in
