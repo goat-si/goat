@@ -1,6 +1,15 @@
 import { useSyncExternalStore } from "react";
-import { isHostPath } from "@goat2/shared/path";
-import { stripWorkspaceDirectoryPrefix } from "./fileReadError";
+import { isAbsoluteWorkspacePath, stripWorkspaceDirectoryPrefix } from "./fileReadError";
+
+/** True when `path` is an absolute POSIX/Windows/UNC path or a `~`-prefixed home path. */
+export function isHostFilePath(path: string): boolean {
+  return (
+    isAbsoluteWorkspacePath(path) ||
+    path === "~" ||
+    path.startsWith("~/") ||
+    path.startsWith("~\\")
+  );
+}
 
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const WINDOWS_DRIVE_ROOT_RE = /^[A-Za-z]:[\\/]*$/;
@@ -186,10 +195,10 @@ export function stripSelectedPathForRoot(
 ): string | null {
   if (!selectedPath) return null;
   if (subRel === "") {
-    return !isHostPath(selectedPath) ? selectedPath : null;
+    return !isHostFilePath(selectedPath) ? selectedPath : null;
   }
   if (subRel !== null) {
-    if (!isHostPath(selectedPath)) {
+    if (!isHostFilePath(selectedPath)) {
       const normalized = selectedPath.replaceAll("\\", "/");
       const prefix = `${subRel}/`;
       return normalized.startsWith(prefix) ? normalized.slice(prefix.length) : null;

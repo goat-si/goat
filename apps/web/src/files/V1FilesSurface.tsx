@@ -29,7 +29,6 @@ import {
 } from "../desktop/useDesktopBridges.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { findThreadCard } from "../host/threadIdentity.ts";
-import { isHostPath } from "@goat2/shared/path";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
@@ -46,6 +45,7 @@ import {
   browsePathsEqual,
   displaySelectedPathForRoot,
   folderDisplayName,
+  isHostFilePath,
   isPathInsideBrowseRoot,
   joinSubdirRelativePath,
   relativeSubdirWithinWorkspace,
@@ -250,7 +250,7 @@ export function V1FilesSurface({
     setRevealSource({ path: initialPath, line: initialLine, revealId: initialRevealId });
     if (initialPath) {
       setSelected({ path: initialPath, line: initialLine ?? null, revealId: initialRevealId ?? 1 });
-      if (isCustomRoot && !isHostPath(initialPath) && !isPathInsideBrowseRoot(initialPath, activeRoot, subRel)) {
+      if (isCustomRoot && !isHostFilePath(initialPath) && !isPathInsideBrowseRoot(initialPath, activeRoot, subRel)) {
         queueMicrotask(() => setFilesBrowseRoot(rootScopeKey, null));
       }
     }
@@ -345,7 +345,7 @@ export function V1FilesSurface({
   const openFile = (path: string) => {
     // When browsing a subfolder inside the workspace (`subRel`), keep opened files workspace-relative
     // so editing, Live WYSIWYG, disk watching, and drag stay enabled without falling into read-only host mode.
-    const insideSub = subRel && isHostPath(path) ? stripSelectedPathForRoot(path, activeRoot, subRel) : null;
+    const insideSub = subRel && isHostFilePath(path) ? stripSelectedPathForRoot(path, activeRoot, subRel) : null;
     const nextPath =
       subRel && insideSub
         ? (joinSubdirRelativePath(subRel, insideSub) ?? path)
@@ -376,8 +376,7 @@ export function V1FilesSurface({
       isExternalRoot ||
       selectedPath === null ||
       isAbsoluteWorkspacePath(selectedPath) ||
-      isHostPath(selectedPath) ||
-      selectedPath.startsWith("~")
+      isHostFilePath(selectedPath)
     ) {
       return;
     }
