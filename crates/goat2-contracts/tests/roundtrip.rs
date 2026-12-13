@@ -373,6 +373,10 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "proactive_briefing" => roundtrip::<ProactiveBriefing>(value),
         "proactive_draft" => roundtrip::<ProactiveDraft>(value),
         "proactive_audit_entry" => roundtrip::<ProactiveAuditEntry>(value),
+        "skill_modification_proposal" => roundtrip::<SkillModificationProposal>(value),
+        "skill_approval_reply" => roundtrip::<SkillApprovalReply>(value),
+        "skill_approval_tombstone" => roundtrip::<SkillApprovalTombstone>(value),
+        "skill_approval_commit_outcome" => roundtrip::<SkillApprovalCommitOutcome>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -715,6 +719,10 @@ fn schema(root: &str) -> Value {
         "proactive_briefing" => s!(ProactiveBriefing),
         "proactive_draft" => s!(ProactiveDraft),
         "proactive_audit_entry" => s!(ProactiveAuditEntry),
+        "skill_modification_proposal" => s!(SkillModificationProposal),
+        "skill_approval_reply" => s!(SkillApprovalReply),
+        "skill_approval_tombstone" => s!(SkillApprovalTombstone),
+        "skill_approval_commit_outcome" => s!(SkillApprovalCommitOutcome),
         _ => panic!("unknown root {root}"),
     }
 }

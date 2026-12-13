@@ -1,0 +1,62 @@
+{
+  "$defs": {
+    "SkillApprovalResolutionStatus": {
+      "description": "Terminal state recorded in an immutable [`SkillApprovalTombstone`].",
+      "oneOf": [
+        {
+          "enum": [
+            "approved_and_applied",
+            "rejected",
+            "aborted_base_drift"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "apply_failed",
+          "description": "Approved, but the apply step refused or failed (unsafe path, I/O error) before the skill\nfile changed.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Immutable resolved tombstone returned to subsequent replies once a proposal completes.\nDeliberately omits `decision_token` so secrets are never echoed in tombstones.",
+  "properties": {
+    "actualDiskSha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "appliedContentSha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "baseContentSha256": {
+      "type": "string"
+    },
+    "proposalId": {
+      "type": "string"
+    },
+    "resolvedAt": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/SkillApprovalResolutionStatus"
+    },
+    "winningActor": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "proposalId",
+    "baseContentSha256",
+    "status",
+    "winningActor",
+    "resolvedAt"
+  ],
+  "title": "SkillApprovalTombstone",
+  "type": "object"
+}

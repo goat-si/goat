@@ -279,7 +279,7 @@ pub const FIXED_PASSWORD_MASK: &str =
 
 /// Chromium masks a hidden password with one glyph per character: U+2022 on macOS and Linux,
 /// U+25CF on Windows and the `-webkit-text-security` shapes (U+25E6, U+25A0); U+2219 as the desktop
-/// observation's `MASK_GLYPH_RUN` (ObservationDraftBuilder.ts).
+/// observation's mask glyphs (browser-core `maskPasswordBullets`, used by ObservationDraftBuilder.ts).
 fn is_password_bullet(ch: char) -> bool {
     matches!(
         ch,

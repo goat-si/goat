@@ -1042,6 +1042,88 @@ async fn phone_bind_surfaces_honest_phone_unavailable_when_sidecar_not_provision
 
 #[cfg(unix)]
 #[tokio::test]
+async fn phone_bind_transport_error_surfaces_phone_unavailable_not_sent() {
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("broken-sidecar.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    // Accept connections and immediately drop them to trigger AdapterError::Transport.
+    let server = tokio::spawn(async move {
+        for _ in 0..4 {
+            if let Ok((stream, _)) = listener.accept().await {
+                drop(stream);
+            }
+        }
+    });
+
+    let adapter = Arc::new(Goat2PhoneAdapter::new(goat2_phone::Goat2PhoneConfig {
+        sidecar: goat2_phone::SidecarConfig {
+            socket_path: Some(sock_path),
+            attach_existing_socket: true,
+            data_dir: Some(dir.path().to_path_buf()),
+            host_exe: None,
+            dex_path: None,
+            auto_install: false,
+            request_timeout: std::time::Duration::from_secs(5),
+            daemon_provider: None,
+        },
+        ..goat2_phone::Goat2PhoneConfig::default()
+    }));
+    let engine = Goat2PhoneEngine::with_access_policy(adapter, Arc::new(AllowAllPhonePolicy));
+    let ctx = || PhoneCallCtx {
+        thread: goat2_contracts::ThreadId::new("t-bind-transport"),
+        run_id: goat2_contracts::RunId::new("run-bind-transport"),
+        turn_id: "turn-1".into(),
+        cell_id: "cell-1".into(),
+        call_id: 1,
+        binding: None,
+        target_ref: None,
+        limits: AppLimits::default(),
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        secret_requests: None,
+    };
+
+    let auto_err = engine
+        .call(ctx(), PhoneMethod::PhoneBind, json!({}))
+        .await
+        .expect_err("broken sidecar transport on auto bind must fail");
+    assert_eq!(
+        auto_err.code(),
+        "phone_unavailable",
+        "auto bind transport failure must report phone_unavailable, not unknown_outcome"
+    );
+    assert_eq!(
+        auto_err.effect(),
+        Effect::NotSent,
+        "pre-dispatch auto bind transport failure must be NotSent, not Unknown"
+    );
+
+    let explicit_err = engine
+        .call(
+            ctx(),
+            PhoneMethod::PhoneBind,
+            json!({ "deviceId": "emulator-5554" }),
+        )
+        .await
+        .expect_err("broken sidecar transport on explicit bind must fail");
+    assert_eq!(
+        explicit_err.code(),
+        "phone_unavailable",
+        "explicit bind transport failure must report phone_unavailable, not unknown_outcome"
+    );
+    assert_eq!(
+        explicit_err.effect(),
+        Effect::NotSent,
+        "pre-dispatch explicit bind transport failure must be NotSent, not Unknown"
+    );
+
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn phone_bind_prefers_booted_simulator_and_matches_explicit_udid_case_insensitively() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;

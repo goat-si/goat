@@ -30,6 +30,7 @@ import { checkForAppUpdateOnLaunch, startAppUpdateForegroundRecheck } from "../u
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
 import { HomeScreen } from "./HomeScreen";
 import { HomeHeader } from "./HomeHeader";
+import { MobileThreadGroupsSection } from "./MobileThreadGroupsSection";
 import { useHomeListOptions } from "./home-list-options";
 import { useAtomValueWhileVisible, useHomeRouteVisibility } from "./home-route-visibility";
 import { buildHomeProjectScopes, homeProjectFilterOptions } from "./homeThreadList";
@@ -415,6 +416,24 @@ export function HomeRouteScreen() {
           visible={visible}
         />
         <ThreadUndoNotice visible={visible} />
+        <MobileThreadGroupsSection
+          groups={[]}
+          cards={threads.map((t) => ({
+            id: String(t.id),
+            title: t.title,
+            status: t.runtime?.status === "running" ? "running" : "idle",
+            machineId: String(t.environmentId),
+          }))}
+          onOpenThread={(threadId) => {
+            const match = threads.find((t) => String(t.id) === threadId);
+            if (match) {
+              selectThreadRoute({
+                environmentId: String(match.environmentId),
+                threadId: String(match.id),
+              });
+            }
+          }}
+        />
       </>
     </AndroidHomeFabLayout>
   );

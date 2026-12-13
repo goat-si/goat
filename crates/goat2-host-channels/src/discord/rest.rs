@@ -656,6 +656,21 @@ impl DiscordApiClient for DiscordRestClient {
             };
         };
 
+        if let Err(err) =
+            goat2_host_secrets::check_outbound_upload_bytes(Some(&file.filename), &file.bytes)
+                .and_then(|()| {
+                    content
+                        .map(goat2_host_secrets::check_outbound_upload_text)
+                        .unwrap_or(Ok(()))
+                })
+        {
+            return SendOutcome::Permanent {
+                status: 400,
+                code: None,
+                message: err.to_string(),
+            };
+        }
+
         let payload_json = build_file_payload_json(content, reply_to_message_id, &file.filename);
         let multipart = build_multipart_form_data(
             &[MultipartField {
@@ -711,6 +726,21 @@ impl DiscordApiClient for DiscordRestClient {
                 };
             }
         };
+
+        if let Err(err) =
+            goat2_host_secrets::check_outbound_upload_bytes(Some(&file.filename), &file.bytes)
+                .and_then(|()| {
+                    content
+                        .map(goat2_host_secrets::check_outbound_upload_text)
+                        .unwrap_or(Ok(()))
+                })
+        {
+            return SendOutcome::Permanent {
+                status: 400,
+                code: None,
+                message: err.to_string(),
+            };
+        }
 
         let payload_json = build_file_payload_json(content, None, &file.filename);
         let multipart = build_multipart_form_data(

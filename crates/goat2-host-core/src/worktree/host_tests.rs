@@ -3237,6 +3237,115 @@ mod removal_tests {
         host.shutdown().await;
     }
 
+    // Preview starvation fix: matured worktrees clean up even when a new worktree joins the
+    // planned set; the newly added worktree stays kept with `planned = Some(true)` and its own
+    // preview, removed paths are retired from the preview file, and turning cleanup off clears it.
+    #[tokio::test]
+    async fn matured_worktrees_clean_up_while_newly_added_worktree_waits_in_preview() {
+        use crate::worktree::cleanup_run::{
+            DAY_MS, HOUR_MS, now_ms, preview_file, read_preview, write_preview,
+        };
+        use goat2_contracts::storage_cleanup::StorageCleanupOutcome;
+
+        let f = fixture().await;
+        let wt_dir = f.data.join("worktrees").join("project");
+        std::fs::create_dir_all(&wt_dir).unwrap();
+        let add_old = |name: &str| {
+            let path = wt_dir.join(name);
+            sh(
+                &f.root,
+                &["worktree", "add", "-q", "-b", name, &path.to_string_lossy()],
+            );
+            age_worktree(&path);
+            path.canonicalize().unwrap()
+        };
+        let a = add_old("wc-starve-a");
+        let b = add_old("wc-starve-b");
+        let host = project_host(&f).await;
+        cleanup_rules(&host, true);
+
+        let first = cleanup_command(
+            &host,
+            serde_json::json!({
+                "type": "run_storage_cleanup",
+                "reqId": "wc-starve-1",
+                "clientRequestId": "wc-starve-1"
+            }),
+        )
+        .await
+        .storage_cleanup_report
+        .expect("first cleanup report");
+        let p0 = first.worktree_preview.expect("first-run preview");
+        assert_eq!(p0.planned_count, 2);
+        assert!(a.exists() && b.exists());
+
+        // Simulate a and b having been seen 25 hours ago.
+        let mut state = read_preview(&f.data).expect("saved preview");
+        let past = now_ms() - DAY_MS - HOUR_MS;
+        state.started_at = past;
+        state.seen_at = Some(past);
+        for entry in state.entries.values_mut() {
+            entry.started_at = past;
+            entry.seen_at = Some(past);
+        }
+        write_preview(&f.data, &state).unwrap();
+
+        // Add a 3rd aged worktree that has never been previewed yet.
+        let c = add_old("wc-starve-c");
+
+        // Running cleanup must remove matured [a, b] while keeping unseen [c] in preview.
+        let report = cleanup_command(
+            &host,
+            serde_json::json!({
+                "type": "run_storage_cleanup",
+                "reqId": "wc-starve-2",
+                "clientRequestId": "wc-starve-2"
+            }),
+        )
+        .await
+        .storage_cleanup_report
+        .expect("second cleanup report");
+
+        assert_eq!(report.counts.removed, 2, "{report:?}");
+        assert!(!a.exists() && !b.exists(), "matured worktrees removed");
+        assert!(c.exists(), "unseen new worktree kept for preview");
+        let remaining = report
+            .worktree_preview
+            .as_ref()
+            .expect("preview remains for unseen worktree c");
+        assert_eq!(remaining.planned_count, 1, "{report:?}");
+        assert!(remaining.seen_at.is_none(), "{remaining:?}");
+        let c_entry = report
+            .entries
+            .iter()
+            .find(|e| e.path.as_ref().map(|p| p.0.as_str()) == Some(&*c.to_string_lossy()))
+            .expect("report entry for c");
+        assert_eq!(c_entry.outcome, StorageCleanupOutcome::Kept);
+        assert_eq!(c_entry.planned, Some(true));
+
+        // Retired paths a and b must be gone from worktree-cleanup-preview.json; only c remains.
+        let after = read_preview(&f.data).expect("preview file for c");
+        assert_eq!(after.entries.len(), 1, "{after:?}");
+        assert!(after.entries.contains_key(&*c.to_string_lossy()));
+
+        // Turning worktree cleanup off clears worktree-cleanup-preview.json.
+        cleanup_command(
+            &host,
+            serde_json::json!({
+                "type": "update_settings",
+                "reqId": "wc-starve-off",
+                "clientRequestId": "wc-starve-off",
+                "worktreeCleanup": { "mode": "off" }
+            }),
+        )
+        .await;
+        assert!(
+            !preview_file(&f.data).exists(),
+            "disabling worktree cleanup must clear saved preview state"
+        );
+        host.shutdown().await;
+    }
+
     // Code review R1 P1: a run whose task is aborted before it first ran (host shutdown right after
     // the start) still ends: the slot is free, its state says it stopped, a waiter gets an error, and
     // the next run starts.

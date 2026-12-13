@@ -106,6 +106,8 @@ pub struct TrackedScriptProcess {
     /// Set by the stops (thread stop, delete, settle), unlike [Self::reaped] after a natural exit.
     pub stopped: Arc<AtomicBool>,
     _sandbox_temp_dir: Option<crate::sandbox::SandboxTempDir>,
+    #[cfg(windows)]
+    _windows_job_guard: Option<goat2_sandbox::WindowsJobGuard>,
     /// The project secrets this script got, redacted from stored text while it is tracked (P15-PR5).
     _live_secrets: goat2_host_secrets::LiveSecrets,
 }
@@ -642,6 +644,8 @@ impl ProjectScripts {
         let cmd = if let Some(prepared) = sandboxed.as_mut() {
             // Its stdin and stdout carry the policy and the launcher status; the program gets
             // /dev/null on both (crate::sandbox::prepare_sandboxed_std_command).
+            #[cfg(windows)]
+            prepared.prepare_windows_suspended_launch();
             prepared.command_mut()
         } else {
             use goat2_engine_api::spawn_guard::NoConsoleWindow;
@@ -684,7 +688,8 @@ impl ProjectScripts {
             // Only the spawn runs under the host's spawn lock (goat2_engine_api::spawn_guard); it never
             // takes running_scripts, so holding that here cannot deadlock.
             let mut spawn = || goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
-            let child = if let Some(script) = file_script {
+            #[cfg_attr(not(windows), allow(unused_mut))]
+            let mut child = if let Some(script) = file_script {
                 crate::worktree::setup_script::with_repository_action_spawn(
                     data_dir,
                     project_root,
@@ -700,6 +705,33 @@ impl ProjectScripts {
             {
                 launch = sandboxed.take().map(|p| p.into_launch_status());
             }
+            #[cfg(windows)]
+            let windows_job_guard = if let Some(prepared) = sandboxed.as_ref() {
+                let Some(raw_handle) = child.raw_handle() else {
+                    let _ = child.start_kill();
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Windows Job Object attachment failed: child process handle unavailable",
+                    ));
+                };
+                let Some(child_pid) = child.id() else {
+                    let _ = child.start_kill();
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Windows Job Object attachment failed: child PID unavailable",
+                    ));
+                };
+                Some(
+                    prepared
+                        .attach_windows_job_and_resume(raw_handle, child_pid)
+                        .map_err(|err| {
+                            let _ = child.start_kill();
+                            std::io::Error::new(std::io::ErrorKind::PermissionDenied, err)
+                        })?,
+                )
+            } else {
+                None
+            };
             drop(sandboxed);
             let pid = child.id().ok_or_else(|| {
                 std::io::Error::other("spawned script child exited before reporting a PID")
@@ -727,6 +759,8 @@ impl ProjectScripts {
                 reaped: reaped.clone(),
                 stopped: stopped.clone(),
                 _sandbox_temp_dir: sandbox_temp_dir,
+                #[cfg(windows)]
+                _windows_job_guard: windows_job_guard,
                 _live_secrets: live_secrets,
             });
             (child_arc, reaped, stopped, handle, pgid)

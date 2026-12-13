@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   FIXED_PASSWORD_MASK,
+  PASSWORD_VALUE_MASK,
   isBlockedBrowserHost,
   maskPasswordBullets,
   redactAxTreePasswords,
@@ -75,6 +76,14 @@ describe("@goat2/browser-core", () => {
     expect(maskPasswordBullets("Home • Docs")).toBe("Home • Docs");
     expect(maskPasswordBullets("3 min read • Dec 11")).toBe("3 min read • Dec 11");
     expect(maskPasswordBullets("● Live")).toBe("● Live");
+    // Part 4-2 2.7: every run, mixed glyphs included, becomes the same eight bullets wherever it sits.
+    expect(PASSWORD_VALUE_MASK).toBe("\u2022".repeat(8));
+    expect(FIXED_PASSWORD_MASK).toBe(PASSWORD_VALUE_MASK);
+    expect(maskPasswordBullets("\u2022\u25CF\u25E6\u25A0\u2219")).toBe(PASSWORD_VALUE_MASK);
+    expect(maskPasswordBullets(`a${"\u2022".repeat(3)}b${"\u25CF".repeat(30)}c • d`)).toBe(
+      `a${PASSWORD_VALUE_MASK}b${PASSWORD_VALUE_MASK}c • d`,
+    );
+    expect(maskPasswordBullets("\u2022".repeat(100_000))).toBe(PASSWORD_VALUE_MASK);
 
     const ax = {
       nodes: [

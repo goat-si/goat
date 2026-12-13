@@ -3,11 +3,11 @@
 // update that applied. It marks it `awaiting-workspace` and keeps it until the workspace window confirms it mounted, so
 // an update whose window stays blank leaves the record behind for diagnosis. Writes, removals and the confirmation run
 // one at a time, and a confirmation removes only a record still awaiting this version, never the next install's.
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { DesktopUpdateReleaseNote } from "./releaseNotes.ts";
 import type { AppliedDesktopUpdateInfo, ConfirmUpdateWorkspaceResult } from "./updateMachine.ts";
+import { writeFileAtomic } from "./writeFileAtomic.ts";
 
 export const DESKTOP_UPDATE_INSTALL_RECORD_FILE = "desktop-update-install.json";
 
@@ -63,15 +63,7 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
     return run;
   };
   const writeAtomic = async (body: string) => {
-    await mkdir(directory, { recursive: true });
-    const tmp = join(directory, `.${DESKTOP_UPDATE_INSTALL_RECORD_FILE}.${process.pid}.${randomUUID()}.tmp`);
-    try {
-      await writeFile(tmp, body, { encoding: "utf8", mode: 0o600 });
-      await rename(tmp, path);
-    } catch (error) {
-      await rm(tmp, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    await writeFileAtomic(path, body, { mode: 0o600 });
   };
   const remove = async () => { await rm(path, { force: true }); };
   /** undefined: no file; null: unreadable or not a record. */

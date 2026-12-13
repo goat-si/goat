@@ -22,12 +22,11 @@ import {
   BUILTIN_SKILL_PROVIDER_DRIVERS,
   BUILTIN_SKILL_SCOPE,
   environmentDeliversBuiltInSkill,
-} from "../../../../packages/contracts/src/builtinSkills.ts";
-import { GOAT_SKILL_SCOPE, isGoatSkillName } from "../../../../packages/contracts/src/globalSkills.ts";
-import type {
-  ServerProviderSkill,
-  ServerProviderSlashCommand,
-} from "../../../../packages/contracts/src/server.ts";
+  GOAT_SKILL_SCOPE,
+  isGoatSkillName,
+  type ServerProviderSkill,
+  type ServerProviderSlashCommand,
+} from "@goat2/contracts";
 import { formatProviderSkillDisplayName } from "./inlineSkills.ts";
 import { BUILTIN_SKILL_ITEMS } from "../skillsMcpLogic.ts";
 import type { ComposerTrigger } from "./composerTriggerEngine.ts";

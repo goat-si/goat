@@ -10,14 +10,16 @@ use goat2_contracts::{
     McpOAuthClientKind, McpOAuthErrorCode, McpOAuthLoginRequest, McpOAuthLoginResponse,
 };
 pub use goat2_host_ports::mcp_oauth::McpOAuthCallback;
-use goat2_host_secrets::mcp_oauth_store::{McpOAuthRecord, TokenEndpointAuth};
+use goat2_host_secrets::mcp_oauth_store::{
+    McpOAuthRecord, PendingMcpRevocation, TokenEndpointAuth,
+};
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::discovery::{self, Discovered};
-use super::fetch::{self, Body, Fetched};
-use super::net_guard::EndpointPolicy;
+use super::fetch::{self, Body, FetchError, Fetched};
+use super::net_guard::{EndpointPolicy, GuardRefusal};
 use super::{McpOAuthBroker, RecordExt, now_ms, random_token};
 
 /// Reports a sign-in state change when dropped, so every way out of the step that changed the
@@ -608,51 +610,195 @@ impl McpOAuthBroker {
         }
         self.drop_server_grants(server);
         if let Some(rec) = rec {
+            let pending = self.enqueue_pending_revocation(&rec)?;
             self.store
                 .remove(server)
                 .map_err(|_| McpOAuthErrorCode::Store)?;
-            self.revoke_upstream(&rec).await;
+            if let Some(mut pending) = pending {
+                self.attempt_pending_revocation(&mut pending).await;
+            }
         }
         Ok(())
     }
 
-    /// Revokes `rec`'s refresh and access tokens at its authorization server when it offers RFC 7009 (best effort:
-    /// the record is gone locally whatever the server answers), under the endpoint policy it was signed in with.
-    pub(super) async fn revoke_upstream(&self, rec: &McpOAuthRecord) {
-        let Some(endpoint) = rec.revocation_endpoint.as_deref() else {
-            return;
+    /// Maximum retention for an undeliverable pending RFC 7009 revocation (7 days).
+    pub(super) const PENDING_REVOCATION_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+    fn pending_revocation_backoff_ms(attempts: u32) -> i64 {
+        let base: i64 = 5_000;
+        let shift = attempts.min(8);
+        base.saturating_mul(1_i64 << shift).min(15 * 60 * 1_000)
+    }
+
+    /// Persists a sealed non-authenticating [`PendingMcpRevocation`] *before* deleting the live
+    /// record so upstream revocation survives network loss and host restarts (#5822).
+    pub(super) fn enqueue_pending_revocation(
+        &self,
+        rec: &McpOAuthRecord,
+    ) -> Result<Option<PendingMcpRevocation>, McpOAuthErrorCode> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let Some(pending) = PendingMcpRevocation::from_record(rec, id, now_ms()) else {
+            return Ok(None);
         };
-        let policy = policy_of(rec);
-        for (token, hint) in [
-            (rec.refresh_token.as_deref(), "refresh_token"),
-            (Some(rec.access_token.as_str()), "access_token"),
-        ] {
-            let Some(token) = token else { continue };
-            let mut form = vec![("token", token), ("token_type_hint", hint)];
-            let basic = Self::client_auth(
-                &rec.client_id,
-                rec.client_secret.as_deref(),
-                rec.token_endpoint_auth,
-                &mut form,
-            );
-            let sent = fetch::send(
-                &self.guard,
-                policy,
-                reqwest::Method::POST,
-                endpoint,
-                Body::Form(&form),
-                basic,
-                HeaderMap::new(),
-            )
-            .await;
-            if sent.is_err() {
-                tracing::debug!(
-                    server = %rec.server,
-                    "MCP OAuth revocation request failed; deleting locally"
-                );
+        self.store
+            .save_pending_revocation(&pending)
+            .map_err(|_| McpOAuthErrorCode::Store)?;
+        Ok(Some(pending))
+    }
+
+    /// Durable revocation wrapper for unsaved/superseded records (e.g. a login callback that
+    /// outlived a sign-out): persists a pending revocation and immediately attempts it, falling
+    /// back to an immediate best-effort upstream attempt if persisting the queue entry fails.
+    pub(super) async fn revoke_upstream(&self, rec: &McpOAuthRecord) {
+        match self.enqueue_pending_revocation(rec) {
+            Ok(Some(mut pending)) => {
+                self.attempt_pending_revocation(&mut pending).await;
+            }
+            Ok(None) => {}
+            Err(_) => {
+                let id = uuid::Uuid::new_v4().simple().to_string();
+                if let Some(mut pending) = PendingMcpRevocation::from_record(rec, id, now_ms()) {
+                    self.attempt_pending_revocation(&mut pending).await;
+                }
             }
         }
     }
+
+    /// Attempts RFC 7009 revocation for each remaining token in `pending`.
+    ///
+    /// Returns `true` when `pending` is finished and removed from disk (all tokens accepted by
+    /// upstream, permanently rejected, or expired), and `false` when at least one token hit a
+    /// transient error and remains persisted with backoff for retry.
+    pub(super) async fn attempt_pending_revocation(
+        &self,
+        pending: &mut PendingMcpRevocation,
+    ) -> bool {
+        let now = now_ms();
+        if now.saturating_sub(pending.created_at_ms) >= Self::PENDING_REVOCATION_MAX_AGE_MS {
+            tracing::warn!(
+                server = %pending.server,
+                attempts = pending.attempts,
+                "MCP OAuth pending revocation expired after retention window; dropping"
+            );
+            let _ = self.store.remove_pending_revocation(&pending.id);
+            return true;
+        }
+        let policy = EndpointPolicy {
+            allow_private: pending.allow_private_endpoints,
+            allow_loopback: pending.allow_loopback_endpoints,
+        };
+        let mut any_transient = false;
+
+        if let Some(token) = pending.refresh_token.clone() {
+            match self
+                .send_single_revocation(pending, policy, &token, "refresh_token")
+                .await
+            {
+                RevokeOutcome::Done => pending.refresh_token = None,
+                RevokeOutcome::Transient => any_transient = true,
+            }
+        }
+        if let Some(token) = pending.access_token.clone() {
+            match self
+                .send_single_revocation(pending, policy, &token, "access_token")
+                .await
+            {
+                RevokeOutcome::Done => pending.access_token = None,
+                RevokeOutcome::Transient => any_transient = true,
+            }
+        }
+
+        if !pending.has_remaining_tokens() {
+            let _ = self.store.remove_pending_revocation(&pending.id);
+            return true;
+        }
+        if any_transient {
+            pending.attempts = pending.attempts.saturating_add(1);
+            pending.next_retry_at_ms =
+                now_ms().saturating_add(Self::pending_revocation_backoff_ms(pending.attempts));
+            if let Err(err) = self.store.save_pending_revocation(pending) {
+                tracing::warn!(
+                    server = %pending.server,
+                    kind = err.kind(),
+                    "failed to update pending MCP OAuth revocation backoff"
+                );
+            }
+            self.revoke_wake.notify_one();
+        }
+        false
+    }
+
+    async fn send_single_revocation(
+        &self,
+        pending: &PendingMcpRevocation,
+        policy: EndpointPolicy,
+        token: &str,
+        hint: &str,
+    ) -> RevokeOutcome {
+        let mut form = vec![("token", token), ("token_type_hint", hint)];
+        let basic = Self::client_auth(
+            &pending.client_id,
+            pending.client_secret.as_deref(),
+            pending.token_endpoint_auth,
+            &mut form,
+        );
+        match fetch::send(
+            &self.guard,
+            policy,
+            reqwest::Method::POST,
+            &pending.revocation_endpoint,
+            Body::Form(&form),
+            basic,
+            HeaderMap::new(),
+        )
+        .await
+        {
+            Ok(resp) if resp.ok() => RevokeOutcome::Done,
+            Ok(resp) if (400..500).contains(&resp.status) && !matches!(resp.status, 408 | 429) => {
+                tracing::warn!(
+                    server = %pending.server,
+                    status = resp.status,
+                    "MCP OAuth revocation permanently rejected by upstream"
+                );
+                RevokeOutcome::Done
+            }
+            Ok(resp) => {
+                tracing::debug!(
+                    server = %pending.server,
+                    status = resp.status,
+                    "MCP OAuth revocation transient upstream error; will retry"
+                );
+                RevokeOutcome::Transient
+            }
+            Err(FetchError::Guard(GuardRefusal::Resolve)) => {
+                tracing::debug!(
+                    server = %pending.server,
+                    "MCP OAuth revocation DNS lookup failed; queued for retry"
+                );
+                RevokeOutcome::Transient
+            }
+            Err(FetchError::Guard(_)) => {
+                tracing::warn!(
+                    server = %pending.server,
+                    "MCP OAuth revocation refused by endpoint policy; dropping"
+                );
+                RevokeOutcome::Done
+            }
+            Err(FetchError::Network | FetchError::TooLarge) => {
+                tracing::debug!(
+                    server = %pending.server,
+                    "MCP OAuth revocation request failed; queued for retry"
+                );
+                RevokeOutcome::Transient
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RevokeOutcome {
+    Done,
+    Transient,
 }
 
 /// The endpoint policy a record was signed in under.

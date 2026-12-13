@@ -38,6 +38,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
     const view = this.snapshot.state.threads[frame.threadId];
     if (!view || view.subId !== frame.subId || (view.replayRule ?? 0) === (frame.replayRule ?? 0)) return false;
     this.send({ type: "unsubscribe", subId: frame.subId });
+    this.discardStreamDrafts(view.threadId);
     const fresh = replayRuleRetryView(view, `thread-${++this.subCounter}`, Boolean(this.snapshot.state.cards[view.threadId]?.forkedFrom));
     const state = dropToolOutput(this.snapshot.state, view.threadId);
     const next = this.subscribeThreadView(fresh);
@@ -118,6 +119,7 @@ export abstract class HostClientCommands extends HostClientSnapshot {
   }
   /** The moment a steer was sent, on its thread view's clock (firstSeen.ts): its bubble stays below what showed before. */
   private noteSteerSent(target: OutboxTarget, clientRequestId: string) {
+    this.flushStreamDrafts();
     const threadId = this.resolveTarget(target);
     if (threadId === null) return;
     const key = target.machine ? threadKey(threadId, target.machine) : threadId;

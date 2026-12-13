@@ -64,6 +64,7 @@ import {
   registerDesktopProtocol,
   registerDesktopSchemePrivilegesSync,
 } from "./electron/ElectronProtocol.ts";
+import { enforcePackagedCookieEncryptionPolicy } from "./electron/cookieEncryptionPolicy.ts";
 import {
   desktopChannelIdentity,
   resolveDesktopBuildChannel,
@@ -111,6 +112,7 @@ import {
   PREVIEW_PROMPT_SETTLED_CHANNEL,
 } from "./preview/channels.ts";
 import { LOCAL_PREVIEW_CUSTOM_SCHEME } from "./preview/localPreviewScheme.ts";
+import { DOC_VIEWER_CUSTOM_SCHEME } from "./security/docViewerScheme.ts";
 import type { ScreenRelayTarget } from "./screen/ScreenRelay.ts";
 import {
   inspectorAllowed,
@@ -174,6 +176,7 @@ let promptBridge!: ReturnType<Subsystems["createBrowserPromptBridge"]>;
 let browserDownloads!: ReturnType<Subsystems["createBrowserDownloadManager"]>;
 let browserSessions!: ReturnType<typeof lazy.createBrowserSessionManager<Electron.Session>>;
 let desktopRuntime: ReturnType<Subsystems["buildLateDesktopSubsystems"]>["desktopRuntime"] | undefined;
+let docViewerIsolation: ReturnType<Subsystems["createDocViewerIsolation"]> | undefined;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // An app opened over SSH on macOS (`open -a` from an SSH login) still runs in the local GUI session:
@@ -210,7 +213,7 @@ prepareDesktopDataDir(DATA_DIR);
 const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
 const logsDir = join(DATA_DIR, "logs"), dataDirProblem = checkDataDir(DATA_DIR, logsDir, { app, dialog, clipboard }, DISPLAY_NAME); // #5639 (app/dataDirBootstrap.ts)
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
-registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
+registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME, DOC_VIEWER_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
 app.setPath("userData", join(DATA_DIR, "desktop"));
 const crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null); // #5631, after userData
@@ -274,11 +277,11 @@ if (droppedSshSessionNames.length > 0) {
   installInspectorGuard(process, inspectorOk, log);
   publishInspectorDecision(process.env, inspectorOk);
   const scrubbed = scrubNodeOptions(process.env, inspectorOk, app.isPackaged);
-  if (scrubbed === "all")
-    log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
-  else if (scrubbed === "inspector")
-    log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
+  if (scrubbed === "all") log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
+  else if (scrubbed === "inspector") log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
 }
+// Packaged builds lock EnableCookieEncryption on (electron-fuses-config.ts): reject downgrade flags before ready.
+enforcePackagedCookieEncryptionPolicy({ argv: process.argv, isPackaged: app.isPackaged, commandLine: app.commandLine, log, exit: (c) => app.exit(c) });
 
 // Lane P3-B / W2-H: the built-in browser (docs/structure/10_processes.md proposal: main also runs the browser
 // manager, and each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run
@@ -629,6 +632,7 @@ function createWindow(): BrowserWindow {
     browserSessions,
     installGuestContextMenu: (owner, contents, write) => lazy.installGuestContextMenu(owner, contents, write),
     previewManager,
+    docViewer: () => docViewerIsolation,
   });
   const revealOnLaunch = createInitialWindowReveal(win, saved.mainWindowMaximized,
     startedInBackground.take, (target) => backgroundThrottling.reconcile(target));
@@ -802,6 +806,7 @@ function installSubsystems(m: Subsystems): void {
   browserDownloads = late.browserDownloads;
   browserSessions = late.browserSessions;
   desktopRuntime = late.desktopRuntime;
+  docViewerIsolation = late.docViewerIsolation;
   installPreviewIpc(late.previewIpc);
   installPreviewEventForwarding(previewManager, late.forwardEvents, late.forwardExtras);
   subsystemsInstalled = true;

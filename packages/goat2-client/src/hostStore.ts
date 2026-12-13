@@ -5,7 +5,7 @@ import type {
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
   PromptSuggestion,
 } from "@goat2/contracts-rs";
-import { trimLiveLines } from "./liveLineWindow.ts";
+import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 import { botResultWatermarkSeed, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
 import {
   appendStream as sharedAppendStream,
@@ -549,15 +549,141 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       return none(updated);
     }
     case "thread_event_batch": {
-      // Replay lines in one frame (acceptBatches): the same as their thread_event frames in order, one state change.
-      let next = state;
-      const outgoing: ClientFrame[] = [];
-      for (const line of frame.lines) {
-        const applied = apply(next, { type: "thread_event", subId: frame.subId, threadId: frame.threadId, line });
-        next = applied.state;
-        outgoing.push(...applied.outgoing);
+      // Single-pass CoW fold for replay batches (acceptBatches): identical semantics to sequential thread_event frames,
+      // with one lines array allocation and one ThreadView/threads/HostState copy per batch instead of N copies.
+      if (frame.lines.length === 0) return none(state);
+      if (frame.lines.length === 1) {
+        const only = frame.lines[0];
+        return only === undefined ? none(state) : apply(state, { type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: only });
       }
-      return { state: next, outgoing };
+      const t = state.threads[frame.threadId];
+      if (!t || t.subId !== frame.subId) return none(state);
+      const canTrim = !t.loadedOlder && t.pageReqId === null;
+      let lines: LogLine[] = [...t.lines];
+      let hasOlder = t.hasOlder;
+      let childHasOlder = t.childHasOlder;
+      let checkpointFold = t.checkpointFold;
+      let nativeAgents = t.nativeAgents;
+      let nativeAgentsTruncated = t.nativeAgentsTruncated;
+      let nativeAgentsFrom = t.nativeAgentsFrom;
+      let botResultSeed = t.botResultSeed;
+      let running = t.running;
+      let runningOwned = false;
+      let streaming = t.streaming;
+      let streamingOwned = false;
+      let streamKinds = t.streamKinds;
+      let streamKindsOwned = false;
+      let toolState = state;
+
+      for (const line of frame.lines) {
+        const linesLenBefore = lines.length;
+        const lateFinish = line.type === "run.finished" && newestRunStartedOf(lines, line.runId) !== line.runId;
+        const last = lines[lines.length - 1];
+        if (!last || line.seq > last.seq) {
+          lines.push(line);
+        } else {
+          lines = mergeLines(lines, [line]);
+        }
+        if (canTrim && lines.length > MAX_LIVE_THREAD_LINES) {
+          const windowed = trimLiveLines(lines);
+          if (windowed.trimmed) {
+            const removed = lines.slice(0, lines.length - windowed.lines.length);
+            lines = windowed.lines;
+            hasOlder = true;
+            childHasOlder = true;
+            if (botResultSeed !== undefined || removed.some((l) => l.type === "user.notified")) {
+              botResultSeed = botResultWatermarkSeed(botResultSeed, removed);
+            }
+          }
+        }
+        if (line.type === "checkpoint") {
+          if (linesLenBefore === 0) {
+            hasOlder = line.seq > 1;
+            childHasOlder = line.seq > 1;
+          }
+          checkpointFold = line.fold;
+          nativeAgents = line.fold.nativeAgents;
+          nativeAgentsTruncated = line.fold.nativeAgentsTruncated;
+          nativeAgentsFrom = line.fold.nativeAgentsFrom;
+        }
+        if (line.type === "item.completed") {
+          const runningItem = running[line.item.id];
+          if (runningItem !== undefined && (runningItem.runId ?? line.runId) === line.runId) {
+            if (!runningOwned) {
+              running = { ...running };
+              runningOwned = true;
+            }
+            delete running[line.item.id];
+          }
+          const completesNewest = completesNewestRun(lines, line.runId);
+          if (streaming[line.item.id] !== undefined && completesNewest) {
+            if (!streamingOwned) {
+              streaming = { ...streaming };
+              streamingOwned = true;
+            }
+            delete streaming[line.item.id];
+            if (streamKinds[line.item.id] !== undefined) {
+              if (!streamKindsOwned) {
+                streamKinds = { ...streamKinds };
+                streamKindsOwned = true;
+              }
+              delete streamKinds[line.item.id];
+            }
+          }
+          if (completesNewest) {
+            toolState = outputPersisted(line)
+              ? dropToolOutput(toolState, frame.threadId, line.item.id)
+              : finishToolOutput(toolState, frame.threadId, line.runId, line.item.id);
+          }
+        }
+        if (line.type === "run.finished") {
+          if (hasKeys(running)) {
+            let removed = false;
+            const kept: Record<string, TurnItem> = {};
+            for (const id in running) {
+              const started = running[id];
+              if (!started) continue;
+              if (started.runId !== line.runId || reopenedNative(started, lines)) kept[id] = started;
+              else removed = true;
+            }
+            if (removed) {
+              running = kept;
+              runningOwned = true;
+            }
+          }
+          if (!lateFinish) {
+            if (hasKeys(streaming)) {
+              streaming = {};
+              streamingOwned = true;
+            }
+            if (hasKeys(streamKinds)) {
+              streamKinds = {};
+              streamKindsOwned = true;
+            }
+            toolState = finishToolOutput(toolState, frame.threadId, line.runId);
+          }
+        }
+      }
+
+      const nextView: ThreadView = {
+        ...t,
+        lines,
+        hasOlder,
+        ...(childHasOlder !== undefined ? { childHasOlder } : {}),
+        checkpointFold,
+        ...(nativeAgents !== undefined || t.nativeAgents !== undefined ? { nativeAgents } : {}),
+        ...(nativeAgentsTruncated !== undefined || t.nativeAgentsTruncated !== undefined ? { nativeAgentsTruncated } : {}),
+        ...(nativeAgentsFrom !== undefined || t.nativeAgentsFrom !== undefined ? { nativeAgentsFrom } : {}),
+        ...(botResultSeed !== undefined ? { botResultSeed } : {}),
+        running,
+        streaming,
+        streamKinds,
+      };
+      return none({
+        ...state,
+        threads: { ...state.threads, [frame.threadId]: nextView },
+        toolOutput: toolState.toolOutput,
+      });
     }
     case "thread_caught_up": {
       const t = state.threads[frame.threadId];

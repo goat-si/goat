@@ -61,8 +61,6 @@ catalog:
   "remark-rehype": "11.1.2"
   "unified": "11.0.5"
 
-  "@effect/platform-node-shared": 4.1.2
-
 onlyBuiltDependencies:
   - electron
   - '@tsc-rs/typescript'
@@ -99,7 +97,6 @@ overrides:
   "expo-notifications": "58.1.5"
   "expo-modules-core": "58.0.22"
   "@react-navigation/core": "7.24.0"
-  "@effect/platform-node-shared": "catalog:"
   "@effect/vitest": "catalog:"
   "@expo/metro-config": "58.0.14"
   "remark-math>micromark-extension-math": "npm:micromark-extension-llm-math@3.1.0"
@@ -176,7 +173,6 @@ patchedDependencies:
   "@legendapp/list@3.3.5": patches/@legendapp__list@3.3.5.patch
   "@pierre/diffs@1.7.0-beta.3": patches/@pierre__diffs@1.7.0-beta.3.patch
 
-  "@effect/platform-node-shared@4.1.2": "patches/@effect__platform-node-shared@4.1.2.patch"
   "react-native-image-viewing@0.2.2": "patches/react-native-image-viewing@0.2.2.patch"
   "micromark-extension-llm-math@3.1.0": "patches/micromark-extension-llm-math@3.1.0.patch"
   "micromark-extension-gfm-table@2.1.1": "patches/micromark-extension-gfm-table@2.1.1.patch"

@@ -1,4 +1,13 @@
 {
+  "worktree.continueOnMachine.cancel": "Cancelar",
+  "worktree.continueOnMachine.description": "Transfiere commits sin push y cambios locales como un paquete git verificado con SHA-256 por Pen 2.",
+  "worktree.continueOnMachine.done": "Worktree restaurado en {machine}.",
+  "worktree.continueOnMachine.failed": "No se pudo transferir el paquete del worktree.",
+  "worktree.continueOnMachine.machineLabel": "Máquina destino",
+  "worktree.continueOnMachine.noMachines": "No hay máquinas en línea disponibles.",
+  "worktree.continueOnMachine.startCta": "Transferir y continuar",
+  "worktree.continueOnMachine.title": "Continuar en otra máquina",
+  "worktree.continueOnMachine.transferring": "Transfiriendo paquete...",
   "worktree.setupApproval.approve": "Aprobar y ejecutar",
   "worktree.setupApproval.approveUpdated": "Aprobar script actualizado",
   "worktree.setupApproval.approving": "Aprobando…",

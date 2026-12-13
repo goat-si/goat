@@ -1,3 +1,4 @@
+import { utf8ByteLength } from "@goat2/client";
 import type {
   BotProfile,
   ChannelQuestionId,
@@ -17,9 +18,10 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { Alert, Keyboard, Platform } from "react-native";
+import { Alert, Keyboard, Platform, Text, View } from "react-native";
 import type Animated from "react-native-reanimated";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ComposerEditorHandle } from "../../native/GoatComposerEditor";
 import {
@@ -41,6 +43,9 @@ import { useGoatBotDraftOwnerState } from "./useGoatBotDraftOwner";
 import { useGoatBotSettingsSheet } from "./useGoatBotSettingsSheet";
 import { useGoatBotTriggerSources } from "./useGoatBotTriggerSources";
 import { useMobileBotTemplateDraft } from "./useMobileBotTemplateDraft";
+
+/** Matches the host `BLOB_THRESHOLD_BYTES` 64 KiB cap on `send_input.text`. */
+const GOAT_BOT_MAX_MESSAGE_BYTES = 64 * 1024;
 
 export interface GoatBotComposerPaneHandle {
   /** Fills an empty draft (e.g. New routine, starter, or note request); alerts if non-empty. */
@@ -254,8 +259,18 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     [draft, dismiss, startAnswering, flushPendingFocus],
   );
 
+  const gt = useSafeGT();
   const answerBlockedByFiles = answering.target !== null && (attachments.length > 0 || intake > 0);
+  const outgoingForLimit =
+    answering.target !== null
+      ? text.trim()
+      : composeTaggedBotMessage(text, taggedBot, attachments.length > 0).trim();
+  const outgoingBytes =
+    outgoingForLimit.length > 0 ? utf8ByteLength(outgoingForLimit) : 0;
+  const messageTooLarge = outgoingBytes > GOAT_BOT_MAX_MESSAGE_BYTES;
+  const outgoingSizeKB = messageTooLarge ? Math.ceil(outgoingBytes / 1024) : 0;
   const send = () => {
+    if (messageTooLarge) return;
     const target = answering.target;
     if (target !== null) {
       if (answerBlockedByFiles) return;
@@ -293,6 +308,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
   const canSubmit =
     canSend &&
     !holdsDraft &&
+    !messageTooLarge &&
     (answering.target === null
       ? hasDraft && intake === 0
       : text.trim().length > 0 && !answerBlockedByFiles);
@@ -369,6 +385,18 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       }
     >
       {children}
+      {messageTooLarge ? (
+        <View
+          accessibilityRole="alert"
+          className="mb-2 rounded-xl border border-danger-border bg-danger px-3 py-2"
+        >
+          <Text className="text-xs text-danger-foreground">
+            {gt("Message is too long ({sizeKB} KB / 64 KB max). Shorten it before sending.", {
+              sizeKB: outgoingSizeKB,
+            })}
+          </Text>
+        </View>
+      ) : null}
       {answering.target !== null ? (
         <GoatBotAnsweringChip
           target={answering.target}

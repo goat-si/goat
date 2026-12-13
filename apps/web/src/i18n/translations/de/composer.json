@@ -39,6 +39,8 @@
   "composer.alsoIn": "auch in {sources}",
   "composer.alwaysAllowed": "Immer erlaubt",
   "composer.attachFiles": "Dateien anhängen",
+  "composer.attachmentDirectPathPassthroughOne": "1 große lokale Datei (>50 MB) direkt über den Pfad referenziert.",
+  "composer.attachmentDirectPathPassthroughOther": "{count} große lokale Dateien (>50 MB) direkt über den Pfad referenziert.",
   "composer.attachmentDuplicate": "Bereits angehängt: {name}",
   "composer.attachmentFailed": "Der Anhang ist fehlgeschlagen",
   "composer.attachmentsUnsupported": "Dieser Server unterstützt keine Dateianhänge.",
