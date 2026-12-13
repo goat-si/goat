@@ -39,6 +39,8 @@
   "composer.alsoIn": "也在 {sources} 中",
   "composer.alwaysAllowed": "始终允许",
   "composer.attachFiles": "附加文件",
+  "composer.attachmentDirectPathPassthroughOne": "已通过路径直接引用 1 个超过 50 MB 的本地大文件。",
+  "composer.attachmentDirectPathPassthroughOther": "已通过路径直接引用 {count} 个超过 50 MB 的本地大文件。",
   "composer.attachmentDuplicate": "已附加：{name}",
   "composer.attachmentFailed": "附件失败",
   "composer.attachmentsUnsupported": "该服务器不支持文件附件。",

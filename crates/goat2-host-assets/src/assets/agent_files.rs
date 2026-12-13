@@ -31,6 +31,40 @@ mod workspace_save;
 /// Most paths one call may attach (as `thread.send_attachments`).
 pub const AGENT_ATTACHMENTS_MAX: usize = 8;
 
+/// Maximum size for a local-only large attachment direct-path passthrough (1 GiB).
+pub const DIRECT_PATH_PASSTHROUGH_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Whether the target thread lives on this local machine or a remote Pen 2 peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentTargetLocality {
+    /// Target thread runs on this machine: oversized non-secret, boundary-admitted files may use
+    /// zero-copy direct-path passthrough instead of HTTP blob upload.
+    LocalOnly,
+    /// Target thread runs on a remote peer: direct-path passthrough is forbidden (remote peers
+    /// cannot read local filesystem paths; caller must stay under cap or use `artifact.push`).
+    Remote,
+}
+
+/// A validated local-only zero-copy reference for an oversized attachment (`> 50 MiB`, `<= 1 GiB`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectPathReference {
+    pub path: PathBuf,
+    pub name: String,
+    pub kind: ChatAttachmentTypeKnown,
+    pub mime_type: String,
+    pub size_bytes: u64,
+}
+
+/// Outcome of [`admit_or_passthrough_local`].
+#[derive(Debug)]
+pub enum AdmitOutcome {
+    /// Within standard attachment upload limits: carries the open handle + SHA-256 digest.
+    Inline(AdmittedFile),
+    /// Exceeded standard upload cap on a local target: carries the canonical validated local path
+    /// without copying or hashing up to 1 GiB synchronously.
+    DirectPathPassthrough(DirectPathReference),
+}
+
 /// What a root is, which decides how its real location is checked.
 #[derive(Debug, Clone)]
 pub enum RootKind {
@@ -372,8 +406,23 @@ pub fn display_name(raw: &str) -> String {
     goat2_contracts::text::clamp_chars(name, 120)
 }
 
+fn is_unc_or_network_raw(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.starts_with("\\\\")
+        || trimmed.starts_with("//")
+        || trimmed.starts_with("\\/")
+        || trimmed.starts_with("/\\")
+}
+
+fn is_macos_ephemeral_drag_temp(raw: &str) -> bool {
+    let lower = raw.replace('\\', "/").to_ascii_lowercase();
+    lower.contains("/temporaryitems/nsird_")
+        || (lower.contains("/var/folders/") && lower.contains("/t/temporaryitems"))
+}
+
 fn lexical_ok(path: &Path, raw: &str) -> bool {
     path.is_absolute()
+        && !is_unc_or_network_raw(raw)
         && !raw.chars().any(char::is_control)
         && !path
             .components()
@@ -450,7 +499,8 @@ pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<Admitte
         return Err(AdmitError::NotAFile);
     }
     let relative: PathBuf = rest.iter().collect();
-    if is_secret_path(&relative) {
+    let canonical_target = simplify(root.real.join(&relative));
+    if is_secret_path(&relative) || is_secret_path(&canonical_target) {
         return Err(AdmitError::Secret);
     }
     if root.thread_folder && rest.first().is_some_and(|first| is_host_owned_entry(first)) {
@@ -513,6 +563,129 @@ pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<Admitte
         sha256,
         file,
     })
+}
+
+/// Admits `raw` against `roots` with optional **local-only** direct-path passthrough for oversized
+/// files (`> standard upload cap` and `<= DIRECT_PATH_PASSTHROUGH_MAX_BYTES`).
+///
+/// Enforces EVERY security invariant before branching:
+/// - rejects relative paths, traversal, control chars, UNC/network paths, and macOS `NSIRD_*`
+///   ephemeral drag-temp paths;
+/// - rejects symlinks/reparse points, host-owned thread state, non-regular/empty files, Windows
+///   reserved device names, and secret/credential paths (checked on both relative and canonical
+///   target path);
+/// - branches on `size > limit` **before** hashing so 1 GiB local passthroughs never block on
+///   synchronous SHA-256;
+/// - refuses passthrough on [`AttachmentTargetLocality::Remote`] (returns `TooLarge`).
+pub fn admit_or_passthrough_local(
+    raw: &str,
+    roots: &Roots,
+    locality: AttachmentTargetLocality,
+    max_bytes: Option<u64>,
+) -> Result<AdmitOutcome, AdmitError> {
+    let path = Path::new(raw);
+    if !lexical_ok(path, raw) || is_macos_ephemeral_drag_temp(raw) {
+        return Err(AdmitError::Invalid);
+    }
+    let path = simplify(path.to_path_buf());
+    let (root, rest) = roots
+        .held
+        .iter()
+        .find_map(|root| {
+            below(&path, &root.lexical)
+                .or_else(|| below(&path, &root.real))
+                .map(|rest| (root, rest))
+        })
+        .ok_or(AdmitError::Outside)?;
+    if rest.is_empty() {
+        return Err(AdmitError::NotAFile);
+    }
+    if cfg!(windows)
+        && rest.iter().any(|segment| {
+            goat2_thread_store::is_windows_reserved_device_name(&segment.to_string_lossy())
+        })
+    {
+        return Err(AdmitError::NotAFile);
+    }
+    let relative: PathBuf = rest.iter().collect();
+    let canonical_target = simplify(root.real.join(&relative));
+    if is_secret_path(&relative) || is_secret_path(&canonical_target) {
+        return Err(AdmitError::Secret);
+    }
+    if root.thread_folder && rest.first().is_some_and(|first| is_host_owned_entry(first)) {
+        return Err(AdmitError::HostFile);
+    }
+    let mut file = open_below(root, &rest)?;
+    let meta = file.metadata().map_err(|_| AdmitError::Unreadable)?;
+    if !meta.is_file() {
+        return Err(AdmitError::NotAFile);
+    }
+    let size = meta.len();
+    if size == 0 {
+        return Err(AdmitError::Empty);
+    }
+    let name = rest
+        .last()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or(AdmitError::NotAFile)?;
+    let mut head = [0u8; 32];
+    let got = read_up_to(&mut file, &mut head)?;
+    let (kind, mime_type) = mime_for(&name, &head[..got]);
+    let limit = max_bytes.unwrap_or(match kind {
+        ChatAttachmentTypeKnown::Image => ATTACHMENT_IMAGE_MAX_BYTES,
+        _ => ATTACHMENT_FILE_MAX_BYTES,
+    });
+    if size > limit {
+        if locality != AttachmentTargetLocality::LocalOnly {
+            return Err(AdmitError::TooLarge { limit });
+        }
+        if size > DIRECT_PATH_PASSTHROUGH_MAX_BYTES {
+            return Err(AdmitError::TooLarge {
+                limit: DIRECT_PATH_PASSTHROUGH_MAX_BYTES,
+            });
+        }
+        return Ok(AdmitOutcome::DirectPathPassthrough(DirectPathReference {
+            path: canonical_target,
+            name: goat2_contracts::text::clamp_chars(&name, 255),
+            kind,
+            mime_type,
+            size_bytes: size,
+        }));
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| AdmitError::Unreadable)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = file.read(&mut buf).map_err(|_| AdmitError::Unreadable)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > size {
+            return Err(AdmitError::Unreadable);
+        }
+        hasher.update(&buf[..n]);
+    }
+    if total != size {
+        return Err(AdmitError::Unreadable);
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| AdmitError::Unreadable)?;
+    let sha256 = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(AdmitOutcome::Inline(AdmittedFile {
+        name: goat2_contracts::text::clamp_chars(&name, 255),
+        kind,
+        mime_type,
+        size_bytes: size,
+        sha256,
+        file,
+    }))
 }
 
 fn read_up_to(file: &mut File, buf: &mut [u8]) -> Result<usize, AdmitError> {
