@@ -814,3 +814,20 @@ it("a task's own screen names its coding threads by title, as Show work does (#3
   await press("Patch web");
   expect(state.openThread).toHaveBeenCalledWith({ environmentId: "env", id: "thread-a" });
 });
+
+it("shows a chore task screen with one title and a scoped Details link", async () => {
+  reset();
+  state.openThread.mockReset();
+  state.task.data = { rows: [
+    decodeRow({ kind: "task", task: { taskId: "task-a", title: "Travel guide", status: "running", updatedAt: at },
+      view: { taskId: "task-a", pinnedAt: null, doneAt: null, readThrough: null },
+      lastActivityAt: at, unread: false, mainMessagesSinceQuiet: 0 }),
+    decodeRow({ kind: "coding", taskId: "task-a", threadId: "guide-worker", title: "Travel guide",
+      environmentId: "env", state: "bound", workKind: "chore", lastActivityAt: at }),
+  ] };
+  await show("task-a");
+  expect(text().match(/Travel guide/gu)).toHaveLength(1);
+  expect(text()).toContain("Getting ready");
+  await press("Details");
+  expect(state.openThread).toHaveBeenCalledWith({ environmentId: "env", id: "guide-worker" });
+});

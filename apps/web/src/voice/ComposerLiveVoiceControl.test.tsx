@@ -2,8 +2,12 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ComposerLiveVoiceControl } from "./ComposerLiveVoiceControl.tsx";
+import type { LiveVoiceMode } from "@goat2/contracts-rs";
+import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
+import { useComposerLiveAction } from "./useComposerLiveAction.ts";
+import { LiveVoiceOrbHost } from "./LiveVoiceOrbHost.tsx";
 import {
+  getLiveVoiceSnapshot,
   resetLiveVoiceCapabilitiesForTest,
   stopLiveVoiceSession,
 } from "./liveVoiceSession.ts";
@@ -20,12 +24,51 @@ let root: Root;
 
 async function tick(): Promise<void> {
   await act(async () => {
-    // Drain the chained fetch/json promise callbacks the control awaits.
     for (let i = 0; i < 20; i += 1) await Promise.resolve();
   });
 }
 
-describe("ComposerLiveVoiceControl", () => {
+function UnifiedLiveHarness({
+  scopeKey,
+  mode,
+  threadId,
+  botId,
+  hasDraft = false,
+}: {
+  readonly scopeKey: string;
+  readonly mode: LiveVoiceMode;
+  readonly threadId?: string;
+  readonly botId?: string;
+  readonly hasDraft?: boolean;
+}) {
+  const liveAction = useComposerLiveAction({
+    scopeKey,
+    mode,
+    threadId,
+    botId,
+    hasAnyDraftOrAttachment: hasDraft,
+    showStop: false,
+  });
+  return createElement(
+    "div",
+    null,
+    createElement(ComposerPrimaryActionButton, {
+      mode: liveAction.mode,
+      canSend: hasDraft,
+      sendAriaLabel: "Send",
+      sendTitle: "Send",
+      onSend: () => {},
+      liveMode: liveAction.liveMode,
+      liveAriaLabel: liveAction.liveAriaLabel,
+      liveTitle: liveAction.liveTitle,
+      onLivePrepare: liveAction.onLivePrepare,
+      onLiveAction: liveAction.onLiveAction,
+    }),
+    createElement(LiveVoiceOrbHost, null),
+  );
+}
+
+describe("Unified Live Voice composer action & persistent Orb", () => {
   beforeEach(() => {
     host = document.createElement("div");
     document.body.appendChild(host);
@@ -54,7 +97,7 @@ describe("ComposerLiveVoiceControl", () => {
     localStorage.clear();
   });
 
-  it("distinguishes Thread Live vs Bot Live, starts a session, and advances turnId on barge-in", async () => {
+  it("distinguishes Thread Live vs Bot Live, starts a session in the Orb, and advances turnId on barge-in", async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/api/speech/live/capabilities")) {
         return new Response(
@@ -77,7 +120,7 @@ describe("ComposerLiveVoiceControl", () => {
         );
       }
       if (url.endsWith("/api/speech/live/sessions")) {
-        const parsed = JSON.parse(String(init?.body ?? "{}")) as { mode?: string; botId?: string };
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as { mode?: string };
         return new Response(
           JSON.stringify({
             sessionId: "live-session-1",
@@ -117,33 +160,32 @@ describe("ComposerLiveVoiceControl", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    // 1. Render Thread Live mode and check distinct aria-label & data attribute.
+    // 1. Thread Live idle action
     act(() =>
       root.render(
-        createElement(ComposerLiveVoiceControl, {
+        createElement(UnifiedLiveHarness, {
           scopeKey: "thr-1",
           mode: "thread_live",
           threadId: "thr-1",
-          onTranscript: vi.fn(),
         }),
       ),
     );
-    const threadBtn = host.querySelector<HTMLButtonElement>("[data-composer-live-voice-button]");
+    const threadBtn = host.querySelector<HTMLButtonElement>("[data-composer-primary-action]");
+    expect(threadBtn?.getAttribute("data-action-state")).toBe("live");
     expect(threadBtn?.getAttribute("data-live-voice-mode")).toBe("thread_live");
     expect(threadBtn?.getAttribute("aria-label")).toBe("Start Thread Live voice session");
 
-    // 2. Render Bot Live mode, start session, and trigger barge-in.
+    // 2. Bot Live action starts session and renders in the Orb Stage
     act(() =>
       root.render(
-        createElement(ComposerLiveVoiceControl, {
+        createElement(UnifiedLiveHarness, {
           scopeKey: "bot:main",
           mode: "bot_live",
           botId: "main",
-          onTranscript: vi.fn(),
         }),
       ),
     );
-    const botBtn = host.querySelector<HTMLButtonElement>("[data-composer-live-voice-button]");
+    const botBtn = host.querySelector<HTMLButtonElement>("[data-composer-primary-action]");
     expect(botBtn?.getAttribute("data-live-voice-mode")).toBe("bot_live");
     expect(botBtn?.getAttribute("aria-label")).toBe("Start Bot Live voice session");
 
@@ -151,20 +193,30 @@ describe("ComposerLiveVoiceControl", () => {
     await tick();
     await tick();
 
-    const activePill = host.querySelector("[data-live-voice-active]");
-    expect(activePill?.getAttribute("data-live-voice-mode")).toBe("bot_live");
-    expect(activePill?.getAttribute("data-live-voice-turn-id")).toBe("1");
-    expect(activePill?.textContent).toContain("Bot Live");
+    const orbStage = host.querySelector("[data-live-voice-orb-stage]");
+    expect(orbStage).not.toBeNull();
+    expect(orbStage?.getAttribute("data-live-voice-mode")).toBe("bot_live");
+    expect(orbStage?.textContent).toContain("Bot Live");
+    expect(getLiveVoiceSnapshot().turnId).toBe(1);
 
+    // 3. Switching to another thread/draft keeps the Live session alive and morphs primary button to Send
+    act(() =>
+      root.render(
+        createElement(UnifiedLiveHarness, {
+          scopeKey: "thr-2",
+          mode: "thread_live",
+          threadId: "thr-2",
+          hasDraft: true,
+        }),
+      ),
+    );
+    expect(getLiveVoiceSnapshot().sessionId).toBe("live-session-1");
+    expect(host.querySelector("[data-composer-primary-action]")?.getAttribute("data-action-state")).toBe("send-ready");
+
+    // 4. Barge-in advances turnId monotonically
     const bargeBtn = host.querySelector<HTMLButtonElement>("[data-live-voice-barge-in]");
     act(() => bargeBtn?.click());
     await tick();
-
-    expect(host.querySelector("[data-live-voice-active]")?.getAttribute("data-live-voice-turn-id")).toBe("2");
-
-    const stopBtn = host.querySelector<HTMLButtonElement>("[data-live-voice-stop]");
-    act(() => stopBtn?.click());
-    await tick();
-    expect(host.querySelector("[data-live-voice-active]")).toBeNull();
+    expect(getLiveVoiceSnapshot().turnId).toBe(2);
   });
 });

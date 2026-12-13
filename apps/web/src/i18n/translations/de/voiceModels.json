@@ -1,0 +1,21 @@
+{
+  "voiceModels.cancelDownload": "Download abbrechen",
+  "voiceModels.consentLocal": "Die Spracheingabe läuft auf diesem Gerät. Lade einmal ein Sprachmodell von Hugging Face herunter; danach funktioniert das Diktieren offline und deine Aufnahmen bleiben auf diesem Gerät.",
+  "voiceModels.consentRemote": "Die Spracheingabe läuft auf dem Rechner, mit dem diese App verbunden ist. Lade dort einmal ein Sprachmodell von Hugging Face herunter; deine Aufnahmen gehen nur an diesen Rechner.",
+  "voiceModels.download": "Herunterladen",
+  "voiceModels.downloadedOnly": "Nur heruntergeladene",
+  "voiceModels.downloading": "Wird heruntergeladen… {percent} % · {done} von {total} MB",
+  "voiceModels.failed": "Download fehlgeschlagen: {error}",
+  "voiceModels.loadFailed": "Sprachmodelle konnten nicht geladen werden.",
+  "voiceModels.progressLabel": "Downloadfortschritt von {name}",
+  "voiceModels.recommended": "Empfohlen",
+  "voiceModels.remove": "Entfernen",
+  "voiceModels.search": "Modelle suchen",
+  "voiceModels.select": "Auswählen",
+  "voiceModels.selected": "(ausgewählt)",
+  "voiceModels.size": "{size} GB",
+  "voiceModels.title": "Sprachmodelle",
+  "voiceModels.updateFailed": "Das Sprachmodell konnte nicht aktualisiert werden.",
+  "voiceModels.updating": "Sprachmodell wird aktualisiert…",
+  "voiceModels.verifying": "Download wird geprüft…"
+}

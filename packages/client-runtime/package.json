@@ -767,6 +767,10 @@
       "types": "./src/goat2/searchMethods.ts",
       "default": "./src/goat2/searchMethods.ts"
     },
+    "./goat2/general-work-timeline": {
+      "types": "./src/goat2/generalWorkTimeline.ts",
+      "default": "./src/goat2/generalWorkTimeline.ts"
+    },
     "./goat2/machine-identity": {
       "types": "./src/goat2/machineIdentity.ts",
       "default": "./src/goat2/machineIdentity.ts"

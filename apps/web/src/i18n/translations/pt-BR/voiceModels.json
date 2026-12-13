@@ -1,0 +1,21 @@
+{
+  "voiceModels.cancelDownload": "Cancelar download",
+  "voiceModels.consentLocal": "A entrada de voz roda neste dispositivo. Baixe uma vez um modelo de voz do Hugging Face; depois disso, o ditado funciona offline e suas gravações ficam neste dispositivo.",
+  "voiceModels.consentRemote": "A entrada de voz roda na máquina à qual este app está conectado. Baixe lá uma vez um modelo de voz do Hugging Face; suas gravações vão só para essa máquina.",
+  "voiceModels.download": "Baixar",
+  "voiceModels.downloadedOnly": "Só os baixados",
+  "voiceModels.downloading": "Baixando… {percent}% · {done} de {total} MB",
+  "voiceModels.failed": "O download falhou: {error}",
+  "voiceModels.loadFailed": "Não foi possível carregar os modelos de voz.",
+  "voiceModels.progressLabel": "Progresso do download de {name}",
+  "voiceModels.recommended": "Recomendado",
+  "voiceModels.remove": "Remover",
+  "voiceModels.search": "Buscar modelos",
+  "voiceModels.select": "Selecionar",
+  "voiceModels.selected": "(selecionado)",
+  "voiceModels.size": "{size} GB",
+  "voiceModels.title": "Modelos de voz",
+  "voiceModels.updateFailed": "Não foi possível atualizar o modelo de voz.",
+  "voiceModels.updating": "Atualizando o modelo de voz…",
+  "voiceModels.verifying": "Verificando o download…"
+}

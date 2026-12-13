@@ -46,6 +46,7 @@ import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityCont
 import { useAgents } from "../agents/useAgents.ts";
 import { usePersistentComposerStop } from "../threads/usePersistentComposerStop.ts";
 import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
+import { useComposerLiveAction } from "../voice/useComposerLiveAction.ts";
 import { pastedTextInlineSendRefusal } from "../composer/largePaste.ts";
 import { pullRequestSearchContext } from "../composer/pullRequestSearchContext.ts";
 import { hasBlockingOpenRequest } from "../composer/threadComposerBanners.ts";
@@ -824,20 +825,12 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         : stopState.requestStop,
   };
   const hasRunningDraft = composer.hasContent || editing !== null || uploads.attachments.length > 0;
+  const hasAnyDraftOrAttachment = hasRunningDraft || uploads.items.length > 0 || uploads.pending || uploads.hasFailed;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
   const requestStopFromComposer = useStableCallback(effectiveStopButton.requestStop);
   const showStop = Boolean(running && bot.threadId && (!hasRunningDraft || stopRequested));
-  const stopAndSend = (
-    <ComposerPrimaryActionButton
-      mode={showStop ? "stop" : "send"}
-      canSend={canSend}
-      sendAriaLabel={sendLabels.ariaLabel}
-      sendTitle={sendLabels.title}
-      onSend={(opts) => void send(opts)}
-      stop={effectiveStopButton}
-      stopDataAttrs={{ "data-bot-stop": "" }}
-    />
-  );
+  const liveAction = useComposerLiveAction({ scopeKey: bot.threadId ?? `bot:${bot.botId}`, mode: "bot_live", threadId: bot.threadId ?? undefined, botId: bot.botId, botName: bot.name, contextLabel: bot.name, disabled: dock.inputDisabled || editing !== null || fenced || dock.active !== null, hasAnyDraftOrAttachment, showStop });
+  const stopAndSend = <ComposerPrimaryActionButton mode={liveAction.mode} canSend={canSend} sendAriaLabel={sendLabels.ariaLabel} sendTitle={sendLabels.title} onSend={(opts) => void send(opts)} stop={effectiveStopButton} stopDataAttrs={{ "data-bot-stop": "" }} liveMode={liveAction.liveMode} liveAriaLabel={liveAction.liveAriaLabel} liveTitle={liveAction.liveTitle} onLivePrepare={liveAction.onLivePrepare} onLiveAction={liveAction.onLiveAction} />;
 
   return (
     <P.ChatColumn

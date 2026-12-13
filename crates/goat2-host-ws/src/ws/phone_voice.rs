@@ -8,7 +8,7 @@ pub(super) fn voice_json_error(status: StatusCode, message: impl Into<String>) -
 
 /// Spawns a watcher that flips the returned `watch::Receiver<bool>` to `true` as soon as
 /// `PhoneGate` closes or `client` is removed/replaced in `Phones`.
-fn spawn_phone_cancel_watcher(
+pub(super) fn spawn_phone_cancel_watcher(
     phones: Arc<Phones>,
     gate: &PhoneGate,
     client: Arc<ServiceClient>,

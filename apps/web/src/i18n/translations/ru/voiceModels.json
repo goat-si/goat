@@ -1,0 +1,21 @@
+{
+  "voiceModels.cancelDownload": "Отменить загрузку",
+  "voiceModels.consentLocal": "Голосовой ввод работает на этом устройстве. Один раз скачайте модель распознавания речи с Hugging Face — после этого диктовка работает офлайн, а записи остаются на этом устройстве.",
+  "voiceModels.consentRemote": "Голосовой ввод работает на машине, к которой подключено приложение. Один раз скачайте туда модель распознавания речи с Hugging Face — записи отправляются только на эту машину.",
+  "voiceModels.download": "Скачать",
+  "voiceModels.downloadedOnly": "Только скачанные",
+  "voiceModels.downloading": "Загрузка… {percent}% · {done} из {total} МБ",
+  "voiceModels.failed": "Не удалось скачать: {error}",
+  "voiceModels.loadFailed": "Не удалось загрузить список голосовых моделей.",
+  "voiceModels.progressLabel": "Ход загрузки {name}",
+  "voiceModels.recommended": "Рекомендуется",
+  "voiceModels.remove": "Удалить",
+  "voiceModels.search": "Поиск моделей",
+  "voiceModels.select": "Выбрать",
+  "voiceModels.selected": "(выбрана)",
+  "voiceModels.size": "{size} ГБ",
+  "voiceModels.title": "Голосовые модели",
+  "voiceModels.updateFailed": "Не удалось обновить голосовую модель.",
+  "voiceModels.updating": "Обновление голосовой модели…",
+  "voiceModels.verifying": "Проверка загрузки…"
+}

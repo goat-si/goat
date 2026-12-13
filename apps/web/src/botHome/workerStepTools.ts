@@ -113,3 +113,6 @@ export function presentWorkerCommand(
   const detail = unwrapped || trimmed;
   return { label: `${verb} ${detail}`.trim(), kind: "run" };
 }
+
+// WorkerPanel uses the same phase projection as the native task sheet.
+export { generalElapsed, generalStepName, generalWorkCopy, projectGeneralWork, type GeneralState } from "@goat2/client-runtime/goat2/general-work-timeline";

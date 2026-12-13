@@ -126,6 +126,9 @@ const state = vi.hoisted(() => ({
   canUpdate: true,
   detail: null as null | { status: string; data: boolean; error: string | null },
   messages: [] as object[],
+  runs: [] as object[],
+  operate: false,
+  threadAction: vi.fn(async (_action: string, _input: unknown) => ({ _tag: "Success" })),
   life: [] as string[],
   draft: vi.fn(() => true),
   openTask: vi.fn(),
@@ -190,7 +193,7 @@ vi.mock("../../state/server", () => ({
   },
 }));
 vi.mock("../../state/entities", () => ({
-  useThreadShell: () => ({ id: "bot", projectId: "bot-project", modelSelection: null }),
+  useThreadShell: (ref: { threadId: string; environmentId: string } | null) => state.operate && ref ? { id: ref.threadId, environmentId: ref.environmentId } : ({ id: "bot", projectId: "bot-project", modelSelection: null }),
 }));
 vi.mock("@expo/ui/community/datetime-picker", () => ({
   DateTimePicker: (props: { onValueChange: (event: unknown, date: Date) => void }) => (
@@ -199,7 +202,13 @@ vi.mock("@expo/ui/community/datetime-picker", () => ({
     </button>
   ),
 }));
-vi.mock("../../state/session", () => ({ useEnvironmentScope: () => false }));
+vi.mock("../../state/session", () => ({ useEnvironmentScope: () => state.operate }));
+vi.mock("../../state/threads", () => ({
+  threadEnvironment: { pin: "pin", unpin: "unpin", settle: "settle", unsettle: "unsettle" },
+}));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (action: string) => (input: unknown) => state.threadAction(action, input),
+}));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({
     presentationById: new Map([
@@ -209,6 +218,8 @@ vi.mock("../../state/environments", () => ({
           serverConfig: {
             environment: {
               capabilities: {
+                threadPinning: true,
+                threadSettlement: true,
                 goatBotTaskThreads: state.taskSupported,
                 goatBotChildWork: state.childSupported,
                 goatBotMembers: state.membersSupported,
@@ -276,7 +287,7 @@ vi.mock("../../state/use-thread-detail", () => ({
     const detail = state.detail ?? { status: "live", data: true, error: null };
     return {
       status: detail.status,
-      data: detail.data ? Option.some({}) : Option.none(),
+      data: detail.data ? Option.some({ runs: state.runs }) : Option.none(),
       error: detail.error === null ? Option.none() : Option.some(detail.error),
     };
   },
@@ -424,6 +435,8 @@ afterEach(async () => {
     canUpdate: true,
     detail: null,
     messages: [],
+    runs: [],
+    operate: false,
     life: [],
     workRevision: null,
     hidden: [],
@@ -902,4 +915,69 @@ it("a routine's recent runs show while its computer is connected and are gone wh
   await open();
   expect(home()?.textContent).toContain("Routines are unavailable while");
   expect(runDots()).toHaveLength(0);
+});
+
+it("opens a GOAT 2 chore in Home before any activity and keeps its scoped thread behind Details", async () => {
+  const id = "remote:mini:guide";
+  state.operate = true;
+  state.rows = [
+    task(id, "Prepare a travel guide"),
+    decode({ kind: "coding", taskId: id, environmentId: "env", threadId: id,
+      title: "Prepare a travel guide", state: "bound", workKind: "chore", lastActivityAt: at }),
+  ];
+  await open();
+  await press("Prepare a travel guide");
+  expect(container.textContent).toContain("Task started");
+  expect(container.textContent).toContain("Getting ready");
+  expect(button("Go to thread")).toBeUndefined();
+  await act(async () => { await import("./MobileGeneralThreadActions"); });
+  await press("Pin");
+  expect(state.threadAction).toHaveBeenCalledWith("pin", { environmentId: "env", input: { threadId: id } });
+  await press("Mark done");
+  expect(state.threadAction).toHaveBeenCalledWith("settle", { environmentId: "env", input: { threadId: id } });
+  await press("Details");
+  expect(state.openThread).toHaveBeenCalledWith({ environmentId: "env", id });
+});
+
+
+it("keeps the active command inside the native detail sheet and closes it on Back", async () => {
+  state.rows = [
+    task("work", "Review notes"),
+    decode({ kind: "coding", taskId: "work", environmentId: "env", threadId: "work",
+      title: "Review notes", state: "bound", workKind: "chore", lastActivityAt: at }),
+  ];
+  state.runs = [{ id: "current", status: "running", startedAt: at }];
+  state.messages = [
+    { item: { id: "old", runId: "previous", type: "assistant_message", text: "Previous answer" } },
+    { item: { id: "cmd", runId: "current", type: "command_execution", status: "running", input: "cat notes.txt" } },
+  ];
+  await open();
+  await press("Review notes");
+  expect(container.textContent).not.toContain("Previous answer");
+  expect(container.textContent).not.toContain("cat notes.txt");
+  await press("Gathering information");
+  expect(container.textContent).toContain("cat notes.txt");
+  const back = [...container.querySelectorAll('button[aria-label="System back"]')].at(-1);
+  await act(async () => (back as HTMLButtonElement).click());
+  expect(container.textContent).not.toContain("cat notes.txt");
+  expect(button("Details")).toBeDefined();
+});
+
+it("finishes a cached running task from its live worker and ignores an older attempt", async () => {
+  state.rows = [
+    task("trip", "Plan a trip"),
+    decode({ kind: "coding", taskId: "trip", environmentId: "env", threadId: "trip",
+      title: "Plan a trip", state: "bound", workKind: "chore", lastActivityAt: at }),
+  ];
+  state.runs = [{ id: "old", status: "completed", completedAt: Date.parse(at) - 1000 }];
+  state.messages = [{ item: { id: "a", runId: "old", type: "assistant_message", text: "Old result" } }];
+  await open();
+  await press("Plan a trip");
+  expect(container.textContent).not.toContain("Old result");
+  expect(container.textContent).toContain("Getting ready");
+  state.runs = [...state.runs, { id: "fresh", status: "completed", completedAt: Date.parse(at) + 1000 }];
+  state.messages = [...state.messages, { item: { id: "b", runId: "fresh", type: "assistant_message", text: "New result" } }];
+  await press("Getting ready");
+  expect(container.textContent).toContain("New result");
+  expect(container.textContent).not.toContain("Old result");
 });

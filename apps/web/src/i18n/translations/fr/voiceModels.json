@@ -1,0 +1,21 @@
+{
+  "voiceModels.cancelDownload": "Annuler le téléchargement",
+  "voiceModels.consentLocal": "La saisie vocale fonctionne sur cet appareil. Téléchargez une fois un modèle vocal depuis Hugging Face ; ensuite, la dictée fonctionne hors ligne et vos enregistrements restent sur cet appareil.",
+  "voiceModels.consentRemote": "La saisie vocale fonctionne sur la machine à laquelle cette app est connectée. Téléchargez-y une fois un modèle vocal depuis Hugging Face ; vos enregistrements ne vont qu’à cette machine.",
+  "voiceModels.download": "Télécharger",
+  "voiceModels.downloadedOnly": "Téléchargés uniquement",
+  "voiceModels.downloading": "Téléchargement… {percent} % · {done} sur {total} Mo",
+  "voiceModels.failed": "Échec du téléchargement : {error}",
+  "voiceModels.loadFailed": "Impossible de charger les modèles vocaux.",
+  "voiceModels.progressLabel": "Progression du téléchargement de {name}",
+  "voiceModels.recommended": "Recommandé",
+  "voiceModels.remove": "Supprimer",
+  "voiceModels.search": "Rechercher des modèles",
+  "voiceModels.select": "Sélectionner",
+  "voiceModels.selected": "(sélectionné)",
+  "voiceModels.size": "{size} Go",
+  "voiceModels.title": "Modèles vocaux",
+  "voiceModels.updateFailed": "Impossible de mettre à jour le modèle vocal.",
+  "voiceModels.updating": "Mise à jour du modèle vocal…",
+  "voiceModels.verifying": "Vérification du téléchargement…"
+}

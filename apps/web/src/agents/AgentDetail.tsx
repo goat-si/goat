@@ -15,6 +15,7 @@ import { useProviderLock } from '../providers/lock.ts'
 import { useMachineProviders } from '../providers/machineProviders.ts'
 import { usePersistentComposerStop } from '../threads/usePersistentComposerStop.ts'
 import { ComposerPrimaryActionButton } from '../composer/ComposerPrimaryActionButton.tsx'
+import { useComposerLiveAction } from '../voice/useComposerLiveAction.ts'
 import { interactionModeAvailable } from '../threads/planMode.ts'
 import { AgentTranscript } from './AgentTranscript'
 import { AgentRowStatus } from './AgentListRow'
@@ -412,15 +413,29 @@ function AgentDetailDockedComposer({
   const hasRunningDraft = draft.trim().length > 0;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
   const showStop = Boolean(childRunning && childCard && (!hasRunningDraft || stopRequested));
+  const liveAction = useComposerLiveAction({
+    scopeKey: `agent:${agent.key}`,
+    mode: 'thread_live',
+    threadId: childCard?.id,
+    contextLabel: name,
+    disabled: Boolean(reason) || dock.inputDisabled || sending || dock.active !== null,
+    hasAnyDraftOrAttachment: hasRunningDraft,
+    showStop,
+  });
   const primaryAction = (
     <ComposerPrimaryActionButton
-      mode={showStop ? 'stop' : 'send'}
+      mode={liveAction.mode}
       canSend={canSend && !dock.inputDisabled}
       nativeDisabled
       sendAriaLabel={tr('agents.detail.send')}
       onSend={() => void submitWithDock()}
       stop={effectiveStopButton}
       stopDataAttrs={{ 'data-stop': '' }}
+      liveMode={liveAction.liveMode}
+      liveAriaLabel={liveAction.liveAriaLabel}
+      liveTitle={liveAction.liveTitle}
+      onLivePrepare={liveAction.onLivePrepare}
+      onLiveAction={liveAction.onLiveAction}
     />
   );
   const errorText = dock.error ?? cuaError ?? sendError;
@@ -607,13 +622,27 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const composerStatusStrip = sendError
     ? <p role="alert" className="px-1 text-xs text-destructive">{sendError}</p>
     : undefined
+  const fallbackLiveAction = useComposerLiveAction({
+    scopeKey: `agent:${agent.key}`,
+    mode: 'thread_live',
+    threadId: agent.childThreadId ?? undefined,
+    contextLabel: name,
+    disabled: Boolean(reason) || sending,
+    hasAnyDraftOrAttachment: draft.trim().length > 0,
+    showStop: false,
+  })
   const sendButton = (
     <ComposerPrimaryActionButton
-      mode="send"
+      mode={fallbackLiveAction.mode}
       canSend={canSend}
       nativeDisabled
       sendAriaLabel={tr('agents.detail.send')}
       onSend={() => void submit()}
+      liveMode={fallbackLiveAction.liveMode}
+      liveAriaLabel={fallbackLiveAction.liveAriaLabel}
+      liveTitle={fallbackLiveAction.liveTitle}
+      onLivePrepare={fallbackLiveAction.onLivePrepare}
+      onLiveAction={fallbackLiveAction.onLiveAction}
     />
   )
   const nativeStopAction =

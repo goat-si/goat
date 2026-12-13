@@ -419,6 +419,10 @@
       "types": "./src/orchestrationV2Timeline.ts",
       "import": "./src/orchestrationV2Timeline.ts"
     },
+    "./generalWorkTimeline": {
+      "types": "./src/generalWorkTimeline.ts",
+      "import": "./src/generalWorkTimeline.ts"
+    },
     "./goatMcpToolPresentation": {
       "types": "./src/goatMcpToolPresentation.ts",
       "import": "./src/goatMcpToolPresentation.ts"

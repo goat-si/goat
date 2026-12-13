@@ -46,12 +46,15 @@ mod denial;
 pub(super) use denial::{deny_frame, deny_raw_frame};
 #[path = "phone_live_view.rs"]
 mod live_view;
+#[path = "phone_live_voice.rs"]
+mod live_voice;
 #[path = "phone_policy.rs"]
 mod policy;
 #[path = "phone_voice.rs"]
 mod voice;
 use live_view::phone_hello_for_live_view;
 pub use live_view::*;
+use live_voice::*;
 pub use policy::*;
 use voice::*;
 
@@ -515,6 +518,26 @@ pub fn phone_router_with_services_and_mode(
         .route(
             PHONE_VOICE_PREWARM_PATH,
             axum::routing::post(phone_voice_prewarm),
+        )
+        .route(
+            crate::speech::realtime::LIVE_VOICE_CAPABILITIES_PATH,
+            axum::routing::get(phone_live_capabilities),
+        )
+        .route(
+            crate::speech::realtime::LIVE_VOICE_SESSIONS_PATH,
+            axum::routing::post(phone_live_start_session),
+        )
+        .route(
+            crate::speech::realtime::LIVE_VOICE_BARGE_IN_PATH,
+            axum::routing::post(phone_live_barge_in),
+        )
+        .route(
+            crate::speech::realtime::LIVE_VOICE_STOP_PATH,
+            axum::routing::post(phone_live_stop_session),
+        )
+        .route(
+            crate::speech::realtime::LIVE_VOICE_WS_PATH,
+            axum::routing::get(phone_live_ws_upgrade),
         )
         .with_state(app.clone())
         .merge(transcribe_route)

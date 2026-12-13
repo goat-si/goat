@@ -557,3 +557,44 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
   });
 });
 
+
+it("starts a general task immediately and leaves coding and unknown kinds on Work Peek", () => {
+  setWebLocaleForTest("en");
+  const { transport, client, cardsSub } = setup();
+  const card = makeWorkerCard("task", { botWorkKind: "general", activeRunId: "retry", latestAnswerExcerpt: "Old answer" });
+  transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  const host = mountPanel(client, "task");
+  expect(host.textContent).toContain("Task started");
+  expect(host.textContent).toContain("Getting ready");
+  expect(host.textContent).not.toContain("Old answer");
+  for (const [index, kind] of ["coding", "future-kind"].entries()) {
+    deliver(() => transport.emit({ type: "card_changed", subId: cardsSub.subId, card: { ...card, botWorkKind: kind, cardSeq: index + 2 } }));
+    expect(host.textContent).toContain("Open in Threads");
+    expect(host.querySelector("[data-general-step]")).toBeNull();
+  }
+});
+
+it("sends general task actions to the scoped machine and shows a refusal", async () => {
+  setWebLocaleForTest("en");
+  const { transport, client, cardsSub } = setup();
+  const machine = { nodeId: "peer-1", name: "Studio" };
+  const card = makeWorkerCard("t-same", { botWorkKind: "general", machine });
+  vi.spyOn(client, "remoteThreadCommands").mockReturnValue(true);
+  transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  const host = mountPanel(client, threadKey(card.id, machine));
+  const command = vi.spyOn(client, "command").mockResolvedValue({ type: "command_result", reqId: "q", ok: false });
+  for (const [label, type] of [["Pin", "pin_thread"], ["Mark done", "settle_thread"], ["Stop", "stop_thread"]]) {
+    await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent?.trim() === label)!.click());
+    expect(command).toHaveBeenLastCalledWith({ type, threadId: card.id, machine });
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+  }
+});
+
+it("does not turn a retained excerpt into a deliverable after an empty retry", () => {
+  const { transport, client, cardsSub } = setup();
+  const card = makeWorkerCard("retry", { botWorkKind: "general", status: "idle", latestRunOutcome: "completed", latestAnswerExcerpt: "Previous attempt" });
+  transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  const host = mountPanel(client, card.id);
+  expect(host.textContent).not.toContain("Previous attempt");
+  expect(host.querySelector(".gw-result")).toBeNull();
+});
