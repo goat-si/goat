@@ -525,7 +525,7 @@ fn reconcile_helper_grants(status: &mut PermissionStatus) {
     let Some(helper) = status.helper.as_ref() else {
         return;
     };
-    if !super::driver::HELPER_BUNDLE_IDS.contains(&helper.bundle_id.as_str()) {
+    if helper.pid == 0 || !super::driver::HELPER_BUNDLE_IDS.contains(&helper.bundle_id.as_str()) {
         return;
     }
     let Some(source) = status.source.as_ref() else {

@@ -1444,7 +1444,7 @@ async fn the_settings_read_joins_a_running_check_and_answers_pending() {
 /// `check_permissions` returns a false-negative `screen_recording: false` with valid helper
 /// attribution, `probe` must reconcile the attributed helper grant and report `Ready` /
 /// `Granted` instead of sticking on Screen Recording "Not allowed".
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[tokio::test]
 async fn helper_hello_screen_recording_grant_reconciles_driver_false_negative() {
     let dir = tempfile::tempdir().unwrap();
@@ -1613,7 +1613,8 @@ async fn helper_hello_reconciliation_preserves_revocation_unattributed_and_legac
         ComputerUseGrant::Undetermined
     );
 
-    // 3. Security negative case: terminal host stays IdentityUnverified even when helper reconciles.
+    // 3. Verified GOAT host sees Ready/Granted after helper reconciliation, while a terminal
+    //    host stays IdentityUnverified even when helper reconciles.
     let reconciled = finalize_probe_status_in(
         &slot,
         AUTOMATION_DEADLINES,
@@ -1632,6 +1633,18 @@ async fn helper_hello_reconciliation_preserves_revocation_unattributed_and_legac
     )
     .await;
     assert!(reconciled.screen_recording);
+    assert_eq!(reconciled.screen_recording_grant, Some(true));
+    let verified_ans = answer_with_meta_for_os(
+        &Probe::Answered(reconciled.clone()),
+        &host,
+        100,
+        &StatusMeta::default(),
+        "macos",
+    );
+    assert_eq!(verified_ans.state, ComputerUseReadiness::Ready);
+    assert_eq!(verified_ans.accessibility, ComputerUseGrant::Granted);
+    assert_eq!(verified_ans.screen_recording, ComputerUseGrant::Granted);
+
     let terminal_ans = answer_with_meta_for_os(
         &Probe::Answered(reconciled),
         &goat("com.apple.Terminal"),
@@ -1661,4 +1674,138 @@ async fn helper_hello_reconciliation_preserves_revocation_unattributed_and_legac
     )
     .await;
     assert!(!older.screen_recording);
+
+    // 5. One-way reconciliation never demotes a positive driver grant when helper reports false.
+    let no_demote = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, true, 4242),
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(false),
+            screen_recording: Some(false),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(no_demote.accessibility);
+    assert!(no_demote.screen_recording);
+
+    // 6. Accessibility false negative from driver also reconciles when helper preflight is true.
+    let acc_reconciled = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(false, true, 4242),
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(acc_reconciled.accessibility);
+    assert_eq!(acc_reconciled.accessibility_grant, Some(true));
+
+    // 7. Non-macOS platforms never run macOS helper reconciliation.
+    for os in ["linux", "windows"] {
+        let non_mac = finalize_probe_status_in(
+            &slot,
+            AUTOMATION_DEADLINES,
+            status(true, false, 4242),
+            Some(super::super::driver::HelperHello {
+                pid: 4242,
+                bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+                features: vec!["sessions".into(), "overlayAck".into()],
+                accessibility: Some(true),
+                screen_recording: Some(true),
+                input_monitoring: Some(true),
+            }),
+            true,
+            os,
+            super::super::permissions::AutomationDiagnostics::default,
+        )
+        .await;
+        assert!(!non_mac.screen_recording, "{os}");
+    }
+
+    // 8. Disallowed/legacy bundle_id, pid == 0, or mismatched responsible_bundle_id never promote.
+    let legacy_helper = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, false, 4242),
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.desktop.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(!legacy_helper.screen_recording);
+
+    let zero_pid = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        status(true, false, 0),
+        Some(super::super::driver::HelperHello {
+            pid: 0,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(!zero_pid.screen_recording);
+
+    let wrong_bundle_source: PermissionStatus = serde_json::from_value(json!({
+        "accessibility": true,
+        "screen_recording": false,
+        "source": {
+            "attribution": "host",
+            "embedded": true,
+            "pid": 31688,
+            "responsible_pid": 4242,
+            "responsible_bundle_id": "com.example.other"
+        }
+    }))
+    .unwrap();
+    let wrong_bundle = finalize_probe_status_in(
+        &slot,
+        AUTOMATION_DEADLINES,
+        wrong_bundle_source,
+        Some(super::super::driver::HelperHello {
+            pid: 4242,
+            bundle_id: "si.goat.goat2.nightly.computer-use".into(),
+            features: vec!["sessions".into(), "overlayAck".into()],
+            accessibility: Some(true),
+            screen_recording: Some(true),
+            input_monitoring: Some(true),
+        }),
+        true,
+        "macos",
+        super::super::permissions::AutomationDiagnostics::default,
+    )
+    .await;
+    assert!(!wrong_bundle.screen_recording);
 }
