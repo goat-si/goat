@@ -23,7 +23,7 @@ import {
   type InboxPartial,
 } from "@goat2/client";
 import type { CardCursor, DecisionItem, MachineRef, Project, ThreadCard } from "@goat2/contracts-rs";
-import { Effect, Exit, Queue, Stream } from "effect";
+import { Deferred, Effect, Exit, Queue, Stream } from "effect";
 import {
   applyGoat2BotChanged,
   applyGoat2BotRemoved,
@@ -46,6 +46,7 @@ import {
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { encodeRemoteMachineThreadId, rememberRemoteMachine, REMOTE_MACHINE_ID_PREFIX, wireThread } from "./remoteThreadIdentity.ts";
+import { bindProjectPages, withProjectSelection } from "./searchMethods.ts";
 import { enableGoat2Push } from "./push.ts";
 import {
   isPromiseLike,
@@ -91,7 +92,10 @@ import { Goat2SubscriptionError, type makeGoat2Wire } from "./wire.ts";
 export const CARD_UPDATE_BATCH_MS = 250;
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
-type Signal = { source: "cards" | "projects" | "inbox"; frame: HostFrame } | { source: "projects-refused" | "inbox-refused" | "timeout" };
+type Signal =
+  | { source: "page-end"; done: Deferred.Deferred<void> }
+  | { source: "cards" | "projects" | "inbox"; frame: HostFrame }
+  | { source: "projects-refused" | "inbox-refused" | "timeout" };
 
 export interface Goat2ShellCursorEntry {
   cursor: CardCursor | null;
@@ -347,6 +351,35 @@ export function subscribeGoat2Shell(
         const cursorStore = options?.cursorStore ?? defaultShellCursorStore;
         const batchMs = Math.max(0, options?.cardUpdateBatchMs ?? CARD_UPDATE_BATCH_MS);
         const includeRemote = options?.includeRemote ?? false;
+        // Claim the shell before loading persistence. Otherwise a concurrent
+        // bot-list read bootstraps its own unbounded cards subscription.
+        let closed = false;
+        // Fence a terminal read behind live changes already queued on this
+        // shell. A separate Promise consumer can otherwise outrun mergeAll.
+        const completions = yield* Queue.unbounded<Deferred.Deferred<void>>();
+        const run = Effect.runPromiseWith(yield* Effect.context<never>());
+        const drainLive = Effect.gen(function* () {
+          const done = yield* Deferred.make<void>();
+          yield* Queue.offer(completions, done);
+          yield* Deferred.await(done);
+        });
+        const pages = yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            beginGoat2BotsSync(wire);
+            return bindProjectPages(envId, wire, includeRemote, run, drainLive, batch => {
+              if (closed) return;
+              takeCards(batch, true);
+              if (live) flushPendingCards();
+            });
+          }),
+          binding =>
+            Effect.sync(() => {
+              closed = true;
+              binding.close();
+              endGoat2BotsSync(wire);
+            }),
+        );
+
         // push/1: the host coalesces live card frames (one cards_changed, then one cards_caught_up per window).
         const push = yield* enableGoat2Push(wire);
         const loadCursorHook = options?.loadCursor ?? defaultShellCursorPersistence?.loadCursor;
@@ -367,7 +400,10 @@ export function subscribeGoat2Shell(
         const memoryResume = !exactResume && saved !== undefined && saved.cursor !== null;
         const resumingWire = exactResume || memoryResume;
         let candidateBaseline: Goat2ShellBaseline | undefined = options?.initialCards;
-        if (!resumingWire && candidateBaseline === undefined && loadBaselineHook !== undefined) {
+        // A null in-memory cursor invalidates the previous on-disk pair, even
+        // while an asynchronous delete of that pair is still pending.
+        if (saved?.cursor === null) candidateBaseline = undefined;
+        if (saved === undefined && candidateBaseline === undefined && loadBaselineHook !== undefined) {
           candidateBaseline = yield* Effect.tryPromise({
             try: async () => {
               const loaded = loadBaselineHook(envId);
@@ -471,7 +507,6 @@ export function subscribeGoat2Shell(
         let live = false;
         let timedOut = false;
         let wasReset = false;
-        let closed = false;
         let sequence = exactResume && saved !== undefined ? saved.lastSequence : 0;
         const catchupDirtyCards = new Set<string>();
         const dirtyCardIds = new Set<string>();
@@ -497,12 +532,15 @@ export function subscribeGoat2Shell(
           if (closed) return;
           for (const item of items) Queue.offerUnsafe(queue, item);
         };
+        const resumableCursor = () => pages.partial ? null : lastCursor;
         const writePersistedCursor = () => {
-          if (lastPersistedCursor !== undefined && valuesEqual(lastPersistedCursor, lastCursor)) return;
-          lastPersistedCursor = lastCursor;
+          if (!pages.current) return;
+          const cursor = resumableCursor();
+          if (lastPersistedCursor !== undefined && valuesEqual(lastPersistedCursor, cursor)) return;
+          lastPersistedCursor = cursor;
           if (saveCursorHook !== undefined) {
             try {
-              const result = saveCursorHook(envId, lastCursor);
+              const result = saveCursorHook(envId, cursor);
               if (isPromiseLike<void>(result)) {
                 void Promise.resolve(result).catch(() => undefined);
               }
@@ -515,8 +553,8 @@ export function subscribeGoat2Shell(
               // Intentionally omit realProjects: OrchestrationProjectShell carries DateTime.Utc
               // values and subscribe_projects always replays the full project list.
               const baseline: Goat2ShellBaseline | null =
-                lastCursor !== null
-                  ? { cursor: lastCursor, cards: [...cards.values()], inbox: [...inbox] }
+                cursor !== null
+                  ? { cursor, cards: [...cards.values()], inbox: [...inbox] }
                   : null;
               const result = saveBaselineHook(envId, baseline);
               if (isPromiseLike<void>(result)) {
@@ -533,10 +571,12 @@ export function subscribeGoat2Shell(
         const persistThrottle = makePersistThrottle(writePersistedCursor, SHELL_BASELINE_PERSIST_EVERY_MS);
         const persistCursorIfChanged = () => {
           if (saveCursorHook === undefined && saveBaselineHook === undefined) return;
-          if (lastPersistedCursor !== undefined && valuesEqual(lastPersistedCursor, lastCursor)) return;
-          persistThrottle.request();
+          if (lastPersistedCursor !== undefined && valuesEqual(lastPersistedCursor, resumableCursor())) return;
+          if (pages.partial) writePersistedCursor();
+          else persistThrottle.request();
         };
         const saveCursorStore = () => {
+          if (!pages.current) return;
           // The entry is where an afterSequence resume starts, so it never holds cards or a cursor the consumer has not
           // been sent: a live batch still waiting for its timer goes out first (flushPendingCards saves after it).
           if (live && !closed && dirtyCardIds.size > 0) {
@@ -544,7 +584,7 @@ export function subscribeGoat2Shell(
             return;
           }
           cursorStore.set(envId, {
-            cursor: lastCursor,
+            cursor: resumableCursor(),
             cards: new Map(cards),
             realProjects: new Map(realProjects),
             inbox: [...inbox],
@@ -727,18 +767,12 @@ export function subscribeGoat2Shell(
           rebuild();
         }
 
-        yield* Effect.acquireRelease(
-          Effect.sync(() => {
-            beginGoat2BotsSync(wire);
-          }),
-          () =>
-            Effect.sync(() => {
-              closed = true;
-              cancelCardFlush();
-              persistThrottle.close();
-              endGoat2BotsSync(wire);
-            }),
-        );
+        if (subscribeAfter === null) clearGoat2ThreadCards(wire);
+        yield* Effect.addFinalizer(() => Effect.sync(() => {
+          closed = true;
+          cancelCardFlush();
+          persistThrottle.close();
+        }));
 
         const optional = (source: "projects" | "inbox") =>
           wire
@@ -761,8 +795,12 @@ export function subscribeGoat2Shell(
         const signals = Stream.mergeAll(
           [
             wire
-              .subscribe({ type: "subscribe_cards", after: subscribeAfter, includeRemote })
+              .subscribe({
+                type: "subscribe_cards", after: subscribeAfter, includeRemote,
+                ...(subscribeAfter === null ? { projectPage: { kind: "initial" as const, sort: "settled" } } : {}),
+              })
               .pipe(Stream.map((frame): Signal => ({ source: "cards", frame }))),
+            Stream.fromQueue(completions).pipe(Stream.map((done): Signal => ({ source: "page-end", done }))),
             optional("projects"),
             optional("inbox"),
             Stream.fromEffect(Effect.sleep("3 seconds").pipe(Effect.as({ source: "timeout" as const }))),
@@ -773,14 +811,15 @@ export function subscribeGoat2Shell(
         // One card or a batch of cards (card_changed / cards_changed): kept when not older than the held version.
         // Coalesces threadRegistry notifications once per parent across the entire batch so multi-child updates
         // never trigger N back-to-back synchronous parent projection rebuilds.
-        const takeCards = (batch: ReadonlyArray<ThreadCard>) => {
+        const takeCards = (batch: ReadonlyArray<ThreadCard>, fromPage = false) => {
           const accepted: Array<ThreadCard> = [];
           let botTaskChanged = false;
           for (const card of batch) {
             if (!includeRemote && card.machine) continue;
             const key = cardStoreKey(card.id, card.machine);
             const previous = cards.get(key);
-            if (isStaleCardUpdate(previous, card)) continue;
+            if (isStaleCardUpdate(previous, card) || (fromPage && previous?.cardSeq === card.cardSeq)) continue;
+            if (!fromPage) pages.changed(card.id, card.machine?.nodeId);
             cards.set(key, card);
             rememberRemoteMachine(wire, card.machine);
             accepted.push(card);
@@ -812,6 +851,10 @@ export function subscribeGoat2Shell(
             if (closed) return;
             const out: Array<OrchestrationV2ShellStreamItem> = [];
 
+            if (signal.source === "page-end") {
+              Deferred.doneUnsafe(signal.done, Effect.void);
+              return;
+            }
             if (signal.source === "timeout") {
               timedOut = true;
             } else if (signal.source === "projects-refused") {
@@ -890,7 +933,22 @@ export function subscribeGoat2Shell(
               }
             } else if ("frame" in signal) {
               const f = signal.frame;
+              if (f.type === "card_page") {
+                if (includeRemote || !f.nodeId) {
+                  const wasPartial = pages.partial;
+                  pages.receive(f);
+                  // A drop before caught_up must invalidate memory as well as
+                  // disk, without flushing the live batch early.
+                  if (!wasPartial && pages.partial) {
+                    const prior = cursorStore.get(envId);
+                    if (prior) cursorStore.set(envId, { ...prior, cursor: null });
+                    persistCursorIfChanged();
+                  }
+                }
+                return;
+              }
               if (f.type === "cards_reset") {
+                if (includeRemote || !f.machine) pages.reset(f.machine?.nodeId);
                 if (f.machine) {
                   if (!includeRemote) return;
                   const resetNodeId = f.machine.nodeId;
@@ -949,6 +1007,7 @@ export function subscribeGoat2Shell(
                 applyGoat2BotRemoved(wire, f.botId);
                 return;
               } else if (f.type === "cards_caught_up") {
+                pages.caughtUp();
                 markGoat2BotsSnapshotReady(wire);
                 const cursor = applyCardCursorCaughtUp(lastCursor, f.cursor, f.delta);
                 if (live) {
@@ -977,6 +1036,7 @@ export function subscribeGoat2Shell(
                 }
               } else if (f.type === "card_removed") {
                 if (!includeRemote && f.machine) return;
+                pages.changed(f.threadId, f.machine?.nodeId);
                 const key = cardStoreKey(f.threadId, f.machine);
                 const previous = cards.get(key);
                 if (!previous) return;
@@ -1062,7 +1122,8 @@ export const registerGoat2Methods = () => ({
   [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (wire: Wire, input: unknown) =>
     subscribeGoat2Shell(wire, input as OrchestrationV2SubscribeShellInput, { includeRemote: true }),
   [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (wire: Wire, input: unknown) =>
-    subscribeGoat2Thread(wire, input as OrchestrationV2SubscribeThreadInput),
+    withProjectSelection(wire, (input as OrchestrationV2SubscribeThreadInput).threadId,
+      subscribeGoat2Thread(wire, input as OrchestrationV2SubscribeThreadInput)),
   [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (wire: Wire, input: unknown) =>
     getGoat2ThreadProjection(wire, input as OrchestrationV2GetThreadProjectionInput),
   [GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD]: (wire: Wire, input: unknown) =>

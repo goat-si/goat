@@ -88,3 +88,4 @@ export {
   type InboxPartial,
   type InboxSnapshotStep,
 } from "../inboxSnapshot.ts";
+export { ProjectCardPager, type ProjectPageState, type ProjectPageAnswer } from "../projectPages.ts";

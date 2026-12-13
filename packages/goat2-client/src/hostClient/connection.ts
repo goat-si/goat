@@ -7,9 +7,66 @@ import type { HostAccessRefusal, HostConnectionState } from "../connectionLifecy
 import { type HostSnapshot, NO_STORAGE_CLEANUP, REMOTE_MACHINE_UNAVAILABLE } from "../clientSharedTypes.ts";
 import { HostClientForge } from "./forge.ts";
 
+import { ProjectCardPager } from "../projectPages.ts";
+import { ProjectReads } from "./projectReads.ts";
+import { cardFrameStep } from "../frameRouter.ts";
+import { threadKey, threadKeyParts } from "../threadIdentity.ts";
+
 const lost = () => new Error(LOST_BEFORE_ANSWER);
 
 export abstract class HostClientConnection extends HostClientForge {
+  protected readonly pageReads = new ProjectReads(
+    frame => this.send(frame), this.platform.timers, () => `project-page-${++this.subCounter}`,
+  );
+  protected readonly pageAnswers: Extract<HostFrame, { type: "card_page" }>[] = [];
+  readonly projectPages = new ProjectCardPager(
+    request => this.pageReads.request(request, this.commandTimeoutMs),
+    (cards, request) => {
+      const subId = this.snapshot.state.cardsSubId;
+      if (!subId) return;
+      for (const card of cards) {
+        const current = this.cardDraft?.cards ?? this.snapshot.state.cards;
+        const key = threadKey(card.id, card.machine);
+        if (request.kind === "next") this.transientPageCards.delete(key);
+        else if (!current[key]) this.transientPageCards.add(key);
+        if (current[key] && current[key].cardSeq >= card.cardSeq) continue;
+        const step = cardFrameStep({ type: "card_changed", card, subId }, current, null);
+        if (step) this.writeCard(step.key, step.card);
+      }
+      this.publishCards();
+      this.subscribeViewsWaitingForTheirMachine();
+    },
+  );
+
+  override async searchThreads(...args: Parameters<HostClientForge["searchThreads"]>) {
+    const result = await super.searchThreads(...args);
+    if (result.ok && this.projectPages.partial && !args[1]?.aborted) {
+      // Resolve message-only and title hits before UI project filtering and ranking.
+      const keys = result.value.matches.map(hit => threadKey(hit.threadId, hit.host ? { nodeId: hit.host } : null));
+      if (!await this.lookupProjectCards(keys)) throw new Error("Could not load matching thread cards");
+    }
+    return result;
+  }
+
+  async lookupProjectCards(keys: readonly string[]): Promise<boolean> {
+    const groups = new Map<string | undefined, string[]>();
+    const cards = this.cardDraft?.cards ?? this.snapshot.state.cards;
+    for (const key of keys) {
+      if (cards[key]) continue;
+      const remote = threadKeyParts(key);
+      const ids = groups.get(remote?.nodeId) ?? [];
+      ids.push(remote?.threadId ?? key);
+      groups.set(remote?.nodeId, ids);
+    }
+    return (await Promise.all([...groups].map(([node, ids]) => this.projectPages.lookup(ids, node)))).every(Boolean);
+  }
+
+  override close() {
+    this.pageReads.cancel(false);
+    this.projectPages.disconnect();
+    super.close();
+  }
+
   /** Resets reconnect backoff and triggers an immediate reconnect attempt (H-41). */
   reconnectNow(): void {
     if (this.intentionallyClosed) return;
@@ -24,6 +81,10 @@ export abstract class HostClientConnection extends HostClientForge {
     this.discardStreamDrafts();
     this.fullSync = null;
     this.closedThreads = [];
+    this.pageReads.cancel(false);
+    this.pageAnswers.length = 0;
+    this.projectPages.reset();
+    this.transientPageCards.clear();
     this.cache?.setRefusal?.(reason);
     this.cache?.clear?.();
     this.set({ state: emptyState(), fromCache: false, accessRefused: reason });
@@ -60,11 +121,13 @@ export abstract class HostClientConnection extends HostClientForge {
     const threads = freshThreadSubscriptions(this.snapshot.state.threads, this.watched.keys(), (id) => emptyThread(id, null), () => `thread-${++this.subCounter}`);
     const state = { ...this.snapshot.state, cardsSubId, cardsCaughtUp: false, threads };
     this.setState(state);
-    const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache, state.cardCursor);
+    const { after, fullSync } = startCardsSubscription(cardsSubId, this.snapshot.fromCache || this.projectPages.partial, state.cardCursor);
     this.fullSync = fullSync;
     // includeRemote (R-D): remote machines' cards too; a machine-scoped cards_reset then resets that machine only
     // (store.ts). A host without remote cards ignores it and serves local cards.
-    this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true });
+    this.send({ type: "subscribe_cards", subId: cardsSubId, after, includeRemote: true,
+      ...(after === null ? { projectPage: { kind: "initial" as const } } : {}),
+    });
     const resubscribed = reviseThreadViews(threads, (t) => (this.watched.has(t.threadId) && t.subId ? this.subscribeThreadView(t) : t));
     if (resubscribed) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, ...resubscribed } });
     this.resubscribingThreads = false;
@@ -95,6 +158,9 @@ export abstract class HostClientConnection extends HostClientForge {
   }
 
   private resetAfterClose() {
+    this.pageReads.cancel(false);
+    this.pageAnswers.length = 0;
+    this.projectPages.disconnect();
     this.remoteThreadRecovery.clear();
     this.cleanupSubId = null;
     this.resetCleanupRuns();

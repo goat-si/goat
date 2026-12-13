@@ -1,4 +1,4 @@
-import { encodeRemoteMachineThreadId, rememberRemoteMachine } from "./remoteThreadIdentity.ts";
+import { encodeRemoteMachineThreadId, rememberRemoteMachine, wireThread } from "./remoteThreadIdentity.ts";
 import {
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
@@ -9,8 +9,9 @@ import {
   type OrchestrationV2SearchThreadsInput,
   type OrchestrationV2SearchThreadsResult,
 } from "@goat2/contracts";
-import type { ThreadSearchHit } from "@goat2/contracts-rs";
-import * as Effect from "effect/Effect";
+import { ProjectCardPager, type ProjectPageAnswer } from "@goat2/client";
+import type { HostFrame, ProjectCardRequest, ThreadCard, ThreadSearchHit } from "@goat2/contracts-rs";
+import { Deferred, Effect, Stream } from "effect";
 import { folderProjectIdOf, isGoat2FolderProjectId, remoteFolderProjectIdOf } from "./shellProjection.ts";
 import { getGoat2RecordedCard, getGoat2ThreadCwd } from "./threadRegistry.ts";
 import {
@@ -83,6 +84,13 @@ export function searchGoat2Threads(
       ...(!hasFolderScope && input.limit !== undefined ? { limit: input.limit } : {}),
     })
     .pipe(
+      Effect.tap(value => value?.searchThreads?.matches.length
+        ? hydrateProjectHits(wire, value.searchThreads.matches).pipe(
+            Effect.flatMap(ok => ok ? Effect.void : Effect.fail(
+              new OrchestrationSearchThreadsError({ message: "Failed to load matching thread cards" }),
+            )),
+          )
+        : Effect.void),
       Effect.flatMap((value) => {
         const result = value?.searchThreads;
         if (!result) {
@@ -135,3 +143,186 @@ export const registerGoat2SearchMethods = () => ({
   [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (wire: Wire, input: unknown) =>
     searchGoat2Threads(wire, input as OrchestrationV2SearchThreadsInput),
 });
+
+// The mobile UI retains a pager by environment. A wire may service it only
+// between this shell's card_page + cards_caught_up and its finalizer.
+type Answer = Extract<HostFrame, { type: "card_page" }>;
+type Connection = {
+  load: (request: ProjectCardRequest) => Promise<ProjectPageAnswer>;
+  accept: (cards: readonly ThreadCard[]) => void;
+  close: () => void;
+  selected: (id: string) => void;
+  hydrate: (hits: readonly ThreadSearchHit[]) => Effect.Effect<boolean>;
+};
+
+class ProjectPages {
+  current?: Connection;
+  readonly pager = new ProjectCardPager(
+    request => this.current?.load(request) ?? Promise.reject(new Error("Shell disconnected")),
+    cards => this.current?.accept(cards),
+  );
+}
+
+const environments = new Map<string, ProjectPages>();
+const connections = new WeakMap<Wire, Connection>();
+const selected = new WeakMap<Wire, Map<string, number>>();
+
+function pagesFor(environmentId: string) {
+  let pages = environments.get(environmentId);
+  if (!pages) {
+    pages = new ProjectPages();
+    environments.set(environmentId, pages);
+  }
+  return pages;
+}
+
+export function projectCardPagerFor(environmentId: string): ProjectCardPager {
+  return pagesFor(environmentId).pager;
+}
+
+// wire.subscribe owns a fresh subId and sends unsubscribe on stream release,
+// including interruption, host errors and a terminal frame in the same batch.
+function readPage(wire: Wire, projectPage: ProjectCardRequest, includeRemote: boolean) {
+  return wire.subscribe({ type: "subscribe_cards", after: null, includeRemote, projectPage }).pipe(
+    Stream.takeUntil(frame => frame.type !== "card_changed" && frame.type !== "cards_changed"),
+    Stream.runCollect,
+    Effect.flatMap(frames => {
+      const terminal = frames.at(-1);
+      if (terminal?.type !== "card_page") return Effect.fail(new Error("Expected terminal card_page"));
+      const cards: ThreadCard[] = [];
+      for (const frame of frames) {
+        if (frame.type === "card_changed") cards.push(frame.card);
+        else if (frame.type === "cards_changed") cards.push(...frame.cards);
+      }
+      return Effect.succeed({ cards, pages: terminal.pages });
+    }),
+    Effect.timeout("15 seconds"),
+  );
+}
+
+export function bindProjectPages(
+  environmentId: string,
+  wire: Wire,
+  includeRemote: boolean,
+  run: typeof Effect.runPromise,
+  drainLive: Effect.Effect<void>,
+  accept: Connection["accept"],
+) {
+  const scope = pagesFor(environmentId);
+  scope.current?.close();
+  const { pager } = scope;
+  pager.reset();
+  let controller = new AbortController();
+  let ready = Deferred.makeUnsafe<void>();
+  let partial = false;
+  const pending: Answer[] = [];
+  const cancel = () => {
+    controller.abort();
+    controller = new AbortController();
+  };
+  const connection: Connection = {
+    load(request) {
+      if (!pager.supported || (!includeRemote && "nodeId" in request && request.nodeId !== undefined)) {
+        return Promise.reject(new Error("Project paging unavailable"));
+      }
+      return run(readPage(wire, request, includeRemote).pipe(Effect.tap(() => drainLive)), { signal: controller.signal });
+    },
+    accept,
+    selected(id) {
+      if (!pager.supported || !pager.partial) return;
+      const { threadId, machine } = wireThread(id, wire);
+      if (!getGoat2RecordedCard(wire, threadId, machine?.nodeId)) {
+        void pager.lookup([threadId], machine?.nodeId);
+      }
+    },
+    hydrate(hits) {
+      return Deferred.await(ready).pipe(Effect.flatMap(() => {
+        if (scope.current !== connection) return Effect.succeed(false);
+        if (!pager.supported || !pager.partial) return Effect.succeed(true);
+        const groups = new Map<string | undefined, string[]>();
+        for (const hit of hits) {
+          const node = hit.host || undefined;
+          if ((!includeRemote && node) || getGoat2RecordedCard(wire, hit.threadId, node)) continue;
+          const ids = groups.get(node) ?? [];
+          ids.push(hit.threadId);
+          groups.set(node, ids);
+        }
+        return Effect.forEach([...groups], ([node, ids]) =>
+          Effect.promise(() => scope.current === connection ? pager.lookup(ids, node) : Promise.resolve(false)))
+          .pipe(Effect.map(results => results.every(Boolean)));
+      }));
+    },
+    close() {
+      if (scope.current !== connection) return;
+      delete scope.current;
+      connections.delete(wire);
+      Deferred.doneUnsafe(ready, Effect.void);
+      controller.abort();
+      pager.disconnect();
+    },
+  };
+  scope.current = connection;
+  connections.set(wire, connection);
+  return {
+    close: connection.close,
+    get partial() { return partial; },
+    get current() { return scope.current === connection; },
+    changed(id: string, nodeId?: string) {
+      if (scope.current === connection) pager.changed(id, nodeId);
+    },
+    receive(frame: Answer) {
+      if (scope.current !== connection) return;
+      pending.push(frame);
+      // Keep a partial boot cursorless even after the last browse page. Search
+      // and selection may have populated unrelated rows in the same card map.
+      partial ||= frame.pages.some(page => page.remaining > 0);
+    },
+    reset(nodeId?: string) {
+      if (scope.current !== connection) return;
+      cancel();
+      if (nodeId === undefined) {
+        pending.length = 0;
+        partial = false;
+        Deferred.doneUnsafe(ready, Effect.void);
+        ready = Deferred.makeUnsafe<void>();
+      }
+      pager.reset(nodeId);
+    },
+    caughtUp() {
+      if (scope.current !== connection) return;
+      if (pending.length) {
+        cancel();
+        for (const frame of pending.splice(0)) pager.replace(frame.pages, frame.nodeId, "settled");
+        for (const id of selected.get(wire)?.keys() ?? []) connection.selected(id);
+      } else if (!pager.supported) {
+        // A legacy peer ignored the opt-in. Never probe it with a one-shot:
+        // that would start another unbounded live subscription.
+        pager.reset();
+      }
+      Deferred.doneUnsafe(ready, Effect.void);
+    },
+  };
+}
+
+function hydrateProjectHits(wire: Wire, hits: readonly ThreadSearchHit[]) {
+  return connections.get(wire)?.hydrate(hits) ?? Effect.succeed(true);
+}
+
+// A restored detail route can subscribe before the shell or after catch-up.
+// Keep it in the lookup set only while its thread stream is actually mounted.
+export function withProjectSelection<A, E>(wire: Wire, id: string, stream: Stream.Stream<A, E>) {
+  return Stream.unwrap(Effect.acquireRelease(
+    Effect.sync(() => {
+      const ids = selected.get(wire) ?? new Map<string, number>();
+      selected.set(wire, ids);
+      ids.set(id, (ids.get(id) ?? 0) + 1);
+      connections.get(wire)?.selected(id);
+      return ids;
+    }),
+    ids => Effect.sync(() => {
+      const count = ids.get(id) ?? 0;
+      if (count <= 1) ids.delete(id);
+      else ids.set(id, count - 1);
+    }),
+  ).pipe(Effect.as(stream)));
+}

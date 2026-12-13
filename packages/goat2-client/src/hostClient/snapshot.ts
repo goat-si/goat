@@ -13,6 +13,7 @@ import { HostClientState } from "./state.ts";
 type Timer = HostTimer;
 
 export abstract class HostClientSnapshot extends HostClientState {
+  protected readonly transientPageCards = new Set<string>();
   /** The card watchers and their shared clock (cardWakeAt) as @goat2/client's card watch helpers read them. */
   private readonly cardClock: CardWatchClock<Timer> = ((client: HostClientSnapshot) => ({
     get watchers() { return client.cardWatchers; },
@@ -302,6 +303,9 @@ export abstract class HostClientSnapshot extends HostClientState {
     const { payload, sharesCards } = buildSnapshotCachePayload(this.snapshot.state, limits);
     // The published map itself goes to the cache: a later card must copy it first.
     if (sharesCards) this.cardsShared = true;
+    if (this.transientPageCards.size) {
+      payload.cards = Object.fromEntries(Object.entries(payload.cards).filter(([id]) => !this.transientPageCards.has(id)));
+    }
     this.cache.save(payload);
   }
 }

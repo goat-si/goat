@@ -20,6 +20,11 @@ export abstract class HostClientFrames extends HostClientConnection {
   protected onFrame(frame: HostFrame) {
     // A refused device takes nothing from that host until it is accepted again (a late frame of the old socket).
     if (this.snapshot.accessRefused) return;
+    if (this.pageReads.receive(frame)) return;
+    if (frame.type === "card_page") {
+      if (frame.subId === this.snapshot.state.cardsSubId) this.pageAnswers.push(frame);
+      return;
+    }
     if (frame.type === "browser_tab_owner" || frame.type === "browser_tab_owners_caught_up") {
       const step = foldBrowserOwnerFrame(this.browserOwners, this.browserOwnersReady, frame, this.snapshot.state.threads[frame.threadId]?.subId);
       if (step === "clear") this.clearBrowserOwners(frame.threadId);
@@ -80,6 +85,9 @@ export abstract class HostClientFrames extends HostClientConnection {
       const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync.cards : null;
       const step = cardFrameStep(frame, this.cardDraft?.cards ?? this.snapshot.state.cards, full);
       if (!step) return;
+      this.projectPages.changed(frame.type === "card_removed" ? frame.threadId : frame.card.id,
+        frame.type === "card_removed" ? frame.machine?.nodeId : frame.card.machine?.nodeId);
+      this.transientPageCards.delete(step.key);
       if (step.forgetUnfenced) this.replayKnownUnfenced.delete(step.key);
       this.writeCard(step.key, step.card);
       return;
@@ -485,11 +493,21 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
+      this.pageReads.cancel(true);
+      this.projectPages.reset(frame.machine?.nodeId);
+      if (!frame.machine) this.pageAnswers.length = 0;
       this.platform.recordCardsReset((this.snapshot.state.cardsResets ?? 0) + 1, frame.machine?.nodeId ?? null);
       this.platform.perfHook()?.("cards_reset");
       if (!frame.machine && !this.snapshot.fromCache) this.rememberUnfencedWatched(this.snapshot.state.cards);
       // Only a full reset replaces the cached view; a machine's reset leaves the local cards as they are.
       if (this.snapshot.fromCache && !frame.machine) this.set({ fromCache: false });
+    }
+    if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
+      if (this.fullSync) {
+        this.transientPageCards.clear();
+        if (!this.pageAnswers.length) this.projectPages.reset();
+      }
+      for (const reply of this.pageAnswers.splice(0)) this.projectPages.replace(reply.pages, reply.nodeId);
     }
     if (this.applyFullSync(frame)) return;
     if (frame.type === "thread_caught_up" && this.retryUnderNewReplayRule(frame)) return;
@@ -511,6 +529,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (frame.type === "thread_caught_up") this.saveCache();
     if (frame.type === "cards_caught_up" && frame.subId === this.snapshot.state.cardsSubId) {
+      if (this.projectPages.partial && this.watched.size) void this.lookupProjectCards([...this.watched.keys()]);
       this.replayKnownUnfenced.clear();
       this.set({ fromCache: false });
       const perf = this.platform.perfHook();

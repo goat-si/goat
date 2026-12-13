@@ -91,6 +91,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   bot_work_changed: true,
   proactive_changed: true,
   card_changed: true,
+  card_page: true,
   card_removed: true,
   cards_caught_up: true,
   cards_changed: true,
