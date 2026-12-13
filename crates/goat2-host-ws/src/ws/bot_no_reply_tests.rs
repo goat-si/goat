@@ -261,34 +261,38 @@ async fn bot_thread_emits_genuine_short_prefix_reply_on_text_done_and_isolates_c
 #[tokio::test]
 async fn worker_and_user_threads_never_hold_no_reply_streams() {
     let (_dir, host, url) = setup().await;
-    let worker_id = ThreadId::from("worker-nr");
-    host.store
-        .create(&worker_id, created_kind(ThreadKind::Worker, Some("main")))
-        .unwrap();
-    host.ended_streams.lock().unwrap().insert(1);
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_thread","subId":"s","threadId":"worker-nr"}),
-    )
-    .await;
-    read_until_slow(&mut ws, |v| v["type"] == "thread_caught_up").await;
-    next_marker_line(&host, &worker_id, &mut ws, "live-start").await;
+    for (tid, kind, bot_id, item, stream) in [
+        ("worker-nr", ThreadKind::Worker, Some("main"), "w1", 50u64),
+        ("user-nr", ThreadKind::User, None, "u1", 51u64),
+    ] {
+        let thread_id = ThreadId::from(tid);
+        host.store
+            .create(&thread_id, created_kind(kind, bot_id))
+            .unwrap();
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":tid}),
+        )
+        .await;
+        read_until_slow(&mut ws, |v| v["type"] == "thread_caught_up").await;
+        next_marker_line(&host, &thread_id, &mut ws, "live-start").await;
 
-    host.lines
-        .send(ThreadLive::Text {
-            item_id: ItemId::from("w1"),
-            stream: 50,
-            offset: 0,
-            stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
-            text: "NO_REPLY".into(),
-        })
-        .unwrap();
-    let frames = next_marker_line(&host, &worker_id, &mut ws, "live-end").await;
-    let appends: Vec<&Value> = frames
-        .iter()
-        .filter(|v| v["type"] == "text_append")
-        .collect();
-    assert_eq!(appends.len(), 1, "{appends:?}");
-    assert_eq!(appends[0]["text"], "NO_REPLY");
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from(item),
+                stream,
+                offset: 0,
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                text: "NO_REPLY".into(),
+            })
+            .unwrap();
+        let frames = next_marker_line(&host, &thread_id, &mut ws, "live-end").await;
+        let appends: Vec<&Value> = frames
+            .iter()
+            .filter(|v| v["type"] == "text_append")
+            .collect();
+        assert_eq!(appends.len(), 1, "{tid}: {appends:?}");
+        assert_eq!(appends[0]["text"], "NO_REPLY", "{tid}");
+    }
 }

@@ -1114,21 +1114,37 @@ export function subscribeGoat2Thread(
           if (!streamCache.isInitialized()) {
             syncProjectionCache(projectThread(state));
           }
+          const isHeldBotStream = (id: string): boolean => {
+            if (!botThread) return false;
+            const runningItem = state.running[id];
+            if (runningItem !== undefined) {
+              return (
+                isKnownTurnItem(runningItem) &&
+                runningItem.type === "assistant_message" &&
+                couldBeBotNoReplyPlaceholderPrefix(state.streaming[id] ?? runningItem.text)
+              );
+            }
+            const kind = state.streamKinds[id] ?? "assistant_text";
+            const text = state.streaming[id];
+            return kind === "assistant_text" && text !== undefined && couldBeBotNoReplyPlaceholderPrefix(text);
+          };
           if (botThread) {
             for (const id of [...dirtySet]) {
-              const kind = state.streamKinds[id] ?? "assistant_text";
-              const text = state.streaming[id];
-              if (kind === "assistant_text" && text !== undefined && couldBeBotNoReplyPlaceholderPrefix(text)) {
-                dirtySet.delete(id);
-              }
+              if (isHeldBotStream(id)) dirtySet.delete(id);
             }
           }
           if (dirtySet.size === 0) {
             saveCursor();
             return;
           }
-          for (const entry of streamCache.flushDirty(state, dirtySet)) {
-            if (entry.item.type === "assistant_message" && hidesBotAssistantText(entry.item.runId)) continue;
+          for (const entry of streamCache.flushDirty(state, dirtySet, isHeldBotStream)) {
+            if (
+              entry.item.type === "assistant_message" &&
+              (hidesBotAssistantText(entry.item.runId) ||
+                (botThread && couldBeBotNoReplyPlaceholderPrefix(entry.item.text)))
+            ) {
+              continue;
+            }
             emitDirectItemEvents(streamCache.getThreadId(), entry.item, entry.message);
           }
           saveCursor();

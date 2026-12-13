@@ -815,15 +815,30 @@ async fn streamed_no_reply_placeholder_never_starts_slack_stream_and_diverged_pr
     let root = "1700000800.000100";
     let thread = ask_bot(&h, &rt, lease_seq, "EvStreamNoReply", root).await;
 
-    // Chunked NO_REPLY must not open a Slack stream before diverging or finishing.
+    // Chunked NO_REPLY must not open a Slack stream even after Slack's 400ms coalesce window fires.
     let no_reply_item = ItemId::new("item-nr-1");
     say(&h, &thread, &no_reply_item, "NO").await;
     say(&h, &thread, &no_reply_item, "_REPLY").await;
+    // discipline-allow: test-fixed-sleep wait past Slack's 400ms COALESCE timer to prove no slack/stream_start fires while held
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    assert!(
+        h.calls("slack/stream_start").is_empty(),
+        "held NO_REPLY must not start a Slack stream after coalesce tick: {:?}",
+        h.calls("slack/stream_start")
+    );
     h.host.stream_done(&thread, &no_reply_item);
 
-    // Diverging prefix on the next item opens a Slack stream with the full buffered text.
+    // Diverging prefix on the next item stays held across a coalesce tick, then opens a Slack
+    // stream with the full buffered text once it diverges.
     let real_item = ItemId::new("item-nr-2");
     say(&h, &thread, &real_item, "NO").await;
+    // discipline-allow: test-fixed-sleep wait past Slack's 400ms COALESCE timer to prove held prefix does not start a stream
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    assert!(
+        h.calls("slack/stream_start").is_empty(),
+        "held prefix 'NO' must not start a Slack stream before divergence: {:?}",
+        h.calls("slack/stream_start")
+    );
     say(&h, &thread, &real_item, "_PROBLEM, checking.").await;
     let start = wait_for(|| h.calls("slack/stream_start").into_iter().next()).await;
     assert_eq!(start["markdownText"], "NO_PROBLEM, checking.");
