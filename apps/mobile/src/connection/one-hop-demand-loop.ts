@@ -17,13 +17,16 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { mobileSocketGovernor } from "./governor-instance";
 import type { HubCandidate } from "./hubFailover";
 import {
+  MOBILE_RESUME_SETTLE_MS,
   NATIVE_BACKGROUND_MARK_TOLERANCE_MS,
+  isLateAfterSuspension,
   type MobileSocketGovernor,
   type MobileSocketRole,
 } from "./mobile-socket-governor";
 import type { MobileOneHopDemand, MobilePeerRef } from "./one-hop-demand";
 
 export const MOBILE_BACKGROUND_PEER_RELEASE_MS = 10_000;
+export { MOBILE_RESUME_SETTLE_MS };
 
 export interface MobileDemandState {
   homeEnvironmentId: EnvironmentId | null;
@@ -243,6 +246,19 @@ export function runMobileOneHopDemand(
       const peer = demand.activePeer();
       if (peer !== null) demand.releasePeer(peer);
     };
+    const onBackgroundTimer = () => {
+      backgroundTimer = null;
+      const nowMs = now();
+      if (isLateAfterSuspension(backgroundReleaseAtMs, nowMs)) {
+        // JS was suspended past the deadline, so this run is the return to the foreground (iOS restarts timers
+        // before it reports "active"). Releasing now would drop the machine on screen and redial it a moment
+        // later; wait for the "active" event, which cancels this, and release only if the app stays away.
+        backgroundReleaseAtMs = nowMs + MOBILE_RESUME_SETTLE_MS;
+        backgroundTimer = setTimeout(onBackgroundTimer, MOBILE_RESUME_SETTLE_MS);
+        return;
+      }
+      releaseInBackground();
+    };
     const subscribeBackground = options.subscribeBackground;
     if (subscribeBackground !== undefined) {
       yield* Effect.acquireRelease(
@@ -254,7 +270,7 @@ export function runMobileOneHopDemand(
             return;
           }
           backgroundReleaseAtMs = now() + MOBILE_BACKGROUND_PEER_RELEASE_MS;
-          backgroundTimer = setTimeout(releaseInBackground, MOBILE_BACKGROUND_PEER_RELEASE_MS);
+          backgroundTimer = setTimeout(onBackgroundTimer, MOBILE_BACKGROUND_PEER_RELEASE_MS);
         })),
         (unsubscribe) => Effect.sync(() => {
           if (backgroundTimer !== null) clearTimeout(backgroundTimer);

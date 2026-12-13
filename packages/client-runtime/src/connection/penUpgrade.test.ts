@@ -195,7 +195,9 @@ describe("Pen upgrade probe", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect("a direct session counts as a LAN route: its silent socket is given up after 3 s, not 15 s", () =>
+  // ResumeFreeze-L2: a wake caps the old socket's silence at RESUME_SILENT_CUTOVER_MS on every path. A relay socket
+  // used to keep its 15 s budget here, which left a dead resumed socket on screen for 15 s when the replacement failed.
+  it.effect("a silent socket on a wake is given up within the cutover on direct and relay paths, not after 15 s", () =>
     Effect.gen(function* () {
       const run = (path: "direct" | "relay") =>
         Effect.gen(function* () {
@@ -210,7 +212,7 @@ describe("Pen upgrade probe", () => {
           return (yield* SubscriptionRef.get(h.supervisor.state)).generation;
         });
       expect(yield* run("direct")).toBeGreaterThan(1);
-      expect(yield* run("relay")).toBe(1);
+      expect(yield* run("relay")).toBeGreaterThan(1);
     }).pipe(Effect.provide(TestClock.layer())),
   );
 

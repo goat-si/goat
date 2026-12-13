@@ -50,6 +50,7 @@ import {
 import { entryHostFirstTargetStoreLayer } from "./one-hop-boot-order";
 import {
   MOBILE_BACKGROUND_PEER_RELEASE_MS,
+  MOBILE_RESUME_SETTLE_MS,
   releaseEvictedPeer,
   runMobileOneHopDemand,
   type MobileDemandState,
@@ -602,6 +603,71 @@ describe("mobile 1-hop connection demand (D6)", () => {
         vi.useRealTimers();
       })));
       expect(unsubscribed).toBe(true);
+    }),
+  );
+
+  // ResumeFreeze-L2: iOS suspends JS a few seconds into the background. On the return its timers restart before React
+  // Native reports "active", so the 10 s release timer fired late, at the moment of the return, and dropped the machine
+  // on screen: the registry disconnected it and redialed it from scratch a few ms later (the warm-resume freeze).
+  it.effect("a release timer that fires late after a suspension defers to the resume instead of dropping the viewed peer", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const governor = createMobileSocketGovernor();
+      const harness = yield* makeHarness({ targets: FIVE });
+      const demand = createMobileOneHopDemand({ ...manualTimers().options, readConfiguredHome: () => env(1) });
+      let change: (state: "background" | "active") => void = () => {};
+      let nowMs = 7_000_000;
+      const peerStates: Array<boolean> = [];
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.start;
+        yield* Effect.forkScoped(runMobileOneHopDemand(demand, {
+          governor,
+          now: () => nowMs,
+          subscribeBackground: (listener: (state: "background" | "active") => void) => {
+            change = listener;
+            return () => undefined;
+          },
+        }));
+        demand.setHome(env(1));
+        demand.setSurface({ routeEnvironmentId: env(5) });
+        yield* awaitPhase(registry, env(5), (state) => state.phase === "connected");
+        yield* Effect.forkScoped(
+          registry.stateChanges(env(5)).pipe(
+            Stream.runForEach((state) => Effect.sync(() => peerStates.push(state.desired))),
+            Effect.ignoreCause,
+          ),
+        );
+        yield* TestClock.adjust("1 second");
+        peerStates.length = 0;
+
+        // Backgrounded, suspended for a minute: the wall clock moves, the timer does not.
+        change("background");
+        nowMs += 60_000;
+        // The return: the overdue timer runs before the "active" event.
+        vi.advanceTimersByTime(MOBILE_BACKGROUND_PEER_RELEASE_MS);
+        expect(demand.activePeer()).not.toBeNull();
+        change("active");
+        yield* TestClock.adjust("1 second");
+        vi.advanceTimersByTime(60_000);
+        yield* TestClock.adjust("1 second");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1), env(5)]);
+        // The viewed machine never lost demand, so it was never torn down and redialed.
+        expect(peerStates.filter((desired) => !desired)).toEqual([]);
+
+        // A late timer while the app really stays in the background (an iOS background wake) still releases.
+        change("background");
+        nowMs += 60_000;
+        vi.advanceTimersByTime(MOBILE_BACKGROUND_PEER_RELEASE_MS);
+        expect(demand.activePeer()).not.toBeNull();
+        nowMs += MOBILE_RESUME_SETTLE_MS;
+        vi.advanceTimersByTime(MOBILE_RESUME_SETTLE_MS);
+        yield* TestClock.adjust("1 second");
+        expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);
+      }).pipe(Effect.provide(harness.registryLayer), Effect.scoped, Effect.ensuring(Effect.sync(() => {
+        governor.dispose();
+        vi.useRealTimers();
+      })));
     }),
   );
 

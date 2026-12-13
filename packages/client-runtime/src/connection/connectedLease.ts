@@ -30,6 +30,13 @@ const QUIET_RESUME_NANOS = BigInt(QUIET_RESUME_MS) * 1_000_000n;
  * in background never answers, and waiting for the keepalive ping would take tens of seconds.
  */
 export const RESUME_PROBE_GRACE_MS = 150;
+/**
+ * How long a resumed Pen socket may stay silent on a wake (a return to the foreground, a network change) before it
+ * counts as dead. iOS and Android kill sockets in suspension without a close event; a live socket answers its
+ * in-band probe within a round trip. Without this cap a race whose replacement dial failed waited out the route's
+ * whole probe budget (15 s on a relay path) before the lease ended and the supervisor redialed.
+ */
+export const RESUME_SILENT_CUTOVER_MS = 2_000;
 const REPLACEMENT_OPEN_TIMEOUT = "15 seconds";
 /**
  * The Pen upgrade probe. A live Pen session a relay carries dials one more session beside it, with the
@@ -158,6 +165,16 @@ export function makeConnectedLeaseMonitor<
     if (signal.reason !== "application-active-probe" && signal.reason !== "network-changed")
       return undefined;
     return route === "loopback" || route === "lan" ? "3 seconds" : "15 seconds";
+  };
+  /**
+   * A wake race (foreground return, network change) gives the old socket at most RESUME_SILENT_CUTOVER_MS: after a
+   * suspension it is usually dead, and a failed replacement must not leave the lease waiting out the route's probe
+   * budget. A replacement still dialing keeps racing; only the old socket's silence is capped.
+   */
+  const wakeRaceBudget = (timeout: Duration.Input | undefined): Duration.Input => {
+    const cutover = Duration.millis(RESUME_SILENT_CUTOVER_MS);
+    if (timeout === undefined) return cutover;
+    return Duration.min(Duration.fromInputUnsafe(timeout), cutover);
   };
   const checkReplacement = Effect.fn("EnvironmentSupervisor.checkReplacement")(function* (
     lease: ConnectionDriver.EnvironmentConnectionLease,
@@ -646,7 +663,7 @@ export function makeConnectedLeaseMonitor<
             probe = undefined;
           }
           yield* Ref.set(probeUnanswered, true);
-          race = yield* Effect.forkChild(resumeRace(lease, timeout ?? "15 seconds"));
+          race = yield* Effect.forkChild(resumeRace(lease, wakeRaceBudget(timeout)));
         }
         continue;
       }

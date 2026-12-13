@@ -33,6 +33,22 @@ export const DIRECT_SOCKET_BACKGROUND_CLOSE_MS = 30_000;
  * deadline this close counts as reached.
  */
 export const NATIVE_BACKGROUND_MARK_TOLERANCE_MS = 1_000;
+/**
+ * A background timer that runs this much after its deadline ran late because JS was suspended (iOS) or paused
+ * (Android). JS only runs again on a return to the foreground or a background wake, and on iOS the timers restart
+ * before React Native reports "active": such a timer is the return itself, not a background deadline.
+ */
+export const LATE_BACKGROUND_TIMER_MS = 2_000;
+/**
+ * How long a late background timer waits for the "active" event before it acts: an "active" event inside this window
+ * cancels it, a real background wake (no "active") still runs it.
+ */
+export const MOBILE_RESUME_SETTLE_MS = 3_000;
+
+/** True when a timer due at deadlineMs runs late enough that JS must have been suspended in between. */
+export function isLateAfterSuspension(deadlineMs: number, nowMs: number): boolean {
+  return nowMs - deadlineMs > LATE_BACKGROUND_TIMER_MS;
+}
 export const PEN_OVER_CAP_CLOSE_CODE = 4430;
 export const PEN_OVER_CAP_ERROR_CODE = "ERR_PEN_OVER_CAP";
 export const PEN_OVER_CAP_BACKOFF_MS = 60_000;
@@ -246,6 +262,16 @@ export function createMobileSocketGovernor(
       directCloseTimer = setTimeout(() => {
         directCloseTimer = null;
         if (directSlot === null || directSlot.socketId !== targetSocketId) return;
+        if (reason === "background") {
+          const nowMs = nowFn();
+          if (isLateAfterSuspension(directCloseDeadlineMs, nowMs)) {
+            // JS was suspended past the deadline: this run is the return (iOS restarts timers before "active").
+            // Wait for the "active" event, which re-arms the idle timer, and close only if the app stays away.
+            directCloseDeadlineMs = nowMs + MOBILE_RESUME_SETTLE_MS;
+            arm(MOBILE_RESUME_SETTLE_MS);
+            return;
+          }
+        }
         if (reason === "idle") {
           const remaining = directLastActivityAtMs + delayMs - nowFn();
           if (remaining > 0) {

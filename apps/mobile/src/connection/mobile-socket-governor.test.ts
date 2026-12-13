@@ -7,6 +7,7 @@ import {
   DIRECT_SOCKET_SWITCH_GRACE_MS,
   MAX_ACTIVE_MOBILE_SOCKETS,
   MAX_RACING_MOBILE_SOCKETS,
+  MOBILE_RESUME_SETTLE_MS,
   RECONNECT_HEALTHY_RESET_MS,
   createMobileSocketGovernor,
   fullJitterBackoffMs,
@@ -174,6 +175,41 @@ describe("MobileSocketGovernor", () => {
     expect(evicted).toEqual(["background"]);
     // The frozen JS timer firing later finds nothing left to close.
     vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
+    expect(closed).toEqual(["direct-m1"]);
+    gov.dispose();
+  });
+
+  // ResumeFreeze-L2: iOS restarts JS timers before it reports "active", so the 30 s background close used to run at the
+  // moment of the return and close the focused machine's Direct socket (and drop its focus) right as it came back.
+  it("a background close that runs late after a suspension waits for the return instead of closing the focused socket", () => {
+    let nowMs = 2_000_000;
+    const closed: Array<string> = [];
+    const gov = createMobileSocketGovernor({ now: () => nowMs });
+    gov.focusMachine({ nodeId: "m-1", name: "M1" });
+    gov.acquireSocket({
+      socketId: "direct-m1",
+      nodeId: "m-1",
+      role: "direct",
+      routeKind: "relay",
+      close: () => closed.push("direct-m1"),
+    });
+    gov.onAppStateChange("background");
+    // Suspended for two minutes: the wall clock moves, the timer does not.
+    nowMs += 120_000;
+    vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
+    expect(closed).toEqual([]);
+    gov.onAppStateChange("active");
+    vi.advanceTimersByTime(MOBILE_RESUME_SETTLE_MS);
+    expect(closed).toEqual([]);
+    expect(gov.getSnapshot().focusedNodeId).toBe("m-1");
+
+    // A late run while the app stays in the background (an iOS background wake) still closes after the settle window.
+    gov.onAppStateChange("background");
+    nowMs += 120_000;
+    vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
+    expect(closed).toEqual([]);
+    nowMs += MOBILE_RESUME_SETTLE_MS;
+    vi.advanceTimersByTime(MOBILE_RESUME_SETTLE_MS);
     expect(closed).toEqual(["direct-m1"]);
     gov.dispose();
   });
