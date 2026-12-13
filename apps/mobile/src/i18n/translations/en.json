@@ -3786,5 +3786,7 @@
   "138db1629c59a68a": "GOAT could not update its Labs settings when it started, so Labs features are off until the next start.",
   "b60ef0a6a84c7814": "Shows threads in the phone's own list view for smoother scrolling. Threads with content it cannot show yet keep the standard list.",
   "416aa9c2ac694d85": "Shows GOAT Bot chats in the phone's own list view. Chats with content it cannot show yet keep the standard list.",
-  "f06c85816552a6b0": "Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account."
+  "f06c85816552a6b0": "Opens a secure browser sign-in and returns you to GOAT when it finishes. New phones require 1-click approval on Desktop. QR pairing below always works without an account.",
+  "08edb0dc001ce135": "Stop {title}'s current turn",
+  "a7e42e3b7cd67a47": "Stopping {title}'s current turn"
 }

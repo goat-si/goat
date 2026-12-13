@@ -21,6 +21,9 @@ export interface HelperHelloMessage {
   readonly displayServer?: string;
   readonly version: string;
   readonly features: readonly string[];
+  readonly accessibility?: boolean;
+  readonly screenRecording?: boolean;
+  readonly inputMonitoring?: boolean;
 }
 
 export interface HelperGrantSnapshot {
@@ -104,6 +107,11 @@ export function parseHelperHello(line: string): HelperHelloMessage | null {
   const platform = typeof obj["platform"] === "string" ? sanitizeToken(obj["platform"], 32) : undefined;
   const displayServer =
     typeof obj["displayServer"] === "string" ? sanitizeToken(obj["displayServer"], 32) : undefined;
+  const accessibility = typeof obj["accessibility"] === "boolean" ? obj["accessibility"] : undefined;
+  const screenRecording =
+    typeof obj["screenRecording"] === "boolean" ? obj["screenRecording"] : undefined;
+  const inputMonitoring =
+    typeof obj["inputMonitoring"] === "boolean" ? obj["inputMonitoring"] : undefined;
   return {
     protocol: 1,
     pid,
@@ -112,6 +120,9 @@ export function parseHelperHello(line: string): HelperHelloMessage | null {
     ...(displayServer ? { displayServer } : {}),
     version,
     features,
+    ...(accessibility !== undefined ? { accessibility } : {}),
+    ...(screenRecording !== undefined ? { screenRecording } : {}),
+    ...(inputMonitoring !== undefined ? { inputMonitoring } : {}),
   };
 }
 

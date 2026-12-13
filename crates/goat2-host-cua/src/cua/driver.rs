@@ -315,6 +315,13 @@ pub struct HelperHello {
     pub pid: u32,
     pub bundle_id: String,
     pub features: Vec<String>,
+    /// The hello's `accessibility` preflight (`AXIsProcessTrusted`) read directly inside the
+    /// disclaimed helper bundle. None when the hello does not say (older helper).
+    pub accessibility: Option<bool>,
+    /// The hello's `screenRecording` preflight (`CGPreflightScreenCaptureAccess`) read directly
+    /// inside the disclaimed helper bundle after connecting to WindowServer. None when the hello
+    /// does not say (older helper).
+    pub screen_recording: Option<bool>,
     /// The hello's `inputMonitoring`: whether the helper process itself may listen to input, so
     /// it can install the tap that turns a person's physical Esc into an emergency stop while
     /// ignoring the Esc the driver synthesizes. None when the hello does not say (older helper).
@@ -336,6 +343,8 @@ impl HelperHello {
             pid: u32::try_from(value.get("pid")?.as_u64()?).ok()?,
             bundle_id: value.get("bundleId")?.as_str()?.to_owned(),
             features: super::helper::hello_features(&value),
+            accessibility: value.get("accessibility").and_then(Value::as_bool),
+            screen_recording: value.get("screenRecording").and_then(Value::as_bool),
             input_monitoring: value.get("inputMonitoring").and_then(Value::as_bool),
         })
     }

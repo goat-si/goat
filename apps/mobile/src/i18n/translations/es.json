@@ -3786,5 +3786,7 @@
   "138db1629c59a68a": "GOAT no pudo actualizar su configuración de Labs al iniciarse, así que las funciones de Labs están desactivadas hasta el próximo inicio.",
   "b60ef0a6a84c7814": "Muestra los hilos en la vista de lista propia del teléfono para desplazarse con más fluidez. Los hilos con contenido que aún no puede mostrar mantienen la lista estándar.",
   "416aa9c2ac694d85": "Muestra los chats de GOAT Bot en la vista de lista propia del teléfono. Los chats con contenido que aún no puede mostrar mantienen la lista estándar.",
-  "f06c85816552a6b0": "Abre un inicio de sesión seguro en el navegador y te devuelve a GOAT cuando termina. Los teléfonos nuevos requieren aprobación con 1 clic en Desktop. El emparejamiento por QR de abajo siempre funciona sin cuenta."
+  "f06c85816552a6b0": "Abre un inicio de sesión seguro en el navegador y te devuelve a GOAT cuando termina. Los teléfonos nuevos requieren aprobación con 1 clic en Desktop. El emparejamiento por QR de abajo siempre funciona sin cuenta.",
+  "08edb0dc001ce135": "Detener el turno actual de {title}",
+  "a7e42e3b7cd67a47": "Deteniendo el turno actual de {title}"
 }

@@ -1032,6 +1032,8 @@ func runService() -> Never {
       frameCaptureAvailable: frameCaptureAvailable,
       version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         ?? "",
+      accessibility: AXIsProcessTrusted(),
+      screenRecording: CGPreflightScreenCaptureAccess(),
       inputMonitoring: CGPreflightListenEventAccess()))
   // The host owns this process through stdin: EOF means the host is gone.
   Thread.detachNewThread {

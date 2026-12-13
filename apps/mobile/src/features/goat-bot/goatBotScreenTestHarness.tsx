@@ -50,6 +50,8 @@ const screenSession = vi.hoisted(() => ({
   threadId: null as string | null,
   // The shown conversation's thread shell (its running turn and the provider it runs on).
   chatShell: null as unknown,
+  // The shown conversation's derived activity run (for turnEnded).
+  chatActivityRun: null as unknown,
   // Where a message would go; undefined follows the conversation shown.
   sending: undefined as { environmentId: string; threadId: string } | null | undefined,
   // Whether the bot can take messages now; Home opens either way.
@@ -847,6 +849,7 @@ vi.mock("./useMobileGoatBotSession", () => ({
       historyEnvironmentId: screenSession.environmentId,
       threadId: screenSession.threadId,
       chatShell: screenSession.chatShell,
+      chatActivityRun: screenSession.chatActivityRun,
       sendEnvironmentId:
         screenSession.sending === undefined
           ? screenSession.environmentId

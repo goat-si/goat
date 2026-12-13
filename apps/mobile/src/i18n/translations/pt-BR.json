@@ -3786,5 +3786,7 @@
   "138db1629c59a68a": "O GOAT não conseguiu atualizar as configurações do Labs ao iniciar, então os recursos do Labs ficam desativados até a próxima inicialização.",
   "b60ef0a6a84c7814": "Mostra as threads na visualização de lista do próprio telefone para uma rolagem mais suave. Threads com conteúdo que ela ainda não consegue mostrar continuam na lista padrão.",
   "416aa9c2ac694d85": "Mostra os chats do GOAT Bot na visualização de lista do próprio telefone. Chats com conteúdo que ela ainda não consegue mostrar continuam na lista padrão.",
-  "f06c85816552a6b0": "Abre um login seguro no navegador e retorna você ao GOAT quando termina. Novos telefones exigem aprovação em 1 clique no Desktop. O pareamento por QR abaixo sempre funciona sem uma conta."
+  "f06c85816552a6b0": "Abre um login seguro no navegador e retorna você ao GOAT quando termina. Novos telefones exigem aprovação em 1 clique no Desktop. O pareamento por QR abaixo sempre funciona sem uma conta.",
+  "08edb0dc001ce135": "Parar o turno atual de {title}",
+  "a7e42e3b7cd67a47": "Parando o turno atual de {title}"
 }

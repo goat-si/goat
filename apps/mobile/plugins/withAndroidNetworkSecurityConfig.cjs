@@ -14,11 +14,11 @@ const NETWORK_SECURITY_CONFIG = `<?xml version="1.0" encoding="utf-8"?>
   </base-config>
   <domain-config cleartextTrafficPermitted="false">
     <domain includeSubdomains="true">trygoat.ai</domain>
-    <domain>158-180-76-7.sslip.io</domain>
-    <domain>goat2-pen-relay.pos090001.workers.dev</domain>
-    <domain>pen-relay.pos090001.workers.dev</domain>
-    <domain>api.axiom.co</domain>
-    <domain>u.expo.dev</domain>
+    <domain includeSubdomains="false">158-180-76-7.sslip.io</domain>
+    <domain includeSubdomains="false">goat2-pen-relay.pos090001.workers.dev</domain>
+    <domain includeSubdomains="false">pen-relay.pos090001.workers.dev</domain>
+    <domain includeSubdomains="false">api.axiom.co</domain>
+    <domain includeSubdomains="false">u.expo.dev</domain>
     <trust-anchors>
       <certificates src="system" />
     </trust-anchors>

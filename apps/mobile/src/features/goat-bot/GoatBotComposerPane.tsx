@@ -28,6 +28,7 @@ import {
   useGoatBotAnswering,
 } from "./GoatBotAnsweringChip";
 import { GoatBotComposer } from "./GoatBotComposer";
+import type { GoatBotComposerStopControl } from "./useGoatBotTurnStop";
 import { GoatBotAttachButton, goatBotAttachmentPaste } from "./GoatBotComposerAttachments";
 import { GoatBotComposerMenu } from "./GoatBotComposerMenu";
 import { composeTaggedBotMessage, type GoatBotTagTarget } from "./goatBotAtTag";
@@ -89,6 +90,7 @@ export interface GoatBotComposerPaneProps {
     taskId?: ChannelTaskId,
     questionId?: ChannelQuestionId,
   ) => boolean;
+  readonly turnStop?: GoatBotComposerStopControl | null | undefined;
   readonly onSent: () => void;
   readonly onClearUnread: () => void;
   readonly onClearSession?: (() => void) | undefined;
@@ -134,6 +136,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     onTagBotById,
     onSend,
     onAnswer,
+    turnStop,
     onSent,
     onClearUnread,
     onClearSession,
@@ -323,6 +326,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
       editable={editable}
       canSend={canSubmit}
       onSend={send}
+      turnStop={turnStop}
       modelMenu={modelMenu}
       onOpenModelSettings={openModelSettings}
       onClearSession={taskId === undefined && canSend ? onClearSession : undefined}
