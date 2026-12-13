@@ -270,6 +270,9 @@ pub struct Antigravity {
     /// True for added (non-default) Antigravity instances, which always use isolated profile
     /// credentials instead of sharing the system `agy` CLI login.
     pub extra_instance: bool,
+    /// Shared across `with_home` / `with_target` clones: session ids retired after an
+    /// unrecoverable thinking-signature corruption so the next turn opens `session/new`.
+    pub retired_sessions: super::antigravity_recovery::RetiredSessions,
 }
 
 impl std::fmt::Debug for Antigravity {
@@ -555,6 +558,7 @@ impl AcpFlavor for Antigravity {
             auth_resolver: self.auth_resolver.clone(),
             custom_binary: self.custom_binary,
             extra_instance: true,
+            retired_sessions: self.retired_sessions.clone(),
         })))
     }
     fn with_target(
@@ -581,6 +585,7 @@ impl AcpFlavor for Antigravity {
                 auth_resolver: self.auth_resolver.clone(),
                 custom_binary: self.custom_binary,
                 extra_instance: is_extra,
+                retired_sessions: self.retired_sessions.clone(),
             })));
         };
         let is_cli = launch.installation.harness_path.is_none();
@@ -641,6 +646,7 @@ impl AcpFlavor for Antigravity {
             auth_resolver: self.auth_resolver.clone(),
             custom_binary: self.custom_binary,
             extra_instance: is_extra,
+            retired_sessions: self.retired_sessions.clone(),
         })))
     }
     fn session_started(&self, setup: &SessionSetup, resumed: bool, agent_version: Option<&str>) {
@@ -941,7 +947,46 @@ impl AcpFlavor for Antigravity {
     /// alive long enough for the raised `AuthRequired` notice to stay open instead of being
     /// immediately closed by `drop_session`.
     fn restart_after_prompt_error(&self, error: &crate::flavor::PromptError) -> bool {
+        if let Some(plan) = super::antigravity_recovery::classify_prompt_error(error) {
+            return plan.restart_process;
+        }
         error.code == -32603 && !antigravity_auth::is_sign_in_required(error.code, &error.message)
+    }
+    fn format_prompt_error_override(
+        &self,
+        error: &crate::flavor::PromptError,
+        extra_secrets: &[String],
+    ) -> Option<String> {
+        super::antigravity_recovery::classify_prompt_error_with_secrets(error, extra_secrets)
+            .and_then(|plan| plan.user_message)
+    }
+    fn retire_session_after_prompt_error(&self, error: &crate::flavor::PromptError) -> bool {
+        super::antigravity_recovery::classify_prompt_error(error)
+            .is_some_and(|plan| plan.retire_session)
+    }
+    fn prompt_usage_limit(
+        &self,
+        error: &crate::flavor::PromptError,
+        extra_secrets: &[String],
+    ) -> Option<(String, Option<String>)> {
+        let plan =
+            super::antigravity_recovery::classify_prompt_error_with_secrets(error, extra_secrets)?;
+        match plan.failure {
+            super::antigravity_recovery::AntigravityMidTurnFailure::QuotaExhausted {
+                message,
+                ..
+            } => Some((
+                plan.user_message.unwrap_or(message),
+                plan.usage_limit_reset_at,
+            )),
+            _ => None,
+        }
+    }
+    fn retire_session(&self, session_id: &str) {
+        self.retired_sessions.retire(session_id);
+    }
+    fn is_session_retired(&self, session_id: &str) -> bool {
+        self.retired_sessions.is_retired(session_id)
     }
     fn is_prompt_auth_error(&self, error: &crate::flavor::PromptError) -> Option<String> {
         antigravity_auth::is_sign_in_required(error.code, &error.message)
@@ -1097,7 +1142,10 @@ impl AcpFlavor for Antigravity {
         antigravity_protocol::is_background_task_wake_notification(params)
     }
     fn stderr_line(&self, line: &str) -> StderrLine {
-        antigravity_auth::stderr_line(line)
+        match antigravity_auth::stderr_line(line) {
+            StderrLine::Ignore => super::antigravity_recovery::classify_stderr_line(line),
+            other => other,
+        }
     }
     fn permission_disposition(&self, policy: &RuntimePolicy, request: &Value) -> Disposition {
         antigravity_protocol::permission_disposition(policy, request)

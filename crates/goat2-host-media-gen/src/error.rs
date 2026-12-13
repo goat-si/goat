@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+use crate::circuit_breaker::ByokCircuitOpen;
+
 /// Structured error returned by the Layer 2 media generation engine.
 #[derive(Debug, Error)]
 pub enum MediaGenError {
@@ -30,6 +32,8 @@ pub enum MediaGenError {
     #[error("{0}")]
     Cancelled(String),
     #[error("{0}")]
+    CircuitOpen(Box<ByokCircuitOpen>),
+    #[error("{0}")]
     Provider(String),
     #[error("{0}")]
     Storage(String),
@@ -51,6 +55,7 @@ impl MediaGenError {
             Self::IdempotencyConflict(_) => "idempotency_conflict",
             Self::Timeout(_) => "upstream_timeout",
             Self::Cancelled(_) => "cancelled",
+            Self::CircuitOpen(_) => "circuit_open",
             Self::Provider(_) => "provider_error",
             Self::Storage(_) => "storage_error",
         }
@@ -58,7 +63,28 @@ impl MediaGenError {
 
     /// Whether retrying the same request later may succeed.
     pub fn retryable(&self) -> bool {
-        matches!(self, Self::Timeout(_) | Self::Provider(_))
+        matches!(
+            self,
+            Self::Timeout(_) | Self::Provider(_) | Self::CircuitOpen(_)
+        )
+    }
+
+    /// Whether an error returned by an upstream BYOK vendor call should count toward tripping the
+    /// provider's circuit breaker. Client/content errors (`InvalidRequest`, `SafetyBlocked`,
+    /// `SsrfBlocked`, `Cancelled`, `Storage`) never trip the breaker.
+    pub fn trips_byok_circuit(&self) -> bool {
+        matches!(
+            self,
+            Self::Provider(_) | Self::Timeout(_) | Self::QuotaExceeded(_) | Self::AuthMissing(_)
+        )
+    }
+
+    /// Optional retry-after delay in seconds for circuit-open fail-fast responses.
+    pub fn retry_after_secs(&self) -> Option<u64> {
+        match self {
+            Self::CircuitOpen(open) => Some(open.retry_after_secs_ceil()),
+            _ => None,
+        }
     }
 
     /// Sanitized message with all known secret patterns scrubbed.

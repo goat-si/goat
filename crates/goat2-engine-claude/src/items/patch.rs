@@ -679,6 +679,11 @@ pub(super) fn file_change_patch_and_counts(
     structured: Option<&Value>,
     is_error: bool,
 ) -> (Option<String>, Option<bool>, LineCounts) {
+    // Claude 2.1.346+ marks non-text files with `notText`: never synthesize a text diff or bogus
+    // line counts for binary/non-text file results.
+    if super::read_not_text_reason(structured).is_some() {
+        return (None, None, (None, None));
+    }
     let staged = structured
         .and_then(|result| result.get("staged"))
         .and_then(Value::as_bool)

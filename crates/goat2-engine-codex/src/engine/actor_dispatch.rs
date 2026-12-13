@@ -587,6 +587,7 @@ impl Actor {
             Some(&selection.model),
             effort.as_deref(),
         );
+        params.client_turn_id = settings.run_id.as_ref().map(|id| id.as_str().to_owned());
         params.cwd = Some(PathBuf::from(&self.cwd));
         params.approval_policy = Some(defaults.approval_policy);
         params.approvals_reviewer = Some(defaults.approvals_reviewer.to_string());

@@ -45,6 +45,28 @@ impl CodexEngineFactory {
         }
         !self.auth.confirm_sign_in(&self.options, target).await
     }
+
+    /// Start a typed [CodexSession] directly (used by callers invoking Codex-specific RPCs such as
+    /// `thread/metadata/list` without downcasting an `EngineHandle`).
+    pub async fn start_codex(
+        &self,
+        spec: SessionSpec,
+    ) -> Result<
+        (
+            CodexSession,
+            mpsc::UnboundedReceiver<EngineEvent>,
+            EngineRef,
+        ),
+        EngineError,
+    > {
+        super::start::start_codex_session(
+            self.options.clone(),
+            spec,
+            Arc::clone(&self.auth.rejected),
+            None,
+        )
+        .await
+    }
 }
 
 #[async_trait]

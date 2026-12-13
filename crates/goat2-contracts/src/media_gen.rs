@@ -398,6 +398,32 @@ pub struct MediaModelCapability {
     pub r2v_max_resolution: Option<String>,
 }
 
+/// Runtime circuit breaker state for a BYOK media provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaProviderCircuitState {
+    Closed,
+    Open,
+    HalfOpen,
+}
+
+/// Operator-visible circuit breaker health for a BYOK media provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaProviderCircuitStatus {
+    pub state: MediaProviderCircuitState,
+    pub failure_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<u64>")]
+    pub retry_after_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_error_summary: Option<String>,
+}
+
 /// Per-provider detection, Vault key presence, and user ON/OFF toggle state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -421,6 +447,10 @@ pub struct MediaProviderStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub route_detail: Option<String>,
+    /// Live circuit breaker state for BYOK providers when unhealthy, cooling down, or probing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub circuit: Option<MediaProviderCircuitStatus>,
 }
 
 /// Body of `PATCH /api/media-gen/providers/{provider}` toggling a provider ON or OFF.

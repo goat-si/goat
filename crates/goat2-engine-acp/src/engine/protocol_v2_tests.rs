@@ -1719,6 +1719,148 @@ async fn a_steer_written_between_steps_is_read_by_the_next_reply() {
     );
 }
 
+#[tokio::test]
+async fn a_completed_post_steer_tool_only_step_settles_steer_read_at_usage_update() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, tool_call("t1", "in_progress"));
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+    }
+    // Pre-steer step finishes.
+    session_update(&shared, tool_call_update("t1", "completed"));
+    session_update(&shared, usage_update());
+    assert!(steer_statuses(&drain(&mut rx)).is_empty());
+    // Post-steer step runs a tool cleanly and ends on usage_update with no text.
+    session_update(&shared, tool_call("t2", "in_progress"));
+    assert!(steer_statuses(&drain(&mut rx)).is_empty());
+    session_update(&shared, tool_call_update("t2", "completed"));
+    assert!(steer_statuses(&drain(&mut rx)).is_empty());
+    session_update(&shared, usage_update());
+    assert_eq!(
+        steer_statuses(&drain(&mut rx)),
+        vec![(vec![InputId::new("in-2")], SteerStatus::Completed)]
+    );
+}
+
+#[tokio::test]
+async fn a_post_steer_tool_only_step_completes_steer_only_after_all_parallel_tools_succeed() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, text_chunk("Initial step."));
+    session_update(&shared, usage_update());
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+    }
+    // Two parallel tools start in the post-steer step, then usage_update arrives while both run.
+    session_update(&shared, tool_call("t-read", "in_progress"));
+    session_update(&shared, tool_call("t-exec", "in_progress"));
+    session_update(&shared, usage_update());
+    assert!(steer_statuses(&drain(&mut rx)).is_empty());
+    // First tool finishes while t-exec is still running (approval may still arrive & be declined).
+    session_update(&shared, tool_call_update("t-read", "completed"));
+    assert!(
+        steer_statuses(&drain(&mut rx)).is_empty(),
+        "must not mark steer_read while sibling tool t-exec is still in progress"
+    );
+    // Second tool finishes cleanly -> all tools in the post-steer step succeeded.
+    session_update(&shared, tool_call_update("t-exec", "completed"));
+    assert_eq!(
+        steer_statuses(&drain(&mut rx)),
+        vec![(vec![InputId::new("in-2")], SteerStatus::Completed)]
+    );
+}
+
+#[tokio::test]
+async fn a_pre_steer_tool_completing_after_between_steps_steer_never_falsely_marks_steer_read() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    // Step 0 starts t1 and emits usage_update while t1 is still executing.
+    session_update(&shared, tool_call("t1", "in_progress"));
+    session_update(&shared, usage_update());
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+    }
+    // Pre-steer t1 finishes now, followed by a usage_update without any new post-steer tool.
+    session_update(&shared, tool_call_update("t1", "completed"));
+    session_update(&shared, usage_update());
+    assert!(
+        steer_statuses(&drain(&mut rx)).is_empty(),
+        "pre-steer tool completion must never satisfy a steer sent while it was running"
+    );
+}
+
+#[tokio::test]
+async fn a_later_steer_is_not_completed_by_an_earlier_steers_awaiting_tool() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, text_chunk("Step 0."));
+    session_update(&shared, usage_update());
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+    }
+    session_update(&shared, tool_call("t2", "in_progress"));
+    session_update(&shared, usage_update());
+    // Steer 3 arrives while t2 (from Steer 2's step) is still executing.
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 3;
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 3;
+        turn.add_pending_steer(3, vec![InputId::new("in-3")]);
+        turn.mark_steer_sent(3);
+    }
+    session_update(&shared, tool_call_update("t2", "completed"));
+    assert_eq!(
+        steer_statuses(&drain(&mut rx)),
+        vec![(vec![InputId::new("in-2")], SteerStatus::Completed)],
+        "t2 finishing must complete only in-2, never in-3"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_post_steer_tool_never_marks_steer_read() {
+    let (shared, mut rx) = antigravity_steering_shared();
+    shared.state.lock().expect("state").turn = Some(antigravity_turn(&shared));
+    session_update(&shared, text_chunk("Step 0."));
+    session_update(&shared, usage_update());
+    {
+        let mut state = shared.state.lock().expect("state");
+        state.prompt_counter = 2;
+        let turn = state.turn.as_mut().expect("turn");
+        turn.prompt_seq = 2;
+        turn.add_pending_steer(2, vec![InputId::new("in-2")]);
+        turn.mark_steer_sent(2);
+    }
+    session_update(&shared, tool_call("t2", "in_progress"));
+    session_update(&shared, tool_call_update("t2", "failed"));
+    session_update(&shared, usage_update());
+    assert!(
+        steer_statuses(&drain(&mut rx)).is_empty(),
+        "a failed tool call must never prove steer_read"
+    );
+}
+
 /// Opens a permission the person must answer (approval-required mode) and returns its key and the
 /// lines the agent receives back.
 async fn open_permission(

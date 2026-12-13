@@ -312,8 +312,13 @@ impl AcpEngineFactory {
         let mut resume_id = spec
             .resume
             .as_ref()
-            // An empty id is no session (a start that never opened one, [SigninPending]).
-            .filter(|r| r.driver == flavor.engine_driver() && !r.id.is_empty())
+            // An empty id is no session (a start that never opened one, [SigninPending]), and a
+            // retired session id (e.g. corrupted thinking signature) must open a fresh session.
+            .filter(|r| {
+                r.driver == flavor.engine_driver()
+                    && !r.id.is_empty()
+                    && !flavor.is_session_retired(&r.id)
+            })
             .map(|r| r.id.clone());
         let setup_once = |resume_target: Option<String>| {
             let mcp_servers = mcp_servers.clone();

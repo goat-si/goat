@@ -21,6 +21,7 @@ impl Inner {
                 return;
             }
         }
+        self.record_cache_miss(state, &body);
         self.track_snapshot_usage(state, &body);
         let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
             return;
@@ -144,6 +145,40 @@ impl Inner {
                 _ => {}
             }
         }
+    }
+
+    /// Record Claude `2.1.346+` prompt-cache miss diagnostics independently of
+    /// `track_snapshot_usage`'s early-return path, deduplicated by non-empty `message_id` inside a
+    /// bounded ring buffer.
+    pub(super) fn record_cache_miss(&self, state: &mut State, body: &Value) {
+        const MAX_CACHE_MISS_HISTORY: usize = 64;
+        let Some(telemetry) = usage::parse_cache_miss_telemetry(body) else {
+            return;
+        };
+        if let Some(msg_id) = telemetry.message_id.as_deref() {
+            if state.cache_miss_seen_ids.iter().any(|seen| seen == msg_id) {
+                return;
+            }
+            if state.cache_miss_seen_ids.len() >= MAX_CACHE_MISS_HISTORY {
+                state.cache_miss_seen_ids.pop_front();
+            }
+            state.cache_miss_seen_ids.push_back(msg_id.to_owned());
+        }
+        tracing::info!(
+            thread = %self.thread_id,
+            message_id = telemetry.message_id.as_deref().unwrap_or(""),
+            reason_type = %telemetry.reason_type,
+            cache_missed_input_tokens = telemetry.cache_missed_input_tokens,
+            cache_creation_input_tokens = telemetry.cache_creation_input_tokens,
+            cache_read_input_tokens = telemetry.cache_read_input_tokens,
+            ephemeral_5m_input_tokens = telemetry.ephemeral_5m_input_tokens,
+            ephemeral_1h_input_tokens = telemetry.ephemeral_1h_input_tokens,
+            "Claude prompt cache miss"
+        );
+        if state.cache_misses.len() >= MAX_CACHE_MISS_HISTORY {
+            state.cache_misses.pop_front();
+        }
+        state.cache_misses.push_back(telemetry);
     }
 
     /// v1 assistant-snapshot usage (`ClaudeAdapterV2.ts:7176-7201`): a root snapshot of a message
@@ -413,6 +448,19 @@ impl Inner {
                         safe_title.as_deref(),
                     )
                     .map(|s| self.tool_redaction.scrub_text(&s));
+                } else if tool_summary.is_none()
+                    && let Some(reason) = items::read_not_text_reason(structured)
+                {
+                    let stripped = items::strip_vt(&reason);
+                    let cleaned: String = stripped
+                        .chars()
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect();
+                    let scrubbed = self.tool_redaction.scrub_text(cleaned.trim());
+                    let bounded = items::truncate(scrubbed.trim(), 200);
+                    if !bounded.is_empty() {
+                        *tool_summary = Some(format!("Not text: {bounded}"));
+                    }
                 }
             }
             _ => {}

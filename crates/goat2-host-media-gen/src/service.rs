@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use goat2_contracts::{
     MEDIA_GENERATED_IMAGE_MAX_BYTES, MEDIA_GENERATED_VIDEO_MAX_BYTES, MediaCapabilitiesResponse,
     MediaEditImageArgs, MediaGenerateImageArgs, MediaGenerateVideoArgs, MediaGenerationResult,
-    MediaKind, MediaOperation, MediaSaveOutputResult, RuntimeMode, SecretPlaintext, SecretScope,
-    ThreadId,
+    MediaKind, MediaOperation, MediaProviderCircuitState, MediaProviderCircuitStatus,
+    MediaSaveOutputResult, RuntimeMode, SecretPlaintext, SecretScope, ThreadId,
 };
 use goat2_host_assets::assets::AssetService;
 use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
@@ -20,11 +20,12 @@ use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_PROVIDER};
 use crate::byos::codex_cli::{self, CODEX_CLI_PROVIDER};
 use crate::byos::grok_cli::{self, GROK_CLI_PROVIDER};
 use crate::byos::grok_cli_video;
-use crate::byos::probe::{ByosRuntime, LiveProbeCache, merge_capabilities};
+use crate::byos::probe::{ByosRuntime, LiveProbeCache, merge_capabilities_with_circuits};
 use crate::capabilities::{
     SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_VERTEX_ACCESS_TOKEN,
     SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY, build_capabilities,
 };
+use crate::circuit_breaker::{ByokCircuitBreaker, ByokCircuitSnapshot};
 use crate::error::MediaGenError;
 use crate::idempotency::{Begin, IdempotencyCache};
 use crate::imaging;
@@ -33,8 +34,8 @@ use crate::provider_prefs::{load_prefs, update_prefs};
 use crate::providers::{ProviderEndpoints, google, openai, xai};
 use crate::save_path::{SavePathPolicy, validate_output_path, write_output_atomic};
 use crate::validate::{
-    ValidatedImageRequest, validate_edit_image_live, validate_generate_image_live,
-    validate_generate_video_live,
+    ValidatedImageRequest, validate_edit_image_live_with_circuit,
+    validate_generate_image_live_with_circuit, validate_generate_video_live_with_circuit,
 };
 
 #[path = "service_persist.rs"]
@@ -67,6 +68,7 @@ struct SharedMediaRuntime {
     video_slots: Arc<Semaphore>,
     idempotency: Arc<IdempotencyCache>,
     live_probe_cache: Arc<LiveProbeCache>,
+    circuit_breaker: ByokCircuitBreaker,
 }
 
 static SHARED_RUNTIMES: OnceLock<Mutex<HashMap<PathBuf, SharedMediaRuntime>>> = OnceLock::new();
@@ -82,6 +84,7 @@ fn shared_runtime_for(data_dir: &Path) -> SharedMediaRuntime {
             video_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_VIDEO_JOBS)),
             idempotency: Arc::new(IdempotencyCache::default()),
             live_probe_cache: Arc::new(LiveProbeCache::default()),
+            circuit_breaker: ByokCircuitBreaker::default(),
         })
         .clone()
 }
@@ -107,6 +110,7 @@ pub struct MediaGenService {
     video_slots: Arc<Semaphore>,
     idempotency: Arc<IdempotencyCache>,
     live_probe_cache: Arc<LiveProbeCache>,
+    circuit_breaker: ByokCircuitBreaker,
 }
 
 impl MediaGenService {
@@ -122,6 +126,7 @@ impl MediaGenService {
             video_slots: rt.video_slots,
             idempotency: rt.idempotency,
             live_probe_cache: rt.live_probe_cache,
+            circuit_breaker: rt.circuit_breaker,
         }
     }
 
@@ -160,7 +165,29 @@ impl MediaGenService {
             video_slots: rt.video_slots,
             idempotency: rt.idempotency,
             live_probe_cache: rt.live_probe_cache,
+            circuit_breaker: rt.circuit_breaker,
         }
+    }
+
+    /// Override the BYOK circuit breaker instance (used by deterministic tests and custom cooldowns).
+    pub fn with_circuit_breaker(mut self, breaker: ByokCircuitBreaker) -> Self {
+        self.circuit_breaker = breaker;
+        self
+    }
+
+    /// Inspect one BYOK provider's live circuit breaker state.
+    pub fn circuit_snapshot(&self, provider: &str) -> Option<MediaProviderCircuitStatus> {
+        self.circuit_breaker.snapshot(provider)
+    }
+
+    /// Inspect all tracked BYOK provider circuits.
+    pub fn circuit_snapshots(&self) -> Vec<ByokCircuitSnapshot> {
+        self.circuit_breaker.snapshots()
+    }
+
+    /// Immediately reset a BYOK provider's circuit breaker to clean `Closed`.
+    pub fn reset_provider_circuit(&self, provider: &str) {
+        self.circuit_breaker.reset(provider);
     }
 
     /// Return the static BYOK capability catalog annotated with secret readiness.
@@ -173,11 +200,16 @@ impl MediaGenService {
     pub async fn capabilities_live(&self) -> MediaCapabilitiesResponse {
         let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
         let prefs = load_prefs(&self.data_dir);
-        merge_capabilities(
+        merge_capabilities_with_circuits(
             |name| self.has_allowlisted_secret(name),
             |name| self.has_vault_secret(name),
             &live,
             &prefs,
+            |provider| {
+                self.circuit_breaker.snapshot(provider).filter(|status| {
+                    status.state != MediaProviderCircuitState::Closed || status.failure_count > 0
+                })
+            },
         )
     }
 
@@ -193,6 +225,7 @@ impl MediaGenService {
         enabled: bool,
     ) -> Result<MediaCapabilitiesResponse, MediaGenError> {
         update_prefs(&self.data_dir, |prefs| prefs.set_enabled(provider, enabled))?;
+        self.circuit_breaker.reset(provider);
         Ok(self.capabilities_live().await)
     }
 
@@ -238,6 +271,7 @@ impl MediaGenService {
                     MediaGenError::Storage("Could not save API key in host secrets vault.".into())
                 })?;
         }
+        self.circuit_breaker.reset(provider);
         Ok(self.capabilities_live().await)
     }
 
@@ -294,12 +328,13 @@ impl MediaGenService {
         let policy = self.save_policy(ctx);
         let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
         let prefs = load_prefs(&self.data_dir);
-        let validated = validate_generate_image_live(
+        let validated = validate_generate_image_live_with_circuit(
             args,
             &policy,
             |name| self.has_allowlisted_secret(name),
             &live,
             &prefs,
+            |prov| self.circuit_breaker.is_open(prov),
         )?;
         self.execute_image(
             ctx,
@@ -321,12 +356,13 @@ impl MediaGenService {
         let policy = self.save_policy(ctx);
         let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
         let prefs = load_prefs(&self.data_dir);
-        let validated = validate_edit_image_live(
+        let validated = validate_edit_image_live_with_circuit(
             args,
             &policy,
             |name| self.has_allowlisted_secret(name),
             &live,
             &prefs,
+            |prov| self.circuit_breaker.is_open(prov),
         )?;
         self.execute_image(
             ctx,
@@ -349,12 +385,13 @@ impl MediaGenService {
         let policy = self.save_policy(ctx);
         let live = self.live_probe_cache.get_or_probe(&self.byos_runtime).await;
         let prefs = load_prefs(&self.data_dir);
-        let validated = validate_generate_video_live(
+        let validated = validate_generate_video_live_with_circuit(
             args,
             &policy,
             |name| self.has_allowlisted_secret(name),
             &live,
             &prefs,
+            |prov| self.circuit_breaker.is_open(prov),
         )?;
 
         let cache_key = args
@@ -438,7 +475,11 @@ impl MediaGenService {
             match validated.profile.provider {
                 "xai" => {
                     let key = self.require_secret(SECRET_XAI_API_KEY)?;
-                    xai::run_video(
+                    let permit = self
+                        .circuit_breaker
+                        .acquire("xai")
+                        .map_err(|open| MediaGenError::CircuitOpen(Box::new(open)))?;
+                    match xai::run_video(
                         &validated,
                         first_frame.as_ref(),
                         last_frame.as_ref(),
@@ -448,7 +489,21 @@ impl MediaGenService {
                         &key,
                         &self.endpoints,
                     )
-                    .await?
+                    .await
+                    {
+                        Ok(out) => {
+                            permit.record_success();
+                            out
+                        }
+                        Err(err) => {
+                            if err.trips_byok_circuit() {
+                                permit.record_failure(err.code(), &err.safe_message());
+                            } else {
+                                permit.release_neutral();
+                            }
+                            return Err(err);
+                        }
+                    }
                 }
                 "google" if validated.profile.model_id.starts_with("veo-") => {
                     let token = self.require_secret(SECRET_VERTEX_ACCESS_TOKEN)?;
@@ -457,7 +512,11 @@ impl MediaGenService {
                         .read_allowlisted_secret(SECRET_VERTEX_LOCATION)
                         .map(|s| s.as_str().to_owned())
                         .unwrap_or_else(|| "us-central1".to_owned());
-                    google::run_video_vertex_veo(
+                    let permit = self
+                        .circuit_breaker
+                        .acquire("google")
+                        .map_err(|open| MediaGenError::CircuitOpen(Box::new(open)))?;
+                    match google::run_video_vertex_veo(
                         &validated,
                         first_frame.as_ref(),
                         last_frame.as_ref(),
@@ -466,11 +525,29 @@ impl MediaGenService {
                         &location,
                         &self.endpoints,
                     )
-                    .await?
+                    .await
+                    {
+                        Ok(out) => {
+                            permit.record_success();
+                            out
+                        }
+                        Err(err) => {
+                            if err.trips_byok_circuit() {
+                                permit.record_failure(err.code(), &err.safe_message());
+                            } else {
+                                permit.release_neutral();
+                            }
+                            return Err(err);
+                        }
+                    }
                 }
                 "google" => {
                     let key = self.require_secret(SECRET_GEMINI_API_KEY)?;
-                    google::run_video_omni(
+                    let permit = self
+                        .circuit_breaker
+                        .acquire("google")
+                        .map_err(|open| MediaGenError::CircuitOpen(Box::new(open)))?;
+                    match google::run_video_omni(
                         &validated,
                         first_frame.as_ref(),
                         last_frame.as_ref(),
@@ -479,7 +556,21 @@ impl MediaGenService {
                         &key,
                         &self.endpoints,
                     )
-                    .await?
+                    .await
+                    {
+                        Ok(out) => {
+                            permit.record_success();
+                            out
+                        }
+                        Err(err) => {
+                            if err.trips_byok_circuit() {
+                                permit.record_failure(err.code(), &err.safe_message());
+                            } else {
+                                permit.release_neutral();
+                            }
+                            return Err(err);
+                        }
+                    }
                 }
                 GROK_CLI_PROVIDER => {
                     match grok_cli_video::run_video(
@@ -636,9 +727,15 @@ impl MediaGenService {
         let output = if let Some(output) = recovered {
             output
         } else {
+            let mut byok_permit = None;
             let outcome = match validated.provider.as_str() {
                 "openai" => {
                     let key = self.require_secret(SECRET_OPENAI_API_KEY)?;
+                    byok_permit = Some(
+                        self.circuit_breaker
+                            .acquire("openai")
+                            .map_err(|open| MediaGenError::CircuitOpen(Box::new(open)))?,
+                    );
                     openai::run_image(
                         &validated,
                         &references,
@@ -650,6 +747,11 @@ impl MediaGenService {
                 }
                 "google" => {
                     let key = self.require_secret(SECRET_GEMINI_API_KEY)?;
+                    byok_permit = Some(
+                        self.circuit_breaker
+                            .acquire("google")
+                            .map_err(|open| MediaGenError::CircuitOpen(Box::new(open)))?,
+                    );
                     google::run_image(
                         &validated,
                         &references,
@@ -661,6 +763,11 @@ impl MediaGenService {
                 }
                 "xai" => {
                     let key = self.require_secret(SECRET_XAI_API_KEY)?;
+                    byok_permit = Some(
+                        self.circuit_breaker
+                            .acquire("xai")
+                            .map_err(|open| MediaGenError::CircuitOpen(Box::new(open)))?,
+                    );
                     xai::run_image(&validated, &references, &key, &self.endpoints).await
                 }
                 CODEX_CLI_PROVIDER => {
@@ -694,8 +801,20 @@ impl MediaGenService {
                 ))),
             };
             match outcome {
-                Ok(out) => out,
+                Ok(out) => {
+                    if let Some(permit) = byok_permit {
+                        permit.record_success();
+                    }
+                    out
+                }
                 Err(err) => {
+                    if let Some(permit) = byok_permit {
+                        if err.trips_byok_circuit() {
+                            permit.record_failure(err.code(), &err.safe_message());
+                        } else {
+                            permit.release_neutral();
+                        }
+                    }
                     // Execution-time revalidation: invalidate cached live probes immediately if
                     // a live CLI route fails auth or availability.
                     if matches!(

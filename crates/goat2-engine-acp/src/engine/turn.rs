@@ -68,22 +68,37 @@ impl ActiveTurn {
                 had_unresolved_decline: false,
                 step_ended_after_send: false,
                 needs_step_end: false,
+                eligible_step: 0,
             });
         }
     }
 
     /// The steer of `prompt_seq` was written to the agent. On an agent whose `usage_update` ends
-    /// each step, a steer written while a step may be producing output is read only by a later
-    /// step ([PendingSteer::needs_step_end]); the dispatched steer itself starts inference, so
-    /// the step is open from here.
+    /// each step, a steer written while a step may be producing output or while a pre-steer tool
+    /// is still running is read only by a later step ([PendingSteer::needs_step_end]); the
+    /// dispatched steer itself starts inference, so the step is open from here.
     pub(super) fn mark_steer_sent(&mut self, prompt_seq: u64) {
-        let mid_step = self.steps.usage_update_ends_steps && self.steps.step_open;
+        let has_running_tools = self
+            .projector
+            .has_running_tools_except(&self.schedule_tool_calls);
+        let mut updated = false;
+        let mut sent_at_step = self.steps.step_index;
+        let mut needs_step_end = false;
         for steer in &mut self.steered_inputs {
             if steer.prompt_seq == prompt_seq && !steer.sent {
+                if !updated {
+                    let (step, needs) = self.steps.on_steer_sent(has_running_tools);
+                    sent_at_step = step;
+                    needs_step_end = needs;
+                    updated = true;
+                }
                 steer.sent = true;
-                steer.needs_step_end = mid_step;
-                self.steps.steer_sent = true;
-                self.steps.step_open = true;
+                steer.needs_step_end = needs_step_end;
+                steer.eligible_step = if needs_step_end {
+                    sent_at_step.saturating_add(1)
+                } else {
+                    sent_at_step
+                };
             }
         }
     }
@@ -144,9 +159,44 @@ impl ActiveTurn {
         taken
     }
 
-    /// Before a root-session update is projected: any output (text, reasoning, a tool call or its
-    /// update) keeps the current model step open, and reasoning closes the open reply with the
-    /// turn's turn-holding timers ignored ([TurnProjector::close_assistant_for_thought]).
+    /// Drains unsettled steers proven read by a completed post-steer tool-only model step
+    /// (`completed_step_index`): every newly started root non-schedule tool in that step finished
+    /// with `completed` (zero failures, zero still running), no permission request is open, no
+    /// earlier prompt is in flight, and tainted steers are NEVER cleared without an assistant
+    /// reply (`STEER-01`).
+    pub(super) fn take_steers_consumed_by_tool_step(
+        &mut self,
+        completed_step_index: u64,
+    ) -> Vec<InputId> {
+        let mut taken = Vec::new();
+        let earliest_in_flight = self.in_flight_prompts.first().copied();
+        let current_seq = self.prompt_seq;
+        self.steered_inputs.retain_mut(|steer| {
+            let no_earlier_in_flight = earliest_in_flight.is_none_or(|seq| seq >= steer.prompt_seq);
+            let prompt_open = self.in_flight_prompts.contains(&steer.prompt_seq);
+            let prompt_not_failed =
+                prompt_open || self.succeeded_prompts.contains(&steer.prompt_seq);
+            let ready = steer.sent
+                && !steer.had_unresolved_decline
+                && steer.eligible_step <= completed_step_index
+                && steer.prompt_seq <= current_seq
+                && no_earlier_in_flight
+                && prompt_not_failed;
+            if ready {
+                taken.append(&mut steer.input_ids);
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    }
+
+    /// Before a root-session update is projected: visible assistant text and reasoning keep the
+    /// current model step open (root tools are tracked by [SteerSteps::on_root_tool_update] once
+    /// projected so updates to pre-steer tools never open a new step), and reasoning closes the
+    /// open reply with the turn's turn-holding timers ignored
+    /// ([TurnProjector::close_assistant_for_thought]).
     pub(super) fn before_root_update(
         &mut self,
         kind: &str,
@@ -157,19 +207,15 @@ impl ActiveTurn {
             crate::items::content_text(update.get("content"))
                 .is_some_and(|text| !text.trim().is_empty())
         };
-        let (output, thought) = match kind {
+        let (saw_text, saw_thought) = match kind {
             "agent_message_chunk" | "agent_message" => (visible(), false),
-            "agent_thought_chunk" | "agent_thought" => {
-                let visible = visible();
-                (visible, visible)
-            }
-            "tool_call" | "tool_call_update" => (true, false),
+            "agent_thought_chunk" | "agent_thought" => (false, visible()),
             _ => (false, false),
         };
-        if output {
-            self.steps.step_open = true;
+        if saw_text || saw_thought {
+            self.steps.on_root_output(saw_text, saw_thought, false);
         }
-        if thought {
+        if saw_thought {
             self.projector
                 .close_assistant_for_thought(&self.schedule_tool_calls, out);
         }
@@ -177,17 +223,17 @@ impl ActiveTurn {
 
     /// A `usage_update` arrived. Only on an agent whose `usage_update` ends each model step
     /// ([SteerSteps::usage_update_ends_steps]) is it a step end: a reply after it may read every
-    /// steer already written ([PendingSteer::step_ended_after_send]), and in a turn with a steer a
-    /// step that ended on a finished reply closes it as `FinalAnswer` (the pre-steer reply, or the
-    /// answer to the steer before a later wakeup tool). Never activity: the deferred-finalize
-    /// generation stays.
-    pub(super) fn end_model_step(&mut self, out: &mut Vec<EngineEvent>) {
+    /// steer already written ([PendingSteer::step_ended_after_send]), a completed post-steer
+    /// tool-only step returns its `step_index` so the caller may settle eligible steers, and in a
+    /// turn with a steer a step that ended on a finished reply closes it as `FinalAnswer`. Never
+    /// activity: the deferred-finalize generation stays.
+    pub(super) fn end_model_step(&mut self, out: &mut Vec<EngineEvent>) -> Option<u64> {
         if !self.steps.usage_update_ends_steps {
-            return;
+            return None;
         }
-        self.steps.step_open = false;
+        let completed_tool_step = self.steps.on_usage_update();
         if self.interrupted {
-            return;
+            return None;
         }
         for steer in &mut self.steered_inputs {
             if steer.sent {
@@ -198,6 +244,7 @@ impl ActiveTurn {
             self.projector
                 .close_reply_at_step_end(&self.schedule_tool_calls, out);
         }
+        completed_tool_step
     }
 
     /// When a superseded prompt finishes cleanly: whether no assistant text arrived after its

@@ -168,6 +168,8 @@ pub mod methods {
     /// A new thread with the source thread's history (through `lastTurnId` when set).
     pub const THREAD_FORK: &str = "thread/fork";
     pub const THREAD_TURNS_LIST: &str = "thread/turns/list";
+    /// Paginated turn metadata records (Codex 0.177.4 `thread/metadata/list`).
+    pub const THREAD_METADATA_LIST: &str = "thread/metadata/list";
     /// The thread's status, without turns (a start waiting behind a refused steer reads it).
     pub const THREAD_READ: &str = "thread/read";
     pub const CONFIG_READ: &str = "config/read";

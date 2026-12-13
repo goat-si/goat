@@ -767,8 +767,9 @@ impl Shared {
                     }
                     active.pending_token_usage = Some(snapshot);
                 }
+                let mut completed_tool_step: Option<u64> = None;
                 if root_update && kind == "usage_update" {
-                    active.end_model_step(&mut out);
+                    completed_tool_step = active.end_model_step(&mut out);
                 }
                 if substantive_turn_output {
                     if !active.has_earlier_in_flight_prompt() {
@@ -780,9 +781,9 @@ impl Shared {
                 }
                 // NEW-P1-STEER: assistant reply text arriving after every prior prompt RPC
                 // finished proves the agent read and answered the steer (without violating
-                // STEER-01 when a tool_call/echo precedes a silent permission refusal). Reasoning
-                // and tool calls never do. Nothing settles while a permission or question waits
-                // for the person: a decline must still be able to cancel the steer.
+                // STEER-01 when a tool_call/echo precedes a silent permission refusal). Nothing
+                // settles while a permission or question waits for the person: a decline must
+                // still be able to cancel the steer.
                 if assistant_message_output
                     && !active.interrupted
                     && no_pending_request
@@ -812,13 +813,17 @@ impl Shared {
                 if let Some(tool_id) = updated_tool_id
                     && let Some(tool) = active.projector.tool(&tool_id)
                 {
-                    if flavor.is_turn_holding_schedule_tool(tool) {
+                    let is_schedule_tool = flavor.is_turn_holding_schedule_tool(tool);
+                    if is_schedule_tool {
                         active.schedule_tool_calls.insert(tool.tool_call_id.clone());
                         active.schedule_settle_ready = true;
                     } else if tool.status.as_deref() == Some("failed") {
                         active.schedule_tool_calls.remove(&tool.tool_call_id);
                     }
-                    if tool.is_terminal() {
+                    let tool_call_id = tool.tool_call_id.clone();
+                    let tool_status = tool.status.clone();
+                    let is_terminal = tool.is_terminal();
+                    if is_terminal {
                         if let Some(task_id) = flavor.background_command_task_id(tool) {
                             if task_id == tool.tool_call_id {
                                 active
@@ -841,6 +846,32 @@ impl Shared {
                                 .filter(|c| c.status != BackgroundStatus::Running)
                                 .map(|c| (c.task_id, c.status)),
                         );
+                    }
+                    if root_update
+                        && !is_schedule_tool
+                        && let Some(step_idx) = active
+                            .steps
+                            .on_root_tool_update(&tool_call_id, tool_status.as_deref())
+                    {
+                        completed_tool_step =
+                            Some(completed_tool_step.map_or(step_idx, |prev| prev.max(step_idx)));
+                    }
+                }
+                if let Some(step_idx) = completed_tool_step
+                    && !active.interrupted
+                    && no_pending_request
+                    && active.permission_decline_without_reply().is_none()
+                    && !active
+                        .projector
+                        .has_running_tools_except(&active.schedule_tool_calls)
+                {
+                    let completed_steers = active.take_steers_consumed_by_tool_step(step_idx);
+                    if !completed_steers.is_empty() {
+                        out.push(EngineEvent::SteerUpdated {
+                            turn_id: active.turn_id.clone(),
+                            input_ids: completed_steers,
+                            status: SteerStatus::Completed,
+                        });
                     }
                 }
                 for (task_id, status) in ended {

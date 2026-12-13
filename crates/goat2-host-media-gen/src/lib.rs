@@ -6,6 +6,7 @@
 
 pub mod byos;
 pub mod capabilities;
+pub mod circuit_breaker;
 pub mod download;
 pub mod error;
 pub mod file_tokens;
@@ -30,6 +31,10 @@ pub use capabilities::{
     MODEL_PROFILES, ModelProfile, SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY,
     SECRET_VERTEX_ACCESS_TOKEN, SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY,
     build_capabilities, default_model_for, find_model,
+};
+pub use circuit_breaker::{
+    ByokCircuitBreaker, ByokCircuitConfig, ByokCircuitConfigError, ByokCircuitOpen,
+    ByokCircuitPermit, ByokCircuitSnapshot,
 };
 pub use error::MediaGenError;
 pub use providers::ProviderEndpoints;

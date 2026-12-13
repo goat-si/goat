@@ -227,7 +227,20 @@ impl AcpEngineFactory {
                     match event {
                         StderrLine::Ignore => {}
                         StderrLine::AuthUrl(url) => shared.auth_required(Some(url), None),
-                        StderrLine::Fail(message) => shared.fail_process(message),
+                        StderrLine::Fail(message) => {
+                            let safe =
+                                crate::stderr::sanitize_error_text(&message, &shared.extra_secrets);
+                            shared.fail_process(safe);
+                        }
+                        StderrLine::FailAndRetire(message) => {
+                            let session_id = shared.session_id();
+                            if !session_id.is_empty() {
+                                shared.flavor.retire_session(&session_id);
+                            }
+                            let safe =
+                                crate::stderr::sanitize_error_text(&message, &shared.extra_secrets);
+                            shared.fail_process(safe);
+                        }
                     }
                 }
             }) as crate::process::StderrHook

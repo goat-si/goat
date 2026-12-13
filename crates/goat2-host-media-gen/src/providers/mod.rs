@@ -98,6 +98,12 @@ pub(crate) fn classify_http_error(
             "{provider} declined the request under content policy: {snippet}"
         ));
     }
+    if matches!(status.as_u16(), 400 | 404 | 413 | 422) {
+        return MediaGenError::InvalidRequest(format!(
+            "{provider} rejected the request parameters (HTTP {}): {snippet}",
+            status.as_u16()
+        ));
+    }
     MediaGenError::Provider(format!(
         "{provider} request failed (HTTP {}): {snippet}",
         status.as_u16()

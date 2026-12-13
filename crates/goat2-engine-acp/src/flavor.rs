@@ -117,6 +117,10 @@ pub enum StderrLine {
     /// The agent can no longer run a turn (v1 an `onStderr` transport error): the open turn fails
     /// with this message and the process is replaced on the next turn.
     Fail(String),
+    /// The agent's persisted session history is poisoned (e.g. corrupted thinking signature): fail
+    /// the open turn, retire the current session id so the next turn opens a fresh session, and
+    /// replace the process.
+    FailAndRetire(String),
 }
 
 /// How a failed `authenticate` is reported (v1 `requiresSignIn`, adapter.ts:8419).
@@ -973,6 +977,38 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// v1 `restartRuntimeAfterPromptError`: prompt failures after which the agent keeps failing
     /// until its process is replaced.
     fn restart_after_prompt_error(&self, _error: &PromptError) -> bool {
+        false
+    }
+    /// Optional structured, secret-scrubbed user message overriding the raw `session/prompt`
+    /// JSON-RPC error text.
+    fn format_prompt_error_override(
+        &self,
+        _error: &PromptError,
+        _extra_secrets: &[String],
+    ) -> Option<String> {
+        None
+    }
+    /// Whether a `session/prompt` error indicates an unrecoverable poisoned session history
+    /// (e.g. corrupted thinking signature) requiring the active session id to be retired so the
+    /// next turn opens a fresh session instead of resuming.
+    fn retire_session_after_prompt_error(&self, _error: &PromptError) -> bool {
+        false
+    }
+    /// When a `session/prompt` error indicates quota / rate-limit exhaustion, returns
+    /// `(message, optional_rfc3339_reset_at)` so the driver emits `EngineEvent::UsageLimited`.
+    fn prompt_usage_limit(
+        &self,
+        _error: &PromptError,
+        _extra_secrets: &[String],
+    ) -> Option<(String, Option<String>)> {
+        None
+    }
+    /// Record `session_id` as retired so subsequent handshakes open a fresh session instead of
+    /// resuming the poisoned history.
+    fn retire_session(&self, _session_id: &str) {}
+    /// True if `session_id` was retired and must not be resumed via `session/resume` or
+    /// `session/load`.
+    fn is_session_retired(&self, _session_id: &str) -> bool {
         false
     }
     /// v1 `watchPromptOutcome`: runs before `session/prompt`; a failure the returned check reports
