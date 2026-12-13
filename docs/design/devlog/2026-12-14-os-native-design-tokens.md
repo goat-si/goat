@@ -72,6 +72,7 @@ Both independent reviewers (`A1` CSS Cascade/Platform Contract, `A2` OS Parity/K
 - **C2 P1-2 / C1 P2-2 (`platform.ts` & `platformShortcuts.ts`):** Honored explicit `env.platform: "web"` (ignoring desktop `data-platform`/bridge), fixed live desktop/UA-hint override precedence in `resolveHostOs()`, and made `"web"` matching case-insensitive in `resolveShortcutIsMac()`.
 - **C2 P2-1 / P2-2:** Expanded unit tests in `platform.test.ts` and `platformShortcuts.test.ts` plus `web` font stack, Linux mono stack, `.alert-glass`, and `composer-shell::before` assertions in `osNativeDesign.browser.test.tsx`.
 
-### Round 2 Verification
-- Re-ran all Chromium browser tests (`20/20`), unit tests (`51/51`), `typecheck`, `oxlint` (`0` warnings/errors), `check:i18n`, `check:ratchets` (`0` regressions), `web build && check-entry-bundle.mjs` (`4,839,638 B` raw / `1,423,813 B` gzip), and refreshed all 6 cross-OS Chromium screenshots.
-- _Pending C1 & C2 Round 2 PASS confirmation._
+### Round 2 Verification (commit `ffeb674481`)
+- Re-ran all Chromium browser tests (`20/20`), unit tests (`51/51`), `typecheck`, `oxlint` (`0` warnings/errors), `check:i18n`, `check:ratchets` (`0` regressions), `web build && check-entry-bundle.mjs` (`4,839,638 B` raw / `1,423,813 B` gzip), `node scripts/check-discipline.ts origin/goat2 HEAD` (`0 findings`), and refreshed all 6 cross-OS Chromium screenshots.
+- **Reviewer C1 (`antigravity / gemini-4-neon`):** `PASS` (0 P0, 0 P1, 0 P2; verified compiled CSS bundle & disjoint scope).
+- **Reviewer C2 (`antigravity / gemini-4-neon`):** `PASS` (0 P0, 0 P1, 0 P2; verified shortcut tokenizer, platform env precedence, Chromium tests, and devlog hygiene).
