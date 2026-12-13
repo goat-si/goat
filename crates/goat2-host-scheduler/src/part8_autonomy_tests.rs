@@ -156,8 +156,13 @@ async fn gate_script_noop_skips_llm_turn_with_zero_tokens_and_proceed_frames_std
     assert!(input_text.contains("3 alerts pending"));
 
     // 3. Defense-in-depth: non-FullAccess bound thread refuses gate_script fail-closed.
-    let restricted_tid =
-        start_thread(&host, "gate-restricted", RuntimeMode::ApprovalRequired, &cwd).await;
+    let restricted_tid = start_thread(
+        &host,
+        "gate-restricted",
+        RuntimeMode::ApprovalRequired,
+        &cwd,
+    )
+    .await;
     let blocked_task = host
         .scheduled_tasks()
         .create_task(CreateTaskRequest {
@@ -212,7 +217,15 @@ async fn email_trigger_adapter_dispatches_allowed_email_and_rejects_autoresponde
     // Auto-responder rejected safely without creating any turn.
     let ooo = b"From: ops@trusted.example\r\nSubject: incident\r\nAuto-Submitted: auto-replied\r\n\r\nOut of office";
     let res = runner
-        .accept_email_trigger(&host, &task.scheduled_task_id, &rule, &mut adapter, ooo, true, true)
+        .accept_email_trigger(
+            &host,
+            &task.scheduled_task_id,
+            &rule,
+            &mut adapter,
+            ooo,
+            true,
+            true,
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -223,7 +236,15 @@ async fn email_trigger_adapter_dispatches_allowed_email_and_rejects_autoresponde
     // Verified allowed email admitted and nonce-framed into the thread.
     let valid = b"From: Ops <ops@trusted.example>\r\nSubject: SEV1 incident\r\nMessage-Id: <inc-1@trusted.example>\r\n\r\nAPI latency spiked";
     let admitted = runner
-        .accept_email_trigger(&host, &task.scheduled_task_id, &rule, &mut adapter, valid, true, true)
+        .accept_email_trigger(
+            &host,
+            &task.scheduled_task_id,
+            &rule,
+            &mut adapter,
+            valid,
+            true,
+            true,
+        )
         .await
         .unwrap();
     assert!(matches!(admitted, EmailDispatchOutcome::Dispatched(_)));

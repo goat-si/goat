@@ -297,8 +297,11 @@ fn parse_dispatch_event(
         "RESUMED" => Ok(GatewayDispatch::Resumed),
         "MESSAGE_CREATE" => parse_message_create(d).map(GatewayDispatch::MessageCreate),
         "INTERACTION_CREATE" => parse_interaction_create(d).map(GatewayDispatch::InteractionCreate),
-        "VOICE_STATE_UPDATE" => super::voice_rejoin::parse_voice_state_update(d).map(GatewayDispatch::VoiceStateUpdate),
-        "VOICE_SERVER_UPDATE" => super::voice_rejoin::parse_voice_server_update(d).map(GatewayDispatch::VoiceServerUpdate),
+        "VOICE_STATE_UPDATE" => {
+            super::voice_rejoin::parse_voice_state_update(d).map(GatewayDispatch::VoiceStateUpdate)
+        }
+        "VOICE_SERVER_UPDATE" => super::voice_rejoin::parse_voice_server_update(d)
+            .map(GatewayDispatch::VoiceServerUpdate),
         _ => Ok(GatewayDispatch::Other {
             event_name: event_name.to_owned(),
         }),
@@ -858,9 +861,9 @@ pub async fn run_gateway_loop_with_voice(
 
         let mut should_resume = true;
         loop {
-            let next_voice_wait = voice.next_rejoin_at_ms().map(|at| {
-                Duration::from_millis(at.saturating_sub(gateway_now_ms()))
-            });
+            let next_voice_wait = voice
+                .next_rejoin_at_ms()
+                .map(|at| Duration::from_millis(at.saturating_sub(gateway_now_ms())));
             tokio::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {

@@ -54,12 +54,6 @@ pub use problem_report_zip::{
     PROBLEM_REPORT_ZIP_CONTENT_TYPE, ProblemReportZipError, build_problem_report_zip,
     problem_report_zip_file_name,
 };
-pub use support_share::{
-    BotAutonomyDiagnostics, MAX_SUPPORT_SHARE_ZIP_BYTES, SUPPORT_SHARE_SCHEMA_VERSION,
-    SUPPORT_SHARE_ZIP_CONTENT_TYPE, SupportShareBundle, SupportShareEntryDigest,
-    SupportShareError, SupportShareManifest, SupportShareRedactionProof, SupportShareRequest,
-    build_support_share, support_share_zip_file_name, verify_no_residual_leaks,
-};
 pub use storage::{
     CONSENT_TICKETS_FILENAME, DEFAULT_TICKET_TTL_SECS, StorageCleanItemResult,
     StorageCleanSelection, StorageCompactionOutcome, StorageConsentGuard, StorageConsentTicket,
@@ -70,4 +64,10 @@ pub use strays::{
     StrayCleanupOutcome, StrayCleanupResult, StrayProcess, StrayProcessMonitor, StrayReason,
     StrayScanReport, SystemProcessInspector, orphaned_server, orphaned_server_in_table,
     parse_ps_rows, serve_base_dir, stray_reason,
+};
+pub use support_share::{
+    BotAutonomyDiagnostics, MAX_SUPPORT_SHARE_ZIP_BYTES, SUPPORT_SHARE_SCHEMA_VERSION,
+    SUPPORT_SHARE_ZIP_CONTENT_TYPE, SupportShareBundle, SupportShareEntryDigest, SupportShareError,
+    SupportShareManifest, SupportShareRedactionProof, SupportShareRequest, build_support_share,
+    support_share_zip_file_name, verify_no_residual_leaks,
 };

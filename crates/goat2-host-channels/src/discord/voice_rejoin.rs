@@ -164,7 +164,9 @@ pub enum VoiceMembershipState {
 pub enum VoiceRejoinEvent {
     SendVoiceStateUpdate(Value),
     SessionReady(VoiceSessionCredentials),
-    AwaitingServerReallocation { guild_id: String },
+    AwaitingServerReallocation {
+        guild_id: String,
+    },
     RejoinScheduled {
         guild_id: String,
         channel_id: String,
@@ -529,7 +531,10 @@ pub(crate) fn parse_voice_state_update(d: &Value) -> Result<DiscordVoiceStateUpd
         .and_then(Value::as_str)
         .ok_or(GatewayError::MissingField("d.session_id"))?
         .to_owned();
-    let channel_id = d.get("channel_id").and_then(Value::as_str).map(str::to_owned);
+    let channel_id = d
+        .get("channel_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     Ok(DiscordVoiceStateUpdate {
         guild_id,
         channel_id,
@@ -540,7 +545,9 @@ pub(crate) fn parse_voice_state_update(d: &Value) -> Result<DiscordVoiceStateUpd
     })
 }
 
-pub(crate) fn parse_voice_server_update(d: &Value) -> Result<DiscordVoiceServerUpdate, GatewayError> {
+pub(crate) fn parse_voice_server_update(
+    d: &Value,
+) -> Result<DiscordVoiceServerUpdate, GatewayError> {
     let guild_id = d
         .get("guild_id")
         .and_then(Value::as_str)
@@ -571,12 +578,18 @@ where
     for ev in events {
         match ev {
             VoiceRejoinEvent::SendVoiceStateUpdate(payload) => {
-                if sink.send(Message::Text(payload.to_string().into())).await.is_err() {
+                if sink
+                    .send(Message::Text(payload.to_string().into()))
+                    .await
+                    .is_err()
+                {
                     return false;
                 }
             }
             VoiceRejoinEvent::SessionReady(creds) => {
-                let _ = events_tx.send(GatewayLoopEvent::VoiceSessionReady(creds)).await;
+                let _ = events_tx
+                    .send(GatewayLoopEvent::VoiceSessionReady(creds))
+                    .await;
             }
             VoiceRejoinEvent::RejoinScheduled {
                 guild_id,
@@ -665,7 +678,10 @@ mod tests {
             endpoint: Some("us-west.discord.media".into()),
             token: SecretToken::new("super-secret-voice-token".into()),
         });
-        assert!(matches!(ev2.as_slice(), [VoiceRejoinEvent::SessionReady(_)]));
+        assert!(matches!(
+            ev2.as_slice(),
+            [VoiceRejoinEvent::SessionReady(_)]
+        ));
         assert!(!format!("{ev2:?}").contains("super-secret-voice-token"));
 
         // Voice server reallocation (endpoint = null) stays attached awaiting new endpoint.
@@ -678,7 +694,10 @@ mod tests {
             ev3.as_slice(),
             [VoiceRejoinEvent::AwaitingServerReallocation { .. }]
         ));
-        assert_eq!(mgr.state_of("g-1"), Some(&VoiceMembershipState::AwaitingEndpoint));
+        assert_eq!(
+            mgr.state_of("g-1"),
+            Some(&VoiceMembershipState::AwaitingEndpoint)
+        );
 
         // Fresh Gateway READY clears stale session and immediately re-emits OP 4 rejoin.
         let ready_events = mgr.on_gateway_ready();
@@ -726,7 +745,9 @@ mod tests {
                     assert_eq!(due.len(), 1);
                     now = *retry_at_ms + 10;
                 }
-                other => panic!("expected RejoinScheduled attempt {expected_attempt}, got {other:?}"),
+                other => {
+                    panic!("expected RejoinScheduled attempt {expected_attempt}, got {other:?}")
+                }
             }
         }
 
@@ -756,15 +777,30 @@ mod tests {
 
     #[test]
     fn voice_close_codes_classify_correctly_and_leave_cancels_rejoin() {
-        assert_eq!(classify_voice_close_code(4015), VoiceCloseRecovery::ResumeOrRejoin);
-        assert_eq!(classify_voice_close_code(4006), VoiceCloseRecovery::FreshRejoin);
-        assert_eq!(classify_voice_close_code(4014), VoiceCloseRecovery::FreshRejoin);
-        assert_eq!(classify_voice_close_code(4003), VoiceCloseRecovery::PermanentStop);
+        assert_eq!(
+            classify_voice_close_code(4015),
+            VoiceCloseRecovery::ResumeOrRejoin
+        );
+        assert_eq!(
+            classify_voice_close_code(4006),
+            VoiceCloseRecovery::FreshRejoin
+        );
+        assert_eq!(
+            classify_voice_close_code(4014),
+            VoiceCloseRecovery::FreshRejoin
+        );
+        assert_eq!(
+            classify_voice_close_code(4003),
+            VoiceCloseRecovery::PermanentStop
+        );
 
         let mut mgr = VoiceRejoinManager::new();
         mgr.join(target());
         let ev = mgr.on_voice_ws_closed("g-1", 4015, 5_000, 0.5);
-        assert!(matches!(ev.as_slice(), [VoiceRejoinEvent::RejoinScheduled { .. }]));
+        assert!(matches!(
+            ev.as_slice(),
+            [VoiceRejoinEvent::RejoinScheduled { .. }]
+        ));
 
         // Intentional leave clears target and emits channel_id: null.
         let left = mgr.leave("g-1").expect("leave payload");

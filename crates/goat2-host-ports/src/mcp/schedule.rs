@@ -235,9 +235,7 @@ impl ScheduleCreateArgs {
         &self,
         mode: &goat2_contracts::RuntimeMode,
     ) -> Result<(), &'static str> {
-        if self.gate_script.is_some()
-            && !matches!(mode, goat2_contracts::RuntimeMode::FullAccess)
-        {
+        if self.gate_script.is_some() && !matches!(mode, goat2_contracts::RuntimeMode::FullAccess) {
             return Err("gateScript requires full-access runtime mode");
         }
         Ok(())

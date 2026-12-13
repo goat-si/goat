@@ -1043,7 +1043,8 @@ pub(crate) fn kick(host: &Host) {
             );
             loop {
                 s.pool_sync_wake.notified().await;
-                let _step_guard = super::pool_backpressure::SyncStepGuard::enter(&s.pool_sync_running);
+                let _step_guard =
+                    super::pool_backpressure::SyncStepGuard::enter(&s.pool_sync_running);
                 let report = sync_once(&h, &MeshLink(h.clone())).await;
                 if !report.failed.is_empty() {
                     tracing::debug!(target: "goat2_host_core::bot::pool_sync", ?report, "pool replica sync");

@@ -229,12 +229,18 @@ pub fn build_silent_recap(host: &Host, worker_thread_id: &ThreadId) -> Option<Si
     let last_seq = host.store().last_seq(worker_thread_id)?;
     let (lines, _) = host
         .store()
-        .read_page(worker_thread_id, last_seq.saturating_add(1), RECAP_TAIL_LINES)
+        .read_page(
+            worker_thread_id,
+            last_seq.saturating_add(1),
+            RECAP_TAIL_LINES,
+        )
         .ok()?;
     let values = host.approval_values();
-    Some(build_silent_recap_from_lines(worker_thread_id, &lines, |s| {
-        values.redact(s)
-    }))
+    Some(build_silent_recap_from_lines(
+        worker_thread_id,
+        &lines,
+        |s| values.redact(s),
+    ))
 }
 
 /// Enriches a watchdog wake notice (`SilentDeath`) with a factual redacted silent worker recap.
@@ -350,16 +356,26 @@ mod tests {
         assert!(formatted.contains("1 command(s) (0 failed)"), "{formatted}");
         assert!(formatted.contains("ran command (exit 0)"), "{formatted}");
         assert!(formatted.contains("Verified 3 tests"), "{formatted}");
-        assert!(!formatted.contains("SUPER_SECRET_VALUE"), "dynamic secret leaked: {formatted}");
-        assert!(!formatted.contains("ghp_123456789012345678901234567890123456"), "static token leaked: {formatted}");
-        assert!(!formatted.contains("curl -H"), "raw argv leaked: {formatted}");
+        assert!(
+            !formatted.contains("SUPER_SECRET_VALUE"),
+            "dynamic secret leaked: {formatted}"
+        );
+        assert!(
+            !formatted.contains("ghp_123456789012345678901234567890123456"),
+            "static token leaked: {formatted}"
+        );
+        assert!(
+            !formatted.contains("curl -H"),
+            "raw argv leaked: {formatted}"
+        );
     }
 
     #[test]
     fn silent_recap_ignores_no_reply_placeholders_and_reports_failure_reason() {
         let tid = ThreadId::new("thr_worker_2");
         let run = RunId::new("run_2");
-        let placeholder = crate::engine::fake::assistant_item(&tid, &"it_1".into(), "turn", "nothing_to_do");
+        let placeholder =
+            crate::engine::fake::assistant_item(&tid, &"it_1".into(), "turn", "nothing_to_do");
         let lines = vec![
             make_line(
                 1,

@@ -48,12 +48,6 @@ pub use self::gateway::{
     INTENT_GUILDS, INTENT_MESSAGE_CONTENT, parse_gateway_frame, run_gateway_loop,
     run_gateway_loop_with_voice,
 };
-pub use self::voice_rejoin::{
-    DiscordVoiceServerUpdate, DiscordVoiceStateUpdate, INTENT_GUILD_VOICE_STATES,
-    MAX_CONSECUTIVE_REJOIN_ATTEMPTS, OP_VOICE_STATE_UPDATE, VoiceChannelTarget,
-    VoiceCloseRecovery, VoiceCommand, VoiceMembershipState, VoiceRejoinEvent, VoiceRejoinManager,
-    VoiceSessionCredentials, classify_voice_close_code,
-};
 pub use self::manager::{
     AcceptedDiscordInput, DiscordAuthDenyReason, DiscordBotCatalog, DiscordBridgeUnbinder,
     DiscordChannelManager, DiscordCompleteOAuthRequest, DiscordConfigureByobRequest,
@@ -69,6 +63,12 @@ pub use self::rest::{
     DISCORD_API_BASE_URL, DISCORD_BYOB_PERMISSIONS, DiscordApiClient, DiscordBotIdentity,
     DiscordGatewayBotInfo, DiscordOutboundFile, DiscordRestClient, DiscordRestError,
     DiscordSendMessageRequest, SendOutcome, build_byob_invite_url,
+};
+pub use self::voice_rejoin::{
+    DiscordVoiceServerUpdate, DiscordVoiceStateUpdate, INTENT_GUILD_VOICE_STATES,
+    MAX_CONSECUTIVE_REJOIN_ATTEMPTS, OP_VOICE_STATE_UPDATE, VoiceChannelTarget, VoiceCloseRecovery,
+    VoiceCommand, VoiceMembershipState, VoiceRejoinEvent, VoiceRejoinManager,
+    VoiceSessionCredentials, classify_voice_close_code,
 };
 
 /// Default TTL (milliseconds) for a Discord connection control lease.

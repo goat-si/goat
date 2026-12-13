@@ -24,7 +24,9 @@ use sha2::{Digest, Sha256};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
-use crate::problem_report::{ProblemReportBundle, ProblemReportRequest, ProblemReportValidationError};
+use crate::problem_report::{
+    ProblemReportBundle, ProblemReportRequest, ProblemReportValidationError,
+};
 
 /// Schema version for `support-share.json` manifest.
 pub const SUPPORT_SHARE_SCHEMA_VERSION: u32 = 1;
@@ -137,10 +139,16 @@ impl std::fmt::Display for SupportShareError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RedactionVerificationFailed => {
-                write!(f, "support share refused: post-redaction verification failed")
+                write!(
+                    f,
+                    "support share refused: post-redaction verification failed"
+                )
             }
             Self::ArchiveTooLarge => {
-                write!(f, "support share refused: diagnostic archive exceeds size limit")
+                write!(
+                    f,
+                    "support share refused: diagnostic archive exceeds size limit"
+                )
             }
             Self::ArchiveWriteFailed(msg) => write!(f, "support share archive error: {msg}"),
         }
@@ -202,9 +210,11 @@ fn scrub_support_share_json(
     redact_dynamic: &impl Fn(&str) -> String,
 ) -> serde_json::Value {
     match value {
-        serde_json::Value::String(s) => {
-            serde_json::Value::String(scrub_support_share_text(&s, forbidden_needles, redact_dynamic))
-        }
+        serde_json::Value::String(s) => serde_json::Value::String(scrub_support_share_text(
+            &s,
+            forbidden_needles,
+            redact_dynamic,
+        )),
         serde_json::Value::Array(arr) => serde_json::Value::Array(
             arr.into_iter()
                 .map(|v| scrub_support_share_json(v, forbidden_needles, redact_dynamic))
@@ -263,7 +273,10 @@ pub fn build_support_share(
 
     // Serialize all payload entries deterministically first so we can verify + digest every byte.
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    files.push(("README.md".to_owned(), report.markdown_summary.as_bytes().to_vec()));
+    files.push((
+        "README.md".to_owned(),
+        report.markdown_summary.as_bytes().to_vec(),
+    ));
     files.push(("report.json".to_owned(), serialize_pretty(&report)?));
     if let Some(ref auto) = autonomy {
         files.push(("autonomy.json".to_owned(), serialize_pretty(auto)?));
@@ -487,8 +500,7 @@ fn contains_non_http_cred_url(lower: &str) -> bool {
             let authority = &lower[after..end];
             if let Some(at_rel) = authority.find('@') {
                 let slash_rel = authority.find('/');
-                if slash_rel.is_none_or(|s| at_rel < s)
-                    && !authority[..at_rel].contains("redacted")
+                if slash_rel.is_none_or(|s| at_rel < s) && !authority[..at_rel].contains("redacted")
                 {
                     return true;
                 }
@@ -520,7 +532,9 @@ fn scrub_extended_home_paths(input: &str) -> String {
             let start = cursor + rel;
             let after = start + prefix.len();
             let end = out[after..]
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '>' | ']' | ','))
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '>' | ']' | ',')
+                })
                 .map_or(out.len(), |idx| after + idx);
             out.replace_range(start..end, "[REDACTED_PATH]");
             cursor = start + "[REDACTED_PATH]".len();
@@ -597,12 +611,30 @@ mod tests {
         .expect("verified support share bundle");
 
         assert!(bundle.manifest.redaction_proof.verified);
-        assert!(bundle.manifest.entries.iter().any(|e| e.path == "autonomy.json"));
-        assert!(bundle.manifest.entries.iter().any(|e| e.path == "report.json"));
+        assert!(
+            bundle
+                .manifest
+                .entries
+                .iter()
+                .any(|e| e.path == "autonomy.json")
+        );
+        assert!(
+            bundle
+                .manifest
+                .entries
+                .iter()
+                .any(|e| e.path == "report.json")
+        );
         assert!(!bundle.report.summary.contains("s3cr3t"));
         assert!(!bundle.report.summary.contains("ui_tok_xyz123"));
         assert!(!bundle.report.summary.contains("VAULT_LIVE_SECRET"));
-        assert!(!bundle.report.summary.to_ascii_lowercase().contains("c:\\users\\"));
+        assert!(
+            !bundle
+                .report
+                .summary
+                .to_ascii_lowercase()
+                .contains("c:\\users\\")
+        );
 
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).unwrap();
         let mut manifest_text = String::new();

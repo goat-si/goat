@@ -701,7 +701,8 @@ async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
         }
         return Ok(());
     }
-    let Some(text) = super::silent_recap::enrich_notice(host, &o.notice, bot_text(&o.notice)) else {
+    let Some(text) = super::silent_recap::enrich_notice(host, &o.notice, bot_text(&o.notice))
+    else {
         return Ok(());
     };
     let Some(bot) = host.bot(notice_bot(&o.notice)) else {

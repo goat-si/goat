@@ -205,17 +205,16 @@ impl Runner {
         // 0-token `gate_script` pre-check: runs BEFORE thread creation or LLM turn admission.
         if let Some(script) = task.gate_script.as_deref() {
             let (gate_cwd, effective_mode) = resolve_gate_context(host, &task);
-            let decision = crate::gate_script::run_gate_script(
-                crate::gate_script::GateExecutionRequest {
+            let decision =
+                crate::gate_script::run_gate_script(crate::gate_script::GateExecutionRequest {
                     task_id: &task.id,
                     firing_id: &firing_id,
                     script,
                     cwd: std::path::Path::new(&gate_cwd),
                     timeout_ms: task.gate_timeout_ms,
                     effective_runtime_mode: &effective_mode,
-                },
-            )
-            .await;
+                })
+                .await;
             match decision {
                 crate::gate_script::GateDecision::SkipNoop { .. } => {
                     let completed_at = Some(format_rfc3339_ms(self.now_ms()));

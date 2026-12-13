@@ -29,9 +29,9 @@ pub mod proactive;
 pub mod proposals;
 pub mod receipt_lang;
 pub mod runtime;
-pub mod silent_recap;
 #[cfg(test)]
 mod runtime_mode_tests;
+pub mod silent_recap;
 pub(crate) mod waits;
 pub mod waits_ssrf;
 pub mod watchdog;

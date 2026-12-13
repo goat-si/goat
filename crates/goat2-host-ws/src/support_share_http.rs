@@ -300,8 +300,14 @@ mod tests {
             .unwrap();
         assert_eq!(res.status().as_u16(), StatusCode::OK.as_u16());
         let text = res.text().await.unwrap();
-        assert!(!text.contains("VAULT_TOK_SECRET"), "vault secret leaked: {text}");
-        assert!(!text.contains("tok_secret_ui_123"), "ui token leaked: {text}");
+        assert!(
+            !text.contains("VAULT_TOK_SECRET"),
+            "vault secret leaked: {text}"
+        );
+        assert!(
+            !text.contains("tok_secret_ui_123"),
+            "ui token leaked: {text}"
+        );
         let preview: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert!(
             text.contains(r#""verified":true"#),
@@ -319,7 +325,12 @@ mod tests {
             .unwrap();
         assert_eq!(zip_res.status().as_u16(), StatusCode::OK.as_u16());
         assert_eq!(
-            zip_res.headers().get("content-type").unwrap().to_str().unwrap(),
+            zip_res
+                .headers()
+                .get("content-type")
+                .unwrap()
+                .to_str()
+                .unwrap(),
             SUPPORT_SHARE_ZIP_CONTENT_TYPE
         );
         let zip_bytes = zip_res.bytes().await.unwrap();

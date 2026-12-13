@@ -636,7 +636,9 @@ impl Default for CreateTaskRequest {
             enabled: true,
             bound_thread_id: None,
             fresh_session: false,
-            schedule: StoredSchedule::Interval { every_ms: MIN_INTERVAL_MS },
+            schedule: StoredSchedule::Interval {
+                every_ms: MIN_INTERVAL_MS,
+            },
             notification_policy: StoredNotificationPolicy::AllRuns,
             webhook_secret: None,
             webhook_signature_secret_ref: None,

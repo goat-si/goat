@@ -579,7 +579,7 @@ impl TeamRoutineExecutor {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // reason: one step run needs the routine, firing and step context
 async fn execute_single_step(
     runner: &Runner,
     host: &Host,
@@ -672,7 +672,9 @@ async fn execute_single_step(
             thread_id: Some(tid.as_str().to_owned()),
             status: TeamStepStatus::Failed,
             output: None,
-            error: Some("caller runtime mode cannot dispatch into a higher-privilege bot".to_owned()),
+            error: Some(
+                "caller runtime mode cannot dispatch into a higher-privilege bot".to_owned(),
+            ),
         };
     }
 
@@ -818,7 +820,10 @@ async fn execute_single_step(
 
 fn read_redacted_last_assistant_output(host: &Host, tid: &ThreadId) -> Option<String> {
     let last = host.store().last_seq(tid)?;
-    let (lines, _) = host.store().read_page(tid, last.saturating_add(1), 64).ok()?;
+    let (lines, _) = host
+        .store()
+        .read_page(tid, last.saturating_add(1), 64)
+        .ok()?;
     let values = host.approval_values();
     for line in lines.iter().rev() {
         if let LogEvent::ItemCompleted(done) = &line.event
@@ -848,7 +853,11 @@ pub fn render_step_prompt(
         .filter(|c| c.is_ascii_alphanumeric())
         .take(24)
         .collect();
-    let tag = if tag.is_empty() { "step".to_owned() } else { tag };
+    let tag = if tag.is_empty() {
+        "step".to_owned()
+    } else {
+        tag
+    };
     let mut prompt = template.to_owned();
     let mut appended = String::new();
     let mut used_bytes = 0usize;
@@ -990,7 +999,12 @@ prompt = "B"
                 error: None,
             },
         );
-        let rendered = render_step_prompt("Write digest: {{steps.audit.output}}", None, &completed, "n99");
+        let rendered = render_step_prompt(
+            "Write digest: {{steps.audit.output}}",
+            None,
+            &completed,
+            "n99",
+        );
         assert!(rendered.starts_with("Write digest:"));
         assert!(rendered.contains("<routine-step-output-n99 step=\"audit\">"));
         assert!(rendered.contains("[filtered-close-tag]"));

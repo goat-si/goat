@@ -142,15 +142,20 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
         Ok(child) => child,
         Err(err) => {
             return GateDecision::Failed {
-                error: format!("gate_script spawn failed: {}", redact_text(&err.to_string())),
+                error: format!(
+                    "gate_script spawn failed: {}",
+                    redact_text(&err.to_string())
+                ),
             };
         }
     };
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let stdout_reader = tokio::spawn(async move { read_bounded(stdout_pipe, GATE_OUTPUT_MAX_BYTES).await });
-    let stderr_reader = tokio::spawn(async move { read_bounded(stderr_pipe, GATE_OUTPUT_MAX_BYTES).await });
+    let stdout_reader =
+        tokio::spawn(async move { read_bounded(stdout_pipe, GATE_OUTPUT_MAX_BYTES).await });
+    let stderr_reader =
+        tokio::spawn(async move { read_bounded(stderr_pipe, GATE_OUTPUT_MAX_BYTES).await });
 
     let status = match tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()).await {
         Ok(Ok(status)) => status,
@@ -183,7 +188,10 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
         Some(0) => {
             if is_gate_noop_output(&redacted_stdout) {
                 GateDecision::SkipNoop {
-                    reason: format!("gate_script returned no-op marker ({})", redacted_stdout.trim()),
+                    reason: format!(
+                        "gate_script returned no-op marker ({})",
+                        redacted_stdout.trim()
+                    ),
                 }
             } else {
                 let output = {
@@ -288,7 +296,10 @@ mod tests {
             effective_runtime_mode: &RuntimeMode::FullAccess,
         })
         .await;
-        assert!(matches!(decision, GateDecision::SkipNoop { .. }), "{decision:?}");
+        assert!(
+            matches!(decision, GateDecision::SkipNoop { .. }),
+            "{decision:?}"
+        );
     }
 
     #[tokio::test]
@@ -303,7 +314,10 @@ mod tests {
             effective_runtime_mode: &RuntimeMode::FullAccess,
         })
         .await;
-        assert!(matches!(decision, GateDecision::SkipNoop { .. }), "{decision:?}");
+        assert!(
+            matches!(decision, GateDecision::SkipNoop { .. }),
+            "{decision:?}"
+        );
     }
 
     #[tokio::test]
@@ -321,7 +335,10 @@ mod tests {
         match decision {
             GateDecision::Proceed { output: Some(out) } => {
                 assert!(out.contains("2 failed checks"), "{out}");
-                assert!(!out.contains("ghp_123456789012345678901234567890123456"), "secret leaked: {out}");
+                assert!(
+                    !out.contains("ghp_123456789012345678901234567890123456"),
+                    "secret leaked: {out}"
+                );
                 let combined = append_framed_gate_output("Inspect CI failures", &out, "abc123");
                 assert!(combined.starts_with("Inspect CI failures"));
                 assert!(combined.contains("<gate-script-output-abc123>"));
@@ -343,7 +360,10 @@ mod tests {
             effective_runtime_mode: &RuntimeMode::ApprovalRequired,
         })
         .await;
-        assert!(matches!(decision, GateDecision::Failed { .. }), "{decision:?}");
+        assert!(
+            matches!(decision, GateDecision::Failed { .. }),
+            "{decision:?}"
+        );
     }
 
     #[tokio::test]
@@ -380,6 +400,9 @@ mod tests {
             effective_runtime_mode: &RuntimeMode::FullAccess,
         })
         .await;
-        assert!(matches!(decision, GateDecision::Failed { .. }), "{decision:?}");
+        assert!(
+            matches!(decision, GateDecision::Failed { .. }),
+            "{decision:?}"
+        );
     }
 }

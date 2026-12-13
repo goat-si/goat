@@ -256,7 +256,12 @@ pub fn parse_email_trigger_json(raw: &[u8]) -> Result<EmailTriggerMessage, Email
         &sender_address,
         &payload.subject,
     );
-    let dedup_key = compute_dedup_key(msg_id.as_deref(), &sender_address, &payload.subject, &body_text);
+    let dedup_key = compute_dedup_key(
+        msg_id.as_deref(),
+        &sender_address,
+        &payload.subject,
+        &body_text,
+    );
     Ok(EmailTriggerMessage {
         message_id: msg_id,
         sender_address,
@@ -308,7 +313,9 @@ pub fn parse_raw_rfc5322_email(
         headers.entry(name).or_insert(value);
     }
     if from_values.is_empty() {
-        return Err(EmailRejectReason::MalformedEmail("missing From header".to_owned()));
+        return Err(EmailRejectReason::MalformedEmail(
+            "missing From header".to_owned(),
+        ));
     }
     if from_values.len() > 1 {
         return Err(EmailRejectReason::MalformedEmail(
@@ -423,7 +430,9 @@ pub fn parse_single_mailbox_addr_spec(raw: &str) -> Result<String, EmailRejectRe
         ));
     }
     let Some((local, domain)) = addr.split_once('@') else {
-        return Err(EmailRejectReason::MalformedEmail("missing '@' in addr-spec".to_owned()));
+        return Err(EmailRejectReason::MalformedEmail(
+            "missing '@' in addr-spec".to_owned(),
+        ));
     };
     if local.is_empty()
         || domain.is_empty()
@@ -434,7 +443,9 @@ pub fn parse_single_mailbox_addr_spec(raw: &str) -> Result<String, EmailRejectRe
         || local.bytes().any(|b| !is_valid_local_byte(b))
         || domain.bytes().any(|b| !is_valid_domain_byte(b))
     {
-        return Err(EmailRejectReason::MalformedEmail("invalid addr-spec syntax".to_owned()));
+        return Err(EmailRejectReason::MalformedEmail(
+            "invalid addr-spec syntax".to_owned(),
+        ));
     }
     Ok(format!(
         "{}@{}",
@@ -583,7 +594,9 @@ fn starts_with_tag_ci(slice: &[u8], tag: &[u8]) -> bool {
     if slice.len() < tag.len() || !slice[..tag.len()].eq_ignore_ascii_case(tag) {
         return false;
     }
-    slice.get(tag.len()).is_none_or(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'))
+    slice
+        .get(tag.len())
+        .is_none_or(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'))
 }
 
 fn decode_basic_html_entities(input: &str) -> String {
@@ -705,7 +718,11 @@ fn compute_thread_key(
     sender: &str,
     subject: &str,
 ) -> String {
-    if let Some(first_ref) = references.first().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+    if let Some(first_ref) = references
+        .first()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
         return first_ref.to_owned();
     }
     if let Some(irt) = in_reply_to.map(str::trim).filter(|s| !s.is_empty()) {
@@ -719,12 +736,7 @@ fn compute_thread_key(
     format!("email-thread-{hex}")
 }
 
-fn compute_dedup_key(
-    message_id: Option<&str>,
-    sender: &str,
-    subject: &str,
-    body: &str,
-) -> String {
+fn compute_dedup_key(message_id: Option<&str>, sender: &str, subject: &str, body: &str) -> String {
     if let Some(mid) = message_id.map(str::trim).filter(|s| !s.is_empty()) {
         return format!("msgid:{}", mid.to_ascii_lowercase());
     }
@@ -774,7 +786,8 @@ mod tests {
         );
 
         // Multiple From headers MUST fail closed.
-        let dup_from = b"From: alice@example.com\r\nFrom: evil@attacker.net\r\nSubject: alert\r\n\r\nHi";
+        let dup_from =
+            b"From: alice@example.com\r\nFrom: evil@attacker.net\r\nSubject: alert\r\n\r\nHi";
         assert!(matches!(
             parse_raw_rfc5322_email(dup_from, true),
             Err(EmailRejectReason::MalformedEmail(_))

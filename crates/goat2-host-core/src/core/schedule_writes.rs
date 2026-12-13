@@ -154,12 +154,28 @@ impl Host {
     ) -> Result<goat2_host_ports::scheduled_tasks::TaskView, crate::scheduled_tasks::ScheduleError>
     {
         let (creator_model_selection, creator_runtime_mode, creator_cwd) = creator;
-        if let Err(msg) = args.check_gate_script_mode(creator_runtime_mode.as_ref().unwrap_or(&goat2_contracts::RuntimeMode::ApprovalRequired)) {
-            return Err(crate::scheduled_tasks::ScheduleError::PermissionDenied(msg.to_owned()));
+        if let Err(msg) = args.check_gate_script_mode(
+            creator_runtime_mode
+                .as_ref()
+                .unwrap_or(&goat2_contracts::RuntimeMode::ApprovalRequired),
+        ) {
+            return Err(crate::scheduled_tasks::ScheduleError::PermissionDenied(
+                msg.to_owned(),
+            ));
         }
-        let title = args.title.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| derive_schedule_title(&args.prompt));
-        let (schedule, webhook_secret, webhook_signature_secret_ref) = convert_schedule_trigger(&args.schedule);
-        let policy = args.notification_policy.map(convert_notification_policy).unwrap_or(crate::scheduled_tasks::StoredNotificationPolicy::AllRuns);
+        let title = args
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| derive_schedule_title(&args.prompt));
+        let (schedule, webhook_secret, webhook_signature_secret_ref) =
+            convert_schedule_trigger(&args.schedule);
+        let policy = args
+            .notification_policy
+            .map(convert_notification_policy)
+            .unwrap_or(crate::scheduled_tasks::StoredNotificationPolicy::AllRuns);
         let req = crate::scheduled_tasks::CreateTaskRequest {
             project_id,
             title,
@@ -236,7 +252,8 @@ impl Host {
         if let Err(msg) = args.check_gate_script_mode(&caller_mode) {
             return err(ErrorCode::PermissionDenied, "not_allowed", msg);
         }
-        if args.mutates_execution() && runtime_mode_rank(&caller_mode) < runtime_mode_rank(&effective_mode)
+        if args.mutates_execution()
+            && runtime_mode_rank(&caller_mode) < runtime_mode_rank(&effective_mode)
         {
             return err(
                 ErrorCode::PermissionDenied,
