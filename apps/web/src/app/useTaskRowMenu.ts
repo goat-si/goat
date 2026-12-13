@@ -9,7 +9,7 @@ import type { TaskRowMenu } from "../feature-sdk/slots.ts";
 import type { HostClient } from "../host/client.ts";
 import { webT } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
-import { confirmDialog, getThreadConfirmations, isConfirmDialogActive } from "../surfaces.ts";
+import { confirmDialog, getThreadConfirmations, isConfirmDialogActive } from "../surfaces.shell.ts";
 import { runWithThreadConfirmation } from "../threads/threadConfirmations.ts";
 import { notifyDeleteReceiptsChanged, showThreadDeletedUndoToast } from "../sidebar/threadDeleteUndoToast.ts";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
