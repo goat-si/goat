@@ -171,7 +171,7 @@ const FORBIDDEN_BUNDLE_PATTERNS = [
   { name: "<all_urls>", regex: /<all_urls>/u },
   { name: "externally_connectable", regex: /\bexternally_connectable\b/u },
   { name: "content_scripts", regex: /\bcontent_scripts\b/u },
-  { name: "offscreen API", regex: /\bchrome\.offscreen\b|["']offscreen["']/u },
+  { name: "offscreen API", regex: /\b(?:chrome|browser)\.offscreen\b|["']offscreen["']/u },
 ];
 
 for (const filePath of listFilesRecursive(bundleDir)) {

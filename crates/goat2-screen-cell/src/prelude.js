@@ -2509,7 +2509,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       const checkedOpts = __only('tab batch options', opts, ['stopOnFailure']);
       if (checkedOpts.stopOnFailure !== undefined && checkedOpts.stopOnFailure !== true)
         throw new ScreenError('invalid_argument', 'tab.batch always stops on the first refusal; stopOnFailure: false is forbidden; nothing was sent.', true);
-      const wireMap = {
+      const wireMap = Object.assign(Object.create(null), {
         click: 'click',
         rightClick: 'right_click',
         right_click: 'right_click',
@@ -2542,11 +2542,13 @@ const __target = (binding, note, owner, extraProps = {}) => {
         verifyState: 'verify_state',
         verify_state: 'verify_state',
         observe: 'observe',
-      };
+      });
       const normalized = steps.map((step) => {
         if (!step || typeof step !== 'object' || Array.isArray(step))
           throw new ScreenError('invalid_argument', 'Every tab.batch step must be an object { method, args? }; nothing was sent.', true);
-        const wireMethod = typeof step.method === 'string' ? wireMap[step.method] : undefined;
+        if (Object.keys(step).some((k) => k !== 'method' && k !== 'args'))
+          throw new ScreenError('invalid_argument', 'tab.batch step contains an unexpected field; nothing was sent.', true);
+        const wireMethod = typeof step.method === 'string' && Object.hasOwn(wireMap, step.method) ? wireMap[step.method] : undefined;
         if (!wireMethod)
           throw new ScreenError('invalid_argument', 'tab.batch step method is not allowed; nothing was sent.', true);
         const rawArgs = step.args !== undefined ? step.args : {};
@@ -2558,6 +2560,21 @@ const __target = (binding, note, owner, extraProps = {}) => {
         if (wireMethod === 'press_key' && typeof rawArgs.key === 'string' && rawArgs.modifiers === undefined) {
           const parsedKey = __keys(rawArgs.key, true);
           stepArgs = { ...rawArgs, ...parsedKey };
+        }
+        if (wireMethod === 'scroll' && ('direction' in rawArgs || 'amount' in rawArgs)) {
+          const direction = rawArgs.direction;
+          const amount = rawArgs.amount === undefined ? 3 : rawArgs.amount;
+          if (!['up', 'down', 'left', 'right'].includes(direction))
+            throw new ScreenError('invalid_argument', 'scroll direction must be up, down, left or right; nothing was sent.', true);
+          if (!Number.isInteger(amount) || amount < 1 || amount > 50)
+            throw new ScreenError('invalid_argument', 'scroll amount must be an integer from 1 to 50; nothing was sent.', true);
+          const sign = direction === 'up' || direction === 'left' ? -1 : 1;
+          const delta = sign * amount * 100;
+          const { direction: _dir, amount: _amt, ...restScroll } = rawArgs;
+          stepArgs = {
+            ...restScroll,
+            ...(direction === 'left' || direction === 'right' ? { deltaX: delta } : { deltaY: delta }),
+          };
         }
         return { method: wireMethod, args: stepArgs };
       });
@@ -2633,8 +2650,23 @@ const __target = (binding, note, owner, extraProps = {}) => {
     endForeground: () => call('end_foreground'),
   };
   // Pre-resolve obs.ref(n) handles nested inside tab.batch steps BEFORE __checkArgs rejects handles.
+  // Strict plain-array / plain-object / allowed-key checks ensure no guest getters, Symbol.species,
+  // stray handles, functions, or unknown step keys can bypass __checkArgs or be silently dropped.
   const resolveTabBatchSteps = (steps) => {
     if (!Array.isArray(steps)) return steps;
+    const arrProto = Object.getPrototypeOf(steps);
+    if (arrProto !== Array.prototype && arrProto !== __guestArrayPrototype) return steps;
+    const len = steps.length;
+    const arrKeys = Reflect.ownKeys(steps);
+    if (arrKeys.length !== len + 1) return steps;
+    for (const k of arrKeys) {
+      if (typeof k === 'symbol') return steps;
+      if (k === 'length') continue;
+      const idx = Number(k);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= len || String(idx) !== k) return steps;
+      const d = Object.getOwnPropertyDescriptor(steps, k);
+      if (!d || !('value' in d) || !d.enumerable) return steps;
+    }
     const isPlainStepObj = (val) => {
       if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
       const proto = Object.getPrototypeOf(val);
@@ -2646,6 +2678,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       return true;
     };
+    const allowedStepKeys = new Set([
+      'method', 'args', 'target', 'from', 'to', 'text', 'key', 'url',
+      'value', 'values', 'label', 'direction', 'amount', 'deltaX', 'deltaY', 'timeoutMs', 'condition',
+    ]);
+    const shorthands = ['target', 'from', 'to', 'text', 'key', 'url', 'value', 'values', 'label', 'direction', 'amount', 'deltaX', 'deltaY', 'timeoutMs', 'condition'];
     const stripTargetId = (aimed) => {
       if (aimed && typeof aimed === 'object' && aimed.ref && typeof aimed.ref === 'object') {
         const { targetId: _tid, ...cleanRef } = aimed.ref;
@@ -2687,16 +2724,31 @@ const __target = (binding, note, owner, extraProps = {}) => {
       }
       return next;
     };
-    return steps.map((step) => {
-      if (!isPlainStepObj(step)) return step;
+    const out = [];
+    for (let i = 0; i < len; i++) {
+      const step = steps[i];
+      if (!isPlainStepObj(step)) {
+        out.push(step);
+        continue;
+      }
+      // If any unknown step-level key exists (e.g. stray handle, function, or option), leave step
+      // untouched so __checkArgs catches handles/functions and tab.batch rejects unknown fields.
+      if (Object.keys(step).some((k) => !allowedStepKeys.has(k))) {
+        out.push(step);
+        continue;
+      }
       const baseArgs = isPlainStepObj(step.args) ? step.args : (step.args === undefined ? {} : null);
-      if (baseArgs === null) return step;
+      if (baseArgs === null) {
+        out.push(step);
+        continue;
+      }
       const merged = { ...baseArgs };
-      for (const shorthand of ['target', 'from', 'to', 'text', 'key', 'url', 'value', 'values', 'label', 'direction', 'amount', 'deltaX', 'deltaY', 'timeoutMs', 'condition']) {
+      for (const shorthand of shorthands) {
         if (shorthand in step && merged[shorthand] === undefined) merged[shorthand] = step[shorthand];
       }
-      return { method: step.method, args: aimStepObj(merged) };
-    });
+      out.push({ method: step.method, args: aimStepObj(merged) });
+    }
+    return out;
   };
   // Each method's arguments are checked before normalizing could drop anything; a handle only fills a target slot.
   const targetSlots = { click: [0], hover: [0], type: [1], press: [1], scroll: [0], setValue: [0], drag: [0, 1], selectText: [0], select: [0], fillSecret: [0], fillLogin: [1, 2], fillCard: [1], fillOneTimeCode: [1], upload: [0] };

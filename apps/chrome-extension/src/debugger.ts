@@ -63,7 +63,7 @@ export interface DebuggerManagerCallbacks {
     tabId: number,
     method: string,
     params: Readonly<Record<string, unknown>>,
-  ) => void;
+  ) => boolean | void;
 }
 
 interface ChildSessionMeta {
@@ -484,13 +484,14 @@ export class DebuggerManager {
       }
 
       try {
-        if (method === "Network.enable") {
-          runtime.hostEnabledNetwork = true;
-        } else if (method === "Network.disable") {
+        if (method === "Network.disable") {
           runtime.hostEnabledNetwork = false;
           return {};
         }
         const result = await this.api.sendCommand(target, method, params);
+        if (method === "Network.enable") {
+          runtime.hostEnabledNetwork = true;
+        }
         this.humanYield.recordObservationCompleted(tabId, method);
         return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
       } catch (err) {
@@ -577,8 +578,16 @@ export class DebuggerManager {
     const runtime = this.attachedTabs.get(tabId);
     const safeParams = params ?? {};
 
-    if (runtime) {
-      this.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams);
+    if (!runtime) {
+      // Suppress late internal Network.* events that race after detach/purge.
+      if (method.startsWith("Network.")) {
+        return;
+      }
+    } else {
+      if (this.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams) === true) {
+        // Violation triggered fail-closed detach: do not remount overlay or emit violating event.
+        return;
+      }
       if (method.startsWith("Network.") && !runtime.hostEnabledNetwork) {
         return;
       }
@@ -1074,8 +1083,20 @@ export class DebuggerManager {
     }
 
     runtime.childSessions.set(childSessionId, { targetId, depth: nextDepth });
+    const childTarget: ChromeDebuggee = { tabId: runtime.tabId, sessionId: childSessionId };
+    // Arm zero-buffer Network + Page domains on child OOPIF sessions so cross-origin iframes
+    // cannot bypass DNS-rebinding or blocked-host navigation defense.
+    void this.api
+      .sendCommand(childTarget, "Page.enable")
+      .catch(() => {});
+    void this.api
+      .sendCommand(childTarget, "Network.enable", {
+        maxTotalBufferSize: 0,
+        maxResourceBufferSize: 0,
+      })
+      .catch(() => {});
     if (nextDepth < MAX_OOPIF_DEPTH) {
-      void this.armFlatAutoAttach({ tabId: runtime.tabId, sessionId: childSessionId });
+      void this.armFlatAutoAttach(childTarget);
     }
   }
 

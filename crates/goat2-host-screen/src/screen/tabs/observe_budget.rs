@@ -6,8 +6,9 @@ use super::*;
 /// Deterministic character cap for compressed accessibility/DOM snapshots returned by `tab.observe()`.
 pub(super) const COMPRESSED_SNAPSHOT_MAX_CHARS: usize = 14_000;
 
-/// Byte headroom reserved when truncating so updating `omittedNodes` never pushes a tight payload over `max_bytes`.
-const OMITTED_META_HEADROOM_BYTES: usize = 16;
+/// Byte headroom reserved when truncating so updating `omittedNodes` and pushing a cap omission
+/// entry (`{"kind":"cap","count":N}`) never pushes a tight payload over `max_bytes`.
+const OMITTED_META_HEADROOM_BYTES: usize = 40;
 
 pub(super) fn safe_observe_total_chars(return_bytes: usize) -> u32 {
     // Divide by 3 to budget for 3-byte UTF-8 (CJK), JSON escaping, and element ref overhead,

@@ -890,3 +890,110 @@ async fn batch_with_multiple_observes_compacts_earlier_snapshots_instead_of_repl
             .is_none_or(|s| s.chars().count() <= observe_budget::COMPRESSED_SNAPSHOT_MAX_CHARS)
     );
 }
+
+#[tokio::test]
+async fn batch_hard_return_bytes_backstop_and_site_note_raii_drop() {
+    let r = relay();
+    let _desktop = FakeDesktop::attach(&r, default_desktop);
+    let (target_ref, bindings) = seed_bound_tab("https://example.com/tight");
+    let images = Mutex::new(Vec::new());
+    let policy = crate::screen::browser_policy::AllowAllBrowserPolicy;
+
+    // 1. Tiny return_bytes (512 B) on a 10-step batch hits hard backstop (`reply_too_large`).
+    let steps: Vec<Value> = (0..10)
+        .map(|_| json!({"method": "click", "args": {"selector": "#ok"}}))
+        .collect();
+    let frame = json!({
+        "callId": 1, "method": "tab_batch", "targetRef": target_ref,
+        "args": [{"targetRef": target_ref, "steps": steps}]
+    });
+    let ctx = direct_ctx(512, &policy, None);
+    let (res, landed) = super::call(
+        Some(r.as_ref()),
+        &ctx,
+        TabMethod::Batch,
+        &frame,
+        &bindings,
+        &images,
+    )
+    .await;
+    assert!(landed);
+    assert_eq!(res["error"]["code"], json!("reply_too_large"));
+    assert_eq!(res["error"]["safety"]["possibleCommit"], json!(true));
+
+    // 2. Dropping BatchSiteNotesGuard mid-batch (estop/cancel) releases reserved origins.
+    let store = crate::screen::site_notes::SiteNotesStore::new();
+    store.record_visit("t-author", "https://drop-test.example");
+    store
+        .write_agent("t-author", "https://drop-test.example", "note body")
+        .unwrap();
+    assert!(
+        store
+            .reserve_delivery("t-drop", "https://drop-test.example")
+            .is_some()
+    );
+    {
+        let mut guard_ctx = direct_ctx(64 * 1024, &policy, None);
+        guard_ctx.thread = "t-drop";
+        guard_ctx.site_notes = Some(&store);
+        let mut guard = super::batch_compact::BatchSiteNotesGuard::new(&guard_ctx);
+        guard.push(0, "https://drop-test.example".to_owned());
+    }
+    assert!(
+        store
+            .reserve_delivery("t-drop", "https://drop-test.example")
+            .is_some(),
+        "dropped BatchSiteNotesGuard must release reserved origin for future visits"
+    );
+}
+
+#[tokio::test]
+async fn prelude_tab_batch_rejects_stray_keys_getters_proto_method_and_normalizes_scroll() {
+    let r = relay();
+    let seen_deltas = Arc::new(Mutex::new(Vec::<(Option<i32>, Option<i32>)>::new()));
+    let seen_clone = Arc::clone(&seen_deltas);
+    let _desktop = FakeDesktop::attach(&r, move |req| match req {
+        ScreenTabRequest::Scroll {
+            delta_x, delta_y, ..
+        } => {
+            seen_clone.lock().unwrap().push((*delta_x, *delta_y));
+            Some(ok(json!({"scrolled": true})))
+        }
+        other => default_desktop(other),
+    });
+
+    let s = test_supervisor(&r);
+    let out = run_cell(
+        &s,
+        "turn-prelude-hardening",
+        "c-prelude",
+        "const tab = await screen.openTab({ url: 'https://example.com/' }); \
+         const obs = await tab.observe(); \
+         const codes = []; \
+         for (const run of [ \
+           () => tab.batch([{ method: 'click', target: '#ok', stray: obs.ref(1) }]), \
+           () => tab.batch([{ method: 'click', target: '#ok', fn: () => {} }]), \
+           () => tab.batch([{ method: 'click', target: '#ok', button: 'right' }]), \
+           () => tab.batch([{ method: 'toString', args: {} }]), \
+           () => { const a = []; Object.defineProperty(a, 0, { enumerable: true, get() { return { method: 'click', target: '#ok' }; } }); return tab.batch(a); }, \
+         ]) { try { await run(); codes.push('UNEXPECTED_OK'); } catch (e) { codes.push(e.code); } } \
+         const scrollRes = await tab.batch([{ method: 'scroll', direction: 'down', amount: 2 }]); \
+         return { codes, completed: scrollRes.completedSteps, finalVerdict: scrollRes.finalVerdict };",
+    )
+    .await;
+    let val = &out.frame["value"];
+    assert_eq!(
+        val["codes"],
+        json!([
+            "stale_reference",
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+        ]),
+        "{}",
+        out.frame
+    );
+    assert_eq!(val["completed"], json!(1));
+    assert_eq!(*seen_deltas.lock().unwrap(), vec![(None, Some(200))]);
+}

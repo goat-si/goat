@@ -30,6 +30,7 @@ mod annotate;
 mod args;
 mod auth_wall;
 mod batch;
+pub(crate) use batch::preflight_batch_budget_info;
 mod binding;
 mod blocked_host;
 mod cookie_guard;

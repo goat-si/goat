@@ -55,10 +55,11 @@ export const TARGET_MANIFEST_SPECS: Readonly<Record<BrowserTarget, TargetManifes
   firefox: {
     target: "firefox",
     archiveExtension: "xpi",
-    // Firefox 128+ MV3 omits Chrome-only debugger/tabGroups and uses webNavigation + webRequest
-    // for navigation & DNS-rebinding defense (without host_permissions or <all_urls>).
-    permissions: ["alarms", "nativeMessaging", "storage", "tabs", "webNavigation", "webRequest"],
-    optionalPermissions: ["downloads", "notifications"],
+    // Firefox 128+ MV3 omits Chrome-only debugger/tabGroups, downloads (no onDeterminingFilename),
+    // and webRequest (inert without host_permissions / <all_urls> which store policy forbids).
+    // Navigation & private-IP/DNS-rebinding defense uses webNavigation + tabs.onUpdated + host policy.
+    permissions: ["alarms", "nativeMessaging", "storage", "tabs", "webNavigation"],
+    optionalPermissions: ["notifications"],
     backgroundMode: "scripts",
     incognito: "not_allowed",
     minimumChromeVersion: null,

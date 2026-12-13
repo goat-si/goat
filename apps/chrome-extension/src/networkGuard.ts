@@ -50,6 +50,17 @@ export interface NetworkNavigationGuardDeps {
   readonly isTrackedOrAttachedTab: (tabId: number) => boolean;
   readonly onViolation: (violation: NetworkViolation) => void;
   readonly onQuarantineUpdated?: () => void;
+  readonly isFileSchemeAllowed?: () => boolean;
+}
+
+function isIgnorableSubresourceUrl(rawUrl: string): boolean {
+  const lower = rawUrl.trim().toLowerCase();
+  return (
+    lower.startsWith("data:") ||
+    lower.startsWith("blob:") ||
+    lower === "about:blank" ||
+    lower === "about:srcdoc"
+  );
 }
 
 function parseHttpHostnameAndPort(rawUrl: string): {
@@ -87,7 +98,11 @@ export class NetworkNavigationGuard {
     tabId: number,
     rawUrl: string | undefined,
     source: NetworkViolation["source"],
-    options: { readonly allowAboutBlank?: boolean; readonly allowFileScheme?: boolean } = {},
+    options: {
+      readonly allowAboutBlank?: boolean;
+      readonly allowAboutSrcdoc?: boolean;
+      readonly allowFileScheme?: boolean;
+    } = {},
   ): NetworkViolation | null {
     if (tabId < 0 || !this.deps.isTrackedOrAttachedTab(tabId)) {
       return null;
@@ -95,7 +110,11 @@ export class NetworkNavigationGuard {
     if (!rawUrl || rawUrl.trim().length === 0) {
       return null;
     }
-    const decision = this.urlGuard.checkUrl(rawUrl, options);
+    const effectiveOptions = {
+      ...options,
+      allowFileScheme: options.allowFileScheme ?? this.deps.isFileSchemeAllowed?.() ?? false,
+    };
+    const decision = this.urlGuard.checkUrl(rawUrl, effectiveOptions);
     if (decision.allowed) {
       return null;
     }
@@ -124,6 +143,7 @@ export class NetworkNavigationGuard {
     rawUrl: string | undefined,
     rawIp: string | undefined,
     source: NetworkViolation["source"],
+    options: { readonly isSubresource?: boolean } = {},
   ): NetworkViolation | null {
     if (tabId < 0 || !this.deps.isTrackedOrAttachedTab(tabId)) {
       return null;
@@ -131,14 +151,25 @@ export class NetworkNavigationGuard {
     if (!rawUrl || rawUrl.trim().length === 0) {
       return null;
     }
-    // Empty/missing IP (disk/memory cache hits, data URLs) skips IP check while still checking URL.
+    const isSubresource = options.isSubresource === true;
+    // Inline data:/blob:/about:srcdoc subresources on normal pages have no network host/IP.
+    if (isSubresource && isIgnorableSubresourceUrl(rawUrl)) {
+      return null;
+    }
+    // Empty/missing IP (disk/memory cache hits, local resources) skips IP check while still checking URL.
     if (!rawIp || rawIp.trim().length === 0) {
-      return this.inspectUrl(tabId, rawUrl, source, { allowAboutBlank: true });
+      return this.inspectUrl(tabId, rawUrl, source, {
+        allowAboutBlank: true,
+        allowAboutSrcdoc: isSubresource,
+      });
     }
 
     const hostInfo = parseHttpHostnameAndPort(rawUrl);
     if (!hostInfo) {
-      return this.inspectUrl(tabId, rawUrl, source, { allowAboutBlank: true });
+      return this.inspectUrl(tabId, rawUrl, source, {
+        allowAboutBlank: true,
+        allowAboutSrcdoc: isSubresource,
+      });
     }
 
     const ipClass = classifyIpAddress(rawIp);
@@ -205,14 +236,21 @@ export class NetworkNavigationGuard {
         this.deps.onViolation(violation);
         return violation;
       }
-      return null;
+      // Still run inspectUrl so quarantine, blockedHosts, and raw-authority rules apply.
+      return this.inspectUrl(tabId, rawUrl, source, {
+        allowAboutBlank: true,
+        allowAboutSrcdoc: isSubresource,
+      });
     }
 
     // 3. Public IP: update bounded pin map (public-IP-A -> public-IP-B CDN rotation stays allowed).
     if (classifyHostname(hostInfo.hostname) === "public") {
       this.recordPublicPin(hostInfo.hostname, rawIp);
     }
-    return this.inspectUrl(tabId, rawUrl, source, { allowAboutBlank: true });
+    return this.inspectUrl(tabId, rawUrl, source, {
+      allowAboutBlank: true,
+      allowAboutSrcdoc: isSubresource,
+    });
   }
 
   handleWebRequestBefore(
@@ -242,7 +280,11 @@ export class NetworkNavigationGuard {
   }
 
   handleWebNavigation(details: chrome.webNavigation.WebNavigationDetails): void {
-    this.inspectUrl(details.tabId, details.url, "web_navigation", { allowAboutBlank: true });
+    const isSubframe = details.frameId !== 0;
+    this.inspectUrl(details.tabId, details.url, "web_navigation", {
+      allowAboutBlank: true,
+      allowAboutSrcdoc: isSubframe,
+    });
   }
 
   handleTabUpdated(
@@ -271,6 +313,7 @@ export class NetworkNavigationGuard {
     method: string,
     params: Readonly<Record<string, unknown>>,
   ): NetworkViolation | null {
+    const isDocument = params["type"] === "Document";
     if (method === "Network.responseReceived") {
       const response = params["response"];
       if (typeof response === "object" && response !== null && !Array.isArray(response)) {
@@ -278,7 +321,9 @@ export class NetworkNavigationGuard {
         const url = typeof rec["url"] === "string" ? rec["url"] : undefined;
         const remoteIp =
           typeof rec["remoteIPAddress"] === "string" ? rec["remoteIPAddress"] : undefined;
-        return this.inspectResolvedIp(tabId, url, remoteIp, "cdp_network");
+        return this.inspectResolvedIp(tabId, url, remoteIp, "cdp_network", {
+          isSubresource: !isDocument,
+        });
       }
       return null;
     }
@@ -294,14 +339,22 @@ export class NetworkNavigationGuard {
         const redirUrl = typeof redir["url"] === "string" ? redir["url"] : undefined;
         const redirIp =
           typeof redir["remoteIPAddress"] === "string" ? redir["remoteIPAddress"] : undefined;
-        const v1 = this.inspectResolvedIp(tabId, redirUrl, redirIp, "cdp_network");
+        const v1 = this.inspectResolvedIp(tabId, redirUrl, redirIp, "cdp_network", {
+          isSubresource: !isDocument,
+        });
         if (v1) return v1;
       }
       const req = params["request"];
       if (typeof req === "object" && req !== null && !Array.isArray(req)) {
         const reqUrl = (req as Record<string, unknown>)["url"];
         if (typeof reqUrl === "string") {
-          return this.inspectUrl(tabId, reqUrl, "cdp_network", { allowAboutBlank: true });
+          if (!isDocument && isIgnorableSubresourceUrl(reqUrl)) {
+            return null;
+          }
+          return this.inspectUrl(tabId, reqUrl, "cdp_network", {
+            allowAboutBlank: true,
+            allowAboutSrcdoc: !isDocument,
+          });
         }
       }
       return null;
@@ -310,9 +363,14 @@ export class NetworkNavigationGuard {
     if (method === "Page.frameNavigated") {
       const frame = params["frame"];
       if (typeof frame === "object" && frame !== null && !Array.isArray(frame)) {
-        const frameUrl = (frame as Record<string, unknown>)["url"];
+        const frameRec = frame as Record<string, unknown>;
+        const frameUrl = frameRec["url"];
+        const isSubframe = frameRec["parentId"] !== undefined && frameRec["parentId"] !== null;
         if (typeof frameUrl === "string") {
-          return this.inspectUrl(tabId, frameUrl, "cdp_navigation", { allowAboutBlank: true });
+          return this.inspectUrl(tabId, frameUrl, "cdp_navigation", {
+            allowAboutBlank: true,
+            allowAboutSrcdoc: isSubframe,
+          });
         }
       }
     }

@@ -74,6 +74,7 @@ export class BridgeController {
 
   private updatePending = false;
   private cachedIdentity: ProfileIdentity | null = null;
+  private cachedFileSchemeAllowed = false;
   private started = false;
   private readyPromise: Promise<void>;
   private resolveReady: () => void = () => {};
@@ -103,11 +104,22 @@ export class BridgeController {
       onQuarantineUpdated: () => {
         void this.persistSessionState();
       },
+      isFileSchemeAllowed: () => this.cachedFileSchemeAllowed,
     });
 
-    const isAllowedFileScheme = (): Promise<boolean> => {
-      const fn = resolvedApi.extension?.isAllowedFileSchemeAccess;
-      return typeof fn === "function" ? fn().catch(() => false) : Promise.resolve(false);
+    const isAllowedFileScheme = async (): Promise<boolean> => {
+      try {
+        if (typeof resolvedApi.extension?.isAllowedFileSchemeAccess !== "function") {
+          this.cachedFileSchemeAllowed = false;
+          return false;
+        }
+        const allowed = await resolvedApi.extension.isAllowedFileSchemeAccess();
+        this.cachedFileSchemeAllowed = allowed === true;
+        return this.cachedFileSchemeAllowed;
+      } catch {
+        this.cachedFileSchemeAllowed = false;
+        return false;
+      }
     };
 
     this.humanYield = new HumanYieldManager({
@@ -182,7 +194,7 @@ export class BridgeController {
           this.maybeApplyDeferredUpdateReload();
         },
         onCdpNetworkInspect: (tabId, method, params) => {
-          this.networkGuard.handleCdpEvent(tabId, method, params);
+          return this.networkGuard.handleCdpEvent(tabId, method, params) !== null;
         },
       },
     );
@@ -194,14 +206,22 @@ export class BridgeController {
         createTab: (props) => resolvedApi.tabs.create(props),
         removeTab: (tabId) => resolvedApi.tabs.remove(tabId),
         groupTabs: (options) => {
-          const fn = resolvedApi.tabs.group;
-          return typeof fn === "function"
-            ? fn(options)
-            : Promise.reject(new Error("tabGroups API unavailable in this browser"));
+          try {
+            return typeof resolvedApi.tabs.group === "function"
+              ? resolvedApi.tabs.group(options)
+              : Promise.reject(new Error("tabGroups API unavailable in this browser"));
+          } catch (err) {
+            return Promise.reject(err);
+          }
         },
         ungroupTab: (tabId) => {
-          const fn = resolvedApi.tabs.ungroup;
-          return typeof fn === "function" ? fn(tabId) : Promise.resolve();
+          try {
+            return typeof resolvedApi.tabs.ungroup === "function"
+              ? resolvedApi.tabs.ungroup(tabId)
+              : Promise.resolve();
+          } catch {
+            return Promise.resolve();
+          }
         },
         updateTabGroup: (groupId, props) => {
           const tg = resolvedApi.tabGroups;
@@ -236,12 +256,18 @@ export class BridgeController {
 
     this.downloadGuard = new DownloadGuardManager(
       {
-        hasDownloadsPermission: () =>
-          this.capabilities.hasDownloads
-            ? resolvedApi.permissions.contains({ permissions: ["downloads"] }).catch(() => false)
-            : Promise.resolve(false),
+        hasDownloadsPermission: async () => {
+          if (!this.capabilities.supportsOptionalDownloads) return false;
+          const granted = await resolvedApi.permissions
+            .contains({ permissions: ["downloads"] })
+            .catch(() => false);
+          return (
+            granted &&
+            typeof resolvedApi.downloads?.onDeterminingFilename?.addListener === "function"
+          );
+        },
         hasNotificationsPermission: () =>
-          this.capabilities.hasNotifications
+          this.capabilities.supportsOptionalNotifications
             ? resolvedApi.permissions.contains({ permissions: ["notifications"] }).catch(() => false)
             : Promise.resolve(false),
         cancelDownload: (downloadId) =>
@@ -313,7 +339,14 @@ export class BridgeController {
     try {
       this.cachedIdentity = await this.identityStore.loadOrCreate();
       await this.rehydrateSessionState();
-      if (this.capabilities.hasDownloads) {
+      if (typeof this.api.extension?.isAllowedFileSchemeAccess === "function") {
+        try {
+          this.cachedFileSchemeAllowed = (await this.api.extension.isAllowedFileSchemeAccess()) === true;
+        } catch {
+          this.cachedFileSchemeAllowed = false;
+        }
+      }
+      if (this.capabilities.supportsOptionalDownloads) {
         await this.downloadGuard.cleanupOrphanListenerOnBoot();
       }
     } finally {
@@ -348,7 +381,7 @@ export class BridgeController {
       });
     }
 
-    if (api.webRequest) {
+    if (this.capabilities.hasWebRequest && api.webRequest) {
       const filter: chrome.webRequest.RequestFilter = {
         urls: [...WEB_REQUEST_URL_FILTER_PATTERNS],
       };
@@ -357,10 +390,14 @@ export class BridgeController {
           return this.networkGuard.handleWebRequestBefore(details);
         }, filter);
         api.webRequest.onBeforeRedirect.addListener((details) => {
-          this.networkGuard.handleWebRequestRedirect(details);
+          void this.readyPromise.then(() => {
+            this.networkGuard.handleWebRequestRedirect(details);
+          });
         }, filter);
         api.webRequest.onResponseStarted.addListener((details) => {
-          this.networkGuard.handleWebRequestResponseStarted(details);
+          void this.readyPromise.then(() => {
+            this.networkGuard.handleWebRequestResponseStarted(details);
+          });
         }, filter);
       } catch {
         // Some runtimes restrict webRequest filters; navigation + CDP guards remain active.
@@ -382,10 +419,15 @@ export class BridgeController {
 
     api.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       void this.readyPromise.then(async () => {
-        const allowFile =
-          typeof api.extension?.isAllowedFileSchemeAccess === "function"
-            ? await api.extension.isAllowedFileSchemeAccess().catch(() => false)
-            : false;
+        let allowFile = false;
+        if (typeof api.extension?.isAllowedFileSchemeAccess === "function") {
+          try {
+            allowFile = (await api.extension.isAllowedFileSchemeAccess()) === true;
+          } catch {
+            allowFile = false;
+          }
+        }
+        this.cachedFileSchemeAllowed = allowFile;
         this.networkGuard.handleTabUpdated(tabId, changeInfo, tab, allowFile);
         this.tabLifecycle.handleTabUpdated(tabId, changeInfo, tab);
       });
@@ -632,13 +674,22 @@ export class BridgeController {
     }
 
     const [downloadsGranted, notificationsGranted, fileAccess] = await Promise.all([
-      this.capabilities.hasDownloads
+      this.capabilities.supportsOptionalDownloads
         ? api.permissions.contains({ permissions: ["downloads"] }).catch(() => false)
         : Promise.resolve(false),
-      api.permissions.contains({ permissions: ["notifications"] }).catch(() => false),
-      typeof api.extension?.isAllowedFileSchemeAccess === "function"
-        ? api.extension.isAllowedFileSchemeAccess().catch(() => false)
+      this.capabilities.supportsOptionalNotifications
+        ? api.permissions.contains({ permissions: ["notifications"] }).catch(() => false)
         : Promise.resolve(false),
+      (async (): Promise<boolean> => {
+        if (typeof api.extension?.isAllowedFileSchemeAccess !== "function") return false;
+        try {
+          const allowed = (await api.extension.isAllowedFileSchemeAccess()) === true;
+          this.cachedFileSchemeAllowed = allowed;
+          return allowed;
+        } catch {
+          return false;
+        }
+      })(),
     ]);
 
     const lastError = this.nativePort.getLastError();
@@ -658,7 +709,7 @@ export class BridgeController {
       lastErrorMessage: lastError.message,
       controlledTabs,
       downloadsPermissionGranted: downloadsGranted,
-      downloadsApiAvailable: this.capabilities.hasDownloads,
+      downloadsApiAvailable: this.capabilities.supportsOptionalDownloads,
       notificationsPermissionGranted: notificationsGranted,
       fileSchemeAccessAllowed: fileAccess,
     };

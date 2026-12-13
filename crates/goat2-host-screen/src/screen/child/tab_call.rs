@@ -183,18 +183,12 @@ impl CellState<'_> {
             return Ok(Flow::Continue);
         }
         // Charge additional per-step call slots atomically for `tab_batch` (1..=25) AFTER
-        // `cell_halted_by` and `emergency_stop`, so invalid batches never burn budget.
+        // `cell_halted_by`, `emergency_stop`, and structural batch preflight so invalid
+        // batches never burn extra call slots or falsely mark `actions.open`.
         if method == screen::tabs::TabMethod::Batch
-            && let Some(steps) = frame
-                .get("args")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(|a| a.get("steps"))
-                .and_then(Value::as_array)
-            && !steps.is_empty()
-            && steps.len() <= 25
+            && let Some((extra, has_open)) =
+                screen::tabs::preflight_batch_budget_info(turn_id, &frame, bindings)
         {
-            let extra = (steps.len() - 1) as u32;
             if extra > 0 && !call_budget.admit_n(extra) {
                 actions
                     .lock()
@@ -219,12 +213,7 @@ impl CellState<'_> {
                 .await?;
                 return Ok(Flow::Continue);
             }
-            if steps.iter().any(|s| {
-                matches!(
-                    s.get("method").and_then(Value::as_str),
-                    Some("navigate_tab" | "reload_tab")
-                )
-            }) {
+            if has_open {
                 actions
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

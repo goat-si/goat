@@ -9,7 +9,9 @@ export interface BrowserRuntimeCapabilities {
   readonly hasWebRequest: boolean;
   readonly hasWebNavigation: boolean;
   readonly hasDownloads: boolean;
+  readonly supportsOptionalDownloads: boolean;
   readonly hasNotifications: boolean;
+  readonly supportsOptionalNotifications: boolean;
   readonly hasStorageSession: boolean;
   readonly hasAllowedFileSchemeAccess: boolean;
   readonly hasRuntimeOnUpdateAvailable: boolean;
@@ -29,6 +31,22 @@ export function getBrowserApi(): ChromeGlobalApi | null {
   return null;
 }
 
+function readManifestPermissionLists(api: ChromeGlobalApi): {
+  readonly permissions: readonly string[] | null;
+  readonly optionalPermissions: readonly string[] | null;
+} {
+  try {
+    const manifest = api.runtime.getManifest();
+    const permissions = Array.isArray(manifest.permissions) ? manifest.permissions : null;
+    const optionalPermissions = Array.isArray(manifest.optional_permissions)
+      ? manifest.optional_permissions
+      : null;
+    return { permissions, optionalPermissions };
+  } catch {
+    return { permissions: null, optionalPermissions: null };
+  }
+}
+
 export function detectRuntimeCapabilities(
   api: ChromeGlobalApi | null = getBrowserApi(),
 ): BrowserRuntimeCapabilities {
@@ -39,12 +57,15 @@ export function detectRuntimeCapabilities(
       hasWebRequest: false,
       hasWebNavigation: false,
       hasDownloads: false,
+      supportsOptionalDownloads: false,
       hasNotifications: false,
+      supportsOptionalNotifications: false,
       hasStorageSession: false,
       hasAllowedFileSchemeAccess: false,
       hasRuntimeOnUpdateAvailable: false,
     };
   }
+  const { permissions, optionalPermissions } = readManifestPermissionLists(api);
   const hasDebugger =
     typeof api.debugger === "object" &&
     api.debugger !== null &&
@@ -56,7 +77,9 @@ export function detectRuntimeCapabilities(
     typeof api.tabGroups.update === "function" &&
     typeof api.tabs?.group === "function" &&
     typeof api.tabs?.ungroup === "function";
+  const webRequestPermDeclared = permissions === null ? true : permissions.includes("webRequest");
   const hasWebRequest =
+    webRequestPermDeclared &&
     typeof api.webRequest === "object" &&
     api.webRequest !== null &&
     typeof api.webRequest.onBeforeRequest?.addListener === "function";
@@ -69,10 +92,16 @@ export function detectRuntimeCapabilities(
     api.downloads !== null &&
     typeof api.downloads.cancel === "function" &&
     typeof api.downloads.onDeterminingFilename?.addListener === "function";
+  // On Chromium MV3, `chrome.downloads` is undefined until the user grants optional `downloads`.
+  // Detect availability from the manifest's `optional_permissions` when present, falling back to live API.
+  const supportsOptionalDownloads =
+    optionalPermissions !== null ? optionalPermissions.includes("downloads") : hasDownloads;
   const hasNotifications =
     typeof api.notifications === "object" &&
     api.notifications !== null &&
     typeof api.notifications.create === "function";
+  const supportsOptionalNotifications =
+    optionalPermissions !== null ? optionalPermissions.includes("notifications") : hasNotifications;
   const hasStorageSession =
     typeof api.storage?.session === "object" &&
     api.storage.session !== null &&
@@ -91,7 +120,9 @@ export function detectRuntimeCapabilities(
     hasWebRequest,
     hasWebNavigation,
     hasDownloads,
+    supportsOptionalDownloads,
     hasNotifications,
+    supportsOptionalNotifications,
     hasStorageSession,
     hasAllowedFileSchemeAccess,
     hasRuntimeOnUpdateAvailable,
@@ -108,7 +139,7 @@ export function computeAdvertisedCapabilities(
   if (caps.hasTabGroups) {
     advertised.push("tab_groups");
   }
-  if (caps.hasDownloads) {
+  if (caps.supportsOptionalDownloads) {
     advertised.push("dynamic_downloads");
   }
   if (caps.hasWebRequest) {

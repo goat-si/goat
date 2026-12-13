@@ -179,6 +179,77 @@ fn preflight_step_request(
     }
 }
 
+/// Lightweight structural preflight used by `tab_call.rs` BEFORE charging extra `CallBudget`
+/// slots or calling `note_tab_open()`, so invalid batches never burn extra call slots.
+pub(crate) fn preflight_batch_budget_info(
+    turn_id: &str,
+    frame: &Value,
+    tabs: &Mutex<super::super::child::Bindings>,
+) -> Option<(u32, bool)> {
+    let args = first_arg(frame);
+    let obj = args.as_object()?;
+    let target = frame.get("targetRef")?;
+    if args.get("targetRef") != Some(target) {
+        return None;
+    }
+    {
+        let table = tabs.lock().unwrap_or_else(|e| e.into_inner());
+        if table.turn != turn_id {
+            return None;
+        }
+        let stored = table.tabs.get(target.get("id")?.as_str()?)?;
+        if stored.minted != *target {
+            return None;
+        }
+    }
+    if obj
+        .keys()
+        .any(|k| k != "targetRef" && k != "steps" && k != "stopOnFailure")
+    {
+        return None;
+    }
+    if let Some(stop_flag) = obj.get("stopOnFailure")
+        && stop_flag != &Value::Bool(true)
+    {
+        return None;
+    }
+    let raw_steps = obj.get("steps").and_then(Value::as_array)?;
+    if !(BROWSER_BATCH_MIN_STEPS..=BROWSER_BATCH_MAX_STEPS).contains(&raw_steps.len()) {
+        return None;
+    }
+    let mut has_open = false;
+    for raw in raw_steps {
+        let step_obj = raw.as_object()?;
+        if step_obj.keys().any(|k| k != "method" && k != "args") {
+            return None;
+        }
+        let (method, _) = parse_allowed_step_method(step_obj.get("method")?.as_str()?)?;
+        if matches!(method, TabMethod::Navigate | TabMethod::Reload) {
+            has_open = true;
+        }
+        if let Some(step_args) = step_obj.get("args")
+            && !step_args.is_null()
+        {
+            let map = step_args.as_object()?;
+            if map.contains_key("targetRef") {
+                return None;
+            }
+            if method == TabMethod::Observe
+                && (map.get("screenshot") == Some(&Value::Bool(true))
+                    || map.get("annotate") == Some(&Value::Bool(true)))
+            {
+                return None;
+            }
+            if method == TabMethod::PressKey
+                && classify_tab_press_key_clipboard_chord(map) == Some(TabClipboardChord::Paste)
+            {
+                return None;
+            }
+        }
+    }
+    Some(((raw_steps.len() - 1) as u32, has_open))
+}
+
 fn parse_and_preflight_batch(
     ctx: &TabCallCtx<'_>,
     frame: &Value,
@@ -439,167 +510,9 @@ fn refusal_step_receipt(
     Value::Object(receipt)
 }
 
-/// Strictly PII-free summary attached to `Effect::Unknown` errors (only step index, closed
-/// method name, verdict, effect, and refusal code — never page text, labels, or URLs).
-fn build_pii_free_batch_summary(halted_at: usize, total_steps: usize, receipts: &[Value]) -> Value {
-    let sanitized_steps: Vec<Value> = receipts
-        .iter()
-        .take(BROWSER_BATCH_MAX_STEPS)
-        .map(|step| {
-            let step_index = step.get("stepIndex").and_then(Value::as_u64).unwrap_or(0);
-            let method = step
-                .get("method")
-                .and_then(Value::as_str)
-                .filter(|m| parse_allowed_step_method(m).is_some())
-                .unwrap_or("unknown");
-            let verdict = match step.get("verdict").and_then(Value::as_str) {
-                Some("confirmed") => "confirmed",
-                Some("delivered") => "delivered",
-                Some("refused") => "refused",
-                _ => "unverifiable",
-            };
-            let effect = match step.get("effect").and_then(Value::as_str) {
-                Some("not_sent") => "not_sent",
-                Some("started") => "started",
-                _ => "unknown",
-            };
-            let mut obj = Map::new();
-            obj.insert("stepIndex".into(), json!(step_index));
-            obj.insert("method".into(), json!(method));
-            obj.insert("verdict".into(), json!(verdict));
-            obj.insert("effect".into(), json!(effect));
-            if let Some(code) = step.get("code").and_then(Value::as_str)
-                && code.len() <= 64
-                && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            {
-                obj.insert("code".into(), json!(code));
-            }
-            Value::Object(obj)
-        })
-        .collect();
-    json!({
-        "halted": true,
-        "haltedAtStep": halted_at,
-        "completedSteps": halted_at,
-        "totalSteps": total_steps,
-        "effect": "unknown",
-        "steps": sanitized_steps,
-    })
-}
-
-fn release_origins(ctx: &TabCallCtx<'_>, origins: &mut Vec<(usize, String)>) {
-    if let Some(store) = ctx.site_notes {
-        for (_, origin) in origins.drain(..) {
-            store.release_delivery(ctx.thread, &origin);
-        }
-    } else {
-        origins.clear();
-    }
-}
-
-/// Deterministically compacts a batch result payload to fit within `max_bytes`, releasing any
-/// stripped advisory `siteNote` reservations and preserving the latest `observe` value intact.
-fn compact_batch_payload(
-    ctx: &TabCallCtx<'_>,
-    payload: &mut Value,
-    reserved_origins: &mut Vec<(usize, String)>,
-    max_bytes: usize,
-) {
-    let fits = |val: &Value| json_byte_len(&json!({"v": val})) <= max_bytes;
-    if fits(payload) {
-        return;
-    }
-
-    // Pass 1: strip advisory `siteNote` and `authWall` from step values, rolling back stripped site notes.
-    if let Some(steps) = payload.get_mut("steps").and_then(Value::as_array_mut) {
-        for (i, step) in steps.iter_mut().enumerate() {
-            if let Some(val_obj) = step.get_mut("value").and_then(Value::as_object_mut) {
-                if val_obj.remove("siteNote").is_some() {
-                    if let Some(store) = ctx.site_notes {
-                        reserved_origins.retain(|(step_idx, origin)| {
-                            if *step_idx == i {
-                                store.release_delivery(ctx.thread, origin);
-                                false
-                            } else {
-                                true
-                            }
-                        });
-                    } else {
-                        reserved_origins.retain(|(step_idx, _)| *step_idx != i);
-                    }
-                }
-                val_obj.remove("authWall");
-            }
-        }
-    }
-    if fits(payload) {
-        return;
-    }
-
-    // Pass 2: compact earlier `observe` step values (keeping the latest `observe` intact).
-    if let Some(steps) = payload.get_mut("steps").and_then(Value::as_array_mut) {
-        let last_observe_idx = steps
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, s)| s.get("method").and_then(Value::as_str) == Some("observe"))
-            .map(|(i, _)| i);
-        for (i, step) in steps.iter_mut().enumerate() {
-            if step.get("method").and_then(Value::as_str) == Some("observe")
-                && Some(i) != last_observe_idx
-                && let Some(val) = step.get("value")
-            {
-                let obs_id = val.get("observationId").cloned().unwrap_or(Value::Null);
-                let truncated = val.get("truncated").cloned().unwrap_or(json!(false));
-                let total_chars = val.get("totalChars").cloned().unwrap_or(json!(0));
-                let omitted_nodes = val.get("omittedNodes").cloned().unwrap_or(json!(0));
-                step["value"] = json!({
-                    "observationId": obs_id,
-                    "truncated": truncated,
-                    "totalChars": total_chars,
-                    "omittedNodes": omitted_nodes,
-                    "compacted": true,
-                });
-            }
-        }
-    }
-    if fits(payload) {
-        return;
-    }
-
-    // Pass 3: compact verbose non-observe step payloads, then shrink latest observe if still over.
-    if let Some(steps) = payload.get_mut("steps").and_then(Value::as_array_mut) {
-        for step in steps.iter_mut() {
-            if step.get("method").and_then(Value::as_str) != Some("observe")
-                && step.get("value").is_some()
-            {
-                step["value"] = json!({ "ok": true, "compacted": true });
-            }
-        }
-    }
-    if fits(payload) {
-        return;
-    }
-
-    if let Some(steps) = payload.get_mut("steps").and_then(Value::as_array_mut) {
-        for step in steps.iter_mut() {
-            if step.get("method").and_then(Value::as_str) == Some("observe")
-                && let Some(val) = step.get("value")
-            {
-                let obs_id = val.get("observationId").cloned().unwrap_or(Value::Null);
-                let total_chars = val.get("totalChars").cloned().unwrap_or(json!(0));
-                let omitted_nodes = val.get("omittedNodes").cloned().unwrap_or(json!(0));
-                step["value"] = json!({
-                    "observationId": obs_id,
-                    "truncated": true,
-                    "totalChars": total_chars,
-                    "omittedNodes": omitted_nodes,
-                    "compacted": true,
-                });
-            }
-        }
-    }
-}
+#[path = "batch_compact.rs"]
+mod batch_compact;
+use batch_compact::{BatchSiteNotesGuard, build_pii_free_batch_summary, finalize_batch_result};
 
 /// Executes a bounded `1..=25` browser action batch on a single bound tab.
 pub(super) async fn execute_batch(
@@ -635,7 +548,7 @@ pub(super) async fn execute_batch(
 
     let total_steps = steps.len();
     let mut receipts: Vec<Value> = Vec::with_capacity(total_steps);
-    let mut reserved_origins: Vec<(usize, String)> = Vec::new();
+    let mut reserved_origins = BatchSiteNotesGuard::new(ctx);
     let mut any_started = false;
     let mut snapshot_retired = false;
     let mut active_in_batch_obs_id: Option<String> = None;
@@ -696,7 +609,7 @@ pub(super) async fn execute_batch(
                 .get("code")
                 .and_then(Value::as_str)
                 .unwrap_or("refused");
-            let mut payload = json!({
+            let payload = json!({
                 "halted": true,
                 "haltReason": code,
                 "haltedAtStep": idx,
@@ -715,13 +628,12 @@ pub(super) async fn execute_batch(
                 },
                 "steps": receipts,
             });
-            compact_batch_payload(ctx, &mut payload, &mut reserved_origins, ctx.return_bytes);
-            delivery
-                .delivered_site_note_origins
-                .extend(reserved_origins.into_iter().map(|(_, o)| o));
-            return (
-                json!({"result": {"v": payload}}),
-                overall_effect.may_have_landed(),
+            return finalize_batch_result(
+                ctx,
+                payload,
+                overall_effect,
+                &mut reserved_origins,
+                delivery,
             );
         }
 
@@ -775,7 +687,7 @@ pub(super) async fn execute_batch(
         )
         .await;
         for origin in step_delivery.delivered_site_note_origins {
-            reserved_origins.push((idx, origin));
+            reserved_origins.push(idx, origin);
         }
 
         // 4. Process step outcome with strict stop-on-refusal and accurate Effect accounting.
@@ -811,23 +723,34 @@ pub(super) async fn execute_batch(
             if overall_effect == BatchEffect::Unknown {
                 // Unknown effect: release all reserved site notes and return an error frame with
                 // `possibleCommit: true` + PII-free `batchSummary` so `tab_call.rs` trips `cell_halted_by`.
-                release_origins(ctx, &mut reserved_origins);
+                reserved_origins.release_all();
                 let summary = build_pii_free_batch_summary(idx, total_steps, &receipts);
-                return (
-                    json!({"error": {
-                        "code": code,
-                        "message": message,
-                        "nextStep": next_step,
-                        "effectStarted": true,
-                        "nothingSent": false,
-                        "safety": {"possibleCommit": true},
-                        "batchSummary": summary,
-                    }}),
-                    true,
-                );
+                let mut err_val = json!({
+                    "code": code,
+                    "message": message,
+                    "nextStep": next_step,
+                    "effectStarted": true,
+                    "nothingSent": false,
+                    "safety": {"possibleCommit": true},
+                    "batchSummary": summary,
+                });
+                if json_byte_len(&err_val) > ctx.return_bytes {
+                    if let Some(sum) = err_val
+                        .get_mut("batchSummary")
+                        .and_then(Value::as_object_mut)
+                    {
+                        sum.remove("steps");
+                    }
+                    if json_byte_len(&err_val) > ctx.return_bytes
+                        && let Some(obj) = err_val.as_object_mut()
+                    {
+                        obj.remove("batchSummary");
+                    }
+                }
+                return (json!({"error": err_val}), true);
             }
 
-            let mut payload = json!({
+            let payload = json!({
                 "halted": true,
                 "haltReason": code,
                 "haltedAtStep": idx,
@@ -846,13 +769,12 @@ pub(super) async fn execute_batch(
                 },
                 "steps": receipts,
             });
-            compact_batch_payload(ctx, &mut payload, &mut reserved_origins, ctx.return_bytes);
-            delivery
-                .delivered_site_note_origins
-                .extend(reserved_origins.into_iter().map(|(_, o)| o));
-            return (
-                json!({"result": {"v": payload}}),
-                overall_effect.may_have_landed(),
+            return finalize_batch_result(
+                ctx,
+                payload,
+                overall_effect,
+                &mut reserved_origins,
+                delivery,
             );
         }
 
@@ -865,10 +787,15 @@ pub(super) async fn execute_batch(
             .and_then(|r| r.get("v"))
             .cloned()
             .unwrap_or(Value::Null);
+        let default_verdict = if step.method.effecting() {
+            "unverifiable"
+        } else {
+            "confirmed"
+        };
         let verdict = step_result
             .and_then(|r| r.get("c"))
             .and_then(Value::as_str)
-            .unwrap_or("confirmed");
+            .unwrap_or(default_verdict);
 
         let receipt = json!({
             "stepIndex": idx,
@@ -899,21 +826,36 @@ pub(super) async fn execute_batch(
     } else {
         BatchEffect::NotSent
     };
-    let mut payload = json!({
+    let final_verdict = if receipts
+        .iter()
+        .any(|r| r.get("verdict").and_then(Value::as_str) == Some("suspected_noop"))
+    {
+        "suspected_noop"
+    } else if receipts
+        .iter()
+        .any(|r| r.get("verdict").and_then(Value::as_str) == Some("unverifiable"))
+    {
+        "unverifiable"
+    } else {
+        "confirmed"
+    };
+    let payload = json!({
         "halted": false,
         "completedSteps": total_steps,
         "totalSteps": total_steps,
         "effect": overall_effect.as_str(),
         "effectStarted": any_started,
         "nothingSent": !any_started,
-        "finalVerdict": "confirmed",
+        "finalVerdict": final_verdict,
         "steps": receipts,
     });
-    compact_batch_payload(ctx, &mut payload, &mut reserved_origins, ctx.return_bytes);
-    delivery
-        .delivered_site_note_origins
-        .extend(reserved_origins.into_iter().map(|(_, o)| o));
-    (json!({"result": {"v": payload}}), any_started)
+    finalize_batch_result(
+        ctx,
+        payload,
+        overall_effect,
+        &mut reserved_origins,
+        delivery,
+    )
 }
 
 #[cfg(test)]

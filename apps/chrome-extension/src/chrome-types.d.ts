@@ -62,6 +62,8 @@ declare namespace chrome {
     interface Manifest {
       readonly version: string;
       readonly name: string;
+      readonly permissions?: readonly string[];
+      readonly optional_permissions?: readonly string[];
     }
 
     interface Port {

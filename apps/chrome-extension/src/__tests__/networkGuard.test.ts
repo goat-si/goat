@@ -293,7 +293,7 @@ describe("networkGuard: webRequest / navigation / CDP DNS-rebinding & redirect d
         emitHumanYield: () => {},
         emitTabRemoved: () => {},
         onCdpNetworkInspect: (tabId, method, params) => {
-          netGuard.handleCdpEvent(tabId, method, params);
+          return netGuard.handleCdpEvent(tabId, method, params) !== null;
         },
       },
     );
@@ -315,6 +315,13 @@ describe("networkGuard: webRequest / navigation / CDP DNS-rebinding & redirect d
     });
     expect(emittedEvents.filter((e) => e.method.startsWith("Network."))).toHaveLength(0);
 
+    // Attaching a child OOPIF arms zero-buffer Network.enable + Page.enable on the child session
+    dbg.handleDebuggerEvent({ tabId: 10 }, "Target.attachedToTarget", {
+      sessionId: "child-oopif-1",
+      targetInfo: { targetId: "t-child", type: "iframe", url: "https://cdn.example/frame" },
+    });
+    expect(sentCommands.filter((c) => c === "Network.enable").length).toBeGreaterThanOrEqual(2);
+
     // DNS rebinding via CDP redirectResponse to bracketed [::1] quarantines & detaches!
     dbg.handleDebuggerEvent({ tabId: 10 }, "Network.requestWillBeSent", {
       request: { url: "https://public-rebind.example/step2" },
@@ -328,5 +335,108 @@ describe("networkGuard: webRequest / navigation / CDP DNS-rebinding & redirect d
 
     expect(guard.isHostQuarantined("public-rebind.example")).toBe(true);
     expect(detachedTabs).toContain(10);
+  });
+
+  it("blocks embedded control chars, non-:// delimiters, IDNA fullwidth IPv4, malformed IPv6, and enforces quarantine over allowlist", () => {
+    const guard = new UrlGuard();
+    guard.setAllowlistedPrivateHosts(["127.0.0.1", "localhost", "dev.example"]);
+
+    // Embedded \r/\n/\t, non-:// delimiters, fullwidth digits & ideographic dots must all fail closed
+    const bypassUrls = [
+      "http://0177.0.0.1/\na",
+      "http://user:pass@example.com/a\nb",
+      "http://exa%6dple.com/a\nb",
+      "http://example.com./a\nb",
+      "http://example..com/a\nb",
+      "http:\\\\0177.0.0.1/",
+      "http:0177.0.0.1/",
+      "http:/\\user:pass@example.com/",
+      "http:user:pass@example.com/",
+      "ht\ttp://user:pass@example.com/",
+      "http:/\t/0177.0.0.1/",
+      "http://０１７７.０.０.１/",
+      "http://0177。0。0。1/",
+      "http://127。1/",
+      "http://０x7f000001/",
+      "http://example。com。/",
+      "http://[fec0::1]/",
+    ];
+    for (const url of bypassUrls) {
+      expect(guard.checkUrl(url).allowed, `expected blocked: ${JSON.stringify(url)}`).toBe(false);
+    }
+
+    // Embedded IPv4 before :: is invalid (returns null -> fail-closed)
+    expect(classifyIpAddress("127.0.0.1::1")).toBeNull();
+    // Deprecated site-local fec0::/10 is private_or_loopback
+    expect(classifyIpAddress("fec0::1")).toBe("private_or_loopback");
+    // Exact allowlist entry "dev.example" does not allow subdomains without explicit "*."
+    expect(guard.isRequestHostAllowlistedForPrivate("dev.example", "443")).toBe(true);
+    expect(guard.isRequestHostAllowlistedForPrivate("sub.dev.example", "443")).toBe(false);
+
+    // If an allowlisted host resolves to cloud metadata, it is quarantined and subsequent private IP fails
+    const violations: NetworkViolation[] = [];
+    const netGuard = new NetworkNavigationGuard(guard, {
+      isTrackedOrAttachedTab: () => true,
+      onViolation: (v) => violations.push(v),
+    });
+    expect(
+      netGuard.inspectResolvedIp(1, "https://dev.example/", "169.254.169.254", "cdp_network"),
+    ).toMatchObject({ reason: "metadata_ip_blocked" });
+    expect(guard.isHostQuarantined("dev.example")).toBe(true);
+    expect(guard.isRequestHostAllowlistedForPrivate("dev.example", "443")).toBe(false);
+    expect(
+      netGuard.inspectResolvedIp(1, "https://dev.example/", "127.0.0.1", "cdp_network"),
+    ).not.toBeNull();
+  });
+
+  it("does not false-detach on data:/blob: subresources, about:srcdoc subframes, or allowed file:// tabs, and stops event forwarding on blocked navigation", async () => {
+    const guard = new UrlGuard();
+    const violations: NetworkViolation[] = [];
+    let fileSchemeAllowed = true;
+    const netGuard = new NetworkNavigationGuard(guard, {
+      isTrackedOrAttachedTab: (tabId) => tabId === 5,
+      onViolation: (v) => violations.push(v),
+      isFileSchemeAllowed: () => fileSchemeAllowed,
+    });
+
+    // Normal subresource data:/blob: and subframe about:srcdoc do NOT trigger violations
+    expect(
+      netGuard.handleCdpEvent(5, "Network.requestWillBeSent", {
+        type: "Image",
+        request: { url: "data:image/svg+xml,<svg/>" },
+      }),
+    ).toBeNull();
+    expect(
+      netGuard.handleCdpEvent(5, "Network.responseReceived", {
+        type: "Fetch",
+        response: { url: "blob:https://example.com/1234", remoteIPAddress: "" },
+      }),
+    ).toBeNull();
+    expect(
+      netGuard.handleCdpEvent(5, "Page.frameNavigated", {
+        frame: { id: "sub1", parentId: "main1", url: "about:srcdoc" },
+      }),
+    ).toBeNull();
+    netGuard.handleWebNavigation({ tabId: 5, frameId: 2, url: "about:srcdoc" });
+    expect(
+      netGuard.handleCdpEvent(5, "Page.frameNavigated", {
+        frame: { id: "main1", url: "file:///tmp/demo.html" },
+      }),
+    ).toBeNull();
+    expect(violations).toHaveLength(0);
+
+    // Top-level Document data: navigation and disallowed file:// still block!
+    fileSchemeAllowed = false;
+    expect(
+      netGuard.handleCdpEvent(5, "Network.requestWillBeSent", {
+        type: "Document",
+        request: { url: "data:text/html,<h1>x</h1>" },
+      }),
+    ).not.toBeNull();
+    expect(
+      netGuard.handleCdpEvent(5, "Page.frameNavigated", {
+        frame: { id: "main1", url: "file:///etc/passwd" },
+      }),
+    ).not.toBeNull();
   });
 });
