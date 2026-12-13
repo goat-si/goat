@@ -12,6 +12,7 @@ goat2-contracts = { path = "../goat2-contracts" }
 goat2-secret-redaction = { path = "../goat2-secret-redaction" }
 async-trait = "0.1"
 base64.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 # rt, time and net: fs_gate's bounded probes and loopback_callback's verified loopback delivery.

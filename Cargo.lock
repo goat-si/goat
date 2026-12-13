@@ -1414,6 +1414,7 @@ dependencies = [
  "goat2-contracts",
  "goat2-secret-redaction",
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
