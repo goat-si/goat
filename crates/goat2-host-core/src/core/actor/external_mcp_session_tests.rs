@@ -199,7 +199,7 @@ async fn mcp_server_write_restarts_idle_session_before_next_turn() {
     send_test_input(&host, &thread, "mcp-write-input-2").await;
 
     tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.start_external_mcp_servers().len() < 2 {
+        while fake.start_external_mcp_servers().len() < 2 || fake.active_turn(&thread).is_none() {
             // discipline-allow: test-fixed-sleep bounded poll for the restarted fake engine session
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
