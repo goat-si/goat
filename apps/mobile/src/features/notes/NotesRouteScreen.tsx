@@ -151,45 +151,46 @@ function EnvironmentNotes({ environmentId }: { readonly environmentId: Environme
             <PerceivedLatencySkeleton variant="notes" label="Connecting to the hub…" />
           </View>
         }
-        className="gap-4"
       >
-        {rows.length === 0 && value ? (
-          <Text className="text-foreground-muted">No notes yet.</Text>
-        ) : null}
-        {rows.map((row, index) => (
-          <View key={row.path} className="gap-2">
-            {index === 0 || rows[index - 1]?.group !== row.group ? (
-              <Text className="font-goat-bold text-lg text-foreground">{row.group}</Text>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => navigation.navigate("Note", { environmentId, path: row.path })}
-              className="gap-1 rounded-xl border border-border bg-card p-4"
-            >
-              <Text className="font-goat-bold text-foreground">{row.title}</Text>
-              {row.preview ? (
-                <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                  {row.preview}
+        <View className="gap-4">
+          {rows.length === 0 && value ? (
+            <Text className="text-foreground-muted">No notes yet.</Text>
+          ) : null}
+          {rows.map((row, index) => (
+            <View key={row.path} className="gap-2">
+              {index === 0 || rows[index - 1]?.group !== row.group ? (
+                <Text className="font-goat-bold text-lg text-foreground">{row.group}</Text>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => navigation.navigate("Note", { environmentId, path: row.path })}
+                className="gap-1 rounded-xl border border-border bg-card p-4"
+              >
+                <Text className="font-goat-bold text-foreground">{row.title}</Text>
+                {row.preview ? (
+                  <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+                    {row.preview}
+                  </Text>
+                ) : null}
+                <Text className="text-sm text-foreground-muted">
+                  {row.status} · {row.path}
                 </Text>
-              ) : null}
-              <Text className="text-sm text-foreground-muted">
-                {row.status} · {row.path}
-              </Text>
-              {row.sync !== "synced" ? (
-                <View className="flex-row items-center gap-2">
-                  <View
-                    className={
-                      row.sync === "conflict"
-                        ? "size-1.5 rounded-full bg-warning-foreground"
-                        : "size-1.5 rounded-full bg-foreground-muted"
-                    }
-                  />
-                  <Text className="text-xs text-foreground-muted">{noteSyncLabel(row.sync)}</Text>
-                </View>
-              ) : null}
-            </Pressable>
-          </View>
-        ))}
+                {row.sync !== "synced" ? (
+                  <View className="flex-row items-center gap-2">
+                    <View
+                      className={
+                        row.sync === "conflict"
+                          ? "size-1.5 rounded-full bg-warning-foreground"
+                          : "size-1.5 rounded-full bg-foreground-muted"
+                      }
+                    />
+                    <Text className="text-xs text-foreground-muted">{noteSyncLabel(row.sync)}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+            </View>
+          ))}
+        </View>
       </ScreenContentReveal>
     </View>
   );

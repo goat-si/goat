@@ -102,11 +102,9 @@ Both independent A-Gate reviewers (`codex / anthropic/claude-opus-5-5` in `thr_c
   - `node scripts/check-discipline.ts origin/goat2 HEAD` -> `discipline: 0 finding(s)`.
 - Dual C-Gate Reviews:
   - `codex / anthropic/claude-opus-5-5` (`thr_155bfd65313177f9ffdd7857d48ad8fe`): **APPROVE** (0 P0/P1; 5 P2 notes; folded in `opacityOnly` transform omission, safe theme token guard, and iOS+Android/require graph walker).
-  - `codex / gpt-6.1-terra` xhigh (`thr_4ccd688ca2ec6d3c421d37bcaba6a245`, fallback during temporary Antigravity quota window): confirmed merge-base diff is strictly mobile + devlog; folded in shared live `AccessibilityInfo` state in `useMotionReduced.ts` and merged latest `origin/goat2` (`a85b3151df`).
-  - Re-running `antigravity / gemini-4-neon` C-Gate check on final merged head after quota reset.
+  - `antigravity / gemini-4-neon` (`thr_f365c5434220ea8743c07f6be232d9fc`): **APPROVE** (0 P0/P1; 2 P2 notes; folded in `NotesRouteScreen` `gap-4` inner wrapper and `useMotionReduced` subscribe sync).
 - `NOT RUN:` Release Hermes iOS Simulator proof and Light/Dark UI screenshot capture (owned by coordinator via `thr_9e715430` per Lane Packet handoff; PR opened Ready with 0 `ci:*` labels and `authority.merge = false`).
 
 ## Open Gaps
 
-1. Final verification run + `antigravity / gemini-4-neon` C-Gate confirmation on the final merged commit.
-2. Push branch, open Ready PR against `goat2` (0 `ci:*` labels, do not merge), link via `pull_request.link`, watch Fast CI to green, and send `origin.report`.
+1. Coordinator (`thr_9e715430`) to capture Release Hermes iOS Simulator Light/Dark UI evidence on the PR head and run serial squash-merge after opt-in CI.

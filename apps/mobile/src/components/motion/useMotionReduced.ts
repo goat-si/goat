@@ -42,6 +42,9 @@ function subscribeReducedMotion(listener: (enabled: boolean) => void): () => voi
     return () => undefined;
   }
   listeners.add(listener);
+  if (latestReducedMotion !== null) {
+    listener(latestReducedMotion);
+  }
   if (listeners.size === 1) {
     const subscription = info.addEventListener("reduceMotionChanged", (enabled) => {
       publishReducedMotion(Boolean(enabled));
