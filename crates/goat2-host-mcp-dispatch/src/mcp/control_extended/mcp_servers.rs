@@ -291,3 +291,105 @@ pub(super) async fn handle_mcp_server_status(host: &Host, args: Value) -> Surfac
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)
 }
+
+// ------------------------------------------------------------------ 4. Part 2 §4 + §5 Dispatch Enforcement
+
+/// Runtime approval decision for an external MCP tool invocation in `goat2-host-mcp-dispatch`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalMcpDispatchVerdict {
+    /// Permitted automatically via a valid, policy-compliant, folder-scoped `"Always allow"` grant.
+    AutoApproved,
+    /// Must prompt the user for explicit approval (no grant, or persisted grant ignored fail-closed
+    /// under `mcp_write_tools_always_allow == false` / rug-pull / config change).
+    RequireExplicitApproval {
+        ignored_grant_reason: Option<&'static str>,
+    },
+    /// Hard-blocked by the unoverridable safety classifier ceiling or `PreToolUse::Deny`.
+    Blocked {
+        code: &'static str,
+        category: String,
+        reason: String,
+    },
+}
+
+/// Context passed to [`evaluate_external_mcp_tool_approval`].
+pub struct ExternalMcpApprovalContext<'a> {
+    pub policy: goat2_host_mcp::tool_approval_policy::McpApprovalPolicy,
+    pub workspace_root: &'a Path,
+    pub server_id: &'a str,
+    pub tool_name: &'a str,
+    pub live_annotations: &'a goat2_host_mcp::tool_approval_policy::McpToolAnnotations,
+    pub fingerprints: goat2_host_mcp::tool_approval_policy::McpGrantFingerprints<'a>,
+    pub safety_verdict: &'a goat2_host_mcp::tool_approval_policy::SafetyClassifierVerdict,
+    pub pre_tool_use_hook: Option<goat2_host_mcp::tool_approval_policy::PreToolUseHookDecision>,
+}
+
+/// Evaluate an external MCP tool call at dispatch time against:
+/// 1. The unoverridable safety classifier ceiling (`Block` beats `PreToolUse::Allow`), and
+/// 2. The `readOnlyHint` `"Always allow"` policy ceiling (`mcp_write_tools_always_allow == false`
+///    ignores persisted grants for non-read-only tools at runtime) and folder-scoped store.
+pub fn evaluate_external_mcp_tool_approval(
+    store: &goat2_host_mcp::tool_approval_policy::McpToolApprovalStore,
+    ctx: &ExternalMcpApprovalContext<'_>,
+) -> ExternalMcpDispatchVerdict {
+    use goat2_host_mcp::tool_approval_policy::{
+        RuntimeGrantCheck, SafetyCeilingOutcome, evaluate_safety_ceiling,
+    };
+
+    match evaluate_safety_ceiling(ctx.safety_verdict, ctx.pre_tool_use_hook) {
+        SafetyCeilingOutcome::Blocked {
+            code,
+            category,
+            reason,
+        } => {
+            return ExternalMcpDispatchVerdict::Blocked {
+                code,
+                category,
+                reason,
+            };
+        }
+        SafetyCeilingOutcome::RequireApproval => {
+            return ExternalMcpDispatchVerdict::RequireExplicitApproval {
+                ignored_grant_reason: None,
+            };
+        }
+        SafetyCeilingOutcome::Proceed => {}
+    }
+
+    match store.check_always_allow(
+        ctx.policy,
+        ctx.workspace_root,
+        ctx.server_id,
+        ctx.tool_name,
+        ctx.live_annotations,
+        ctx.fingerprints.clone(),
+    ) {
+        RuntimeGrantCheck::Allowed(_) => ExternalMcpDispatchVerdict::AutoApproved,
+        RuntimeGrantCheck::NotGranted => ExternalMcpDispatchVerdict::RequireExplicitApproval {
+            ignored_grant_reason: None,
+        },
+        RuntimeGrantCheck::IgnoredFailClosed { reason } => {
+            ExternalMcpDispatchVerdict::RequireExplicitApproval {
+                ignored_grant_reason: Some(reason),
+            }
+        }
+    }
+}
+
+/// Overlay a [`goat2_host_mcp::process_supervisor::SupervisorServerSnapshot`] onto an
+/// `mcp_server.status` JSON entry, surfacing `quarantined` or `failed_closed` fail-closed states
+/// and clear operator diagnostics without breaking existing healthy status payloads.
+pub fn overlay_supervisor_status(
+    entry: &mut Value,
+    snapshot: &goat2_host_mcp::process_supervisor::SupervisorServerSnapshot,
+) {
+    let Some(obj) = entry.as_object_mut() else {
+        return;
+    };
+    obj.insert("supervisor".into(), snapshot.to_json_value());
+    if snapshot.state.is_fail_closed()
+        && obj.get("status").and_then(Value::as_str) != Some("disabled")
+    {
+        obj.insert("status".into(), json!(snapshot.state.as_str()));
+    }
+}

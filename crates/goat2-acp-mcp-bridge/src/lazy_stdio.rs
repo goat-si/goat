@@ -51,6 +51,10 @@ pub const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(30);
 /// First wait after a failed start or crash; doubles per failure up to [DEFAULT_BACKOFF_MAX].
 pub const DEFAULT_BACKOFF_BASE: Duration = Duration::from_secs(1);
 pub const DEFAULT_BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// Maximum crashes allowed within [DEFAULT_CRASH_WINDOW] before quarantining the server fail-closed.
+pub const DEFAULT_MAX_CRASHES_IN_WINDOW: usize = 5;
+/// Rolling crash window (10 minutes) for the fail-closed quarantine cap.
+pub const DEFAULT_CRASH_WINDOW: Duration = Duration::from_secs(600);
 /// A server that ran this long before it crashed starts its backoff from the base again.
 const BACKOFF_RESET_AFTER: Duration = Duration::from_secs(60);
 /// The reaper must report that it is ready within this time.
@@ -85,6 +89,10 @@ pub struct LazyStdioConfig {
     pub cancel_grace: Duration,
     pub backoff_base: Duration,
     pub backoff_max: Duration,
+    /// Maximum crashes inside [Self::crash_window] before quarantining fail-closed (default 5).
+    pub max_crashes: usize,
+    /// Rolling window for counting crashes toward quarantine (default 600 s).
+    pub crash_window: Duration,
     /// The reaper command (this binary with `lazy-reaper`); it leads the server's process group.
     pub reaper_program: PathBuf,
     pub reaper_args: Vec<OsString>,
@@ -102,6 +110,8 @@ impl LazyStdioConfig {
             cancel_grace: DEFAULT_CANCEL_GRACE,
             backoff_base: DEFAULT_BACKOFF_BASE,
             backoff_max: DEFAULT_BACKOFF_MAX,
+            max_crashes: DEFAULT_MAX_CRASHES_IN_WINDOW,
+            crash_window: DEFAULT_CRASH_WINDOW,
             reaper_program,
             reaper_args: Vec::new(),
         }
@@ -380,6 +390,8 @@ struct Proxy {
     server_pending: HashMap<String, Value>,
     last_activity: Instant,
     failures: u32,
+    crash_timestamps: VecDeque<Instant>,
+    quarantined: Option<String>,
     retry_at: Option<Instant>,
     poisoned: Option<String>,
 }
@@ -448,6 +460,8 @@ where
         server_pending: HashMap::new(),
         last_activity: Instant::now(),
         failures: 0,
+        crash_timestamps: VecDeque::new(),
+        quarantined: None,
         retry_at: None,
         poisoned: None,
     };
@@ -658,6 +672,9 @@ impl Proxy {
                     self.negotiated = Some(init.clone());
                     return self.reply_result(id, init);
                 }
+                if let Some(reason) = self.quarantined.clone() {
+                    return self.reply_error(id, INTERNAL_ERROR, &reason);
+                }
                 // No matching cache record: start now and let the client's own handshake reach the server.
                 if self.running.is_none()
                     && let Err(message) = self.spawn(true).await
@@ -686,6 +703,9 @@ impl Proxy {
     }
 
     async fn dispatch_request(&mut self, id: Value, method: String, msg: Value) {
+        if let Some(reason) = self.quarantined.clone() {
+            return self.reply_error(id, INTERNAL_ERROR, &reason);
+        }
         if self.running.is_none() {
             if let Some(at) = self.retry_at
                 && Instant::now() < at
@@ -1121,6 +1141,25 @@ impl Proxy {
     }
 
     fn record_failure(&mut self, ran_for: Option<Duration>) {
+        let now = Instant::now();
+        while let Some(&oldest) = self.crash_timestamps.front() {
+            if now.saturating_duration_since(oldest) >= self.cfg.crash_window {
+                self.crash_timestamps.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.crash_timestamps.push_back(now);
+        if self.cfg.max_crashes > 0 && self.crash_timestamps.len() >= self.cfg.max_crashes {
+            self.quarantined = Some(format!(
+                "McpServerQuarantined: MCP server quarantined after {}/{} crashes within {}s; automatic restarts are disabled until manual restart.",
+                self.crash_timestamps.len(),
+                self.cfg.max_crashes,
+                self.cfg.crash_window.as_secs(),
+            ));
+            self.retry_at = None;
+            return;
+        }
         if ran_for.is_some_and(|d| d >= BACKOFF_RESET_AFTER) {
             self.failures = 0;
         }
@@ -1131,7 +1170,7 @@ impl Proxy {
             .backoff_base
             .saturating_mul(factor)
             .min(self.cfg.backoff_max);
-        self.retry_at = Some(Instant::now() + delay);
+        self.retry_at = Some(now + delay);
     }
 
     async fn on_server_gone(&mut self, generation: u64) {

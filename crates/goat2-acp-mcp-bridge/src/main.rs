@@ -182,6 +182,8 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
     let mut start_timeout = None;
     let mut grace = None;
     let mut backoff = None;
+    let mut max_crashes: Option<usize> = None;
+    let mut crash_window = None;
     let mut iter = args.iter();
     let mut program = None;
     let parse_ms = |v: Option<&std::ffi::OsString>, scale: u64| -> Option<Duration> {
@@ -200,6 +202,13 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
             Some("--start-timeout-ms") => start_timeout = parse_ms(iter.next(), 1),
             Some("--grace-ms") => grace = parse_ms(iter.next(), 1),
             Some("--backoff-ms") => backoff = parse_ms(iter.next(), 1),
+            Some("--max-crashes") => {
+                max_crashes = iter
+                    .next()
+                    .and_then(|v| v.to_str())
+                    .and_then(|s| s.parse::<usize>().ok());
+            }
+            Some("--crash-window-ms") => crash_window = parse_ms(iter.next(), 1),
             _ => {
                 eprintln!("{LAZY_USAGE}");
                 return 2;
@@ -225,6 +234,12 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
     if let Some(v) = backoff {
         cfg.backoff_base = v;
         cfg.backoff_max = cfg.backoff_max.max(v);
+    }
+    if let Some(v) = max_crashes.filter(|&n| n >= 1) {
+        cfg.max_crashes = v;
+    }
+    if let Some(v) = crash_window.filter(|d| !d.is_zero()) {
+        cfg.crash_window = v;
     }
     let shutdown = async {
         use tokio::signal::unix::{SignalKind, signal};
