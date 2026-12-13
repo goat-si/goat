@@ -23,15 +23,17 @@ Line numbers below are at the baseline.
 | R7 | — | `apps/mobile/src/connection/platform.ts:395-510`, `cursor-persistence.ts:111-150`, `penHttpTunnel.ts:263-283`, `background-activity.ts` | Checked: resume notifications coalesce within 1 s, the wake-watch interval stops while away, the cursor sync flush runs on leaving the foreground (small values), `resetPenHttpAfterResume` cancels only fetches started before the background and fires the native eviction without awaiting it, and presence reports are queued, debounced and time-limited. | no change |
 
 ## Decisions
-- R1: a wake race (`startsResumeRace`: a foreground return or a network change) caps the old socket's silence at
-  `RESUME_SILENT_CUTOVER_MS` = 2 s; a live socket answers its in-band probe within a round trip. A replacement that
-  is still dialing keeps racing (it is the fastest way back); only a failed replacement now ends the lease at the
-  cutover. A pending-unanswered-request race keeps the route's budget. The penUpgrade test that pinned the old 15 s on
-  a relay wake now asserts the cutover on both paths.
+- R1: a wake race (`startsResumeRace`: a foreground return or a network change) waits for a silent old socket on its
+  own at most `RESUME_SILENT_CUTOVER_MS` = 2 s from the race's start, once the replacement failed or could not be
+  dialed. While a replacement still dials, the old socket keeps the route's budget, so a live but slow socket still
+  wins (review round 1 P2). A pending-unanswered-request race keeps the route's budget. The penUpgrade test that pinned
+  the old 15 s on a relay wake now asserts the cutover on both paths, and a new test keeps the direct-as-LAN budget
+  (3 s against 15 s) of the pending-request race covered.
 - R2/R3: a background timer that runs more than `LATE_BACKGROUND_TIMER_MS` (2 s) past its deadline ran late because JS
   was suspended, so it is the return itself. It re-arms for `MOBILE_RESUME_SETTLE_MS` (3 s); the "active" event
   cancels it (one-hop) or re-arms the idle timer (governor). A real background wake with no "active" still releases or
-  closes after the settle window. On-time timers and Android's native background marks are unchanged.
+  closes after the settle window. A timer defers once per background stay; a second late run releases or closes
+  (review round 1 P2). On-time timers and Android's native background marks are unchanged.
 - R4: `createResumeDeferredRunner` runs the retry 1.5 s after the app settles in "active", folds bounces into one run
   and cancels when the app leaves again (the background flush hook covers that path).
 
@@ -46,6 +48,15 @@ Line numbers below are at the baseline.
 
 ## Open Gaps
 1. R5 and R6 above.
-2. Confirm on a device: lock the screen 30 s+ on a peer machine's thread, unlock, and check the thread stays live
+2. Review round 1 P2, open: a replacement dial that stalls (instead of failing) still keeps a dead lease connected up
+   to `REPLACEMENT_OPEN_TIMEOUT` (15 s, `connectedLease.ts`). A fresh supervisor dial would go through the same
+   native dial path, so bounding it needs evidence of which stage stalls (L1 owns the native dial).
+3. Confirm on a device: lock the screen 30 s+ on a peer machine's thread, unlock, and check the thread stays live
    without a reconnecting state.
+
+## Review
+- Round 1, Codex `anthropic/claude-opus-5-5` xhigh on 60c61002011: APPROVE, no P0/P1; it confirmed the R2 premise in
+  React Native's source (RCTTiming restarts on WillEnterForeground, RCTAppState reports "active" on DidBecomeActive).
+  P2s fixed in the next commit: slow live socket vs cutover, defer once, direct-as-LAN test. P2 stalled replacement:
+  open gap 2.
 

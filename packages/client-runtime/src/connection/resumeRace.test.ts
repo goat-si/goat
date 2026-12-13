@@ -168,6 +168,21 @@ describe("Pen resume race", () => {
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("a live but slow socket still wins a wake race while the replacement is still dialing", () =>
+    Effect.gen(function* () {
+      const h = yield* connectedPen({
+        // discipline-allow: test-fixed-sleep a delay on Effect's virtual TestClock (a slow socket's answer time)
+        probe: (session) => (session === 1 ? Effect.sleep("2500 millis") : Effect.void),
+        // discipline-allow: test-fixed-sleep a delay on Effect's virtual TestClock (the replacement's connect time)
+        replacement: () => Effect.sleep("5 seconds"),
+      });
+      yield* h.wake("application-active-probe");
+      yield* TestClock.adjust("10 seconds");
+      expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 1 });
+      expect(yield* openSessions(h)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("a pending unanswered request keeps the route's full probe budget (no wake cutover)", () =>
     Effect.gen(function* () {
       const h = yield* connectedPen({

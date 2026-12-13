@@ -216,6 +216,26 @@ describe("Pen upgrade probe", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("a direct session counts as a LAN route: a silent socket under a pending request is given up after 3 s, not 15 s", () =>
+    Effect.gen(function* () {
+      const run = (path: "direct" | "relay") =>
+        Effect.gen(function* () {
+          const h = yield* connectedPen({
+            penPath: () => path,
+            probe: (session) => (session === 1 ? Effect.never : Effect.void),
+            replacement: () => Effect.fail(transient("Socket limit reached.")),
+            awaitingReply: Effect.succeed(true),
+            inboundFrames: Effect.succeed(0),
+          });
+          // Two silent checks (3.5 s apart) start the race at 7 s; its old-socket budget is 3 s (LAN) or 15 s (relay).
+          yield* TestClock.adjust("12 seconds");
+          return (yield* SubscriptionRef.get(h.supervisor.state)).generation;
+        });
+      expect(yield* run("direct")).toBeGreaterThan(1);
+      expect(yield* run("relay")).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   // Adopting the direct session ends the relay one, and a request still waiting for its reply there fails although the
   // host may have run it (a command reads as not sent). The upgrade hands over only while nothing waits.
   const busyRelay = (awaiting: Ref.Ref<boolean>) => {

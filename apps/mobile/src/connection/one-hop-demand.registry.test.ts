@@ -660,7 +660,8 @@ describe("mobile 1-hop connection demand (D6)", () => {
         nowMs += 60_000;
         vi.advanceTimersByTime(MOBILE_BACKGROUND_PEER_RELEASE_MS);
         expect(demand.activePeer()).not.toBeNull();
-        nowMs += MOBILE_RESUME_SETTLE_MS;
+        // Suspended again past the settle window: the second late run does not defer again.
+        nowMs += 60_000;
         vi.advanceTimersByTime(MOBILE_RESUME_SETTLE_MS);
         yield* TestClock.adjust("1 second");
         expect(yield* desiredIds(registry, FIVE_IDS)).toEqual([env(1)]);

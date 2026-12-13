@@ -258,15 +258,18 @@ export function createMobileSocketGovernor(
     directTimerReason = reason;
     directLastActivityAtMs = nowFn();
     directCloseDeadlineMs = directLastActivityAtMs + delayMs;
+    // A background close waits for the return once per arming; a second late run closes.
+    let deferredForResume = false;
     const arm = (waitMs: number) => {
       directCloseTimer = setTimeout(() => {
         directCloseTimer = null;
         if (directSlot === null || directSlot.socketId !== targetSocketId) return;
         if (reason === "background") {
           const nowMs = nowFn();
-          if (isLateAfterSuspension(directCloseDeadlineMs, nowMs)) {
+          if (!deferredForResume && isLateAfterSuspension(directCloseDeadlineMs, nowMs)) {
             // JS was suspended past the deadline: this run is the return (iOS restarts timers before "active").
-            // Wait for the "active" event, which re-arms the idle timer, and close only if the app stays away.
+            // Wait once for the "active" event, which re-arms the idle timer, and close only if the app stays away.
+            deferredForResume = true;
             directCloseDeadlineMs = nowMs + MOBILE_RESUME_SETTLE_MS;
             arm(MOBILE_RESUME_SETTLE_MS);
             return;

@@ -208,7 +208,8 @@ describe("MobileSocketGovernor", () => {
     nowMs += 120_000;
     vi.advanceTimersByTime(DIRECT_SOCKET_BACKGROUND_CLOSE_MS);
     expect(closed).toEqual([]);
-    nowMs += MOBILE_RESUME_SETTLE_MS;
+    // Suspended again past the settle window: the second late run does not defer again.
+    nowMs += 60_000;
     vi.advanceTimersByTime(MOBILE_RESUME_SETTLE_MS);
     expect(closed).toEqual(["direct-m1"]);
     gov.dispose();

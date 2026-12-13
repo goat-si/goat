@@ -239,6 +239,8 @@ export function runMobileOneHopDemand(
     }
     let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
     let backgroundReleaseAtMs = 0;
+    /** The late timer already waited once for the return in this background stay: the next run releases. */
+    let deferredForResume = false;
     const now = options.now ?? Date.now;
     const releaseInBackground = () => {
       if (backgroundTimer !== null) clearTimeout(backgroundTimer);
@@ -249,10 +251,11 @@ export function runMobileOneHopDemand(
     const onBackgroundTimer = () => {
       backgroundTimer = null;
       const nowMs = now();
-      if (isLateAfterSuspension(backgroundReleaseAtMs, nowMs)) {
+      if (!deferredForResume && isLateAfterSuspension(backgroundReleaseAtMs, nowMs)) {
         // JS was suspended past the deadline, so this run is the return to the foreground (iOS restarts timers
         // before it reports "active"). Releasing now would drop the machine on screen and redial it a moment
-        // later; wait for the "active" event, which cancels this, and release only if the app stays away.
+        // later; wait once for the "active" event, which cancels this, and release only if the app stays away.
+        deferredForResume = true;
         backgroundReleaseAtMs = nowMs + MOBILE_RESUME_SETTLE_MS;
         backgroundTimer = setTimeout(onBackgroundTimer, MOBILE_RESUME_SETTLE_MS);
         return;
@@ -270,6 +273,7 @@ export function runMobileOneHopDemand(
             return;
           }
           backgroundReleaseAtMs = now() + MOBILE_BACKGROUND_PEER_RELEASE_MS;
+          deferredForResume = false;
           backgroundTimer = setTimeout(onBackgroundTimer, MOBILE_BACKGROUND_PEER_RELEASE_MS);
         })),
         (unsubscribe) => Effect.sync(() => {
