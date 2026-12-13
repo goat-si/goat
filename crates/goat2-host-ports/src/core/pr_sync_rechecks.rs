@@ -1,28 +1,27 @@
 //! Bounded discovery rechecks and linked fingerprint scheduling.
 //! Adapted from T3 Code @ 333cad380384dd42cf30c33c5cb95c57c404ca8b.
 //! Copyright (c) 2026 T3 Tools Inc.; MIT License.
-use super::*;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use goat2_contracts::ThreadId;
 
 /// GOAT 1 `noPullRequestRechecks.ts:1-56`: cap idle no-PR lookups and stamp before I/O.
 #[derive(Default)]
-pub(super) struct NoPrRechecks {
-    pub(super) reads: HashMap<String, Instant>,
-    pub(super) revisions: HashMap<String, Option<(String, Option<String>)>>,
+pub struct NoPrRechecks {
+    pub reads: HashMap<String, Instant>,
+    pub revisions: HashMap<String, Option<(String, Option<String>)>>,
 }
 
 impl NoPrRechecks {
-    pub(super) fn delay(idle: Duration) -> Duration {
+    pub fn delay(idle: Duration) -> Duration {
         (idle / 12).clamp(
             Duration::from_secs(30 * 60),
             Duration::from_secs(24 * 60 * 60),
         )
     }
 
-    pub(super) fn select(
-        &mut self,
-        now: Instant,
-        branches: &[(String, Duration)],
-    ) -> HashSet<String> {
+    pub fn select(&mut self, now: Instant, branches: &[(String, Duration)]) -> HashSet<String> {
         let mut due: Vec<_> = branches
             .iter()
             .filter_map(|(key, idle)| {
@@ -56,11 +55,11 @@ impl NoPrRechecks {
         selected
     }
 
-    pub(super) fn reset(&mut self, key: &str) {
+    pub fn reset(&mut self, key: &str) {
         self.reads.remove(key);
     }
 
-    pub(super) fn observe_revision(
+    pub fn observe_revision(
         &mut self,
         key: &str,
         revision: Option<(String, Option<String>)>,
@@ -85,23 +84,23 @@ impl NoPrRechecks {
 
 /// GOAT 1 `PullRequestSyncReactor.ts:60-65,386-399`: open links slow when idle.
 #[derive(Default)]
-pub(super) struct FingerprintCadence {
-    pub(super) reads: HashMap<ThreadId, Instant>,
+pub struct FingerprintCadence {
+    pub reads: HashMap<ThreadId, Instant>,
 }
 
 #[derive(Default)]
-pub(crate) struct SweepPolicy {
-    pub(super) no_pr: NoPrRechecks,
-    pub(super) fingerprints: FingerprintCadence,
-    pub(super) probes: ProbeCursor,
+pub struct SweepPolicy {
+    pub no_pr: NoPrRechecks,
+    pub fingerprints: FingerprintCadence,
+    pub probes: ProbeCursor,
 }
 
 #[derive(Default)]
-pub(super) struct ProbeCursor {
+pub struct ProbeCursor {
     next: usize,
 }
 impl ProbeCursor {
-    pub(super) fn select(&mut self, keys: &[String]) -> Vec<String> {
+    pub fn select(&mut self, keys: &[String]) -> Vec<String> {
         if keys.is_empty() {
             self.next = 0;
             return Vec::new();
@@ -116,14 +115,14 @@ impl ProbeCursor {
 }
 
 #[derive(Default)]
-pub(super) struct BackfillQueue {
+pub struct BackfillQueue {
     groups: std::collections::BTreeMap<String, Vec<ThreadId>>,
 }
 impl BackfillQueue {
-    pub(super) fn insert(&mut self, key: String, id: ThreadId) {
+    pub fn insert(&mut self, key: String, id: ThreadId) {
         self.groups.entry(key).or_default().push(id);
     }
-    pub(super) fn take(&mut self, count: usize) -> Vec<(String, Vec<ThreadId>)> {
+    pub fn take(&mut self, count: usize) -> Vec<(String, Vec<ThreadId>)> {
         let keys: Vec<_> = self.groups.keys().take(count).cloned().collect();
         keys.into_iter()
             .filter_map(|key| self.groups.remove(&key).map(|ids| (key, ids)))
@@ -132,7 +131,7 @@ impl BackfillQueue {
 }
 
 impl FingerprintCadence {
-    pub(super) fn take_if_due(&mut self, thread: &ThreadId, now: Instant, active: bool) -> bool {
+    pub fn take_if_due(&mut self, thread: &ThreadId, now: Instant, active: bool) -> bool {
         let interval = Duration::from_secs(if active { 5 * 60 } else { 15 * 60 });
         if self
             .reads
@@ -145,7 +144,7 @@ impl FingerprintCadence {
         true
     }
 
-    pub(super) fn reset(&mut self, thread: &ThreadId) {
+    pub fn reset(&mut self, thread: &ThreadId) {
         self.reads.remove(thread);
     }
 }

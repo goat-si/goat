@@ -1,6 +1,11 @@
 //! The command dedupe cache: remembered replies and the inputs rebuilt from the log.
 
-use super::*;
+use std::collections::{HashMap, VecDeque};
+
+use goat2_contracts::{ChatAttachment, ThreadId};
+use serde_json::Value;
+
+use crate::api::{Command, CommandReply, Reason, command_error};
 
 /// Arguments recovered from an `input.accepted` log line at startup so a retry matches the
 /// original send (or initial `start_thread`) while mismatched arguments or another command fail
@@ -99,14 +104,14 @@ fn same_sent_attachments(sent: &[ChatAttachment], logged: &[ChatAttachment]) -> 
 /// clearing the whole table at once.
 #[derive(Debug)]
 pub struct DedupeCache {
-    pub(crate) entries: HashMap<String, (u64, DedupeEntry)>,
-    pub(super) starts: HashMap<String, (Option<std::time::Instant>, DedupeEntry)>,
-    pub(super) order: VecDeque<(String, u64)>,
-    pub(super) reads: HashMap<String, DedupeEntry>,
-    pub(super) read_order: VecDeque<String>,
-    pub(super) patch_provider_outcomes: HashMap<String, (bool, goat2_contracts::ProviderCodeMode)>,
-    pub(super) seq: u64,
-    pub(super) capacity: usize,
+    pub entries: HashMap<String, (u64, DedupeEntry)>,
+    pub starts: HashMap<String, (Option<std::time::Instant>, DedupeEntry)>,
+    pub order: VecDeque<(String, u64)>,
+    pub reads: HashMap<String, DedupeEntry>,
+    pub read_order: VecDeque<String>,
+    pub patch_provider_outcomes: HashMap<String, (bool, goat2_contracts::ProviderCodeMode)>,
+    pub seq: u64,
+    pub capacity: usize,
 }
 
 impl DedupeCache {
@@ -204,7 +209,7 @@ impl DedupeCache {
         true
     }
 
-    pub(super) fn insert_read(&mut self, key: String, entry: DedupeEntry) {
+    pub fn insert_read(&mut self, key: String, entry: DedupeEntry) {
         if self.capacity == 0 {
             return;
         }
@@ -227,7 +232,7 @@ impl DedupeCache {
         }
     }
 
-    pub(super) fn evict_overflow(&mut self) {
+    pub fn evict_overflow(&mut self) {
         while self.entries.len() > self.capacity {
             let Some((old_key, old_seq)) = self.order.pop_front() else {
                 break;
@@ -243,14 +248,14 @@ impl DedupeCache {
         }
     }
 
-    pub(crate) fn patch_provider_outcome(
+    pub fn patch_provider_outcome(
         &self,
         key: &str,
     ) -> Option<(bool, goat2_contracts::ProviderCodeMode)> {
         self.patch_provider_outcomes.get(key).copied()
     }
 
-    pub(crate) fn insert_patch_provider_outcome(
+    pub fn insert_patch_provider_outcome(
         &mut self,
         key: String,
         outcome: (bool, goat2_contracts::ProviderCodeMode),
@@ -260,7 +265,7 @@ impl DedupeCache {
         }
     }
 
-    pub(super) fn compact_order(&mut self) {
+    pub fn compact_order(&mut self) {
         let max_order = self.capacity.saturating_mul(2).max(16);
         if self.order.len() > max_order {
             let entries = &self.entries;
@@ -277,9 +282,9 @@ impl Default for DedupeCache {
 }
 
 /// A command running without the command lock: its arguments and, once it answered, its reply.
-pub(crate) struct InFlight {
-    pub(super) args: Value,
-    pub(super) reply: tokio::sync::watch::Receiver<Option<CommandReply>>,
+pub struct InFlight {
+    pub args: Value,
+    pub reply: tokio::sync::watch::Receiver<Option<CommandReply>>,
 }
 
 const DEDUPE_KEEP: usize = 4096;

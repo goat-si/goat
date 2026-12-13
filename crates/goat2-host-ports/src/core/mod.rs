@@ -7,6 +7,8 @@ pub mod bot_reset_fence;
 pub mod command_lock;
 pub mod command_receipts;
 pub mod commands;
+/// Command dedupe cache and rebuilt-input matching (moved from goat2-host-core, host free).
+pub mod dedupe_cache;
 /// Disk free-space reads of the pressure monitor (moved from goat2-host-core, host free).
 pub mod disk_reader;
 /// Sampling delays of the disk pressure monitor (moved from goat2-host-core, host free).
@@ -18,6 +20,8 @@ pub mod goat1_import;
 pub mod handoff;
 pub mod inbox_feed;
 pub mod mcp_ops;
+/// Bounded PR discovery rechecks and fingerprint scheduling (moved from goat2-host-core, host free).
+pub mod pr_sync_rechecks;
 /// Adaptive sampling schedule of the pressure readers (moved from goat2-host-core, host free).
 pub mod pressure_schedule;
 /// Provider wait and retry state of a run (moved from goat2-host-core, host free).
