@@ -387,40 +387,59 @@ fn ref_field(key: &str) -> Option<&'static str> {
     REF_KEYWORDS.iter().copied().find(|kw| *kw == key)
 }
 
-/// Checks literal data under an unknown or vendor keyword. Generic resolvers follow a `$ref` in
-/// any object, so every string `$ref` here must still be a local pointer and every `$schema` an
-/// allowlisted draft.
-fn validate_unknown_value(
+/// Checks literal data under an unknown, vendor, or non-schema keyword under the shared budget.
+/// Generic resolvers follow a `$ref` in any object, so every string ref keyword must still be a
+/// local pointer and every `$schema` an allowlisted draft. Returns `Ok(true)` if any valid local
+/// ref keyword was present (so callers can drop the field rather than leave a dangling `$ref`).
+fn validate_and_charge_unknown_value(
     value: &Value,
     depth: usize,
     budget: &mut SchemaBudget,
-) -> Result<(), SchemaSanitizeError> {
+) -> Result<bool, SchemaSanitizeError> {
     budget.check_depth(depth)?;
     match value {
         Value::Object(map) => {
             budget.charge_node(2)?;
+            let mut has_ref = false;
             for (k, v) in map {
                 budget.charge_key(k)?;
                 if let Some(field) = ref_field(k)
                     && v.is_string()
                 {
                     validate_local_ref(field, v)?;
+                    has_ref = true;
                 } else if k == "$schema" && v.is_string() {
                     validate_schema_meta(v)?;
                 }
-                validate_unknown_value(v, depth + 1, budget)?;
+                if validate_and_charge_unknown_value(v, depth + 1, budget)? {
+                    has_ref = true;
+                }
             }
-            Ok(())
+            Ok(has_ref)
         }
         Value::Array(items) => {
             budget.charge_node(2)?;
+            let mut has_ref = false;
             for item in items {
-                validate_unknown_value(item, depth + 1, budget)?;
+                if validate_and_charge_unknown_value(item, depth + 1, budget)? {
+                    has_ref = true;
+                }
             }
-            Ok(())
+            Ok(has_ref)
         }
-        scalar => budget.charge_data_value(scalar, depth),
+        scalar => {
+            budget.charge_data_value(scalar, depth)?;
+            Ok(false)
+        }
     }
+}
+
+fn validate_unknown_value(
+    value: &Value,
+    depth: usize,
+    budget: &mut SchemaBudget,
+) -> Result<(), SchemaSanitizeError> {
+    validate_and_charge_unknown_value(value, depth, budget).map(|_| ())
 }
 
 /// Keyword-aware recursive validator for schema nodes.
@@ -431,7 +450,7 @@ fn validate_schema_node(
 ) -> Result<(), SchemaSanitizeError> {
     budget.check_depth(depth)?;
     let Some(obj) = node.as_object() else {
-        return budget.charge_data_value(node, depth);
+        return validate_unknown_value(node, depth, budget);
     };
     budget.charge_node(2)?;
     for (k, v) in obj {
@@ -465,7 +484,7 @@ fn validate_schema_node(
                         if dep_val.is_object() || dep_val.is_boolean() {
                             validate_schema_node(dep_val, depth + 1, budget)?;
                         } else {
-                            budget.charge_data_value(dep_val, depth + 1)?;
+                            validate_unknown_value(dep_val, depth + 1, budget)?;
                         }
                     }
                 } else {
@@ -620,7 +639,13 @@ fn expand_schema_node(
 ) -> Result<Value, SchemaSanitizeError> {
     budget.check_depth(depth)?;
     let Some(obj) = node.as_object() else {
-        budget.charge_data_value(node, depth)?;
+        if node.is_boolean() {
+            budget.charge_data_value(node, depth)?;
+            return Ok(node.clone());
+        }
+        if validate_and_charge_unknown_value(node, depth, budget)? {
+            return Ok(Value::Object(Map::new()));
+        }
         return Ok(node.clone());
     };
     budget.charge_node(2)?;
@@ -735,13 +760,13 @@ fn expand_schema_field(
         budget.charge_node(2)?;
         let mut out = Map::with_capacity(map.len());
         for (dep_name, dep_val) in map {
+            budget.charge_key(dep_name)?;
             if dep_val.is_object() || dep_val.is_boolean() {
                 out.insert(
                     dep_name.clone(),
                     expand_schema_node(root, dep_val, depth + 1, active, budget)?,
                 );
-            } else {
-                budget.charge_data_value(dep_val, depth + 1)?;
+            } else if !validate_and_charge_unknown_value(dep_val, depth + 1, budget)? {
                 out.insert(dep_name.clone(), dep_val.clone());
             }
         }
@@ -760,9 +785,10 @@ fn expand_schema_field(
     if SINGLE_SCHEMA_KEYWORDS.contains(&key) {
         return expand_schema_node(root, val, depth, active, budget).map(Some);
     }
-    // An unknown keyword, or a known one holding a non-schema value: literal data. Data that still
-    // names a `$ref` would dangle once definitions are inlined, so it is left out.
-    if charge_data_and_names_ref(val, depth, budget)? {
+    // An unknown keyword, or a known one holding a non-schema value: check for external refs and
+    // non-allowlisted `$schema` (fail closed), and drop if it still names a local `$ref` that
+    // would dangle once definitions are inlined.
+    if validate_and_charge_unknown_value(val, depth, budget)? {
         return Ok(None);
     }
     Ok(Some(val.clone()))

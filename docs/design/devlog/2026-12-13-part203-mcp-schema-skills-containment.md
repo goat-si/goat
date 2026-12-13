@@ -12,7 +12,7 @@ repeated unchanged `@file` mentions can be deduplicated.
 - Write scope: `crates/goat2-host-mcp-catalog/`, `crates/goat2-host-skills/` and this devlog.
 - Untouched: `crates/goat2-host-mcp/`, `crates/goat2-host-mcp-dispatch/` (owned by #5841 while it was open)
   and `crates/goat2-host-core/src/` (0 lines).
-- Baseline: `origin/goat2` `ab4dc06082` (#5841 merged).
+- Baseline: `origin/goat2` `f5ffafa725` (originally branched from `ab4dc06082` and rebased onto `f5ffafa725`).
 
 ## What is live and what is a helper
 
@@ -103,6 +103,10 @@ Pure-logic helpers, not called yet (call sites follow in `goat2-host-mcp` / `goa
   `$ref`, `O_SEARCH`/`O_PATH` directory walk for 0311 traverse-only ancestors, preserve sibling keywords
   next to a `true` `$ref` target, trim refs in lookup, merge `properties`/`required` in
   `unwrap_single_branch`, render omission line when no index entry fits, accept root `type: ["object"]`.
+- Final C-Gate review on `c58aede30f` (antigravity `gemini-4-neon`): confirmed all round-2 fixes, write
+  boundaries and clean-room hygiene; caught 2 P1 gaps in `sanitizer.rs` (vendor `$ref`/`$schema` inside
+  `$ref`-reached `default` targets, and non-object array nodes in schema positions / `dependencies`),
+  both fixed with unified `validate_and_charge_unknown_value` and RED->GREEN regression tests.
 
 ## Verification
 

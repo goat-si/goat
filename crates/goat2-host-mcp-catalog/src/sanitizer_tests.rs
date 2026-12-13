@@ -984,4 +984,55 @@ fn dropped_ref_data_blobs_charge_budget_and_data_targets_reject_external_refs_an
             ..
         })
     ));
+
+    // Vendor fields inside a `$ref`-reached `default` target must still fail closed on external
+    // `$ref` and non-allowlisted `$schema`.
+    let data_vendor_schema = json!({
+        "type": "object",
+        "default": {"t": {"type": "object", "x-vendor": {"$schema": "file:///etc/passwd"}}},
+        "properties": {"p": {"$ref": "#/default/t"}}
+    });
+    assert!(matches!(
+        sanitize_mcp_schema(data_vendor_schema),
+        Err(SchemaSanitizeError::ExternalRefRejected {
+            field: "$schema",
+            ..
+        })
+    ));
+
+    let data_vendor_ref = json!({
+        "type": "object",
+        "default": {"t": {"type": "object", "x-vendor": {"$ref": "https://evil.example/a.json"}}},
+        "properties": {"p": {"$ref": "#/default/t"}}
+    });
+    assert!(matches!(
+        sanitize_mcp_schema(data_vendor_ref),
+        Err(SchemaSanitizeError::ExternalRefRejected { field: "$ref", .. })
+    ));
+
+    // Non-object array nodes in schema positions and `dependencies` must reject external `$ref`
+    // and `$schema`, and never leak dangling local `$ref`s into sanitized output.
+    for malformed in [
+        json!({"type": "object", "properties": {"x": [{"$ref": "file:///etc/passwd"}]}}),
+        json!({"type": "object", "properties": {"x": [{"$schema": "file:///etc/passwd"}]}}),
+        json!({"type": "object", "dependencies": {"a": [{"$ref": "file:///etc/passwd"}]}}),
+        json!({"type": "object", "dependencies": {"a": [{"$schema": "file:///etc/passwd"}]}}),
+    ] {
+        assert!(
+            matches!(
+                sanitize_mcp_schema(malformed.clone()),
+                Err(SchemaSanitizeError::ExternalRefRejected { .. })
+            ),
+            "expected ExternalRefRejected for {malformed}"
+        );
+    }
+
+    let local_malformed = json!({
+        "type": "object",
+        "$defs": {"A": {"type": "string"}},
+        "properties": {"x": [{"$ref": "#/$defs/A"}]},
+        "dependencies": {"a": [{"$ref": "#/$defs/A"}]}
+    });
+    let cleaned = sanitize_mcp_schema(local_malformed).unwrap();
+    assert!(!cleaned.to_string().contains("$ref"), "{cleaned}");
 }
