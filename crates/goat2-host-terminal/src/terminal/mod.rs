@@ -9,17 +9,35 @@
 pub mod client;
 pub mod frame;
 pub mod history;
+pub mod lease;
+pub mod osc7501;
 pub mod paths;
 pub mod service;
 pub mod tui;
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod fake_core;
+#[cfg(test)]
+mod lease_tests;
+#[cfg(test)]
+mod osc7501_tests;
 #[cfg(all(test, unix))]
 mod tests;
 
 pub use client::{HcClient, HcError, HcVersionStatus, StreamEvent};
+pub use frame::FrameWriteFate;
 pub use history::{BoundedHistory, HistoryRead};
+pub use lease::{
+    AcquireTypingLease, InputAck, InputRejected, LeaseAcquireResult, LeaseChangeReason, LeaseClock,
+    LeaseHolderChanged, LeaseReleaseResult, LeaseTakeoverAudit, LeaseTakeoverResult,
+    ManualLeaseClock, MonotonicLeaseClock, PaneInput, PaneInputTransportClient, ReleaseLease,
+    TakeoverLease, TypingLeaseGrant, TypingLeaseSnapshot, WriteOutcome,
+};
+pub use osc7501::{
+    BlockedKind, EffectiveProgramState, NativeAgentStatus, Osc7501Event, Osc7501Parser,
+    OscParseRejectReason, ProgramStateKind, ProgramStateRecord, ProgramStateSource,
+    ProgramStateStore,
+};
 pub use service::{
     GridChange, HcDaemonDiagnostics, LABEL_AGENT_OWNER, LABEL_DATA, LABEL_THREAD, OpenTerminals,
     TerminalConfig, TerminalError, TerminalEvent, TerminalInfo, TerminalService,

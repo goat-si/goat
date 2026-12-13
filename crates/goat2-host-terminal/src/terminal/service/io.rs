@@ -4,8 +4,16 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 use super::super::client::HcError;
+use super::super::frame::FrameWriteFate;
+use super::super::lease::{
+    AcquireTypingLease, LeaseAcquireResult, LeaseReleaseResult, LeaseTakeoverAudit,
+    LeaseTakeoverResult, PaneInput, PrepareWrite, ReleaseLease, TakeoverLease, TypingLeaseSnapshot,
+    WriteOutcome,
+};
+use super::super::osc7501::{EffectiveProgramState, NativeAgentStatus, ProgramStateRecord};
 use super::attach::{AttachTask, attach_task};
 use super::{
     AttachHandle, Attached, LABEL_DATA, LABEL_THREAD, Subscription, TerminalCursor, TerminalError,
@@ -99,6 +107,8 @@ impl TerminalService {
             history_lines: self.config.history_lines,
             history_bytes: self.config.history_bytes,
             suspend_policy: self.suspend_policy.clone(),
+            lease_clock: self.lease_clock.clone(),
+            lease_epoch_seed: self.lease_epoch_seed,
         }));
         task.await
             .map_err(|e| TerminalError::Core(HcError::Protocol(format!("attach task: {e}"))))?
@@ -122,11 +132,26 @@ impl TerminalService {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Counted before the read, so the read's wake does not arm the idle timer.
         let viewer = Viewer::new(attached.clone(), &mut state);
+        let now_ms = self.lease_clock.now_ms();
+        let lease = attached
+            .control
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot(now_ms);
+        let program_state = attached
+            .control
+            .program_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .effective_status();
         Ok(Subscription {
             read: attached.read_locked(&mut state, from, max_bytes),
             exited: state.exited.clone(),
             events: attached.events.subscribe(),
             grid: state.grid_now(),
+            lease,
+            program_state,
             attach: AttachHandle(Arc::new(viewer)),
         })
     }
@@ -195,7 +220,12 @@ impl TerminalService {
             return Err(TerminalError::Ended(address.to_string()));
         }
         brain_holds()?;
-        attached.client.send_input(attached.channel, bytes).await?;
+        self.ensure_no_active_lease(address, &attached)?;
+        let guard = self.no_active_lease_guard(&attached, None);
+        attached
+            .client
+            .send_input_guarded(attached.channel, bytes, Some(guard))
+            .await?;
         Ok(())
     }
 
@@ -243,10 +273,66 @@ impl TerminalService {
         Ok(attached)
     }
 
+    fn ensure_no_active_lease(
+        &self,
+        address: &str,
+        attached: &Arc<Attached>,
+    ) -> Result<(), TerminalError> {
+        let now_ms = self.lease_clock.now_ms();
+        let mut lease = attached
+            .control
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(expired) = lease.expire_if_needed(now_ms) {
+            let _ = attached
+                .events
+                .send(TerminalEvent::LeaseHolderChanged(expired));
+        }
+        if let Some(holder) = lease.active_holder(now_ms) {
+            return Err(TerminalError::NotLeaseHolder {
+                address: address.to_string(),
+                holder: Some(holder),
+            });
+        }
+        Ok(())
+    }
+
+    fn no_active_lease_guard(
+        &self,
+        attached: &Arc<Attached>,
+        extra: Option<super::super::client::FrameGuard>,
+    ) -> super::super::client::FrameGuard {
+        let lease = attached.control.lease.clone();
+        let clock = self.lease_clock.clone();
+        let revoked = attached.clone();
+        Arc::new(move || {
+            if revoked.revoked.load(Ordering::Acquire) {
+                return false;
+            }
+            if let Some(ref inner) = extra
+                && !inner()
+            {
+                return false;
+            }
+            let now_ms = clock.now_ms();
+            let mut guard = lease
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.active_holder(now_ms).is_none()
+        })
+    }
+
     /// Keys or pasted text (terminal-encoded bytes) for an attached terminal.
+    /// Fails closed with [`TerminalError::NotLeaseHolder`] when a collaborative typing lease is active.
     pub async fn write(&self, address: &str, bytes: &[u8]) -> Result<(), TerminalError> {
         let attached = self.live(address)?;
-        attached.client.send_input(attached.channel, bytes).await?;
+        self.ensure_no_active_lease(address, &attached)?;
+        let guard = self.no_active_lease_guard(&attached, None);
+        attached
+            .client
+            .send_input_guarded(attached.channel, bytes, Some(guard))
+            .await?;
         Ok(())
     }
 
@@ -260,11 +346,275 @@ impl TerminalService {
             return Ok(());
         }
         let attached = self.live(address)?;
+        self.ensure_no_active_lease(address, &attached)?;
+        let guard = self.no_active_lease_guard(&attached, Some(allow));
         attached
             .client
-            .send_input_guarded(attached.channel, bytes, Some(allow))
+            .send_input_guarded(attached.channel, bytes, Some(guard))
             .await?;
         Ok(())
+    }
+
+    /// Acquires or renews the single-writer typing lease (`H-45`) for an attached live terminal.
+    pub fn acquire_typing_lease(
+        &self,
+        address: &str,
+        req: AcquireTypingLease,
+    ) -> Result<LeaseAcquireResult, TerminalError> {
+        let attached = self.live(address)?;
+        let now_ms = self.lease_clock.now_ms();
+        let result = attached
+            .control
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .acquire(req, now_ms);
+        if let LeaseAcquireResult::Granted { ref event, .. } = result {
+            let _ = attached
+                .events
+                .send(TerminalEvent::LeaseHolderChanged(event.clone()));
+        }
+        Ok(result)
+    }
+
+    /// Releases the typing lease if `(client_id, lease_epoch, lease_token)` matches the active holder.
+    pub fn release_typing_lease(
+        &self,
+        address: &str,
+        req: ReleaseLease,
+    ) -> Result<LeaseReleaseResult, TerminalError> {
+        let attached = self.live(address)?;
+        let now_ms = self.lease_clock.now_ms();
+        let result = attached
+            .control
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .release(req, now_ms);
+        if let LeaseReleaseResult::Released(ref event) = result {
+            let _ = attached
+                .events
+                .send(TerminalEvent::LeaseHolderChanged(event.clone()));
+        }
+        Ok(result)
+    }
+
+    /// Performs an audited takeover of the pane's typing lease, strictly bumping `lease_epoch` and
+    /// broadcasting [`TerminalEvent::LeaseHolderChanged`].
+    pub fn takeover_typing_lease(
+        &self,
+        address: &str,
+        req: TakeoverLease,
+    ) -> Result<LeaseTakeoverResult, TerminalError> {
+        let attached = self.live(address)?;
+        let now_ms = self.lease_clock.now_ms();
+        let result = attached
+            .control
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .takeover(req, now_ms);
+        if let LeaseTakeoverResult::TakenOver { ref event, .. } = result {
+            let _ = attached
+                .events
+                .send(TerminalEvent::LeaseHolderChanged((**event).clone()));
+        }
+        Ok(result)
+    }
+
+    /// Returns the pane's current typing-lease snapshot (omitting `lease_token`), expiring a stale
+    /// lease if its TTL has elapsed.
+    pub fn lease_snapshot(&self, address: &str) -> Result<TypingLeaseSnapshot, TerminalError> {
+        let attached = self
+            .registered(address)
+            .ok_or_else(|| TerminalError::NotAttached(address.to_string()))?;
+        let now_ms = self.lease_clock.now_ms();
+        let mut lease = attached
+            .control
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(expired) = lease.expire_if_needed(now_ms) {
+            let _ = attached
+                .events
+                .send(TerminalEvent::LeaseHolderChanged(expired));
+        }
+        Ok(lease.snapshot(now_ms))
+    }
+
+    /// Returns the bounded takeover audit trail for an attached terminal.
+    pub fn lease_takeover_audits(
+        &self,
+        address: &str,
+    ) -> Result<Vec<LeaseTakeoverAudit>, TerminalError> {
+        let attached = self
+            .registered(address)
+            .ok_or_else(|| TerminalError::NotAttached(address.to_string()))?;
+        Ok(attached
+            .control
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .takeover_audits())
+    }
+
+    /// Writes collaborative terminal input gated by `(client_id, lease_epoch, lease_token, input_seq)`.
+    ///
+    /// Enforces H-45 single-writer lease ownership, strict monotonic sequence contiguity with
+    /// idempotent deduplication (`input_seq <= last_acked_seq`), single-frame atomic dispatch, and
+    /// writer-side Drop-guarded fate tracking so disconnects or aborts after dispatch start are
+    /// recorded as non-retryable [`WriteOutcome::OutcomeUnknown`] even if the caller is cancelled.
+    pub async fn write_leased(
+        &self,
+        address: &str,
+        input: PaneInput,
+    ) -> Result<WriteOutcome, TerminalError> {
+        let attached = self.live(address)?;
+        brain_holds()?;
+        let _order = attached.control.input_order.lock().await;
+
+        let now_ms = self.lease_clock.now_ms();
+        {
+            let mut lease = attached
+                .control
+                .lease
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(expired) = lease.expire_if_needed(now_ms) {
+                let _ = attached
+                    .events
+                    .send(TerminalEvent::LeaseHolderChanged(expired));
+            }
+            if let PrepareWrite::Immediate(outcome) = lease.prepare_write(&input, now_ms) {
+                return Ok(outcome);
+            }
+        }
+
+        let lease_for_guard = attached.control.lease.clone();
+        let clock_for_guard = self.lease_clock.clone();
+        let attached_for_guard = attached.clone();
+        let client_id = input.client_id.clone();
+        let lease_epoch = input.lease_epoch;
+        let lease_token = input.lease_token.clone();
+        let guard: super::super::client::FrameGuard = Arc::new(move || {
+            if attached_for_guard.revoked.load(Ordering::Acquire) {
+                return false;
+            }
+            let now_ms = clock_for_guard.now_ms();
+            lease_for_guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_holder_valid(&client_id, lease_epoch, &lease_token, now_ms)
+        });
+
+        let (tx, rx) = oneshot::channel::<(FrameWriteFate, WriteOutcome)>();
+        let lease_for_fate = attached.control.lease.clone();
+        let clock_for_fate = self.lease_clock.clone();
+        let input_seq = input.input_seq;
+        let on_fate = move |fate: FrameWriteFate| {
+            let now_ms = clock_for_fate.now_ms();
+            let outcome = lease_for_fate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .complete_write(lease_epoch, input_seq, fate, now_ms);
+            let _ = tx.send((fate, outcome));
+        };
+
+        if let Err(err) = attached
+            .client
+            .send_input_with_fate(attached.channel, &input.bytes, Some(guard), on_fate)
+            .await
+        {
+            return Err(err.into());
+        }
+
+        match rx.await {
+            Ok((FrameWriteFate::NotWrittenClosed, _)) => Err(TerminalError::Core(HcError::Closed)),
+            Ok((FrameWriteFate::NotWrittenBrainDeadline, _)) => {
+                Err(TerminalError::Core(HcError::BrainDeadline))
+            }
+            Ok((_, outcome)) => Ok(outcome),
+            Err(_) => {
+                // Should never happen because WriteFateGuard always fires in Drop; fail safe as
+                // non-retryable OutcomeUnknown if the channel vanished unexpectedly.
+                let now_ms = self.lease_clock.now_ms();
+                let outcome = attached
+                    .control
+                    .lease
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .complete_write(
+                        lease_epoch,
+                        input_seq,
+                        FrameWriteFate::OutcomeUnknown,
+                        now_ms,
+                    );
+                Ok(outcome)
+            }
+        }
+    }
+
+    /// Sets or clears explicit native agent self-reported status on an attached terminal.
+    /// Active native agent status takes precedence over OSC 7501 until cleared.
+    pub fn set_native_agent_status(
+        &self,
+        address: &str,
+        status: Option<NativeAgentStatus>,
+    ) -> Result<Option<EffectiveProgramState>, TerminalError> {
+        let attached = self
+            .registered(address)
+            .ok_or_else(|| TerminalError::NotAttached(address.to_string()))?;
+        let (changed, effective) = {
+            let mut ps = attached
+                .control
+                .program_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = ps.set_native_agent_status(status);
+            (changed, ps.effective_status())
+        };
+        if changed {
+            let _ = attached.events.send(TerminalEvent::ProgramStateChanged {
+                state: effective.clone(),
+            });
+        }
+        Ok(effective)
+    }
+
+    /// Returns the current effective program state (native agent status or active OSC 7501 state).
+    pub fn effective_program_state(
+        &self,
+        address: &str,
+    ) -> Result<Option<EffectiveProgramState>, TerminalError> {
+        let attached = self
+            .registered(address)
+            .ok_or_else(|| TerminalError::NotAttached(address.to_string()))?;
+        Ok(attached
+            .control
+            .program_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .effective_status())
+    }
+
+    /// Returns the raw OSC 7501 root record (`id: None`) or a keyed child record (`id: Some(...)`).
+    pub fn program_state_record(
+        &self,
+        address: &str,
+        id: Option<&str>,
+    ) -> Result<Option<ProgramStateRecord>, TerminalError> {
+        let attached = self
+            .registered(address)
+            .ok_or_else(|| TerminalError::NotAttached(address.to_string()))?;
+        let ps = attached
+            .control
+            .program_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(match id {
+            None => ps.osc_root_record().cloned(),
+            Some(key) => ps.get_record(key).cloned(),
+        })
     }
 
     pub async fn resize(&self, address: &str, cols: u16, rows: u16) -> Result<(), TerminalError> {

@@ -228,6 +228,7 @@ struct OutboundFrame {
     bytes: Vec<u8>,
     allow: Option<FrameGuard>,
     on_sent: Option<FrameCommit>,
+    fate: Option<frame::WriteFateGuard>,
 }
 
 struct Inner {
@@ -676,6 +677,7 @@ impl HcClient {
                 bytes: frame::encode(channel, kind, payload),
                 allow,
                 on_sent,
+                fate: None,
             })
             .await
             .map_err(|_| HcError::Closed)
@@ -728,6 +730,81 @@ impl HcClient {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Sends one single-frame terminal input with a writer-side, Drop-guarded [`frame::WriteFateGuard`].
+    /// `on_fate` is guaranteed to run inside the writer (or on drop/abort) even if the caller future
+    /// is cancelled mid-flight, distinguishing pre-write refusal/close from post-start `OutcomeUnknown`.
+    pub async fn send_input_with_fate(
+        &self,
+        channel: u32,
+        bytes: &[u8],
+        allow: Option<FrameGuard>,
+        on_fate: impl FnOnce(frame::FrameWriteFate) + Send + 'static,
+    ) -> Result<(), HcError> {
+        if bytes.len() > super::lease::MAX_LEASED_INPUT_BYTES {
+            on_fate(frame::FrameWriteFate::NotWrittenRejected);
+            return Err(HcError::Protocol(format!(
+                "leased input of {} bytes exceeds single-frame limit",
+                bytes.len()
+            )));
+        }
+        let deadline_hit = Arc::new(AtomicBool::new(false));
+        let deadline_flag = deadline_hit.clone();
+        let guarded = match (
+            goat2_engine_api::brain_deadline::call_brain_deadline(),
+            allow,
+        ) {
+            (Some(deadline), Some(own)) => Some(Arc::new(move || {
+                if deadline.passed() {
+                    deadline_flag.store(true, Ordering::Release);
+                    return false;
+                }
+                own()
+            }) as FrameGuard),
+            (Some(deadline), None) => Some(Arc::new(move || {
+                if deadline.passed() {
+                    deadline_flag.store(true, Ordering::Release);
+                    return false;
+                }
+                true
+            }) as FrameGuard),
+            (None, own) => own,
+        };
+        let fate_guard = frame::WriteFateGuard::new(move |fate| {
+            let resolved = if fate == frame::FrameWriteFate::NotWrittenRejected
+                && deadline_hit.load(Ordering::Acquire)
+            {
+                frame::FrameWriteFate::NotWrittenBrainDeadline
+            } else {
+                fate
+            };
+            on_fate(resolved);
+        });
+        if self.is_closed() {
+            fate_guard.resolve(frame::FrameWriteFate::NotWrittenClosed);
+            return Err(HcError::Closed);
+        }
+        if let Some(ref check) = guarded
+            && !check()
+        {
+            if goat2_engine_api::brain_deadline::call_brain_deadline_passed() {
+                fate_guard.resolve(frame::FrameWriteFate::NotWrittenBrainDeadline);
+                return Err(HcError::BrainDeadline);
+            }
+            fate_guard.resolve(frame::FrameWriteFate::NotWrittenRejected);
+            return Ok(());
+        }
+        self.inner
+            .out
+            .send(OutboundFrame {
+                bytes: frame::encode(channel, frame::DATA, bytes),
+                allow: guarded,
+                on_sent: None,
+                fate: Some(fate_guard),
+            })
+            .await
+            .map_err(|_| HcError::Closed)
     }
 }
 
@@ -868,18 +945,30 @@ fn spawn_writer<W: AsyncWriteExt + Unpin + Send + 'static>(
     on_write_error: Option<(Arc<Inner>, AbortHandle)>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(frame) = out_rx.recv().await {
+        while let Some(mut frame) = out_rx.recv().await {
             if let Some(allow) = frame.allow
                 && !allow()
             {
+                if let Some(fate) = frame.fate.take() {
+                    fate.resolve(frame::FrameWriteFate::NotWrittenRejected);
+                }
                 continue;
             }
+            if let Some(ref mut fate) = frame.fate {
+                fate.mark_started();
+            }
             if write.write_all(&frame.bytes).await.is_err() {
+                if let Some(fate) = frame.fate.take() {
+                    fate.resolve(frame::FrameWriteFate::OutcomeUnknown);
+                }
                 if let Some((inner, reader)) = on_write_error {
                     shut(&inner);
                     reader.abort();
                 }
                 break;
+            }
+            if let Some(fate) = frame.fate.take() {
+                fate.resolve(frame::FrameWriteFate::Written);
             }
             if let Some(on_sent) = frame.on_sent {
                 on_sent();
