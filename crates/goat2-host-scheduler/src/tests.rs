@@ -177,6 +177,8 @@ fn sqlite_persistence_survives_drop_and_reopen_without_leaking_secret() {
 
         let raw_secret = "whsec_super_secret_do_not_persist_in_json";
         let req2 = CreateTaskRequest {
+            gate_script: None,
+            gate_timeout_ms: None,
             project_id: "proj_a".to_owned(),
             title: "GitHub PR hook".to_owned(),
             prompt: "Review PR payload".to_owned(),
@@ -475,6 +477,8 @@ fn webhook_deliveries_ordered_newest_first_and_cascade_deleted() {
 
     let task = svc
         .create_task(CreateTaskRequest {
+            gate_script: None,
+            gate_timeout_ms: None,
             project_id: "proj_wh".to_owned(),
             title: "Webhook Listener".to_owned(),
             prompt: "Handle event".to_owned(),
@@ -761,6 +765,8 @@ fn reopen_settles_stale_running_tasks_to_failed() {
     let task_id = {
         let mut store = ScheduleStore::open(dir.path()).unwrap();
         let task = super::TaskRecord {
+            gate_script: None,
+            gate_timeout_ms: None,
             id: "sched_stale_1".to_owned(),
             project_id: "proj_1".to_owned(),
             title: "Interrupted job".to_owned(),
@@ -849,6 +855,8 @@ fn scheduled_tasks_store_enables_incremental_auto_vacuum_and_checkpoints_wal() {
     let payload = "p".repeat(8192);
     for i in 0..32 {
         let task = super::TaskRecord {
+            gate_script: None,
+            gate_timeout_ms: None,
             id: format!("task_hygiene_{i}"),
             project_id: "proj_1".to_owned(),
             title: format!("Hygiene task {i}"),

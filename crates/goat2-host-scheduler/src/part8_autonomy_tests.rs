@@ -13,6 +13,7 @@ use goat2_host_channels::email_trigger::{
     EmailRejectReason, EmailTriggerAdapter, EmailTriggerRule,
 };
 
+use crate::api::WsHost as _;
 use crate::core::{Host, HostOptions};
 use crate::email_trigger::EmailDispatchOutcome;
 use crate::engine::fake::{FakeEngine, FakeScript};
@@ -70,9 +71,8 @@ async fn start_thread(host: &Host, key: &str, mode: RuntimeMode, cwd: &str) -> T
         cwd: Some(cwd.to_owned()),
         text: None,
         mode: None,
-        worktree_base_ref: None,
-        worktree_branch: None,
-        worktree_strategy: None,
+        workspace_strategy: None,
+        project_id: None,
     })
     .await
     .unwrap()
@@ -255,6 +255,8 @@ async fn email_trigger_adapter_dispatches_allowed_email_and_rejects_autoresponde
         received_at_ms: 1_796_200_000_000,
         headers,
         body: valid.to_vec(),
+        path: String::new(),
+        query: String::new(),
     };
     runner.accept_webhook(&host, &delivery).await.unwrap();
 }

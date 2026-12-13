@@ -218,17 +218,16 @@ fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str)
     #[cfg(windows)]
     let mut cmd = {
         let mut c = Command::new("cmd");
-        c.args(["/C", script]);
+        c.args(["/C", script]).no_console_window();
         c
     };
     #[cfg(not(windows))]
     let mut cmd = {
         let mut c = Command::new("sh");
-        c.args(["-c", script]);
+        c.args(["-c", script]).no_console_window();
         c
     };
 
-    cmd.no_console_window();
     cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

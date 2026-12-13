@@ -160,14 +160,75 @@ async fn build_response(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::to_bytes;
-    use axum::http::Request;
-    use tower::ServiceExt as _;
+    use std::net::SocketAddr;
+
+    use goat2_contracts::ThreadId;
+    use tokio::sync::broadcast;
 
     struct FakeSupportHost;
 
     #[async_trait::async_trait]
     impl WsHost for FakeSupportHost {
+        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+            tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+        }
+        fn watch_project_clones(
+            &self,
+        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+            tokio::sync::watch::channel(Vec::new()).1
+        }
+        fn watch_projects(
+            &self,
+        ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+            Ok(tokio::sync::watch::channel(Vec::new()).1)
+        }
+        fn ui_token(&self) -> String {
+            "tok_secret_ui_123".to_owned()
+        }
+        fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+            unimplemented!("not used in support share http tests")
+        }
+        fn bots(&self) -> Vec<crate::api::BotProfile> {
+            Vec::new()
+        }
+        fn watch_cards(&self) -> broadcast::Receiver<crate::api::CardUpdate> {
+            broadcast::channel(1).1
+        }
+        fn watch_thread(
+            &self,
+            _thread_id: &ThreadId,
+        ) -> (
+            broadcast::Receiver<crate::api::ThreadLive>,
+            Vec<crate::api::StreamingItem>,
+        ) {
+            (broadcast::channel(1).1, Vec::new())
+        }
+        fn live_streams(
+            &self,
+            _thread_id: &ThreadId,
+            _streams: &[u64],
+        ) -> std::collections::HashSet<u64> {
+            std::collections::HashSet::new()
+        }
+        fn running_items(&self, _thread_id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
+            Vec::new()
+        }
+        fn item_is_running(
+            &self,
+            _thread_id: &ThreadId,
+            _item: &Arc<goat2_contracts::TurnItem>,
+        ) -> bool {
+            false
+        }
+        async fn command(&self, _command: crate::api::Command) -> crate::api::CommandReply {
+            unimplemented!("not used in support share http tests")
+        }
         async fn build_problem_report(
             &self,
             request: crate::diagnostics::ProblemReportRequest,
@@ -190,78 +251,82 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn support_share_http_enforces_auth_redacts_secrets_and_serves_verified_zip() {
+    async fn spawn_app() -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr: SocketAddr = listener.local_addr().unwrap();
+        let guard = HttpGuard::for_server(addr.port());
         let app = router(
             Arc::new(FakeSupportHost),
             "tok_secret_ui_123".to_owned(),
-            HttpGuard::default(),
-        );
+            guard.clone(),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            guard,
+            crate::http_guard::middleware,
+        ));
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), handle)
+    }
+
+    #[tokio::test]
+    async fn support_share_http_enforces_auth_redacts_secrets_and_serves_verified_zip() {
+        let (base, server) = spawn_app().await;
+        let client = reqwest::Client::new();
 
         // Unauthorized rejected.
-        let unauth = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(SUPPORT_SHARE_JSON_PATH)
-                    .header("content-type", "application/json")
-                    .body(Body::from(r#"{"category":"broken","summary":"hi"}"#))
-                    .unwrap(),
-            )
+        let unauth = client
+            .post(format!("{base}{SUPPORT_SHARE_JSON_PATH}"))
+            .header("content-type", "application/json")
+            .body(r#"{"category":"broken","summary":"hi"}"#)
+            .send()
             .await
             .unwrap();
-        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(unauth.status().as_u16(), StatusCode::UNAUTHORIZED.as_u16());
 
         // Authenticated JSON preview returns manifest + redaction proof without leaked secrets.
-        let res = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(SUPPORT_SHARE_JSON_PATH)
-                    .header("authorization", "Bearer tok_secret_ui_123")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"category":"broken","summary":"bug VAULT_TOK_SECRET","includeDiagnostics":true}"#,
-                    ))
-                    .unwrap(),
-            )
+        let res = client
+            .post(format!("{base}{SUPPORT_SHARE_JSON_PATH}"))
+            .header("authorization", "Bearer tok_secret_ui_123")
+            .header("content-type", "application/json")
+            .body(r#"{"category":"broken","summary":"bug VAULT_TOK_SECRET","includeDiagnostics":true}"#)
+            .send()
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let body = to_bytes(res.into_body(), 1024 * 1024).await.unwrap();
-        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert_eq!(res.status().as_u16(), StatusCode::OK.as_u16());
+        let text = res.text().await.unwrap();
         assert!(!text.contains("VAULT_TOK_SECRET"), "vault secret leaked: {text}");
         assert!(!text.contains("tok_secret_ui_123"), "ui token leaked: {text}");
-        assert!(text.contains("\"verified\":true") || text.contains("\"verified\": true"));
+        let preview: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(
+            text.contains(r#""verified":true"#),
+            "redaction proof missing: {preview}"
+        );
 
         // Authenticated ZIP download returns valid archive with support-share.json manifest.
-        let zip_res = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(SUPPORT_SHARE_ZIP_PATH)
-                    .header("authorization", "Bearer tok_secret_ui_123")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"category":"broken","summary":"zip check","includeDiagnostics":true}"#,
-                    ))
-                    .unwrap(),
-            )
+        let zip_res = client
+            .post(format!("{base}{SUPPORT_SHARE_ZIP_PATH}"))
+            .header("authorization", "Bearer tok_secret_ui_123")
+            .header("content-type", "application/json")
+            .body(r#"{"category":"broken","summary":"zip check","includeDiagnostics":true}"#)
+            .send()
             .await
             .unwrap();
-        assert_eq!(zip_res.status(), StatusCode::OK);
+        assert_eq!(zip_res.status().as_u16(), StatusCode::OK.as_u16());
         assert_eq!(
-            zip_res.headers().get(header::CONTENT_TYPE).unwrap(),
+            zip_res.headers().get("content-type").unwrap().to_str().unwrap(),
             SUPPORT_SHARE_ZIP_CONTENT_TYPE
         );
-        let zip_bytes = to_bytes(zip_res.into_body(), 2 * 1024 * 1024)
-            .await
-            .unwrap();
+        let zip_bytes = zip_res.bytes().await.unwrap();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).unwrap();
         assert!(archive.by_name("support-share.json").is_ok());
         assert!(archive.by_name("autonomy.json").is_ok());
         assert!(archive.by_name("report.json").is_ok());
+        server.abort();
     }
 }

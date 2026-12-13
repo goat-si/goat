@@ -99,7 +99,7 @@ impl Runner {
             goat2_host_ports::scheduled_tasks::webhook_template::failed_filter(filters, delivery)
                 .is_some();
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let (mut prompt, missing) = if crate::email_trigger::is_email_webhook_delivery(delivery) {
+        let (prompt, missing) = if crate::email_trigger::is_email_webhook_delivery(delivery) {
             match crate::email_trigger::adapt_email_webhook_delivery(delivery, &nonce) {
                 crate::email_trigger::EmailWebhookOutcome::Admitted { framed_block, .. } => {
                     (format!("{}\n\n{framed_block}", task.prompt), Vec::new())
@@ -119,7 +119,6 @@ impl Runner {
                 &nonce,
             )
         };
-        let _ = &mut prompt;
         self.store()
             .lock()
             .unwrap_or_else(|p| p.into_inner())
