@@ -3045,3 +3045,59 @@ async fn native_wait_stable_never_settles_on_curtained_or_locked_empty_frames() 
         "unknown-lock frames must never confirm wait_stable: {unknown_res:?}"
     );
 }
+
+/// #5820: on Ubuntu 22.04 the bundled/cached sidecar fails its `--version` check in the loader.
+/// The supervisor's error must keep the pre-dispatch marker so `screen.phone()` bind names it,
+/// also on the retry served from the start backoff. Red before: a plain "not available" string.
+#[tokio::test]
+async fn supervisor_start_failure_keeps_the_sidecar_failure_reason() {
+    use goat2_phone::{SidecarDaemonProvider, SidecarFailure, SidecarFailureKind};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let bundled = bin.join("agent-iphone");
+    std::fs::write(
+        &bundled,
+        "#!/bin/sh\n/bin/cat >&2 <<EOF\n$0: /lib/libc.so.6: version \\`GLIBC_2.39' not found (required by $0)\nEOF\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let daemon = NativeDaemon::new(DaemonConfig {
+        data_dir: dir.path().join("data"),
+        host_exe: Some(bin.join("goat2-host")),
+        dex_path: None,
+        auto_install: false,
+        executable_override: None,
+    });
+
+    for round in ["first start", "backoff retry"] {
+        let err = daemon
+            .ensure_socket()
+            .await
+            .expect_err("an unrunnable sidecar must not start");
+        let failure = SidecarFailure::from_phone_error(&err)
+            .unwrap_or_else(|| panic!("{round}: marker lost: {err}"));
+        assert_eq!(failure.kind, SidecarFailureKind::HostAbi, "{round}");
+        assert_eq!(failure.detail(), "glibc_2_39_required", "{round}");
+    }
+    daemon.shutdown().await;
+}
+
+/// A daemon that exits before its readiness line reports a launch failure with its exit code.
+#[tokio::test]
+async fn supervisor_early_exit_is_a_marked_launch_failure() {
+    use goat2_phone::{SidecarDaemonProvider, SidecarFailure, SidecarFailureKind};
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("starts");
+    let exe = write_fake_serve(dir.path(), &FakeServe::Exit { marker: &marker });
+    let daemon = test_daemon(&exe, dir.path());
+    let err = daemon
+        .ensure_socket()
+        .await
+        .expect_err("exits before ready");
+    let failure = SidecarFailure::from_phone_error(&err).expect("marked launch failure");
+    assert_eq!(failure.kind, SidecarFailureKind::Launch);
+    assert_eq!(failure.detail(), "exited_before_ready_3");
+    daemon.shutdown().await;
+}

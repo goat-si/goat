@@ -497,11 +497,9 @@ impl ProvisionOps for SystemProvisionOps {
             let mut buf = Vec::new();
             let mut err_buf = Vec::new();
             // Drain both pipes together so a chatty loader cannot block on a full stderr pipe.
-            let mut out_pipe = (&mut stdout).take(4096);
-            let mut err_pipe = (&mut stderr).take(4096);
             let (out_read, err_read) = tokio::join!(
-                out_pipe.read_to_end(&mut buf),
-                err_pipe.read_to_end(&mut err_buf),
+                read_capped_then_drain(&mut stdout, &mut buf),
+                read_capped_then_drain(&mut stderr, &mut err_buf),
             );
             out_read.map_err(|e| ProvisionError::Io(e.to_string()))?;
             err_read.map_err(|e| ProvisionError::Io(e.to_string()))?;
@@ -808,6 +806,17 @@ pub fn validate_zip_archive(archive_path: &Path) -> Result<(), ProvisionError> {
             .filter(|end| *end <= cd_end)
             .ok_or_else(|| ProvisionError::ExtractFailed("truncated zip entry metadata".into()))?;
     }
+    Ok(())
+}
+
+/// Keeps the first 4 KiB of `pipe` in `buf` and discards the rest, so a chatty child never
+/// blocks on a full pipe before it exits (the caller bounds the whole read with a timeout).
+async fn read_capped_then_drain<R: tokio::io::AsyncRead + Unpin>(
+    pipe: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    (&mut *pipe).take(4096).read_to_end(buf).await?;
+    tokio::io::copy(pipe, &mut tokio::io::sink()).await?;
     Ok(())
 }
 
@@ -1210,17 +1219,28 @@ pub async fn provision_sidecar_with_ops(
 
     // 2. Verified SHA-256 cache `<data_dir>/tools/agent-iphone/<version>/<platform>/`.
     let cache_dir = cache_dir_for(req.data_dir, req.platform);
-    if archive.sha256.is_some()
-        && let Ok(exe) = verify_cached_sidecar(&cache_dir, req.platform, archive, ops).await
-    {
-        let dex_path = resolve_companion_dex(&cache_dir, packaged, req.dev_dex_override.as_deref());
-        return Ok(ProvisionedSidecar {
-            executable: exe,
-            root_dir: cache_dir,
-            dex_path,
-            source: ProvisionSource::VerifiedCache,
-            platform: req.platform,
-        });
+    if archive.sha256.is_some() {
+        match verify_cached_sidecar(&cache_dir, req.platform, archive, ops).await {
+            Ok(exe) => {
+                let dex_path =
+                    resolve_companion_dex(&cache_dir, packaged, req.dev_dex_override.as_deref());
+                return Ok(ProvisionedSidecar {
+                    executable: exe,
+                    root_dir: cache_dir,
+                    dex_path,
+                    source: ProvisionSource::VerifiedCache,
+                    platform: req.platform,
+                });
+            }
+            // The verified pinned binary cannot load on this OS: downloading the same bytes
+            // again cannot help, so report why (#5820).
+            Err(ProvisionError::Unrunnable(failure))
+                if failure.kind == SidecarFailureKind::HostAbi =>
+            {
+                return Err(ProvisionError::Unrunnable(failure));
+            }
+            Err(_) => {}
+        }
     }
 
     // 3. Opt-in atomic HTTPS auto-install (strictly fail-closed when pin sha256 is None).

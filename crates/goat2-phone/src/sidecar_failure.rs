@@ -91,11 +91,7 @@ impl SidecarFailure {
         let body = &rest[..rest.find(']')?];
         let (code, detail) = body.split_once(':')?;
         let kind = SidecarFailureKind::from_code(code)?;
-        let valid = !detail.is_empty()
-            && detail.len() <= MAX_DETAIL_LEN
-            && detail
-                .bytes()
-                .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'));
+        let valid = is_safe_token(detail);
         valid.then(|| Self {
             kind,
             detail: detail.to_owned(),
@@ -176,7 +172,7 @@ pub fn classify_exit(stderr: &str, exit_code: Option<i32>) -> SidecarFailure {
 pub fn classify_spawn_error(err: &std::io::Error, exe: &std::path::Path) -> SidecarFailure {
     // ENOEXEC: the kernel cannot run this executable format (wrong architecture or OS).
     #[cfg(unix)]
-    if err.raw_os_error() == Some(8) {
+    if err.raw_os_error() == Some(libc::ENOEXEC) {
         return SidecarFailure::new(SidecarFailureKind::HostAbi, "exec_format_error");
     }
     // The file is there but the kernel reports "not found": its ELF interpreter (loader) is
@@ -192,19 +188,36 @@ pub fn classify_spawn_error(err: &std::io::Error, exe: &std::path::Path) -> Side
     SidecarFailure::new(SidecarFailureKind::Launch, detail)
 }
 
+/// Same shape as the host's refusal tokens: `[a-z][a-z0-9_]{1,47}`.
+fn is_safe_token(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    bytes.len() >= 2
+        && bytes.len() <= MAX_DETAIL_LEN
+        && bytes[0].is_ascii_lowercase()
+        && bytes[1..]
+            .iter()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
 fn safe_token(raw: &str) -> String {
-    let out: String = raw
+    let mut out: String = raw
         .chars()
         .map(|c| match c.to_ascii_lowercase() {
             c @ ('a'..='z' | '0'..='9') => c,
             _ => '_',
         })
-        .take(MAX_DETAIL_LEN)
+        .take(MAX_DETAIL_LEN - 2)
         .collect();
     if out.is_empty() {
-        "unknown".to_owned()
-    } else {
+        return "unknown".to_owned();
+    }
+    if !out.starts_with(|c: char| c.is_ascii_lowercase()) {
+        out.insert_str(0, "x_");
+    }
+    if is_safe_token(&out) {
         out
+    } else {
+        "unknown".to_owned()
     }
 }
 
@@ -268,6 +281,19 @@ version `GLIBC_2.38' not found (required by /data/tools/agent-iphone)
         assert_eq!(
             SidecarFailure::parse(&format!("{MARKER}not_a_kind:exit_status_1]")),
             None
+        );
+        assert_eq!(
+            SidecarFailure::parse(&format!("{MARKER}sidecar_launch_failed:1_bad]")),
+            None,
+            "tokens follow the host refusal-code shape"
+        );
+        assert_eq!(
+            SidecarFailure::new(SidecarFailureKind::Launch, "127").detail(),
+            "x_127"
+        );
+        assert_eq!(
+            SidecarFailure::new(SidecarFailureKind::Launch, "").detail(),
+            "unknown"
         );
         let not_transport = PhoneError::DeviceNotFound(
             SidecarFailure::new(SidecarFailureKind::Launch, "x").to_message(),

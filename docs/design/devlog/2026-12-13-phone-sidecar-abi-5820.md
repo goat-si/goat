@@ -51,11 +51,23 @@ unrunnable pinned archive per SHA so a host that cannot run it does not download
 - Round 1, `codex` `anthropic/claude-opus-5-5` xhigh: no P0/P1. Fixed its P3s: the marker is accepted only at the
   start of a message (a sidecar's own error text cannot forge it); the readiness exit code waits up to 500 ms for the
   child to be reaped; a spawn `NotFound` for an existing file is `sidecar_abi_unsupported` / `loader_not_found`.
+- Round 1, `antigravity` `gemini-4-neon` xhigh: P1, fixed. Real Unix hosts start the sidecar through
+  `crates/goat2-host-device/src/physical_ios/native_daemon.rs` (`NativeDaemon`, the shared daemon from
+  `shared_native_phone_daemon`), never through `SidecarTransport`'s own spawn, and its errors reached bind as
+  "transport error: Device service unavailable". `NativeDaemon` now leads provisioning (except not-installed),
+  spawn and readiness failures with the marker and passes them through `ensure_socket` unchanged, also from the
+  start backoff. `supervisor_start_failure_keeps_the_sidecar_failure_reason` and
+  `supervisor_early_exit_is_a_marked_launch_failure` fail on the previous `native_daemon.rs` and pass now. This is
+  the one file outside the lane's listed crates; without it the fix would not reach production.
+  Also fixed: P2 `--version` drains each pipe past its 4 KiB cap; P3 a verified cached binary that cannot load reports
+  `Unrunnable` instead of `NotProvisioned` or a re-download (`verified_cache_that_cannot_load_reports_the_host_abi_failure`);
+  detail tokens match the host refusal-code shape; the script rejects flags without values, resolves its own path
+  and times out downloads.
 
 ## Verification
 
-- `cargo test -p goat2-phone`: 129 passed. `cargo test -p goat2-host-screen -- --skip direct_cdp`: 553 passed.
-- `cargo clippy -p goat2-phone -p goat2-host-screen --all-targets -- -D warnings`: clean. `cargo fmt --check`: clean.
+- `cargo test -p goat2-phone`: 130 passed. `cargo test -p goat2-host-screen -- --skip direct_cdp`: 553 passed. `cargo test -p goat2-host-device`: 333 passed.
+- `cargo clippy -p goat2-phone -p goat2-host-screen -p goat2-host-device --all-targets -- -D warnings`: clean. `cargo fmt --check`: clean.
 - `node --test scripts/release/verify-phone-sidecar-abi.test.ts`: 4 passed.
 - NOT RUN: the 30 `direct_cdp` real-browser tests of `goat2-host-screen` on this Linux machine. The browser exits
   before it is ready here, and it does the same on the unmodified base (`direct_cdp::process::tests::real_browser_launches_answers_and_leaves_no_orphans` fails identically).

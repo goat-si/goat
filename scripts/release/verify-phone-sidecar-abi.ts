@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LINUX_MAX_GLIBC_VERSION, LINUX_MAX_GLIBC_VERSION_STRING, type ElfArch, checkElfAbiFloor } from "./verify-abi-floor.ts";
 
@@ -77,7 +77,7 @@ export async function verifySidecarArchive(archivePath: string, pin: SidecarLinu
 
 async function download(url: string, dest: string): Promise<void> {
   if (!url.startsWith("https://")) throw new Error(`refusing non-HTTPS URL ${url}`);
-  const response = await fetch(url, { redirect: "follow" });
+  const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(120_000) });
   if (!response.ok) throw new Error(`GET ${url}: HTTP ${response.status}`);
   await writeFile(dest, Buffer.from(await response.arrayBuffer()));
 }
@@ -85,7 +85,10 @@ async function download(url: string, dest: string): Promise<void> {
 async function main(argv: readonly string[]): Promise<number> {
   const arg = (flag: string): string | undefined => {
     const i = argv.indexOf(flag);
-    return i >= 0 ? argv[i + 1] : undefined;
+    if (i < 0) return undefined;
+    const value = argv[i + 1];
+    if (value === undefined || value.startsWith("--")) throw new Error(`${flag} needs a value`);
+    return value;
   };
   const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
   const pins = parseSidecarPins(await readFile(arg("--pin") ?? join(repoRoot, "crates/goat2-phone/src/pin.rs"), "utf8"));
@@ -113,6 +116,6 @@ async function main(argv: readonly string[]): Promise<number> {
   return failed ? 1 : 0;
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   process.exitCode = await main(process.argv.slice(2));
 }

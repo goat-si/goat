@@ -92,6 +92,8 @@ struct UnrunnableInstallOps {
     archive: std::path::PathBuf,
     downloads: AtomicUsize,
     version_checks: AtomicUsize,
+    /// While true the binary prints the pinned version; while false it fails like Jammy's loader.
+    runnable: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -110,6 +112,9 @@ impl ProvisionOps for UnrunnableInstallOps {
 
     async fn read_sidecar_version(&self, _exe: &Path) -> Result<String, ProvisionError> {
         self.version_checks.fetch_add(1, Ordering::SeqCst);
+        if self.runnable.load(Ordering::SeqCst) {
+            return Ok(format!("agent-iphone {}", crate::pin::SIDECAR_VERSION));
+        }
         Err(ProvisionError::Unrunnable(
             crate::sidecar_failure::classify_exit(
                 "x: version `GLIBC_2.39' not found (required by x)",
@@ -119,14 +124,13 @@ impl ProvisionOps for UnrunnableInstallOps {
     }
 }
 
-#[tokio::test]
-async fn failed_version_check_releases_install_lock_and_leaves_no_partial_install() {
-    let dir = tempfile::tempdir().unwrap();
-    let staging = dir.path().join("staging");
+/// Builds a real tar.gz holding `agent-iphone` and returns it with its SHA-256.
+fn test_archive(dir: &Path) -> (std::path::PathBuf, &'static str) {
+    let staging = dir.join("staging");
     let payload = staging.join("agent-iphone-test-linux-x86_64");
     std::fs::create_dir_all(&payload).unwrap();
     write_executable(&payload.join("agent-iphone"), JAMMY_LOADER_SCRIPT);
-    let archive_path = dir.path().join("agent-iphone-test-linux-x86_64.tar.gz");
+    let archive_path = dir.join("agent-iphone-test-linux-x86_64.tar.gz");
     let status = std::process::Command::new("tar")
         .arg("-czf")
         .arg(&archive_path)
@@ -137,26 +141,78 @@ async fn failed_version_check_releases_install_lock_and_leaves_no_partial_instal
         .unwrap();
     assert!(status.success());
     let sha: &'static str = Box::leak(sha256_file_sync(&archive_path).unwrap().into_boxed_str());
+    (archive_path, sha)
+}
 
-    let data_dir = dir.path().join("data");
-    std::fs::create_dir_all(&data_dir).unwrap();
-    let platform = TargetPlatform::LinuxX86_64;
-    let req = ProvisionRequest {
-        data_dir: &data_dir,
+fn test_request<'a>(
+    data_dir: &'a Path,
+    sha: &'static str,
+    auto_install: bool,
+) -> ProvisionRequest<'a> {
+    ProvisionRequest {
+        data_dir,
         host_exe: None,
-        platform,
-        auto_install: true,
+        platform: TargetPlatform::LinuxX86_64,
+        auto_install,
         dev_bin_override: None,
         dev_dex_override: None,
         archive_override: Some(ArchiveDescriptor {
             name: "agent-iphone-test-linux-x86_64.tar.gz",
             sha256: Some(sha),
         }),
-    };
+    }
+}
+
+/// A verified cached binary that cannot load here reports why instead of "not provisioned"
+/// (and without downloading the same bytes again).
+#[tokio::test]
+async fn verified_cache_that_cannot_load_reports_the_host_abi_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let (archive_path, sha) = test_archive(dir.path());
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
     let ops = UnrunnableInstallOps {
         archive: archive_path,
         downloads: AtomicUsize::new(0),
         version_checks: AtomicUsize::new(0),
+        runnable: std::sync::atomic::AtomicBool::new(true),
+    };
+    provision_sidecar_with_ops(&test_request(&data_dir, sha, true), &ops)
+        .await
+        .expect("installs while the binary runs");
+    assert_eq!(ops.downloads.load(Ordering::SeqCst), 1);
+
+    ops.runnable.store(false, Ordering::SeqCst);
+    for auto_install in [false, true] {
+        let err = provision_sidecar_with_ops(&test_request(&data_dir, sha, auto_install), &ops)
+            .await
+            .expect_err("the cached binary cannot load");
+        assert!(
+            matches!(&err, ProvisionError::Unrunnable(f) if f.detail() == "glibc_2_39_required"),
+            "auto_install={auto_install}: {err:?}"
+        );
+    }
+    assert_eq!(
+        ops.downloads.load(Ordering::SeqCst),
+        1,
+        "no re-download of a verified binary that cannot load"
+    );
+}
+
+#[tokio::test]
+async fn failed_version_check_releases_install_lock_and_leaves_no_partial_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let (archive_path, sha) = test_archive(dir.path());
+
+    let data_dir = dir.path().join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let platform = TargetPlatform::LinuxX86_64;
+    let req = test_request(&data_dir, sha, true);
+    let ops = UnrunnableInstallOps {
+        archive: archive_path,
+        downloads: AtomicUsize::new(0),
+        version_checks: AtomicUsize::new(0),
+        runnable: std::sync::atomic::AtomicBool::new(false),
     };
 
     for attempt in 1..=2 {

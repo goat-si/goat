@@ -21,7 +21,10 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use goat2_phone::provision::{dev_bin_override_from_env, dev_dex_override_from_env};
-use goat2_phone::{ProvisionRequest, TargetPlatform, provision_sidecar};
+use goat2_phone::{
+    ProvisionError, ProvisionRequest, SidecarFailure, SidecarFailureKind, TargetPlatform,
+    provision_sidecar,
+};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::Mutex;
@@ -208,6 +211,23 @@ impl std::fmt::Debug for NativeDaemon {
 
 fn unavailable(msg: impl Into<String>) -> PhysicalIosError {
     PhysicalIosError::SidecarUnavailable(msg.into())
+}
+
+/// A start failure that happened before any request reached a device, led by the
+/// [`SidecarFailure`] marker so `screen.phone()` bind can name the reason (#5820).
+fn sidecar_failed(failure: SidecarFailure, human: &str) -> PhysicalIosError {
+    unavailable(format!("{}: {human}", failure.to_message()))
+}
+
+/// The phone transport error for a daemon start failure: a marked message passes through
+/// unchanged (so the marker stays at its start), anything else keeps its display text.
+pub(crate) fn start_failure_to_phone_error(err: PhysicalIosError) -> goat2_phone::PhoneError {
+    match err {
+        PhysicalIosError::SidecarUnavailable(msg) if SidecarFailure::parse(&msg).is_some() => {
+            goat2_phone::PhoneError::Transport(msg)
+        }
+        other => goat2_phone::PhoneError::Transport(other.to_string()),
+    }
 }
 
 impl NativeDaemon {
@@ -440,7 +460,14 @@ impl NativeDaemon {
             } else {
                 " (download disabled by GOAT2_PHONE_AUTO_INSTALL)"
             };
-            unavailable(format!("agent-iphone is not available: {e}{hint}"))
+            let human = format!("agent-iphone is not available: {e}{hint}");
+            match e {
+                // Not installed (or no pin): keep the generic install hint.
+                ProvisionError::UnpinnedRelease { .. } | ProvisionError::NotProvisioned(_) => {
+                    unavailable(human)
+                }
+                other => sidecar_failed(other.sidecar_failure(), &human),
+            }
         })?;
         let dex = self.config.dex_path.clone().or(provisioned.dex_path);
         Ok((provisioned.executable, dex))
@@ -479,7 +506,12 @@ impl NativeDaemon {
             goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
                 goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
             })
-            .map_err(|e| unavailable(format!("failed to start agent-iphone: {e}")))?;
+            .map_err(|e| {
+                sidecar_failed(
+                    goat2_phone::sidecar_failure::classify_spawn_error(&e, &exe),
+                    "failed to start agent-iphone",
+                )
+            })?;
         // On record before it is used; if it cannot be, it does not run (A9).
         let ready = match goat2_engine_api::owned_groups::register_child(&child) {
             Ok(group) => self
@@ -526,9 +558,33 @@ impl NativeDaemon {
         })
         .await;
         match read {
-            Err(_) => return Err(unavailable("timed out waiting for agent-iphone to start")),
-            Ok(Err(e)) => return Err(unavailable(format!("read agent-iphone readiness: {e}"))),
-            Ok(Ok(0)) => return Err(unavailable("agent-iphone exited before it was ready")),
+            Err(_) => {
+                return Err(sidecar_failed(
+                    SidecarFailure::new(SidecarFailureKind::Launch, "readiness_timed_out"),
+                    "timed out waiting for agent-iphone to start",
+                ));
+            }
+            Ok(Err(_)) => {
+                return Err(sidecar_failed(
+                    SidecarFailure::new(SidecarFailureKind::Launch, "readiness_read_failed"),
+                    "could not read agent-iphone readiness",
+                ));
+            }
+            Ok(Ok(0)) => {
+                // stdout closed: give the exiting child a moment to be reaped for its exit code.
+                let detail =
+                    match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
+                        Ok(Ok(status)) => match status.code() {
+                            Some(code) => format!("exited_before_ready_{}", code.unsigned_abs()),
+                            None => "killed_before_ready".to_owned(),
+                        },
+                        _ => "exited_before_ready".to_owned(),
+                    };
+                return Err(sidecar_failed(
+                    SidecarFailure::new(SidecarFailureKind::Launch, &detail),
+                    "agent-iphone exited before it was ready",
+                ));
+            }
             Ok(Ok(_)) if !line.ends_with(b"\n") => {
                 return Err(unavailable("agent-iphone readiness line is malformed"));
             }
@@ -598,7 +654,7 @@ impl goat2_phone::SidecarDaemonProvider for NativeDaemon {
     async fn ensure_socket(&self) -> Result<PathBuf, goat2_phone::PhoneError> {
         self.ensure_running()
             .await
-            .map_err(|e| goat2_phone::PhoneError::Transport(e.to_string()))?;
+            .map_err(start_failure_to_phone_error)?;
         self.state.lock().await.last_sidecar_activity = Some(Instant::now());
         Ok(self.socket_path().to_path_buf())
     }
