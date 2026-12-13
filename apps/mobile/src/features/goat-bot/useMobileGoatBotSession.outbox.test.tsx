@@ -22,11 +22,16 @@ const kept = vi.hoisted(() => ({
   firstSave: null as ReadonlyArray<Record<string, unknown>> | null,
   loadGate: null as Promise<void> | null,
   unreadable: new Set<string>(),
+  failReads: 0,
 }));
 vi.mock("./goatBotOutboxStore", () => ({
   goatBotOutboxStore: {
     load: async (environmentId: string) => {
       if (kept.loadGate !== null) await kept.loadGate;
+      if (kept.failReads > 0) {
+        kept.failReads -= 1;
+        throw new Error("busy");
+      }
       if (kept.unreadable.has(environmentId)) throw new Error("locked");
       return kept.files.get(environmentId) ?? [];
     },
@@ -50,6 +55,7 @@ beforeEach(() => {
   kept.firstSave = null;
   kept.loadGate = null;
   kept.unreadable.clear();
+  kept.failReads = 0;
 });
 afterEach(unmountSession);
 
@@ -138,6 +144,42 @@ it("a message typed while kept ones are still being read is saved together with 
   gate.resolve();
   await vi.waitFor(() => expect(sent).toEqual(["typed meanwhile"]));
   expect(kept.firstSave?.map((record) => record.text)).toEqual(["kept earlier", "typed meanwhile"]);
+  await botSessions.disposeMobileGoatBotEnvironment(env);
+});
+
+it("after a read that failed once, saves a message typed offline once a read works (C-gate round 2)", async () => {
+  const env = EnvironmentId.make("flaky-read-env");
+  kept.failReads = 1;
+  harness.environments = [environment(env)];
+  harness.botRef = bot(env);
+  harness.items = [];
+  kept.files.set(env, [
+    {
+      clientKey: "kept-3",
+      text: "kept before the flaky read",
+      attachments: [],
+      createdAt: "2026-12-13T00:00:00.000Z",
+      bot: { environmentId: env, threadId: bot(env).threadId },
+      status: "failed",
+    },
+  ]);
+  harness.run.mockImplementation(async (_registry, _command, args) =>
+    args.input?.intent === "message"
+      ? new Promise(() => undefined)
+      : { _tag: "Success", value: bot(env) },
+  );
+  await render();
+  await act(async () => {
+    expect(view.session.onSend("typed after the failure")).toBe(true);
+  });
+  await vi.waitFor(
+    () =>
+      expect(kept.files.get(env)?.map((record) => record.text)).toEqual([
+        "kept before the flaky read",
+        "typed after the failure",
+      ]),
+    { timeout: 4_000 },
+  );
   await botSessions.disposeMobileGoatBotEnvironment(env);
 });
 

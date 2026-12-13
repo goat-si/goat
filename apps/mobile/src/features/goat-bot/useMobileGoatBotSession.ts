@@ -321,15 +321,17 @@ function newSession(environmentId: EnvironmentId): Session {
     }
   };
   // Saves wait for the kept messages to be read back and then write the newest list (merged with them),
-  // so a list taken before the read never overwrites them. A read that failed blocks every save, and
-  // a removed computer's session saves nothing more.
+  // so a list taken before the read never overwrites them. A save after a failed read reads again first
+  // and writes nothing until a read succeeds; a removed computer's session saves nothing more.
   let restoring: Promise<void> = Promise.resolve();
+  let readKept: () => Promise<void> = () => Promise.resolve();
   let newestRecords: Parameters<typeof goatBotOutboxStore.save>[1] = [];
   const queue = createGoatBotSendQueue<DraftComposerAttachment>({
     onForget: forget,
     makeKey: uuidv4,
     persist: (records) => {
       newestRecords = records;
+      restoring = restoring.catch(() => readKept());
       return restoring.then(() =>
         disposed ? undefined : goatBotOutboxStore.save(environmentId, newestRecords),
       );
@@ -457,21 +459,24 @@ function newSession(environmentId: EnvironmentId): Session {
       queue.dispose();
     },
   };
-  restoring = goatBotOutboxStore
-    .load(environmentId)
-    .then((records) => {
+  readKept = () => {
+    const read = goatBotOutboxStore.load(environmentId).then((records) => {
       if (disposed || records.length === 0) return;
+      const before = new Set(queue.pendingInputs().map((input) => input.clientKey));
       queue.restore(records);
       const held = new Set(queue.pendingInputs().map((input) => input.clientKey));
       for (const record of records) {
-        if (held.has(record.clientKey) && record.attachments.length > 0)
+        if (!before.has(record.clientKey) && held.has(record.clientKey) && record.attachments.length > 0)
           session.retain(record.clientKey, record.attachments);
       }
       if (sessionCanSend(sessions.get(environmentId))) queue.resume();
     });
-  restoring.catch((error: unknown) =>
-    console.warn("[goat-bot] could not read kept messages; new ones are not kept this session", error),
-  );
+    read.catch((error: unknown) =>
+      console.warn("[goat-bot] could not read kept messages; nothing is saved over them", error),
+    );
+    return read;
+  };
+  restoring = readKept();
   return session;
 }
 

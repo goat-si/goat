@@ -119,3 +119,15 @@ Lane: Part 7-02, `$cxc-loop` single cycle (P, dual A-gate, B, dual C-gate, D). B
      failure and that session saves nothing (messages still send).
 - Reviewer 2: PASS. P2 follow-up: Inbox tab staged inline approvals (`InboxTabScreen.tsx` flush of staged
   approvals) drop the closed result, so their row shows no closed notice; the hook releases the lock without an error.
+
+## C-gate round 2 (reviewer 1, continued) on 2f3864bb7b: CHANGES_REQUIRED, two P1s, fixed
+
+- The four round-1 P1s were confirmed closed except as below.
+- A failed save of the attempted state still let the attempt go while the disk said `waiting`. Fix: each entry
+  remembers what the last successful save holds (`stored`); an attempt is refused while that is `waiting` and
+  the message fails with Retry. With nothing on disk (store unusable) it still sends: no restart can send it twice.
+- One failed read blocked saving for the whole session. Fix: a save after a failed read reads again first, and the
+  queue saves again with backoff (1 s doubling to 30 s) after a failed save, so a message kept while storage
+  failed is saved once storage works. Tests: `sendQueue.test.ts` (refused attempt, backoff save) and
+  `useMobileGoatBotSession.outbox.test.tsx` (read that fails once).
+- Review rounds are now used up (two, AGENTS.md review rules).

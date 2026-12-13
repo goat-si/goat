@@ -21,6 +21,8 @@ interface Entry<A> {
   waiting: boolean;
   /** Saved by `persist` (or no store); the first attempt waits for it so an app kill cannot lose it. */
   durable: boolean;
+  /** What the last save that succeeded holds for it; null while nothing is known to be on disk. */
+  stored: GoatBotOutboxRecord["status"] | null;
   queuedOrder: number;
   requestKey: string | null;
   rejectionReason: string | null;
@@ -43,6 +45,15 @@ export interface GoatBotOutboxRecord<A extends GoatBotAttachmentLabel = GoatBotA
 }
 
 const MAX_REMEMBERED_ACCEPTED_KEYS = 512;
+const FIRST_SAVE_RETRY_MS = 1_000;
+const MAX_SAVE_RETRY_MS = 30_000;
+
+/** An attempt refused because the disk still says the message waits, which a restart would send again. */
+class GoatBotOutboxUnsavedError extends Error {
+  constructor() {
+    super("The message could not be saved as sent; Retry sends it.");
+  }
+}
 
 export interface GoatBotSendQueueOptions<
   A extends GoatBotAttachmentLabel = GoatBotAttachmentLabel,
@@ -119,17 +130,17 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
   const acceptedKeys = new Set<string>();
   const persist = options.persist;
 
-  const records = (): ReadonlyArray<GoatBotOutboxRecord<A>> =>
-    entries.flatMap((entry): ReadonlyArray<GoatBotOutboxRecord<A>> => {
-      if (entry.state === "accepted") return [];
-      const status =
-        entry.rejectionReason !== null
-          ? "rejected"
-          : entry.state === "queued" || (entry.state === "failed" && entry.waiting)
-            ? "waiting"
-            : // A send in flight when the app stops has an unknown outcome: Retry, never by itself.
-              "failed";
-      return [
+  const storedStatus = (entry: Entry<A>): GoatBotOutboxRecord["status"] =>
+    entry.rejectionReason !== null
+      ? "rejected"
+      : entry.state === "queued" || (entry.state === "failed" && entry.waiting)
+        ? "waiting"
+        : // A send in flight when the app stops has an unknown outcome: Retry, never by itself.
+          "failed";
+
+  const records = (kept: ReadonlyArray<Entry<A>>): ReadonlyArray<GoatBotOutboxRecord<A>> =>
+    kept.map(
+      (entry): GoatBotOutboxRecord<A> => (
         {
           clientKey: entry.clientKey,
           text: entry.text,
@@ -138,14 +149,17 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           bot: entry.bot,
           ...(entry.taskId === undefined ? {} : { taskId: entry.taskId }),
           ...(entry.questionId === undefined ? {} : { questionId: entry.questionId }),
-          status,
+          status: storedStatus(entry),
           ...(entry.rejectionReason === null ? {} : { rejectionReason: entry.rejectionReason }),
-        },
-      ];
-    });
+        }
+      ),
+    );
 
   // The last save started; an attempt waits for the one that records it as attempted.
   let lastSave: Promise<void> = Promise.resolve();
+  // A failed save is tried again with backoff, so a message kept while storage failed is saved once it works.
+  let saveRetryMs = FIRST_SAVE_RETRY_MS;
+  let saveRetry: ReturnType<typeof setTimeout> | null = null;
   const save = () => {
     if (persist === undefined || disposed) return;
     const saving = entries.filter((entry) => !entry.durable);
@@ -159,10 +173,28 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
       }
       if (unblocked) pump();
     };
-    const stored = records();
+    const kept = entries.filter((entry) => entry.state !== "accepted");
+    const written = kept.map((entry) => [entry, storedStatus(entry)] as const);
+    const stored = records(kept);
     lastSave = Promise.resolve()
       .then(() => persist(stored))
-      .then(settle, settle);
+      .then(
+        () => {
+          for (const [entry, status] of written) entry.stored = status;
+          saveRetryMs = FIRST_SAVE_RETRY_MS;
+          settle();
+        },
+        () => {
+          if (!disposed && saveRetry === null) {
+            saveRetry = setTimeout(() => {
+              saveRetry = null;
+              save();
+            }, saveRetryMs);
+            saveRetryMs = Math.min(saveRetryMs * 2, MAX_SAVE_RETRY_MS);
+          }
+          settle();
+        },
+      );
   };
 
   const changed = () => {
@@ -246,12 +278,14 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
             ...(next.questionId === undefined ? {} : { questionId: next.questionId }),
         };
         // With a store, the attempt starts once it is saved as attempted (`failed`, never `waiting`), so an
-        // app killed right after the server took it can never send it again by itself.
+        // app killed right after the server took it can never send it again by itself. While the disk still
+        // says it waits (that save failed), it does not go: it fails with Retry instead.
         const attempted = lastSave;
         (persist === undefined
           ? (async () => options.send(message))()
           : attempted.then(() => {
               if (disposed) throw new Error("GOAT Bot send queue is disposed");
+              if (next.stored === "waiting") throw new GoatBotOutboxUnsavedError();
               return options.send(message);
             }))
           .then(
@@ -308,6 +342,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           state: "queued",
           waiting: false,
           durable: persist === undefined,
+          stored: null,
           queuedOrder: queuedOrder++,
           requestKey: null,
           rejectionReason: null,
@@ -366,6 +401,7 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
           state: "failed",
           waiting: record.status === "waiting",
           durable: true,
+          stored: record.status,
           queuedOrder: queuedOrder++,
           requestKey: null,
           rejectionReason:
@@ -392,6 +428,8 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      if (saveRetry !== null) clearTimeout(saveRetry);
+      saveRetry = null;
       const forgotten = entries;
       entries = [];
       for (const entry of forgotten) options.onForget?.(entry.clientKey, entry.attachments);

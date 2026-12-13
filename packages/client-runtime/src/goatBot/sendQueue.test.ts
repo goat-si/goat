@@ -524,7 +524,56 @@ describe("durable outbox (Part 7-02, H-36)", () => {
     await vi.waitFor(() => expect(sent).toEqual(["A1"]));
   });
 
-  it("still sends when every save fails", async () => {
+  it("does not send while the disk still says the message waits, and offers Retry instead", async () => {
+    let calls = 0;
+    const sent: string[] = [];
+    const queue = createGoatBotSendQueue({
+      send: ({ text }) => {
+        sent.push(text);
+        return new Promise(() => undefined);
+      },
+      canDispatch: () => true,
+      onChange: () => undefined,
+      makeKey: () => "key-1",
+      // The first save (waiting) lands; the one marking the attempt fails.
+      persist: () => (++calls === 1 ? Promise.resolve() : Promise.reject(new Error("disk full"))),
+    });
+    queue.submit("A1", bot);
+    await vi.waitFor(() => expect(queue.pendingInputs()[0]?.state).toBe("failed"));
+    expect(sent).toEqual([]);
+    expect(queue.pendingInputs()[0]?.waitingForConnection).toBeUndefined();
+    expect(queue.pendingInputs()[0]?.rejectionReason).toBeUndefined();
+    queue.dispose();
+  });
+
+  it("saves again with backoff after a failed save, so a message kept offline is saved once storage works", async () => {
+    vi.useFakeTimers();
+    try {
+      let fail = true;
+      const saved: Array<ReadonlyArray<string>> = [];
+      const queue = createGoatBotSendQueue({
+        send: () => new Promise(() => undefined),
+        canDispatch: () => false,
+        onChange: () => undefined,
+        makeKey: () => "key-1",
+        persist: async (records) => {
+          if (fail) throw new Error("storage unavailable");
+          saved.push(records.map(({ clientKey }) => clientKey));
+        },
+      });
+      queue.submit("offline", bot);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(saved).toEqual([]);
+      fail = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(saved.at(-1)).toEqual(["key-1"]);
+      queue.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still sends when every save fails (nothing on disk to send it twice)", async () => {
     const sent: string[] = [];
     const queue = createGoatBotSendQueue({
       send: ({ text }) => {
