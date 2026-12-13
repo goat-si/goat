@@ -27,7 +27,9 @@ import {
   registerOpenFileInThreadHandler,
   startDesktopFileDrag,
 } from "../desktop/useDesktopBridges.ts";
-import { useClient } from "../host/HostProvider.tsx";
+import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { findThreadCard } from "../host/threadIdentity.ts";
+import { isHostPath } from "@goat2/shared/path";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
@@ -39,6 +41,18 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
 import { isAbsoluteWorkspacePath } from "./fileReadError";
+import { FilesRootSwitcher } from "./FilesRootSwitcher";
+import {
+  browsePathsEqual,
+  displaySelectedPathForRoot,
+  folderDisplayName,
+  isPathInsideBrowseRoot,
+  joinSubdirRelativePath,
+  relativeSubdirWithinWorkspace,
+  setFilesBrowseRoot,
+  stripSelectedPathForRoot,
+  useFilesBrowseRoot,
+} from "./filesBrowseRoot";
 import { createWorkspaceFolder, registerFilesThread, setGoat2FilesClient, useWorkspaceMutationRevision } from "./hostFiles";
 import { ChatMarkdownVisualScopeContext } from "../components/chat/chatMarkdownVisualScope";
 
@@ -174,10 +188,32 @@ export function V1FilesSurface({
   const client = useClient();
   const remoteMachine = useRemoteThreadMachine(threadRef.threadId);
   const isRemote = remoteMachine !== null;
+  const threadWorkspace = useHostSelector(
+    (s) => findThreadCard(s.state.cards, threadRef.threadId)?.workspace ?? null,
+    Object.is,
+  );
+  const projectRoot =
+    typeof threadWorkspace?.root === "string" && threadWorkspace.root.trim().length > 0
+      ? threadWorkspace.root.trim()
+      : null;
+  const isWorktree =
+    threadWorkspace?.mode === "worktree" ||
+    (typeof threadWorkspace?.worktreePath === "string" &&
+      threadWorkspace.worktreePath.trim().length > 0);
+  const rootScopeKey = `${threadRef.threadId}::${surfaceId}::${cwd}`;
+  const browseRootOverride = useFilesBrowseRoot(rootScopeKey);
+  const activeRoot =
+    browseRootOverride !== null && !browsePathsEqual(browseRootOverride, cwd)
+      ? browseRootOverride
+      : cwd;
+  const subRel = relativeSubdirWithinWorkspace(cwd, activeRoot);
+  const isCustomRoot = subRel !== "";
+  const isExternalRoot = subRel === null;
+  const activeRootName = folderDisplayName(activeRoot);
   const keybindings = useResolvedKeybindings();
   const { editors: desktopAvailableEditors } = useDesktopAvailableEditors();
   const availableEditors = isRemote ? [] : desktopAvailableEditors;
-  const canDragFile = !isRemote && hasDesktopFileDrag();
+  const canDragFile = !isRemote && !isExternalRoot && hasDesktopFileDrag();
   // The host client and this thread's folder for the viewer's reads, saves and asset URLs (seam/state/projects.ts,
   // seam/assets/assetUrls.ts). Installed while rendering: v1's file atoms start the first read while the viewer (a
   // child) renders, before any effect of this component, insertion effects included (tried: the file-link browser
@@ -214,6 +250,9 @@ export function V1FilesSurface({
     setRevealSource({ path: initialPath, line: initialLine, revealId: initialRevealId });
     if (initialPath) {
       setSelected({ path: initialPath, line: initialLine ?? null, revealId: initialRevealId ?? 1 });
+      if (isCustomRoot && !isHostPath(initialPath) && !isPathInsideBrowseRoot(initialPath, activeRoot, subRel)) {
+        queueMicrotask(() => setFilesBrowseRoot(rootScopeKey, null));
+      }
     }
   }
   const treeOpen = choice === null ? !narrow : choice === "open";
@@ -274,7 +313,15 @@ export function V1FilesSurface({
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [visible]);
-  const projectName = cwd.split(/[\\/]/).findLast(Boolean) ?? cwd;
+  const projectName = activeRootName;
+  const handleSelectBrowseRoot = (nextRoot: string) => {
+    setFilesBrowseRoot(rootScopeKey, browsePathsEqual(nextRoot, cwd) ? null : nextRoot);
+    setSelected(null);
+  };
+  const handleResetBrowseRoot = () => {
+    setFilesBrowseRoot(rootScopeKey, null);
+    setSelected(null);
+  };
   const treeToggle = (
     <Button
       ref={(element: HTMLButtonElement | null) => {
@@ -295,12 +342,20 @@ export function V1FilesSurface({
       <PanelRightIcon className="size-3.5" />
     </Button>
   );
-  const openFile = (path: string) =>
+  const openFile = (path: string) => {
+    // When browsing a subfolder inside the workspace (`subRel`), keep opened files workspace-relative
+    // so editing, Live WYSIWYG, disk watching, and drag stay enabled without falling into read-only host mode.
+    const insideSub = subRel && isHostPath(path) ? stripSelectedPathForRoot(path, activeRoot, subRel) : null;
+    const nextPath =
+      subRel && insideSub
+        ? (joinSubdirRelativePath(subRel, insideSub) ?? path)
+        : path;
     setSelected((previous) => ({
-      path,
+      path: nextPath,
       line: null,
       revealId: (previous?.revealId ?? 0) + 1,
     }));
+  };
   // v1 FilePreviewPanel breadcrumbs: a folder opens as a listing, keeping the trail back to the file it came from.
   const navigateFolder = (path: string, folderTrail: string) =>
     setSelected((previous) => ({
@@ -317,7 +372,15 @@ export function V1FilesSurface({
   const selectedPath = selected?.path ?? null;
   const [diskRevision, setDiskRevision] = useState(0);
   useEffect(() => {
-    if (selectedPath === null || selectedPath.startsWith("/") || selectedPath.startsWith("~")) return;
+    if (
+      isExternalRoot ||
+      selectedPath === null ||
+      isAbsoluteWorkspacePath(selectedPath) ||
+      isHostPath(selectedPath) ||
+      selectedPath.startsWith("~")
+    ) {
+      return;
+    }
     const cut = selectedPath.lastIndexOf("/");
     const folder = cut < 0 ? "" : selectedPath.slice(0, cut);
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -339,7 +402,7 @@ export function V1FilesSurface({
       if (timer !== null) clearTimeout(timer);
       watch.close();
     };
-  }, [client, cwd, selectedPath, threadRef.threadId]);
+  }, [client, cwd, isExternalRoot, selectedPath, threadRef.threadId]);
   const workspaceMutationRevision = useWorkspaceMutationRevision(
     null,
     cwd,
@@ -362,12 +425,14 @@ export function V1FilesSurface({
   // listener runs, so taking over with OS native startFileDrag never wedges dragMention.isDragInProgress().
   useEffect(() => {
     const aside = treeAsideRef.current;
-    if (!aside || !treeOpen || isRemote) return;
+    if (!aside || !treeOpen || isRemote || isExternalRoot) return;
     const onNativeTreeDragStart = (event: DragEvent) => {
-      if (isRemote || !hasDesktopFileDrag()) return;
+      if (isRemote || isExternalRoot || !hasDesktopFileDrag()) return;
       const rawItemPath = extractDraggedTreeItemPath(event);
       if (!rawItemPath) return;
-      const absPath = resolveContainedWorkspaceFilePath(cwd, rawItemPath);
+      const workspaceRelPath = subRel ? joinSubdirRelativePath(subRel, rawItemPath) : rawItemPath;
+      if (workspaceRelPath === null) return;
+      const absPath = resolveContainedWorkspaceFilePath(cwd, workspaceRelPath);
       if (absPath === null) return;
       event.preventDefault();
       event.stopPropagation();
@@ -376,9 +441,12 @@ export function V1FilesSurface({
     };
     aside.addEventListener("dragstart", onNativeTreeDragStart, true);
     return () => aside.removeEventListener("dragstart", onNativeTreeDragStart, true);
-  }, [cwd, isRemote, treeOpen]);
+  }, [cwd, isExternalRoot, isRemote, subRel, treeOpen]);
 
-  const selectedDragPath = !isRemote && selected ? resolveContainedWorkspaceFilePath(cwd, selected.path) : null;
+  const selectedDragPath =
+    !isRemote && !isExternalRoot && selected
+      ? resolveContainedWorkspaceFilePath(cwd, selected.path)
+      : null;
   const handleSelectedFileDragStart = (event: ReactDragEvent<HTMLElement>) => {
     if (isRemote || !selectedDragPath || !hasDesktopFileDrag()) return;
     event.preventDefault();
@@ -415,21 +483,36 @@ export function V1FilesSurface({
         data-files-viewer
         className="flex min-h-0 min-w-0 flex-1 flex-col"
       >
-        <div className="flex h-10 min-h-10 shrink-0 items-center gap-2 border-b border-border/60 px-3">
-          <HintTooltip label={selected?.path}>
-            <span
-              className="min-w-0 flex-1 truncate text-sm text-foreground"
-              data-files-drag-handle={selected && selectedDragPath && canDragFile ? selected.path : undefined}
-              draggable={Boolean(selectedDragPath && canDragFile)}
-              onDragStart={handleSelectedFileDragStart}
-            >
-              {selected ? (
-                selected.path
-              ) : (
-                <span className="text-muted-foreground">{projectName}</span>
-              )}
-            </span>
-          </HintTooltip>
+        <div className="flex h-10 min-h-10 shrink-0 items-center gap-1.5 border-b border-border/60 px-2.5">
+          <FilesRootSwitcher
+            defaultCwd={cwd}
+            activeRoot={activeRoot}
+            isCustomRoot={isCustomRoot}
+            projectRoot={projectRoot}
+            isWorktree={isWorktree}
+            threadId={threadRef.threadId}
+            remoteMachine={remoteMachine}
+            onSelectRoot={handleSelectBrowseRoot}
+            onResetRoot={handleResetBrowseRoot}
+          />
+          {selected ? (
+            <HintTooltip label={selected.path}>
+              <span
+                className="min-w-0 flex-1 truncate text-sm text-foreground"
+                data-files-drag-handle={selectedDragPath && canDragFile ? selected.path : undefined}
+                draggable={Boolean(selectedDragPath && canDragFile)}
+                onDragStart={handleSelectedFileDragStart}
+              >
+                {displaySelectedPathForRoot(selected.path, activeRoot, subRel)}
+              </span>
+            </HintTooltip>
+          ) : (
+            <HintTooltip label={isCustomRoot ? activeRoot : undefined}>
+              <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                {isCustomRoot ? activeRoot : ""}
+              </span>
+            </HintTooltip>
+          )}
           {treeOpen ? null : treeToggle}
         </div>
         {selected ? (
@@ -483,26 +566,42 @@ export function V1FilesSurface({
         }
       >
         <FileBrowserPanel
+          key={`${surfaceId}:${activeRoot}`}
           environmentId={GOAT2_ENVIRONMENT_ID}
-          cwd={cwd}
+          cwd={activeRoot}
+          workspaceRoot={cwd}
+          hostFolder={isExternalRoot}
+          {...(isCustomRoot ? { baseDirectory: subRel ?? activeRoot, disablePathSearch: true } : {})}
           projectName={projectName}
-          selectedPath={
-            selected && !isAbsoluteWorkspacePath(selected.path) && !selected.path.startsWith("~")
-              ? selected.path
-              : null
-          }
+          selectedPath={stripSelectedPathForRoot(selected?.path ?? null, activeRoot, subRel)}
           selectedPathRevealId={selected?.revealId ?? 0}
           onOpenFile={openFile}
           workspaceMutationId={treeMutationId}
           headerTrailing={treeOpen ? treeToggle : undefined}
-          onCreateFolder={(relativePath) =>
-            createWorkspaceFolder({
-              threadId: threadRef.threadId,
-              cwd,
-              relativePath,
-              ...(remoteMachine ? { machine: remoteMachine } : {}),
-            })
-          }
+          {...(isExternalRoot
+            ? {}
+            : {
+                onCreateFolder: async (relativePath: string) => {
+                  const targetPath = subRel
+                    ? joinSubdirRelativePath(subRel, relativePath)
+                    : relativePath;
+                  if (targetPath === null) {
+                    return { error: t("files.newFolder.invalid") };
+                  }
+                  const created = await createWorkspaceFolder({
+                    threadId: threadRef.threadId,
+                    cwd,
+                    relativePath: targetPath,
+                    ...(remoteMachine ? { machine: remoteMachine } : {}),
+                  });
+                  if ("error" in created || !subRel) return created;
+                  const prefix = `${subRel}/`;
+                  const treeRelative = created.relativePath.startsWith(prefix)
+                    ? created.relativePath.slice(prefix.length)
+                    : created.relativePath;
+                  return { relativePath: treeRelative };
+                },
+              })}
         />
       </aside>
     </div>

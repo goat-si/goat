@@ -203,6 +203,27 @@ pub fn resolve_within_root(root: &Path, relative: &str) -> Option<(PathBuf, Stri
     Some((absolute, parts.join("/")))
 }
 
+/// True when `raw` contains a raw `..` parent traversal segment (or, on Windows, a dot/space-only
+/// segment with two or more dots, or an NTFS `:stream` suffix on such a segment like `..:$DATA`).
+pub(crate) fn has_raw_parent_dir_segment(raw: &str) -> bool {
+    has_raw_parent_dir_segment_on(raw, cfg!(windows))
+}
+
+pub(crate) fn has_raw_parent_dir_segment_on(raw: &str, windows: bool) -> bool {
+    raw.split(['/', '\\']).any(|seg| {
+        if seg == ".." {
+            return true;
+        }
+        if !windows {
+            return false;
+        }
+        let base = seg.split(':').next().unwrap_or(seg);
+        !base.is_empty()
+            && base.bytes().all(|b| b == b'.' || b == b' ')
+            && base.bytes().filter(|&b| b == b'.').count() >= 2
+    })
+}
+
 /// `child` is `parent` or inside it (both canonical).
 pub(crate) fn is_same_or_inside(parent: &Path, child: &Path) -> bool {
     child.starts_with(parent)
@@ -274,6 +295,41 @@ mod tests {
             assert_eq!(expand_home("~//Documents"), home.join("Documents"));
             assert_eq!(expand_home("~\\Documents"), home.join("Documents"));
             assert_eq!(expand_home("~"), home);
+        }
+    }
+
+    #[test]
+    fn raw_parent_dir_segment_catches_posix_and_windows_variants() {
+        for bad in [
+            "/a/../b",
+            "/a/b/..",
+            "../x",
+            "~/../secret",
+            "\\\\server\\share\\sub\\..\\other",
+        ] {
+            assert!(has_raw_parent_dir_segment_on(bad, false), "posix: {bad}");
+            assert!(has_raw_parent_dir_segment_on(bad, true), "windows: {bad}");
+        }
+        for win_bad in [
+            "C:\\a\\.. \\b",
+            "C:\\a\\...\\b",
+            "C:\\a\\..:$DATA\\b",
+            "C:\\a\\. .\\b",
+        ] {
+            assert!(
+                has_raw_parent_dir_segment_on(win_bad, true),
+                "windows: {win_bad}"
+            );
+        }
+        for ok in [
+            "/a/b/c.txt",
+            "/a/..hidden/file.rs",
+            "/a/foo..bar/baz.md",
+            "~/projects/goat2",
+            "C:\\Users\\jun\\v1..v2\\file.txt",
+        ] {
+            assert!(!has_raw_parent_dir_segment_on(ok, false), "posix ok: {ok}");
+            assert!(!has_raw_parent_dir_segment_on(ok, true), "windows ok: {ok}");
         }
     }
 }

@@ -448,6 +448,33 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       return;
     }
     if (frame.type === "workspace_list_entries") {
+      const dirPath = frame.directoryPath.replace(/\/+$/u, "");
+      const isHostDir = dirPath.startsWith("/") || dirPath === "~" || dirPath.startsWith("~/");
+      const matchedProject = isHostDir
+        ? this.liveProjects().find((project) => {
+            const root = project.workspaceRoot.replace(/\/+$/u, "");
+            return dirPath === root || dirPath.startsWith(root + "/");
+          })
+        : undefined;
+      if (matchedProject) {
+        const root = matchedProject.workspaceRoot.replace(/\/+$/u, "");
+        const sub = dirPath === root ? "" : dirPath.slice(root.length + 1);
+        const base = demoProjectListing(root, sub);
+        const listing = base
+          ? {
+              ...base,
+              entries: base.entries.map((entry) => ({
+                ...entry,
+                path: `${root}/${entry.path}`,
+              })),
+            }
+          : undefined;
+        this.emit({
+          ...(listing ? this.ok({ workspaceListing: listing }) : this.unavailable("directory_list_failed", "not_found", "No such folder in the demo workspace.")),
+          reqId: frame.reqId,
+        } as CommandResult);
+        return;
+      }
       const listing = withCreatedFolders(
         demoProjectListing(frame.cwd, frame.directoryPath),
         this.createdWorkspaceFolders.get(frame.cwd),

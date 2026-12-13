@@ -3651,4 +3651,123 @@ mod s4b_host_cross_platform_tests {
             FileFailure::SensitivePathBlocked
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn browse_root_containment_blocks_traversal_and_escaping_symlinks() {
+        use super::service;
+        use crate::files::file_io::{self, FileFailure};
+        use goat2_contracts::{AgentSurfaceErrorCode, WorkspaceEntryKind};
+
+        const B: usize = 1024 * 1024;
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let repo = base.join("workspace");
+        let switched_root = base.join("other-project");
+        let sibling = base.join("sibling");
+        let internal = base.join("goat2-data");
+        std::fs::create_dir_all(switched_root.join("src")).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        std::fs::create_dir_all(internal.join("secrets")).unwrap();
+
+        std::fs::write(switched_root.join("README.md"), "# Other Project\n").unwrap();
+        std::fs::write(switched_root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(switched_root.join(".env"), "API_KEY=secret\n").unwrap();
+        std::fs::write(sibling.join("private.txt"), "OUTSIDE_ROOT").unwrap();
+        std::fs::write(internal.join("secrets/token"), "INTERNAL").unwrap();
+        // Symlink inside switched_root pointing to a regular file outside switched_root.
+        std::os::unix::fs::symlink(
+            sibling.join("private.txt"),
+            switched_root.join("escape-link.txt"),
+        )
+        .unwrap();
+
+        let svc = service();
+        let cwd = repo.to_str().unwrap();
+        let root_str = switched_root.to_str().unwrap();
+
+        // Valid switched root lists its files and hides `.env` and escaping file symlinks.
+        let listed = svc
+            .list_excluding_with_scope(cwd, root_str, Some(&internal), None)
+            .unwrap();
+        let paths: Vec<&str> = listed.entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(paths.contains(&format!("{root_str}/README.md").as_str()));
+        assert!(paths.contains(&format!("{root_str}/src").as_str()));
+        assert!(
+            !paths.iter().any(|p| p.ends_with("/.env")),
+            "switched browse root must hide .env: {paths:?}"
+        );
+        assert!(
+            !paths.iter().any(|p| p.ends_with("/escape-link.txt")),
+            "switched browse root must omit symlinks escaping the root: {paths:?}"
+        );
+        assert!(listed.entries.iter().any(
+            |e| e.path == format!("{root_str}/src") && e.kind == WorkspaceEntryKind::Directory
+        ));
+
+        // Reading a normal file under switched root succeeds; `.env` is blocked.
+        let read_ok = file_io::read_with_scope(
+            cwd,
+            &format!("{root_str}/src/main.rs"),
+            false,
+            None,
+            Some(&internal),
+            None,
+            B,
+        )
+        .unwrap();
+        assert_eq!(read_ok.contents, "fn main() {}\n");
+        assert_eq!(
+            file_io::read_with_scope(
+                cwd,
+                &format!("{root_str}/.env"),
+                false,
+                None,
+                Some(&internal),
+                None,
+                B,
+            )
+            .unwrap_err(),
+            FileFailure::SensitivePathBlocked
+        );
+
+        // Path traversal via `..` out of switched root MUST fail closed for both listing and reads.
+        let traverse_dir = format!("{root_str}/../sibling");
+        let list_err = svc
+            .list_excluding_with_scope(cwd, &traverse_dir, Some(&internal), None)
+            .unwrap_err()
+            .to_command_error();
+        assert_eq!(list_err.code, AgentSurfaceErrorCode::PermissionDenied);
+        assert_eq!(list_err.reason, "workspace_path_outside_root");
+
+        let traverse_file = format!("{root_str}/../sibling/private.txt");
+        assert_eq!(
+            file_io::read_with_scope(cwd, &traverse_file, false, None, Some(&internal), None, B)
+                .unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+
+        // Control characters fail closed without path leak.
+        let ctrl_dir = format!("{root_str}\0/src");
+        let ctrl_err = svc
+            .list_excluding_with_scope(cwd, &ctrl_dir, Some(&internal), None)
+            .unwrap_err()
+            .to_command_error();
+        assert_eq!(ctrl_err.code, AgentSurfaceErrorCode::PermissionDenied);
+        assert_eq!(ctrl_err.reason, "workspace_path_outside_root");
+        assert_eq!(
+            file_io::read_with_scope(
+                cwd,
+                &format!("{root_str}/README.md\n"),
+                false,
+                None,
+                Some(&internal),
+                None,
+                B,
+            )
+            .unwrap_err(),
+            FileFailure::WorkspacePathOutsideRoot
+        );
+    }
 }

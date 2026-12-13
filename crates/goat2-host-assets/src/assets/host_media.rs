@@ -130,7 +130,7 @@ fn names_dos_device_segment(path: &Path) -> bool {
 }
 
 fn has_raw_parent_dir(raw: &str) -> bool {
-    raw.split(['/', '\\']).any(|seg| seg == "..")
+    paths::has_raw_parent_dir_segment(raw)
 }
 
 /// Verifies that `header` begins with valid UTF-8 SVG markup (skipping optional BOM, whitespace,
