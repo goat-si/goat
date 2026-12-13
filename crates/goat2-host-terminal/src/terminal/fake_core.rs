@@ -205,13 +205,16 @@ impl FakeCore {
 
     /// Emits a `herdr-core` `status` event on subscribed event streams for `address`.
     pub fn emit_status_event(&self, address: &str, data: Value) {
-        let st = self.state.lock().unwrap();
+        let st = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let event = json!({
             "jsonrpc": "2.0",
             "method": "event",
             "params": {"seq": 3, "type": "status", "terminal": address, "data": data}
         });
-        let mut line = serde_json::to_vec(&event).unwrap();
+        let mut line = event.to_string().into_bytes();
         line.push(b'\n');
         for (out, channel) in &st.event_streams {
             let _ = out.send(frame::encode(*channel, frame::DATA, &line));

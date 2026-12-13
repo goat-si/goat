@@ -104,6 +104,9 @@ pub fn default_lease_clock() -> Arc<dyn LeaseClock> {
 pub struct AcquireTypingLease {
     pub client_id: String,
     pub ttl_ms: u64,
+    /// The current lease token: required to renew, so a client id alone never proves holding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -289,6 +292,8 @@ struct EpochLedger {
     epoch: u64,
     last_acked_seq: u64,
     unknown_seq: Option<u64>,
+    /// `(client_id, lease_token)` of the epoch's holder: a retry must prove it to read the ledger.
+    owner: Option<(String, String)>,
 }
 
 impl EpochLedger {
@@ -297,7 +302,23 @@ impl EpochLedger {
             epoch,
             last_acked_seq: 0,
             unknown_seq: None,
+            owner: None,
         }
+    }
+
+    fn owned(epoch: u64, client_id: &str, lease_token: &str) -> Self {
+        Self {
+            owner: Some((client_id.to_string(), lease_token.to_string())),
+            ..Self::new(epoch)
+        }
+    }
+
+    fn is_owned_by(&self, input: &PaneInput) -> bool {
+        self.epoch == input.lease_epoch
+            && self.owner.as_ref().is_some_and(|(client_id, token)| {
+                *client_id == input.client_id
+                    && ct_eq(token.as_bytes(), input.lease_token.as_bytes())
+            })
     }
 }
 
@@ -368,6 +389,9 @@ pub struct PaneLeaseState {
     active: Option<ActiveLease>,
     current_ledger: EpochLedger,
     epoch_history: VecDeque<EpochLedger>,
+    /// Every epoch from here up is retained (archived, current, or known to have had no input);
+    /// the fate of inputs below it is no longer known.
+    history_floor_epoch: u64,
     /// Dedicated bounded ring of `(lease_epoch, input_seq)` entries whose outcome is unknown so
     /// normal lease churn never evicts an `OutcomeUnknown` record.
     unknown_records: VecDeque<(u64, u64)>,
@@ -386,6 +410,7 @@ impl PaneLeaseState {
             active: None,
             current_ledger: EpochLedger::new(initial_epoch),
             epoch_history: VecDeque::new(),
+            history_floor_epoch: initial_epoch,
             unknown_records: VecDeque::new(),
             unknown_overflow_below_epoch: None,
             in_flight: None,
@@ -399,9 +424,19 @@ impl PaneLeaseState {
     }
 
     fn archive_current_ledger(&mut self) {
-        if self.current_ledger.last_acked_seq > 0 || self.current_ledger.unknown_seq.is_some() {
-            if self.epoch_history.len() >= MAX_EPOCH_HISTORY {
-                self.epoch_history.pop_front();
+        let in_flight_here = self
+            .in_flight
+            .is_some_and(|(epoch, _)| epoch == self.current_ledger.epoch);
+        if self.current_ledger.last_acked_seq > 0
+            || self.current_ledger.unknown_seq.is_some()
+            || in_flight_here
+        {
+            if self.epoch_history.len() >= MAX_EPOCH_HISTORY
+                && let Some(evicted) = self.epoch_history.pop_front()
+            {
+                self.history_floor_epoch = self
+                    .history_floor_epoch
+                    .max(evicted.epoch.saturating_add(1));
             }
             self.epoch_history.push_back(self.current_ledger.clone());
         }
@@ -497,7 +532,13 @@ impl PaneLeaseState {
             .and_then(|ev| ev.previous_holder);
 
         if let Some(active) = self.active.as_mut() {
-            if active.client_id == req.client_id {
+            // Renewing needs the token: the holder's client id is public, the token never is.
+            let proves_holder = active.client_id == req.client_id
+                && req
+                    .lease_token
+                    .as_deref()
+                    .is_some_and(|token| ct_eq(active.lease_token.as_bytes(), token.as_bytes()));
+            if proves_holder {
                 active.ttl_ms = ttl_ms;
                 active.expires_at_ms = expires_at_ms;
                 return LeaseAcquireResult::Renewed(TypingLeaseGrant {
@@ -518,7 +559,7 @@ impl PaneLeaseState {
         self.archive_current_ledger();
         let new_epoch = self.next_epoch();
         let token = uuid::Uuid::new_v4().to_string();
-        self.current_ledger = EpochLedger::new(new_epoch);
+        self.current_ledger = EpochLedger::owned(new_epoch, &req.client_id, &token);
         self.active = Some(ActiveLease {
             client_id: req.client_id.clone(),
             lease_token: token.clone(),
@@ -592,7 +633,7 @@ impl PaneLeaseState {
         self.archive_current_ledger();
         let new_epoch = self.next_epoch();
         let token = uuid::Uuid::new_v4().to_string();
-        self.current_ledger = EpochLedger::new(new_epoch);
+        self.current_ledger = EpochLedger::owned(new_epoch, &req.client_id, &token);
         self.active = Some(ActiveLease {
             client_id: req.client_id.clone(),
             lease_token: token.clone(),
@@ -662,12 +703,33 @@ impl PaneLeaseState {
 
     /// Evaluates a leased write in strict A-Gate check order:
     /// 1. Ledger unknown check (including prior epochs) -> `OutcomeUnknown { retryable: false }`
-    /// 2. Lease holder + epoch + token check -> `InputRejected { reason: "not_lease_holder", holder }`
-    /// 3. Unknown fence on current epoch -> `OutcomeUnknown` (same seq) or `InputRejected { reason: "outcome_unknown_fence" }` (later seqs)
-    /// 4. Sequence validation (`seq == 0`), idempotent duplicate (`seq <= last_acked_seq`), strict contiguity (`seq_gap`), single-frame size limit.
+    /// 2. A retry under the caller's own epoch (proven by its token, current or superseded) is
+    ///    answered from that epoch's ledger: in flight -> `OutcomeUnknown`, written -> dedup ack
+    /// 3. Lease holder + epoch + token check -> `InputRejected { reason: "not_lease_holder", holder }`,
+    ///    or `OutcomeUnknown` for an epoch older than the retained history
+    /// 4. Unknown fence on current epoch -> `OutcomeUnknown` (same seq) or `InputRejected { reason: "outcome_unknown_fence" }` (later seqs)
+    /// 5. Sequence validation (`seq == 0`), idempotent duplicate (`seq <= last_acked_seq`), strict contiguity (`seq_gap`), single-frame size limit.
     pub fn prepare_write(&mut self, input: &PaneInput, now_ms: u64) -> PrepareWrite {
         if self.is_recorded_unknown(input.lease_epoch, input.input_seq) {
             return PrepareWrite::Immediate(WriteOutcome::outcome_unknown(input.input_seq));
+        }
+
+        let own_ledger = std::iter::once(&self.current_ledger)
+            .chain(self.epoch_history.iter())
+            .find(|ledger| ledger.is_owned_by(input));
+        if let Some(ledger) = own_ledger {
+            if self.in_flight == Some((input.lease_epoch, input.input_seq)) {
+                return PrepareWrite::Immediate(WriteOutcome::outcome_unknown(input.input_seq));
+            }
+            if input.input_seq != 0 && input.input_seq <= ledger.last_acked_seq {
+                return PrepareWrite::Immediate(WriteOutcome::Acked {
+                    ack: InputAck {
+                        epoch: input.lease_epoch,
+                        acked_seq: ledger.last_acked_seq,
+                    },
+                    deduplicated: true,
+                });
+            }
         }
 
         let _ = self.expire_if_needed(now_ms);
@@ -677,6 +739,10 @@ impl PaneLeaseState {
                 && ct_eq(active.lease_token.as_bytes(), input.lease_token.as_bytes())
         });
         if !holder_ok {
+            if (self.initial_epoch..self.history_floor_epoch).contains(&input.lease_epoch) {
+                // The epoch's ledger is gone: this input may have been written, so fail closed.
+                return PrepareWrite::Immediate(WriteOutcome::outcome_unknown(input.input_seq));
+            }
             return PrepareWrite::Immediate(WriteOutcome::Rejected(InputRejected {
                 reason: REASON_NOT_LEASE_HOLDER.into(),
                 holder: self.active.as_ref().map(|a| a.client_id.clone()),
@@ -821,6 +887,8 @@ pub struct PaneInputTransportClient<R, W> {
     write: W,
     unknown_set: HashSet<(u64, u64)>,
     unknown_order: VecDeque<(u64, u64)>,
+    /// Epochs below this lost a record to the bounded ring: all their inputs stay unknown.
+    unknown_below_epoch: u64,
 }
 
 impl<R, W> PaneInputTransportClient<R, W>
@@ -834,6 +902,7 @@ where
             write,
             unknown_set: HashSet::new(),
             unknown_order: VecDeque::new(),
+            unknown_below_epoch: 0,
         }
     }
 
@@ -844,13 +913,15 @@ where
                 && let Some(old) = self.unknown_order.pop_front()
             {
                 self.unknown_set.remove(&old);
+                self.unknown_below_epoch = self.unknown_below_epoch.max(old.0.saturating_add(1));
             }
             self.unknown_order.push_back(key);
         }
     }
 
     pub fn is_unknown(&self, lease_epoch: u64, input_seq: u64) -> bool {
-        self.unknown_set.contains(&(lease_epoch, input_seq))
+        lease_epoch < self.unknown_below_epoch
+            || self.unknown_set.contains(&(lease_epoch, input_seq))
     }
 
     /// Sends one `PaneInput` frame and waits for `InputAck` or `InputRejected`.

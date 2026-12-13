@@ -54,8 +54,10 @@ async fn service_enforces_h45_lease_ledger_dedup_takeover_and_fail_closed_unleas
             AcquireTypingLease {
                 client_id: "client-a".into(),
                 ttl_ms: 5_000,
+                lease_token: None,
             },
         )
+        .await
         .unwrap()
     {
         LeaseAcquireResult::Granted { grant, .. } => grant,
@@ -189,6 +191,7 @@ async fn service_enforces_h45_lease_ledger_dedup_takeover_and_fail_closed_unleas
                 actor: Some("reviewer".into()),
             },
         )
+        .await
         .unwrap()
     {
         LeaseTakeoverResult::TakenOver { grant, .. } => grant,
@@ -238,6 +241,7 @@ async fn service_enforces_h45_lease_ledger_dedup_takeover_and_fail_closed_unleas
                     lease_token: grant_b.lease_token,
                 },
             )
+            .await
             .unwrap(),
         LeaseReleaseResult::NotHolder { .. }
     ));
@@ -366,4 +370,161 @@ async fn service_streams_osc7501_133a_hc_status_and_native_agent_precedence() {
     assert_eq!(hc_state.blocked_kind, Some(BlockedKind::Auth));
     assert_eq!(hc_state.progress, Some(25));
     assert_eq!(hc_state.message.as_deref(), Some("Login required"));
+}
+
+/// Lets every spawned task run until it parks (current-thread runtime).
+async fn settle() {
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Waits (bounded by [next_event]) until the fake core echoes `bytes`, proving they reached it.
+async fn echoed(events: &mut broadcast::Receiver<TerminalEvent>, bytes: &[u8]) {
+    let want = [b"echo:".as_slice(), bytes].concat();
+    loop {
+        if let TerminalEvent::Output { data, .. } = next_event(events).await
+            && data.as_slice() == want.as_slice()
+        {
+            return;
+        }
+    }
+}
+
+#[tokio::test]
+async fn writes_and_lease_changes_take_turns_on_the_pane_write_gate() {
+    let (core, service, _clock, addr) = build_service_with_pane().await;
+    let mut sub = service.subscribe(&addr, None, 4096, 80, 24).await.unwrap();
+    let service = Arc::new(service);
+    let gate = service
+        .registered(&addr)
+        .unwrap()
+        .control
+        .input_order
+        .clone();
+    let takeover = |client_id: &str| {
+        let (service, addr) = (service.clone(), addr.clone());
+        let req = TakeoverLease {
+            client_id: client_id.into(),
+            ttl_ms: 60_000,
+            reason: "handoff".into(),
+            actor: None,
+        };
+        tokio::spawn(async move { service.takeover_typing_lease(&addr, req).await })
+    };
+    let write = |bytes: &'static [u8]| {
+        let (service, addr) = (service.clone(), addr.clone());
+        tokio::spawn(async move { service.write(&addr, bytes).await })
+    };
+
+    // An unleased write that queued first is written before a takeover is granted.
+    let held = gate.clone().lock_owned().await;
+    let first = write(b"first");
+    settle().await;
+    let take_b = takeover("client-b");
+    settle().await;
+    assert!(
+        !first.is_finished(),
+        "an unleased write waits for the pane's write gate"
+    );
+    assert!(
+        !take_b.is_finished(),
+        "a takeover waits for the pane's write gate"
+    );
+    drop(held);
+    first.await.unwrap().unwrap();
+    let grant_b = match take_b.await.unwrap().unwrap() {
+        LeaseTakeoverResult::TakenOver { grant, .. } => grant,
+        other => panic!("expected TakenOver, got {other:?}"),
+    };
+    echoed(&mut sub.events, b"first").await;
+
+    // A leased write queued before another takeover is written and acked under its own epoch.
+    let held = gate.clone().lock_owned().await;
+    let leased = {
+        let (service, addr) = (service.clone(), addr.clone());
+        let input = PaneInput {
+            client_id: "client-b".into(),
+            lease_epoch: grant_b.lease_epoch,
+            lease_token: grant_b.lease_token.clone(),
+            input_seq: 1,
+            bytes: b"second".to_vec(),
+        };
+        tokio::spawn(async move { service.write_leased(&addr, input).await })
+    };
+    settle().await;
+    let take_c = takeover("client-c");
+    settle().await;
+    assert!(!leased.is_finished() && !take_c.is_finished());
+    drop(held);
+    assert_eq!(
+        leased.await.unwrap().unwrap(),
+        WriteOutcome::Acked {
+            ack: InputAck {
+                epoch: grant_b.lease_epoch,
+                acked_seq: 1,
+            },
+            deduplicated: false,
+        }
+    );
+    let grant_c = match take_c.await.unwrap().unwrap() {
+        LeaseTakeoverResult::TakenOver { grant, .. } => grant,
+        other => panic!("expected TakenOver, got {other:?}"),
+    };
+    echoed(&mut sub.events, b"second").await;
+
+    // With the pane free, an unleased write that queued behind an acquire is refused, never
+    // reported as written while the guard drops it.
+    assert!(matches!(
+        service
+            .release_typing_lease(
+                &addr,
+                ReleaseLease {
+                    client_id: "client-c".into(),
+                    lease_epoch: grant_c.lease_epoch,
+                    lease_token: grant_c.lease_token,
+                },
+            )
+            .await
+            .unwrap(),
+        LeaseReleaseResult::Released(_)
+    ));
+    let held = gate.clone().lock_owned().await;
+    let acquire_d = {
+        let (service, addr) = (service.clone(), addr.clone());
+        let req = AcquireTypingLease {
+            client_id: "client-d".into(),
+            ttl_ms: 60_000,
+            lease_token: None,
+        };
+        tokio::spawn(async move { service.acquire_typing_lease(&addr, req).await })
+    };
+    settle().await;
+    let third = write(b"third");
+    settle().await;
+    assert!(!acquire_d.is_finished() && !third.is_finished());
+    drop(held);
+    let grant_d = match acquire_d.await.unwrap().unwrap() {
+        LeaseAcquireResult::Granted { grant, .. } => grant,
+        other => panic!("expected Granted, got {other:?}"),
+    };
+    assert!(matches!(
+        third.await.unwrap(),
+        Err(TerminalError::NotLeaseHolder { ref holder, .. }) if holder.as_deref() == Some("client-d")
+    ));
+    // The core reads its socket in order: once a later input is echoed, a leaked "third" would
+    // already be in its log.
+    let fourth = PaneInput {
+        client_id: "client-d".into(),
+        lease_epoch: grant_d.lease_epoch,
+        lease_token: grant_d.lease_token,
+        input_seq: 1,
+        bytes: b"fourth".to_vec(),
+    };
+    assert!(matches!(
+        service.write_leased(&addr, fourth).await.unwrap(),
+        WriteOutcome::Acked { .. }
+    ));
+    echoed(&mut sub.events, b"fourth").await;
+    assert!(!core.log().iter().any(|line| line.ends_with("third")));
 }

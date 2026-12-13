@@ -12,6 +12,7 @@ fn single_writer_acquire_renew_conflict_expiry_and_release() {
         AcquireTypingLease {
             client_id: "client-a".into(),
             ttl_ms: 5_000,
+            lease_token: None,
         },
         1_000,
     ) {
@@ -33,6 +34,7 @@ fn single_writer_acquire_renew_conflict_expiry_and_release() {
         AcquireTypingLease {
             client_id: "client-b".into(),
             ttl_ms: 5_000,
+            lease_token: None,
         },
         2_000,
     ) {
@@ -48,11 +50,12 @@ fn single_writer_acquire_renew_conflict_expiry_and_release() {
         other => panic!("expected HeldByOther, got {other:?}"),
     }
 
-    // Client A renews without bumping lease_epoch.
+    // Client A renews with its token without bumping lease_epoch.
     let renewed = match pane.acquire(
         AcquireTypingLease {
             client_id: "client-a".into(),
             ttl_ms: 5_000,
+            lease_token: Some(grant_a.lease_token.clone()),
         },
         4_000,
     ) {
@@ -99,6 +102,7 @@ fn single_writer_acquire_renew_conflict_expiry_and_release() {
         AcquireTypingLease {
             client_id: "client-b".into(),
             ttl_ms: 2_000,
+            lease_token: None,
         },
         5_100,
     ) {
@@ -112,6 +116,7 @@ fn single_writer_acquire_renew_conflict_expiry_and_release() {
         AcquireTypingLease {
             client_id: "client-a".into(),
             ttl_ms: 1_000,
+            lease_token: None,
         },
         7_100,
     ) {
@@ -133,6 +138,7 @@ fn audited_takeover_bumps_epoch_sanitizes_reason_and_bounds_audit_ring() {
         AcquireTypingLease {
             client_id: "client-a".into(),
             ttl_ms: 10_000,
+            lease_token: None,
         },
         100,
     ) {
@@ -192,6 +198,7 @@ fn monotonic_ledger_dedups_rejects_non_holder_stale_epoch_spoofed_token_and_seq_
         AcquireTypingLease {
             client_id: "client-a".into(),
             ttl_ms: 10_000,
+            lease_token: None,
         },
         100,
     ) {
@@ -334,6 +341,7 @@ fn outcome_unknown_fences_later_seqs_and_stays_non_retryable_even_after_takeover
         AcquireTypingLease {
             client_id: "client-a".into(),
             ttl_ms: 10_000,
+            lease_token: None,
         },
         100,
     ) {
@@ -458,6 +466,7 @@ fn in_flight_write_blocks_duplicate_reexecution_until_writer_fate_settles() {
         AcquireTypingLease {
             client_id: "client-a".into(),
             ttl_ms: 10_000,
+            lease_token: None,
         },
         100,
     ) {
@@ -580,4 +589,244 @@ async fn transport_receives_input_ack_and_input_rejected_frames_cleanly() {
         })
     );
     server.await.unwrap();
+}
+
+fn granted(
+    pane: &mut PaneLeaseState,
+    client_id: &str,
+    ttl_ms: u64,
+    now_ms: u64,
+) -> TypingLeaseGrant {
+    match pane.acquire(
+        AcquireTypingLease {
+            client_id: client_id.into(),
+            ttl_ms,
+            lease_token: None,
+        },
+        now_ms,
+    ) {
+        LeaseAcquireResult::Granted { grant, .. } => grant,
+        other => panic!("expected Granted, got {other:?}"),
+    }
+}
+
+fn taken_over(
+    pane: &mut PaneLeaseState,
+    client_id: &str,
+    ttl_ms: u64,
+    now_ms: u64,
+) -> TypingLeaseGrant {
+    match pane.takeover(
+        TakeoverLease {
+            client_id: client_id.into(),
+            ttl_ms,
+            reason: "handoff".into(),
+            actor: None,
+        },
+        now_ms,
+    ) {
+        LeaseTakeoverResult::TakenOver { grant, .. } => grant,
+        other => panic!("expected TakenOver, got {other:?}"),
+    }
+}
+
+fn leased(grant: &TypingLeaseGrant, input_seq: u64) -> PaneInput {
+    PaneInput {
+        client_id: grant.holder_client_id.clone(),
+        lease_epoch: grant.lease_epoch,
+        lease_token: grant.lease_token.clone(),
+        input_seq,
+        bytes: format!("cmd {input_seq}\n").into_bytes(),
+    }
+}
+
+fn dedup_ack(epoch: u64, acked_seq: u64) -> PrepareWrite {
+    PrepareWrite::Immediate(WriteOutcome::Acked {
+        ack: InputAck { epoch, acked_seq },
+        deduplicated: true,
+    })
+}
+
+#[test]
+fn renewal_needs_the_current_token_and_never_hands_it_to_a_copied_client_id() {
+    let mut pane = PaneLeaseState::new(1);
+    let grant = granted(&mut pane, "client-a", 5_000, 100);
+
+    // The holder's id is public (LeaseHolderChanged, snapshots, InputRejected.holder): copying it
+    // without the token, or with a guessed one, neither renews nor reveals the token.
+    for token in [None, Some("forged-token".to_string())] {
+        match pane.acquire(
+            AcquireTypingLease {
+                client_id: "client-a".into(),
+                ttl_ms: 60_000,
+                lease_token: token,
+            },
+            200,
+        ) {
+            LeaseAcquireResult::HeldByOther {
+                holder_client_id,
+                lease_epoch,
+                remaining_ttl_ms,
+            } => {
+                assert_eq!(holder_client_id, "client-a");
+                assert_eq!(lease_epoch, grant.lease_epoch);
+                assert_eq!(
+                    remaining_ttl_ms, 4_900,
+                    "a refused renew must not extend the lease"
+                );
+            }
+            other => panic!("a renew without the holder's token must be refused, got {other:?}"),
+        }
+    }
+
+    match pane.acquire(
+        AcquireTypingLease {
+            client_id: "client-a".into(),
+            ttl_ms: 5_000,
+            lease_token: Some(grant.lease_token.clone()),
+        },
+        300,
+    ) {
+        LeaseAcquireResult::Renewed(renewed) => {
+            assert_eq!(renewed.lease_epoch, grant.lease_epoch);
+            assert_eq!(renewed.expires_at_ms, 5_300);
+        }
+        other => panic!("expected Renewed, got {other:?}"),
+    }
+}
+
+#[test]
+fn retries_after_a_takeover_or_expiry_report_the_inputs_real_fate() {
+    let mut pane = PaneLeaseState::new(1);
+    let a = granted(&mut pane, "client-a", 1_000, 0);
+
+    // seq 1 written; seq 2 handed to the writer with its fate still pending.
+    assert_eq!(
+        pane.prepare_write(&leased(&a, 1), 10),
+        PrepareWrite::Proceed
+    );
+    pane.complete_write(a.lease_epoch, 1, FrameWriteFate::Written, 20);
+    assert_eq!(
+        pane.prepare_write(&leased(&a, 2), 30),
+        PrepareWrite::Proceed
+    );
+
+    let b = taken_over(&mut pane, "client-b", 1_000, 40);
+
+    // Under the superseded epoch a retry is answered from that epoch's ledger, never as "not
+    // written": the in-flight input is unknown and the written one is a duplicate.
+    assert_eq!(
+        pane.prepare_write(&leased(&a, 2), 50),
+        PrepareWrite::Immediate(WriteOutcome::outcome_unknown(2))
+    );
+    assert_eq!(
+        pane.prepare_write(&leased(&a, 1), 50),
+        dedup_ack(a.lease_epoch, 1)
+    );
+
+    // The writer finishes seq 2 after the takeover: the old epoch records it.
+    assert_eq!(
+        pane.complete_write(a.lease_epoch, 2, FrameWriteFate::Written, 60),
+        WriteOutcome::Acked {
+            ack: InputAck {
+                epoch: a.lease_epoch,
+                acked_seq: 2,
+            },
+            deduplicated: false,
+        }
+    );
+    assert_eq!(
+        pane.prepare_write(&leased(&a, 2), 70),
+        dedup_ack(a.lease_epoch, 2)
+    );
+
+    // A new input under the superseded epoch is still refused, and a forged token learns nothing.
+    assert!(matches!(
+        pane.prepare_write(&leased(&a, 3), 70),
+        PrepareWrite::Immediate(WriteOutcome::Rejected(InputRejected { ref reason, .. }))
+            if reason == REASON_NOT_LEASE_HOLDER
+    ));
+    let forged = PaneInput {
+        lease_token: "forged-token".into(),
+        ..leased(&a, 1)
+    };
+    assert!(matches!(
+        pane.prepare_write(&forged, 70),
+        PrepareWrite::Immediate(WriteOutcome::Rejected(InputRejected { ref reason, .. }))
+            if reason == REASON_NOT_LEASE_HOLDER
+    ));
+
+    // Expiry: client-b's in-flight input outlives its lease.
+    assert_eq!(
+        pane.prepare_write(&leased(&b, 1), 100),
+        PrepareWrite::Proceed
+    );
+    assert_eq!(
+        pane.prepare_write(&leased(&b, 1), 5_000),
+        PrepareWrite::Immediate(WriteOutcome::outcome_unknown(1))
+    );
+    pane.complete_write(b.lease_epoch, 1, FrameWriteFate::Written, 5_010);
+    assert_eq!(
+        pane.prepare_write(&leased(&b, 1), 5_020),
+        dedup_ack(b.lease_epoch, 1)
+    );
+}
+
+#[test]
+fn inputs_of_epochs_older_than_the_retained_history_fail_closed() {
+    let mut pane = PaneLeaseState::new(1);
+    let first = granted(&mut pane, "client-0", 10_000, 0);
+    assert_eq!(
+        pane.prepare_write(&leased(&first, 1), 1),
+        PrepareWrite::Proceed
+    );
+    pane.complete_write(first.lease_epoch, 1, FrameWriteFate::Written, 2);
+
+    // Enough busy epochs follow to push the first one out of the retained history.
+    let mut last = None;
+    for i in 0..=MAX_EPOCH_HISTORY as u64 {
+        let grant = taken_over(&mut pane, &format!("client-{}", i + 1), 10_000, 10 + i);
+        assert_eq!(
+            pane.prepare_write(&leased(&grant, 1), 10 + i),
+            PrepareWrite::Proceed
+        );
+        pane.complete_write(grant.lease_epoch, 1, FrameWriteFate::Written, 10 + i);
+        last = Some(grant);
+    }
+    let last = last.expect("at least one takeover");
+
+    // The first epoch's fate is gone: its retry is unknown, never "not written".
+    assert_eq!(
+        pane.prepare_write(&leased(&first, 1), 500),
+        PrepareWrite::Immediate(WriteOutcome::outcome_unknown(1))
+    );
+    // A retained epoch still answers from its ledger.
+    assert_eq!(
+        pane.prepare_write(&leased(&last, 1), 500),
+        dedup_ack(last.lease_epoch, 1)
+    );
+}
+
+#[tokio::test]
+async fn transport_client_keeps_failing_closed_for_epochs_its_unknown_ring_evicted() {
+    let (client_io, server_io) = tokio::io::duplex(64);
+    drop(server_io);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let mut client = PaneInputTransportClient::new(client_read, client_write);
+    let input = |lease_epoch: u64| PaneInput {
+        client_id: "client-a".into(),
+        lease_epoch,
+        lease_token: "tok".into(),
+        input_seq: 1,
+        bytes: b"make deploy\n".to_vec(),
+    };
+    for epoch in 1..=(MAX_UNKNOWN_RECORDS as u64 + 1) {
+        assert_eq!(
+            client.send_pane_input(&input(epoch)).await,
+            WriteOutcome::outcome_unknown(1)
+        );
+    }
+    // The first record left the ring; its input must still never be sent again.
+    assert!(client.is_unknown(1, 1));
+    assert!(client.is_unknown(MAX_UNKNOWN_RECORDS as u64 + 1, 1));
 }

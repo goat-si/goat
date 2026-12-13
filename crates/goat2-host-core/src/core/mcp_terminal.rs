@@ -263,10 +263,8 @@ fn map_terminal_error(error: TerminalError) -> SurfaceResult {
     }
 }
 
-/// Convert raw terminal bytes to UTF-8 (lossy on invalid sequences) while strictly capping the
-/// resulting UTF-8 string to at most `max_utf8_bytes` bytes (never splitting a code point and
-/// returning the exact number of consumed raw bytes so cursors advance cleanly without skipping
-/// or exceeding the byte budget).
+/// Lossy UTF-8 of `raw` capped at `max_utf8_bytes` without splitting a code point, plus the raw
+/// bytes consumed, so cursors advance without skipping or exceeding the byte budget.
 fn bounded_lossy_utf8(raw: &[u8], max_utf8_bytes: usize) -> (String, usize) {
     const REPLACEMENT: &str = "\u{FFFD}";
     let mut out = String::with_capacity(raw.len().min(max_utf8_bytes));
