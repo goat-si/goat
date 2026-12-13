@@ -477,6 +477,17 @@ export function createNativeFeedSender(input: {
     watchdog = null;
   };
 
+  // A timer that fires far past its deadline means the app was suspended (iOS freezes JS with a batch in flight):
+  // the view gets a fresh window after resume instead of losing the native feed for good.
+  const armWatchdog = () => {
+    const armedAt = Date.now();
+    watchdog = setTimeout(() => {
+      watchdog = null;
+      if (Date.now() - armedAt > timeoutMs * 2) armWatchdog();
+      else stop("native-timeout");
+    }, timeoutMs);
+  };
+
   const stop = (reason: string) => {
     if (stopped) return;
     stopped = true;
@@ -490,10 +501,7 @@ export function createNativeFeedSender(input: {
     const batch = mustReset ? resetBatch(revision, sent) : planRowBatch(held, sent, revision);
     if (batch === null) return;
     inFlight = true;
-    watchdog = setTimeout(() => {
-      watchdog = null;
-      stop("native-timeout");
-    }, timeoutMs);
+    armWatchdog();
     input.apply(batch).then(
       (result) => {
         clearWatchdog();

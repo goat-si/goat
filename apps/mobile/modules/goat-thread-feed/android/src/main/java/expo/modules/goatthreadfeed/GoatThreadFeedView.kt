@@ -150,7 +150,8 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun cleanup() {
-    decoder.shutdownNow()
+    // shutdown() (not shutdownNow()) lets a queued batch run, so its promise is still answered.
+    decoder.shutdown()
     for (id in webViews.liveRowIds) webViews.remove(id)
   }
 
@@ -224,6 +225,8 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
         override fun areContentsTheSame(oldItem: Int, newItem: Int) = false
       }, false).dispatchUpdatesTo(adapter)
       followTailIfPinned()
+      // A scroll asked for inside the layout that binds the new rows is dropped; follow again once they are measured.
+      list.post { followTailIfPinned() }
       return
     }
     // Removals by old position (last first), then inserts by new position (first first), then changes.

@@ -152,6 +152,25 @@ describe("createNativeFeedSender", () => {
       vi.advanceTimersByTime(5_000);
       expect(fallbacks).toEqual([]);
     });
+
+    it("gives the view a fresh window when the timer fires late after the app was suspended", async () => {
+      vi.useFakeTimers();
+      const view = fakeView();
+      const fallbacks: Array<string> = [];
+      const sender = createNativeFeedSender({ apply: (batch) => view.apply(batch), onFallback: (reason) => fallbacks.push(reason), timeoutMs: 1_000 });
+      sender.submit([row("a", "H")]);
+      // Suspended for a minute: the clock moves on, the overdue timer fires on resume.
+      vi.setSystemTime(Date.now() + 60_000);
+      vi.advanceTimersByTime(1_000);
+      expect(fallbacks).toEqual([]);
+      view.settle();
+      await flush();
+      expect(view.state.rows).toEqual([row("a", "H")]);
+      // In the foreground a batch that stays unanswered still falls back on time.
+      sender.submit([row("a", "Hi")]);
+      vi.advanceTimersByTime(1_000);
+      expect(fallbacks).toEqual(["native-timeout"]);
+    });
   });
 
   it("clears the native rows with an empty resetWindow when the window empties after a rejection", async () => {
