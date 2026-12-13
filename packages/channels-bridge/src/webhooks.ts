@@ -10,6 +10,12 @@ import {
   verifyEd25519RawHexSignature,
 } from "./crypto.ts";
 import { verifyTelegramDeepLinkNonce } from "./oauth.ts";
+import { claimChannelBinding } from "./oauthState.ts";
+import {
+  buildManagedBotInboundEvent,
+  extractManagedBotServiceMessage,
+  extractManagedBotUpdate,
+} from "./telegramManagedBot.ts";
 import {
   BridgeError,
   MAX_WEBHOOK_BODY_BYTES,
@@ -675,6 +681,25 @@ export async function handleTelegramWebhook(
     return jsonResponse({ ok: true, duplicate: true });
   }
 
+  const managedBotPayload = extractManagedBotUpdate(update);
+  if (managedBotPayload !== null) {
+    const binding = await lookupActiveBinding(env.DB, "telegram", managedBotPayload.chatId);
+    if (binding === null) return jsonResponse({ ok: true, routed: false });
+    await claimChannelBinding(
+      env.DB,
+      "telegram",
+      `managed_bot:${managedBotPayload.managedBotId}`,
+      binding.account_id,
+      binding.host_node_id,
+      binding.connection_id,
+      nowSec,
+    );
+    const normalized = buildManagedBotInboundEvent(managedBotPayload, binding.connection_id, dedupKey, nowSec);
+    const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+    return jsonResponse(delivery.duplicate ? { ok: true, duplicate: true } : { ok: true, delivered: delivery.delivered, queued: delivery.queued });
+  }
+  if (isRecord(update["managed_bot"])) return jsonResponse({ ok: true, ignored: true });
+
   const messageObj = isRecord(update["message"])
     ? update["message"]
     : isRecord(update["edited_message"])
@@ -884,6 +909,23 @@ export async function handleTelegramWebhook(
       typeof messageObj["message_thread_id"] === "number"
         ? String(messageObj["message_thread_id"])
         : undefined;
+
+    const managedBotMsg = extractManagedBotServiceMessage(messageObj, chatId, senderId, senderName, msgId);
+    if (managedBotMsg !== null) {
+      await claimChannelBinding(
+        env.DB,
+        "telegram",
+        `managed_bot:${managedBotMsg.managedBotId}`,
+        binding.account_id,
+        binding.host_node_id,
+        binding.connection_id,
+        nowSec,
+      );
+      const normalized = buildManagedBotInboundEvent(managedBotMsg, binding.connection_id, dedupKey, nowSec);
+      const delivery = await deliverToHostHub(env, binding.host_node_id, normalized, nowSec);
+      return jsonResponse(delivery.duplicate ? { ok: true, duplicate: true } : { ok: true, delivered: delivery.delivered, queued: delivery.queued });
+    }
+    if (isRecord(messageObj["managed_bot_created"])) return jsonResponse({ ok: true, ignored: true });
 
     const normalized: NormalizedInboundEvent = {
       platform: "telegram",

@@ -94,18 +94,13 @@ describe("goat2 unified bot_channel methods (phone)", () => {
     expect(h.sent.some((frame) => frame.type === "bot_channel")).toBe(false);
   });
 
-  it("refuses LocalUiOnly ops (configure_byob, disconnect, remove_connection) without hitting the wire", async () => {
+  it("refuses LocalUiOnly ops (disconnect, remove_connection) without hitting the wire", async () => {
     const h = host({ botChannels: true });
     const results = await run(
       Effect.gen(function* () {
         const wire = yield* makeGoat2Wire(h.socket);
         yield* wire.hello;
         return [
-          yield* runGoat2BotChannelOp(wire, {
-            op: "configure_byob",
-            platform: "discord",
-            enabled: true,
-          }),
           yield* runGoat2BotChannelOp(wire, {
             op: "disconnect",
             platform: "slack",
@@ -123,6 +118,55 @@ describe("goat2 unified bot_channel methods (phone)", () => {
       expect(res).toMatchObject({ ok: false, reason: "local_ui_only" });
     }
     expect(h.sent.some((frame) => frame.type === "bot_channel")).toBe(false);
+  });
+
+  it("forwards configure_byob over paired phone socket when botChannels is enabled", async () => {
+    const h = host({
+      botChannels: true,
+      command: (frame) =>
+        frame.type === "bot_channel"
+          ? {
+              type: "command_result",
+              ok: true,
+              value: {
+                botChannel: {
+                  kind: "connection",
+                  connection: {
+                    connectionId: "discord-byob-1",
+                    platform: "discord",
+                    mode: "byob",
+                    enabled: true,
+                    status: "connected",
+                    hasAppToken: false,
+                    hasBotToken: true,
+                    hasUserToken: false,
+                    hasSigningSecret: false,
+                    hasPublicKey: false,
+                    authMode: "linked",
+                    unlinkedRuntimeModeCeiling: "full-access",
+                    channelScope: "all",
+                    allowedScopeIds: [],
+                    botBindings: [],
+                  },
+                  linkedUsers: [],
+                },
+              },
+            }
+          : { type: "command_result", ok: true, value: {} },
+    });
+    const res = await run(
+      Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(h.socket);
+        yield* wire.hello;
+        return yield* runGoat2BotChannelOp(wire, {
+          op: "configure_byob",
+          platform: "discord",
+          enabled: true,
+        });
+      }),
+    );
+    expect(res.ok).toBe(true);
+    expect(h.sent.some((frame) => frame.type === "bot_channel")).toBe(true);
   });
 
   it("forwards phone-safe bot_channel ops when botChannels is enabled", async () => {

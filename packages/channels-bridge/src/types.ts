@@ -203,7 +203,8 @@ export interface NormalizedInboundEvent {
     | "interaction"
     | "app_uninstalled"
     | "tokens_revoked"
-    | "telegram_bound";
+    | "telegram_bound"
+    | "managed_bot_created";
   readonly externalScopeId: string;
   readonly connectionId: string;
   readonly dedupKey: string;
@@ -218,6 +219,9 @@ export interface NormalizedInboundEvent {
   readonly applicationId?: string;
   readonly callbackQueryId?: string;
   readonly botId?: string;
+  readonly managedBotId?: string;
+  readonly managedBotUsername?: string;
+  readonly managedBotName?: string;
   readonly bindingVersion?: number;
   readonly attachments: readonly NormalizedAttachmentRef[];
   readonly receivedAt: number;

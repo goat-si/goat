@@ -221,8 +221,8 @@ export interface KeepEntry {
 export const HARDCODED_UI_KEEP: readonly KeepEntry[] = [
   { file: "apps/web/src/settings/projects/AddProjectCard.tsx", text: "HTTPS", reason: "Standard Git clone protocol name." },
   { file: "apps/web/src/settings/projects/AddProjectCard.tsx", text: "SSH", reason: "Standard Git clone protocol name." },
-  { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "link {}", reason: "Slack bot command and link code syntax." },
-  { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "link <CODE>", reason: "Example Slack bot command syntax." },
+  { file: "apps/web/src/settings/SlackAccountLinkingPanel.tsx", text: "link {}", reason: "Slack bot command and link code syntax." },
+  { file: "apps/web/src/settings/SlackAccountLinkingPanel.tsx", text: "link <CODE>", reason: "Example Slack bot command syntax." },
   { file: "apps/web/src/usage/ModelPricesDialog.tsx", text: "gpt-6.1-sol", reason: "Example model identifier." },
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "Slack", reason: "Product name." },
   { file: "apps/web/src/settings/SlackSettingsPage.tsx", text: "xapp-...", reason: "Example Slack token prefix." },

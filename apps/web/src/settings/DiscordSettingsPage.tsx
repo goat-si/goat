@@ -9,6 +9,7 @@ import { Button, ErrorLine, FAINT, INK, LINE, MUTED, text } from "../providers/u
 import { resolveWebOAuthCallbackOrigin, type BotChannelHostPort } from "./botChannelHostAdapter.ts";
 import {
   CHANNEL_PAGE_SCOPED_STYLES,
+  ChannelByobConnectionsList,
   ChannelCapabilityNote,
   ChannelConnectionCard,
   ChannelDisclosure,
@@ -64,7 +65,14 @@ export function DiscordSettingsPage({
 }: DiscordSettingsPageProps): ReactNode {
   const t = useWebT();
   const idPrefix = useId();
-  const byobConnection = connections.find((c) => c.mode === "byob") ?? null;
+  const byobConnections = connections.filter((c) => c.mode === "byob");
+  const [editingByobId, setEditingByobId] = useState<string | null>(
+    () => byobConnections[0]?.connectionId ?? null,
+  );
+  const byobConnection =
+    editingByobId !== null
+      ? byobConnections.find((c) => c.connectionId === editingByobId) ?? null
+      : null;
 
   const [startingOAuth, setStartingOAuth] = useState(false);
   const [pendingOAuth, setPendingOAuth] = useState<ChannelOAuthStartResult | null>(null);
@@ -72,7 +80,7 @@ export function DiscordSettingsPage({
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [pageStatus, setPageStatus] = useState<string | null>(null);
 
-  const [byobOpen, setByobOpen] = useState<boolean>(() => byobConnection !== null);
+  const [byobOpen, setByobOpen] = useState<boolean>(() => byobConnections.length > 0);
   const [botToken, setBotToken] = useState("");
   const [revealToken, setRevealToken] = useState(false);
   const [applicationId, setApplicationId] = useState("");
@@ -158,6 +166,7 @@ export function DiscordSettingsPage({
         },
       });
       onUpsertConnection(snapshot.connection);
+      setEditingByobId(snapshot.connection.connectionId);
       setBotToken("");
       setRevealToken(false);
       setByobFeedback(t("settings.channels.credentials.saved"));
@@ -312,6 +321,63 @@ export function DiscordSettingsPage({
               dataAttr="discord-byob"
             >
               <p style={{ ...text(12, MUTED), margin: 0 }}>{t("settings.channels.discord.byobDescription")}</p>
+
+              <ChannelByobConnectionsList
+                platform="discord"
+                connections={byobConnections}
+                selectedConnectionId={byobConnection?.connectionId ?? null}
+                disabled={savingByob}
+                onSelectEdit={(connectionId) => {
+                  setEditingByobId(connectionId);
+                  setBotToken("");
+                  setRevealToken(false);
+                  setByobError(null);
+                  setByobFeedback(null);
+                  setConfirmClearByob(false);
+                }}
+                onAddAnother={() => {
+                  setEditingByobId(null);
+                  setBotToken("");
+                  setRevealToken(false);
+                  setApplicationId("");
+                  setByobError(null);
+                  setByobFeedback(null);
+                  setConfirmClearByob(false);
+                }}
+                onRemove={async (connectionId) => {
+                  const res = await port.removeConnection("discord", connectionId);
+                  onRemoveConnection(connectionId);
+                  if (editingByobId === connectionId) setEditingByobId(null);
+                  setByobFeedback(res.remoteRevokeWarning || t("settings.channels.actions.removed"));
+                }}
+              />
+
+              {byobConnections.length > 0 ? (
+                <div data-discord-byob-mode={byobConnection ? "edit" : "add"} style={rowBetween}>
+                  <span style={text(12, INK, 500)}>
+                    {byobConnection
+                      ? t("settings.channels.byob.editingBanner", {
+                          name: byobConnection.displayName || byobConnection.botHandle || byobConnection.connectionId,
+                        })
+                      : t("settings.channels.byob.addingBanner")}
+                  </span>
+                  {byobConnection ? (
+                    <button
+                      type="button"
+                      disabled={savingByob}
+                      onClick={() => {
+                        setEditingByobId(null);
+                        setBotToken("");
+                        setRevealToken(false);
+                        setConfirmClearByob(false);
+                      }}
+                      style={SECONDARY_BUTTON}
+                    >
+                      {t("settings.channels.byob.cancelEdit")}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div style={colGap(6)}>
                 <div style={rowBetween}>

@@ -34,7 +34,34 @@ const TELEGRAM_ALLOWED_METHODS = new Set([
   "editMessageText",
   "sendChatAction",
   "answerCallbackQuery",
+  "getManagedBotToken",
 ]);
+
+/** Builds a Telegram Bot API 9.6 `ReplyKeyboardMarkup` with a `KeyboardButtonRequestManagedBot` button. */
+function buildManagedBotRequestMarkup(params: {
+  readonly requestId: number;
+  readonly buttonText: string;
+  readonly suggestedName?: string;
+  readonly suggestedUsername?: string;
+}): Record<string, unknown> {
+  const requestManagedBot: Record<string, unknown> = {
+    request_id: params.requestId,
+    ...(params.suggestedName ? { suggested_name: params.suggestedName } : {}),
+    ...(params.suggestedUsername ? { suggested_username: params.suggestedUsername } : {}),
+  };
+  return {
+    keyboard: [
+      [
+        {
+          text: params.buttonText,
+          request_managed_bot: requestManagedBot,
+        },
+      ],
+    ],
+    resize_keyboard: true,
+    one_time_keyboard: true,
+  };
+}
 
 function rejectBinaryContentType(request: Request): void {
   const ct = (request.headers.get("content-type") ?? "").toLowerCase();
@@ -330,7 +357,53 @@ export async function handleTelegramOutboundSend(
   rejectBinaryFields(payloadRaw, TELEGRAM_BINARY_FIELDS);
 
   const upstreamPayload: Record<string, unknown> = { ...payloadRaw };
-  if (method !== "answerCallbackQuery") {
+  if (method === "sendMessage" && isRecord(upstreamPayload["managed_bot_request"])) {
+    if (chatId.startsWith("-")) {
+      throw new BridgeError(
+        400,
+        "invalid_managed_bot_chat",
+        "KeyboardButtonRequestManagedBot is only supported in private chats",
+      );
+    }
+    const req = upstreamPayload["managed_bot_request"];
+    const requestId = req["request_id"];
+    const buttonText = readStringField(req, "button_text")?.trim() ?? "";
+    if (typeof requestId !== "number" || !Number.isInteger(requestId) || buttonText.length === 0) {
+      throw new BridgeError(
+        400,
+        "invalid_managed_bot_request",
+        "managed_bot_request requires integer request_id and non-empty button_text",
+      );
+    }
+    const suggestedName = readStringField(req, "suggested_name")?.trim();
+    const suggestedUsername = readStringField(req, "suggested_username")?.trim();
+    upstreamPayload["reply_markup"] = buildManagedBotRequestMarkup({
+      requestId,
+      buttonText,
+      ...(suggestedName ? { suggestedName } : {}),
+      ...(suggestedUsername ? { suggestedUsername } : {}),
+    });
+    delete upstreamPayload["managed_bot_request"];
+  }
+  if (method === "getManagedBotToken") {
+    const userId = upstreamPayload["user_id"];
+    if (typeof userId !== "number" || !Number.isInteger(userId) || userId <= 0) {
+      throw new BridgeError(
+        400,
+        "invalid_managed_bot_user_id",
+        "getManagedBotToken requires a positive integer payload.user_id",
+      );
+    }
+    // Enforce per-bot ownership recorded when Telegram delivered the managed_bot webhook.
+    await assertHostOwnsScope(
+      env,
+      "telegram",
+      `managed_bot:${userId}`,
+      identity.accountId,
+      identity.nodeId,
+    );
+    delete upstreamPayload["chat_id"];
+  } else if (method !== "answerCallbackQuery") {
     // Pin chat_id to the verified owned binding so payload cannot redirect to another chat.
     upstreamPayload["chat_id"] = chatId;
   }
@@ -354,6 +427,24 @@ export async function handleTelegramOutboundSend(
       },
       upstreamResp.status >= 400 && upstreamResp.status < 600 ? upstreamResp.status : 502,
     );
+  }
+
+  if (method === "getManagedBotToken") {
+    const managedToken = typeof parsed["result"] === "string" ? parsed["result"].trim() : "";
+    if (managedToken.length === 0) {
+      return jsonResponse(
+        {
+          error: "telegram_upstream_error",
+          upstreamStatus: 502,
+          detail: "getManagedBotToken returned an empty token",
+        },
+        502,
+      );
+    }
+    return jsonResponse({
+      ok: true,
+      botToken: managedToken,
+    });
   }
 
   const resultObj = isRecord(parsed["result"]) ? parsed["result"] : null;

@@ -784,8 +784,8 @@ pub fn slack_channel_policy(op: &goat2_contracts::SlackChannelOp) -> PhoneFrameP
 }
 
 /// Exhaustive paired-phone policy for every [goat2_contracts::BotChannelOp] variant (no wildcard).
-/// Reads require `orchestration:read`, routing/OAuth/ping/link ops require `settings:write`,
-/// and BYOB credential config, disconnect, and connection removal stay strictly `LocalUiOnly`.
+/// Reads require `orchestration:read`, routing/OAuth/ping/link/BYOB config ops require
+/// `settings:write`, and destructive disconnect/connection removal stay strictly `LocalUiOnly`.
 pub fn bot_channel_policy(op: &goat2_contracts::BotChannelOp) -> PhoneFramePolicy {
     use goat2_contracts::BotChannelOp as Op;
     match op {
@@ -794,14 +794,13 @@ pub fn bot_channel_policy(op: &goat2_contracts::BotChannelOp) -> PhoneFramePolic
         }
         Op::StartOAuth { .. }
         | Op::CompleteOAuth { .. }
+        | Op::ConfigureByob { .. }
         | Op::TestPing { .. }
         | Op::Reconnect { .. }
         | Op::IssueLinkCode { .. }
         | Op::UnlinkUser { .. }
         | Op::UpdateRouting { .. } => PhoneFramePolicy::Scope("settings:write"),
-        Op::ConfigureByob { .. } | Op::Disconnect { .. } | Op::RemoveConnection { .. } => {
-            PhoneFramePolicy::LocalUiOnly
-        }
+        Op::Disconnect { .. } | Op::RemoveConnection { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 

@@ -65,6 +65,17 @@ pub struct TelegramPhotoSize {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ManagedBotCreated {
+    pub bot: TelegramUser,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ManagedBotUpdated {
+    pub user: TelegramUser,
+    pub bot: TelegramUser,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TelegramMessage {
     pub message_id: i64,
     #[serde(default)]
@@ -82,6 +93,8 @@ pub struct TelegramMessage {
     pub document: Option<TelegramDocument>,
     #[serde(default)]
     pub photo: Vec<TelegramPhotoSize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_bot_created: Option<ManagedBotCreated>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -101,6 +114,34 @@ pub struct TelegramUpdate {
     pub message: Option<TelegramMessage>,
     #[serde(default)]
     pub callback_query: Option<TelegramCallbackQuery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_bot: Option<ManagedBotUpdated>,
+}
+
+/// Telegram Bot API 9.6 criteria for requesting creation of a managed bot via a reply keyboard button.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyboardButtonRequestManagedBot {
+    pub request_id: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_username: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyboardButton {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_managed_bot: Option<KeyboardButtonRequestManagedBot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyKeyboardMarkup {
+    pub keyboard: Vec<Vec<KeyboardButton>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resize_keyboard: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_time_keyboard: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

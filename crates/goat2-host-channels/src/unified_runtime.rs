@@ -935,8 +935,27 @@ fn spawn_telegram_byob_worker(
                     d_p.telegram_poll_timeout_secs,
                     rx_p.clone(),
                     |upd| {
-                        let (d, s, c) = (d_p.clone(), sink.clone(), c_p.clone());
+                        let (d, s, c, tok) =
+                            (d_p.clone(), sink.clone(), c_p.clone(), token.clone());
                         async move {
+                            let managed_bot_id =
+                                upd.managed_bot.as_ref().map(|m| m.bot.id).or_else(|| {
+                                    upd.message
+                                        .as_ref()
+                                        .and_then(|m| m.managed_bot_created.as_ref())
+                                        .map(|created| created.bot.id)
+                                });
+                            if let Some(bot_id) = managed_bot_id {
+                                let _ = d
+                                    .telegram
+                                    .provision_managed_bot(
+                                        &tok,
+                                        bot_id,
+                                        Some(format!("telegram-managed-bot-{bot_id}")),
+                                    )
+                                    .await;
+                                return Ok::<(), String>(());
+                            }
                             if let Some(ev) =
                                 telegram_update_to_event(&c, &d.holder_id, lease_seq, upd)
                             {
@@ -1304,11 +1323,12 @@ fn resolve_runtime_creds(
 struct RuntimeBridgeHandler {
     deps: RuntimeDeps,
     sink: Arc<dyn UnifiedChannelInboundSink>,
+    jwt: Arc<dyn BridgeJwtProvider>,
 }
 #[async_trait]
 impl BridgeInboundHandler for RuntimeBridgeHandler {
     async fn handle_frame(&self, frame: BridgeInboundFrame) -> Result<(), String> {
-        handle_bridge_frame(&self.deps, &self.sink, frame).await
+        handle_bridge_frame(&self.deps, &self.sink, &self.jwt, frame).await
     }
 }
 fn spawn_bridge_ws_worker(
@@ -1324,6 +1344,7 @@ fn spawn_bridge_ws_worker(
     let handler: Arc<dyn BridgeInboundHandler> = Arc::new(RuntimeBridgeHandler {
         deps: deps.clone(),
         sink,
+        jwt: jwt.clone(),
     });
     let (runner, _) = BridgeWsRunner::new(deps.bridge_http.config().clone(), node_id, jwt, handler);
     let h_ws = tokio::spawn(async move {
@@ -1381,6 +1402,7 @@ fn extract_discord_frame_attachments(v: &Value) -> Vec<ChannelAttachmentRef> {
 async fn handle_bridge_frame(
     deps: &RuntimeDeps,
     sink: &Arc<dyn UnifiedChannelInboundSink>,
+    jwt_provider: &Arc<dyn BridgeJwtProvider>,
     frame: BridgeInboundFrame,
 ) -> Result<(), String> {
     match frame {
@@ -1468,6 +1490,49 @@ async fn handle_bridge_frame(
                 .or_else(|| id_str(&v, "chatId"))
                 .or_else(|| id_str(&v, "channelId"))
                 .unwrap_or_default();
+            if v.get("kind").and_then(Value::as_str) == Some("managed_bot_created") {
+                if let Some(managed_bot_id) = id_str(&v, "managedBotId")
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .filter(|id| *id > 0)
+                    && let Some(jwt) = jwt_provider.current_jwt().await
+                    && let Ok(resp) = deps
+                        .bridge_http
+                        .send_managed_outbound(
+                            &jwt,
+                            &deps.holder_id,
+                            ChannelPlatform::Telegram,
+                            serde_json::json!({
+                                "chatId": chat_id,
+                                "method": "getManagedBotToken",
+                                "payload": { "user_id": managed_bot_id },
+                            }),
+                        )
+                        .await
+                    && let Some(bot_token) = jstr(&resp, "botToken")
+                {
+                    let _ = deps
+                        .telegram
+                        .configure_byob(crate::telegram::TelegramConfigureByobRequest {
+                            connection_id: Some(format!("telegram-managed-bot-{managed_bot_id}")),
+                            enabled: true,
+                            auth_mode: None,
+                            unlinked_runtime_mode_ceiling: None,
+                            channel_scope: None,
+                            allowed_scope_ids: None,
+                            bot_bindings: None,
+                            credentials: Some(goat2_contracts::ChannelCredentialsInput {
+                                app_token: None,
+                                bot_token: Some(goat2_contracts::SecretPlaintext::new(bot_token)),
+                                signing_secret: None,
+                                user_token: None,
+                                public_key: None,
+                                clear_credentials: false,
+                            }),
+                        })
+                        .await;
+                }
+                return Ok(());
+            }
             let Some(cid) = resolve_managed_telegram_cid(deps, jstr(&v, "connectionId"), &chat_id)
             else {
                 return Ok(());

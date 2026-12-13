@@ -32,7 +32,7 @@ pub const DEFAULT_TELEGRAM_API_BASE_URL: &str = "https://api.telegram.org";
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_POLLING_TIMEOUT_SECS: u32 = 30;
-const ALLOWED_UPDATES: &[&str] = &["message", "callback_query"];
+const ALLOWED_UPDATES: &[&str] = &["message", "callback_query", "managed_bot"];
 
 fn default_none<T>() -> Option<T> {
     None
@@ -125,6 +125,69 @@ impl TelegramBotApiClient {
             .await
             .map_err(|e| network_err(e, token))?;
         parse_api_response(resp, token).await
+    }
+
+    /// Sends a Bot API 9.6 `KeyboardButtonRequestManagedBot` reply keyboard prompting the user
+    /// to create a dedicated managed bot directly inside Telegram.
+    pub async fn send_managed_bot_request(
+        &self,
+        manager_bot_token: &str,
+        chat_id: i64,
+        text: &str,
+        button_text: &str,
+        request: &KeyboardButtonRequestManagedBot,
+    ) -> SendMessageOutcome {
+        let token = match validate_non_empty_token(manager_bot_token) {
+            Ok(t) => t,
+            Err(e) => return perm_400(e),
+        };
+        let markup = ReplyKeyboardMarkup {
+            keyboard: vec![vec![KeyboardButton {
+                text: button_text.to_owned(),
+                request_managed_bot: Some(request.clone()),
+            }]],
+            resize_keyboard: Some(true),
+            one_time_keyboard: Some(true),
+        };
+        let payload = json!({
+            "chat_id": chat_id,
+            "text": text,
+            "reply_markup": markup,
+        });
+        self.post_mutating_message(token, "sendMessage", &payload)
+            .await
+    }
+
+    /// Calls Bot API 9.6 `getManagedBotToken` using the manager bot token to retrieve the
+    /// newly provisioned managed bot's token. Redacts secrets on every error path.
+    pub async fn get_managed_bot_token(
+        &self,
+        manager_bot_token: &str,
+        user_id: i64,
+    ) -> Result<String, TelegramApiError> {
+        let token = validate_non_empty_token(manager_bot_token)?;
+        if user_id <= 0 {
+            return Err(TelegramApiError::InvalidRequest(
+                "managed bot user_id must be positive".into(),
+            ));
+        }
+        let resp = self
+            .client
+            .post(self.endpoint(token, "getManagedBotToken"))
+            .timeout(self.request_timeout)
+            .json(&json!({ "user_id": user_id }))
+            .send()
+            .await
+            .map_err(|e| network_err(e, token))?;
+        let managed_token: String = parse_api_response(resp, token).await?;
+        let trimmed = managed_token.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err(TelegramApiError::Api {
+                status_code: 502,
+                description: "getManagedBotToken returned an empty token".into(),
+            });
+        }
+        Ok(trimmed)
     }
 
     /// Calls `deleteWebhook` automatically before entering BYOB `getUpdates` long-polling mode.
