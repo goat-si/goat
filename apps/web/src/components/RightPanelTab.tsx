@@ -48,6 +48,7 @@ import { type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import type { RightPanelSurface } from "~/rightPanelStore";
 import { cn } from "~/lib/utils";
+import { composePrewarmProps, type PrewarmElementHandlers } from "~/lib/perceivedPerfPrewarm";
 import { usePerceivedPerfPrewarm } from "~/hooks/usePerceivedPerfPrewarm";
 import { AndroidIcon, AppleIcon } from "~/components/Icons";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
@@ -506,27 +507,10 @@ export function RightPanelTab(
       onMouseUp={preventTabMiddleButtonDefault}
       onAuxClick={(event) => onAuxClick(event, surface)}
       onContextMenu={(event) => onContextMenu(event, surface)}
-      {...listeners}
-      onPointerEnter={(event) => {
-        (listeners as { readonly onPointerEnter?: (e: typeof event) => void } | undefined)?.onPointerEnter?.(event);
-        prewarm.onPointerEnter(event);
-      }}
-      onPointerLeave={(event) => {
-        (listeners as { readonly onPointerLeave?: (e: typeof event) => void } | undefined)?.onPointerLeave?.(event);
-        prewarm.onPointerLeave(event);
-      }}
-      onPointerDown={(event) => {
-        (listeners as { readonly onPointerDown?: (e: typeof event) => void } | undefined)?.onPointerDown?.(event);
-        prewarm.onPointerDown();
-      }}
-      onFocus={(event) => {
-        (listeners as { readonly onFocus?: (e: typeof event) => void } | undefined)?.onFocus?.(event);
-        prewarm.onFocus(event);
-      }}
-      onBlur={(event) => {
-        (listeners as { readonly onBlur?: (e: typeof event) => void } | undefined)?.onBlur?.(event);
-        prewarm.onBlur();
-      }}
+      {...(composePrewarmProps(
+        listeners as Record<string, unknown> | undefined,
+        prewarm as unknown as PrewarmElementHandlers,
+      ) as Record<string, unknown>)}
       className={cn(
         "cursor-pointer group/tab flex h-8 shrink-0 select-none items-center rounded-(--control-radius) text-sm transition-colors",
         narrow ? "gap-1 px-1.5" : "gap-1.5 pr-2.5 pl-1.5",

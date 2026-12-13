@@ -144,27 +144,30 @@ export function createMainMessagePortRpc<E extends MainRpcHandshakeEvent = MainR
     }
   };
 
+  const makeRpcError = (code: string, text: string): RpcResponseMessage => ({
+    v: RPC_PROTOCOL_VERSION,
+    kind: "res",
+    id: 0,
+    ok: false,
+    error: { code, message: text },
+  });
+
+  const postError = (session: PortSession, id: number, code: string, text: string): void => {
+    const base = makeRpcError(code, text);
+    if (!base.ok) {
+      postResponse(session, { v: RPC_PROTOCOL_VERSION, kind: "res", id, ok: false, error: base.error });
+    }
+  };
+
   const dispatchRequest = (session: PortSession, raw: unknown): void => {
     if (session.closed || !isRpcRequestMessage(raw)) return;
     const handler = handlers.get(raw.method);
     if (!handler) {
-      postResponse(session, {
-        v: RPC_PROTOCOL_VERSION,
-        kind: "res",
-        id: raw.id,
-        ok: false,
-        error: { code: "method_not_found", message: `method_not_found: ${raw.method}` },
-      });
+      postError(session, raw.id, "method_not_found", `method_not_found: ${raw.method}`);
       return;
     }
     if (session.inFlight >= maxInFlight) {
-      postResponse(session, {
-        v: RPC_PROTOCOL_VERSION,
-        kind: "res",
-        id: raw.id,
-        ok: false,
-        error: { code: "too_many_requests", message: "too_many_requests: in-flight RPC limit reached" },
-      });
+      postError(session, raw.id, "too_many_requests", "too_many_requests: in-flight RPC limit reached");
       return;
     }
     session.inFlight += 1;
@@ -178,14 +181,8 @@ export function createMainMessagePortRpc<E extends MainRpcHandshakeEvent = MainR
         (error: unknown) => {
           session.inFlight = Math.max(0, session.inFlight - 1);
           const code = error instanceof RpcMethodError ? error.code : "internal_error";
-          const message = error instanceof RpcMethodError ? error.message : "RPC handler failed";
-          postResponse(session, {
-            v: RPC_PROTOCOL_VERSION,
-            kind: "res",
-            id: raw.id,
-            ok: false,
-            error: { code, message },
-          });
+          const text = error instanceof RpcMethodError ? error.message : "RPC handler failed";
+          postError(session, raw.id, code, text);
         },
       );
   };

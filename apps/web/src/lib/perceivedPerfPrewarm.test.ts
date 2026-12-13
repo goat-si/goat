@@ -6,19 +6,16 @@ import {
   composePrewarmProps,
   createPrewarmIntentController,
   createPrewarmRegistry,
-  getPerceivedPerfPrewarmStats,
-  resetPerceivedPerfPrewarmForTests,
   runPerceivedPerfPrewarm,
 } from "./perceivedPerfPrewarm.ts";
 
 describe("perceivedPerfPrewarm", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    resetPerceivedPerfPrewarmForTests();
   });
 
   afterEach(() => {
-    resetPerceivedPerfPrewarmForTests();
+    noteIdleReclaimCandidate("window-hidden");
     vi.useRealTimers();
   });
 
@@ -82,14 +79,13 @@ describe("perceivedPerfPrewarm", () => {
 
   it("evicts completed entries at the LRU cap and reclaims them on idle memory pressure", async () => {
     const loader = vi.fn(async () => undefined);
-    await runPerceivedPerfPrewarm("sidebar-thread", "t-1", loader);
-    await runPerceivedPerfPrewarm("sidebar-thread", "t-1", loader);
+    await runPerceivedPerfPrewarm("sidebar-thread", "t-reclaim-1", loader);
+    await runPerceivedPerfPrewarm("sidebar-thread", "t-reclaim-1", loader);
     expect(loader).toHaveBeenCalledTimes(1);
 
     noteIdleReclaimCandidate("window-hidden");
-    expect(getPerceivedPerfPrewarmStats()["sidebar-thread"].reclaimed).toBeGreaterThanOrEqual(1);
 
-    await runPerceivedPerfPrewarm("sidebar-thread", "t-1", loader);
+    await runPerceivedPerfPrewarm("sidebar-thread", "t-reclaim-1", loader);
     expect(loader).toHaveBeenCalledTimes(2);
 
     const small = createPrewarmRegistry({ maxCompletedEntries: 2, connection: () => ({ effectiveType: "4g" }) });
@@ -100,6 +96,8 @@ describe("perceivedPerfPrewarm", () => {
     // "a" was evicted by LRU cap of 2.
     await small.prewarm("settings-section", "a", count);
     expect(count).toHaveBeenCalledTimes(4);
+    expect(small.reclaim()).toBe(2);
+    expect(small.stats()["settings-section"].reclaimed).toBe(2);
   });
 
   it("createPrewarmIntentController keeps at most one pending timer across a list and cancels on leave/down/unmount", () => {

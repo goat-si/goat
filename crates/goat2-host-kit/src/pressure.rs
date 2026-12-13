@@ -879,6 +879,10 @@ pub trait Sampler: Send + Sync + std::fmt::Debug {
 
 /// The two v1 pressure states (every signal but the disk, and the disk alone) and the time of
 /// the last reading.
+use crate::low_memory_watchdog::{
+    WatchdogConfig, WatchdogHook, WatchdogState, WatchdogStatus, WatchdogTrigger,
+};
+
 #[derive(Debug)]
 pub struct Monitor {
     settings: Settings,
@@ -892,6 +896,8 @@ struct MonitorState {
     disks: BTreeMap<PathBuf, DiskState>,
     last_resources: Option<SystemTime>,
     created: SystemTime,
+    watchdog: WatchdogState,
+    watchdog_hook: Option<WatchdogHook>,
 }
 
 #[derive(Debug)]
@@ -915,6 +921,14 @@ impl DiskState {
 
 impl Monitor {
     pub fn new(settings: Settings, now: SystemTime) -> Self {
+        Self::new_with_watchdog(settings, now, WatchdogConfig::from_env())
+    }
+
+    pub fn new_with_watchdog(
+        settings: Settings,
+        now: SystemTime,
+        watchdog: WatchdogConfig,
+    ) -> Self {
         Self {
             settings,
             inner: Mutex::new(MonitorState {
@@ -923,27 +937,75 @@ impl Monitor {
                 disks: BTreeMap::new(),
                 last_resources: None,
                 created: now,
+                watchdog: WatchdogState::new(watchdog),
+                watchdog_hook: None,
             }),
         }
     }
 
+    /// Install an optional hook executed strictly after releasing `Monitor`'s mutex when the
+    /// H-23 low-memory watchdog triggers.
+    pub fn set_watchdog_hook(&self, hook: WatchdogHook) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .watchdog_hook = Some(hook);
+    }
+
+    pub fn watchdog_status(&self) -> WatchdogStatus {
+        self.inner
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .watchdog
+            .status()
+    }
+
     /// Feed one sample; the interval is how often samples are meant to come.
     pub fn feed(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
-        let mut st = self.inner.lock().expect("pressure");
-        self.step_resources(&mut st, sample, interval, now);
-        self.step_disk(
-            st.legacy_disk.get_or_insert_with(|| DiskState::new(now)),
-            sample,
-            interval,
-            now,
-        );
-        self.snapshot_of(&st)
+        let (snap, trigger, hook) = {
+            let mut st = self.inner.lock().expect("pressure");
+            let trigger = self.step_resources(&mut st, sample, interval, now);
+            self.step_disk(
+                st.legacy_disk.get_or_insert_with(|| DiskState::new(now)),
+                sample,
+                interval,
+                now,
+            );
+            let hook = trigger.as_ref().and_then(|_| st.watchdog_hook.clone());
+            (self.snapshot_of(&st), trigger, hook)
+        };
+        if let Some(trigger) = trigger {
+            Self::run_watchdog_reclaim(&trigger, hook.as_ref());
+        }
+        snap
     }
 
     pub fn feed_resources(&self, sample: &Sample, interval: Duration, now: SystemTime) -> Snapshot {
-        let mut st = self.inner.lock().expect("pressure");
-        self.step_resources(&mut st, sample, interval, now);
-        self.snapshot_of(&st)
+        let (snap, trigger, hook) = {
+            let mut st = self.inner.lock().expect("pressure");
+            let trigger = self.step_resources(&mut st, sample, interval, now);
+            let hook = trigger.as_ref().and_then(|_| st.watchdog_hook.clone());
+            (self.snapshot_of(&st), trigger, hook)
+        };
+        if let Some(trigger) = trigger {
+            Self::run_watchdog_reclaim(&trigger, hook.as_ref());
+        }
+        snap
+    }
+
+    fn run_watchdog_reclaim(trigger: &WatchdogTrigger, hook: Option<&WatchdogHook>) {
+        crate::heap::release_free_heap();
+        tracing::warn!(
+            severity = ?trigger.severity,
+            reason = trigger.reason,
+            trigger_count = trigger.trigger_count,
+            memory_free_ratio = trigger.memory_free_ratio,
+            memory_available_bytes = trigger.memory_available_bytes,
+            "H-23 low-memory watchdog triggered; released free heap"
+        );
+        if let Some(hook) = hook {
+            hook.invoke(trigger);
+        }
     }
 
     pub fn feed_disk_at(
@@ -990,7 +1052,7 @@ impl Monitor {
         sample: &Sample,
         interval: Duration,
         now: SystemTime,
-    ) {
+    ) -> Option<WatchdogTrigger> {
         if stale(st.last_resources, interval, now) {
             st.non_disk.restart_evidence();
         } else if missed_hard_sample(
@@ -1003,6 +1065,7 @@ impl Monitor {
         }
         st.last_resources = Some(now);
         st.non_disk.step(&sample.non_disk(), &self.settings, now);
+        st.watchdog.evaluate(sample, now)
     }
 
     fn step_disk(&self, st: &mut DiskState, sample: &Sample, interval: Duration, now: SystemTime) {

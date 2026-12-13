@@ -629,7 +629,7 @@ export function SettingsNav({
           </div>
         )
       ) : (
-        <div ref={sectionPrewarm.containerRef} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+        <div {...sectionPrewarm.containerProps} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
           {groups.map((g, groupIndex) => (
             <div key={g.label} role="group" aria-label={g.displayLabel} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
               <div

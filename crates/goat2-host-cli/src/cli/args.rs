@@ -22,6 +22,7 @@ mod provider;
 mod repl;
 mod service;
 mod slot;
+mod thread;
 
 use access::*;
 use connect::*;
@@ -31,6 +32,8 @@ use provider::*;
 use repl::*;
 use service::*;
 use slot::*;
+pub use thread::ThreadWaitArgs;
+use thread::*;
 /// Top-level usage text printed for `-h` / `--help`.
 pub const HELP_TEXT: &str = "\
 Usage: goat2 [GLOBAL OPTIONS] <COMMAND>
@@ -109,6 +112,8 @@ Commands:
   repl --file <path> [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl - [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl guide
+  wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
+  thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   slot run [--slot <name>] [--dir <path>] [--max-slots <n>] [--timeout-secs <n>] [--wait-secs <n>] [--env KEY=VAL]... -- <command> [args...]";
 
 /// Arguments for `goat2 slot run`.
@@ -428,6 +433,7 @@ pub enum CliCommand {
     Channel(ChannelCommand),
     Auth(AuthCommand),
     Repl(ReplCommand),
+    ThreadWait(ThreadWaitArgs),
     Doctor(DoctorCommand),
     Import(ImportCommand),
 }
@@ -627,6 +633,8 @@ fn parse_command(
         "schedule" | "schedules" => parse_schedule(tail, json),
         "ssh" => parse_ssh(tail, json),
         "channel" | "channels" => parse_channel(tail, json),
+        "wait" => parse_wait(tail, json),
+        "thread" | "threads" => parse_thread(tail, json),
         "doctor" => parse_doctor(tail, json),
         "import" | "migrate" => parse_import(tail, json),
         other if other.starts_with('-') => Err(ParseError::new(

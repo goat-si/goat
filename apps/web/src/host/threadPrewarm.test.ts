@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { noteIdleReclaimCandidate } from "../lib/idleMemoryReclaim.ts";
-import { resetPerceivedPerfPrewarmForTests } from "../lib/perceivedPerfPrewarm.ts";
-import { prewarmSidebarThread, resetThreadPrewarmForTests } from "./threadPrewarm.ts";
+import { prewarmSidebarThread } from "./threadPrewarm.ts";
 import type { HostClient } from "./client.ts";
 
 interface FakeClient {
@@ -53,13 +52,11 @@ function createFakeClient(initialCaughtUp: readonly string[] = []): FakeClient {
 describe("prewarmSidebarThread", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    resetThreadPrewarmForTests();
-    resetPerceivedPerfPrewarmForTests();
+    noteIdleReclaimCandidate("window-hidden");
   });
 
   afterEach(() => {
-    resetThreadPrewarmForTests();
-    resetPerceivedPerfPrewarmForTests();
+    noteIdleReclaimCandidate("window-hidden");
     vi.useRealTimers();
   });
 

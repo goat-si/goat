@@ -2,8 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useFoldedTurnPrewarm, usePerceivedPerfPrewarm, usePerceivedPerfPrewarmList } from "./usePerceivedPerfPrewarm.ts";
-import { resetPerceivedPerfPrewarmForTests } from "~/lib/perceivedPerfPrewarm";
+import { usePerceivedPerfPrewarm, usePerceivedPerfPrewarmList } from "./usePerceivedPerfPrewarm.ts";
+import { noteIdleReclaimCandidate } from "~/lib/idleMemoryReclaim";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -31,7 +31,7 @@ function SingleHookHarness({
 function ListHookHarness({ onPrewarm }: { readonly onPrewarm: (key: string) => void }) {
   const list = usePerceivedPerfPrewarmList("settings-section", onPrewarm, { delayMs: 90 });
   return (
-    <div ref={list.containerRef}>
+    <div {...list.containerProps}>
       <button type="button" data-testid="general" {...list.propsFor("/settings/general", false)}>
         General
       </button>
@@ -43,7 +43,11 @@ function ListHookHarness({ onPrewarm }: { readonly onPrewarm: (key: string) => v
 }
 
 function FoldedTurnHarness({ onExpand }: { readonly onExpand: (runId: string) => void }) {
-  const prewarm = useFoldedTurnPrewarm("run-42", onExpand, true);
+  const prewarm = usePerceivedPerfPrewarm({
+    hook: "folded-turn",
+    key: "run-42",
+    prewarm: () => onExpand("run-42"),
+  });
   return (
     <button type="button" data-testid="folded" {...prewarm}>
       Expand
@@ -63,7 +67,7 @@ describe("usePerceivedPerfPrewarm", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    resetPerceivedPerfPrewarmForTests();
+    noteIdleReclaimCandidate("window-hidden");
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -74,7 +78,7 @@ describe("usePerceivedPerfPrewarm", () => {
       root.unmount();
     });
     container.remove();
-    resetPerceivedPerfPrewarmForTests();
+    noteIdleReclaimCandidate("window-hidden");
     vi.useRealTimers();
   });
 

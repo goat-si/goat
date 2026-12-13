@@ -263,24 +263,16 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
   return (
     <P.Sidebar>
       {/* display: contents keeps the Paper sidebar's column layout and resizing; the font reaches every child. */}
-      <div ref={botPrewarm.containerRef} data-bot-sidebar="" className="bh-font" style={{ display: "contents" }}>
+      <div {...botPrewarm.containerProps} data-bot-sidebar="" className="bh-font" style={{ display: "contents" }}>
       <div className="bh-header-row" data-bot-sidebar-header="">
-        <div className="bh-header-search">
+        <div className="bh-header-search" {...palettePrewarm}>
           <span className="bh-header-search-icon"><SearchChromeIcon size={14} /></span>
           <input
-            ref={(node) => {
-              searchInputRef.current = node;
-              return palettePrewarm.ref(node);
-            }}
+            ref={searchInputRef}
             type="search"
             className="bh-header-search-input"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            onPointerEnter={palettePrewarm.onPointerEnter}
-            onPointerLeave={palettePrewarm.onPointerLeave}
-            onPointerDown={palettePrewarm.onPointerDown}
-            onFocus={palettePrewarm.onFocus}
-            onBlur={palettePrewarm.onBlur}
             onKeyDown={(e) => {
               if (isImeComposingEvent(e)) return;
               if (e.key === "Escape" && searchQuery.length > 0) {
@@ -316,17 +308,12 @@ export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalett
         </div>
         <HintTooltip label={copy.newBotLabel}>
           <button
-            ref={newBotPrewarm.ref}
             type="button"
             className="bh-header-icon-btn"
             data-new-bot-button=""
             aria-label={copy.newBotLabel}
-            onPointerEnter={newBotPrewarm.onPointerEnter}
-            onPointerLeave={newBotPrewarm.onPointerLeave}
-            onPointerDown={newBotPrewarm.onPointerDown}
-            onFocus={newBotPrewarm.onFocus}
-            onBlur={newBotPrewarm.onBlur}
             onClick={onNewBot}
+            {...newBotPrewarm}
           >
             <ComposeBotIcon size={15} />
           </button>

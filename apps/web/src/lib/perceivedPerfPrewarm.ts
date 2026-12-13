@@ -181,16 +181,6 @@ export function runPerceivedPerfPrewarm(
   return defaultRegistry.prewarm(hook, key, task);
 }
 
-/** Snapshot of per-hook prewarm counters for diagnostics and tests. */
-export function getPerceivedPerfPrewarmStats(): PerceivedPerfPrewarmStats {
-  return defaultRegistry.stats();
-}
-
-/** Reset default registry caches and counters (tests only). */
-export function resetPerceivedPerfPrewarmForTests(): void {
-  defaultRegistry.reset();
-}
-
 /** Keyboard focus only: a click focuses its control too, and that click loads by itself. */
 export function isPrewarmFocusVisible(element: Element): boolean {
   try {
@@ -217,7 +207,7 @@ export interface PrewarmElementHandlers {
 }
 
 export interface PrewarmIntentController {
-  readonly containerRef: (node: Element | null) => () => void;
+  readonly attachContainer: (node: Element | null) => () => void;
   readonly cancel: () => void;
   readonly propsFor: (key: string, enabled?: boolean) => PrewarmRequiredHandlers;
 }
@@ -271,7 +261,7 @@ export function createPrewarmIntentController(
   });
 
   return {
-    containerRef: () => cancel,
+    attachContainer: () => cancel,
     cancel,
     propsFor,
   };

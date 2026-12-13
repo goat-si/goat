@@ -83,8 +83,3 @@ export function prewarmSidebarThread(client: HostClient | null | undefined, thre
     });
   }).catch(() => undefined);
 }
-
-/** Test-only cleanup for any active speculative thread watch. */
-export function resetThreadPrewarmForTests(): void {
-  cancelActiveSpeculativeWatch();
-}

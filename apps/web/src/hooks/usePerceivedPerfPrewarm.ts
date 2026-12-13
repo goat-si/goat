@@ -69,25 +69,11 @@ export function usePerceivedPerfPrewarmList<K extends string = string>(
   const [controller] = useState(() =>
     createPrewarmIntentController(hook, stablePrewarm, { delayMs: options?.delayMs }),
   );
+  const attachContainer = controller.attachContainer;
+  const propsFor = (key: K, enabled = true) => controller.propsFor(key, enabled && onPrewarm !== undefined);
   return {
-    containerRef: controller.containerRef,
+    containerProps: { ref: attachContainer },
     cancel: controller.cancel,
-    propsFor: (key: K, enabled = true) => controller.propsFor(key, enabled && onPrewarm !== undefined),
+    propsFor,
   };
-}
-
-/** Hook 1 (folded-turn): hover/focus prewarm for a folded turn expand control. */
-export function useFoldedTurnPrewarm(
-  runId: string,
-  onExpandFoldedTurn: ((runId: string) => void) | undefined,
-  enabled: boolean,
-): PerceivedPerfPrewarmControlProps {
-  return usePerceivedPerfPrewarm({
-    hook: "folded-turn",
-    key: runId,
-    prewarm: () => {
-      onExpandFoldedTurn?.(runId);
-    },
-    enabled: enabled && onExpandFoldedTurn !== undefined,
-  });
 }

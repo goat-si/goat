@@ -19,7 +19,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { useLatestRef } from "../lib/useLatest.ts";
+import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 import { createHoverIntent } from "../lib/hoverPrefetch.ts";
 import { isPrewarmFocusVisible, PERCEIVED_PERF_HOOK_DELAY_MS } from "../lib/perceivedPerfPrewarm.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
@@ -97,9 +97,11 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
   const cardRef = useRef<HTMLDivElement | null>(null);
   const pointerDownInsideRef = useRef(false);
   const [anchorRect, setAnchorRect] = useState<HoverAnchorRect | null>(null);
-  const onPrewarmRef = useLatestRef(onPrewarm);
+  const runPrewarm = useStableCallback(() => {
+    onPrewarm?.();
+  });
   const [prewarmIntent] = useState(() =>
-    createHoverIntent(() => onPrewarmRef.current?.(), { delayMs: PERCEIVED_PERF_HOOK_DELAY_MS["sidebar-thread"] }),
+    createHoverIntent(runPrewarm, { delayMs: PERCEIVED_PERF_HOOK_DELAY_MS["sidebar-thread"] }),
   );
   const prewarmEnabled = !isActive && !dragging && onPrewarm !== undefined;
 

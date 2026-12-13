@@ -343,14 +343,7 @@ export function ThreadSidebarHeader(props: {
     // v1 renders the header inside its SidebarProvider (its icon buttons are SidebarMenuButtons); GOAT 2's frame owns the
     // sidebar's open state, so this provider only answers those buttons. Stacked and full width as in v1's SidebarGroup.
     <SidebarProvider className="min-h-0 flex-col">
-      <div
-        ref={palettePrewarm.ref}
-        onPointerEnter={palettePrewarm.onPointerEnter}
-        onPointerLeave={palettePrewarm.onPointerLeave}
-        onPointerDown={palettePrewarm.onPointerDown}
-        onFocus={palettePrewarm.onFocus}
-        onBlur={palettePrewarm.onBlur}
-      >
+      <div {...palettePrewarm}>
         <SidebarThreadHeader
         hasProjects={unavailable !== null || groups.length > 0}
         projectScope={projectScope}
