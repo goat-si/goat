@@ -15,6 +15,7 @@ import {
 } from "../projects/styles.tsx";
 import type { RoutinesCopy } from "./copy.ts";
 import { CREATABLE_SCHEDULE_TYPES, loadRoutinesGlobalSettings } from "./globalSettings.ts";
+import type { RoutineStarterTemplate } from "./starterTemplates.ts";
 import {
   allowedNotificationPolicies,
   getWeekdayLabels,
@@ -63,11 +64,13 @@ export interface RoutineCreatePanelProps {
   readonly bots?: readonly RoutineBotOption[];
   /** The bot chat the form starts bound to (opened from that bot's Home); no bot when omitted. */
   readonly initialBotThreadId?: string | null;
+  /** Optional empty-state starter template that pre-fills the form fields on mount. */
+  readonly initialTemplate?: RoutineStarterTemplate | null;
   readonly onSubmit: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly onCancel: () => void;
 }
 
-export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId = null, onSubmit, onCancel }: RoutineCreatePanelProps) {
+export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId = null, initialTemplate = null, onSubmit, onCancel }: RoutineCreatePanelProps) {
   const imeForm = useImeSafeFormProps();
   const idPrefix = useId();
   const titleId = `${idPrefix}-title`;
@@ -80,19 +83,23 @@ export function RoutineCreatePanel({ locale, copy, bots = [], initialBotThreadId
 
   const [initialDefaults] = useState(() => loadRoutinesGlobalSettings());
   const [botThreadId, setBotThreadId] = useState<string | null>(initialBotThreadId);
-  const [title, setTitle] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const [title, setTitle] = useState(initialTemplate?.title ?? "");
+  const [prompt, setPrompt] = useState(initialTemplate?.prompt ?? "");
   const [scheduleType, setScheduleType] = useState<RoutineScheduleType>(
-    initialDefaults.defaultScheduleType,
+    initialTemplate?.scheduleType ?? initialDefaults.defaultScheduleType,
   );
   const [intervalMinutes, setIntervalMinutes] = useState(
     String(initialDefaults.defaultIntervalMinutes),
   );
-  const [timeOfDay, setTimeOfDay] = useState(initialDefaults.defaultTimeOfDay);
-  const [weekdays, setWeekdays] = useState<readonly number[]>([]);
+  const [timeOfDay, setTimeOfDay] = useState(
+    initialTemplate?.timeOfDay ?? initialDefaults.defaultTimeOfDay,
+  );
+  const [weekdays, setWeekdays] = useState<readonly number[]>(
+    () => (initialTemplate ? [...initialTemplate.weekdays] : []),
+  );
   const [webhookHeader, setWebhookHeader] = useState("");
   const [notificationPolicy, setNotificationPolicy] = useState<RoutineNotificationPolicy>(
-    () => policyFor(initialDefaults.defaultNotificationPolicy, initialBotThreadId),
+    () => policyFor(initialTemplate?.notificationPolicy ?? initialDefaults.defaultNotificationPolicy, initialBotThreadId),
   );
   const botChoices = routineBotChoices(bots, botThreadId, { none: copy.botNone, otherThread: copy.botOtherThread });
   const chooseBot = (value: string) => {

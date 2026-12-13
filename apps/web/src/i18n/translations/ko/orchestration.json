@@ -32,6 +32,7 @@
   "orchestration.section.newWithThread": "새 섹션",
   "orchestration.section.openBoard": "보드 열기",
   "orchestration.section.openBoardFor": "{title} 보드 열기",
+  "orchestration.section.openPrCount": "열린 PR {count}개",
   "orchestration.section.removeFrom": "{title}에서 빼기",
   "orchestration.section.rename": "이름 바꾸기",
   "orchestration.section.untitled": "제목 없는 섹션",

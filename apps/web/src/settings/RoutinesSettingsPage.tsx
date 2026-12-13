@@ -20,6 +20,7 @@ import {
   type RoutinesGlobalSettingsMainProps,
 } from "./routines/RoutinesGlobalSettingsMain.tsx";
 import { RoutineRowCard } from "./routines/RoutineRowCard.tsx";
+import { getRoutineStarterTemplates } from "./routines/starterTemplates.ts";
 import {
   useRoutinesController,
   type RoutinesController,
@@ -199,12 +200,14 @@ function RoutinesSettingsView({
     searchQuery,
     selectedRoutine,
     createOpen,
+    selectedTemplate,
     canCreate,
     statusNotice,
     setStatusFilter,
     setSearchQuery,
     selectRoutine,
     openCreate,
+    openCreateWithTemplate,
     closeCreate,
     toggleCreate,
     clearFilters,
@@ -350,11 +353,12 @@ function RoutinesSettingsView({
 
         {createOpen && canCreate ? (
           <RoutineCreatePanel
-            key={draftBotThreadId ?? ""}
+            key={`${draftBotThreadId ?? ""}:${selectedTemplate?.id ?? ""}`}
             locale={locale}
             copy={copy}
             bots={bots}
             initialBotThreadId={draftBotThreadId}
+            initialTemplate={selectedTemplate}
             onSubmit={handleCreateRoutine}
             onCancel={closeCreate}
           />
@@ -509,19 +513,78 @@ function RoutinesSettingsView({
             ) : null}
 
             {routines.length === 0 ? (
-              <section style={{ ...CARD_STYLE, padding: "24px 20px" }}>
-                <div style={text(15, INK, 600)}>{copy.emptyTitle}</div>
-                <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.emptyBody}</p>
-                {!createOpen ? (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={openCreate}
-                      style={PRIMARY_BUTTON}
+              <section style={{ ...CARD_STYLE, padding: "24px 20px", gap: 16 }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <div style={text(15, INK, 600)}>{copy.emptyTitle}</div>
+                  <p style={{ ...text(13, MUTED), margin: 0, maxWidth: "65ch" }}>{copy.emptyBody}</p>
+                </div>
+                {canCreate && !createOpen ? (
+                  <>
+                    <div>
+                      <button
+                        type="button"
+                        onClick={openCreate}
+                        style={PRIMARY_BUTTON}
+                      >
+                        {copy.createRoutineButton}
+                      </button>
+                    </div>
+                    <div
+                      data-routine-starters=""
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 10,
+                        paddingTop: 14,
+                        borderTop: "1px solid var(--goat2-border, #ECECEC)",
+                      }}
                     >
-                      {copy.createRoutineButton}
-                    </button>
-                  </div>
+                      <div style={text(12, FAINT, 600)}>{copy.starters.heading}</div>
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                          gap: 10,
+                        }}
+                      >
+                        {getRoutineStarterTemplates(copy).map((template) => (
+                          <button
+                            key={template.id}
+                            type="button"
+                            data-routine-starter={template.id}
+                            onClick={() => openCreateWithTemplate(template)}
+                            className="rt-starter-card"
+                          >
+                            <span style={text(13, INK, 600)}>{template.title}</span>
+                            <span style={{ ...text(12, MUTED), lineHeight: "17px" }}>
+                              {template.description}
+                            </span>
+                            <div
+                              style={{
+                                marginTop: "auto",
+                                paddingTop: 8,
+                                display: "flex",
+                                width: "100%",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: 8,
+                              }}
+                            >
+                              <span
+                                style={{
+                                  ...text(11, FAINT, 500),
+                                  fontVariantNumeric: "tabular-nums",
+                                }}
+                              >
+                                {template.scheduleBadge}
+                              </span>
+                              <span style={text(11, INK, 500)}>{copy.starters.useTemplate}</span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
                 ) : null}
               </section>
             ) : visibleRoutines.length === 0 ? (

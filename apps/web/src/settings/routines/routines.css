@@ -16,6 +16,27 @@
   text-decoration: underline;
 }
 
+.rt-starter-card {
+  align-items: flex-start;
+  background-color: var(--goat2-surface-subtle, #FAFAFA);
+  border: 1px solid var(--goat2-border, #ECECEC);
+  border-radius: 10px;
+  box-sizing: border-box;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  text-align: left;
+  transition: background-color 120ms ease, border-color 120ms ease;
+  width: 100%;
+}
+
+.rt-starter-card:hover {
+  background-color: var(--goat2-surface-muted, #F3F3F4);
+  border-color: var(--goat2-border-strong, #D4D4D8);
+}
+
 /* Unified RoutinesSidebar visual grammar matching BotSidebar & ThreadSidebarHeader:
    seamless --surface-shell canvas, zero right border, flat transparent 32px search row,
    30x30 ghost action button, and calm neutral carbon selection bevels. */

@@ -4,6 +4,7 @@ import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import { useWebLocale } from "../../i18n/index.ts";
 import { getRoutinesCopy } from "./copy.ts";
 import { createHostRoutinesStore } from "./hostAdapter.ts";
+import type { RoutineStarterTemplate } from "./starterTemplates.ts";
 import {
   filterRoutines,
   summarizeRoutines,
@@ -46,12 +47,14 @@ export interface RoutinesController {
   readonly selectedRoutineId: string | null;
   readonly selectedRoutine: RoutineEntry | null;
   readonly createOpen: boolean;
+  readonly selectedTemplate: RoutineStarterTemplate | null;
   readonly canCreate: boolean;
   readonly statusNotice: string | null;
   readonly setStatusFilter: (next: RoutineStatusFilter) => void;
   readonly setSearchQuery: (next: string) => void;
   readonly selectRoutine: (id: string | null) => void;
   readonly openCreate: () => void;
+  readonly openCreateWithTemplate: (template: RoutineStarterTemplate) => void;
   readonly closeCreate: () => void;
   readonly toggleCreate: () => void;
   readonly clearFilters: () => void;
@@ -80,29 +83,41 @@ export function useRoutinesController({
   const [searchQuery, setSearchQueryState] = useState("");
   const [selectedRoutineId, setSelectedRoutineId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(draftBotThreadId !== null);
+  const [selectedTemplate, setSelectedTemplate] = useState<RoutineStarterTemplate | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // The draft's bot can resolve after mount (reload restores Routines before bots load): open the form bound to it.
   const [seenDraft, setSeenDraft] = useState(draftBotThreadId);
   if (seenDraft !== draftBotThreadId) {
     setSeenDraft(draftBotThreadId);
-    if (draftBotThreadId !== null) setCreateOpen(true);
+    if (draftBotThreadId !== null) {
+      setSelectedTemplate(null);
+      setCreateOpen(true);
+    }
   }
 
   const closeCreate = () => {
     setCreateOpen(false);
+    setSelectedTemplate(null);
     if (draftBotThreadId !== null) onDraftDone?.();
   };
 
   const openCreate = () => {
     setStatusNotice(null);
+    setSelectedTemplate(null);
+    setCreateOpen(true);
+  };
+
+  const openCreateWithTemplate = (template: RoutineStarterTemplate) => {
+    setStatusNotice(null);
+    setSelectedTemplate(template);
     setCreateOpen(true);
   };
 
   const toggleCreate = () => {
     setStatusNotice(null);
     if (createOpen) closeCreate();
-    else setCreateOpen(true);
+    else openCreate();
   };
 
   const activeStore = store ?? createHostRoutinesStore(hostClient);
@@ -330,12 +345,14 @@ export function useRoutinesController({
     selectedRoutineId: selectedRoutine ? selectedRoutine.id : null,
     selectedRoutine,
     createOpen,
+    selectedTemplate,
     canCreate,
     statusNotice,
     setStatusFilter,
     setSearchQuery,
     selectRoutine,
     openCreate,
+    openCreateWithTemplate,
     closeCreate,
     toggleCreate,
     clearFilters,

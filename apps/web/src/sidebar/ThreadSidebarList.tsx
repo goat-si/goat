@@ -524,7 +524,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const card = cardByKey.get(key);
     if (!card) return;
     openSidebarThreadMenu({
-      card, position, fromSearch, projectGroups, scopeKeys: search.scopeKeys,
+      card, position, fromSearch, isActiveThread: key === selectedKey, projectGroups, scopeKeys: search.scopeKeys,
       setScopeKeys: setThreadSidebarScopeKeys, hostClient, forkingRef,
       threadSections: threadGroups && hostClient ? { groups: threadGroups, port: hostClient } : null,
       onOpenThread: props.onOpenThread,
