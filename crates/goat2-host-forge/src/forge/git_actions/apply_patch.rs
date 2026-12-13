@@ -6,14 +6,46 @@
 //! entry (mode `120000` / `160000`) are refused, and git runs at the repository top level so
 //! repository-relative paths mean what the diff meant.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use goat2_contracts::{GitApplyPatchAction, GitApplyPatchResult};
 
 use super::{
     Git, GitActionError, GitOptions, QUICK_TIMEOUT, ensure_repo_root, map_git_error,
-    non_interactive_env,
+    non_interactive_env, partial_commit,
 };
+
+/// Granularity tier for diff stage / unstage / revert operations (Part 6-02 §2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DiffTier {
+    File,
+    Section,
+    Hunk,
+}
+
+/// One parsed unified diff hunk inside a single-file patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedDiffHunk {
+    pub index: usize,
+    pub old_start: u32,
+    pub old_count: u32,
+    pub new_start: u32,
+    pub new_count: u32,
+    pub header: Option<String>,
+    /// Exact hunk lines (` `, `-`, `+`, and `\ No newline at end of file`), without trailing `\n`.
+    pub body_lines: Vec<String>,
+}
+
+/// Parsed single-file unified diff used to build File / Section / Hunk patches cleanly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedFileDiff {
+    pub path: String,
+    pub header_lines: Vec<String>,
+    pub is_new_file: bool,
+    pub is_deleted_file: bool,
+    pub hunks: Vec<ParsedDiffHunk>,
+}
 
 /// Why a patch was not applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +221,10 @@ fn refusal_message(stderr: &str, root: &Path) -> String {
 }
 
 /// Checks, then applies, `patch` in the repository holding `cwd`.
+///
+/// Index-mutating actions (`Stage`, `Unstage`) execute inside an [`AtomicIndexSession`] over a
+/// private `GIT_INDEX_FILE` copy so any apply failure or locked-file error leaves `.git/index`
+/// and previously staged hunks 100% preserved.
 pub async fn apply_patch(
     git: &Git,
     cwd: &Path,
@@ -200,6 +236,51 @@ pub async fn apply_patch(
         GitActionError::Precondition(_) => ApplyPatchError::NotRepository,
         other => ApplyPatchError::Git(other),
     })?;
+    let mutates_index = matches!(
+        action,
+        GitApplyPatchAction::Stage | GitApplyPatchAction::Unstage
+    );
+    if mutates_index {
+        let session = partial_commit::AtomicIndexSession::prepare(git, &root)
+            .await
+            .map_err(ApplyPatchError::Git)?;
+        for check in [true, false] {
+            let base_args = apply_args(action, check);
+            let args = session.with_config(&base_args);
+            let out = git
+                .run(
+                    if check {
+                        "git_actions.apply_patch.check"
+                    } else {
+                        "git_actions.apply_patch"
+                    },
+                    &root,
+                    &args,
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        env: session.env(),
+                        timeout: Some(QUICK_TIMEOUT),
+                        stdin: Some(patch.to_owned()),
+                        max_stderr: Some(16 * 1024),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|err| ApplyPatchError::Git(session.map_error(err, &files)))?;
+            if !out.success() {
+                if let Some(locked) = session.classify_stderr(&out.stderr, &files) {
+                    return Err(ApplyPatchError::Git(GitActionError::LockedFile(locked)));
+                }
+                return Err(ApplyPatchError::DoesNotApply(refusal_message(
+                    &out.stderr,
+                    &root,
+                )));
+            }
+        }
+        session.publish().await.map_err(ApplyPatchError::Git)?;
+        return Ok(GitApplyPatchResult { action, files });
+    }
+
     for check in [true, false] {
         let args = apply_args(action, check);
         let out = git
@@ -221,8 +302,21 @@ pub async fn apply_patch(
                 },
             )
             .await
-            .map_err(|err| ApplyPatchError::Git(map_git_error(err)))?;
+            .map_err(|err| {
+                if let Some(locked) =
+                    partial_commit::classify_locked_file_error(&err.detail, &files, None)
+                {
+                    ApplyPatchError::Git(GitActionError::LockedFile(locked))
+                } else {
+                    ApplyPatchError::Git(map_git_error(err))
+                }
+            })?;
         if !out.success() {
+            if let Some(locked) =
+                partial_commit::classify_locked_file_error(&out.stderr, &files, None)
+            {
+                return Err(ApplyPatchError::Git(GitActionError::LockedFile(locked)));
+            }
             return Err(ApplyPatchError::DoesNotApply(refusal_message(
                 &out.stderr,
                 &root,
@@ -230,4 +324,382 @@ pub async fn apply_patch(
         }
     }
     Ok(GitApplyPatchResult { action, files })
+}
+
+fn parse_hunk_range(token: &str, prefix: char) -> Result<(u32, u32), ApplyPatchError> {
+    let rest = token
+        .strip_prefix(prefix)
+        .ok_or_else(|| invalid(format!("Malformed hunk header range: {token}")))?;
+    if let Some((start_s, count_s)) = rest.split_once(',') {
+        let start = start_s
+            .parse::<u32>()
+            .map_err(|_| invalid(format!("Invalid hunk line start: {token}")))?;
+        let count = count_s
+            .parse::<u32>()
+            .map_err(|_| invalid(format!("Invalid hunk line count: {token}")))?;
+        Ok((start, count))
+    } else {
+        let start = rest
+            .parse::<u32>()
+            .map_err(|_| invalid(format!("Invalid hunk line start: {token}")))?;
+        Ok((start, 1))
+    }
+}
+
+fn parse_hunk_header(line: &str) -> Result<(u32, u32, u32, u32, Option<String>), ApplyPatchError> {
+    let rest = line
+        .strip_prefix("@@ ")
+        .ok_or_else(|| invalid("Malformed hunk header."))?;
+    let (ranges, trailing) = rest
+        .split_once(" @@")
+        .ok_or_else(|| invalid("Malformed hunk header missing closing @@."))?;
+    let mut parts = ranges.split_whitespace();
+    let old_part = parts
+        .next()
+        .ok_or_else(|| invalid("Missing old range in hunk header."))?;
+    let new_part = parts
+        .next()
+        .ok_or_else(|| invalid("Missing new range in hunk header."))?;
+    if parts.next().is_some() {
+        return Err(invalid("Unexpected extra tokens in hunk header."));
+    }
+    let (old_start, old_count) = parse_hunk_range(old_part, '-')?;
+    let (new_start, new_count) = parse_hunk_range(new_part, '+')?;
+    let ctx = trailing.trim();
+    let header = (!ctx.is_empty()).then(|| ctx.to_owned());
+    Ok((old_start, old_count, new_start, new_count, header))
+}
+
+/// Parses a single-file unified diff into file headers and individual [`ParsedDiffHunk`]s so
+/// callers can slice exact Hunk-tier or Section-tier patches while preserving `\ No newline at
+/// end of file` markers and path-safety invariants.
+pub fn parse_file_diff(patch: &str) -> Result<ParsedFileDiff, ApplyPatchError> {
+    let files = patch_paths(patch)?;
+    if files.len() != 1 {
+        return Err(invalid(
+            "Expected a single-file diff when slicing section or hunk patches.",
+        ));
+    }
+    let path = files[0].clone();
+    let mut header_lines = Vec::new();
+    let mut hunks = Vec::new();
+    let mut is_new_file = false;
+    let mut is_deleted_file = false;
+    let mut current: Option<ParsedDiffHunk> = None;
+    let mut seen_diff_header = false;
+
+    for raw_line in patch.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.starts_with("diff --git ") {
+            if seen_diff_header {
+                return Err(invalid(
+                    "Multi-file patches are not supported for single-file hunk slicing.",
+                ));
+            }
+            seen_diff_header = true;
+        }
+        if line.starts_with("@@ ") {
+            if let Some(prev) = current.take() {
+                hunks.push(prev);
+            }
+            let (old_start, old_count, new_start, new_count, header) = parse_hunk_header(line)?;
+            current = Some(ParsedDiffHunk {
+                index: hunks.len(),
+                old_start,
+                old_count,
+                new_start,
+                new_count,
+                header,
+                body_lines: Vec::new(),
+            });
+            continue;
+        }
+        if let Some(hunk) = current.as_mut() {
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with(' ')
+                || line.starts_with('+')
+                || line.starts_with('-')
+                || line == "\\ No newline at end of file"
+            {
+                hunk.body_lines.push(line.to_owned());
+            } else {
+                return Err(invalid(format!("Unexpected line inside hunk: {line}")));
+            }
+        } else if !line.is_empty() {
+            if line == "--- /dev/null" || line.starts_with("new file mode ") {
+                is_new_file = true;
+            }
+            if line == "+++ /dev/null" || line.starts_with("deleted file mode ") {
+                is_deleted_file = true;
+            }
+            header_lines.push(line.to_owned());
+        }
+    }
+    if let Some(last) = current.take() {
+        hunks.push(last);
+    }
+    if hunks.is_empty() {
+        return Err(invalid("The patch contains no hunks."));
+    }
+    Ok(ParsedFileDiff {
+        path,
+        header_lines,
+        is_new_file,
+        is_deleted_file,
+        hunks,
+    })
+}
+
+/// Builds a standalone unified diff for a selected Section (one or more hunk indices) of `diff`.
+/// Refuses partial slicing on `/dev/null` file create/delete patches (`[P1 #9]`).
+pub fn build_section_patch(
+    diff: &ParsedFileDiff,
+    hunk_indices: &[usize],
+) -> Result<String, ApplyPatchError> {
+    if hunk_indices.is_empty() {
+        return Err(invalid("Select at least one hunk for a section patch."));
+    }
+    let mut selected = BTreeSet::new();
+    for &idx in hunk_indices {
+        if idx >= diff.hunks.len() {
+            return Err(invalid(format!(
+                "Hunk index {idx} is out of range (file has {} hunk(s)).",
+                diff.hunks.len()
+            )));
+        }
+        if !selected.insert(idx) {
+            return Err(invalid(format!("Duplicate hunk index {idx} in section.")));
+        }
+    }
+    if (diff.is_new_file || diff.is_deleted_file) && selected.len() != diff.hunks.len() {
+        return Err(invalid(
+            "Partial hunk selection is not supported for newly created or deleted files.",
+        ));
+    }
+
+    let mut out = String::new();
+    for line in &diff.header_lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    for idx in selected {
+        let hunk = &diff.hunks[idx];
+        out.push_str(&format!(
+            "@@ -{},{} +{},{} @@",
+            hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
+        ));
+        if let Some(header) = &hunk.header {
+            out.push(' ');
+            out.push_str(header);
+        }
+        out.push('\n');
+        for body_line in &hunk.body_lines {
+            out.push_str(body_line);
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+/// Builds a standalone unified diff for a single hunk (`DiffTier::Hunk`).
+pub fn build_hunk_patch(
+    diff: &ParsedFileDiff,
+    hunk_index: usize,
+) -> Result<String, ApplyPatchError> {
+    build_section_patch(diff, &[hunk_index])
+}
+
+/// Tier 3 (Hunk): stage, unstage, revert, or reapply one hunk of a single-file unified diff.
+pub async fn apply_hunk_action(
+    git: &Git,
+    cwd: &Path,
+    file_patch: &str,
+    hunk_index: usize,
+    action: GitApplyPatchAction,
+) -> Result<GitApplyPatchResult, ApplyPatchError> {
+    let parsed = parse_file_diff(file_patch)?;
+    let hunk_patch = build_hunk_patch(&parsed, hunk_index)?;
+    apply_patch(git, cwd, &hunk_patch, action).await
+}
+
+/// Tier 2 (Section): stage, unstage, revert, or reapply a selected section of hunks from a
+/// single-file unified diff.
+pub async fn apply_section_action(
+    git: &Git,
+    cwd: &Path,
+    file_patch: &str,
+    hunk_indices: &[usize],
+    action: GitApplyPatchAction,
+) -> Result<GitApplyPatchResult, ApplyPatchError> {
+    let parsed = parse_file_diff(file_patch)?;
+    let section_patch = build_section_patch(&parsed, hunk_indices)?;
+    apply_patch(git, cwd, &section_patch, action).await
+}
+
+/// Tier 1 (File): atomically stage, unstage, or revert an entire repository-relative file path.
+///
+/// - `Stage`: runs `git add -A --literal-pathspecs -- <path>` inside [`AtomicIndexSession`],
+///   preserving all existing staged hunks on locked-file failures.
+/// - `Unstage`: runs `git reset --quiet HEAD -- <path>` (or `git rm --cached --ignore-unmatch`
+///   on unborn HEAD) inside [`AtomicIndexSession`], preserving other files' staged hunks.
+/// - `Revert`: restores a tracked file from the index (`git checkout -- <path>`) without ever
+///   deleting untracked files, classifying working-tree lock failures cleanly.
+pub async fn apply_file_action(
+    git: &Git,
+    cwd: &Path,
+    path: &str,
+    action: GitApplyPatchAction,
+) -> Result<GitApplyPatchResult, ApplyPatchError> {
+    let safe_path = checked_path(path)?;
+    if matches!(action, GitApplyPatchAction::Reapply) {
+        return Err(invalid(
+            "File-tier reapply requires a unified patch via apply_patch.",
+        ));
+    }
+    let root = ensure_repo_root(git, cwd).await.map_err(|err| match err {
+        GitActionError::Precondition(_) => ApplyPatchError::NotRepository,
+        other => ApplyPatchError::Git(other),
+    })?;
+    let files = vec![safe_path.clone()];
+
+    match action {
+        GitApplyPatchAction::Stage => {
+            let session = partial_commit::AtomicIndexSession::prepare(git, &root)
+                .await
+                .map_err(ApplyPatchError::Git)?;
+            let args = session.with_config(&["--literal-pathspecs", "add", "-A", "--", &safe_path]);
+            git.run(
+                "git_actions.file_stage",
+                &root,
+                &args,
+                GitOptions {
+                    env: session.env(),
+                    timeout: Some(QUICK_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|err| ApplyPatchError::Git(session.map_error(err, &files)))?;
+            session.publish().await.map_err(ApplyPatchError::Git)?;
+            Ok(GitApplyPatchResult { action, files })
+        }
+        GitApplyPatchAction::Unstage => {
+            let has_head = git
+                .run(
+                    "git_actions.file_unstage.has_head",
+                    &root,
+                    &["rev-parse", "--verify", "--quiet", "HEAD"],
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        env: non_interactive_env(),
+                        timeout: Some(QUICK_TIMEOUT),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|err| ApplyPatchError::Git(map_git_error(err)))?
+                .success();
+            let session = partial_commit::AtomicIndexSession::prepare(git, &root)
+                .await
+                .map_err(ApplyPatchError::Git)?;
+            let args = if has_head {
+                session.with_config(&[
+                    "--literal-pathspecs",
+                    "reset",
+                    "--quiet",
+                    "HEAD",
+                    "--",
+                    &safe_path,
+                ])
+            } else {
+                session.with_config(&[
+                    "--literal-pathspecs",
+                    "rm",
+                    "--cached",
+                    "--ignore-unmatch",
+                    "--",
+                    &safe_path,
+                ])
+            };
+            git.run(
+                "git_actions.file_unstage",
+                &root,
+                &args,
+                GitOptions {
+                    env: session.env(),
+                    timeout: Some(QUICK_TIMEOUT),
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|err| ApplyPatchError::Git(session.map_error(err, &files)))?;
+            session.publish().await.map_err(ApplyPatchError::Git)?;
+            Ok(GitApplyPatchResult { action, files })
+        }
+        GitApplyPatchAction::Revert => {
+            let tracked = git
+                .run(
+                    "git_actions.file_revert.is_tracked",
+                    &root,
+                    &[
+                        "--literal-pathspecs",
+                        "ls-files",
+                        "--error-unmatch",
+                        "--",
+                        &safe_path,
+                    ],
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        env: non_interactive_env(),
+                        timeout: Some(QUICK_TIMEOUT),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|err| ApplyPatchError::Git(map_git_error(err)))?;
+            if !tracked.success() {
+                return Err(ApplyPatchError::DoesNotApply(
+                    "Cannot revert an untracked file.".to_owned(),
+                ));
+            }
+            let out = git
+                .run(
+                    "git_actions.file_revert",
+                    &root,
+                    &["--literal-pathspecs", "checkout", "--", &safe_path],
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        env: non_interactive_env(),
+                        timeout: Some(QUICK_TIMEOUT),
+                        max_stderr: Some(16 * 1024),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|err| {
+                    if let Some(locked) =
+                        partial_commit::classify_locked_file_error(&err.detail, &files, None)
+                    {
+                        ApplyPatchError::Git(GitActionError::LockedFile(locked))
+                    } else {
+                        ApplyPatchError::Git(map_git_error(err))
+                    }
+                })?;
+            if !out.success() {
+                if let Some(locked) =
+                    partial_commit::classify_locked_file_error(&out.stderr, &files, None)
+                {
+                    return Err(ApplyPatchError::Git(GitActionError::LockedFile(locked)));
+                }
+                return Err(ApplyPatchError::DoesNotApply(refusal_message(
+                    &out.stderr,
+                    &root,
+                )));
+            }
+            Ok(GitApplyPatchResult { action, files })
+        }
+        GitApplyPatchAction::Reapply => unreachable!("checked above"),
+    }
 }

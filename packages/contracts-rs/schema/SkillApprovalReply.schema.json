@@ -1,0 +1,46 @@
+{
+  "$defs": {
+    "SkillApprovalDecision": {
+      "description": "Only valid human decisions for a skill mutation proposal: `\"Always allow\"` is permanently\nforbidden and structurally absent from this enum.",
+      "enum": [
+        "approve_once",
+        "reject"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "First-Reply-Wins CAS approval reply keyed by `(proposal_id, decision_token, base_content_sha256)`.\nCarries zero file contents or paths (server-side payload binding prevents bait-and-switch).",
+  "properties": {
+    "actor": {
+      "type": "string"
+    },
+    "baseContentSha256": {
+      "type": "string"
+    },
+    "comment": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "decision": {
+      "$ref": "#/$defs/SkillApprovalDecision"
+    },
+    "decisionToken": {
+      "type": "string"
+    },
+    "proposalId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "proposalId",
+    "decisionToken",
+    "baseContentSha256",
+    "decision",
+    "actor"
+  ],
+  "title": "SkillApprovalReply",
+  "type": "object"
+}

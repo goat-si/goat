@@ -18,6 +18,7 @@ pub mod plugins;
 mod prompt_paths;
 pub mod provider;
 mod roots;
+pub mod skill_approval;
 mod turn;
 
 use std::collections::{HashMap, HashSet};

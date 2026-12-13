@@ -209,7 +209,18 @@ async fn partial_commit_with_a_locked_file_preserves_the_staged_version() {
     )
     .await
     .expect_err("staging the locked path must fail");
-    assert!(matches!(failure.error, GitActionError::GitFailed(_)));
+    assert!(
+        matches!(
+            &failure.error,
+            GitActionError::LockedFile(locked)
+                if locked.locked_path.as_deref() == Some("c.txt")
+                    && locked.preserved_index_tree.as_deref() == Some(index_tree.as_str())
+                    && !locked.retry_guidance.is_empty()
+        ),
+        "expected structured LockedFile error, got {:?}",
+        failure.error
+    );
+    assert!(!failure.mutated);
     assert_eq!(git_ok(&work, &["rev-parse", "HEAD"]), head);
     git_fails(&work, &["rev-parse", "--verify", "--quiet", "ORIG_HEAD"]);
     assert_eq!(git_ok(&work, &["write-tree"]), index_tree);
@@ -484,4 +495,207 @@ async fn rooted_staging_paths_are_refused_before_git() {
             "{path:?}"
         );
     }
+}
+
+/// `[P1 B3]` RED -> GREEN regression: when `git commit` fails after staging selected paths
+/// (e.g. a failing pre-commit hook or transient error), previously staged user hunks on other
+/// files must remain 100% atomically preserved in `.git/index` (never dropped by an early index
+/// replacement or destructive `git reset`).
+#[cfg(unix)]
+#[tokio::test]
+async fn partial_commit_preserves_prestaged_hunks_when_commit_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_dir, work) = init_repo(&[]);
+    std::fs::write(work.join("b.txt"), "staged version\n").unwrap();
+    git_ok(&work, &["add", "b.txt"]);
+    std::fs::write(work.join("b.txt"), "different working copy\n").unwrap();
+    std::fs::write(work.join("c.txt"), "selected edit\n").unwrap();
+
+    let hook = work.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho 'hook refused commit' >&2\nexit 1\n").unwrap();
+    let mut perms = std::fs::metadata(&hook).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook, perms).unwrap();
+
+    let head = git_ok(&work, &["rev-parse", "HEAD"]);
+    let index_tree = git_ok(&work, &["write-tree"]);
+
+    let failure = run_stacked_action(
+        &Git::default(),
+        &NoPrDriver,
+        commit_input(&work, &["c.txt"]),
+    )
+    .await
+    .expect_err("pre-commit hook failure must fail the commit");
+
+    assert_eq!(git_ok(&work, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        git_ok(&work, &["write-tree"]),
+        index_tree,
+        "previously staged index tree must be 100% preserved when commit fails"
+    );
+    assert_eq!(
+        git_ok(&work, &["show", ":b.txt"]),
+        "staged version",
+        "previously staged file content must not be dropped"
+    );
+    assert!(
+        !failure.mutated,
+        "failed pre-commit must report mutated == false when HEAD and index are unchanged"
+    );
+}
+
+/// `[P1 B3]` RED -> GREEN regression: when full commit staging (`file_paths: None`, as in
+/// Commit & Push) fails because a working-tree file is locked (`ERROR_SHARING_VIOLATION` /
+/// `EBUSY`), previously staged hunks are 100% preserved, `mutated` is `false`, and the error
+/// carries the locked path plus retry guidance.
+#[cfg(unix)]
+#[tokio::test]
+async fn commit_all_locked_file_preserves_staged_hunks_with_retry_guidance() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, work) = init_repo(&[]);
+    std::fs::write(work.join("b.txt"), "staged hunk\n").unwrap();
+    git_ok(&work, &["add", "b.txt"]);
+    std::fs::write(work.join("b.txt"), "unstaged edit\n").unwrap();
+    std::fs::write(work.join("locked.txt"), "held by another process\n").unwrap();
+
+    let head = git_ok(&work, &["rev-parse", "HEAD"]);
+    let index_tree = git_ok(&work, &["write-tree"]);
+
+    // Wrapper git that delegates all commands except `add -A`, simulating Windows sharing violation.
+    let real_git = String::from_utf8(
+        std::process::Command::new("which")
+            .arg("git")
+            .output()
+            .expect("locate git")
+            .stdout,
+    )
+    .unwrap();
+    let real_git = real_git.trim();
+    let wrapper = dir.path().join("fake-git-lock.sh");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"add\" ]; then\n    echo 'error: open(\"locked.txt\"): Permission denied (ERROR_SHARING_VIOLATION)' >&2\n    echo 'error: unable to index file '\''locked.txt'\''' >&2\n    exit 128\n  fi\ndone\nexec '{real_git}' \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&wrapper).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&wrapper, perms).unwrap();
+
+    let mut input = commit_input(&work, &[]);
+    input.file_paths = None;
+
+    let failure = run_stacked_action(&Git::new(&wrapper), &NoPrDriver, input)
+        .await
+        .expect_err("locked working-tree file must fail staging");
+
+    assert_eq!(git_ok(&work, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git_ok(&work, &["write-tree"]), index_tree);
+    assert_eq!(git_ok(&work, &["show", ":b.txt"]), "staged hunk");
+    assert!(
+        !failure.mutated,
+        "failed locked-file staging must leave mutated == false"
+    );
+    assert!(
+        matches!(
+            &failure.error,
+            GitActionError::LockedFile(locked)
+                if locked.locked_path.as_deref() == Some("locked.txt")
+                    && locked.kind == super::LockedFileErrorKind::SharingViolation
+                    && locked.preserved_index_tree.as_deref() == Some(index_tree.as_str())
+                    && locked.retry_guidance.to_ascii_lowercase().contains("retry")
+        ),
+        "expected structured LockedFile error with preserved tree, got {:?}",
+        failure.error
+    );
+    let msg = failure.error.to_string();
+    assert!(
+        msg.contains("locked.txt") && msg.to_ascii_lowercase().contains("retry"),
+        "expected locked path and retry guidance, got: {msg}"
+    );
+}
+
+#[test]
+fn classify_locked_file_error_distinguishes_locks_from_generic_unix_eacces() {
+    use super::{LockedFileErrorKind, classify_locked_file_error};
+
+    let win = classify_locked_file_error(
+        "error: open(\"dir/file.txt\"): ERROR_SHARING_VIOLATION (code 32)",
+        &[],
+        Some("deadbeef".to_owned()),
+    )
+    .expect("sharing violation classified");
+    assert_eq!(win.kind, LockedFileErrorKind::SharingViolation);
+    assert_eq!(win.locked_path.as_deref(), Some("dir/file.txt"));
+    assert_eq!(win.preserved_index_tree.as_deref(), Some("deadbeef"));
+
+    let busy = classify_locked_file_error(
+        "fatal: unable to index file 'busy.bin': EBUSY (Device or resource busy)",
+        &[],
+        None,
+    )
+    .expect("EBUSY classified");
+    assert_eq!(busy.kind, LockedFileErrorKind::ResourceBusy);
+    assert_eq!(busy.locked_path.as_deref(), Some("busy.bin"));
+
+    let idx = classify_locked_file_error(
+        "fatal: Unable to create '.git/index.lock': File exists.",
+        &[],
+        None,
+    )
+    .expect("index.lock classified");
+    assert_eq!(idx.kind, LockedFileErrorKind::IndexLock);
+
+    let transient = classify_locked_file_error(
+        "fatal: Another git process seems to be running in this repository",
+        &[],
+        None,
+    )
+    .expect("transient lock classified");
+    assert_eq!(transient.kind, LockedFileErrorKind::TransientLock);
+
+    #[cfg(unix)]
+    assert!(
+        classify_locked_file_error(
+            "error: open(\"secret.txt\"): Permission denied\nerror: unable to index file 'secret.txt'",
+            &[],
+            None,
+        )
+        .is_none(),
+        "generic POSIX EACCES without lock indicator must not masquerade as LockedFile"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn partial_commit_with_split_index_preserves_real_index_on_abort() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_dir, work) = init_repo(&[]);
+    git_ok(&work, &["config", "core.splitIndex", "true"]);
+    std::fs::write(work.join("b.txt"), "staged split\n").unwrap();
+    git_ok(&work, &["add", "b.txt"]);
+    std::fs::write(work.join("c.txt"), "selected edit\n").unwrap();
+
+    let hook = work.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    let mut perms = std::fs::metadata(&hook).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&hook, perms).unwrap();
+
+    let index_tree = git_ok(&work, &["write-tree"]);
+    let failure = run_stacked_action(
+        &Git::default(),
+        &NoPrDriver,
+        commit_input(&work, &["c.txt"]),
+    )
+    .await
+    .expect_err("hook must abort commit");
+    assert!(!failure.mutated);
+    assert_eq!(git_ok(&work, &["write-tree"]), index_tree);
+    assert_eq!(git_ok(&work, &["show", ":b.txt"]), "staged split");
 }

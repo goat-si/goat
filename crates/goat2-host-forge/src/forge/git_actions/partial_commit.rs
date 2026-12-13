@@ -3,10 +3,417 @@
 //! `apps/server/src/vcs/GitVcsDriverCore.ts:1839-1904` (`stageCommitChanges`: operation heads
 //! including reftable refs, unselected conflicts kept).
 
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use super::{GitActionError, non_interactive_env};
-use crate::worktree::git::{Git, GitOptions, QUICK_TIMEOUT, complete};
+use super::{GitActionError, map_git_error, non_interactive_env, restat_index, text_context};
+use crate::worktree::git::{Git, GitCommandError, GitOptions, QUICK_TIMEOUT, complete};
+
+/// Specific lock category detected when a Git staging, patch, or commit operation hits a locked
+/// working-tree file or transient lockfile (`[P1 B3]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockedFileErrorKind {
+    /// Windows sharing violation (`ERROR_SHARING_VIOLATION`, error 32/33, held by another process).
+    SharingViolation,
+    /// POSIX/cross-platform busy file (`EBUSY`, `ETXTBSY`, resource busy).
+    ResourceBusy,
+    /// `.git/index.lock` is held by another Git process.
+    IndexLock,
+    /// Another transient Git lockfile or concurrent Git process conflict.
+    TransientLock,
+}
+
+/// Structured locked-file failure returned when staging/commit/patch operations abort atomically
+/// without mutating `.git/index` (`[P1 B3]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockedFileError {
+    pub locked_path: Option<String>,
+    pub kind: LockedFileErrorKind,
+    /// Pre-staged tree OID from `git write-tree` captured before the attempted operation, when
+    /// available (None when the index had unmerged conflicts or was unborn).
+    pub preserved_index_tree: Option<String>,
+    pub retry_guidance: String,
+    pub detail: String,
+}
+
+impl LockedFileError {
+    pub(crate) fn index_lock(
+        preserved_index_tree: Option<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            locked_path: Some(".git/index.lock".to_owned()),
+            kind: LockedFileErrorKind::IndexLock,
+            preserved_index_tree,
+            retry_guidance: "Wait for the active Git operation to finish, remove a stale .git/index.lock if no Git process is running, and retry. Previously staged changes were preserved.".to_owned(),
+            detail: detail.into(),
+        }
+    }
+}
+
+impl fmt::Display for LockedFileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.locked_path.as_deref() {
+            Some(path) => write!(
+                f,
+                "Working-tree or Git lock blocked operation on '{path}'. {}",
+                self.retry_guidance
+            ),
+            None => write!(
+                f,
+                "Working-tree or Git lock blocked operation. {}",
+                self.retry_guidance
+            ),
+        }
+    }
+}
+
+/// Git config flags passed to EVERY command inside [`AtomicIndexSession`] so a private
+/// `GIT_INDEX_FILE` never re-splits or expires shared-index files referenced by the real index.
+pub(crate) const SPLIT_INDEX_OFF_CONFIG: [&str; 4] = [
+    "-c",
+    "core.splitIndex=false",
+    "-c",
+    "splitIndex.sharedIndexExpire=never",
+];
+
+/// Follows up to five index symlinks before adding `.lock`, matching Git's `lockfile.c`.
+pub(crate) fn resolve_index_path(mut index: PathBuf) -> Option<PathBuf> {
+    for _ in 0..5 {
+        let Ok(target) = std::fs::read_link(&index) else {
+            return Some(index);
+        };
+        index = index.parent()?.join(target);
+    }
+    std::fs::read_link(&index).is_err().then_some(index)
+}
+
+/// Resolves the repository's real index file path via `git rev-parse --git-path index` without
+/// touching or locking `.git/index`.
+pub(crate) async fn resolve_repo_index_path(
+    git: &Git,
+    repo_root: &Path,
+) -> Result<PathBuf, GitActionError> {
+    let out = git
+        .run(
+            "git_actions.selected_index_path",
+            repo_root,
+            &["rev-parse", "--git-path", "index"],
+            quick(false),
+        )
+        .await
+        .map_err(map_git_error)?;
+    let raw = out.stdout.trim_end_matches(['\r', '\n']);
+    if raw.is_empty() {
+        return Err(GitActionError::GitFailed(
+            "Could not resolve Git index path.".into(),
+        ));
+    }
+    let joined = {
+        let p = Path::new(raw);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            repo_root.join(p)
+        }
+    };
+    let resolved = resolve_index_path(joined).ok_or_else(|| {
+        GitActionError::GitFailed("Could not resolve Git index symlink chain.".into())
+    })?;
+    Ok(goat2_engine_api::verbatim::plain_path(&resolved).into_owned())
+}
+
+fn extract_quoted_path_after(text: &str, marker: &str, quote: char) -> Option<String> {
+    let idx = text.find(marker)?;
+    let rest = &text[idx + marker.len()..];
+    let end = rest.find(quote)?;
+    let candidate = rest[..end].trim();
+    (!candidate.is_empty()).then(|| candidate.to_owned())
+}
+
+fn extract_locked_path(detail: &str, candidate_paths: &[String]) -> Option<String> {
+    for (marker, quote) in [
+        ("open(\"", '"'),
+        ("unable to index file '", '\''),
+        ("unable to index file \"", '"'),
+        ("cannot open '", '\''),
+        ("cannot open \"", '"'),
+        ("failed to stat '", '\''),
+        ("Unable to create '", '\''),
+        ("unable to create '", '\''),
+    ] {
+        if let Some(path) = extract_quoted_path_after(detail, marker, quote) {
+            return Some(path);
+        }
+    }
+    for path in candidate_paths {
+        if !path.is_empty() && detail.contains(path.as_str()) {
+            return Some(path.clone());
+        }
+    }
+    if candidate_paths.len() == 1 {
+        return Some(candidate_paths[0].clone());
+    }
+    None
+}
+
+/// Classifies a Git stderr/detail string into a structured [`LockedFileError`] when it reflects
+/// a Windows sharing violation (`ERROR_SHARING_VIOLATION`, code 32/33), POSIX busy error
+/// (`EBUSY`/`ETXTBSY`), or transient Git lockfile contention. Generic POSIX `EACCES`/`Permission
+/// denied` without an explicit lock/sharing indicator returns `None`.
+pub fn classify_locked_file_error(
+    detail: &str,
+    candidate_paths: &[String],
+    preserved_index_tree: Option<String>,
+) -> Option<LockedFileError> {
+    let lower = detail.to_ascii_lowercase();
+    let kind = if lower.contains("index.lock") || lower.contains("index is locked") {
+        LockedFileErrorKind::IndexLock
+    } else if lower.contains("error_sharing_violation")
+        || lower.contains("sharing violation")
+        || lower.contains("being used by another process")
+        || lower.contains("error 32")
+        || lower.contains("code 32")
+        || lower.contains("error 33")
+        || lower.contains("code 33")
+        || lower.contains("lock violation")
+        || (cfg!(windows)
+            && lower.contains("permission denied")
+            && (lower.contains("unable to index file")
+                || lower.contains("open(\"")
+                || lower.contains("cannot open")))
+    {
+        LockedFileErrorKind::SharingViolation
+    } else if lower.contains("ebusy")
+        || lower.contains("etxtbsy")
+        || lower.contains("device or resource busy")
+        || lower.contains("resource busy")
+        || lower.contains("text file busy")
+        || lower.contains("resource temporarily unavailable")
+    {
+        LockedFileErrorKind::ResourceBusy
+    } else if lower.contains("another git process seems to be running")
+        || (lower.contains(".lock") && lower.contains("file exists"))
+        || lower.contains("cannot lock ref")
+    {
+        LockedFileErrorKind::TransientLock
+    } else {
+        return None;
+    };
+
+    let locked_path = extract_locked_path(detail, candidate_paths);
+    let retry_guidance = match (&kind, locked_path.as_deref()) {
+        (LockedFileErrorKind::IndexLock | LockedFileErrorKind::TransientLock, _) => {
+            "Wait for the active Git operation to finish and retry. Previously staged changes were preserved.".to_owned()
+        }
+        (_, Some(path)) => format!(
+            "Close the application holding '{path}' and retry. Previously staged changes were preserved."
+        ),
+        (_, None) => {
+            "Close any application holding the locked working-tree file and retry. Previously staged changes were preserved.".to_owned()
+        }
+    };
+
+    Some(LockedFileError {
+        locked_path,
+        kind,
+        preserved_index_tree,
+        retry_guidance,
+        detail: detail.to_owned(),
+    })
+}
+
+/// Holds `.git/index.lock` and a private `GIT_INDEX_FILE` copy so staging, patch application,
+/// and commit operations never mutate `.git/index` until [`AtomicIndexSession::publish`] succeeds.
+/// Dropping the session without publishing releases `.git/index.lock` and leaves all previously
+/// staged user hunks 100% atomically preserved.
+pub(crate) struct AtomicIndexSession {
+    real_index: PathBuf,
+    lock: tempfile::TempPath,
+    _tmp: tempfile::TempDir,
+    private_index: PathBuf,
+    pre_staged_tree: Option<String>,
+}
+
+impl AtomicIndexSession {
+    pub(crate) async fn prepare(git: &Git, repo_root: &Path) -> Result<Self, GitActionError> {
+        let prepare_error =
+            || GitActionError::GitFailed("Could not prepare isolated Git staging index.".into());
+        let real_index = resolve_repo_index_path(git, repo_root).await?;
+        let parent = real_index.parent().ok_or_else(prepare_error)?;
+        let mut lock_name = real_index
+            .file_name()
+            .ok_or_else(prepare_error)?
+            .to_os_string();
+        lock_name.push(".lock");
+
+        // Hold Git's standard index lock across snapshot -> private staging/commit -> publish.
+        let lock = tempfile::Builder::new()
+            .prefix(&lock_name)
+            .rand_bytes(0)
+            .tempfile_in(parent)
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    GitActionError::LockedFile(LockedFileError::index_lock(
+                        None,
+                        "Git index is locked.",
+                    ))
+                } else {
+                    prepare_error()
+                }
+            })?
+            .into_temp_path();
+
+        let tmp = tempfile::tempdir().map_err(|_| prepare_error())?;
+        let private_index =
+            goat2_engine_api::verbatim::plain_path(&tmp.path().join("index")).into_owned();
+
+        let mut env = non_interactive_env();
+        env.push((
+            "GIT_INDEX_FILE".to_owned(),
+            private_index.to_string_lossy().into_owned(),
+        ));
+
+        let had_real_index = match text_context::copy_index(&real_index, &private_index) {
+            Ok(()) => {
+                git.run(
+                    "git_actions.detach_private_split_index",
+                    repo_root,
+                    &[
+                        "-c",
+                        "core.splitIndex=false",
+                        "-c",
+                        "splitIndex.sharedIndexExpire=never",
+                        "update-index",
+                        "--no-split-index",
+                    ],
+                    GitOptions {
+                        env: env.clone(),
+                        timeout: Some(QUICK_TIMEOUT),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(map_git_error)?;
+                true
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => return Err(prepare_error()),
+        };
+
+        // Capture best-effort pre-staged tree OID (`None` when unborn, unmerged, or intent-to-add).
+        let pre_staged_tree = if had_real_index {
+            match git
+                .run(
+                    "git_actions.snapshot_pre_staged_tree",
+                    repo_root,
+                    &[
+                        "-c",
+                        "core.splitIndex=false",
+                        "-c",
+                        "splitIndex.sharedIndexExpire=never",
+                        "write-tree",
+                    ],
+                    GitOptions {
+                        allow_non_zero_exit: true,
+                        env,
+                        timeout: Some(QUICK_TIMEOUT),
+                        ..Default::default()
+                    },
+                )
+                .await
+            {
+                Ok(out) if out.success() && !out.stdout_truncated && !out.stdout_unfinished => {
+                    let oid = out.stdout.trim();
+                    (!oid.is_empty()).then(|| oid.to_owned())
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        Ok(Self {
+            real_index,
+            lock,
+            _tmp: tmp,
+            private_index,
+            pre_staged_tree,
+        })
+    }
+
+    pub(crate) fn env(&self) -> Vec<(String, String)> {
+        let mut env = non_interactive_env();
+        env.push((
+            "GIT_INDEX_FILE".to_owned(),
+            self.private_index.to_string_lossy().into_owned(),
+        ));
+        env
+    }
+
+    pub(crate) fn with_config<'a>(&self, args: &[&'a str]) -> Vec<&'a str> {
+        let mut full = Vec::with_capacity(SPLIT_INDEX_OFF_CONFIG.len() + args.len());
+        full.extend_from_slice(&SPLIT_INDEX_OFF_CONFIG);
+        full.extend_from_slice(args);
+        full
+    }
+
+    pub(crate) fn map_error(
+        &self,
+        err: GitCommandError,
+        candidate_paths: &[String],
+    ) -> GitActionError {
+        if let Some(locked) =
+            classify_locked_file_error(&err.detail, candidate_paths, self.pre_staged_tree.clone())
+        {
+            return GitActionError::LockedFile(locked);
+        }
+        map_git_error(err)
+    }
+
+    pub(crate) fn classify_stderr(
+        &self,
+        stderr: &str,
+        candidate_paths: &[String],
+    ) -> Option<LockedFileError> {
+        classify_locked_file_error(stderr, candidate_paths, self.pre_staged_tree.clone())
+    }
+
+    /// Atomically publishes the private index over `.git/index` and clears the restat cache.
+    pub(crate) async fn publish(self) -> Result<(), GitActionError> {
+        let publish_error =
+            || GitActionError::GitFailed("Could not publish the updated Git index.".into());
+        text_context::copy_index(&self.private_index, &self.lock).map_err(|_| publish_error())?;
+
+        // Retry briefly on transient Windows AV/indexer sharing violations during atomic replace.
+        let mut lock = self.lock;
+        let max_attempts = if cfg!(windows) { 5 } else { 1 };
+        let mut attempt = 0usize;
+        loop {
+            match lock.persist(&self.real_index) {
+                Ok(()) => {
+                    restat_index::forget(&self.real_index);
+                    return Ok(());
+                }
+                Err(persist_err) => {
+                    attempt += 1;
+                    let retryable_win = cfg!(windows)
+                        && matches!(
+                            persist_err.error.kind(),
+                            std::io::ErrorKind::PermissionDenied
+                        );
+                    if retryable_win && attempt < max_attempts {
+                        lock = persist_err.path;
+                        tokio::time::sleep(Duration::from_millis(25 * attempt as u64)).await;
+                        continue;
+                    }
+                    return Err(publish_error());
+                }
+            }
+        }
+    }
+}
 
 /// v1 `commitOperationHeads.ts:1-6`: the state files (or refs) of an operation a partial commit
 /// would break, with the name the refusal uses.

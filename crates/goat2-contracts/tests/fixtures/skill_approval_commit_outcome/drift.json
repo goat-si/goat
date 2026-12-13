@@ -1,0 +1,13 @@
+{
+  "outcome": "aborted_base_drift",
+  "tombstone": {
+    "proposalId": "skp_0123456789abcdef0123456789abcdef",
+    "baseContentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "status": "aborted_base_drift",
+    "winningActor": "user:owner",
+    "resolvedAt": "2026-12-13T00:00:00Z",
+    "actualDiskSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "expectedSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "actualSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}
