@@ -149,6 +149,22 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
             };
         }
     };
+    // The script's own process group (Unix) or kill-on-close job (Windows): a timeout, a wait
+    // failure or a normal exit ends every process the script started, not only the shell.
+    let mut group = goat2_engine_api::GroupGuard::new(child.id());
+    #[cfg(windows)]
+    let _job = match goat2_engine_api::windows_job::own(&child) {
+        Ok(job) => job,
+        Err(err) => {
+            let _ = child.kill().await;
+            return GateDecision::Failed {
+                error: format!(
+                    "gate_script job assignment failed: {}",
+                    redact_text(&err.to_string())
+                ),
+            };
+        }
+    };
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -160,6 +176,7 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
     let status = match tokio::time::timeout(Duration::from_millis(timeout_ms), child.wait()).await {
         Ok(Ok(status)) => status,
         Ok(Err(err)) => {
+            group.kill_now();
             let _ = child.kill().await;
             let _ = child.wait().await;
             stdout_reader.abort();
@@ -169,6 +186,7 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
             };
         }
         Err(_) => {
+            group.kill_now();
             let _ = child.kill().await;
             let _ = child.wait().await;
             stdout_reader.abort();
@@ -178,9 +196,20 @@ pub async fn run_gate_script(req: GateExecutionRequest<'_>) -> GateDecision {
             };
         }
     };
+    // Background children of the script must not outlive the gate (they would also hold the
+    // output pipes open).
+    group.kill_now();
 
-    let raw_stdout = stdout_reader.await.unwrap_or_default();
-    let raw_stderr = stderr_reader.await.unwrap_or_default();
+    // A process that left the group can still hold a pipe open: bound the final reads too.
+    let drain = Duration::from_secs(2);
+    let raw_stdout = match tokio::time::timeout(drain, stdout_reader).await {
+        Ok(read) => read.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let raw_stderr = match tokio::time::timeout(drain, stderr_reader).await {
+        Ok(read) => read.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
     let redacted_stdout = redact_text(&String::from_utf8_lossy(&raw_stdout));
     let redacted_stderr = redact_text(&String::from_utf8_lossy(&raw_stderr));
 
@@ -242,6 +271,8 @@ fn build_shell_command(script: &str, cwd: &Path, task_id: &str, firing_id: &str)
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear();
+    #[cfg(unix)]
+    cmd.process_group(0);
 
     const SAFE_ENV_KEYS: &[&str] = &[
         "PATH",
@@ -274,15 +305,64 @@ where
     let Some(reader) = reader else {
         return Vec::new();
     };
-    let mut limited = reader.take(max_bytes as u64);
+    // Keep the first max_bytes and drain the rest, so a noisy script never blocks on a full pipe.
+    let mut reader = reader;
     let mut buf = Vec::new();
-    let _ = limited.read_to_end(&mut buf).await;
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let room = max_bytes.saturating_sub(buf.len());
+                buf.extend_from_slice(&chunk[..n.min(room)]);
+            }
+        }
+    }
     buf
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gate_script_background_children_do_not_outlive_the_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("bg.pid");
+        let decision = run_gate_script(GateExecutionRequest {
+            task_id: "sched_bg",
+            firing_id: "fire_bg",
+            script: "sleep 60 & echo $! > bg.pid; exit 0",
+            cwd: dir.path(),
+            timeout_ms: Some(10_000),
+            effective_runtime_mode: &RuntimeMode::FullAccess,
+        })
+        .await;
+        assert!(
+            matches!(decision, GateDecision::Proceed { .. }),
+            "{decision:?}"
+        );
+        let pid = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .to_owned();
+        assert!(!pid.is_empty(), "the script wrote its background pid");
+        let mut alive = true;
+        for _ in 0..100 {
+            let status = std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap();
+            if !status.success() {
+                alive = false;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!alive, "background child {pid} survived the gate");
+    }
 
     #[tokio::test]
     async fn gate_script_nonzero_exit_returns_noop_and_skips_llm() {

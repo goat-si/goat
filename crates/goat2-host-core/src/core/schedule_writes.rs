@@ -1,8 +1,6 @@
 //! Scheduled-task writes shared by the schedule.* MCP tools and a peer's schedule reads and writes on this
 //! machine (remote dispatch): create, update and delete as a given creator, and their refusals.
 
-use goat2_host_ports::unshipped::Unshipped;
-
 use goat2_contracts::ThreadId;
 use serde_json::json;
 
@@ -13,6 +11,7 @@ use goat2_host_ports::core::mcp_ops::{
     convert_notification_policy, convert_schedule_trigger, normalize_runtime_mode,
     runtime_mode_rank, schedule_error_to_surface,
 };
+pub use goat2_host_ports::core::mcp_ops::{schedule_create_refusal, schedule_update_refusal};
 use goat2_host_ports::scheduled_tasks::derive_schedule_title;
 
 impl Host {
@@ -154,15 +153,7 @@ impl Host {
     ) -> Result<goat2_host_ports::scheduled_tasks::TaskView, crate::scheduled_tasks::ScheduleError>
     {
         let (creator_model_selection, creator_runtime_mode, creator_cwd) = creator;
-        if let Err(msg) = args.check_gate_script_mode(
-            creator_runtime_mode
-                .as_ref()
-                .unwrap_or(&goat2_contracts::RuntimeMode::ApprovalRequired),
-        ) {
-            return Err(crate::scheduled_tasks::ScheduleError::PermissionDenied(
-                msg.to_owned(),
-            ));
-        }
+        args.require_gate_script_mode(creator_runtime_mode.as_ref())?;
         let title = args
             .title
             .as_deref()
@@ -392,37 +383,3 @@ pub type ScheduleCreator = (
     Option<goat2_contracts::RuntimeMode>,
     Option<String>,
 );
-
-/// What `schedule.create` refuses before any gate, here and from another machine.
-pub fn schedule_create_refusal(
-    args: &goat2_host_ports::mcp::schedule::ScheduleCreateArgs,
-) -> Option<SurfaceResult> {
-    if let Err(msg) = goat2_host_ports::mcp::schedule::validate_create(args) {
-        return Some(err(ErrorCode::InvalidRequest, "invalid_params", msg));
-    }
-    if args.fresh_session == Some(true) {
-        return Some(Unshipped::FreshSession.surface());
-    }
-    (args.schedule.kind == goat2_host_ports::mcp::schedule::ScheduleTriggerKind::Webhook)
-        .then(webhook_unavailable)
-}
-
-/// What `schedule.update` refuses before any gate, here and from another machine.
-pub fn schedule_update_refusal(
-    args: &goat2_host_ports::mcp::schedule::ScheduleUpdateArgs,
-) -> Option<SurfaceResult> {
-    if let Err(msg) = goat2_host_ports::mcp::schedule::validate_update(args) {
-        return Some(err(ErrorCode::InvalidRequest, "invalid_params", msg));
-    }
-    if args.fresh_session == Some(true) {
-        return Some(Unshipped::FreshSession.surface());
-    }
-    args.schedule
-        .as_ref()
-        .is_some_and(|s| s.kind == goat2_host_ports::mcp::schedule::ScheduleTriggerKind::Webhook)
-        .then(webhook_unavailable)
-}
-
-pub fn webhook_unavailable() -> SurfaceResult {
-    Unshipped::WebhookSchedule.surface()
-}

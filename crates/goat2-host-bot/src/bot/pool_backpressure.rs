@@ -251,7 +251,18 @@ where
     let mut in_flight = FuturesUnordered::new();
     let mut results = Vec::with_capacity(targets.len());
     for target in targets {
-        let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
+        // Drive the pushes already in flight while waiting for a slot: awaiting a permit without
+        // polling them would wait forever once every permit is held by an unpolled future.
+        let permit = loop {
+            if let Ok(permit) = Arc::clone(&sem).try_acquire_owned() {
+                break Some(permit);
+            }
+            match in_flight.next().await {
+                Some(item) => results.push(item),
+                None => break Arc::clone(&sem).acquire_owned().await.ok(),
+            }
+        };
+        let Some(permit) = permit else {
             break;
         };
         let fut = op(target.clone());

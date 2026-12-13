@@ -389,3 +389,47 @@ pub fn resolve_thread_set_model_selection(
     }
     Ok(selection)
 }
+
+/// What `schedule.create` refuses before any gate, here and from another machine.
+pub fn schedule_create_refusal(
+    args: &crate::mcp::schedule::ScheduleCreateArgs,
+) -> Option<crate::api::SurfaceResult> {
+    if let Err(msg) = crate::mcp::schedule::validate_create(args) {
+        return Some(crate::api::SurfaceResult::err(
+            crate::api::ErrorCode::InvalidRequest,
+            "invalid_params",
+            msg,
+            false,
+        ));
+    }
+    if args.fresh_session == Some(true) {
+        return Some(crate::unshipped::Unshipped::FreshSession.surface());
+    }
+    (args.schedule.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook)
+        .then(webhook_unavailable)
+}
+
+/// What `schedule.update` refuses before any gate, here and from another machine.
+pub fn schedule_update_refusal(
+    args: &crate::mcp::schedule::ScheduleUpdateArgs,
+) -> Option<crate::api::SurfaceResult> {
+    if let Err(msg) = crate::mcp::schedule::validate_update(args) {
+        return Some(crate::api::SurfaceResult::err(
+            crate::api::ErrorCode::InvalidRequest,
+            "invalid_params",
+            msg,
+            false,
+        ));
+    }
+    if args.fresh_session == Some(true) {
+        return Some(crate::unshipped::Unshipped::FreshSession.surface());
+    }
+    args.schedule
+        .as_ref()
+        .is_some_and(|s| s.kind == crate::mcp::schedule::ScheduleTriggerKind::Webhook)
+        .then(webhook_unavailable)
+}
+
+pub fn webhook_unavailable() -> crate::api::SurfaceResult {
+    crate::unshipped::Unshipped::WebhookSchedule.surface()
+}

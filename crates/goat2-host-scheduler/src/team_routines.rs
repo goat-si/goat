@@ -690,11 +690,19 @@ async fn execute_single_step(
         };
     }
 
-    // Recursion guard: prevent dispatched routine steps from creating/firing recursive schedules.
-    runner.mark_scheduled_descendant(tid.clone());
+    let step_req_id = format!("team:{routine_id}:{firing_id}:{}", step.id);
+    // Recursion guard: this step's run counts as a scheduled firing while it runs (and no longer
+    // after), so it cannot create or fire schedules; the bot's session thread stays unmarked.
+    let active_step = goat2_host_ports::scheduled_tasks::guards::ActiveRunGuard::register(
+        runner.active_runs(),
+        format!("team-routine:{routine_id}"),
+        step_req_id.clone(),
+        tid.clone(),
+        false,
+        false,
+    );
 
     let (mut live_rx, _) = host.watch(&tid);
-    let step_req_id = format!("team:{routine_id}:{firing_id}:{}", step.id);
     let input = NewInput {
         context_records: Vec::new(),
         caller_run: None,
@@ -747,6 +755,7 @@ async fn execute_single_step(
             };
         }
     };
+    active_step.set_input_and_run(&ack.input_id, ack.run_id.as_ref());
 
     let timeout_ms = step
         .timeout_ms
@@ -760,6 +769,7 @@ async fn execute_single_step(
                     LogEvent::RunStarted(rs)
                         if tracked_run.is_none() && rs.input_ids.contains(&ack.input_id) =>
                     {
+                        active_step.set_run_id(&rs.run_id);
                         tracked_run = Some(rs.run_id.clone());
                     }
                     LogEvent::RunFinished(finished)

@@ -66,7 +66,6 @@ pub struct BotAutonomyDiagnostics {
     pub gate_script_supported: bool,
     pub declarative_team_routines_supported: bool,
     pub email_trigger_adapter_supported: bool,
-    pub discord_voice_rejoin_supported: bool,
     pub silent_worker_recap_supported: bool,
 }
 
@@ -79,7 +78,6 @@ impl Default for BotAutonomyDiagnostics {
             gate_script_supported: true,
             declarative_team_routines_supported: true,
             email_trigger_adapter_supported: true,
-            discord_voice_rejoin_supported: true,
             silent_worker_recap_supported: true,
         }
     }

@@ -240,6 +240,18 @@ impl ScheduleCreateArgs {
         }
         Ok(())
     }
+
+    /// [Self::check_gate_script_mode] for the creator's mode (none = approval-required), as a
+    /// schedule write refusal.
+    pub fn require_gate_script_mode(
+        &self,
+        creator_mode: Option<&goat2_contracts::RuntimeMode>,
+    ) -> Result<(), crate::scheduled_tasks::ScheduleError> {
+        self.check_gate_script_mode(
+            creator_mode.unwrap_or(&goat2_contracts::RuntimeMode::ApprovalRequired),
+        )
+        .map_err(|msg| crate::scheduled_tasks::ScheduleError::PermissionDenied(msg.to_owned()))
+    }
 }
 
 /// `schedule.list` (`goat_schedule_list`) MCP arguments.

@@ -906,7 +906,9 @@ pub(crate) async fn sync_once(host: &Host, link: &impl ReplicaLink) -> SyncRepor
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .settled
                 .insert(target.clone(), mark);
-        } else {
+        } else if matches!(&outcome, Err(PushError::Refused { .. })) {
+            // Back off only from a desktop that answered busy. An unreachable desktop (asleep) is
+            // tried on every step as before, so a waking main gets its stand-in's replica at once.
             bp.record_peer_failure(&target, mark.fence, now_ms());
         }
         match outcome {

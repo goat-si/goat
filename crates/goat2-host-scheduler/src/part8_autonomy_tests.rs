@@ -9,13 +9,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use goat2_contracts::{ClientFrame, ModelSelection, RuntimeMode, ThreadId, ThreadKind};
-use goat2_host_channels::email_trigger::{
-    EmailRejectReason, EmailTriggerAdapter, EmailTriggerRule,
-};
 
 use crate::api::WsHost as _;
 use crate::core::{Host, HostOptions};
-use crate::email_trigger::EmailDispatchOutcome;
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::runner::ServiceRunnerTestExt as _;
 use crate::scheduled_tasks::{
@@ -183,74 +179,22 @@ async fn gate_script_noop_skips_llm_turn_with_zero_tokens_and_proceed_frames_std
         .await
         .expect_err("non-FullAccess gate_script must fail closed");
     assert!(err.to_string().contains("full-access"), "{err}");
+    // A failed gate is terminal before admission, so a webhook delivery is finished, not retried.
+    assert!(
+        matches!(
+            err,
+            crate::scheduled_tasks::ScheduleError::InvalidRequest(_)
+        ),
+        "{err:?}"
+    );
 }
 
 #[tokio::test]
-async fn email_trigger_adapter_dispatches_allowed_email_and_rejects_autoresponder() {
+async fn email_webhook_follows_the_task_rule_file_and_drops_loops_strangers_and_duplicates() {
     let (dir, host, _fake) = open_test_host(true).await;
     let cwd = dir.path().display().to_string();
     let tid = start_thread(&host, "email", RuntimeMode::FullAccess, &cwd).await;
     let task = host
-        .scheduled_tasks()
-        .create_task(CreateTaskRequest {
-            project_id: "default".into(),
-            title: "Email Triage".into(),
-            prompt: "Triage inbound email".into(),
-            bound_thread_id: Some(tid.as_str().to_owned()),
-            schedule: StoredSchedule::Interval { every_ms: 60_000 },
-            creator_runtime_mode: Some(RuntimeMode::FullAccess),
-            creator_cwd: Some(cwd),
-            ..Default::default()
-        })
-        .unwrap();
-
-    let rule = EmailTriggerRule {
-        allowed_senders: vec!["ops@trusted.example".into()],
-        recipient_filter: None,
-        subject_contains: Some("incident".into()),
-        self_address: Some("bot@company.example".into()),
-        require_verified_auth: true,
-    };
-    let mut adapter = EmailTriggerAdapter::new();
-    let runner = host.scheduled_tasks().runner();
-
-    // Auto-responder rejected safely without creating any turn.
-    let ooo = b"From: ops@trusted.example\r\nSubject: incident\r\nAuto-Submitted: auto-replied\r\n\r\nOut of office";
-    let res = runner
-        .accept_email_trigger(
-            &host,
-            &task.scheduled_task_id,
-            &rule,
-            &mut adapter,
-            ooo,
-            true,
-            true,
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        res,
-        EmailDispatchOutcome::Rejected(EmailRejectReason::AutoResponderLoop(_))
-    ));
-
-    // Verified allowed email admitted and nonce-framed into the thread.
-    let valid = b"From: Ops <ops@trusted.example>\r\nSubject: SEV1 incident\r\nMessage-Id: <inc-1@trusted.example>\r\n\r\nAPI latency spiked";
-    let admitted = runner
-        .accept_email_trigger(
-            &host,
-            &task.scheduled_task_id,
-            &rule,
-            &mut adapter,
-            valid,
-            true,
-            true,
-        )
-        .await
-        .unwrap();
-    assert!(matches!(admitted, EmailDispatchOutcome::Dispatched(_)));
-
-    // Webhook intake with message/rfc822 also parses and frames inbound email.
-    let wh_task = host
         .scheduled_tasks()
         .create_task(CreateTaskRequest {
             project_id: "default".into(),
@@ -265,21 +209,89 @@ async fn email_trigger_adapter_dispatches_allowed_email_and_rejects_autoresponde
                 allow_checks_without_pull_request: None,
             },
             creator_runtime_mode: Some(RuntimeMode::FullAccess),
+            creator_cwd: Some(cwd),
             ..Default::default()
         })
         .unwrap();
-    let mut headers = BTreeMap::new();
-    headers.insert("content-type".into(), "message/rfc822".into());
-    let delivery = crate::gateway::store::PendingWebhook {
-        delivery_id: "whdel-email-1".into(),
-        webhook_id: wh_task.scheduled_task_id.clone(),
-        received_at_ms: 1_796_200_000_000,
-        headers,
-        body: valid.to_vec(),
-        path: String::new(),
-        query: String::new(),
+    let runner = host.scheduled_tasks().runner();
+    let admitted = || {
+        host.store()
+            .read_after(&tid, 0)
+            .unwrap()
+            .iter()
+            .filter_map(|line| match &line.event {
+                goat2_contracts::LogEvent::InputAccepted(i)
+                    if i.text.starts_with("Handle email webhook") =>
+                {
+                    Some(i.text.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
     };
-    runner.accept_webhook(&host, &delivery).await.unwrap();
+    let deliver = |id: &str, body: &[u8]| {
+        let mut headers = BTreeMap::new();
+        headers.insert("content-type".into(), "message/rfc822".into());
+        crate::gateway::store::PendingWebhook {
+            delivery_id: id.into(),
+            webhook_id: task.scheduled_task_id.clone(),
+            received_at_ms: 1_796_200_000_000,
+            headers,
+            body: body.to_vec(),
+            path: String::new(),
+            query: String::new(),
+        }
+    };
+    let valid = b"From: Ops <ops@trusted.example>\r\nTo: bot@company.example\r\nSubject: SEV1 incident\r\nMessage-Id: <inc-1@trusted.example>\r\n\r\nAPI latency spiked";
+
+    // No rule file: fail closed, no turn.
+    runner
+        .accept_webhook(&host, &deliver("whdel-email-0", valid))
+        .await
+        .unwrap();
+    assert!(
+        admitted().is_empty(),
+        "an email with no rule must not start a turn"
+    );
+
+    let rules = dir
+        .path()
+        .join(crate::email_trigger::EMAIL_TRIGGER_RULES_DIR);
+    std::fs::create_dir_all(&rules).unwrap();
+    std::fs::write(
+        rules.join(format!("{}.toml", task.scheduled_task_id)),
+        "allowedSenders = [\"ops@trusted.example\"]\nsubjectContains = \"incident\"\nselfAddress = \"bot@company.example\"\n",
+    )
+    .unwrap();
+
+    // Auto-responder and a sender outside the allowlist are dropped.
+    let ooo = b"From: ops@trusted.example\r\nSubject: incident\r\nAuto-Submitted: auto-replied\r\nMessage-Id: <ooo-1@trusted.example>\r\n\r\nOut of office";
+    runner
+        .accept_webhook(&host, &deliver("whdel-email-1", ooo))
+        .await
+        .unwrap();
+    let stranger = b"From: someone@elsewhere.example\r\nSubject: incident\r\nMessage-Id: <x-1@elsewhere.example>\r\n\r\nhello";
+    runner
+        .accept_webhook(&host, &deliver("whdel-email-2", stranger))
+        .await
+        .unwrap();
+    assert!(
+        admitted().is_empty(),
+        "loop and stranger emails must not start a turn"
+    );
+
+    // The allowed email is admitted once, inside the untrusted frame; a repeat is dropped.
+    runner
+        .accept_webhook(&host, &deliver("whdel-email-3", valid))
+        .await
+        .unwrap();
+    runner
+        .accept_webhook(&host, &deliver("whdel-email-4", valid))
+        .await
+        .unwrap();
+    let inputs = admitted();
+    assert_eq!(inputs.len(), 1, "{inputs:?}");
+    assert!(inputs[0].contains("API latency spiked"), "{}", inputs[0]);
 }
 
 #[tokio::test]

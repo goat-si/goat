@@ -263,7 +263,9 @@ impl Runner {
                         nothing_to_do: None,
                     };
                     self.record_failed_firing(&task, now_ms, failed_run, &error, automatic);
-                    return Err(ScheduleError::Internal(error));
+                    // Terminal and before admission: a webhook delivery is finished as failed
+                    // instead of retried (Internal means "maybe admitted, reconcile and retry").
+                    return Err(ScheduleError::InvalidRequest(error));
                 }
                 crate::gate_script::GateDecision::Proceed { output } => {
                     if let Some(out) = output {
@@ -375,7 +377,8 @@ impl Runner {
                         nothing_to_do: None,
                     };
                     self.record_failed_firing(&task, now_ms, failed_run, &err_msg, automatic);
-                    Err(ScheduleError::Internal(err_msg))
+                    // Terminal: retrying would run the steps that already ran again.
+                    Err(ScheduleError::InvalidRequest(err_msg))
                 }
             };
         }

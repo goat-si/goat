@@ -906,9 +906,6 @@ fn spawn_discord_byob_worker(
                         None,
                     );
                 }
-                GatewayLoopEvent::VoiceSessionReady(_)
-                | GatewayLoopEvent::VoiceRejoinScheduled { .. }
-                | GatewayLoopEvent::VoiceRejoinExhausted { .. } => {}
             }
         }
     });
