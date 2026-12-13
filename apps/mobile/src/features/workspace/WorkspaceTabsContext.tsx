@@ -15,6 +15,8 @@ import {
   type WorkspaceTab,
 } from "./workspace-tabs-state";
 import { WorkspaceTabsContext } from "./workspace-tabs-context";
+import { afterNextPaint } from "../../perf/perfClock";
+import { isPerfTracingEnabled, markNavPainted } from "../../perf/perfTrace";
 
 export { WorkspaceTabsContext, useWorkspaceTabs } from "./workspace-tabs-context";
 
@@ -35,6 +37,7 @@ export function WorkspaceTabsProvider(props: {
   const activeTab = useRef(state.selectedTab);
   useLayoutEffect(() => {
     activeTab.current = state.selectedTab;
+    if (isPerfTracingEnabled()) afterNextPaint(() => markNavPainted("NAV-01"));
   }, [state.selectedTab]);
   const isTabActive = useCallback((tab: WorkspaceSearchTab) => activeTab.current === tab, []);
   const scrollOffsets = useRef<Record<WorkspaceSearchTab, number>>({

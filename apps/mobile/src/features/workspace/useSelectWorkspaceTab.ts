@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { Keyboard } from "react-native";
 
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
+import { beginNavMark } from "../../perf/perfTrace";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { beginWorkspaceTabSelection } from "./workspace-tab-switch";
 import type { WorkspaceTab } from "./workspace-tabs-state";
@@ -15,6 +16,8 @@ export function useSelectWorkspaceTab() {
   const { openWorkspaceTab } = useAdaptiveWorkspaceLayout();
   return useCallback(
     (tab: WorkspaceTab | "settings") => {
+      // NAV-01 tap-to-paint: WorkspaceTabsProvider closes the mark once the selected tab paints.
+      if (tab !== "settings") beginNavMark("NAV-01");
       beginWorkspaceTabSelection();
       Keyboard.dismiss();
       openWorkspaceTab(tab);
