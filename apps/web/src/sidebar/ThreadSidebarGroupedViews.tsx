@@ -348,9 +348,10 @@ function useGroupedWindow(
     const key = keyOf(thread);
     const card = props.cardByKey.get(key);
     const section = props.sectionOf(thread);
-    const priority = section === "priority" || section === "active" || props.rankOf.has(key) ||
-      card?.status === "running" || card?.status === "queued" || card?.status === "needs_you" ||
-      card?.needsYou != null || card?.unread;
+    const rank = props.rankOf.get(key);
+    const priority = rank === 0 || rank === 1 || (section === "priority" && !card?.unread) ||
+      section === "active" || card?.status === "running" || card?.status === "queued" ||
+      card?.status === "needs_you" || card?.needsYou != null;
     if (!priority) ordinary.push(thread);
     if (priority || ordinary.length <= budget || key === activeRootKey) shown.push(thread);
   }

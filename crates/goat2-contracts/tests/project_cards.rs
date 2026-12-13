@@ -18,6 +18,7 @@ fn project_page_is_a_top_level_opt_in_on_the_existing_subscription() {
         json!({"kind":"lookup","threadIds":["a","b"],"nodeId":"machine-2"}),
         json!({"kind":"lookup","threadIds":vec!["a"; 20]}),
         json!({"kind":"search","query":"가".repeat(256)}),
+        json!({"kind":"search","query":"p","before":"anchor"}),
         json!({"kind":"search","query":"fix","scopes":[{"projectId":"a"},{"projectId":"b","nodeId":"peer"}]}),
     ] {
         let wire = subscription(request);
@@ -64,6 +65,7 @@ fn malformed_and_oversized_requests_are_rejected() {
         json!({"kind":"lookup","threadIds":vec!["a"; 21]}),
         json!({"kind":"search","query":"가".repeat(257)}),
         json!({"kind":"search","query":"x","scopes":[]}),
+        json!({"kind":"search","query":"x","before":null}),
         json!({"kind":"search","query":"x","scopes":[{"projectId":""}]}),
         json!({"kind":"search","query":"x","scopes":vec![json!({"projectId":"p"});201]}),
     ] {

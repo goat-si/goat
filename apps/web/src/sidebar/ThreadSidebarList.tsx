@@ -793,7 +793,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     : !archivedOnly && !isGroupedNonActivity && virtualModel !== null;
   const listContent = isSearching ? (
         <SidebarSearchResults
-          searchResults={searchResults}
+          searchResults={searchResults} titleTail={threadSearch.titleTail}
           keyOf={keyOf}
           highlightedIndex={searchHighlightedIndex}
           renderResult={renderSearchResult}

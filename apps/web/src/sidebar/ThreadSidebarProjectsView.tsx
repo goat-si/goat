@@ -597,7 +597,8 @@ export function ThreadSidebarProjectsView({
     const urgentThreads = threads.filter((thread) => {
       const key = keyOf(thread);
       const section = sectionOf(thread);
-      return section === "priority" || section === "active" || isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
+      const card = cardByKey.get(key);
+      return (section === "priority" && !card?.unread) || section === "active" || isUrgentProjectThread(key, card, urgentKeys);
     });
     const urgentKeySet = new Set(urgentThreads.map(keyOf));
     const ordinary = threads.filter((thread) => !urgentKeySet.has(keyOf(thread)));

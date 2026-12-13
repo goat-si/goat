@@ -105,7 +105,6 @@ fn ordinary(card: &ThreadCard) -> bool {
         && card.active_run_id.is_none()
         && card.fenced.is_none()
         && matches!(card.status, ThreadStatus::Idle | ThreadStatus::Failed)
-        && !card.unread
         && card.needs_you.is_none()
         && card.open_asks == 0
         && card.open_resends.unwrap_or_default() == 0
@@ -223,27 +222,44 @@ fn ack(tx: &Tx, sub_id: &str, pages: Vec<ProjectCardPage>, node_id: Option<Strin
 /// Terminal reads on the same connection make previously hidden local rows live
 /// for same-sequence refreshes too. Each feed owns its own set, released on unsubscribe.
 #[derive(Clone, Default)]
-pub(super) struct Hidden(Arc<Mutex<HashSet<ThreadId>>>);
+pub(super) struct Hidden(Arc<Mutex<Coverage>>);
+
+#[derive(Default)]
+struct Coverage {
+    ids: HashSet<ThreadId>,
+    // The historical scanner may discover every old answer after boot.
+    // Bound unread-only promotions too, without ever hiding a new live turn.
+    unread: HashMap<String, usize>,
+}
 
 impl Hidden {
-    fn ids(&self) -> std::sync::MutexGuard<'_, HashSet<ThreadId>> {
+    fn coverage(&self) -> std::sync::MutexGuard<'_, Coverage> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(super) fn reveal(&self, id: &ThreadId) {
-        self.ids().remove(id);
+        self.coverage().ids.remove(id);
     }
 
     pub(super) fn refresh(&self, card: &ThreadCard) -> bool {
-        let mut hidden = self.ids();
-        if ordinary(card) {
-            !hidden.contains(&card.id)
-        } else {
-            hidden.remove(&card.id);
-            true
+        let mut coverage = self.coverage();
+        if !coverage.ids.contains(&card.id) {
+            return true;
         }
+        if ordinary(card) {
+            let Some(project) = card.project_id.as_ref().filter(|_| card.unread) else {
+                return false;
+            };
+            let shown = coverage.unread.entry(project.to_string()).or_default();
+            if *shown >= INITIAL {
+                return false;
+            }
+            *shown += 1;
+        }
+        coverage.ids.remove(&card.id);
+        true
     }
 }
 
@@ -267,7 +283,16 @@ impl ProjectFeed {
     pub(super) fn local(&mut self, cards: &mut Vec<ThreadCard>) {
         let (hidden, pages) = initial(&cards.iter().collect::<Vec<_>>(), self.order, None);
         cards.retain(|card| !hidden.contains(&card.id));
-        *self.hidden.ids() = hidden;
+        let mut coverage = Coverage {
+            ids: hidden,
+            ..Coverage::default()
+        };
+        for card in cards.iter().filter(|c| c.unread && ordinary(c)) {
+            if let Some(project) = &card.project_id {
+                *coverage.unread.entry(project.to_string()).or_default() += 1;
+            }
+        }
+        *self.hidden.coverage() = coverage;
         self.scoped.clear();
         self.pending = Some(pages);
     }
@@ -388,7 +413,11 @@ pub(super) fn terminal(
         ProjectCardRequest::Lookup { thread_ids, .. } => {
             cards.retain(|card| thread_ids.contains(&card.id.0));
         }
-        ProjectCardRequest::Search { query, scopes } => {
+        ProjectCardRequest::Search {
+            query,
+            scopes,
+            before,
+        } => {
             let query = query.trim().to_lowercase();
             if query.is_empty() {
                 return Err("empty project search");
@@ -407,12 +436,35 @@ pub(super) fn terminal(
                     }))
                     && card.title.to_lowercase().contains(&query)
             });
-            cards.sort_by_cached_key(|card| {
+            // Title coverage belongs to this one-shot only. Equal timestamps
+            // and thread ids on different machines need a third tiebreaker.
+            let key = |card: &ThreadCard| {
                 (
                     Order::Updated.key(card),
                     card.machine.as_ref().map(|m| m.node_id.clone()),
                 )
-            });
+            };
+            let total_count = cards.len() as u32;
+            if let Some(before) = before {
+                let raw = URL_SAFE_NO_PAD
+                    .decode(before)
+                    .map_err(|_| "invalid title cursor")?;
+                let anchor: (Key, Option<String>) =
+                    serde_json::from_slice(&raw).map_err(|_| "invalid title cursor")?;
+                cards.retain(|c| key(c) > anchor);
+            }
+            cards.sort_by_cached_key(|c| key(c));
+            if cards.len() > STEP {
+                let raw = serde_json::to_vec(&key(cards[STEP - 1]))
+                    .map_err(|_| "invalid title anchor")?;
+                pages.push(ProjectCardPage {
+                    project_id: None,
+                    node_id: None,
+                    before: Some(URL_SAFE_NO_PAD.encode(raw)),
+                    remaining: (cards.len() - STEP) as u32,
+                    total_count,
+                });
+            }
         }
         ProjectCardRequest::Initial { .. } => unreachable!(),
     }

@@ -352,3 +352,16 @@ describe("threadListV2 Priority", () => {
     expect(layout.items.map((item) => String(item.thread.id))).toEqual(["held", "b", "a"]);
   });
 });
+
+it("pages unread completions without hiding outstanding requests", () => {
+  const threads = Array.from({ length: 30 }, (_, i) =>
+    makeThread("unread-" + i, { latestRun: completedRun, lastVisitedAt: BEFORE }));
+  threads.push(makeThread("urgent", { hasPendingApprovals: true }));
+  const show = (settledLimit: number) => buildThreadListV2Items({
+    threads, environmentId: null, searchQuery: "", now: NOW, pageProjectThreads: true, settledLimit,
+  });
+  expect(show(10).items).toHaveLength(11);
+  expect(show(10).items[0]?.thread.id).toBe("urgent");
+  expect(show(10).projectWindow?.hiddenIdle).toBe(20);
+  expect(show(30).items).toHaveLength(31);
+});

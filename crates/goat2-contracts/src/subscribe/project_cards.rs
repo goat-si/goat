@@ -87,6 +87,15 @@ pub enum ProjectCardRequest {
         #[serde(deserialize_with = "read_query")]
         #[schemars(length(min = 1, max = 256))]
         query: String,
+        /// Continue this query from the previous card_page's opaque cursor.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "read_search_cursor"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 4096))]
+        before: Option<String>,
         /// Restrict the title scan before ranking so another project cannot consume the window.
         #[serde(
             default,
@@ -188,4 +197,12 @@ fn read_scopes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ProjectCardScope>,
         return Err(de::Error::custom("invalid project search scopes"));
     }
     Ok(scopes)
+}
+
+fn read_search_cursor<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value = String::deserialize(d)?;
+    if !valid_field(&value, 4096) {
+        return Err(de::Error::custom("invalid project search cursor"));
+    }
+    Ok(Some(value))
 }

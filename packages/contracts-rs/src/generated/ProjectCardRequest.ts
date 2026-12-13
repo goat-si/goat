@@ -15,6 +15,10 @@ sort?: string, } | { "kind": "next", projectId: string | null, nodeId?: string,
  */
 before: string | null, sort?: string, } | { "kind": "lookup", threadIds: Array<string>, nodeId?: string, } | { "kind": "search", query: string,
 /**
+ * Continue this query from the previous card_page's opaque cursor.
+ */
+before?: string,
+/**
  * Restrict the title scan before ranking so another project cannot consume the window.
  */
 scopes?: Array<ProjectCardScope>, };

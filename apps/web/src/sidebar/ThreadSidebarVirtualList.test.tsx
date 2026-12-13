@@ -958,3 +958,31 @@ it("hydrates a deep title hit without changing the open project window or its cu
     vi.useRealTimers();
   }
 });
+
+it("continues a short title query without growing the project window", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new HostClient(new OfflineTransport(), { outbox: memoryStorage(), cache: null, demo: null });
+    const load = vi.fn<ConstructorParameters<typeof ProjectCardPager>[0]>()
+      .mockResolvedValueOnce({ cards: [], pages: [{ projectId: null, before: "xy20", remaining: 1, totalCount: 21 }] })
+      .mockResolvedValueOnce({ cards: [], pages: [] });
+    const pager = new ProjectCardPager(load, () => {});
+    Object.defineProperty(client, "projectPages", { value: pager });
+    pager.replace([{ projectId: "alpha", before: "ten", remaining: 990, totalCount: 1000 }]);
+    const view = renderList({ cards: { xy: makeCard("xy", "xy", 1, { projectId: "alpha" }) }, sidebarView: "projects" }, { client, includeHeader: true });
+    const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Search threads"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "xy");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS); });
+    const more = Array.from(view.container.querySelectorAll("button")).find(b => b.textContent === "Show 1 more");
+    expect(more).toBeTruthy();
+    await act(async () => more!.click());
+    expect(load).toHaveBeenLastCalledWith({ kind: "search", query: "xy", before: "xy20" });
+    expect(view.container.textContent).not.toContain("Show 1 more");
+    expect(pager.getSnapshot()[0]?.before).toBe("ten");
+  } finally {
+    vi.useRealTimers();
+  }
+});

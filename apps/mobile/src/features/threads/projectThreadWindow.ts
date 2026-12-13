@@ -6,6 +6,7 @@ import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 // Home is one flat list. Choose its ordinary roots after Priority, pins, launch folds
 // and working rows have taken their places. Selection can reveal one extra root.
 export function projectThreadWindow(input: {
+  readonly unread: readonly EnvironmentThreadShell[];
   readonly active: readonly EnvironmentThreadShell[];
   readonly settled: readonly EnvironmentThreadShell[];
   readonly expanded: boolean;
@@ -28,7 +29,7 @@ export function projectThreadWindow(input: {
     loaded.set(project, (loaded.get(project) ?? 0) + 1);
     return true;
   };
-  const idle = input.active.filter(ordinary);
+  const idle = [...input.unread, ...input.active].filter(ordinary);
   const settled = input.settled.filter(ordinary);
   const candidates = input.expanded ? [...idle, ...settled] : idle;
   const hidden = new Set(
@@ -38,7 +39,8 @@ export function projectThreadWindow(input: {
   return {
     active,
     settled: input.settled.filter(thread => !hidden.has(thread)),
-    hiddenIdle: input.active.length - active.length,
+    hidden,
+    hiddenIdle: idle.filter(thread => hidden.has(thread)).length,
     loaded,
     idleCount: idle.length,
   };

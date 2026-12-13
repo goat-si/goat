@@ -633,6 +633,7 @@ export function buildThreadListV2Items(input: {
   const settledLimit = input.settledLimit ?? Number.POSITIVE_INFINITY;
   const projectWindow = input.pageProjectThreads
     ? projectThreadWindow({
+        unread: priority.filter(thread => priorityRanks.get(`${thread.environmentId}:${thread.id}`) === 2),
         active: orderedActive,
         settled: listedSettled,
         expanded: input.settledShelfExpanded !== false,
@@ -706,7 +707,7 @@ export function buildThreadListV2Items(input: {
     });
   const priorityKey = (thread: EnvironmentThreadShell) => `${thread.environmentId}:${thread.id}`;
   const orderedPriority = sortByRankThenPrompt(
-    priority,
+    projectWindow ? priority.filter(thread => !projectWindow.hidden.has(thread)) : priority,
     (thread) => priorityRanks.get(priorityKey(thread)) ?? 2,
     priorityKey,
   );

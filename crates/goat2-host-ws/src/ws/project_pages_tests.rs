@@ -125,7 +125,10 @@ async fn project_pages_are_terminal_disjoint_and_reset_only_on_replacement() {
     assert_eq!(lookup.last().unwrap().0["pages"], json!([]));
     let search = terminal_read(&mut ws, "search", json!({"kind":"search","query":"P-"})).await;
     assert_eq!(ids(&search).len(), 20);
-    assert_eq!(search.last().unwrap().0["pages"], json!([]));
+    let title_page = &search.last().unwrap().0["pages"][0];
+    assert!(title_page["projectId"].is_null());
+    assert_eq!(title_page["remaining"], 14);
+    assert!(title_page["before"].is_string());
     let mut token = pages[0]["before"].clone();
     for (sub, count, remaining) in [("next", 20, 4), ("last", 4, 0)] {
         let frames = terminal_read(
@@ -331,6 +334,7 @@ async fn cold_remote_snapshot_preserves_context_and_distinct_sort_frontiers() {
     cards[14].settled_at = Some("2026-11-20T00:00:00Z".into());
     cards[20].pinned_at = Some(later.into());
     cards[21].unread = true;
+    cards[21].woke_at = Some(later.into());
     cards[22].status = goat2_contracts::ThreadStatus::Running;
     cards[23].status = goat2_contracts::ThreadStatus::Queued;
     cards[24].open_asks = 1;
@@ -444,4 +448,52 @@ async fn project_title_filter_runs_before_the_twenty_hit_limit() {
     )
     .await;
     assert!(ids(&peer).is_empty());
+}
+
+#[tokio::test]
+async fn idle_unread_history_has_a_bounded_first_window() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed = hub.attach(machine("peer")).unwrap();
+    for mut card in peer_roots(30) {
+        card.unread = true;
+        feed.apply(|p| (p.changed(card), ()));
+    }
+    feed.apply(|p| (p.caught_up(Epoch::new("peer"), 30), ()));
+    let mut ws = connect(&url).await;
+    let first = subscribe(&mut ws, None, initial_request()).await;
+    assert_eq!(ids(&first).len(), 11); // one local fixture, ten unread
+    let page = &metadata(&first)["pages"][0];
+    assert_eq!(page["remaining"], 20);
+    let more = terminal_read(
+        &mut ws,
+        "more-unread",
+        json!({"kind":"next","projectId":"p","nodeId":"peer","before":page["before"]}),
+    )
+    .await;
+    assert_eq!(ids(&more).len(), 20);
+    assert!(
+        more.iter()
+            .take(20)
+            .all(|(f, _)| f["card"]["unread"] == true)
+    );
+}
+
+#[tokio::test]
+async fn short_title_queries_continue_after_twenty_matches() {
+    let (_dir, host, url) = push_host().await;
+    seed_project(&host, "p", 31);
+    let mut ws = connect(&url).await;
+    let first = terminal_read(&mut ws, "first", json!({"kind":"search","query":"p-"})).await;
+    let page = &first.last().unwrap().0["pages"][0];
+    assert_eq!(page["remaining"], 11);
+    let second = terminal_read(
+        &mut ws,
+        "more",
+        json!({"kind":"search","query":"p-","before":page["before"]}),
+    )
+    .await;
+    let all: HashSet<_> = ids(&first).into_iter().chain(ids(&second)).collect();
+    assert_eq!(all.len(), 31);
 }

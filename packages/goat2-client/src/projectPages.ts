@@ -15,6 +15,12 @@ export interface ProjectPageAnswer {
 
 type Read = (request: ProjectCardRequest) => Promise<ProjectPageAnswer>;
 type Accept = (cards: readonly ThreadCard[], request: ProjectCardRequest) => void;
+type SearchWindow = {
+  readonly request: Extract<ProjectCardRequest, { kind: "search" }>;
+  readonly remaining: number;
+  readonly loading: boolean;
+  readonly failed: boolean;
+};
 type Flight = { result: Promise<boolean>; changed: Set<string> };
 
 const sameScope = (a: ProjectCardPage, b: ProjectCardPage) =>
@@ -28,6 +34,7 @@ export class ProjectCardPager {
   private readonly flights = new Map<string, Flight>();
   private ready = false;
   private searchKey = "";
+  private searchWindow: SearchWindow | null = null;
 
   private readonly load: Read;
   private readonly accept: Accept;
@@ -44,6 +51,14 @@ export class ProjectCardPager {
 
   getSnapshot = () => this.pages;
 
+  getSearchSnapshot = () => this.searchWindow;
+
+  private setSearch(window: SearchWindow | null) {
+    if (this.searchWindow === window) return;
+    this.searchWindow = window;
+    for (const listener of this.listeners) listener();
+  }
+
   get supported() { return this.ready; }
 
   get partial() { return this.pages.some(page => page.remaining > 0); }
@@ -57,6 +72,7 @@ export class ProjectCardPager {
   private idle() {
     this.flights.clear();
     this.searchKey = "";
+    this.setSearch(null);
     return this.pages.map(page => page.loading ? { ...page, loading: false } : page);
   }
 
@@ -104,6 +120,12 @@ export class ProjectCardPager {
           (page.sort === sort && next.before === page.before))))) throw new Error("Missing project page cursor");
         const cards = answer.cards.filter(card => !flight.changed.has(identity(card.id, card.machine?.nodeId)));
         this.accept(cards, request);
+        if (request.kind === "search" && key === this.searchKey) {
+          const tail = answer.pages[0];
+          this.setSearch(tail?.before && tail.remaining > 0 ? {
+            request: { ...request, before: tail.before }, remaining: tail.remaining, loading: false, failed: false,
+          } : null);
+        }
         if (next && this.flights.get(key) === flight) {
           update({ ...next, loading: false, failed: false, sort: sort ?? "updated_at" });
         }
@@ -138,8 +160,21 @@ export class ProjectCardPager {
       ...(scopes ? { scopes: [...scopes] } : {}),
     };
     this.searchKey = JSON.stringify(request);
+    this.setSearch(null);
     if (!request.query || !this.partial || scopes?.length === 0) return Promise.resolve(true);
     return this.read(request);
+  }
+
+  async moreSearchResults(): Promise<boolean> {
+    const current = this.searchWindow;
+    if (!current || current.loading || !this.ready) return false;
+    const { request } = current;
+    const key = JSON.stringify(request);
+    this.searchKey = key;
+    this.setSearch({ ...current, loading: true, failed: false });
+    const ok = await this.read(request);
+    if (!ok && key === this.searchKey) this.setSearch({ ...current, loading: false, failed: true });
+    return ok;
   }
 
   async lookup(threadIds: readonly string[], nodeId?: string): Promise<boolean> {

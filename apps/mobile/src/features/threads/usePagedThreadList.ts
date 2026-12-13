@@ -30,7 +30,7 @@ export function projectSearchScope(refs: Input["projectRefs"]) {
 function pageStore(key: string) {
   const ids: EnvironmentId[] = JSON.parse(key);
   const sources = ids.map(id => ({ id, pager: projectCardPagerFor(id) }));
-  const read = () => sources.map(source => ({ ...source, pages: source.pager.getSnapshot() }));
+  const read = () => sources.map(source => ({ ...source, pages: source.pager.getSnapshot(), tail: source.pager.getSearchSnapshot() }));
   let last = read();
   return {
     subscribe(notify: () => void) {
@@ -38,7 +38,7 @@ function pageStore(key: string) {
       return () => releases.forEach(release => release());
     },
     snapshot() {
-      if (last.some(({ pager, pages }) => pager.getSnapshot() !== pages)) last = read();
+      if (last.some(({ pager, pages, tail }) => pager.getSnapshot() !== pages || pager.getSearchSnapshot() !== tail)) last = read();
       return last;
     },
   };
@@ -125,6 +125,11 @@ export function usePagedThreadList(input: Input) {
     void projectCardPagerFor(id).lookup([remote?.threadId ?? threadId], remote?.nodeId);
   }, [missing, partialKey]);
 
+  const tails = sources.filter(source => source.tail?.request.query === query);
+  const titleFailed = tails.some(source => source.tail?.failed);
+  const moreTitles = () => {
+    for (const { pager, tail } of tails) if (!titleFailed || tail?.failed) void pager.moreSearchResults();
+  };
   const expanded = input.settledShelfExpanded;
   const browsing = !!project && !query;
   const canPage = browsing && (expanded || project.idleCount > 0 || layout.settledCount === 0);
@@ -149,11 +154,11 @@ export function usePagedThreadList(input: Input) {
   return {
     ...list,
     paging: {
-      hidden,
-      loading: query ? search.pending : loading,
-      failed: query ? search.failed : failed,
+      hidden: query ? tails.reduce((sum, s) => sum + (s.tail?.remaining ?? 0), 0) : hidden,
+      loading: query ? search.pending || tails.some(s => s.tail?.loading) : loading,
+      failed: query ? search.failed || titleFailed : failed,
       more: query
-        ? search.failed ? search.retry : null
+        ? search.failed ? search.retry : tails.length ? moreTitles : null
         : canPage && (hidden > 0 || loading || failed) ? more : null,
       less: browsing && limit > PREVIEW ? reset : null,
       reset,

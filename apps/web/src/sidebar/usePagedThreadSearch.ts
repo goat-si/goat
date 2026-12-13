@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { ProjectCardPager, ProjectPageState } from "@goat2/client";
 import { ProjectId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS } from "../palette/search.ts";
 import { useThreadSearch } from "../state/queries.ts";
 
+const noSearch = () => null;
+const noSubscribe = () => () => {};
 const SEARCH_ENVIRONMENT_IDS = [GOAT2_ENVIRONMENT_ID] as const;
 
 // HostClient.searchThreads hydrates machine-qualified message hits before returning them.
@@ -17,6 +19,7 @@ export function usePagedThreadSearch(
 ) {
   const query = rawQuery.trim();
   const partial = pager !== undefined;
+  const tail = useSyncExternalStore(pager?.subscribe ?? noSubscribe, pager?.getSearchSnapshot ?? noSearch, noSearch);
   const scopes = projectIds && pages.flatMap(({ projectId, nodeId }) =>
     projectId === null ? [] : [{ projectId, ...(nodeId ? { nodeId } : {}) }]);
   const scopeKey = scopes && JSON.stringify(scopes);
@@ -45,6 +48,9 @@ export function usePagedThreadSearch(
   const failed = active && settled && !result.ok;
   return {
     ...messages,
+    titleTail: tail && tail.request.query === query && pager ? {
+      remaining: tail.remaining, loading: tail.loading, failed: tail.failed, more: () => void pager.moreSearchResults(),
+    } : null,
     isPending: messages.isPending || (active && !settled),
     failed: messages.failed || failed,
     retrySearch: () => {

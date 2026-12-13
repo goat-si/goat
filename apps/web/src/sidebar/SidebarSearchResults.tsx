@@ -16,6 +16,7 @@ import "../motion/microMotion.css";
 const SETSIZE_MARKER = "data-goat2-capped-setsize";
 
 export interface SidebarSearchResultsProps {
+  readonly titleTail?: { remaining: number; loading: boolean; failed: boolean; more: () => void } | null;
   readonly searchResults: readonly EnvironmentThreadShell[];
   readonly keyOf: (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => string;
   readonly highlightedIndex: number;
@@ -131,6 +132,13 @@ export function SidebarSearchResults(props: SidebarSearchResultsProps) {
             {t("sidebar.search.noResults")}
           </p>
         )
+      ) : null}
+      {props.titleTail ? (
+        <button type="button" className="mx-1 min-h-7 shrink-0 rounded-md px-2 text-left text-xs tabular-nums text-sidebar-muted-foreground hover:bg-sidebar-accent"
+          disabled={props.titleTail.loading} onClick={props.titleTail.more}>
+          {props.titleTail.loading ? t("sidebar.projects.loading") : props.titleTail.failed ? t("sidebar.projects.retry")
+            : t("sidebar.projects.showMore", { count: Math.min(20, props.titleTail.remaining) })}
+        </button>
       ) : null}
       {/* Keep SearchStatusFooter mounted across pending query transitions so its live region and announcement history persist. */}
       <SearchStatusFooter

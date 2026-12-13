@@ -517,3 +517,25 @@ it("narrows title hits before the host cap even for a remote project with the sa
   deliver({ type: "card_page", subId: read.subId, pages: [] });
   expect(await request).toBe(true);
 });
+
+it("offers the last short-title hit without advancing project coverage", async () => {
+  const { client, sent, deliver } = setup();
+  const page = { projectId: "atlas", before: "10", remaining: 100, totalCount: 110 };
+  deliver({ type: "card_page", subId: "cards-1", pages: [page] });
+  deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "epoch", cardSeq: 110 } });
+  const pager = client.projectPages;
+  const browse = pager.getSnapshot();
+  const last = () => sent.filter(frame => frame.type === "subscribe_cards").at(-1)!;
+  const first = pager.search("xy");
+  deliver({ type: "card_page", subId: last().subId, pages: [{ projectId: null, before: "xy20", remaining: 1, totalCount: 21 }] });
+  expect(await first).toBe(true);
+  expect(pager.getSearchSnapshot()?.remaining).toBe(1);
+  const more = pager.moreSearchResults();
+  expect(last().projectPage).toMatchObject({ kind: "search", query: "xy", before: "xy20" });
+  deliver({ type: "card_changed", subId: last().subId, card: card("xy21") });
+  deliver({ type: "card_page", subId: last().subId, pages: [] });
+  expect(await more).toBe(true);
+  expect(client.getSnapshot().state.cards.xy21).toBeDefined();
+  expect(pager.getSearchSnapshot()).toBeNull();
+  expect(pager.getSnapshot()).toBe(browse);
+});

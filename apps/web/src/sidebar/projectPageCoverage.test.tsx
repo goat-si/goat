@@ -124,3 +124,28 @@ it("does not open every large project on first visit or request pages from untou
     restore[Symbol.dispose]();
   }
 });
+
+it("keeps unread history bounded while a pending request stays outside the preview", () => {
+  const restore = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarThreadPreviewCount: 10 });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const cards = rows("a", 0, 31).map((card, index) => ({
+    ...card, unread: true, status: index === 30 ? "needs_you" as const : "idle" as const,
+  }));
+  const index = Object.fromEntries(cards.map(card => [card.id, card]));
+  try {
+    act(() => root.render(<ThreadSidebarProjectsView roots={cards.map(card => cardShell(card, index)!)}
+      pinnedRows={[]} projectGroups={groups} scopedKeys={null} cardByKey={new Map(Object.entries(index))}
+      activeRootKey={null} sidebarThreadSortOrder="updated_at" keyOf={thread => thread.id}
+      sectionOf={() => "priority"} renderRow={thread => <li key={thread.id} data-id={thread.id}>{thread.title}</li>} />));
+    expect(host.querySelectorAll("[data-id]")).toHaveLength(11);
+    expect(host.querySelector('[data-id="a30"]')).toBeTruthy();
+    act(() => host.querySelector<HTMLButtonElement>("[data-project-show-more]")!.click());
+    expect(host.querySelectorAll("[data-id]")).toHaveLength(31);
+    act(() => host.querySelector<HTMLButtonElement>("[data-project-show-less]")!.click());
+    expect(host.querySelectorAll("[data-id]")).toHaveLength(11);
+  } finally {
+    act(() => root.unmount());
+    restore[Symbol.dispose]();
+  }
+});

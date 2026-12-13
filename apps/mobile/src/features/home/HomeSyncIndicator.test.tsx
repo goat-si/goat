@@ -914,6 +914,26 @@ describe("Phone Threads home list and running bots", () => {
     });
   });
 
+  it("continues a short title query independently of the project window", async () => {
+    const load = vi.fn<ConstructorParameters<typeof ProjectCardPager>[0]>()
+      .mockResolvedValueOnce({ cards: [], pages: [{ projectId: null, before: "hit20", remaining: 1, totalCount: 21 }] })
+      .mockResolvedValueOnce({ cards: [], pages: [] });
+    const pager = new ProjectCardPager(load, noop);
+    pager.replace([{ projectId: PROJECT_ID, before: "ten", remaining: 990, totalCount: 1000 }]);
+    using _pager = vi.spyOn(projectPages, "projectCardPagerFor").mockReturnValue(pager);
+    await act(async () => {
+      renderHome([makeThread()], undefined, {
+        searchQuery: "Ma", environments: [{ environmentId: ENV_ID, label: "Hub", connectionState: "connected" }],
+      });
+    });
+    const more = container.querySelector<HTMLButtonElement>('button[aria-label="Show more (1)"]');
+    expect(more).toBeTruthy();
+    await act(async () => more!.click());
+    expect(load).toHaveBeenLastCalledWith({ kind: "search", query: "Ma", before: "hit20" });
+    expect(pager.getSnapshot()[0]?.before).toBe("ten");
+    expect(container.textContent).not.toContain("Show more");
+  });
+
   it("requests only the selected machine, even with identical project ids", async () => {
     const page = { projectId: PROJECT_ID, before: "ten", remaining: 20, totalCount: 30 };
     const remote = { ...page, nodeId: "remote:1" };
