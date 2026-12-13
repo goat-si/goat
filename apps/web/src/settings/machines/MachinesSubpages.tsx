@@ -267,9 +267,7 @@ function SubpageBreadcrumb({
       >
         {webT("settings.machines.home.breadcrumbBack")}
       </button>
-      <span aria-hidden="true" style={mText(13, 18, FAINT)}>
-        ›
-      </span>
+      <ChevronRight color={FAINT} />
       <span style={mText(13, 18, INK, 600)}>{sectionLabel}</span>
     </nav>
   );
@@ -403,7 +401,7 @@ export function MachinesHomeSubpage({
                   gap: 6,
                   paddingBlock: 2,
                   paddingInline: 9,
-                  ...mText(11, 16, INK, 500),
+                  ...mText(12, 16, INK, 500),
                 }}
               >
                 {badgeDot === null ? null : (
@@ -578,7 +576,7 @@ export function MachinesHomeSubpage({
                                   borderRadius: 6,
                                   paddingBlock: 1,
                                   paddingInline: 7,
-                                  ...mText(11, 16, MUTED, 500),
+                                  ...mText(12, 16, MUTED, 500),
                                 }}
                               >
                                 {webT("settings.machines.home.voterBadge")}

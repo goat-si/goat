@@ -14,6 +14,7 @@ import Animated, {
   type EntryAnimationsValues,
 } from "react-native-reanimated";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { AppText } from "./AppText";
 import { Button } from "./Button";
 import { GlassSurface } from "./GlassSurface";
@@ -43,6 +44,7 @@ export function Toast(props: ToastProps) {
 }
 
 function ToastContent(props: ToastProps & { readonly glassReady?: boolean }) {
+  const gt = useSafeGT();
   const { fontScale } = useWindowDimensions();
   const { colorScheme } = useControlTheme();
   const borderRadius = Platform.OS === "ios" ? 31 : MOBILE_SHAPE.toast;
@@ -95,7 +97,11 @@ function ToastContent(props: ToastProps & { readonly glassReady?: boolean }) {
         </View>
         {inlineAction && action ? <View className="self-center">{action}</View> : null}
         {props.onDismiss && props.dismissMode !== "swipe" ? (
-          <IconButton accessibilityLabel="Dismiss message" icon="xmark" onPress={props.onDismiss} />
+          <IconButton
+            accessibilityLabel={gt("Dismiss message")}
+            icon="xmark"
+            onPress={props.onDismiss}
+          />
         ) : null}
       </View>
       {action && !inlineAction ? <View className="mt-2 self-end">{action}</View> : null}

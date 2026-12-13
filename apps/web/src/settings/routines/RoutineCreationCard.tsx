@@ -30,7 +30,7 @@ const INLINE_LINK_BUTTON: CSSProperties = {
   border: "none",
   padding: 0,
   cursor: "pointer",
-  ...text(12, "var(--goat2-status-info, #2F6FED)", 500),
+  ...text(12, "var(--signal-needs, #0169CC)", 500),
 };
 
 export interface RoutineCreationCardProps {
@@ -165,13 +165,13 @@ export function RoutineCreationCard({
 
       <div style={META_GRID}>
         <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <span style={text(11, FAINT, 500)}>{copy.cardScheduleLabel}</span>
+          <span style={text(12, FAINT, 500)}>{copy.cardScheduleLabel}</span>
           <span style={{ ...text(12, INK, 500), fontVariantNumeric: "tabular-nums" }}>
             {scheduleText}
           </span>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-          <span style={text(11, FAINT, 500)}>{copy.nextRunLabel}</span>
+          <span style={text(12, FAINT, 500)}>{copy.nextRunLabel}</span>
           <span
             style={{
               ...text(12, routine.enabled ? INK : MUTED),

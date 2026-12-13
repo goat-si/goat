@@ -36,6 +36,7 @@
   "settings.storage.manualCleanupUnavailable": "此主机暂不支持手动清理。",
   "settings.storage.remotePreviewPending": "等待确认的工作树需要在 {environment} 上确认。",
   "settings.storage.unavailable": "此主机暂不支持存储设置。",
+  "settings.storage.worktreeCleanupFailed": "工作树清理设置保存失败。",
   "settings.storage.worktreeLocationUnavailable": "此主机暂不支持设置工作树位置。",
   "settings.storage.worktreeRules.description": "GOAT 会把这些规则加入每个在 GOAT 管理的工作树中工作的代理的指令。共享检出中的线程不会收到这些规则。",
   "settings.storage.worktreeRules.previewLabel": "工作树代理规则预览",

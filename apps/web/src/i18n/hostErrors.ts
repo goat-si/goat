@@ -30,20 +30,28 @@ const PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly key: WebTrans
   { pattern: /^Update the GOAT 2 host this app is connected to before deleting or archiving threads on ([\s\S]+)\.$/, key: "hostError.updateDelete", variable: "machine" },
 ];
 
+const ELECTRON_IPC_PREFIX = /^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/u;
+
+function stripElectronIpcPrefix(raw: string): string {
+  const stripped = raw.replace(ELECTRON_IPC_PREFIX, "").trimStart();
+  return stripped.length > 0 ? stripped : raw;
+}
+
 export function localizeHostError(message: string, locale?: WebLocale, context?: { readonly remoteMachineName: string }): string {
-  const unexpected = /^Host returned an unexpected (fleet_update_check|fleet_update_apply|opencodex_sync|ssh_host_prepare) response\.$/.exec(message);
+  const cleaned = stripElectronIpcPrefix(message);
+  const unexpected = /^Host returned an unexpected (fleet_update_check|fleet_update_apply|opencodex_sync|ssh_host_prepare) response\.$/.exec(cleaned);
   if (unexpected?.[1]) return webT("hostError.unexpectedResponse", { operation: unexpected[1] }, locale);
   const remoteMachineName = context?.remoteMachineName;
   const prefix = remoteMachineName ? `${remoteMachineName} did not answer in ` : null;
-  if (remoteMachineName && prefix && message.startsWith(prefix)) {
-    const timeout = /^(0|[1-9]\d*) s\.$/.exec(message.slice(prefix.length));
+  if (remoteMachineName && prefix && cleaned.startsWith(prefix)) {
+    const timeout = /^(0|[1-9]\d*) s\.$/.exec(cleaned.slice(prefix.length));
     if (timeout?.[1]) return webT(Number(timeout[1]) === 1 ? "hostError.machineTimeoutOne" : "hostError.machineTimeoutOther", { machine: remoteMachineName, seconds: timeout[1] }, locale);
   }
-  const key = Object.hasOwn(EXACT, message) ? EXACT[message] : undefined;
+  const key = Object.hasOwn(EXACT, cleaned) ? EXACT[cleaned] : undefined;
   if (key !== undefined) return webT(key, undefined, locale);
   for (const entry of PATTERNS) {
-    const match = entry.pattern.exec(message);
+    const match = entry.pattern.exec(cleaned);
     if (match?.[1] !== undefined) return webT(entry.key, { [entry.variable]: match[1] }, locale);
   }
-  return message;
+  return cleaned;
 }

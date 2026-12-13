@@ -820,10 +820,17 @@ export function ThreadSidebarProjectsView({
                     const key = keyOf(thread);
                     return key === activeRootKey || isUrgentProjectThread(key, cardByKey.get(key), urgentKeys);
                   });
+                  const openPrCount = threads.reduce(
+                    (total, thread) =>
+                      total +
+                      (cardByKey.get(keyOf(thread))?.pullRequests?.filter((pr) => pr.state === "open").length ?? 0),
+                    0,
+                  );
                   return {
                     group,
                     rows: threads.map((thread) => renderRow(thread, sectionOf(thread))),
                     urgentRows: kept.map((thread) => renderRow(thread, sectionOf(thread))),
+                    openPrCount,
                   };
                 })}
                 groups={threadGroups ?? []}

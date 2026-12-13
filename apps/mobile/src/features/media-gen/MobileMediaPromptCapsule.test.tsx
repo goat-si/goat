@@ -16,11 +16,46 @@ vi.mock("react-native", () => ({
 vi.mock("expo-file-system", () => ({ File: class {} }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: capsuleHarness.bottomInset }) }));
 vi.mock("react-native-keyboard-controller", () => ({ useKeyboardState: (select: (state: { isVisible: boolean }) => unknown) => select({ isVisible: capsuleHarness.keyboardVisible }) }));
+vi.mock("react-native-reanimated", async () => {
+  const React = await vi.importActual<typeof import("react")>("react");
+  const chainable = () => {
+    const obj: Record<string, unknown> = {};
+    obj.duration = () => obj;
+    obj.delay = () => obj;
+    obj.reduceMotion = () => obj;
+    return obj;
+  };
+  return {
+    default: { View: ({ children }: { children?: ReactNode }) => createElement("div", null, children) },
+    Easing: { bezier: () => () => 0 },
+    ReduceMotion: { System: "system" },
+    FadeIn: chainable(),
+    useReducedMotion: () => false,
+    useSharedValue: (initial: number) => {
+      const ref = React.useRef<{ value: number; set: (next: number) => void } | null>(null);
+      if (!ref.current) {
+        const sv = {
+          value: initial,
+          set(next: number) {
+            sv.value = next;
+          },
+        };
+        ref.current = sv;
+      }
+      return ref.current;
+    },
+    useAnimatedStyle: () => ({}),
+    withSpring: (value: number) => value,
+  };
+});
 vi.mock("../../components/ui/AppText", () => ({ AppText: ({ children }: { children?: ReactNode }) => createElement("span", null, children) }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Menu", () => ({ Menu: ({ children }: { children?: ReactNode }) => createElement("div", null, children) }));
 vi.mock("../../components/ui/Sheet", () => ({ Sheet: ({ children }: { children?: ReactNode }) => createElement("div", null, children) }));
-vi.mock("../../i18n/safeGT", () => ({ useSafeGT: () => (s: string) => s }));
+vi.mock("../../i18n/safeGT", () => ({
+  useSafeGT: () => (s: string, options?: Record<string, unknown>) =>
+    options ? s.replace(/\{(\w+)\}/g, (_, k: string) => String(options[k] ?? "")) : s,
+}));
 vi.mock("../../lib/composerImages", () => ({ pickComposerImages: vi.fn() }));
 vi.mock("../../lib/environmentMediaUri", () => ({ useEnvironmentMediaUri: (_: unknown, uri: string) => ({ uri }) }));
 vi.mock("../../connection/penHttpTunnel", () => ({ PEN_HTTP_HOST: "pen.invalid" }));

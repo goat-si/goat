@@ -293,7 +293,7 @@ export function MemoryDreamingBar({
                 borderRadius: 999,
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
                 border: "1px solid var(--goat2-border, #E5E5E5)",
-                ...text(11, INK, 500),
+                ...text(12, INK, 500),
                 whiteSpace: "nowrap",
               }}
             >

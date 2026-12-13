@@ -4,7 +4,7 @@ import { FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 export type PillTone = "ready" | "info" | "warn" | "danger" | "muted";
 
 export const PAGE_SHELL: CSSProperties = {
-  backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+  backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
   display: "flex",
   flex: "1 1 0%",
   justifyContent: "center",
@@ -38,8 +38,8 @@ export const DANGER_CARD_STYLE: CSSProperties = {
 };
 
 export const SUBTLE_BOX_STYLE: CSSProperties = {
-  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-  border: "1px solid var(--goat2-border, #ECECEC)",
+  backgroundColor: "var(--surface-code-well, var(--goat2-surface-subtle, #FAFAFA))",
+  border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
   borderRadius: 8,
   padding: "10px 12px",
   display: "flex",
@@ -125,7 +125,7 @@ function toneDotColor(tone: PillTone): string {
     case "ready":
       return "var(--goat2-status-ready, #1F9D55)";
     case "info":
-      return "var(--goat2-status-info, #2F6FED)";
+      return "var(--signal-needs, var(--goat2-status-info, #0169CC))";
     case "warn":
       return "var(--goat2-status-warn, #C27A0E)";
     case "danger":
@@ -154,7 +154,7 @@ export function StatusPill({
         border: "1px solid var(--border-subtle, var(--goat2-border, #ECECEC))",
         borderRadius: 999,
         padding: "2px 9px",
-        ...text(12, tone === "danger" ? "var(--signal-danger-text, var(--goat2-danger, #D83A3A))" : MUTED, 500),
+        ...text(12, tone === "danger" ? "var(--goat2-danger-text, var(--goat2-danger, #B42318))" : MUTED, 500),
         whiteSpace: "nowrap",
       }}
     >

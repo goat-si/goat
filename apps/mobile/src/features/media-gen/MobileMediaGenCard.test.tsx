@@ -4,6 +4,11 @@ import { fetchMobileMediaCapabilities, generateMobileVideo } from "./api";
 import {
   openMobileMediaStudio,
 } from "./events";
+import {
+  formatMobileMediaModelLabel,
+  formatMobileRatioDescriptor,
+  sanitizeMobileMediaError,
+} from "./displayFormat";
 
 const FAKE_TARGET = {
   id: "env-1",
@@ -78,5 +83,23 @@ describe("mobile media-gen Pen HTTP client & studio events", () => {
 
   it("opens and closes studio prefill events without throwing in Hermes/Node", () => {
     openMobileMediaStudio({ environmentId: "env-1" as never, mode: "video", prompt: "Orbiting camera" });
+  });
+
+  it("formats provider/model labels, ratio descriptors and raw errors without leaking technical slugs", () => {
+    const gt = (source: string) => source;
+    expect(formatMobileMediaModelLabel("codex_cli", "codex-cli-image", {
+      models: [{ provider: "codex_cli", modelId: "codex-cli-image", displayName: "Codex CLI Image" } as never],
+      providers: [{ provider: "codex_cli", displayName: "Codex (ChatGPT)" } as never],
+    })).toBe("Codex (ChatGPT) · Codex CLI Image");
+    expect(formatMobileMediaModelLabel("xai", "grok-imagine-video-1.5")).toBe("xAI · grok-imagine-video-1.5");
+    expect(formatMobileRatioDescriptor("16:9", gt)).toBe("Widescreen");
+    expect(formatMobileRatioDescriptor("1:1", gt)).toBe("Square");
+    expect(sanitizeMobileMediaError('{"error":"rate_limit_exceeded"}', "Generation failed", gt)).toBe(
+      "Too many requests. Please wait a moment and try again.",
+    );
+    expect(sanitizeMobileMediaError("HTTP 503 Service Unavailable", "Generation failed", gt)).toBe(
+      "Generation failed",
+    );
+    expect(sanitizeMobileMediaError("Quota exceeded", "Generation failed", gt)).toBe("Quota exceeded");
   });
 });

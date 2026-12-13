@@ -15,6 +15,7 @@ import Animated, {
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
+import { useSafeGT } from "../../i18n/safeGT";
 import { type PendingUserInput, type PendingUserInputDraftAnswer } from "../../lib/threadActivity";
 
 export interface PendingUserInputCardProps {
@@ -49,6 +50,7 @@ export interface PendingUserInputCardProps {
 }
 
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
+  const gt = useSafeGT();
   const questionCount = props.pendingUserInput.questions.length;
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
@@ -102,7 +104,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
 
   const stopButton = props.onStopThread ? (
     <ControlPill
-      accessibilityLabel="Stop"
+      accessibilityLabel={gt("Stop")}
       icon="stop.fill"
       variant="danger"
       className="h-[44px] w-[44px]"
@@ -120,9 +122,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
     >
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Expand user input, ${questionCount} question${
-          questionCount === 1 ? "" : "s"
-        }`}
+        accessibilityLabel={gt(
+          "{count, plural, one {Expand user input, # question} other {Expand user input, # questions}}",
+          { count: questionCount },
+        )}
         onPress={props.onToggleCollapsed}
         className="min-h-10 flex-1 flex-row items-center gap-2 active:opacity-70"
       >
@@ -133,10 +136,10 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
           type="monochrome"
         />
         <Text className="font-goat-medium text-xs text-foreground-secondary">
-          User input needed
+          {gt("User input needed")}
         </Text>
         <Text className="font-sans text-xs text-foreground-muted">
-          {questionCount} question{questionCount === 1 ? "" : "s"}
+          {gt("{count, plural, one {# question} other {# questions}}", { count: questionCount })}
         </Text>
         <View className="flex-1" />
         <SymbolView
@@ -161,7 +164,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
       <View className="flex-row items-start gap-2">
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Collapse user input"
+          accessibilityLabel={gt("Collapse user input")}
           onPress={props.onToggleCollapsed}
           className="flex-1 flex-row items-start gap-2"
         >
@@ -174,11 +177,11 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                 type="monochrome"
               />
               <Text className="font-goat-medium text-xs text-foreground-secondary">
-                User input needed
+                {gt("User input needed")}
               </Text>
             </View>
             <Text className="font-goat-bold text-lg text-foreground">
-              Fill in the pending answers
+              {gt("Fill in the pending answers")}
             </Text>
           </View>
           <View className="h-8 w-8 items-center justify-center rounded-full bg-subtle-strong">
@@ -225,7 +228,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         />
       </ScrollView>
       <Button
-        label="Submit answers"
+        label={gt("Submit answers")}
         fullWidth
         tone={props.answers ? "primary" : "secondary"}
         disabled={!props.canOperateThread || responseDisabled || props.answers === null}
@@ -233,7 +236,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
       />
       {props.pendingUserInput.dismissible ? (
         <Button
-          label="Dismiss without answering"
+          label={gt("Dismiss without answering")}
           tone="text"
           disabled={isResponding}
           onPress={() => void props.onDismiss()}
@@ -241,7 +244,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
       ) : null}
       {!props.canOperateThread ? (
         <Text className="font-sans text-xs text-foreground-tertiary">
-          This connection cannot submit answers.
+          {gt("This connection cannot submit answers.")}
         </Text>
       ) : null}
     </Animated.View>

@@ -55,7 +55,29 @@ Explicitly excluded to avoid duplicating or colliding with in-flight work:
 ## Active Branches/SHAs
 | Branch | Slice | Scope | Tip / PR Status (date) |
 |---|---|---|---|
-| `goat/e64ee19c` | Slice 1 (`G1-1` browser + phone target-ID isolation, `G1-2` honest prerequisite) | Live browser mirroring overlays (`action` + per-run model badge, target bounding box, drag/swipe trail, positionless `Looking`/`Navigating` status pill, viewport-edge badge flip, secret-fill coordinate suppression, phone target-ID desktop isolation) | Built, locally verified + Light/Dark visual proof; entering Dual C-Gate (2026-12-13) |
+| `goat/e64ee19c` | Slice 1 (`G1-1` browser + phone target-ID isolation, `G1-2` honest prerequisite) | Live browser mirroring overlays (`action` + per-run model badge, target bounding box, drag/swipe trail, positionless `Looking`/`Navigating` status pill, viewport-edge badge flip, secret-fill coordinate suppression, phone target-ID desktop isolation) | **PR #5940 MERGED** (`015e83497a`, 2026-12-13) |
+| `feat/slice2-chrome-bridge-settings-ui` | Slice 2 (`G1-3`) | Live Chrome extension bridge discovery, 1-click Install/Repair/Takeover/Uninstall UI & Pen 2 remote proxy | **PR #5945 Ready, Fast CI GREEN** (`4827676f23`, 2026-12-13) |
+| `feat/slice3-t3code-daily-driver-parity` | Slice 3 (`G2-1`, `G2-2`, `G2-3`) | Composer Markdown list Tab/Shift+Tab indent, empty Routines starter gallery, active-thread menu shortcuts & sidebar open-PR count badge | **PR #5954 Ready, Fast CI GREEN** (`cc4489ade5`, 2026-12-13) |
+| `feat/slice4-orca-parity` | Slice 4 (`G3-1`, `G3-2`, `G3-3`) | Inline monochrome context %, browser load-failure bounded backoff auto-retry across remounts, bilingual settings search synonyms & IPC error prefix strip | **PR #5955 Ready, Fast CI GREEN** (`1e240d8387`, 2026-12-13) |
+| `feat/slice3a-phone-mirror-cursor-producer` | Slice 3A (`G1-1` phone producer + device live overlay) | Live phone mirroring cursor/action/bounds/swipe-trail producer (`goat2-phone`, `phone_cursor.rs`, `phone_call.rs`, `phone_engine_batch.rs`) + `<PhoneLiveMirrorCursor>` inside `<PreviewSessionPicture>` (`FittedScreen`) | Built, locally verified + Light/Dark visual proof; entering Dual C-Gate (2026-12-14) |
+
+## Slice 3A Decisions (Dual A-Gate R2 Approved)
+- **Honest viewport geometry:** Added optional `viewport_width`/`viewport_height` to `goat2_phone::Observation` and `observe_receipt`, populated by `MockPhoneDriver::observe` (`390×844` / `844×390`), plus PNG IHDR fallback requiring iOS `scale_factor > 1.0 && !scaleFactorEstimated` (or Android pixel-space) and `!imageReencoded`, falling back honestly to positionless action badges rather than hardcoded screen sizes.
+- **Fail-closed privacy & same-turn taint recovery:** Pinned phone `ScreenTargetRef.generation = 1`, excluded `PhoneFillSecret` / `PhoneFillLogin` / `PhoneWaitAuth` / `PhoneReleaseControl` / `PhoneReleaseHid` / `PhoneEmergencyStop` (including targetless/`all: true`) from `track_with_action` with pre-dispatch cache purge + `paused`, enforced strict `== Some(false)` checks on `locked`, `secureScreenDetected`, `privacyCurtainActive`, `isSecure` and `elementsMalformed != Some(true)`, and used non-terminal `paused(..., Takeover)` on `Effect::Unknown` / `tainted_session` so a clean `PhoneObserve` later in the same turn resumes cursors at a strictly higher wire generation.
+- **Per-step `phone_batch` telemetry after preflight:** Added `PhoneBatchCursorObserver` / `PhoneCursorBatchHook` on `PhoneCallCtx` invoked strictly after `preflight_batch_step` succeeds and after in-batch `Observe` replies, plus halted-batch refusal code hiding.
+- **Live Web device overlay & isolation:** Enabled `agentCursor` for `card.kind === "device"` in `PreviewSessionStack.tsx`, mounted `<PhoneLiveMirrorCursor>` inside `<FittedScreen>` in `PreviewSessionPicture.tsx`, added case-insensitive UDID matching in `selectDeviceAgentCursor` strictly isolated from desktop/browser cursors via `isPhoneCursorTargetId`, and added `0` lines in `crates/goat2-host/src` and `crates/goat2-host-core/src`.
+
+## Verification Proofs (Slice 3A — Fresh Runs on Working Tree)
+- `cargo fmt --all -- --check`: **PASS**
+- `cargo clippy --all-targets -p goat2-phone -p goat2-host-screen -p goat2-host-device -- -D warnings`: **0 warnings, 0 errors**
+- `cargo test -p goat2-phone --lib`: **133 passed, 0 failed**
+- `cargo test -p goat2-host-screen --lib phone_`: **93 passed, 0 failed** (including 6 new `phone_cursor::tests` covering real `MockPhoneDriver` observe -> tap bounds + swipe trail, fail-closed secure/locked/curtain/null stripping, PNG IHDR iOS scale/reencode guards, error code mapping + same-turn taint recovery, `phone_batch` per-step telemetry, and targetless `PhoneEmergencyStop` + cache clear)
+- `cargo test -p goat2-host --test remote_phone --no-run`: **compiled cleanly (0 warnings)**
+- `git diff --stat crates/goat2-host/src crates/goat2-host-core/src`: **0 lines**
+- `pnpm --filter @goat2/web exec vitest run src/preview-sessions/PreviewSessionDevicePicture.test.tsx src/preview-sessions/BrowserLiveMirrorCursor.test.tsx`: **9 passed, 0 failed**
+- `pnpm --filter @goat2/client test`: **260 files / 2,431 passed, 0 failed**
+- Visual verification: Light & Dark Playwright captures of `<PhoneLiveMirrorCursor>` (Tap target-bounds highlight + click ripple + Clicking badge; Swipe dashed trail + destination ripple + Swiping badge) inspected directly.
+- `NOT RUN:` Physical iPhone/Android hardware live E2E, full workspace `cargo test --workspace`, and `lane=full` CI (PR opens with `0 ci:*` labels and fast PR checks only).
 
 ## Verification Proofs (Slice 1 — Fresh Runs on Working Tree)
 - `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`: **6 passed, 0 failed**

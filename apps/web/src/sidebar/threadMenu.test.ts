@@ -408,3 +408,46 @@ describe("pinned reorder across machines (S4 review P2, v1 checkThreadOperations
     }
   });
 });
+
+describe("active-thread context menu shortcut hints", () => {
+  const findItem = (
+    items: ReturnType<typeof threadMenuItems>["items"],
+    id: string,
+  ): (typeof items)[number] | undefined => {
+    for (const item of items) {
+      if (item.id === id) return item;
+      if (item.children) {
+        const nested = findItem(item.children, id);
+        if (nested) return nested;
+      }
+    }
+    return undefined;
+  };
+
+  it("attaches resolved shortcut labels only for the active thread and omits them for inactive rows", () => {
+    const active = threadMenuItems(card(), NOW, { isActiveThread: true }).items;
+    expect(findItem(active, "find")?.detail).toBeTruthy();
+    expect(findItem(active, "pin")?.detail).toBeTruthy();
+    expect(findItem(active, "rename")?.detail).toBeTruthy();
+
+    const inactive = threadMenuItems(card(), NOW, { isActiveThread: false }).items;
+    expect(findItem(inactive, "find")?.detail).toBeUndefined();
+    expect(findItem(inactive, "pin")?.detail).toBeUndefined();
+    expect(findItem(inactive, "rename")?.detail).toBeUndefined();
+  });
+
+  it("never places shortcut hints on disabled rename (fromSearch) or remote-disabled items", () => {
+    const fromSearch = threadMenuItems(card(), NOW, { isActiveThread: true, fromSearch: true }).items;
+    expect(findItem(fromSearch, "rename")?.disabled).toBe(true);
+    expect(findItem(fromSearch, "rename")?.detail).toBeUndefined();
+
+    const remoteDisabled = threadMenuItems(
+      card({ machine: { nodeId: "studio-node", name: "mac-studio" } }),
+      NOW,
+      { isActiveThread: true, remoteThreadCommands: false },
+    ).items;
+    const remotePin = findItem(remoteDisabled, "pin");
+    expect(remotePin?.disabled).toBe(true);
+    expect(remotePin?.detail).toContain("mac-studio");
+  });
+});

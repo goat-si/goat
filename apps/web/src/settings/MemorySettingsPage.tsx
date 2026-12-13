@@ -727,7 +727,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
     <V1Boundary
       data-settings-page="memory"
       style={{
-        backgroundColor: "var(--background)",
+        backgroundColor: "var(--surface-well, var(--background))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -881,6 +881,8 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                   submitFileWrite(activeFile.path, nextBase, content);
                 }}
                 onDismissShrinkPrompt={() => setRequireShrinkConfirm(false)}
+                onRetryFiles={() => setFilesReloadNonce((n) => n + 1)}
+                onRetryFile={() => setFileReloadNonce((n) => n + 1)}
               />
             ) : null}
             {activeTab === "overview" ? (
@@ -906,6 +908,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
                   onFilterChange={setHistoryFilter}
                   onRevertRun={handleRevertRun}
                   onDismissRevertNotice={() => setLastRevertResult(null)}
+                  onRetry={() => setHistoryReloadNonce((n) => n + 1)}
                 />
               </div>
             ) : null}

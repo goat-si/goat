@@ -294,6 +294,7 @@ async fn uds_sidecar_end_to_end_drives_devices_observe_act_control_estop_and_fai
             locked: Some(false),
             orientation: Orientation::Portrait,
             scale_factor: 3.0,
+            scale_factor_estimated: false,
         };
 
         while let Ok((stream, _)) = listener.accept().await {

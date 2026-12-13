@@ -7,6 +7,7 @@ import type {
   MemoryStatusSnapshot,
 } from "../../host/memory.ts";
 import { useState } from "react";
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useWebT } from "../../i18n/index.ts";
 import { SettingsBackToList, SettingsListDetail } from "../SettingsListDetail.tsx";
 import { Button, text } from "../../providers/ui.tsx";
@@ -91,6 +92,8 @@ export interface MemoryOverviewTabProps {
   readonly onLoadTheirs: () => void;
   readonly onKeepMine: (content: string) => void;
   readonly onDismissShrinkPrompt: () => void;
+  readonly onRetryFiles?: (() => void) | undefined;
+  readonly onRetryFile?: (() => void) | undefined;
 }
 
 export function MemoryOverviewTab({
@@ -149,6 +152,8 @@ export function MemoryOverviewTab({
   onLoadTheirs,
   onKeepMine,
   onDismissShrinkPrompt,
+  onRetryFiles,
+  onRetryFile,
 }: MemoryOverviewTabProps) {
   const webT = useWebT();
   // Drill-down (narrow card): the file list shows first; picking a file opens it; Back shows the list again.
@@ -263,8 +268,19 @@ export function MemoryOverviewTab({
           }}
         >
           {filesError ? (
-            <div role="alert" style={{ padding: "0 8px 8px", ...text(12, "var(--goat2-danger, #D83A3A)") }}>
-              {filesError}
+            <div
+              role="alert"
+              style={{
+                padding: "0 8px 8px",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-start",
+                gap: 6,
+                ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))"),
+              }}
+            >
+              <HostErrorText message={filesError} />
+              {onRetryFiles ? <Button onClick={onRetryFiles}>{webT("settings.memory.retry")}</Button> : null}
             </div>
           ) : null}
           <MemoryFileTree
@@ -273,12 +289,14 @@ export function MemoryOverviewTab({
             loading={filesLoading}
             failed={filesError !== null}
             scopeFilter={overviewScope}
+            botNames={new Map(bots.map((bot) => [bot.botId, bot.name]))}
             creatingPage={creatingPage}
             nowIso={nowIso}
             expandedFolders={expandedFolders}
             onToggleFolder={onToggleFolder}
             onSelectFile={openFile}
             onCreatePage={onCreatePage}
+            onResetScope={overviewScope !== "all" ? () => onOverviewScopeChange("all") : undefined}
           />
         </div>
 
@@ -340,6 +358,7 @@ export function MemoryOverviewTab({
               }
               onForgetHistoryLine={onForgetHistoryLine}
               onSelectFile={openFile}
+              onRetry={onRetryFile}
             />
           )}
         </div>

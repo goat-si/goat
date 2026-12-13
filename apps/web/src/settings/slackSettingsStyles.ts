@@ -24,8 +24,8 @@ export const inputStyle = (disabled?: boolean): CSSProperties => ({
   border: "1px solid " + BORDER_STRONG, backgroundColor: disabled ? SURFACE_SUBTLE : SURFACE, ...text(13, INK), opacity: disabled ? 0.65 : 1,
 });
 export const pillStyle = (tone: "neutral" | "subtle" = "neutral"): CSSProperties => ({
-  display: "inline-flex", alignItems: "center", height: 20, paddingInline: 8, borderRadius: 6,
-  backgroundColor: tone === "neutral" ? SURFACE_MUTED : SURFACE, border: "1px solid " + BORDER, ...text(11, MUTED, 500), whiteSpace: "nowrap",
+  display: "inline-flex", alignItems: "center", height: 22, paddingInline: 8, borderRadius: 6,
+  backgroundColor: tone === "neutral" ? SURFACE_MUTED : SURFACE, border: "1px solid " + BORDER, ...text(12, MUTED, 500), whiteSpace: "nowrap",
 });
 export const codeChipStyle: CSSProperties = {
   fontFamily: MONO, fontSize: 12, color: INK, backgroundColor: SURFACE_MUTED,

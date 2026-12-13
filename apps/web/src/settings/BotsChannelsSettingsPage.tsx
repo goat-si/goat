@@ -24,7 +24,8 @@ import { BORDER, CardCommandsProvider, SUBTLE } from "./bot/ui.tsx";
 import { RemoteBotsScope, useBotsScopeMachine, useRemoteBots } from "./bot/RemoteBotsScope.tsx";
 import { SettingsScopeSentence, useSettingsMachineScope } from "./settingsScope.tsx";
 import { parseSettingsChannel } from "./SettingsMode.tsx";
-import { SettingsDrilldownRow, SettingsPageShell, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
+import { SettingsDrilldownRow, SettingsPageShell, SettingsSkeleton, SettingsSubpageBackButton } from "./SettingsPageShell.tsx";
+import { HostErrorText } from "../i18n/HostErrorText";
 import { CARD_STYLE, CardHeader, StatusPill } from "./projects/styles.tsx";
 import type { SlackBotOption } from "./slackSettingsModel.ts";
 
@@ -188,9 +189,11 @@ function BotsChannelsInner({
           </div>
         )}
         {loading ? (
-          <div aria-busy="true" data-bot-settings-loading="" style={text(13, MUTED)}>
-            {tr("settings.bot.loading")}
-          </div>
+          <SettingsSkeleton
+            label={tr("settings.bot.loading")}
+            rows={3}
+            dataAttr={{ "data-bot-settings-loading": "" }}
+          />
         ) : bot ? (
           <div key={bot.botId} data-bot-detail={bot.botId} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             {archived ? <ArchivedBanner bot={bot} online={online} /> : null}
@@ -226,6 +229,18 @@ function BotsChannelsInner({
               }}
             />
           </div>
+        ) : online && caughtUp ? (
+          <section data-bot-not-found="" style={CARD_STYLE}>
+            <CardHeader
+              title={tr("settings.bot.notFoundTitle")}
+              description={tr("settings.bot.notFoundDetail")}
+            />
+            <div>
+              <Button onClick={() => onSelectBot(null)}>
+                {tr("settings.subpage.backTo", { page: tr("settings.section.botsChannels") })}
+              </Button>
+            </div>
+          </section>
         ) : null}
       </SettingsPageShell>
     );
@@ -253,9 +268,15 @@ function BotsChannelsInner({
         </div>
       )}
       {remoteLabel ? (
-        <div data-bots-remote-on="" style={text(13, MUTED)}>
-          {tr("settings.bot.remoteOn", { machine: remoteLabel })}
-          {remote?.error ? " " + remote.error : null}
+        <div data-bots-remote-on="" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={text(13, MUTED)}>
+            {tr("settings.bot.remoteOn", { machine: remoteLabel })}
+          </div>
+          {remote?.error ? (
+            <div role="alert" style={text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))")}>
+              <HostErrorText message={remote.error} />
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -272,11 +293,14 @@ function BotsChannelsInner({
       <section aria-label={tr("settings.section.bots")} data-bots-section="" style={CARD_STYLE}>
         <CardHeader title={tr("settings.bot.title")} description={tr("settings.bot.subtitle")} />
         {loading ? (
-          <div aria-busy="true" data-bot-settings-loading="" style={text(13, MUTED)}>
-            {tr("settings.bot.loading")}
-          </div>
+          <SettingsSkeleton
+            compact
+            label={tr("settings.bot.loading")}
+            rows={3}
+            dataAttr={{ "data-bot-settings-loading": "" }}
+          />
         ) : flatBots.length === 0 ? (
-          <div style={text(13, MUTED)}>{tr("settings.bot.subtitle")}</div>
+          <div style={text(13, MUTED)}>{tr("settings.bot.emptyListDetail")}</div>
         ) : (
           <div data-bots-list="" style={{ display: "flex", flexDirection: "column" }}>
             {flatBots.map((bot, index) => (
@@ -302,9 +326,9 @@ function BotsChannelsInner({
                 subtitle={displayBotPurpose(bot, tr) || (bot.role === "main" ? tr("settings.lead.goatBotTitle") : undefined)}
                 trailing={
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                    {unsavedIds.has(bot.botId) ? <StatusPill label="*" tone="warn" /> : null}
+                    {unsavedIds.has(bot.botId) ? <StatusPill label={tr("settings.bot.picker.unsaved")} tone="muted" /> : null}
                     {bot.archivedAt ? <StatusPill label={tr("settings.projects.archived")} tone="muted" /> : null}
-                    {bot.role === "main" ? <span style={text(11, FAINT)}>{tr("settings.lead.goatBotTitle")}</span> : null}
+                    {bot.role === "main" ? <span style={text(12, FAINT)}>{tr("settings.lead.goatBotTitle")}</span> : null}
                   </span>
                 }
                 onClick={() => onSelectBot(bot.botId)}

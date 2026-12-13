@@ -219,4 +219,27 @@ describe("PasskeysStatusRow", () => {
     unmount?.();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
+
+  it("omits the leading middle-dot separator when requiresUserPresence is false", async () => {
+    const container = await render(
+      <PasskeysStatusRow
+        status={{
+          available: true,
+          platform: "mac_os",
+          supportsAssertion: true,
+          supportsRegistration: true,
+          requiresUserPresence: false,
+          unavailableReason: null,
+        }}
+      />,
+    );
+
+    const rowText = container.textContent ?? "";
+    expect(rowText).toContain("Assertion: Supported");
+    expect(rowText).not.toMatch(/macOS\s*·\s*Assertion:/);
+    const capabilitySpan = Array.from(container.querySelectorAll("span")).find((el) =>
+      el.textContent?.includes("Assertion: Supported") && el.textContent?.includes("Registration: Supported"),
+    );
+    expect(capabilitySpan?.textContent?.trim().startsWith("·")).toBe(false);
+  });
 });

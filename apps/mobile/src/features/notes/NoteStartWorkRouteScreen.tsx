@@ -287,16 +287,20 @@ export function NoteStartWorkRouteScreen({
           </Text>
         ) : null}
         {attempt.ambiguous ? (
-          <Text accessibilityRole="alert" className="text-danger-foreground">
-            {gt(
-              "The launch outcome is unknown. Check the host's threads before choosing Start again. A retry will not launch another thread automatically.",
-            )}
-          </Text>
+          <View className="rounded-2xl border border-danger-border bg-danger px-3.5 py-3">
+            <Text accessibilityRole="alert" className="text-xs font-goat-medium text-danger-foreground">
+              {gt(
+                "The launch outcome is unknown. Check the host's threads before choosing Start again. A retry will not launch another thread automatically.",
+              )}
+            </Text>
+          </View>
         ) : null}
         {error || queryError ? (
-          <Text accessibilityRole="alert" className="text-danger-foreground">
-            {error ?? queryError}
-          </Text>
+          <View className="rounded-2xl border border-danger-border bg-danger px-3.5 py-3">
+            <Text accessibilityRole="alert" className="text-xs font-goat-medium text-danger-foreground">
+              {error ?? queryError}
+            </Text>
+          </View>
         ) : null}
         <Button
           fullWidth

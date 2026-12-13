@@ -261,6 +261,7 @@ vi.mock("../settings/settings-navigation", () => ({ openSettings: () => {} }));
 vi.mock("../../components/ui/Toolbar", () => ({ Toolbar: () => null }));
 vi.mock("../../lib/copyTextWithHaptic", () => ({ copyTextWithHaptic: async () => {} }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
 vi.mock("../../components/ui/AndroidScreenHeader", () => ({ AndroidScreenHeader: () => null }));
 vi.mock("../../native/StackHeader", () => ({ NativeStackScreenOptions: () => null }));

@@ -186,7 +186,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
           />
           {host.errors.agentToolListing ? (
             <p role="alert" className="px-4 py-1 text-sm text-destructive">
-              {host.errors.agentToolListing}
+              <HostErrorText message={host.errors.agentToolListing} />
             </p>
           ) : null}
 
@@ -208,7 +208,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
           />
           {host.errors.enableAgentThemeWrites ? (
             <p role="alert" className="px-4 py-1 text-sm text-destructive">
-              {host.errors.enableAgentThemeWrites}
+              <HostErrorText message={host.errors.enableAgentThemeWrites} />
             </p>
           ) : null}
 
@@ -229,7 +229,7 @@ function AgentToolsSection({ host }: { readonly host: HostSkillsMcpState }) {
           ))}
           {host.errors.disabledBuiltInSkills ? (
             <p role="alert" className="px-4 py-1 text-sm text-destructive">
-              {host.errors.disabledBuiltInSkills}
+              <HostErrorText message={host.errors.disabledBuiltInSkills} />
             </p>
           ) : null}
         </>
@@ -356,7 +356,10 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
                   description={
                     <span className="block">
                       <span>
-                        {server.transport} ·{" "}
+                        {server.transport === "stdio"
+                          ? t("settings.skillsMcp.dialog.transportStdio")
+                          : t("settings.skillsMcp.dialog.transportHttp")}{" "}
+                        ·{" "}
                         {server.transport === "stdio" ? server.command : safeUrlOrigin(server.url)}
                         {secretSummary ? ` · ${secretSummary}` : ""}
                       </span>
@@ -445,7 +448,7 @@ function McpServersSection({ host }: { readonly host: HostSkillsMcpState }) {
           })}
           {host.errors.mcpEagerServers ? (
             <p role="alert" className="px-4 py-1 text-sm text-destructive">
-              {host.errors.mcpEagerServers}
+              <HostErrorText message={host.errors.mcpEagerServers} />
             </p>
           ) : null}
           {error && editing === null && removing === null ? (
@@ -619,6 +622,7 @@ function McpServerDialog({
                   <input
                     type="radio"
                     name="mcp-transport"
+                    className="accent-[var(--fg-primary)]"
                     checked={draft.transport === "stdio"}
                     disabled={ownMachineOnly}
                     onChange={() => change({ transport: "stdio", entries: [] })}
@@ -629,6 +633,7 @@ function McpServerDialog({
                   <input
                     type="radio"
                     name="mcp-transport"
+                    className="accent-[var(--fg-primary)]"
                     checked={draft.transport === "http"}
                     disabled={ownMachineOnly}
                     onChange={() => change({ transport: "http", entries: [] })}
@@ -887,7 +892,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
           ))}
           {host.skillsError || host.errors.disabledGlobalSkills ? (
             <p role="alert" className="px-4 py-1 text-sm text-destructive">
-              {host.skillsError || host.errors.disabledGlobalSkills}
+              <HostErrorText message={host.skillsError || host.errors.disabledGlobalSkills || ""} />
             </p>
           ) : null}
 
@@ -908,7 +913,7 @@ function GlobalSkillsSection({ host }: { readonly host: HostSkillsMcpState }) {
               </AlertDialogHeader>
               {host.skillsError ? (
                 <p role="alert" className="px-6 pb-2 text-sm text-destructive">
-                  {host.skillsError}
+                  <HostErrorText message={host.skillsError} />
                 </p>
               ) : null}
               <AlertDialogFooter>

@@ -1,6 +1,7 @@
 import type { EnvironmentId } from "@goat2/contracts";
 import { Text, View } from "react-native";
 
+import { useSafeGT } from "../../i18n/safeGT";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
 import {
   mobileBotComputerReachable,
@@ -18,6 +19,7 @@ import { useMobileBotComputers } from "./useMobileBotComputers";
 export const MOBILE_BOT_COMPUTER_ROWS = 5;
 
 function ComputerRow(props: { readonly row: MobileBotComputerRow }) {
+  const gt = useSafeGT();
   const { row } = props;
   const state = mobileBotComputerStateText(row);
   const reachable = mobileBotComputerReachable(row);
@@ -25,7 +27,7 @@ function ComputerRow(props: { readonly row: MobileBotComputerRow }) {
   return (
     <View
       accessible
-      accessibilityLabel={[row.label, row.home ? "home computer" : "", state]
+      accessibilityLabel={[row.label, row.home ? gt("home computer") : "", state]
         .filter(Boolean)
         .join(", ")}
       className="min-h-[44px] flex-row items-center gap-3 py-1.5"
@@ -42,7 +44,7 @@ function ComputerRow(props: { readonly row: MobileBotComputerRow }) {
             {row.label}
           </Text>
           {row.home ? (
-            <MobileBotMetaChip label="Home" />
+            <MobileBotMetaChip label={gt("Home")} />
           ) : null}
         </View>
         <MobileBotMetaChip
@@ -67,21 +69,26 @@ export function MobileBotConnectedComputers(props: {
   /** Opens pairing in Settings; the person scans a code from the other computer there. */
   readonly onPair?: (() => void) | undefined;
 }) {
+  const gt = useSafeGT();
   const rows = useMobileBotComputers(props.environmentId);
   const actions =
     props.onManage || props.onPair ? (
       <View className="flex-row flex-wrap gap-2 pt-1">
         {props.onManage ? (
-          <MobileBotActionChip icon="sliders" label="Manage computers" onPress={props.onManage} />
+          <MobileBotActionChip
+            icon="sliders"
+            label={gt("Manage computers")}
+            onPress={props.onManage}
+          />
         ) : null}
         {props.onPair ? (
-          <MobileBotActionChip icon="laptop" label="Pair a computer" onPress={props.onPair} />
+          <MobileBotActionChip icon="laptop" label={gt("Pair a computer")} onPress={props.onPair} />
         ) : null}
       </View>
     ) : null;
   if (rows === null)
     return (
-      <View accessible accessibilityLabel="Checking computers…" className="gap-3 py-3">
+      <View accessible accessibilityLabel={gt("Checking computers…")} className="gap-3 py-3">
         {[0, 1].map((index) => (
           <View key={index} className="h-6 rounded bg-subtle-strong" />
         ))}
@@ -91,8 +98,8 @@ export function MobileBotConnectedComputers(props: {
     return (
       <View className="py-1">
         <MobileBotPanelEmpty
-          title="No computers on this phone yet"
-          next={`Pair a computer so ${props.botName} can run work there.`}
+          title={gt("No computers on this phone yet")}
+          next={gt("Pair a computer so {name} can run work there.", { name: props.botName })}
         />
         {actions}
       </View>
@@ -102,14 +109,14 @@ export function MobileBotConnectedComputers(props: {
   return (
     <View className="gap-1 py-2">
       <Text className="text-sm text-foreground-muted">
-        {reachable} of {rows.length} reachable now
+        {gt("{reachable} of {total} reachable now", { reachable, total: rows.length })}
       </Text>
       {shown.map((row) => (
         <ComputerRow key={row.id} row={row} />
       ))}
       {rows.length > shown.length ? (
         <Text className="text-sm text-foreground-muted">
-          {rows.length - shown.length} more in Settings
+          {gt("{count} more in Settings", { count: rows.length - shown.length })}
         </Text>
       ) : null}
       {actions}

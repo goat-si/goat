@@ -359,7 +359,7 @@ export function AppearanceSettingsScreen() {
     if (agentSaveSeqRef.current !== seq) return;
     setAgentThemeSaving(false);
     if (!result.ok) {
-      const reason = result.error?.message || "unknown error";
+      const reason = result.error?.message || webT("settings.appearance.agentThemes.unknownError");
       setAgentThemeError(webT("settings.appearance.agentThemes.saveError", { reason }));
       return;
     }
@@ -373,7 +373,7 @@ export function AppearanceSettingsScreen() {
   const enableAgentThemesForPrompt = async (): Promise<string | null> => {
     if (!hostClient || hostStatus !== "live") return webT("settings.appearance.agentThemes.disconnected");
     const result = await hostClient.command({ type: "update_settings", enableAgentThemeWrites: true });
-    if (!result.ok) return result.error?.message || "unknown error";
+    if (!result.ok) return result.error?.message || webT("settings.appearance.agentThemes.unknownError");
     setLiveSettings((prev) => ({ ...(prev ?? DEFAULT_HOST_SETTINGS), enableAgentThemeWrites: true }));
     return null;
   };
@@ -482,7 +482,7 @@ export function AppearanceSettingsScreen() {
                       <div className="flex items-center justify-between gap-2 px-0.5">
                         <span className="text-sm font-medium text-foreground">{option.label}</span>
                         {badge ? (
-                          <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                          <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
                             {badge}
                           </span>
                         ) : selected ? (
@@ -639,7 +639,7 @@ export function AppearanceSettingsScreen() {
                           <div className="truncate text-sm font-medium text-foreground">
                             {custom.label}
                           </div>
-                          <div className="text-[11px] text-muted-foreground">
+                          <div className="text-xs text-muted-foreground">
                             {webT("settings.appearance.palette.customBadge")}
                           </div>
                         </div>

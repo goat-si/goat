@@ -1,20 +1,37 @@
 import { Pressable, ScrollView, View } from "react-native";
 import { AppText } from "../../../components/ui/AppText";
 import { IconButton } from "../../../components/ui/IconButton";
+import { useSafeGT, type SafeGTFn } from "../../../i18n/safeGT";
 import { cn } from "../../../lib/cn";
 import type { NoteEditorCommand } from "./note-editor-protocol";
 
+function formatLabel(command: NoteEditorCommand, gt: SafeGTFn): string {
+  switch (command) {
+    case "bold":
+      return gt("Bold");
+    case "italic":
+      return gt("Italic");
+    case "heading":
+      return gt("Heading");
+    case "bullet":
+      return gt("Bulleted list");
+    case "task":
+      return gt("Checklist");
+    default:
+      return command;
+  }
+}
+
 const formats: ReadonlyArray<{
   readonly command: NoteEditorCommand;
-  readonly label: string;
   readonly glyph: string;
   readonly className?: string;
 }> = [
-  { command: "bold", label: "Bold", glyph: "B", className: "font-goat-bold" },
-  { command: "italic", label: "Italic", glyph: "I", className: "italic" },
-  { command: "heading", label: "Heading", glyph: "H", className: "font-goat-bold" },
-  { command: "bullet", label: "Bulleted list", glyph: "•" },
-  { command: "task", label: "Checklist", glyph: "☐" },
+  { command: "bold", glyph: "B", className: "font-goat-bold" },
+  { command: "italic", glyph: "I", className: "italic" },
+  { command: "heading", glyph: "H", className: "font-goat-bold" },
+  { command: "bullet", glyph: "•" },
+  { command: "task", glyph: "☐" },
 ];
 
 /** Formatting row above the keyboard while the live editor has focus. */
@@ -29,6 +46,7 @@ export function NoteEditorToolbar(props: {
     readonly onPress: () => void;
   } | null;
 }) {
+  const gt = useSafeGT();
   return (
     <View className="flex-row items-center border-t border-border bg-sheet">
       <ScrollView
@@ -42,7 +60,7 @@ export function NoteEditorToolbar(props: {
           <Pressable
             key={format.command}
             accessibilityRole="button"
-            accessibilityLabel={format.label}
+            accessibilityLabel={formatLabel(format.command, gt)}
             accessibilityState={{ disabled: props.disabled }}
             disabled={props.disabled}
             onPress={() => props.onCommand(format.command)}
@@ -61,19 +79,19 @@ export function NoteEditorToolbar(props: {
         ))}
         <IconButton
           icon="arrow.uturn.backward"
-          accessibilityLabel="Undo"
+          accessibilityLabel={gt("Undo")}
           disabled={props.disabled}
           onPress={() => props.onCommand("undo")}
         />
         <IconButton
           icon="arrow.uturn.forward"
-          accessibilityLabel="Redo"
+          accessibilityLabel={gt("Redo")}
           disabled={props.disabled}
           onPress={() => props.onCommand("redo")}
         />
         <IconButton
           icon="chevron.left.forwardslash.chevron.right"
-          accessibilityLabel="Show markdown"
+          accessibilityLabel={gt("Show markdown")}
           selected={props.source}
           onPress={() => props.onCommand("toggleSource")}
         />
@@ -102,7 +120,7 @@ export function NoteEditorToolbar(props: {
       ) : null}
       <IconButton
         icon="chevron.down"
-        accessibilityLabel="Hide keyboard"
+        accessibilityLabel={gt("Hide keyboard")}
         onPress={() => props.onCommand("blur")}
       />
     </View>

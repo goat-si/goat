@@ -11,7 +11,7 @@ import { useWebT } from "../i18n/index.ts";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { PhoneUseSetupDialog } from "./setup/PhoneUseSetupDialog.tsx";
 import { SETTINGS_DEVICES_PATH } from "./SettingsMode.tsx";
-import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH } from "./SettingsPageShell.tsx";
+import { SETTINGS_SINGLE_COLUMN_MAX_WIDTH, SettingsSkeleton } from "./SettingsPageShell.tsx";
 import { useSettingsMachineScope, type ResolvedSettingsMachineScope } from "./settingsScope.tsx";
 import { useSettingsV1Location } from "./useSettingsV1Location.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
@@ -28,7 +28,7 @@ const PAIRED_SECTION_STYLE: CSSProperties = {
 
 const PAIRED_HEADING_STYLE: CSSProperties = {
   color: "var(--goat2-ink, #0D0D0D)",
-  fontFamily: '"SF Pro", system-ui, sans-serif',
+  fontFamily: 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Inter", system-ui, sans-serif)',
   fontSize: 15,
   fontWeight: 600,
   margin: 0,
@@ -39,7 +39,7 @@ const PAIRED_UNAVAILABLE_STYLE: CSSProperties = {
   border: "1px solid var(--goat2-border, #ECECEC)",
   borderRadius: 12,
   color: "var(--goat2-muted, #5D5D5D)",
-  fontFamily: '"SF Pro", system-ui, sans-serif',
+  fontFamily: 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Inter", system-ui, sans-serif)',
   fontSize: 13,
   padding: 16,
 };
@@ -112,7 +112,7 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
   return (
     <V1Boundary
       data-settings-page="devices"
-      style={{ backgroundColor: "var(--background)", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
+      style={{ backgroundColor: "var(--surface-well, var(--background))", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, minWidth: 0, height: "100%" }}
     >
       <header
         id="phone-use-overview"
@@ -158,7 +158,13 @@ export function DevicesSettingsMain({ onOpenFleetControlCenter }: { readonly onO
       {/* The screen is its own lazy chunk inside this lazy page: its own boundary and marker, so the page's marker
           (committed before the screen's chunk) cannot re-arm a reload for a screen chunk that keeps failing. */}
       <LazyRouteBoundary route="settings-devices-screen">
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div style={{ boxSizing: "border-box", marginInline: "auto", maxWidth: SETTINGS_SINGLE_COLUMN_MAX_WIDTH, padding: "20px 28px 0", width: "100%" }}>
+              <SettingsSkeleton label={webT("settings.devices.loading")} rows={3} />
+            </div>
+          }
+        >
           <DeviceSettingsScreen target={target} projectTitles={projectTitles} afterDevicesSlot={pairedDevicesSlot} />
           <LazyRouteLoaded route="settings-devices-screen" />
         </Suspense>

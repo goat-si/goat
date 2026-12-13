@@ -6,6 +6,7 @@ import type {
   MemoryStatusDetail,
   MemoryStatusSnapshot,
 } from "../../host/memory.ts";
+import { HostErrorText } from "../../i18n/HostErrorText";
 import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { MemoryDreamProviderConsent } from "./MemoryDreamProviderConsent.tsx";
 import { displayBotPurpose } from "../../bot-home/copy.ts";
@@ -479,8 +480,8 @@ export function MemoryConfigureTab({
           ) : null}
 
           {detail.semantic.error ? (
-            <div role="alert" data-memory-semantic-error="" style={{ backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-danger, #D83A3A)", borderRadius: 8, padding: "8px 10px", ...text(12, "var(--goat2-danger, #D83A3A)", 500) }}>
-              {detail.semantic.error}
+            <div role="alert" data-memory-semantic-error="" style={{ backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-danger, #D83A3A)", borderRadius: 8, padding: "8px 10px", ...text(12, "var(--goat2-danger-text, var(--goat2-danger, #B42318))", 500) }}>
+              <HostErrorText message={detail.semantic.error} />
             </div>
           ) : null}
 

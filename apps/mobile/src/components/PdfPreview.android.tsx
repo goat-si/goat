@@ -3,13 +3,15 @@ import { View } from "react-native";
 import Pdf from "react-native-pdf-jsi";
 
 import { FilePreviewLoading, FilePreviewNotice } from "../features/files/FilePreviewFeedback";
+import { useSafeGT } from "../i18n/safeGT";
 import { pdfInitialPage, pdfLinkUrl, preparePdfPreview } from "../lib/pdfPreview";
 import { tryOpenExternalUrl } from "../lib/openExternalUrl";
 import { ControlPill } from "./ui/ControlPill";
 
 function NativePdfPreview(props: { readonly uri: string; readonly onRetry: () => void }) {
+  const gt = useSafeGT();
   const [localUri, setLocalUri] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ readonly message: string | null } | null>(null);
   const cached = useRef<Awaited<ReturnType<typeof preparePdfPreview>>>(null);
 
   useEffect(() => {
@@ -24,7 +26,7 @@ function NativePdfPreview(props: { readonly uri: string; readonly onRetry: () =>
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) {
-          setError(cause instanceof Error ? cause.message : "The PDF could not be loaded.");
+          setError({ message: cause instanceof Error ? cause.message : null });
         }
       });
     return () => {
@@ -37,14 +39,16 @@ function NativePdfPreview(props: { readonly uri: string; readonly onRetry: () =>
   if (error) {
     return (
       <View className="flex-1 gap-4 bg-card">
-        <FilePreviewNotice title="Could not load PDF">{error}</FilePreviewNotice>
+        <FilePreviewNotice title={gt("Could not load PDF")}>
+          {error.message ?? gt("The PDF could not be loaded.")}
+        </FilePreviewNotice>
         <View className="items-center">
-          <ControlPill label="Try again" variant="pill" onPress={props.onRetry} />
+          <ControlPill label={gt("Try again")} variant="pill" onPress={props.onRetry} />
         </View>
       </View>
     );
   }
-  if (localUri === null) return <FilePreviewLoading message="Loading PDF..." background="card" />;
+  if (localUri === null) return <FilePreviewLoading message={gt("Loading PDF…")} background="card" />;
 
   return (
     <Pdf
@@ -59,7 +63,9 @@ function NativePdfPreview(props: { readonly uri: string; readonly onRetry: () =>
       onError={() => {
         cached.current?.dispose();
         cached.current = null;
-        setError("The PDF could not be rendered. It may be damaged or password protected.");
+        setError({
+          message: gt("The PDF could not be rendered. It may be damaged or password protected."),
+        });
       }}
       style={{ flex: 1, width: "100%" }}
     />

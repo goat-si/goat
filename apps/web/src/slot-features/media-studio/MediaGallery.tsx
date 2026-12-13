@@ -1,6 +1,6 @@
 // Media Studio gallery: every library item edge to edge in balanced, aspect-preserving columns. Actions show on hover or
 // focus only; generations in flight lead the grid as skeletons in their requested shape, with elapsed time and Cancel.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { observeResize } from "../../uiHelpersEntry.ts";
 import { useStableCallback } from "../../lib/useLatest.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
@@ -24,7 +24,8 @@ import {
   StarIcon,
   TrashIcon,
 } from "../../media-gen/icons.tsx";
-import { HintButton } from "../../media-gen/HintButton.tsx";
+import { HintButton, MediaRevealFrame } from "../../media-gen/HintButton.tsx";
+import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import { downloadMediaItem } from "../../media-gen/api.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
@@ -40,10 +41,25 @@ export interface MediaGalleryActions {
   readonly onDismiss: (jobId: string) => void;
 }
 
-type Cell = { readonly kind: "job"; readonly job: MediaPendingJob } | { readonly kind: "item"; readonly item: MediaLibraryItem };
+type Cell =
+  | { readonly kind: "job"; readonly job: MediaPendingJob; readonly order: number }
+  | { readonly kind: "item"; readonly item: MediaLibraryItem; readonly order: number };
 
 const MIN_COLUMN = 232;
 const MAX_COLUMNS = 6;
+const MAX_STAGGER_INDEX = 8;
+const STAGGER_STEP_MS = 28;
+const SKELETON_COLS = [["4 / 5", "1 / 1"], ["3 / 2", "1 / 1"], ["16 / 9", "2 / 3"]] as const;
+
+// Track already-seen tile IDs and decoded URLs so masonry column reflows (resize, pending job insert,
+// opening Providers panel) never replay entrance stagger or flash settled tiles back to loading.
+const seenTileIds = new Set<string>();
+const decodedMediaSrcs = new Set<string>();
+
+function rememberBounded(set: Set<string>, value: string): void {
+  if (set.size > 2000) set.clear();
+  set.add(value);
+}
 
 function cellAspect(cell: Cell): number {
   return cell.kind === "job"
@@ -94,8 +110,8 @@ export function MediaGallery({
 
   const columns = Math.max(1, Math.min(MAX_COLUMNS, Math.floor((width + 8) / (MIN_COLUMN + 8)) || 1));
   const cells: Cell[] = [
-    ...pending.map((job) => ({ kind: "job" as const, job })),
-    ...items.map((item) => ({ kind: "item" as const, item })),
+    ...pending.map((job, idx) => ({ kind: "job" as const, job, order: idx })),
+    ...items.map((item, idx) => ({ kind: "item" as const, item, order: pending.length + idx })),
   ];
   const laid = balanceMasonryColumns(cells, columns, cellAspect);
 
@@ -108,7 +124,14 @@ export function MediaGallery({
               cell.kind === "job" ? (
                 <PendingTile key={cell.job.id} job={cell.job} actions={actions} />
               ) : (
-                <MediaTile key={cell.item.id} item={cell.item} actions={actions} picking={picking} isNew={cell.item.id === newestId} />
+                <MediaTile
+                  key={cell.item.id}
+                  item={cell.item}
+                  order={cell.order}
+                  actions={actions}
+                  picking={picking}
+                  isNew={cell.item.id === newestId}
+                />
               ),
             )}
           </div>
@@ -121,34 +144,60 @@ export function MediaGallery({
 
 function MediaTile({
   item,
+  order,
   actions,
   picking,
   isNew,
 }: {
   readonly item: MediaLibraryItem;
+  readonly order: number;
   readonly actions: MediaGalleryActions;
   readonly picking: boolean;
   readonly isNew: boolean;
 }) {
   const t = useWebT();
   const [confirm, setConfirm] = useState(false);
+  const [shouldEnter] = useState(() => !seenTileIds.has(item.id));
   const isVideo = item.kind === "video";
-  const src = useMediaFileSrc(isVideo ? item.url : (item.thumbUrl ?? item.url));
+  const rawUrl = isVideo ? item.url : (item.thumbUrl ?? item.url);
+  const src = useMediaFileSrc(rawUrl);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(() => (src && decodedMediaSrcs.has(src) ? src : null));
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const ready = !rawUrl || (src !== null && (loadedSrc === src || failedSrc === src || decodedMediaSrcs.has(src)));
   const aspect = mediaAspect(item.aspectRatio, item.width, item.height);
   const duration = formatMediaDuration(item.durationMs);
   const open = () => (picking ? actions.onReference(item) : actions.onOpen(item));
 
+  function markReady(resolvedSrc: string): void {
+    rememberBounded(decodedMediaSrcs, resolvedSrc);
+    if (loadedSrc !== resolvedSrc) setLoadedSrc(resolvedSrc);
+  }
+
+  function markError(resolvedSrc: string): void {
+    if (failedSrc !== resolvedSrc) setFailedSrc(resolvedSrc);
+  }
+
+  const saveLabel = item.saved ? t("mediaGen.action.unsave") : t("mediaGen.action.save");
+  const tileStyle = {
+    aspectRatio: String(aspect),
+    "--ms-stagger-delay": `${Math.min(order, MAX_STAGGER_INDEX) * STAGGER_STEP_MS}ms`,
+  } as CSSProperties;
+
   return (
     <div
+      ref={(node) => {
+        if (node) rememberBounded(seenTileIds, item.id);
+      }}
       className="ms-tile"
       role="button"
       tabIndex={0}
       aria-label={item.prompt || (isVideo ? t("mediaGen.kind.video") : t("mediaGen.kind.image"))}
       data-media-tile={item.id}
       data-media-kind={item.kind}
+      data-ms-enter={shouldEnter ? "" : undefined}
       data-picking={picking ? "" : undefined}
       data-new={isNew ? "" : undefined}
-      style={{ aspectRatio: String(aspect) }}
+      style={tileStyle}
       onClick={open}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget || isImeComposingEvent(e)) return;
@@ -158,13 +207,43 @@ function MediaTile({
         }
       }}
     >
-      {src === null ? null : isVideo ? (
-        <video className="ms-tile-media" src={`${src}#t=0.1`} muted playsInline preload="metadata" />
-      ) : (
-        <img className="ms-tile-media" src={src} alt="" loading="lazy" decoding="async" draggable={false} />
-      )}
+      <MediaRevealFrame
+        phase={ready ? "ready" : "loading"}
+        className="ms-reveal-fill"
+        style={{ aspectRatio: String(aspect) }}
+      >
+        {src === null ? null : isVideo ? (
+          <video
+            ref={(node) => {
+              if (node && node.readyState >= 1) markReady(src);
+            }}
+            className="ms-tile-media"
+            src={`${src}#t=0.1`}
+            muted
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={() => markReady(src)}
+            onLoadedData={() => markReady(src)}
+            onError={() => markError(src)}
+          />
+        ) : (
+          <img
+            ref={(node) => {
+              if (node && node.complete && node.naturalWidth > 0) markReady(src);
+            }}
+            className="ms-tile-media"
+            src={src}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            onLoad={() => markReady(src)}
+            onError={() => markError(src)}
+          />
+        )}
+      </MediaRevealFrame>
       {isVideo ? (
-        <span className="ms-tile-badge" data-corner="bottom" style={{ left: 8 }}>
+        <span className="ms-tile-badge" data-corner="bottom">
           <PlayIcon className="size-2.5" />
           {duration}
         </span>
@@ -181,8 +260,8 @@ function MediaTile({
               type="button"
               className="ms-chip-btn"
               aria-pressed={item.saved}
-              aria-label={item.saved ? t("mediaGen.action.unsave") : t("mediaGen.action.save")}
-              hint={item.saved ? t("mediaGen.action.unsave") : t("mediaGen.action.save")}
+              aria-label={saveLabel}
+              hint={saveLabel}
               data-media-action="save"
               onClick={() => actions.onToggleSaved(item)}
             >
@@ -240,18 +319,31 @@ function useElapsedSeconds(startedAtMs: number, running: boolean): number {
 
 function PendingTile({ job, actions }: { readonly job: MediaPendingJob; readonly actions: MediaGalleryActions }) {
   const t = useWebT();
+  const [shouldEnter] = useState(() => !seenTileIds.has(job.id));
   const running = job.status === "running";
   const seconds = useElapsedSeconds(job.startedAtMs, running);
   const elapsed = seconds >= 60 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : `${seconds}s`;
+  const aspect = String(mediaAspect(job.aspectRatio));
+  const failedDetail = running ? "" : sanitizeMediaErrorMessage(job.error, t("mediaGen.card.failed"), t);
+
   return (
     <div
+      ref={(node) => {
+        if (node) rememberBounded(seenTileIds, job.id);
+      }}
       className="ms-tile-pending"
       data-media-pending={job.id}
+      data-ms-enter={shouldEnter ? "" : undefined}
       data-failed={running ? undefined : ""}
       role="status"
       aria-label={running ? t("mediaGen.pending.running") : t("mediaGen.pending.failed")}
-      style={{ aspectRatio: String(mediaAspect(job.aspectRatio)) }}
+      style={{ aspectRatio: aspect }}
     >
+      {running ? (
+        <div className="ms-pending-bg" aria-hidden="true">
+          <MediaRevealFrame phase="loading" className="ms-reveal-fill" style={{ aspectRatio: aspect }} />
+        </div>
+      ) : null}
       <div className="ms-tile-actions" data-corner="top">
         {running ? (
           <HintButton type="button" className="ms-chip-btn" data-media-action="cancel" aria-label={t("mediaGen.pending.cancel")} hint={t("mediaGen.pending.cancel")} onClick={() => actions.onCancel(job.id)}>
@@ -271,29 +363,67 @@ function PendingTile({ job, actions }: { readonly job: MediaPendingJob; readonly
       </div>
       <div className="ms-pending-meta">
         {running ? (
-          <span className="ms-pending-time" data-media-elapsed="">{elapsed}</span>
+          <div className="ms-pending-head">
+            <span className="ms-pending-status">{t("mediaGen.pending.running")}</span>
+            <span className="ms-pending-time" data-media-elapsed="">{elapsed}</span>
+          </div>
         ) : (
           <span className="ms-notice" style={{ color: "var(--fg-primary)" }}>
             <AlertSmallIcon className="size-3.5" />
             {t("mediaGen.pending.failed")}
           </span>
         )}
-        {running ? <span className="ms-pending-prompt">{job.prompt}</span> : <span className="ms-failed-text">{job.error}</span>}
+        {running ? <span className="ms-pending-prompt">{job.prompt}</span> : <span className="ms-failed-text">{failedDetail}</span>}
       </div>
     </div>
   );
 }
 
-export function MediaGalleryEmpty({ onStarter, filtered }: { readonly onStarter: (prompt: string) => void; readonly filtered: boolean }) {
+/** Masonry-shaped loading skeleton delayed via microMotion.css so fast switches never flash. */
+export function MediaGallerySkeleton() {
+  const t = useWebT();
+  return (
+    <div className="ms-masonry" role="status" aria-label={t("mediaGen.library.loading")} data-media-skeleton="" data-goat-skeleton-delay="">
+      {SKELETON_COLS.map((aspects, col) => (
+        <div className="ms-col" key={col}>
+          {aspects.map((aspect, row) => (
+            <div key={row} className="ms-tile-skeleton" style={{ aspectRatio: aspect }} aria-hidden="true">
+              <MediaRevealFrame phase="loading" className="ms-reveal-fill" style={{ aspectRatio: aspect }} />
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function MediaGalleryEmpty({
+  onStarter,
+  filtered,
+  onShowAll,
+}: {
+  readonly onStarter: (prompt: string) => void;
+  readonly filtered: boolean;
+  readonly onShowAll?: (() => void) | undefined;
+}) {
   const t = useWebT();
   const starters = [t("mediaGen.empty.starter1"), t("mediaGen.empty.starter2"), t("mediaGen.empty.starter3")];
   return (
-    <div className="ms-empty" data-media-empty="">
+    <div className="ms-empty" data-media-empty="" data-goat-view-enter="">
       <span className="ms-empty-mark">
         <GalleryIcon className="size-6" />
       </span>
       <p className="ms-empty-title">{filtered ? t("mediaGen.empty.filtered") : t("mediaGen.empty.title")}</p>
-      {filtered ? null : (
+      <p className="ms-empty-sub">
+        {filtered ? t("mediaGen.empty.filteredSubtitle") : t("mediaGen.empty.subtitle")}
+      </p>
+      {filtered ? (
+        onShowAll ? (
+          <button type="button" className="ms-pill" data-media-show-all="" onClick={onShowAll}>
+            {t("mediaGen.empty.showAll")}
+          </button>
+        ) : null
+      ) : (
         <div className="ms-starters">
           {starters.map((prompt) => (
             <button key={prompt} type="button" className="ms-pill" data-media-starter="" onClick={() => onStarter(prompt)}>

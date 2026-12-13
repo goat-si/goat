@@ -123,7 +123,7 @@ export function GeneralSettingsMain({
       data-settings-page="general"
       data-general-tab={activeTab}
       style={{
-        backgroundColor: "var(--goat2-canvas, #FFFFFF)",
+        backgroundColor: "var(--surface-well, var(--goat2-canvas, #FFFFFF))",
         display: "flex",
         flex: "1 1 0%",
         flexDirection: "column",
@@ -155,12 +155,19 @@ export function GeneralSettingsMain({
       </div>
 
       {activeTab === "notifications" ? (
-        <div id="notifications" style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}>
+        <div
+          key="notifications"
+          id="notifications"
+          data-settings-tab-panel="notifications"
+          style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0 }}
+        >
           <NotificationsSettingsMain />
         </div>
       ) : activeTab === "shortcuts" ? (
         <div
+          key="shortcuts"
           id="shortcuts"
+          data-settings-tab-panel="shortcuts"
           style={{
             display: "flex",
             flex: "1 1 0%",
@@ -173,16 +180,18 @@ export function GeneralSettingsMain({
             <ShortcutsSettingsMain hash={hash} />
           </section>
           <section id="voice" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-            <VoiceSettingsMain />
+            <VoiceSettingsMain embedded />
           </section>
           <section id="snapshots" style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-            <SnapShotSettingsMain />
+            <SnapShotSettingsMain embedded />
           </section>
         </div>
       ) : (
         <V1Boundary
+          key="general"
+          data-settings-tab-panel="general"
           style={{
-            backgroundColor: "var(--background)",
+            backgroundColor: "var(--surface-well, var(--background))",
             display: "flex",
             flex: "1 1 0%",
             flexDirection: "column",

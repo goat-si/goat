@@ -398,7 +398,7 @@ export function AddProjectCard({
 
   const suggestionList = suggestions.length > 0 ? (
     <div style={SUBTLE_BOX_STYLE} role="listbox" aria-label={webT("settings.projects.add.suggestionsAria")}>
-      <span style={text(11, FAINT, 500)}>{webT("settings.projects.add.matchingFolders")}</span>
+      <span style={text(12, FAINT, 500)}>{webT("settings.projects.add.matchingFolders")}</span>
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         {suggestions.map((entry) => (
           <button
@@ -427,7 +427,7 @@ export function AddProjectCard({
             }}
           >
             <span style={text(12, INK, 500)}>{entry.name}</span>
-            <span style={{ ...text(11, MUTED), ...MONO_TEXT }}>{entry.fullPath}</span>
+            <span style={{ ...text(12, MUTED), ...MONO_TEXT }}>{entry.fullPath}</span>
           </button>
         ))}
       </div>
@@ -720,7 +720,7 @@ export function AddProjectCard({
                     data-clone-command=""
                     style={{
                       ...MONO_TEXT,
-                      ...text(11, INK),
+                      ...text(12, INK),
                       padding: "6px 8px",
                       borderRadius: 6,
                       border: "1px solid var(--goat2-border, #ECECEC)",

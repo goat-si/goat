@@ -145,6 +145,10 @@ pub struct Observation {
     pub has_password_field: bool,
     #[serde(default)]
     pub masked_regions: Vec<BoundingBox>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_height: Option<f64>,
     pub elements: Vec<ObservedElement>,
 }
 
@@ -877,6 +881,9 @@ pub struct DeviceDescriptor {
     pub locked: Option<bool>,
     pub orientation: Orientation,
     pub scale_factor: f64,
+    /// True when `scale_factor` was estimated by a bridge/driver fallback rather than measured.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scale_factor_estimated: bool,
 }
 
 /// Authoritative device lock-state report (`Unknown` is explicit, never faked).

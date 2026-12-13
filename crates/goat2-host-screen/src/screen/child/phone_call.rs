@@ -104,6 +104,7 @@ impl CellState<'_> {
             images,
             actions,
             phone_engine,
+            cursor_phases,
             app_limits,
             deadline,
             ..
@@ -255,6 +256,132 @@ impl CellState<'_> {
                     u32::try_from((app_limits.image_bytes as usize).saturating_sub(used))
                         .unwrap_or(app_limits.image_bytes)
                 };
+                let phone_device_id = binding.as_ref().map(|b| b.device_id.clone());
+                let phone_is_remote = binding.as_ref().is_some_and(|b| b.host.is_some());
+                let phone_cursor_target = phone_device_id.as_deref().map(|dev_id| {
+                    screen::phone_cursor::phone_cursor_ref(&thread_id, run_id, turn_id, dev_id)
+                });
+                let _phone_cursor_guard = if let Some(phases) = cursor_phases.as_ref() {
+                    if screen::phone_cursor::is_privacy_or_control_excluded(method) {
+                        match method {
+                            PhoneMethod::PhoneFillSecret
+                            | PhoneMethod::PhoneFillLogin
+                            | PhoneMethod::PhoneWaitAuth => {
+                                if let Some(dev_id) = phone_device_id.as_deref() {
+                                    bindings
+                                        .lock()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .phone_cursor_cache
+                                        .purge_device(dev_id);
+                                }
+                                if let Some(target_ref) = phone_cursor_target.as_ref() {
+                                    phases.paused(
+                                        target_ref,
+                                        crate::cursor::CursorHideReason::Private,
+                                    );
+                                }
+                            }
+                            PhoneMethod::PhoneReleaseControl | PhoneMethod::PhoneReleaseHid => {
+                                if let Some(target_ref) = phone_cursor_target.as_ref() {
+                                    phases.paused(
+                                        target_ref,
+                                        crate::cursor::CursorHideReason::Takeover,
+                                    );
+                                }
+                            }
+                            PhoneMethod::PhoneEmergencyStop => {
+                                let stop_all = args.get("all").and_then(Value::as_bool)
+                                    == Some(true)
+                                    || phone_cursor_target.is_none();
+                                if stop_all {
+                                    let phone_targets: Vec<crate::cursor::ScreenTargetRef> = {
+                                        let mut table =
+                                            bindings.lock().unwrap_or_else(|p| p.into_inner());
+                                        table.phone_cursor_cache.clear();
+                                        table
+                                            .cursor_targets
+                                            .iter()
+                                            .filter(|t| {
+                                                t.kind == crate::cursor::ScreenTargetKind::Phone
+                                            })
+                                            .cloned()
+                                            .collect()
+                                    };
+                                    for target_ref in &phone_targets {
+                                        phases.paused(
+                                            target_ref,
+                                            crate::cursor::CursorHideReason::Takeover,
+                                        );
+                                    }
+                                } else {
+                                    if let Some(dev_id) = phone_device_id.as_deref() {
+                                        bindings
+                                            .lock()
+                                            .unwrap_or_else(|p| p.into_inner())
+                                            .phone_cursor_cache
+                                            .purge_device(dev_id);
+                                    }
+                                    if let Some(target_ref) = phone_cursor_target.as_ref() {
+                                        phases.paused(
+                                            target_ref,
+                                            crate::cursor::CursorHideReason::Takeover,
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        None
+                    } else if let (Some(action), Some(target_ref), Some(dev_id)) = (
+                        screen::phone_cursor::phone_call_action(method),
+                        phone_cursor_target.as_ref(),
+                        phone_device_id.as_deref(),
+                    ) {
+                        bindings
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .record_cursor_target(target_ref.clone());
+                        let call_key =
+                            crate::cursor::CallKey::Text(format!("{cell_id}\0{call_id}"));
+                        let guard = phases.track_with_action(target_ref, call_key, Some(action));
+                        {
+                            let table = bindings.lock().unwrap_or_else(|p| p.into_inner());
+                            screen::phone_cursor::emit_phone_action_cursor(
+                                phases,
+                                &table.phone_cursor_cache,
+                                target_ref,
+                                dev_id,
+                                method,
+                                &args,
+                            );
+                        }
+                        Some(guard)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let cursor_batch_hook = if method == PhoneMethod::PhoneBatch && !phone_is_remote {
+                    if let (Some(phases), Some(target_ref), Some(dev_id)) = (
+                        cursor_phases.as_ref(),
+                        phone_cursor_target.as_ref(),
+                        phone_device_id.as_deref(),
+                    ) {
+                        Some(screen::phone_cursor::make_batch_cursor_hook(
+                            phases.clone(),
+                            std::sync::Arc::clone(bindings),
+                            target_ref.clone(),
+                            dev_id.to_owned(),
+                            cell_id.to_owned(),
+                            call_id,
+                        ))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let ctx = PhoneCallCtx {
                     thread: thread_id,
                     run_id: goat2_contracts::RunId::new(run_id),
@@ -269,6 +396,7 @@ impl CellState<'_> {
                     },
                     deadline,
                     secret_requests: secret_requests.clone(),
+                    cursor_batch_hook,
                 };
                 if method.is_effecting() {
                     landed.lock().unwrap().insert(call_id);
@@ -286,6 +414,19 @@ impl CellState<'_> {
                 match result {
                     Ok(mut reply) => {
                         if reply.effect == PhoneEffect::Unknown {
+                            if let Some(dev_id) = phone_device_id.as_deref() {
+                                bindings
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .phone_cursor_cache
+                                    .purge_device(dev_id);
+                            }
+                            if let (Some(phases), Some(target_ref)) =
+                                (cursor_phases.as_ref(), phone_cursor_target.as_ref())
+                            {
+                                phases
+                                    .paused(target_ref, crate::cursor::CursorHideReason::Takeover);
+                            }
                             let mut err_obj = json!({
                                 "code": "unknown_outcome",
                                 "message": "Phone action outcome is unverifiable; physical input may have committed.",
@@ -348,12 +489,19 @@ impl CellState<'_> {
                                     let id = crate::util::new_id("phone");
                                     let reference = json!({"kind":"phone","environmentId":thread,"runId":run_id,"turnId":turn_id,"id":id,"generation":1});
                                     let device_label = safe_phone_device_label(&reply.value);
-                                    bindings.lock().unwrap().mint_phone(
+                                    let bound_device_id = phone_binding.device_id.clone();
+                                    let mut table =
+                                        bindings.lock().unwrap_or_else(|p| p.into_inner());
+                                    table.mint_phone(
                                         id,
                                         reference.clone(),
                                         phone_binding,
                                         device_label.clone(),
                                     );
+                                    table
+                                        .phone_cursor_cache
+                                        .record_bind(&bound_device_id, &reply.value);
+                                    drop(table);
                                     noted_phone_target = Some((device_label, None));
                                     if let Some(object) = reply.value.as_object_mut() {
                                         object.insert("targetRef".into(), reference);
@@ -367,53 +515,117 @@ impl CellState<'_> {
                                 }
                             }
                         } else {
-                            let mut table = bindings.lock().unwrap();
-                            table.learn_phone(accepted.as_ref(), &reply.value);
-                            let cached_label = table
-                                .phone_display_label(accepted.as_ref())
-                                .or_else(|| safe_phone_device_label(&reply.value));
-                            let observed_bundle = match method {
-                                PhoneMethod::PhoneOpenApp => reply
-                                    .value
-                                    .get("bundleId")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned),
-                                PhoneMethod::PhoneObserve => reply
-                                    .value
-                                    .get("foregroundBundle")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned),
-                                _ => None,
-                            };
-                            if cached_label.is_some() || observed_bundle.is_some() {
-                                noted_phone_target = Some((cached_label, observed_bundle));
-                            }
-                            if method == PhoneMethod::PhoneClaimControl {
-                                if let Some(epoch) =
-                                    reply.value.get("controlEpoch").and_then(Value::as_u64)
+                            let mut cursor_pause: Option<crate::cursor::CursorHideReason> = None;
+                            {
+                                let mut table = bindings.lock().unwrap_or_else(|p| p.into_inner());
+                                table.learn_phone(accepted.as_ref(), &reply.value);
+                                if method == PhoneMethod::PhoneObserve
+                                    && let Some(dev_id) = phone_device_id.as_deref()
                                 {
-                                    table.update_phone_epoch(accepted.as_ref(), Some(epoch));
+                                    match table.phone_cursor_cache.ingest_observe(
+                                        dev_id,
+                                        &reply.value,
+                                        reply.image.as_ref(),
+                                    ) {
+                                        screen::phone_cursor::ObservePrivacyOutcome::Clean => {}
+                                        screen::phone_cursor::ObservePrivacyOutcome::Unclean => {
+                                            cursor_pause =
+                                                Some(crate::cursor::CursorHideReason::Private);
+                                        }
+                                        screen::phone_cursor::ObservePrivacyOutcome::Hide(
+                                            reason,
+                                        ) => {
+                                            cursor_pause = Some(reason);
+                                        }
+                                    }
                                 }
-                            } else if method == PhoneMethod::PhoneReleaseControl {
-                                if let Some(dev_id) =
-                                    reply.value.get("deviceId").and_then(Value::as_str)
+                                if method == PhoneMethod::PhoneBatch
+                                    && reply.value.get("halted").and_then(Value::as_bool)
+                                        == Some(true)
                                 {
-                                    table.clear_phone_epochs_for_device(dev_id);
-                                } else {
-                                    table.update_phone_epoch(accepted.as_ref(), None);
+                                    let last_step = reply
+                                        .value
+                                        .get("steps")
+                                        .and_then(Value::as_array)
+                                        .and_then(|steps| steps.last());
+                                    let candidate_codes = [
+                                        reply
+                                            .value
+                                            .get("refusal")
+                                            .and_then(|r| r.get("code"))
+                                            .and_then(Value::as_str),
+                                        reply.value.get("haltReason").and_then(Value::as_str),
+                                        last_step
+                                            .and_then(|s| s.get("code"))
+                                            .and_then(Value::as_str),
+                                        last_step
+                                            .and_then(|s| s.get("detail"))
+                                            .and_then(Value::as_str),
+                                    ];
+                                    if let Some((reason, purge)) = candidate_codes
+                                        .into_iter()
+                                        .flatten()
+                                        .find_map(screen::phone_cursor::hide_reason_for_error_code)
+                                    {
+                                        if purge && let Some(dev_id) = phone_device_id.as_deref() {
+                                            table.phone_cursor_cache.purge_device(dev_id);
+                                        }
+                                        cursor_pause = Some(reason);
+                                    }
                                 }
-                            } else if method == PhoneMethod::PhoneEmergencyStop {
-                                let is_device_scoped =
-                                    reply.value.get("scope").and_then(Value::as_str)
-                                        == Some("device");
-                                if is_device_scoped
-                                    && let Some(dev_id) =
+                                let cached_label = table
+                                    .phone_display_label(accepted.as_ref())
+                                    .or_else(|| safe_phone_device_label(&reply.value));
+                                let observed_bundle = match method {
+                                    PhoneMethod::PhoneOpenApp => reply
+                                        .value
+                                        .get("bundleId")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned),
+                                    PhoneMethod::PhoneObserve => reply
+                                        .value
+                                        .get("foregroundBundle")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned),
+                                    _ => None,
+                                };
+                                if cached_label.is_some() || observed_bundle.is_some() {
+                                    noted_phone_target = Some((cached_label, observed_bundle));
+                                }
+                                if method == PhoneMethod::PhoneClaimControl {
+                                    if let Some(epoch) =
+                                        reply.value.get("controlEpoch").and_then(Value::as_u64)
+                                    {
+                                        table.update_phone_epoch(accepted.as_ref(), Some(epoch));
+                                    }
+                                } else if method == PhoneMethod::PhoneReleaseControl {
+                                    if let Some(dev_id) =
                                         reply.value.get("deviceId").and_then(Value::as_str)
-                                {
-                                    table.clear_phone_epochs_for_device(dev_id);
-                                } else {
-                                    table.clear_all_phone_epochs();
+                                    {
+                                        table.clear_phone_epochs_for_device(dev_id);
+                                    } else {
+                                        table.update_phone_epoch(accepted.as_ref(), None);
+                                    }
+                                } else if method == PhoneMethod::PhoneEmergencyStop {
+                                    let is_device_scoped =
+                                        reply.value.get("scope").and_then(Value::as_str)
+                                            == Some("device");
+                                    if is_device_scoped
+                                        && let Some(dev_id) =
+                                            reply.value.get("deviceId").and_then(Value::as_str)
+                                    {
+                                        table.clear_phone_epochs_for_device(dev_id);
+                                    } else {
+                                        table.clear_all_phone_epochs();
+                                    }
                                 }
+                            }
+                            if let (Some(reason), Some(phases), Some(target_ref)) = (
+                                cursor_pause,
+                                cursor_phases.as_ref(),
+                                phone_cursor_target.as_ref(),
+                            ) {
+                                phases.paused(target_ref, reason);
                             }
                         }
                         if method == PhoneMethod::PhoneBatch
@@ -473,6 +685,19 @@ impl CellState<'_> {
                             });
                         }
                         if error.effect() == PhoneEffect::Unknown {
+                            if let Some(dev_id) = phone_device_id.as_deref() {
+                                bindings
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .phone_cursor_cache
+                                    .purge_device(dev_id);
+                            }
+                            if let (Some(phases), Some(target_ref)) =
+                                (cursor_phases.as_ref(), phone_cursor_target.as_ref())
+                            {
+                                phases
+                                    .paused(target_ref, crate::cursor::CursorHideReason::Takeover);
+                            }
                             record_screen_call(actions, &frame, &err_resp, call_started);
                             read_set.abort_all();
                             write_queue.clear();
@@ -504,6 +729,32 @@ impl CellState<'_> {
                                 )),
                                 poisoned: true,
                             }));
+                        }
+                        if let Some((reason, purge)) =
+                            screen::phone_cursor::hide_reason_for_error_code(error.code())
+                                .or_else(|| {
+                                    error.raw_code().and_then(|c| {
+                                        screen::phone_cursor::hide_reason_for_error_code(c.as_str())
+                                    })
+                                })
+                                .or_else(|| {
+                                    error.detail().and_then(|c| {
+                                        screen::phone_cursor::hide_reason_for_error_code(c.as_str())
+                                    })
+                                })
+                        {
+                            if purge && let Some(dev_id) = phone_device_id.as_deref() {
+                                bindings
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .phone_cursor_cache
+                                    .purge_device(dev_id);
+                            }
+                            if let (Some(phases), Some(target_ref)) =
+                                (cursor_phases.as_ref(), phone_cursor_target.as_ref())
+                            {
+                                phases.paused(target_ref, reason);
+                            }
                         }
                         if method.is_effecting() && error.effect().may_have_landed() {
                             *cell_halted_by = Some(call_id);

@@ -144,7 +144,9 @@ export function ControlSettingsHub({
       </div>
 
       <div
+        key={activeTab}
         data-control-hub-panel={activeTab}
+        data-settings-tab-panel={activeTab}
         style={{
           display: "flex",
           flex: "1 1 0%",

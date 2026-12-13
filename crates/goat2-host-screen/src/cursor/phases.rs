@@ -29,6 +29,7 @@ pub struct CursorPointMeta {
 pub enum ScreenTargetKind {
     App,
     Tab,
+    Phone,
 }
 
 /// v1 `ScreenTargetRef`: one tab or app window a turn acts on, at a target generation.

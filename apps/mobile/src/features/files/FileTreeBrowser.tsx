@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
+import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import {
@@ -117,6 +118,7 @@ export function FileTreeBrowser(props: {
   readonly onRefresh: () => void;
   readonly onSelectFile: (path: string) => void;
 }) {
+  const gt = useSafeGT();
   const { expandedPaths, setExpandedPaths } = props;
   const [pendingSelection, setPendingSelection] = useState<{
     readonly path: string;
@@ -245,7 +247,7 @@ export function FileTreeBrowser(props: {
           ) : null}
           {props.searchTruncated ? (
             <Text className="mx-4 my-2 text-xs text-foreground-muted">
-              More search results available. Refine your search to see them.
+              {gt("More search results available. Refine your search to see them.")}
             </Text>
           ) : null}
         </>
@@ -254,7 +256,9 @@ export function FileTreeBrowser(props: {
         <View className="px-4 py-5">
           {props.error && props.entries.length === 0 ? (
             <>
-              <Text className="text-sm font-goat-bold text-foreground">Files unavailable</Text>
+              <Text className="text-sm font-goat-bold text-foreground">
+                {gt("Files unavailable")}
+              </Text>
               <Text
                 accessibilityRole="alert"
                 className="mt-1 text-xs leading-normal text-foreground-muted"
@@ -263,7 +267,7 @@ export function FileTreeBrowser(props: {
               </Text>
               <View className="mt-3">
                 <Button
-                  label="Try again"
+                  label={gt("Try again")}
                   tone="secondary"
                   onPress={props.onRefresh}
                   disabled={props.isPending}
@@ -274,11 +278,11 @@ export function FileTreeBrowser(props: {
             <AppActivityIndicator size="small" />
           ) : (
             <>
-              <Text className="text-sm font-goat-bold text-foreground">No files found</Text>
+              <Text className="text-sm font-goat-bold text-foreground">{gt("No files found")}</Text>
               <Text className="mt-1 text-xs leading-normal text-foreground-muted">
                 {props.searchQuery.trim().length > 0
-                  ? "Try a different search."
-                  : "The workspace is empty."}
+                  ? gt("Try a different search.")
+                  : gt("The workspace is empty.")}
               </Text>
             </>
           )}

@@ -280,7 +280,7 @@ export function SlackChannelPicker({ kind, channels, excludeIds, disabled, onPic
               >
                 <span>{"#" + channel.name}</span>
                 {channel.isPrivate ? <span style={pillStyle("neutral")}>{t("settings.slack.channelPicker.private")}</span> : null}
-                {!channel.isMember ? <span style={text(11, MUTED)}>{t("settings.slack.channelPicker.notMember")}</span> : null}
+                {!channel.isMember ? <span style={text(12, MUTED)}>{t("settings.slack.channelPicker.notMember")}</span> : null}
               </button>
             </div>
           ))}
@@ -308,7 +308,7 @@ export function SetupCheckRow({ kind, title, check }: { readonly kind: "identity
       <span
         role="img" aria-label={t(CHECK_LABEL[check.state])}
         style={{ width: 18, height: 18, flexShrink: 0, borderRadius: 99, display: "inline-flex", alignItems: "center", justifyContent: "center",
-          border: "1px solid " + (check.state === "ok" ? INK : BORDER_STRONG), backgroundColor: check.state === "ok" ? SURFACE_MUTED : SURFACE, ...text(11, tone, 600) }}
+          border: "1px solid " + (check.state === "ok" ? INK : BORDER_STRONG), backgroundColor: check.state === "ok" ? SURFACE_MUTED : SURFACE, ...text(12, tone, 600) }}
       >
         {CHECK_GLYPH[check.state]}
       </span>

@@ -138,7 +138,7 @@ pub(crate) fn descriptor_to_info(desc: DeviceDescriptor) -> PhysicalDeviceInfo {
         allow_control: false,
         orientation: map_orientation(desc.orientation),
         scale_factor,
-        scale_factor_estimated,
+        scale_factor_estimated: desc.scale_factor_estimated || scale_factor_estimated,
         host_id: (!desc.host_id.is_empty()).then_some(desc.host_id),
         wifi_host: None,
     }
