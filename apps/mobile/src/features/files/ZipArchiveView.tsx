@@ -44,6 +44,7 @@ import {
 } from "../../lib/composerImages";
 import { appendComposerDraftAttachments } from "../../state/use-composer-drafts";
 import { AttachmentDocumentBody, nativeViewerKind } from "./AttachmentDocumentBody";
+import { FileModeSwitch } from "./FileModeSwitch";
 import { FilePreviewLoading } from "./FilePreviewFeedback";
 import {
   buildZipTree,
@@ -669,7 +670,7 @@ function ZipEntryView(props: {
   const { mimeType } = entry;
   const previewKind = filePreviewKind({ name: entry.name, mimeType });
   const isText = previewKind === "text" || previewKind === "markdown" || previewKind === "html";
-  // Archive HTML is shown as source: a rendered page could load its sibling files.
+  // Keep HTML in memory. Its text-only preview must never load archive siblings.
   const kind = previewKind === "html" ? "text" : previewKind;
   const viewerKind = isText || kind === "audio" ? null : (nativeViewerKind(kind) ?? "document");
   const tooBig = entry.sizeBytes > ARCHIVE_ENTRY_MAX_BYTES;
@@ -774,11 +775,11 @@ function ZipEntryView(props: {
   const table = text && delimiter ? parseDelimitedPreview(text.text, delimiter) : null;
   const uri = content.status === "file" ? content.uri : null;
   const { renderedMode, activeMode } = attachmentDocumentPresentation({
-    kind,
+    kind: previewKind,
     hasTable: table !== null,
-    hasEnvironment: props.environmentId !== null,
     rendered,
   });
+  const showSwitch = renderedMode === "markdown" || renderedMode === "html";
   const folders = entry.path.split("/").slice(0, -1);
   const subtitle = `${[props.archiveName, ...folders].join(" / ")} · ${formatAttachmentSize(entry.sizeBytes)}`;
   const isAndroid = Platform.OS === "android";
@@ -788,6 +789,7 @@ function ZipEntryView(props: {
         options={{
           headerShown: !isAndroid,
           headerTitle: entry.name,
+          ...(showSwitch ? { headerTransparent: false } : {}),
           title: entry.name,
           unstable_headerSubtitle: isAndroid ? undefined : subtitle,
         }}
@@ -847,6 +849,7 @@ function ZipEntryView(props: {
           </Toolbar.Menu>
         </Toolbar>
       )}
+      {showSwitch && text ? <FileModeSwitch rendered={rendered} onChange={setRendered} /> : null}
       {content.status === "failed" ? (
         <ScrollView contentContainerClassName="flex-grow items-center justify-center px-6">
           <EmptyState
@@ -889,6 +892,7 @@ function ZipEntryView(props: {
           name={entry.name}
           environmentId={props.environmentId}
           htmlRender={false}
+          archiveHtml={previewKind === "html"}
           nativeViewer={viewerKind ? (uri ? "open" : "pending") : null}
           nativeError={null}
           onOpenNative={openViewer}

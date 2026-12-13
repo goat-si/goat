@@ -1,3 +1,5 @@
+import { FileModeSwitch } from "./FileModeSwitch";
+import { useSafeGT } from "../../i18n/safeGT";
 import { Toolbar } from "../../components/ui/Toolbar";
 import * as Dialog from "../../components/ui/Dialog";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
@@ -49,6 +51,7 @@ export type AttachmentFileRouteParams = {
 type AttachmentFileScreenProps = StaticScreenProps<AttachmentFileRouteParams>;
 
 export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
+  const gt = useSafeGT();
   const navigation = useNavigation();
   const { appearance, setCodeWordBreak } = useAppearancePreferences();
   const iconColor = useUniwindTheme()["--color-icon"];
@@ -149,6 +152,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
       );
     }
   };
+  const showSwitch = renderedMode === "markdown" || renderedMode === "html";
   const menuActions = [
     canPasteInline
       ? ({
@@ -162,7 +166,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
     renderedMode
       ? ({
           id: "preview",
-          title: renderedMode === "table" ? "Table" : "Preview",
+          title: renderedMode === "table" ? gt("Table") : gt("Preview", { $context: "File viewer" }),
           icon: renderedMode === "table" ? "tablecells" : "eye",
           inline: true,
           onPress: () => setRendered(true),
@@ -171,7 +175,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
     renderedMode
       ? ({
           id: "source",
-          title: "Source",
+          title: gt("Source", { $context: "File viewer" }),
           icon: "doc.text",
           inline: true,
           onPress: () => setRendered(false),
@@ -275,6 +279,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
       <NativeStackScreenOptions
         options={{
           headerShown: !isAndroid,
+          ...(showSwitch ? { headerTransparent: false } : {}),
           headerTintColor: iconColor,
           headerTitle: params.name,
           title: params.name,
@@ -335,6 +340,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
             ))}
         </Toolbar.Menu>
       </Toolbar>
+      {showSwitch ? <FileModeSwitch rendered={document.rendered} onChange={setRendered} /> : null}
       <AttachmentDocumentBody
         document={document}
         name={params.name}

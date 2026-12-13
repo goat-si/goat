@@ -19,6 +19,8 @@ import type {
 import { resolveUserMessagePresentation } from "@goat2/client-runtime/user-message";
 import { renderAssistantCitationsAsText } from "@goat2/shared/assistantCitations";
 
+import type { RunId } from "@goat2/contracts";
+import { canReadResponse } from "./thread-feed/assistantReader";
 import type { ThreadFeedActivity } from "../../lib/threadActivity";
 import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "./pending-thread-feed";
 import { resolveUserMessageIntentBadge } from "./userMessageIntentBadge";
@@ -40,17 +42,19 @@ export interface NativeFooterContext {
   readonly terminalAssistantIds: ReadonlySet<string>;
   /** The run still working: its terminal message shows no footer yet. */
   readonly unsettledRunId: string | null;
+  readonly failedRunIds: ReadonlySet<RunId>;
+  readonly turnCopyTextByTerminalId: ReadonlyMap<string, string>;
   readonly forkableIds: ReadonlySet<string>;
   /** Queued messages the composer can take back for editing. */
   readonly editableIds: ReadonlySet<string>;
   readonly statusBadge: (message: ThreadFeedMessageOf, showMeta: boolean) => string | null;
-  readonly labels: { readonly copy: string; readonly edit: string; readonly fork: string; readonly pending: string };
+  readonly labels: { readonly copy: string; readonly read: string; readonly edit: string; readonly fork: string; readonly pending: string };
 }
 
 type ThreadFeedMessageOf = Extract<ThreadFeedRow, { type: "message" }>["message"];
 
 /** Footer action ids the adapter handles. */
-export const FOOTER_ACTIONS = { copy: "copy", edit: "edit", fork: "fork" } as const;
+export const FOOTER_ACTIONS = { copy: "copy", read: "read", edit: "edit", fork: "fork" } as const;
 
 function userFooter(
   entry: Extract<ThreadFeedRow, { type: "message" }>,
@@ -73,6 +77,7 @@ function userFooter(
 
 function assistantFooter(
   message: ThreadFeedMessageOf,
+  renderedText: string,
   footers: NativeFooterContext,
 ): Pick<AssistantRow, "meta" | "actions"> {
   const showMeta =
@@ -86,6 +91,9 @@ function assistantFooter(
   ];
   if (footers.forkableIds.has(message.id)) {
     actions.push({ id: FOOTER_ACTIONS.fork, label: footers.labels.fork, symbol: "arrow.triangle.branch" });
+  }
+  if (canReadResponse(message, footers.failedRunIds, footers.turnCopyTextByTerminalId.get(message.id) ?? renderedText)) {
+    actions.push({ id: FOOTER_ACTIONS.read, label: footers.labels.read, symbol: "book" });
   }
   const time = footers.formatTime(message.updatedAt);
   return { meta: badge === null ? time : badge + " \u00b7 " + time, actions };
@@ -237,12 +245,13 @@ export function mapThreadFeedRows(
             ...(context.footers ? userFooter(entry, context.footers) : {}),
           });
         } else {
+          const renderedText = renderAssistantCitationsAsText(message.text);
           out.push({
             id: entry.id,
             kind: "assistant",
-            text: lane(renderAssistantCitationsAsText(message.text)),
+            text: lane(renderedText),
             ...(message.streaming ? { streaming: true } : {}),
-            ...(context.footers ? assistantFooter(message, context.footers) : {}),
+            ...(context.footers ? assistantFooter(message, renderedText, context.footers) : {}),
           });
         }
         break;

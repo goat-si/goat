@@ -43,6 +43,8 @@ import { isCompactionCommandFeedEntry, type ThreadFeedRow } from "../pending-thr
 import { MessageAttachmentImage } from "../MessageAttachmentImage";
 import { MessageImageCollage } from "../MessageImageCollage";
 import { ThreadWorkflowOpening } from "../thread-workflow-opening";
+import { ReadResponseButton } from "../AssistantReader";
+import { canReadResponse } from "./assistantReader";
 import { AssistantForkButton } from "../AssistantForkButton";
 import { resolveUserMessageIntentBadge } from "../userMessageIntentBadge";
 import {
@@ -541,6 +543,7 @@ export function renderMessageEntry(
   }
 
   const enterAnimated = isFreshTimestamp(message.createdAt);
+  const responseText = showAssistantMeta ? (props.turnCopyTextByTerminalId?.get(message.id) ?? renderedText) : null;
   return (
     <Animated.View
       className={cn(
@@ -584,11 +587,11 @@ export function renderMessageEntry(
           <AssistantStatusBadge status={statusBadge} />
         </View>
       ) : null}
-      {showAssistantMeta ? (
+      {responseText !== null ? (
         <View className="mt-1 flex-row items-center gap-1">
           {statusBadge ? <AssistantStatusBadge status={statusBadge} /> : null}
           <CopyAssistantMessageButton
-            text={props.turnCopyTextByTerminalId?.get(message.id) ?? renderedText}
+            text={responseText}
             tintColor={iconSubtleColor}
             buttonSize={props.replyActionSize.button}
             iconSize={props.replyActionSize.icon}
@@ -601,6 +604,17 @@ export function renderMessageEntry(
               iconSize={props.replyActionSize.icon}
               projectedItem={message.projectedItem}
               sourceTitle={props.threadTitle}
+            />
+          ) : null}
+          {canReadResponse(message, props.failedRunIds, responseText) ? (
+            <ReadResponseButton
+              key={JSON.stringify([props.environmentId, props.threadId, message.id])}
+              environmentId={props.environmentId}
+              threadId={props.threadId}
+              text={responseText}
+              tintColor={iconSubtleColor}
+              buttonSize={props.replyActionSize.button}
+              iconSize={props.replyActionSize.icon}
             />
           ) : null}
           <Text className="font-goat-medium text-xs tabular-nums text-foreground-secondary">

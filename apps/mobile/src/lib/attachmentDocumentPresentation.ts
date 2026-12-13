@@ -3,12 +3,11 @@ import type { FilePreviewKind } from "@goat2/client/file-preview";
 export function attachmentDocumentPresentation(input: {
   kind: FilePreviewKind;
   hasTable: boolean;
-  hasEnvironment: boolean;
   rendered: boolean;
 }) {
   const renderedMode = input.hasTable
     ? "table"
-    : input.kind === "markdown" && input.hasEnvironment
+    : input.kind === "markdown"
       ? "markdown"
       : input.kind === "html"
         ? "html"

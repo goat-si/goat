@@ -187,10 +187,12 @@ describe("supportsNativeThreadFeed", () => {
       formatTime: (iso: string) => "t:" + iso.slice(11, 16),
       terminalAssistantIds: new Set(["m1", "m3"]),
       unsettledRunId: "run_3",
+      failedRunIds: new Set<never>(),
+      turnCopyTextByTerminalId: new Map<string, string>(),
       forkableIds: new Set(["m1"]),
       editableIds: new Set(["u2"]),
       statusBadge: (_message: unknown, showMeta: boolean) => (showMeta ? null : null),
-      labels: { copy: "Copy", edit: "Edit", fork: "Fork", pending: "Pending" },
+      labels: { copy: "Copy", read: "Read", edit: "Edit", fork: "Fork", pending: "Pending" },
     };
     const queued = { ...message("u2", "user", "later"), pendingMessage: { messageId: "u2" } } as ThreadFeedRow;
     const rows = mapThreadFeedRows(

@@ -54,7 +54,6 @@ export function useAttachmentDocument(input: {
   const presentation = attachmentDocumentPresentation({
     kind,
     hasTable: table !== null,
-    hasEnvironment: input.environmentId !== null,
     rendered,
   });
   const [revision, setRevision] = useState(0);

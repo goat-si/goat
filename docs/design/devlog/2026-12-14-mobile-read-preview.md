@@ -29,3 +29,44 @@ Test changes to the visible reply and failed run lookups. For archive HTML, use
 native highlighted rows for Android Source so it needs no WebView.
 The existing Korean catalog translates the generic Preview as audio preview,
 Source as path and Read as a message status. Use context-specific catalog keys.
+
+## Red tests
+
+At `e1f2520c3b61b239b2d8dde055f72685c670caa3` the same four-file command
+exited 1 with 9 failed and 23 passed. Markdown and MDX had no preview, a
+partial document had no mode tabs, two attachments lacked tabs, two ZIP
+entries showed raw source and neither feed offered Read. The rendered tests
+use the actual header and action mapping. The native view double applies
+batches with the module's reference reducer. Mobile typecheck passed.
+The coordinator authorized the TS footer wiring subject to a clean merge
+simulation against #5988 at `4cf4c2637212b712666f0bd21b5f79699e23c8aa`.
+
+The second A reviewer blocked two unspecified connections. ZIP now needs
+separate presentation and storage decisions. Keep HTML as in-memory text,
+pass the original kind to presentation and render its visible text in a
+native scroll view. The native-backed footer needs the existing failed-run
+set and combined visible copy map, with both included in the memo inputs.
+Also preserve source line navigation when switching modes. The tests exercise
+both render paths and the generic action event.
+
+## Implementation
+
+Grok passed the amended plan. Workspace Markdown and HTML, attachment and
+archive switches reuse the existing mode state and themed segmented control.
+Line requests start in Source. ZIP HTML gets a text-only view with block
+breaks and entity decoding. The retained Source shows the original decoded
+bytes. Captured Markdown without an environment uses the selectable Markdown
+renderer with file typography.
+
+The full-screen reader loads FileMarkdownPreview on tap. Only the terminal,
+settled footer can offer Read, with completed projected status, no failed run
+and at least 800 UTF-16 units in the visible answer. The existing Copy map
+supplies combined segments. The adapter checks the current settled rows on
+tap. No native module change, new subscriptions or streaming parser work.
+
+The RN harness initially kept the real settling guard active. Advancing the
+test clock by STREAM_SETTLING_GUARD_MS and requiring Copy before Read isolated
+the failure. Restoring just the three old thread runtime files from the base
+with that stronger test reproduced both missing buttons (2 failed, 2 passed).
+With the change all four render tests passed. Targeted file, stream isolation,
+mapper, compiler and locale tests passed (8 files, 2,061 tests).

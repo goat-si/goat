@@ -107,7 +107,8 @@ function normalizeRouteLine(value: string | null): number | null {
 
 function defaultViewMode(path: string | null): FileViewMode {
   return path !== null &&
-    (isWorkspaceBrowserPreviewPath(path) ||
+    (isMarkdownPreviewFile(path) ||
+      isWorkspaceBrowserPreviewPath(path) ||
       isWorkspaceImagePreviewPath(path) ||
       isVideoPreviewFile(path) ||
       isAudioPreviewFile(path) ||
@@ -118,6 +119,7 @@ function defaultViewMode(path: string | null): FileViewMode {
 
 function FileContent(props: {
   readonly activeMode: FileViewMode;
+  readonly hasModeSwitch: boolean;
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly previewUri: string | null;
@@ -140,11 +142,12 @@ function FileContent(props: {
   const thumbnailInstanceId = useId();
   const insets = useSafeAreaInsets();
   const columnMetrics = useNativeColumnLayoutMetrics();
-  const reservedHeaderInset =
-    Platform.OS === "ios" && props.truncated ? (columnMetrics?.safeArea.top ?? insets.top) : 0;
+
   const isMarkdown = isMarkdownPreviewFile(props.relativePath);
   const delimiter = filePreviewDelimiter({ name: props.relativePath });
   const isBrowserFile = isWorkspaceBrowserPreviewPath(props.relativePath);
+  const reservedHeaderInset =
+    Platform.OS === "ios" && props.truncated && !props.hasModeSwitch ? (columnMetrics?.safeArea.top ?? insets.top) : 0;
   const isImageFile = isWorkspaceImagePreviewPath(props.relativePath);
   const isVideoFile = isVideoPreviewFile(props.relativePath);
   const isAudioFile = isAudioPreviewFile(props.relativePath);
@@ -237,7 +240,7 @@ function FileContent(props: {
           contents={props.fileContents}
           path={props.relativePath}
           initialLine={props.initialLine}
-          headerInsetTop={props.truncated ? 0 : undefined}
+          headerInsetTop={props.truncated || props.hasModeSwitch ? 0 : undefined}
           selectable={props.selectable}
           onRefresh={props.onRefresh}
         />
@@ -555,7 +558,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const metadataPending = !isRemoteThread && !metadata.isSuccess && metadata.error === null;
   const [searchQuery, setSearchQuery] = useState("");
   const [modeOverride, setModeOverride] = useState<{
-    readonly path: string;
+    readonly target: string;
     readonly mode: FileViewMode;
   } | null>(null);
   const [textSelectionPath, setTextSelectionPath] = useState<string | null>(null);
@@ -576,10 +579,12 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       isVideoFile ||
       isAudioFile ||
       filePreviewDelimiter({ name: relativePath }) !== null);
+  const modeTarget = JSON.stringify([environmentId, cwd, relativePath, targetLine]);
   const activeMode =
-    relativePath !== null && modeOverride?.path === relativePath
+    modeOverride?.target === modeTarget
       ? modeOverride.mode
-      : targetLine !== null && filePreviewDelimiter({ name: relativePath ?? "" }) !== null
+      : targetLine !== null && relativePath !== null &&
+          (isMarkdownPreviewFile(relativePath) || filePreviewDelimiter({ name: relativePath }) !== null)
         ? "source"
         : defaultViewMode(relativePath);
   const resolvedActiveMode =
@@ -746,19 +751,19 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       canToggleMode
         ? ({
             id: "preview",
-            title: filePreviewDelimiter({ name: relativePath }) ? gt("Table") : gt("Preview"),
+            title: filePreviewDelimiter({ name: relativePath }) ? gt("Table") : gt("Preview", { $context: "File viewer" }),
             icon: filePreviewDelimiter({ name: relativePath }) ? "tablecells" : "eye",
             inline: true,
-            onPress: () => setModeOverride({ path: relativePath, mode: "preview" }),
+            onPress: () => setModeOverride({ target: modeTarget, mode: "preview" }),
           } as const)
         : null,
       canToggleMode
         ? ({
             id: "source",
-            title: gt("Source"),
+            title: gt("Source", { $context: "File viewer" }),
             icon: "doc.text",
             inline: true,
-            onPress: () => setModeOverride({ path: relativePath, mode: "source" }),
+            onPress: () => setModeOverride({ target: modeTarget, mode: "source" }),
           } as const)
         : null,
       resolvedActiveMode === "source"
@@ -936,6 +941,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   }
 
   const headerSubtitle = fileHeaderSubtitle(projectName, relativePath);
+  const hasModeSwitch = isMarkdownPreviewFile(relativePath) || (isBrowserFile && !isPdfFile({ name: relativePath }));
 
   return (
     <View className="flex-1 bg-sheet">
@@ -944,6 +950,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
         subtitle={headerSubtitle}
         iconColor={iconColor}
         activeMode={resolvedActiveMode}
+        showModeSwitch={hasModeSwitch}
         fileInspectorSupported={fileInspector.supported}
         onBack={handleBack}
         onReturnToThread={handleReturnToThread}
@@ -952,6 +959,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       <ScreenContent>
         <FileContent
           key={previewKey}
+          hasModeSwitch={hasModeSwitch}
           activeMode={resolvedActiveMode}
           cwd={cwd}
           environmentId={environmentId}

@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@goat2/contracts";
-import { View } from "react-native";
+import { ScrollView, View } from "react-native";
 
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useSafeGT } from "../../i18n/safeGT";
@@ -7,7 +7,9 @@ import type { useAttachmentDocument } from "../../lib/attachmentDocument";
 import { HtmlRenderWebView } from "../threads/HtmlRenderWebView";
 import { AudioFilePreview } from "./AudioFilePreview";
 import { DelimitedFilePreview } from "./DelimitedFilePreview";
-import { FileMarkdownPreview } from "./FileMarkdownPreview";
+import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { ArchiveHtmlPreview } from "./ArchiveHtmlPreview";
+import { FileMarkdownPreview, useMarkdownPreviewStyles } from "./FileMarkdownPreview";
 import { FilePreviewLoading, FilePreviewNotice } from "./FilePreviewFeedback";
 import { SourceFileSurface } from "./SourceFileSurface";
 import { WorkspaceFileWebPreview } from "./WorkspaceFileWebPreview";
@@ -17,6 +19,15 @@ export function nativeViewerKind(kind: ReturnType<typeof useAttachmentDocument>[
   if (kind === "pdf") return "pdf" as const;
   if (kind === "video" || kind === "unsupported") return "document" as const;
   return null;
+}
+
+function LocalMarkdownPreview({ markdown }: { readonly markdown: string }) {
+  const { nativeTextStyle } = useMarkdownPreviewStyles();
+  return (
+    <ScrollView className="flex-1 bg-sheet" contentContainerClassName="p-4">
+      <SelectableMarkdownText markdown={markdown} textStyle={nativeTextStyle} />
+    </ScrollView>
+  );
 }
 
 export function AttachmentDocumentBody(props: {
@@ -35,6 +46,7 @@ export function AttachmentDocumentBody(props: {
   readonly name: string;
   readonly environmentId: EnvironmentId | null;
   readonly htmlRender: boolean;
+  readonly archiveHtml?: boolean;
   readonly nativeViewer: "pending" | "open" | "unavailable" | null;
   readonly nativeError: string | null;
   readonly onOpenNative: () => void;
@@ -80,8 +92,21 @@ export function AttachmentDocumentBody(props: {
             markdown={content.text}
             captured
           />
+        ) : document.activeMode === "markdown" ? (
+          <LocalMarkdownPreview markdown={content.text} />
+        ) : document.activeMode === "html" && props.archiveHtml ? (
+          <ArchiveHtmlPreview html={content.text} />
         ) : (
-          <SourceFileSurface contents={content.text} path={props.name} selectable />
+          <SourceFileSurface
+            contents={content.text}
+            path={props.name}
+            headerInsetTop={
+              document.kind === "markdown" || document.kind === "html" || props.archiveHtml
+                ? 0
+                : undefined
+            }
+            selectable={!props.archiveHtml}
+          />
         )}
       </View>
     );

@@ -305,6 +305,7 @@ vi.mock("./thread-feed/renderFeedEntry", async (load) => {
   };
 });
 
+import { STREAM_SETTLING_GUARD_MS } from "./threadStreamingPerf";
 import { ThreadFeed, type ThreadFeedProps } from "./ThreadFeed";
 
 it.each(["text", "tool"] as const)("isolates 30 history rows during %s updates", async (kind) => {
@@ -462,6 +463,7 @@ it.each(["rn", "native"])("opens the %s reader only on a long completed response
   const read = () => container.querySelector<HTMLButtonElement>('[aria-label="Read"]');
   const reader = () => container.querySelector('[role="dialog"] article');
   try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     readerTest.mode = mode;
     readerTest.preview.mockClear();
     await show(text, true);
@@ -472,12 +474,16 @@ it.each(["rn", "native"])("opens the %s reader only on a long completed response
       act(() => readerTest.stale!());
       expect(container.querySelector('[role="dialog"]')).toBeNull();
     }
+    act(() => { vi.advanceTimersByTime(STREAM_SETTLING_GUARD_MS); });
+    vi.useRealTimers();
+    expect(read()).toBeNull();
     await show(text, false, "failed");
     expect(read()).toBeNull();
     await show("x".repeat(799));
     expect(read()).toBeNull();
     await show(text);
     expect(readerTest.preview).not.toHaveBeenCalled();
+    expect(container.querySelector('[aria-label="Copy message"]')).not.toBeNull();
     expect(read()).not.toBeNull();
     await act(async () => {
       read()!.click();
@@ -502,6 +508,8 @@ it.each(["rn", "native"])("opens the %s reader only on a long completed response
     expect(reader()).toBeNull();
   } finally {
     await act(() => root.unmount());
+    vi.useRealTimers();
+    readerTest.stale = null;
     readerTest.mode = "";
     harness.dispose();
     vi.unstubAllGlobals();
