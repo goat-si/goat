@@ -4134,5 +4134,9 @@
   "cbfab84097a2d2dc": "Worker",
   "86522c53dd8e09d1": "Trabajando…",
   "2c82cf0bf586ddd8": "Nombres de ramas de worktree",
-  "192bed196981e02d": "Tus permisos"
+  "192bed196981e02d": "Tus permisos",
+  "26c10b6adfef6b96": "No se pudo conectar con el ordenador. Inténtalo de nuevo.",
+  "39e397502c94f3cd": "Desconectar y Eliminar se gestionan en la app de escritorio de GOAT: Ajustes › Canales.",
+  "03f64a819177eee7": "Respuesta inesperada de la lista de canales.",
+  "0f3218f4106e3e66": "Los tokens de Slack y Desconectar están en la app de escritorio de GOAT: Ajustes › Canales › Slack."
 }

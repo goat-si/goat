@@ -12,6 +12,8 @@ import type {
   SlackLinkedUserView,
 } from "@goat2/client/slack-channel";
 
+import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
+
 export type MobileSlackState =
   | { readonly kind: "no_computer" }
   | { readonly kind: "offline"; readonly computer: string }
@@ -86,8 +88,6 @@ export function mobileSlackAccess(config: SlackConnectionConfig): MobileSlackAcc
   const mode = config.unlinkedRuntimeModeCeiling;
   return { kind: "workspace", mode: isAccessMode(mode) ? mode : "other" };
 }
-
-import { fallbackTranslate, type SafeGTFn } from "../../i18n/safeGT";
 
 function slackConnectionStatusLabel(status: SlackConnectionStatus, gt: SafeGTFn): string {
   switch (status) {

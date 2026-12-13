@@ -46,7 +46,7 @@ export function SettingsSectionEntrance(props: {
   readonly enabled?: boolean;
 }) {
   const reducedMotion = useReducedMotion();
-  if (props.enabled === false || reducedMotion) {
+  if (!props.enabled || reducedMotion) {
     return <View>{props.children}</View>;
   }
   const entering = buildSafeFadeIn(SECTION_FADE_MS, Math.min(props.delayMs ?? 0, 120));
@@ -79,11 +79,15 @@ export function SettingsDisclosure(props: {
     ? (props.expandedLabel ?? props.label ?? "")
     : (props.collapsedLabel ?? props.label ?? "");
 
+  // Destructure primitives before useAnimatedStyle so the UI worklet closure never captures `props`
+  // (which holds non-serializable `children` and `onToggle` closures on real Hermes/Worklets).
+  const targetRotation = props.expanded ? "90deg" : "0deg";
+  const rotationDuration = reducedMotion ? 0 : DISCLOSURE_ROTATION_MS;
   const chevronStyle = useAnimatedStyle(() => ({
     transform: [
       {
-        rotate: withTiming(props.expanded ? "90deg" : "0deg", {
-          duration: reducedMotion ? 0 : DISCLOSURE_ROTATION_MS,
+        rotate: withTiming(targetRotation, {
+          duration: rotationDuration,
           reduceMotion: ReduceMotion.System,
         }),
       },

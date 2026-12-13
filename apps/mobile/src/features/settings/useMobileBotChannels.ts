@@ -23,6 +23,7 @@ import { useEffect, useState } from "react";
 import { Linking } from "react-native";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { useEnvironments } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openSystemAuthBrowser } from "../cloud/mobileOAuth";
@@ -57,22 +58,21 @@ export const callGoat2BotChannelCommand = createEnvironmentCommand(connectionAto
   }),
 });
 
-const UNREACHABLE: Goat2BotChannelOpResult = {
-  ok: false,
-  reason: "unreachable",
-  message: "Couldn't reach the computer. Try again.",
-};
+function makeUnreachableResult(message: string): Goat2BotChannelOpResult {
+  return { ok: false, reason: "unreachable", message };
+}
 
-const LOCAL_UI_ONLY_OP: Goat2BotChannelOpResult = {
-  ok: false,
-  reason: "local_ui_only",
-  message: "Disconnect and Remove stay in the GOAT desktop app: Settings › Channels.",
-};
+function makeLocalUiOnlyResult(message: string): Goat2BotChannelOpResult {
+  return { ok: false, reason: "local_ui_only", message };
+}
 
-function asBotChannelOpResult(value: unknown): Goat2BotChannelOpResult {
+function asBotChannelOpResult(
+  value: unknown,
+  unreachable: Goat2BotChannelOpResult,
+): Goat2BotChannelOpResult {
   return typeof value === "object" && value !== null && "ok" in value
     ? (value as Goat2BotChannelOpResult)
-    : UNREACHABLE;
+    : unreachable;
 }
 
 function asBotChannelsAvailability(value: unknown): Goat2BotChannelsAvailability | null {
@@ -123,19 +123,21 @@ async function fetchConnectionsAndLinkedUsers(
   call: CallFn,
   environmentId: EnvironmentId,
   computer: string,
+  unreachable: Goat2BotChannelOpResult,
+  unexpectedListMessage: string,
 ): Promise<MobileBotChannelsState> {
   const listAnswer = await call({
     environmentId,
     input: { method: GOAT2_BOT_CHANNEL_METHODS.op, payload: { op: "list_connections" } },
   });
   const listResult = AsyncResult.isSuccess(listAnswer)
-    ? asBotChannelOpResult(listAnswer.value)
-    : UNREACHABLE;
+    ? asBotChannelOpResult(listAnswer.value, unreachable)
+    : unreachable;
   if (!listResult.ok) {
     return { kind: "error", computer, message: redactBotChannelSecrets(listResult.message) };
   }
   if (listResult.result.kind !== "connections") {
-    return { kind: "error", computer, message: "Unexpected channel list response." };
+    return { kind: "error", computer, message: unexpectedListMessage };
   }
   const connections = listResult.result.connections;
   const details = await Promise.all(
@@ -148,7 +150,7 @@ async function fetchConnectionsAndLinkedUsers(
         },
       });
       const detailResult = AsyncResult.isSuccess(detailAnswer)
-        ? asBotChannelOpResult(detailAnswer.value)
+        ? asBotChannelOpResult(detailAnswer.value, unreachable)
         : null;
       if (detailResult?.ok && detailResult.result.kind === "connection") {
         return {
@@ -217,12 +219,13 @@ async function runTelegramDeepLink(
   authorizeUrl: string,
   deepLinkBotHandle: string | undefined,
   openUrlOverride: ((url: string) => Promise<unknown>) | undefined,
+  gt: SafeGTFn,
 ): Promise<MobileBotChannelConnectOutcome> {
   if (!isBotChannelDeepLinkSafeUrl(authorizeUrl)) {
     return {
       ok: false,
       errorCode: "unsafe_deeplink",
-      message: "Telegram deep-link URL was rejected.",
+      message: gt("Telegram deep-link URL was rejected."),
     };
   }
   try {
@@ -238,7 +241,7 @@ async function runTelegramDeepLink(
     return {
       ok: false,
       errorCode: "telegram_open_failed",
-      message: "Couldn't open Telegram on this device.",
+      message: gt("Couldn't open Telegram on this device."),
     };
   }
 }
@@ -246,30 +249,35 @@ async function runTelegramDeepLink(
 async function openBrowserForChannelOAuth(
   authorizeUrl: string,
   openAuthOverride: typeof openSystemAuthBrowser | undefined,
+  gt: SafeGTFn,
 ): Promise<
   | { readonly ok: true; readonly result: Awaited<ReturnType<typeof openSystemAuthBrowser>> }
   | { readonly ok: false; readonly message: string }
 > {
   const openAuth = openAuthOverride ?? openSystemAuthBrowser;
+  const browserFallback = gt("Couldn't open system browser.");
   try {
     const result = await openAuth(authorizeUrl, BOT_CHANNEL_MOBILE_CALLBACK_URI);
     return { ok: true, result };
   } catch (error) {
-    const raw = error instanceof Error ? error.message : "Couldn't open system browser.";
+    const raw = error instanceof Error ? error.message : browserFallback;
     return {
       ok: false,
-      message: formatSettingsError(redactBotChannelSecrets(raw), "Couldn't open system browser."),
+      message: formatSettingsError(redactBotChannelSecrets(raw), browserFallback),
     };
   }
 }
 
-async function runConnectPlatformFlow(params: {
-  readonly platform: ChannelPlatform;
-  readonly connectionId?: string;
-  readonly run: (op: MobileBotChannelPhoneOp) => Promise<Goat2BotChannelOpResult>;
-  readonly refresh: () => void;
-  readonly deps?: MobileBotChannelsDeps;
-}): Promise<MobileBotChannelConnectOutcome> {
+async function runConnectPlatformFlow(
+  params: {
+    readonly platform: ChannelPlatform;
+    readonly connectionId?: string;
+    readonly run: (op: MobileBotChannelPhoneOp) => Promise<Goat2BotChannelOpResult>;
+    readonly refresh: () => void;
+    readonly deps?: MobileBotChannelsDeps;
+  },
+  gt: SafeGTFn,
+): Promise<MobileBotChannelConnectOutcome> {
   const { platform, connectionId, run, refresh, deps } = params;
   const startResult = await run({
     op: "start_oauth",
@@ -289,7 +297,7 @@ async function runConnectPlatformFlow(params: {
     return {
       ok: false,
       errorCode: "missing_oauth_url",
-      message: "The computer did not return an onboarding URL.",
+      message: gt("The computer did not return an onboarding URL."),
     };
   }
 
@@ -299,12 +307,14 @@ async function runConnectPlatformFlow(params: {
       oauthStart.authorizeUrl,
       oauthStart.deepLinkBotHandle,
       deps?.openUrl,
+      gt,
     );
   }
 
   const browserOutcome = await openBrowserForChannelOAuth(
     oauthStart.authorizeUrl,
     deps?.openAuthBrowser,
+    gt,
   );
   if (!browserOutcome.ok) {
     return {
@@ -319,7 +329,7 @@ async function runConnectPlatformFlow(params: {
       ok: false,
       cancelled: true,
       errorCode: "cancelled",
-      message: "Connection was cancelled.",
+      message: gt("Connection was cancelled."),
     };
   }
 
@@ -327,6 +337,7 @@ async function runConnectPlatformFlow(params: {
     browserOutcome.result.url,
     BOT_CHANNEL_MOBILE_CALLBACK_URI,
     oauthStart.state,
+    gt,
   );
   if (!parsed.ok) {
     return { ok: false, errorCode: "host_error", message: parsed.error };
@@ -350,7 +361,7 @@ async function runConnectPlatformFlow(params: {
     return {
       ok: false,
       errorCode: "missing_connection",
-      message: "The computer finished OAuth without returning the connection.",
+      message: gt("The computer finished OAuth without returning the connection."),
     };
   }
   return {
@@ -368,10 +379,17 @@ export function useMobileBotChannels(
   environmentId: EnvironmentId | null,
   deps?: MobileBotChannelsDeps,
 ): MobileBotChannels {
+  const gt = useSafeGT();
   const call = useAtomCommand(callGoat2BotChannelCommand, { reportFailure: false });
   const { presentationById } = useEnvironments();
   const presentation = environmentId === null ? undefined : presentationById.get(environmentId);
-  const computer = presentation?.entry.target.label ?? environmentId?.slice(0, 8) ?? "";
+  const computer =
+    presentation?.entry.target.label ?? (environmentId === null ? "" : gt("Saved machine"));
+  const unreachableMessage = gt("Couldn't reach the computer. Try again.");
+  const localUiOnlyMessage = gt(
+    "Disconnect and Remove stay in the GOAT desktop app: Settings › Channels.",
+  );
+  const unexpectedListMessage = gt("Unexpected channel list response.");
   const connected = presentation?.connection.phase === "connected";
   const [revision, setRevision] = useState(0);
   const [read, setRead] = useState<{
@@ -387,6 +405,7 @@ export function useMobileBotChannels(
   useEffect(() => {
     if (environmentId === null || key === null || !connected) return;
     let live = true;
+    const unreachable = makeUnreachableResult(unreachableMessage);
     void call({
       environmentId,
       input: { method: GOAT2_BOT_CHANNEL_METHODS.availability },
@@ -398,7 +417,13 @@ export function useMobileBotChannels(
         if (availability !== "available") {
           return Promise.resolve({ kind: "legacy_slack", computer });
         }
-        return fetchConnectionsAndLinkedUsers(call, environmentId, computer);
+        return fetchConnectionsAndLinkedUsers(
+          call,
+          environmentId,
+          computer,
+          unreachable,
+          unexpectedListMessage,
+        );
       })
       .then((nextState) => {
         if (live) setRead({ key, state: nextState });
@@ -406,7 +431,7 @@ export function useMobileBotChannels(
     return () => {
       live = false;
     };
-  }, [call, environmentId, key, connected, computer]);
+  }, [call, environmentId, key, connected, computer, unreachableMessage, unexpectedListMessage]);
 
   const currentRead = read !== null && read.key === key ? read.state : null;
   const legacyEnvId = currentRead?.kind === "legacy_slack" ? environmentId : null;
@@ -422,13 +447,16 @@ export function useMobileBotChannels(
   const refresh = () => setRevision((n) => n + 1);
 
   const run = async (op: MobileBotChannelPhoneOp): Promise<Goat2BotChannelOpResult> => {
-    if (environmentId === null || key === null) return UNREACHABLE;
-    if (!isMobileBotChannelPhoneOp(op)) return LOCAL_UI_ONLY_OP;
+    const unreachable = makeUnreachableResult(unreachableMessage);
+    if (environmentId === null || key === null) return unreachable;
+    if (!isMobileBotChannelPhoneOp(op)) return makeLocalUiOnlyResult(localUiOnlyMessage);
     const answer = await call({
       environmentId,
       input: { method: GOAT2_BOT_CHANNEL_METHODS.op, payload: op },
     });
-    const result = AsyncResult.isSuccess(answer) ? asBotChannelOpResult(answer.value) : UNREACHABLE;
+    const result = AsyncResult.isSuccess(answer)
+      ? asBotChannelOpResult(answer.value, unreachable)
+      : unreachable;
     if (result.ok) {
       setRead((prev) =>
         prev && prev.key === key
@@ -443,13 +471,16 @@ export function useMobileBotChannels(
     platform: ChannelPlatform,
     options?: { readonly connectionId?: string },
   ): Promise<MobileBotChannelConnectOutcome> =>
-    runConnectPlatformFlow({
-      platform,
-      connectionId: options?.connectionId,
-      run,
-      refresh,
-      deps,
-    });
+    runConnectPlatformFlow(
+      {
+        platform,
+        connectionId: options?.connectionId,
+        run,
+        refresh,
+        deps,
+      },
+      gt,
+    );
 
   return { state, legacySlack, refresh, run, connectPlatform };
 }

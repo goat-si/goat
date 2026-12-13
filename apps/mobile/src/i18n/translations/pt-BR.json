@@ -4134,5 +4134,9 @@
   "cbfab84097a2d2dc": "Worker",
   "86522c53dd8e09d1": "Trabalhando…",
   "2c82cf0bf586ddd8": "Nomenclatura de branch de worktree",
-  "192bed196981e02d": "Suas permissões"
+  "192bed196981e02d": "Suas permissões",
+  "26c10b6adfef6b96": "Não foi possível conectar ao computador. Tente novamente.",
+  "39e397502c94f3cd": "Desconectar e Remover ficam no app GOAT para desktop: Configurações › Canais.",
+  "03f64a819177eee7": "Resposta inesperada da lista de canais.",
+  "0f3218f4106e3e66": "Os tokens do Slack e a opção Desconectar ficam no app GOAT para desktop: Configurações › Canais › Slack."
 }

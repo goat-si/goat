@@ -4134,5 +4134,9 @@
   "cbfab84097a2d2dc": "Worker",
   "86522c53dd8e09d1": "Wird ausgeführt…",
   "2c82cf0bf586ddd8": "Worktree-Branch-Benennung",
-  "192bed196981e02d": "Deine Berechtigungen"
+  "192bed196981e02d": "Deine Berechtigungen",
+  "26c10b6adfef6b96": "Der Computer konnte nicht erreicht werden. Versuche es erneut.",
+  "39e397502c94f3cd": "Trennen und Entfernen erfolgen in der GOAT Desktop-App unter Einstellungen › Kanäle.",
+  "03f64a819177eee7": "Unerwartete Antwort für die Kanalliste.",
+  "0f3218f4106e3e66": "Slack-Tokens und Trennen findest du in der GOAT Desktop-App unter Einstellungen › Kanäle › Slack."
 }

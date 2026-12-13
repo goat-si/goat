@@ -47,6 +47,9 @@ vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
   useEnvironmentsWithScope: () => new Set(),
 }));
+vi.mock("./components/SettingsMotion", () => ({
+  SettingsSectionEntrance: (props: { children?: ReactNode }) => <>{props.children}</>,
+}));
 vi.mock("./useSettingsWriter", () => ({ useSettingsWriter: () => vi.fn() }));
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({

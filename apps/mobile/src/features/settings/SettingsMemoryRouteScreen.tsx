@@ -104,6 +104,7 @@ import {
   Copy,
   Field,
   failureMessage,
+  failureMessageWithFallback,
   operationId,
   MemoryConfirmation,
 } from "./memoryScreenParts";
@@ -287,6 +288,7 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
   }, [state.snapshot]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Own the live memory subscription and abort it on retry, reconnect, or unmount.
+  const loadErrorFallback = gt("Memory could not be loaded.");
   useEffect(() => {
     if (!client) {
       setState((current) => ({ ...current, loading: true, error: null }));
@@ -305,14 +307,14 @@ function Goat2MemoryEnvironment({ environmentId, connected }: { readonly environ
       setState((current) => ({
         ...current,
         loading: false,
-        error: memoryErrorMessage(error, gt("Memory could not be loaded.")),
+        error: memoryErrorMessage(error, loadErrorFallback),
       }));
     });
     return () => {
       active = false;
       abort.abort();
     };
-  }, [client, deviceLabel, gt, retryVersion]);
+  }, [client, deviceLabel, loadErrorFallback, retryVersion]);
 
   const online = Boolean(client) && state.client === client && !state.loading && !state.error;
   const memorySettings = useGoat2MemorySettings({ client, online, deviceLabel, retryVersion });
@@ -473,6 +475,7 @@ function MemoryConnected({
       mounted.current = false;
     };
   }, []);
+  const syncErrorFallback = gt("The request could not be completed.");
   const load = useCallback(async () => {
     if (!mounted.current || !registry.get(memory.syncStatus.permissionAtom(environmentId))) return;
     const before = ++generation.current;
@@ -488,8 +491,8 @@ function MemoryConnected({
       setStatus(result.value);
 
       setError(null);
-    } else if (AsyncResult.isFailure(result)) setError(failureMessage(result));
-  }, [registry, environmentId, sync]);
+    } else if (AsyncResult.isFailure(result)) setError(failureMessageWithFallback(result, syncErrorFallback));
+  }, [registry, environmentId, sync, syncErrorFallback]);
   useFocusEffect(
     useCallback(() => {
       if (readAllowed) void load();
@@ -1301,7 +1304,7 @@ function MemoryDetails({
           registry.refresh(historyAtom);
         } else if (AsyncResult.isFailure(result)) {
           setRetry(true);
-          setNotice(gt("{message} Retry uses the same request.", { message: failureMessage(result) }));
+          setNotice(gt("{message} Retry uses the same request.", { message: failureMessage(result, gt) }));
         }
       },
       () => {

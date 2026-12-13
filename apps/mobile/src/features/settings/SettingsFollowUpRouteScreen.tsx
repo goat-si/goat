@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR, type FollowUpBehavior } from "../../lib/followUpBehavior";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
+import { SettingsSectionEntrance } from "./components/SettingsMotion";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { useGT } from "../../i18n/I18nProvider";
@@ -57,19 +58,21 @@ export function SettingsFollowUpRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        <SettingsSection title={gt("While the agent is running")} footer={footer}>
-          {followUpOptions(gt).map((option, index) => (
-            <SettingsChoiceRow
-              key={option.behavior}
-              label={option.label}
-              description={option.description}
-              selected={selectedBehavior === option.behavior}
-              separated={index > 0}
-              disabled={!preferencesReady}
-              onPress={() => savePreferences({ followUpBehavior: option.behavior })}
-            />
-          ))}
-        </SettingsSection>
+        <SettingsSectionEntrance enabled>
+          <SettingsSection title={gt("While the agent is running")} footer={footer}>
+            {followUpOptions(gt).map((option, index) => (
+              <SettingsChoiceRow
+                key={option.behavior}
+                label={option.label}
+                description={option.description}
+                selected={selectedBehavior === option.behavior}
+                separated={index > 0}
+                disabled={!preferencesReady}
+                onPress={() => savePreferences({ followUpBehavior: option.behavior })}
+              />
+            ))}
+          </SettingsSection>
+        </SettingsSectionEntrance>
       </ScrollView>
     </SettingsScreen>
   );

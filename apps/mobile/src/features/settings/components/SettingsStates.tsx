@@ -3,42 +3,11 @@ import { Platform, View } from "react-native";
 import { SymbolView, type AppSymbolName } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
-import { ListRowLayout } from "../../../components/ui/ListRowLayout";
 import { cn } from "../../../lib/cn";
 import { MOBILE_SHAPE } from "../../../lib/designTokens";
 import { SettingsStatusPill } from "./SettingsStatusPill";
 
 export { SettingsStatusPill };
-
-/**
- * Unified read-only Settings row backed by ListRowLayout (consistent min-h-14, px-4, py-3,
- * 22/24px icon slot, and Dynamic Type stacking).
- */
-export function SettingsInfoRow(props: {
-  readonly icon?: AppSymbolName;
-  readonly label: string;
-  readonly description?: string;
-  readonly value?: string;
-  readonly statusLabel?: string;
-  readonly statusTone?: "neutral" | "emphasis" | "danger";
-  readonly separated?: boolean;
-}) {
-  return (
-    <View className={cn("bg-grouped-card", props.separated && "border-t border-border-subtle")}>
-      <ListRowLayout
-        icon={props.icon}
-        label={props.label}
-        description={props.description}
-        detail={props.value}
-        accessory={
-          props.statusLabel ? (
-            <SettingsStatusPill label={props.statusLabel} tone={props.statusTone} />
-          ) : undefined
-        }
-      />
-    </View>
-  );
-}
 
 /**
  * Structured loading skeleton matching SettingsSection's grouped card geometry (UX-STATE-01).

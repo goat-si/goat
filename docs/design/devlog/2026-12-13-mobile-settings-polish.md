@@ -148,7 +148,7 @@ hits plus ~200+ expression/object/helper literals):
   `EnvironmentRoutesSection` permissions, `HubChildSetup`) pop in/out abruptly without smooth
   UI-thread motion.
 
-## Architecture & Implementation Plan (Phase B — Revised After Dual A-Gate)
+## Architecture & Implementation Plan (Phase B: Revised After Dual A-Gate)
 
 1. **Shared Settings Primitives (`apps/mobile/src/features/settings/components/`)**:
    - `SettingsSidebarContext.ts`: pure-React context module decoupled from `SettingsSection.tsx`
@@ -157,18 +157,19 @@ hits plus ~200+ expression/object/helper literals):
    - `SettingsMotion.tsx`:
      - `SettingsDisclosure`: accessible `44pt+` (`min-h-14`) pressable disclosure header with
        `accessibilityState={{ expanded }}`, rotating `chevron.right` (`0deg -> 90deg`) via
-       `useReducedMotion()` + `useAnimatedStyle` (`withTiming(expanded ? "90deg" : "0deg",
-       { duration: reducedMotion ? 0 : 150, reduceMotion: ReduceMotion.System })` — zero `.value`
-       writes in render, zero extra `useEffect`, zero React Compiler bailouts). Unmounts collapsed
-       content so hidden controls are never read by VoiceOver, and fades mounted expanded content
-       in cleanly (with guarded Reanimated builder helpers so partial test mocks never throw).
-     - `SettingsSectionEntrance`: opt-in (`animated?: boolean`, default `false`) fade-only entrance
+       `useReducedMotion()` + `useAnimatedStyle` with destructured primitive `targetRotation` and
+       `rotationDuration` (`withTiming(targetRotation, { duration: rotationDuration, reduceMotion:
+       ReduceMotion.System })`, zero `.value` writes in render, zero `props` closure capture in
+       Worklets, zero extra `useEffect`, zero React Compiler bailouts). Unmounts collapsed content so
+       hidden controls are never read by VoiceOver, and fades mounted expanded content in cleanly
+       (with guarded Reanimated builder helpers so partial test mocks never throw).
+     - `SettingsSectionEntrance`: opt-in (`enabled?: boolean`, default `false`) fade-only entrance
        (no vertical translate bounce, honoring `DESIGN.md` `MOTION_INTENSITY: 2` /
        `DESIGN_VARIANCE: 3` and leaving cross-feature callers and LegendList rows undisturbed).
-   - `SettingsStates.tsx`: `SettingsSkeletonSection` (grouped skeleton card matching
-     `MOBILE_SHAPE.group`), `SettingsEmptySection` (`UX-STATE-01` empty state with optional CTA),
-     `SettingsErrorNotice` (recoverable error with `44pt+` Retry button), `SettingsInfoRow`
-     (`ListRowLayout`-backed read-only key/value row with optional neutral `SettingsStatusPill`).
+   - `SettingsStates.tsx` & `SettingsStatusPill.tsx`: `SettingsSkeletonSection` (grouped skeleton
+     card matching `MOBILE_SHAPE.group`), `SettingsEmptySection` (`UX-STATE-01` empty state with
+     optional CTA), `SettingsErrorNotice` (recoverable error with `44pt+` Retry button), and
+     `SettingsStatusPill` (standalone neutral/emphasis/danger status pill).
    - `settingsErrorCopy.ts`: `formatSettingsError(error, fallback)` that preserves clean actionable
      host/domain sentences (including PR #5937 `"This computer refused the change."` and
      `ComputerUseReadiness` reasons) and replaces only raw JS/transport/malformed dumps
@@ -189,9 +190,10 @@ hits plus ~200+ expression/object/helper literals):
    - Replace bare loading/empty/error states in `SettingsAccountRouteScreen`,
      `SettingsDecisionInboxRouteScreen`, `SettingsScheduledTasksRouteScreen`,
      `SettingsProviderAccountsRouteScreen`, `MemoryV2Screen`, and `ComputerUseReadiness`.
-   - Wire `SettingsDisclosure` into `ComputerUseReadiness` + `ComputerUseAdvancedRow`,
-     `MemorySyncDiagnostics`, `MobileBackupModelsSection`, `EnvironmentRoutesSection` permissions,
-     and `HubChildSetup` (preserving tested Show/Hide labels and collapsed summary visibility).
+   - Wire `SettingsDisclosure` into `ComputerUseReadiness`, `MemorySyncDiagnostics`,
+     `MobileBackupModelsSection`, and `EnvironmentRoutesSection` permissions (preserving tested
+     Show/Hide labels and collapsed summary visibility), and wire opt-in `SettingsSectionEntrance`
+     into `SettingsFollowUpRouteScreen` and `SettingsKeyboardRouteScreen`.
    - Replace raw RN `Text` with `AppText` across all 11 settings files; replace `font-goat-bold`
      with `font-goat-semibold` (`DESIGN.md:301`); raise all `< 44pt` touch targets (`min-h-11` /
      `hitSlop >= 12`); flatten nested bordered subcards in Account / ActiveWebSessions / MeshDevices;
@@ -239,14 +241,22 @@ hits plus ~200+ expression/object/helper literals):
     state motion), P1-7 (document Release Hermes simulator proof handoff to coordinator): all resolved.
 
 ### Dual C-Gate (Final Implementation Review)
-- Dispatching independent reviewers (Opus 5.5 + Gemini 4 Neon) against committed Phase B/C diff.
+- **Opus 5.5** (`thr_7f2d93643448404dbc426efeb23b9e34`) on `3f24128d9a`: **PASS** (0 P0, 0 P1, 5 P2).
+  - Addressed P2-1 (hoisted fallback strings out of `useEffect`/`useCallback` deps in `SettingsMemoryRouteScreen.tsx` & `MemorySyncDiagnostics.tsx`), P2-2 (passed `gt` to `failureMessage` & localized `useMobileBotChannels.ts`), P2-4 (moved `mobileSlackChannel.ts` import to top), and P2-5 (removed em-dashes from devlog).
+- **Gemini 4 Neon** (`thr_57b65f0822cd4d7f93123684384ef5eb`) on `3f24128d9a`: **REQUEST CHANGES** (1 P0, 3 P1, 5 P2).
+  - **P0-1 (Worklet closure capturing `props` in `SettingsDisclosure`)**: fixed by destructuring `targetRotation` and `rotationDuration` before `useAnimatedStyle`; verified with production `babel-preset-expo` (`__closure=[withTiming,targetRotation,rotationDuration,ReduceMotion]`).
+  - **P1-1 (`useMobileBotChannels.ts` & `useMobileSlackChannel.ts` unlocalized strings / missing `gt` forwarding / raw `environmentId` slice)**: fixed by calling `useSafeGT()`, forwarding `gt` to `parseBotChannelOAuthCallback`, using `gt("Saved machine")`, and adding the 4 new keys across all 9 locales (4140 keys each).
+  - **P1-2 (`ActiveWebSessionsSection.tsx` `Revoke all` sub-44pt target)**: raised to `min-h-11` (`44pt+`).
+  - **P1-3 (dead exports `SettingsInfoRow` & unwired `SettingsSectionEntrance` default)**: removed unused `SettingsInfoRow`, made `SettingsSectionEntrance` strictly opt-in (`!props.enabled`), and wired it into `SettingsFollowUpRouteScreen` and `SettingsKeyboardRouteScreen`.
+  - **P2-1 & P2-2**: resolved alongside Opus P2-1 and updated devlog wiring notes above.
 
 ## Verification Proofs
 
-- `pnpm --filter @goat/mobile test`: PASS (1082/1082 test files, 10045 passed, 1 skipped, 0 failed; includes `reactCompilerCoverage` 1979/1979, `colorClassCoverage` 7/7, `startupModuleGraph` 37/37, `hermesRuntimeSafety` 5/5, `i18n/catalogs.test.ts` 9/9, and all 71 settings test files including PR #5937 `SettingsMemoryRouteScreen.memorySettings.test.tsx`).
-- `pnpm --filter @goat/mobile exec vp test run src/features/settings/components/SettingsPolish.test.tsx src/features/settings/SettingsHubNodesRouteScreen.test.tsx src/features/settings/SettingsHubNodesRouteScreen.idle.test.tsx src/i18n/catalogs.test.ts src/colorClassCoverage.test.ts src/startupModuleGraph.test.ts src/hermesRuntimeSafety.test.ts`: PASS (7/7 test files, 89/89 tests after final `HubChildSetup.tsx` + `SettingsPolish.test.tsx` updates).
+- `pnpm --filter @goat/mobile test`: PASS (1082/1082 test files, 10045 passed, 1 skipped, 0 failed; includes `reactCompilerCoverage` 1979/1979, `colorClassCoverage` 7/7, `startupModuleGraph` 37/37, `hermesRuntimeSafety` 5/5, `i18n/catalogs.test.ts` 9/9, `SettingsPolish.test.tsx` 8/8, and all 71 settings test files including PR #5937 `SettingsMemoryRouteScreen.memorySettings.test.tsx`).
+- Production Babel worklet closure verification (`babel-preset-expo`, `envName: "production"` on `SettingsMotion.tsx`): PASS (`__closure=[withTiming,targetRotation,rotationDuration,ReduceMotion]`, zero `props` capture).
 - `pnpm -r typecheck`: PASS (exit 0 across all workspace packages and apps).
 - `pnpm lint:oxlint`: PASS (0 warnings, 0 errors on 12311 files).
 - `pnpm check:i18n`: PASS (0 missing keys, 0 problems).
 - `pnpm check:ratchets`: PASS (all ratchets pass; `ts-orphan-exports-and-stubs: 218 / 219`).
-- `NOT RUN:` Release Hermes iOS Simulator boot + Light/Dark paired screenshot capture (`scripts/mobile-paired-e2e.ts` / `pr-evidence-upload.sh`) — will check simulator availability / coordinator handoff (`thr_9e715430`) before PR submission.
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (0 findings).
+- `NOT RUN:` Release Hermes iOS Simulator boot + Light/Dark paired screenshot capture (`scripts/mobile-paired-e2e.ts` / `pr-evidence-upload.sh`) and `ci:mobile` label: handed off to coordinator (`thr_9e715430`) per Polish-L6 brief (`authority.merge = false`, 0 `ci:*` labels on PR, avoiding concurrent contention on shared `GOAT Dev iPhone`).

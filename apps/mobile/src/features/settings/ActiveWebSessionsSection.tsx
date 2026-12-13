@@ -205,7 +205,7 @@ export function ActiveWebSessionsSection(props: {
               accessibilityLabel={gt("Revoke all")}
               disabled={revokingAll || revokingId !== null}
               onPress={() => void handleRevokeAll()}
-              className="rounded-lg border border-danger-border bg-subtle px-2.5 py-1.5 active:opacity-75"
+              className="min-h-11 items-center justify-center rounded-xl border border-danger-border bg-subtle px-3.5 py-2 active:opacity-75"
             >
               <Text className="font-goat-medium text-xs text-danger-foreground">
                 {revokingAll ? gt("Revoking…") : gt("Revoke all")}

@@ -12,8 +12,14 @@ export function failureMessage(
   result: Parameters<typeof squashAtomCommandFailure>[0],
   gt: SafeGTFn = fallbackTranslate,
 ) {
+  return failureMessageWithFallback(result, gt("The request could not be completed."));
+}
+export function failureMessageWithFallback(
+  result: Parameters<typeof squashAtomCommandFailure>[0],
+  fallback: string,
+) {
   const failure = squashAtomCommandFailure(result);
-  return formatSettingsError(failure, gt("The request could not be completed."));
+  return formatSettingsError(failure, fallback);
 }
 export function Copy({ children }: { readonly children: React.ReactNode }) {
   return (

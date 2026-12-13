@@ -4134,5 +4134,9 @@
   "cbfab84097a2d2dc": "Worker",
   "86522c53dd8e09d1": "Working…",
   "2c82cf0bf586ddd8": "Worktree branch naming",
-  "192bed196981e02d": "Your permissions"
+  "192bed196981e02d": "Your permissions",
+  "26c10b6adfef6b96": "Couldn't reach the computer. Try again.",
+  "39e397502c94f3cd": "Disconnect and Remove stay in the GOAT desktop app: Settings › Channels.",
+  "03f64a819177eee7": "Unexpected channel list response.",
+  "0f3218f4106e3e66": "Slack tokens and Disconnect are in the GOAT desktop app: Settings › Channels › Slack."
 }

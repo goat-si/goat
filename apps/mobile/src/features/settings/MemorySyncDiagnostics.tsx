@@ -38,6 +38,7 @@ export function MemorySyncDiagnostics({
   const pending = useRef(false);
   const generation = useRef(0);
   const capable = config?.environment.capabilities.memory?.hubDiagnostics === true;
+  const loadErrorNotice = gt("Could not load sync diagnostics. Try again.");
   const load = useCallback(async () => {
     const token = ++generation.current;
     if (
@@ -58,9 +59,9 @@ export function MemorySyncDiagnostics({
       setDiagnostics(result.value);
     } else {
       setDiagnostics(undefined);
-      setNotice(gt("Could not load sync diagnostics. Try again."));
+      setNotice(loadErrorNotice);
     }
-  }, [capable, allowed, registry, environmentId, read, gt]);
+  }, [capable, allowed, registry, environmentId, read, loadErrorNotice]);
   useEffect(
     () => () => {
       generation.current++;

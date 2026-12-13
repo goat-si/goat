@@ -16,6 +16,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { useEffect, useState } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useEnvironments } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -41,15 +42,16 @@ export const callGoat2SlackChannelCommand = createEnvironmentCommand(connectionA
   }),
 });
 
-const UNREACHABLE: Goat2SlackOpResult = { ok: false, reason: "unreachable", message: "Couldn't reach the computer. Try again." };
-const DESKTOP_ONLY_OP: Goat2SlackOpResult = {
-  ok: false,
-  reason: "desktop_only",
-  message: "Slack tokens and Disconnect are in the GOAT desktop app: Settings › Channels › Slack.",
-};
+function makeSlackUnreachable(message: string): Goat2SlackOpResult {
+  return { ok: false, reason: "unreachable", message };
+}
 
-function asOpResult(value: unknown): Goat2SlackOpResult {
-  return typeof value === "object" && value !== null && "ok" in value ? (value as Goat2SlackOpResult) : UNREACHABLE;
+function makeSlackDesktopOnly(message: string): Goat2SlackOpResult {
+  return { ok: false, reason: "desktop_only", message };
+}
+
+function asOpResult(value: unknown, unreachable: Goat2SlackOpResult): Goat2SlackOpResult {
+  return typeof value === "object" && value !== null && "ok" in value ? (value as Goat2SlackOpResult) : unreachable;
 }
 
 function asAvailability(value: unknown): Goat2SlackAvailability | null {
@@ -66,10 +68,16 @@ export interface MobileSlackChannel {
 
 /** Slack on one computer (the GOAT Bot's home), read while mounted and after each refresh. */
 export function useMobileSlackChannel(environmentId: EnvironmentId | null): MobileSlackChannel {
+  const gt = useSafeGT();
   const call = useAtomCommand(callGoat2SlackChannelCommand, { reportFailure: false });
   const { presentationById } = useEnvironments();
   const presentation = environmentId === null ? undefined : presentationById.get(environmentId);
-  const computer = presentation?.entry.target.label ?? environmentId?.slice(0, 8) ?? "";
+  const computer =
+    presentation?.entry.target.label ?? (environmentId === null ? "" : gt("Saved machine"));
+  const unreachableMessage = gt("Couldn't reach the computer. Try again.");
+  const desktopOnlyMessage = gt(
+    "Slack tokens and Disconnect are in the GOAT desktop app: Settings › Channels › Slack.",
+  );
   const connected = presentation?.connection.phase === "connected";
   const serverHasSlack = presentation?.serverConfig?.environment.capabilities.slackChannel === true;
   const [revision, setRevision] = useState(0);
@@ -79,6 +87,7 @@ export function useMobileSlackChannel(environmentId: EnvironmentId | null): Mobi
   useEffect(() => {
     if (environmentId === null || key === null || !connected) return;
     let live = true;
+    const unreachable = makeSlackUnreachable(unreachableMessage);
     void call({ environmentId, input: { method: GOAT2_SLACK_CHANNEL_METHODS.availability } })
       .then((availability) => {
         const next = mobileSlackAvailabilityState(
@@ -89,7 +98,7 @@ export function useMobileSlackChannel(environmentId: EnvironmentId | null): Mobi
         if (next !== "read_settings") return next;
         return call({ environmentId, input: { method: GOAT2_SLACK_CHANNEL_METHODS.op, payload: { op: "get_settings" } } }).then(
           (answer): MobileSlackState => {
-            const result = AsyncResult.isSuccess(answer) ? asOpResult(answer.value) : UNREACHABLE;
+            const result = AsyncResult.isSuccess(answer) ? asOpResult(answer.value, unreachable) : unreachable;
             return result.ok ? mobileSlackReadyState(computer, result.result) : { kind: "error", computer, message: result.message };
           },
         );
@@ -100,7 +109,7 @@ export function useMobileSlackChannel(environmentId: EnvironmentId | null): Mobi
     return () => {
       live = false;
     };
-  }, [call, environmentId, key, connected, computer, serverHasSlack]);
+  }, [call, environmentId, key, connected, computer, serverHasSlack, unreachableMessage]);
 
   const state: MobileSlackState | null =
     environmentId === null
@@ -112,11 +121,12 @@ export function useMobileSlackChannel(environmentId: EnvironmentId | null): Mobi
           : { kind: "checking", computer };
 
   const run = async (op: MobileSlackPhoneOp): Promise<Goat2SlackOpResult> => {
-    if (environmentId === null || key === null) return UNREACHABLE;
+    const unreachable = makeSlackUnreachable(unreachableMessage);
+    if (environmentId === null || key === null) return unreachable;
     // The phone socket refuses token ops (phone.rs slack_channel_policy); never send one, whatever the caller.
-    if (!isMobileSlackPhoneOp(op)) return DESKTOP_ONLY_OP;
+    if (!isMobileSlackPhoneOp(op)) return makeSlackDesktopOnly(desktopOnlyMessage);
     const answer = await call({ environmentId, input: { method: GOAT2_SLACK_CHANNEL_METHODS.op, payload: op } });
-    const result = AsyncResult.isSuccess(answer) ? asOpResult(answer.value) : UNREACHABLE;
+    const result = AsyncResult.isSuccess(answer) ? asOpResult(answer.value, unreachable) : unreachable;
     if (result.ok) setRead({ key, state: mobileSlackReadyState(computer, result.result) });
     return result;
   };

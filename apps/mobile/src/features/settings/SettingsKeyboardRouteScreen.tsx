@@ -9,6 +9,7 @@ import {
 } from "../../lib/composerEnterBehavior";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../state/preferences";
 import { SettingsChoiceRow } from "./components/SettingsChoiceRow";
+import { SettingsSectionEntrance } from "./components/SettingsMotion";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { HostPromptSuggestionsSetting } from "./HostPromptSuggestionsSetting";
@@ -52,22 +53,24 @@ export function SettingsKeyboardRouteScreen() {
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        <SettingsSection
-          title={gt("Return key")}
-          footer={gt("Applies to the composer when a hardware keyboard is connected.")}
-        >
-          {enterBehaviorOptions(gt).map((option, index) => (
-            <SettingsChoiceRow
-              key={option.behavior}
-              label={option.label}
-              description={option.description}
-              selected={selectedBehavior === option.behavior}
-              separated={index > 0}
-              disabled={!preferencesReady}
-              onPress={() => savePreferences({ composerEnterBehavior: option.behavior })}
-            />
-          ))}
-        </SettingsSection>
+        <SettingsSectionEntrance enabled>
+          <SettingsSection
+            title={gt("Return key")}
+            footer={gt("Applies to the composer when a hardware keyboard is connected.")}
+          >
+            {enterBehaviorOptions(gt).map((option, index) => (
+              <SettingsChoiceRow
+                key={option.behavior}
+                label={option.label}
+                description={option.description}
+                selected={selectedBehavior === option.behavior}
+                separated={index > 0}
+                disabled={!preferencesReady}
+                onPress={() => savePreferences({ composerEnterBehavior: option.behavior })}
+              />
+            ))}
+          </SettingsSection>
+        </SettingsSectionEntrance>
         <HostPromptSuggestionsSetting />
       </ScrollView>
     </SettingsScreen>

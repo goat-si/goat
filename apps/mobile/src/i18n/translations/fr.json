@@ -4134,5 +4134,9 @@
   "cbfab84097a2d2dc": "Worker",
   "86522c53dd8e09d1": "En cours…",
   "2c82cf0bf586ddd8": "Nommage des branches worktree",
-  "192bed196981e02d": "Vos autorisations"
+  "192bed196981e02d": "Vos autorisations",
+  "26c10b6adfef6b96": "Impossible de joindre l'ordinateur. Réessayez.",
+  "39e397502c94f3cd": "La déconnexion et la suppression se font dans l'app de bureau GOAT : Réglages › Canaux.",
+  "03f64a819177eee7": "Réponse inattendue pour la liste des canaux.",
+  "0f3218f4106e3e66": "Les jetons Slack et la déconnexion se trouvent dans l'app de bureau GOAT : Réglages › Canaux › Slack."
 }

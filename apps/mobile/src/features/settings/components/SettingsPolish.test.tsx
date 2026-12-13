@@ -264,7 +264,15 @@ describe("SettingsDisclosure and SettingsSectionEntrance", () => {
     });
   });
 
-  it("honors useReducedMotion() with 0ms chevron timing and no entering fade", () => {
+  it("honors useReducedMotion() with 0ms chevron timing and keeps SettingsSectionEntrance opt-in", () => {
+    // Opt-in check: omitting `enabled` must not wrap children in an entering Reanimated.View.
+    mount(
+      <SettingsSectionEntrance>
+        <span>Static section</span>
+      </SettingsSectionEntrance>,
+    );
+    expect(motionState.enteringProps).toEqual([]);
+
     motionState.reducedMotion = true;
     const el = mount(
       <SettingsSectionEntrance enabled>
