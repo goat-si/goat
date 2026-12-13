@@ -702,3 +702,6 @@ mod site_note_delivery_tests;
 
 #[cfg(all(test, unix))]
 mod halt_recovery_tests;
+
+#[cfg(all(test, unix))]
+mod halt_interlock_tests;

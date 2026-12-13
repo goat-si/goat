@@ -364,3 +364,111 @@ async fn admitted_ui_start_thread_survives_peer_disconnect_to_settle_receipt() {
     drop(tx);
     server.abort();
 }
+
+#[tokio::test]
+async fn remote_phone_batch_is_aborted_on_peer_disconnect_while_single_tap_runs_to_end() {
+    use goat2_contracts::remote_phone::{RemotePhoneMethod, RemotePhoneRequest};
+
+    // Structural unit assertion on is_mutating_peer_rpc:
+    let tap_body = PeerRpcBody::PhoneCall {
+        caller_thread_id: ThreadId::new("t-phone"),
+        request: RemotePhoneRequest {
+            method: RemotePhoneMethod::Tap,
+            device_id: Some("sim-1".into()),
+            control_epoch: Some(1),
+            args: serde_json::json!({"x": 10, "y": 20})
+                .as_object()
+                .cloned()
+                .unwrap(),
+            image_bytes: 0,
+            return_bytes: 4096,
+            tree_bytes: 4096,
+            timeout_ms: 5000,
+        },
+    };
+    assert!(
+        super::rpc::is_mutating_peer_rpc(&tap_body),
+        "single-step PhoneCall::Tap must finish even if stream closes"
+    );
+
+    let batch_body = PeerRpcBody::PhoneCall {
+        caller_thread_id: ThreadId::new("t-phone"),
+        request: RemotePhoneRequest {
+            method: RemotePhoneMethod::Batch,
+            device_id: Some("sim-1".into()),
+            control_epoch: Some(1),
+            args: serde_json::json!({
+                "steps": [
+                    {"method": "tap", "args": {"x": 10, "y": 20}},
+                    {"method": "tap", "args": {"x": 30, "y": 40}}
+                ]
+            })
+            .as_object()
+            .cloned()
+            .unwrap(),
+            image_bytes: 0,
+            return_bytes: 4096,
+            tree_bytes: 4096,
+            timeout_ms: 5000,
+        },
+    };
+    assert!(
+        !super::rpc::is_mutating_peer_rpc(&batch_body),
+        "multi-step PhoneCall::Batch must NOT be detached from the peer stream"
+    );
+
+    // Live WebSocket disconnect proof: closing the socket cancels the in-flight Batch task
+    // before the gated post-step continuation can run.
+    let dir = tempfile::tempdir().unwrap();
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let finished = Arc::new(Notify::new());
+    let host = RecordingPeerRpcHost::with_gate(
+        dir.path(),
+        started.clone(),
+        release.clone(),
+        finished.clone(),
+    );
+    let access = PeerAccess::new("self-host");
+    access.set_members(
+        ["self-host", "full-peer"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
+    );
+    access.set_member_role("full-peer", PeerRole::Peer);
+
+    let (tx, rx) = mpsc::channel(8);
+    let router = peer_router(host, access, crate::ws::WsOptions::default());
+    let server = tokio::spawn(serve_peers(rx, router));
+
+    let mut ws = dial_rpc(&tx, "full-peer").await;
+    let req = PeerRpcRequest {
+        req_id: "peer-phone-batch-cancel".into(),
+        brain_fence: None,
+        body: batch_body,
+    };
+    ws.send(ClientMessage::Text(
+        serde_json::to_string(&req).unwrap().into(),
+    ))
+    .await
+    .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("Batch PhoneCall entered handler");
+    drop(ws);
+    // Let the server observe EOF and abort in-flight stream-bound tasks.
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    release.notify_one();
+    let completed = tokio::time::timeout(Duration::from_millis(150), finished.notified()).await;
+    assert!(
+        completed.is_err(),
+        "PhoneCall::Batch must be aborted when the requesting peer disconnects"
+    );
+
+    drop(tx);
+    server.abort();
+}

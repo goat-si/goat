@@ -494,3 +494,171 @@ struct DisplayMaskPolicy: Equatable {
     return result
   }
 }
+
+// MARK: - G-06 Live Window-Stack Safety (Public CoreGraphics Only, Zero Private SPI)
+
+struct LiveWindowEntry: Equatable {
+  let windowId: UInt32
+  let pid: Int32
+  let bundleId: String?
+  let title: String?
+  let titleReadable: Bool
+  let bounds: CGRect
+  let layer: Int
+  let zOrder: Int
+  let isOnScreen: Bool
+  let alpha: Double
+  let isHostOwned: Bool
+}
+
+struct RedactedPeerWindow: Equatable {
+  let title: String
+  let isExcludedOrPrivate: Bool
+  let layer: Int
+  let samePid: Bool
+
+  func toDictionary() -> [String: Any] {
+    [
+      "title": title,
+      "isExcludedOrPrivate": isExcludedOrPrivate,
+      "layer": layer,
+      "samePid": samePid,
+    ]
+  }
+}
+
+enum DesktopTargetSafetyVerdict: Equatable {
+  case safe
+  case unsafe(code: String, detail: String, redactedOccluder: RedactedPeerWindow?)
+}
+
+extension HelperSafety {
+  static func isBrowserBundle(_ bundleId: String?) -> Bool {
+    guard let lower = bundleId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+      !lower.isEmpty
+    else { return false }
+    let prefixes = [
+      "com.apple.safari", "com.google.chrome", "org.chromium.chromium", "com.brave.browser",
+      "com.microsoft.edgemac", "org.mozilla.firefox", "company.thebrowser.browser",
+      "app.zen-browser.zen", "com.vivaldi.vivaldi", "com.operasoftware.opera",
+    ]
+    return prefixes.contains { lower == $0 || lower.hasPrefix($0 + ".") }
+  }
+
+  /// Fail-closed live window-stack validation (`checkDesktopTargetSafe(liveWindows, points)`).
+  /// Strictly redacts peer and excluded window titles/bundles in every returned verdict.
+  static func checkDesktopTargetSafe(
+    targetPid: Int32,
+    targetWindowId: UInt32,
+    targetBundleId: String?,
+    liveWindows: [LiveWindowEntry],
+    points: [CGPoint],
+    overlayWindowIds: Set<UInt32> = [],
+    privateModeEnabled: Bool = true,
+    secureInputActive: Bool = false,
+    checkOcclusion: Bool = true
+  ) -> DesktopTargetSafetyVerdict {
+    if secureInputActive {
+      return .unsafe(code: "secure_input", detail: "secure_input_active", redactedOccluder: nil)
+    }
+    let excludedSet = Set(DisplayMaskPolicy.defaultExcludedBundleIds)
+    if isBlockedApp(bundleId: targetBundleId, extraBlocked: excludedSet) {
+      return .unsafe(code: "app_excluded", detail: "target_app_excluded", redactedOccluder: nil)
+    }
+    guard !liveWindows.isEmpty else {
+      return .unsafe(
+        code: "window_stack_unverified", detail: "live_window_stack_empty", redactedOccluder: nil)
+    }
+    for pt in points where !pt.x.isFinite || !pt.y.isFinite {
+      return .unsafe(
+        code: "window_stack_unverified", detail: "non_finite_screen_point", redactedOccluder: nil)
+    }
+    guard let targetIdx = liveWindows.firstIndex(where: {
+      $0.windowId == targetWindowId && $0.pid == targetPid && $0.isOnScreen
+    }) else {
+      return .unsafe(code: "target_missing", detail: "window_not_on_screen", redactedOccluder: nil)
+    }
+    let targetWin = liveWindows[targetIdx]
+    let redact: (LiveWindowEntry) -> RedactedPeerWindow = { win in
+      let exclOrPriv =
+        win.isHostOwned
+        || isBlockedApp(bundleId: win.bundleId, extraBlocked: excludedSet)
+        || (privateModeEnabled && isPrivateBrowsingTitle(win.title, bundleId: win.bundleId))
+      return RedactedPeerWindow(
+        title: "[REDACTED]",
+        isExcludedOrPrivate: exclOrPriv,
+        layer: win.layer,
+        samePid: win.pid == targetPid)
+    }
+    if targetWin.isHostOwned || isBlockedApp(bundleId: targetWin.bundleId, extraBlocked: excludedSet) {
+      return .unsafe(
+        code: "app_excluded", detail: "target_window_excluded", redactedOccluder: redact(targetWin))
+    }
+    if privateModeEnabled && isPrivateBrowsingTitle(targetWin.title, bundleId: targetWin.bundleId) {
+      return .unsafe(
+        code: "private_surface", detail: "target_private_browsing", redactedOccluder: redact(targetWin))
+    }
+    if privateModeEnabled && !targetWin.titleReadable && isBrowserBundle(targetWin.bundleId) {
+      return .unsafe(
+        code: "window_stack_unverified", detail: "browser_title_unreadable", redactedOccluder: nil)
+    }
+
+    let frontWindows = liveWindows.enumerated().compactMap { idx, win -> LiveWindowEntry? in
+      guard win.windowId != targetWin.windowId,
+        win.isOnScreen,
+        win.layer >= 0,
+        win.alpha.isFinite && win.alpha > 0.01,
+        !overlayWindowIds.contains(win.windowId),
+        win.bounds.width.isFinite && win.bounds.height.isFinite
+          && win.bounds.width > 0 && win.bounds.height > 0
+      else { return nil }
+      if win.zOrder < targetWin.zOrder || (win.zOrder == targetWin.zOrder && idx < targetIdx) {
+        return win
+      }
+      return nil
+    }
+
+    for front in frontWindows {
+      let excluded = front.isHostOwned || isBlockedApp(bundleId: front.bundleId, extraBlocked: excludedSet)
+      if excluded && front.layer > 0 && !front.isHostOwned {
+        return .unsafe(
+          code: "app_excluded", detail: "security_prompt_overlay", redactedOccluder: redact(front))
+      }
+    }
+
+    guard checkOcclusion else { return .safe }
+
+    let checkPoints: [CGPoint] =
+      points.isEmpty
+      ? [CGPoint(x: targetWin.bounds.midX, y: targetWin.bounds.midY)]
+      : points
+    for pt in checkPoints {
+      for front in frontWindows {
+        let contains =
+          pt.x >= front.bounds.minX && pt.x <= front.bounds.maxX
+          && pt.y >= front.bounds.minY && pt.y <= front.bounds.maxY
+        guard contains else { continue }
+        let summary = redact(front)
+        if front.isHostOwned || isBlockedApp(bundleId: front.bundleId, extraBlocked: excludedSet) {
+          return .unsafe(
+            code: "app_excluded", detail: "point_occluded_by_excluded_window",
+            redactedOccluder: summary)
+        }
+        if privateModeEnabled && isPrivateBrowsingTitle(front.title, bundleId: front.bundleId) {
+          return .unsafe(
+            code: "private_surface", detail: "point_occluded_by_private_window",
+            redactedOccluder: summary)
+        }
+        if privateModeEnabled && !front.titleReadable && isBrowserBundle(front.bundleId) {
+          return .unsafe(
+            code: "window_stack_unverified", detail: "point_occluded_by_unverified_browser",
+            redactedOccluder: summary)
+        }
+        return .unsafe(
+          code: "window_occluded", detail: "point_occluded_by_peer_window",
+          redactedOccluder: summary)
+      }
+    }
+    return .safe
+  }
+}

@@ -87,7 +87,8 @@ enum AXStructuredTextReader {
     guard !isOSSecureInputActive() else { return .failure(.secureInputActive) }
     guard pid > 0 else { return .failure(.elementUnavailable) }
 
-    let app = AXUIElementCreateApplication(pid)
+    let (app, releaseLease) = AXPidRefcountPool.shared.acquireApplication(pid: pid)
+    defer { releaseLease() }
     var focusedRef: CFTypeRef?
     let focusErr = AXUIElementCopyAttributeValue(
       app, kAXFocusedUIElementAttribute as CFString, &focusedRef)
@@ -450,7 +451,8 @@ enum AXMenubarShortcuts {
     guard AXIsProcessTrusted() else { return .failure(.accessibilityNotGranted) }
     guard pid > 0 else { return .failure(.elementUnavailable) }
 
-    let app = AXUIElementCreateApplication(pid)
+    let (app, releaseLease) = AXPidRefcountPool.shared.acquireApplication(pid: pid)
+    defer { releaseLease() }
     var menuBarRef: CFTypeRef?
     guard
       AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &menuBarRef) == .success,
@@ -529,5 +531,199 @@ enum AXMenubarShortcuts {
       }
       walkChildren(el, prefix: nextPath, depth: depth + 1, visited: &visited, into: &out)
     }
+  }
+}
+
+// MARK: - H-08 Surrogate-Safe <= 32 UTF-16 Chunker
+
+enum UTF16Chunker {
+  static let maxCodeUnits = 32
+  static let minCodeUnits = 2
+
+  /// Splits `text` on Unicode scalar boundaries so every chunk has `<= maxUnits` UTF-16 code units
+  /// (clamped to `>= 2`) and supplementary-plane surrogate pairs (emoji, CJK Ext-B+) are never split.
+  static func split(_ text: String, maxUnits: Int = maxCodeUnits) -> [String] {
+    guard !text.isEmpty else { return [] }
+    let cap = max(minCodeUnits, maxUnits)
+    var chunks: [String] = []
+    var current = String.UnicodeScalarView()
+    var currentUnits = 0
+
+    for scalar in text.unicodeScalars {
+      let scalarUnits = UTF16.width(scalar)
+      if currentUnits > 0 && currentUnits + scalarUnits > cap {
+        chunks.append(String(current))
+        current = String.UnicodeScalarView()
+        currentUnits = 0
+      }
+      current.append(scalar)
+      currentUnits += scalarUnits
+    }
+    if !current.isEmpty {
+      chunks.append(String(current))
+    }
+    return chunks
+  }
+}
+
+// MARK: - H-08 PID Refcount Delayed AX Release Pool (Public ApplicationServices Only)
+
+final class AXPidRefcountPool {
+  struct Stats: Equatable {
+    let activePids: Int
+    let pendingReleasePids: Int
+    let totalAcquires: Int
+    let reuseHits: Int
+    let delayedReleases: Int
+    let forceReleases: Int
+  }
+
+  private struct Entry {
+    var element: AnyObject
+    var refCount: Int
+    var releaseAfterMs: Int64?
+  }
+
+  static let defaultGraceMs: Int64 = 2_000
+  static let maxPooledPids = 64
+  static let shared = AXPidRefcountPool()
+
+  private let lock = NSLock()
+  private let graceMs: Int64
+  private let nowMs: () -> Int64
+  private let createElement: (Int32) -> AnyObject
+  private var entries: [Int32: Entry] = [:]
+  private var totalAcquires = 0
+  private var reuseHits = 0
+  private var delayedReleases = 0
+  private var forceReleases = 0
+
+  init(
+    graceMs: Int64 = defaultGraceMs,
+    nowMs: @escaping () -> Int64 = { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) },
+    createElement: @escaping (Int32) -> AnyObject = { pid in
+      AXUIElementCreateApplication(pid) as AnyObject
+    }
+  ) {
+    self.graceMs = max(0, graceMs)
+    self.nowMs = nowMs
+    self.createElement = createElement
+  }
+
+  func acquire(pid: Int32) -> (element: AnyObject, release: () -> Void) {
+    let now = nowMs()
+    lock.lock()
+    totalAcquires += 1
+    let element: AnyObject
+    if var existing = entries[pid] {
+      existing.refCount += 1
+      existing.releaseAfterMs = nil
+      entries[pid] = existing
+      reuseHits += 1
+      element = existing.element
+    } else {
+      reapExpiredLocked(now: now)
+      if entries.count >= Self.maxPooledPids,
+        let oldest = entries.filter({ $0.value.refCount == 0 }).min(by: {
+          ($0.value.releaseAfterMs ?? Int64.max) < ($1.value.releaseAfterMs ?? Int64.max)
+        })?.key
+      {
+        entries.removeValue(forKey: oldest)
+        delayedReleases += 1
+      }
+      let created = createElement(pid)
+      entries[pid] = Entry(element: created, refCount: 1, releaseAfterMs: nil)
+      element = created
+    }
+    lock.unlock()
+
+    var released = false
+    let releaseLock = NSLock()
+    let release: () -> Void = { [weak self] in
+      releaseLock.lock()
+      guard !released else { releaseLock.unlock(); return }
+      released = true
+      releaseLock.unlock()
+      self?.releasePid(pid)
+    }
+    return (element, release)
+  }
+
+  func acquireApplication(pid: Int32) -> (AXUIElement, () -> Void) {
+    let (obj, release) = acquire(pid: pid)
+    return (unsafeBitCast(obj, to: AXUIElement.self), release)
+  }
+
+  func releasePid(_ pid: Int32) {
+    let now = nowMs()
+    lock.lock()
+    if var existing = entries[pid] {
+      existing.refCount = max(0, existing.refCount - 1)
+      if existing.refCount == 0 {
+        existing.releaseAfterMs = now + graceMs
+      }
+      entries[pid] = existing
+    }
+    reapExpiredLocked(now: now)
+    lock.unlock()
+  }
+
+  @discardableResult
+  func reapExpired() -> [Int32] {
+    let now = nowMs()
+    lock.lock()
+    let removed = reapExpiredLocked(now: now)
+    lock.unlock()
+    return removed
+  }
+
+  @discardableResult
+  private func reapExpiredLocked(now: Int64) -> [Int32] {
+    let expired = entries.compactMap { pid, entry -> Int32? in
+      guard entry.refCount == 0, let deadline = entry.releaseAfterMs, now >= deadline else {
+        return nil
+      }
+      return pid
+    }
+    for pid in expired {
+      entries.removeValue(forKey: pid)
+      delayedReleases += 1
+    }
+    return expired
+  }
+
+  @discardableResult
+  func forceRelease(pid: Int32) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    if entries.removeValue(forKey: pid) != nil {
+      forceReleases += 1
+      return true
+    }
+    return false
+  }
+
+  @discardableResult
+  func forceReleaseAll() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    let count = entries.count
+    entries.removeAll()
+    forceReleases += count
+    return count
+  }
+
+  func stats() -> Stats {
+    lock.lock()
+    defer { lock.unlock() }
+    let active = entries.values.filter { $0.refCount > 0 }.count
+    let pending = entries.values.filter { $0.refCount == 0 }.count
+    return Stats(
+      activePids: active,
+      pendingReleasePids: pending,
+      totalAcquires: totalAcquires,
+      reuseHits: reuseHits,
+      delayedReleases: delayedReleases,
+      forceReleases: forceReleases)
   }
 }

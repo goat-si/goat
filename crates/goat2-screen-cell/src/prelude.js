@@ -2751,7 +2751,7 @@ const __phone = (bound) => {
     identity: ref.id,
     ...(deviceId !== undefined ? { deviceId } : {}),
     environment: ref.environmentId,
-    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop']),
+    capabilities: __guestValue(['describe', 'observe', 'tap', 'type', 'swipe', 'press', 'pressKey', 'openApp', 'fillSecret', 'waitFor', 'waitGone', 'waitStable', 'waitAuth', 'claimControl', 'releaseControl', 'releaseHid', 'emergencyStop', 'batch']),
     describe: (...extra) => {
       if (extra.length > 0 && extra[0] !== undefined)
         throw new ScreenError('invalid_argument', 'phone.describe() takes no arguments; nothing was sent.', true);
@@ -2900,15 +2900,61 @@ const __phone = (bound) => {
         throw new ScreenError('invalid_argument', 'phone.emergencyStop({ all }) requires a boolean all flag; nothing was sent.', true);
       return phoneCall('phone_emergency_stop', checked.all === true ? { all: true } : {});
     },
+    batch: (steps, opts = {}) => {
+      if (!Array.isArray(steps) || steps.length < 1 || steps.length > 16)
+        throw new ScreenError('invalid_argument', 'phone.batch(steps, opts?) requires an array of 1 to 16 steps; nothing was sent.', true);
+      const checkedOpts = __only('phone batch options', opts, ['expectedForegroundBundle']);
+      if (checkedOpts.expectedForegroundBundle !== undefined && (typeof checkedOpts.expectedForegroundBundle !== 'string' || checkedOpts.expectedForegroundBundle.trim().length === 0 || checkedOpts.expectedForegroundBundle.trim().length > 256))
+        throw new ScreenError('invalid_argument', 'phone.batch expectedForegroundBundle must be a nonempty string; nothing was sent.', true);
+      const allowedMethods = new Set(['tap', 'type', 'swipe', 'press', 'press_key', 'open_app', 'wait_for', 'wait_gone', 'wait_stable', 'observe']);
+      const normalized = steps.map((step) => {
+        if (!step || typeof step !== 'object' || Array.isArray(step))
+          throw new ScreenError('invalid_argument', 'Every phone.batch step must be an object { method, args? }; nothing was sent.', true);
+        const method = step.method;
+        if (typeof method !== 'string' || !allowedMethods.has(method))
+          throw new ScreenError('invalid_argument', 'phone.batch step method is not allowed; nothing was sent.', true);
+        const rawArgs = step.args !== undefined ? step.args : {};
+        if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs))
+          throw new ScreenError('invalid_argument', 'phone.batch step args must be an object; nothing was sent.', true);
+        return { method, args: rawArgs };
+      });
+      return phoneCall('phone_batch', {
+        steps: normalized,
+        ...(checkedOpts.expectedForegroundBundle !== undefined ? { expectedForegroundBundle: checkedOpts.expectedForegroundBundle.trim() } : {}),
+      });
+    },
   };
   const phoneTargetSlots = { tap: [0], type: [0], fillSecret: [2] };
+  const resolveBatchStepArgs = (steps) => {
+    if (!Array.isArray(steps)) return steps;
+    return steps.map((step) => {
+      if (!step || typeof step !== 'object' || Array.isArray(step)) return step;
+      const allowPoint = step.method === 'tap';
+      if ('target' in step && (step.method === 'tap' || step.method === 'type')) {
+        const resolved = resolvePhoneTarget(step.target, allowPoint);
+        const baseArgs = step.args && typeof step.args === 'object' && !Array.isArray(step.args) ? step.args : {};
+        const nextArgs = { ...baseArgs, ...resolved };
+        if (step.method === 'type' && typeof step.text === 'string' && nextArgs.text === undefined)
+          nextArgs.text = step.text;
+        return { method: step.method, args: nextArgs };
+      }
+      if (step.args && typeof step.args === 'object' && !Array.isArray(step.args) && 'target' in step.args && (step.method === 'tap' || step.method === 'type')) {
+        const resolved = resolvePhoneTarget(step.args.target, allowPoint);
+        const nextArgs = { ...step.args, ...resolved };
+        delete nextArgs.target;
+        return { method: step.method, args: nextArgs };
+      }
+      return step;
+    });
+  };
   for (const key of Object.keys(surface)) {
     const method = surface[key];
     if (typeof method !== 'function') continue;
     surface[key] = (...args) => {
+      const preArgs = key === 'batch' && args.length > 0 ? [resolveBatchStepArgs(args[0]), ...args.slice(1)] : args;
       const slots = phoneTargetSlots[key] ?? [];
-      __checkArgs(args, slots);
-      const plain = args.map((arg, index) => {
+      __checkArgs(preArgs, slots);
+      const plain = preArgs.map((arg, index) => {
         if (arg === null || typeof arg !== 'object') return arg;
         if (__handles.has(arg) && slots.includes(index)) return arg;
         let copy;
@@ -3200,7 +3246,7 @@ const __screen = { values: __values, state: __guestState, cursor: __cursor,
     'phone_bind', 'phone_describe', 'phone_observe', 'phone_tap', 'phone_type', 'phone_swipe',
     'phone_press', 'phone_open_app', 'phone_fill_secret', 'phone_claim_control',
     'phone_release_control', 'phone_emergency_stop', 'phone_press_key', 'phone_wait_for',
-    'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid', 'phone_wait_auth',
+    'phone_wait_gone', 'phone_wait_stable', 'phone_release_hid', 'phone_wait_auth', 'phone_batch',
   ].map(method => [method, async (...args) => {
     if (__lowTargetInputs.has(method)) {
       if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]))

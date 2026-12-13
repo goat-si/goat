@@ -146,6 +146,7 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         "phone_release_control" => "release control",
         "phone_emergency_stop" => "stop",
         "phone_release_hid" => "release input",
+        "phone_batch" => "batch",
         _ => return None,
     })
 }

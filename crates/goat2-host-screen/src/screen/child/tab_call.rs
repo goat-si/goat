@@ -122,8 +122,27 @@ impl CellState<'_> {
             ..
         } = *env;
         let thread_id = goat2_contracts::ThreadId::new(thread);
-        let CellState { input, .. } = self;
+        let CellState {
+            input,
+            cell_halted_by,
+            halt_lift,
+            ..
+        } = self;
         let input = &mut **input;
+        if method.effecting()
+            && let Some(halted_id) = *cell_halted_by
+        {
+            actions.lock().unwrap().note_tab(method);
+            let response = not_run_response(halted_id);
+            let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
+            reply
+                .as_object_mut()
+                .unwrap()
+                .extend(response.as_object().unwrap().clone());
+            send_frame(input, &reply).await?;
+            record_screen_call(actions, &frame, &response, call_started);
+            return Ok(Flow::Continue);
+        }
         let start_stop_gen = emergency_stop
             .as_ref()
             .map(|estop| *estop.generation.borrow());
@@ -353,6 +372,12 @@ impl CellState<'_> {
         };
         if !may_have_landed {
             landed.lock().unwrap().remove(&call_id);
+        } else if method.effecting() && body.get("error").is_some() {
+            // 3-surface cell halt interlock (G-06): an effecting tab call that fails after
+            // effect may have landed halts subsequent effecting calls across App, Tab, and Phone.
+            // Successful committed writes and `nothingSent` refusals do not halt.
+            *cell_halted_by = Some(call_id);
+            *halt_lift = None;
         }
         let tab_url = body
             .get("result")

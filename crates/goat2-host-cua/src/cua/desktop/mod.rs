@@ -4,9 +4,11 @@
 //! Each file names its v1 source; the engine that wires them to the driver and the screen port
 //! comes in later slices.
 
+pub mod ax_refcount;
 pub mod ax_text;
 pub mod bound;
 pub mod browser_surface;
+pub mod chunked_typing;
 pub mod clipboard_owner;
 pub mod display_guard;
 pub mod driver_replies;
@@ -47,6 +49,7 @@ pub mod webapp_shim;
 pub mod window_closure;
 pub mod window_intent;
 pub mod window_replace;
+pub mod window_stack;
 pub mod windows;
 pub mod windows_confine;
 

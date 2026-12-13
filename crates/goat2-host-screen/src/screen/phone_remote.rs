@@ -353,6 +353,7 @@ pub fn remote_method(method: PhoneMethod) -> Result<RemotePhoneMethod, PhoneErro
         PhoneMethod::PhoneReleaseControl => RemotePhoneMethod::ReleaseControl,
         PhoneMethod::PhoneReleaseHid => RemotePhoneMethod::ReleaseHid,
         PhoneMethod::PhoneEmergencyStop => RemotePhoneMethod::EmergencyStop,
+        PhoneMethod::PhoneBatch => RemotePhoneMethod::Batch,
         PhoneMethod::PhoneFillSecret | PhoneMethod::PhoneFillLogin => {
             return Err(PhoneError::not_sent(
                 "secret_fill_remote_refused",
@@ -387,6 +388,7 @@ fn cell_method(method: RemotePhoneMethod) -> PhoneMethod {
         RemotePhoneMethod::ReleaseControl => PhoneMethod::PhoneReleaseControl,
         RemotePhoneMethod::ReleaseHid => PhoneMethod::PhoneReleaseHid,
         RemotePhoneMethod::EmergencyStop => PhoneMethod::PhoneEmergencyStop,
+        RemotePhoneMethod::Batch => PhoneMethod::PhoneBatch,
     }
 }
 
@@ -868,6 +870,7 @@ fn needs_own_lease(method: RemotePhoneMethod) -> bool {
             | RemotePhoneMethod::Press
             | RemotePhoneMethod::PressKey
             | RemotePhoneMethod::OpenApp
+            | RemotePhoneMethod::Batch
     )
 }
 

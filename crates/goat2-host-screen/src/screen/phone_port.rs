@@ -63,10 +63,11 @@ pub enum PhoneMethod {
     PhoneWaitStable,
     PhoneReleaseHid,
     PhoneWaitAuth,
+    PhoneBatch,
 }
 
 impl PhoneMethod {
-    pub const ALL: [PhoneMethod; 19] = [
+    pub const ALL: [PhoneMethod; 20] = [
         PhoneMethod::PhoneBind,
         PhoneMethod::PhoneDescribe,
         PhoneMethod::PhoneObserve,
@@ -86,6 +87,7 @@ impl PhoneMethod {
         PhoneMethod::PhoneWaitStable,
         PhoneMethod::PhoneReleaseHid,
         PhoneMethod::PhoneWaitAuth,
+        PhoneMethod::PhoneBatch,
     ];
 
     pub fn wire_name(self) -> &'static str {
@@ -109,6 +111,7 @@ impl PhoneMethod {
             PhoneMethod::PhoneWaitStable => "phone_wait_stable",
             PhoneMethod::PhoneReleaseHid => "phone_release_hid",
             PhoneMethod::PhoneWaitAuth => "phone_wait_auth",
+            PhoneMethod::PhoneBatch => "phone_batch",
         }
     }
 
@@ -136,6 +139,7 @@ impl PhoneMethod {
                 | PhoneMethod::PhonePressKey
                 | PhoneMethod::PhoneReleaseHid
                 | PhoneMethod::PhoneWaitAuth
+                | PhoneMethod::PhoneBatch
         )
     }
 }

@@ -94,6 +94,50 @@ struct AXReliabilityTests {
     let forceQuit = AXMenubarShortcuts.formatChord(cmdChar: nil, modifiersBits: 2, virtualKey: 53)
     check("Cmd+Option+Escape via virtualKey decoded and blocked", forceQuit.shortcut == "Cmd+Option+Escape" && AXMenubarShortcuts.isBlockedShortcut(modifiers: forceQuit.modifiers, key: forceQuit.key))
 
+    // 5. H-08 Surrogate-pair-safe <= 32 UTF-16 chunker.
+    let emojiBoundary = String(repeating: "a", count: 31) + "😀tail"
+    let emojiChunks = UTF16Chunker.split(emojiBoundary)
+    check(
+      "31 ASCII + emoji splits cleanly without splitting surrogate pair",
+      emojiChunks.count == 2
+        && emojiChunks[0] == String(repeating: "a", count: 31)
+        && emojiChunks[1] == "😀tail"
+        && emojiChunks.allSatisfy { $0.utf16.count <= 32 })
+    let extB = String(repeating: "𠀀", count: 20)
+    let extBChunks = UTF16Chunker.split(extB)
+    check(
+      "20 CJK Ext-B chars (40 UTF-16 units) split into 32 + 8 units",
+      extBChunks.count == 2
+        && extBChunks[0].utf16.count == 32
+        && extBChunks[1].utf16.count == 8
+        && extBChunks.joined() == extB)
+
+    // 6. H-08 PID refcount delayed AX release pool.
+    var clockMs: Int64 = 1_000
+    var createdCount = 0
+    let pool = AXPidRefcountPool(
+      graceMs: 2_000,
+      nowMs: { clockMs },
+      createElement: { pid in
+        createdCount += 1
+        return NSNumber(value: Int(pid) * 100 + createdCount)
+      })
+    let a1 = pool.acquire(pid: 42)
+    let a2 = pool.acquire(pid: 42)
+    check("overlapping acquires reuse single handle", createdCount == 1 && pool.stats().reuseHits == 1)
+    a1.release()
+    a2.release()
+    check("zero refcount stays pending during grace window", pool.stats().pendingReleasePids == 1 && pool.reapExpired().isEmpty)
+    clockMs = 2_500
+    let a3 = pool.acquire(pid: 42)
+    check("rapid step within grace window reuses handle and cancels release", createdCount == 1 && pool.stats().reuseHits == 2)
+    a3.release()
+    clockMs = 4_500
+    let reaped = pool.reapExpired()
+    check("reaps PID cleanly once grace window expires", reaped == [42] && pool.stats().delayedReleases == 1)
+    _ = pool.acquire(pid: 99)
+    check("forceReleaseAll evicts immediately", pool.forceReleaseAll() == 1 && pool.stats().activePids == 0)
+
     exit(failed ? 1 : 0)
   }
 }

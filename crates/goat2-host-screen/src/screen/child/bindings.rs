@@ -29,6 +29,16 @@ impl CallBudget {
         self.used += 1;
         true
     }
+
+    /// Charges `n` additional call slots atomically (e.g. extra steps in a `phone_batch`),
+    /// returning `false` without mutating `used` if the cell's call budget would be exceeded.
+    pub(super) fn admit_n(&mut self, n: u32) -> bool {
+        if self.used.saturating_add(n) > self.max {
+            return false;
+        }
+        self.used += n;
+        true
+    }
 }
 
 #[derive(Default)]

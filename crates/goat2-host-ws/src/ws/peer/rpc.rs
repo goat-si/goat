@@ -255,8 +255,12 @@ pub(super) fn is_mutating_peer_rpc(body: &crate::mcp::remote_dispatch::PeerRpcBo
             goat2_host_peer::remote_settings::is_mutating_provider_flow_frame(frame)
         }
         // Input to a phone here (a swipe, a key, taking control) runs to its end even when the
-        // asking stream closes, so no touch or key is left half sent; reads and waits are cut.
-        PeerRpcBody::PhoneCall { request, .. } => request.method.is_input(),
+        // asking stream closes, so no touch or key is left half sent; reads, waits, and multi-step
+        // batches are cut on disconnect so subsequent batch steps never run after guest abort.
+        PeerRpcBody::PhoneCall { request, .. } => {
+            request.method.is_input()
+                && request.method != goat2_contracts::remote_phone::RemotePhoneMethod::Batch
+        }
         PeerRpcBody::UiNewThreadOptions {}
         | PeerRpcBody::UiListRefs { .. }
         // Reads this machine's updates; an answer nobody waits for changes nothing.

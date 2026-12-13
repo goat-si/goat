@@ -216,6 +216,19 @@ impl CuaAppEngine {
             } else {
                 Arc::new(crate::cua::desktop::display_guard::DefaultOkDisplayProbe)
             }),
+            window_stack_probe: std::sync::RwLock::new({
+                #[cfg(test)]
+                {
+                    Arc::new(crate::cua::desktop::window_stack::TestPassthroughWindowStackProbe)
+                        as Arc<dyn crate::cua::desktop::window_stack::LiveWindowStackProbe>
+                }
+                #[cfg(not(test))]
+                {
+                    Arc::new(crate::cua::desktop::window_stack::SystemLiveWindowStackProbe)
+                        as Arc<dyn crate::cua::desktop::window_stack::LiveWindowStackProbe>
+                }
+            }),
+            ax_pid_leases: Arc::new(crate::cua::desktop::ax_refcount::AxPidLeasePool::default()),
         };
         engine.ensure_idle_reclaim_task();
         engine

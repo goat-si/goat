@@ -670,6 +670,62 @@ impl Goat2PhoneAdapter {
     ) -> Result<ActionEffect, PhoneError> {
         let dev_lock = self.device_recovery_lock(device_id);
         let _recovery_guard = dev_lock.lock().await;
+        if let LiveInputEvent::Text { ref text } = event
+            && crate::chunked_typing::needs_chunked_typing(
+                text,
+                crate::chunked_typing::MAX_UTF16_CHUNK_UNITS,
+            )
+        {
+            let chunks: Vec<String> = crate::chunked_typing::split_utf16_chunks(
+                text,
+                crate::chunked_typing::MAX_UTF16_CHUNK_UNITS,
+            )
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            let total = chunks.len();
+            for (idx, chunk) in chunks.into_iter().enumerate() {
+                let res = self
+                    .send_live_input_bound(
+                        device_id,
+                        control_epoch,
+                        LiveInputEvent::Text { text: chunk },
+                        LiveInputOpts {
+                            preverified_fg: None,
+                            preverified_peer: None,
+                            skip_probe_if_preverified: false,
+                            move_segment: None,
+                        },
+                    )
+                    .await;
+                match res {
+                    Ok(ActionEffect::Done) => {
+                        if idx + 1 < total && !cfg!(test) {
+                            tokio::time::sleep(std::time::Duration::from_millis(8)).await;
+                        }
+                    }
+                    Ok(ActionEffect::NotSent) => {
+                        if idx == 0 {
+                            return Ok(ActionEffect::NotSent);
+                        }
+                        self.mark_adapter_tainted(device_id);
+                        return Ok(ActionEffect::Unknown);
+                    }
+                    Ok(ActionEffect::Unknown) => {
+                        self.mark_adapter_tainted(device_id);
+                        return Ok(ActionEffect::Unknown);
+                    }
+                    Err(err) => {
+                        if idx == 0 {
+                            return Err(err);
+                        }
+                        self.mark_adapter_tainted(device_id);
+                        return Ok(ActionEffect::Unknown);
+                    }
+                }
+            }
+            return Ok(ActionEffect::Done);
+        }
         self.send_live_input_bound(
             device_id,
             control_epoch,
