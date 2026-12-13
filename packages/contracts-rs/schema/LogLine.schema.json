@@ -5552,6 +5552,13 @@
             "null"
           ]
         },
+        "cacheMissCause": {
+          "description": "Provider-reported diagnostic for this request only. Never includes free-form text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "cachedInputTokens": {
           "format": "uint64",
           "maximum": 9007199254740991,

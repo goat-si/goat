@@ -9,7 +9,7 @@ import {
   PRE_COMPACTION_CONTEXT_RATIO_THRESHOLD,
   isPreCompactionRecommended,
 } from "@goat2/client/pre-compaction";
-import { useWebT } from "../i18n/index.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import type { ThreadTokenUsageSnapshot } from "../host/wire.ts";
 
@@ -123,6 +123,7 @@ export function ContextUsageRing(props: {
   readonly preCompactForkError?: string | null | undefined;
 }) {
   const t = useWebT();
+  const locale = useWebLocale();
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLSpanElement | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -163,6 +164,11 @@ export function ContextUsageRing(props: {
     return cancelClose;
   }, [open]);
   const summary = summarizeContextUsage(props.usage, props.fallbackMaxTokens);
+  const threshold = summary?.autoCompactThreshold;
+  const ceiling = threshold && summary?.maxTokens && threshold <= summary.maxTokens
+    ? new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(threshold / summary.maxTokens)
+    : null;
+  const miss = props.usage?.cacheMissCause;
   const unreported = props.unreportedMessage ?? t("context.unreported");
 
   const radius = 5.75;
@@ -326,13 +332,20 @@ export function ContextUsageRing(props: {
               <span>{summary.costLabel}</span>
             </div>
           ) : null}
+          {miss ? (
+            <div data-context-cache-miss="" style={{ display: "flex", justifyContent: "space-between", gap: 8, color: "var(--fg-muted)", marginTop: 6 }}>
+              <span>{t("context.cacheMiss")}</span>
+              <span>{cacheMissLabel(miss, t)}</span>
+            </div>
+          ) : null}
           {summary?.compactsAutomatically ? (
             <div style={{ marginTop: 6, color: "var(--goat2-faint, #8A8A90)", fontSize: 12, lineHeight: "15px" }}>
-              {summary.autoCompactThreshold
-                ? t("context.autoThreshold", { value: summary.autoCompactThreshold.toLocaleString() })
+              {threshold && (!summary.maxTokens || ceiling)
+                ? t("context.autoThreshold", { value: threshold.toLocaleString(locale) })
                 : props.modelName
                   ? t("context.autoModel", { model: props.modelName })
                   : t("context.auto")}
+              {ceiling ? <strong data-context-ceiling="" style={{ color: "var(--fg-secondary)" }}> {ceiling}</strong> : null}
             </div>
           ) : null}
           {props.onCompact ? <div style={{ marginTop: 8 }}>
@@ -387,4 +400,18 @@ export function ContextUsageRing(props: {
       ) : null}
     </span>
   );
+}
+
+function cacheMissLabel(cause: string, t: ReturnType<typeof useWebT>): string {
+  switch (cause) {
+    case "messages_changed": return t("context.messagesChanged");
+    case "tools_changed": return t("context.toolsChanged");
+    case "system_prompt_changed": return t("context.systemChanged");
+    case "model_changed": return t("context.modelChanged");
+    case "cache_expired": return t("context.expired");
+    case "cold_start": return t("context.cold");
+    case "prompt_changed": return t("context.promptChanged");
+    case "cache_evicted": return t("context.evicted");
+    default: return t("context.unknownCause");
+  }
 }

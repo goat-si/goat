@@ -44,6 +44,7 @@ impl Inner {
                         *usage = None;
                     }
                     turn.last_usage = None;
+                    turn.cache_miss_cause = None;
                 }
                 if let Some(after) = after.filter(|tokens| *tokens > 0) {
                     self.emit_usage(state, UsageSample::Count(after), None);
@@ -538,6 +539,12 @@ impl Inner {
                     .and_then(|m| m.get("id"))
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                if let Some(id) = message_id.as_ref() {
+                    turn.measured_messages.insert(id.clone());
+                }
+                turn.cache_miss_cause = message_body
+                    .and_then(usage::parse_cache_miss_telemetry)
+                    .map(|t| t.reason_type);
                 turn.stream_message = message_id.clone();
                 // v1: message_start begins a new measurement.
                 turn.last_usage = None;

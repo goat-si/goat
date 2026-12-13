@@ -267,7 +267,7 @@ pub(super) fn parse_markdown_episodic_shard(
                     scope = v.to_owned();
                 }
             }
-            if !entry_id.is_empty() {
+            if !entry_id.is_empty() && (scope != "project" || current_project.is_some()) {
                 current = Some(CollectedEpisodicEntry {
                     entry_id,
                     provenance,

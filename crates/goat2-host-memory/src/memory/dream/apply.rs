@@ -22,35 +22,18 @@ pub(super) enum ConflictCheck {
     Contradiction { existing_idx: usize },
 }
 
-pub(super) fn target_path_for_candidate(candidate: &CandidateFact) -> String {
-    match candidate.scope {
+pub(super) fn target_path_for_candidate(candidate: &CandidateFact) -> Option<String> {
+    Some(match candidate.scope {
         MemoryScope::User => "MEMORY.md".to_owned(),
-        MemoryScope::Project => match candidate
-            .project_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(pk) => format!("projects/{}.md", sanitize_slug(pk)),
-            None => "MEMORY.md".to_owned(),
-        },
-        MemoryScope::Thread => format!("threads/{}.md", sanitize_slug(&candidate.thread_id)),
-    }
-}
-
-pub(super) fn effective_scope_for_candidate(candidate: &CandidateFact) -> MemoryScope {
-    match candidate.scope {
-        MemoryScope::Project
-            if candidate
-                .project_key
-                .as_deref()
-                .map(str::trim)
-                .is_none_or(str::is_empty) =>
-        {
-            MemoryScope::User
+        MemoryScope::Project => {
+            let key = candidate.project_key.as_deref()?.trim();
+            if key.is_empty() {
+                return None;
+            }
+            format!("projects/{}.md", sanitize_slug(key))
         }
-        other => other,
-    }
+        MemoryScope::Thread => format!("threads/{}.md", sanitize_slug(&candidate.thread_id)),
+    })
 }
 
 pub(super) async fn load_or_fetch_target_file<'a>(
@@ -238,7 +221,7 @@ pub(super) async fn apply_new_fact(
     let source_id = format!("{}:{}", candidate.thread_id, candidate.source_turn_id);
     let req = RememberRequest {
         taxonomy: None,
-        scope: effective_scope_for_candidate(candidate),
+        scope: candidate.scope,
         text: candidate.text.clone(),
         memory_id: Some(candidate.fact_id.clone()),
         project_key: candidate.project_key.clone(),
@@ -285,7 +268,7 @@ pub(super) async fn apply_supersede(
     {
         let req = RememberRequest {
             taxonomy: None,
-            scope: effective_scope_for_candidate(candidate),
+            scope: candidate.scope,
             text: candidate.text.clone(),
             memory_id: Some(mem_id),
             project_key: candidate.project_key.clone(),
@@ -425,17 +408,26 @@ mod scope_tests {
     #[test]
     fn lane_d_unbound_project_facts_never_become_global() {
         let mut fact = CandidateFact {
-            fact_id: "one".into(), text: "Use metric units".into(), subject: "units".into(),
-            polarity_negative: false, scope: MemoryScope::Project, project_key: None,
-            thread_id: "local".into(), source_turn_id: "turn".into(), source_seq: 1,
-            is_correction: false, pinned: false, evidence_quotes: Vec::new(),
-            supporting_thread_ids: Vec::new(), kind: CandidateKind::Fact, confidence_milli: 900,
+            fact_id: "one".into(),
+            text: "Use metric units".into(),
+            subject: "units".into(),
+            polarity_negative: false,
+            scope: MemoryScope::Project,
+            project_key: None,
+            thread_id: "local".into(),
+            source_turn_id: "turn".into(),
+            source_seq: 1,
+            is_correction: false,
+            pinned: false,
+            evidence_quotes: Vec::new(),
+            supporting_thread_ids: Vec::new(),
+            kind: CandidateKind::Fact,
+            confidence_milli: 900,
         };
-        assert_ne!(target_path_for_candidate(&fact), "MEMORY.md");
-        assert_ne!(effective_scope_for_candidate(&fact), MemoryScope::User);
+        assert_eq!(target_path_for_candidate(&fact), None);
         fact.project_key = Some("web".into());
-        assert_eq!(target_path_for_candidate(&fact), "projects/web.md");
+        assert_eq!(target_path_for_candidate(&fact).unwrap(), "projects/web.md");
         fact.scope = MemoryScope::User;
-        assert_eq!(target_path_for_candidate(&fact), "MEMORY.md");
+        assert_eq!(target_path_for_candidate(&fact).unwrap(), "MEMORY.md");
     }
 }

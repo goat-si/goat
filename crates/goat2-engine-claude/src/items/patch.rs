@@ -802,21 +802,28 @@ pub fn read_not_text_reason(structured: Option<&Value>) -> Option<String> {
         }
     };
     let root = structured?.as_object()?;
-    for key in ["notText", "not_text"] {
-        if let Some(val) = root.get(key)
-            && let Some(reason) = extract(val)
-        {
-            return Some(reason);
-        }
-    }
-    if let Some(file) = root.get("file").and_then(Value::as_object) {
-        for key in ["notText", "not_text"] {
-            if let Some(val) = file.get(key)
-                && let Some(reason) = extract(val)
-            {
+    for object in [
+        Some(root),
+        root.get("file").and_then(Value::as_object),
+        root.get("details").and_then(Value::as_object),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for key in ["non_text_reason", "nonTextReason", "notText", "not_text"] {
+            if let Some(reason) = object.get(key).and_then(extract) {
                 return Some(reason);
             }
         }
     }
     None
+}
+
+#[test]
+fn read_accepts_structured_non_text_reason() {
+    let value = serde_json::json!({"file":{"non_text_reason":"binary_file"}});
+    assert_eq!(
+        read_not_text_reason(Some(&value)).as_deref(),
+        Some("binary_file")
+    );
 }

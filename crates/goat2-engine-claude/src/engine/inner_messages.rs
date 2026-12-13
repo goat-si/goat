@@ -199,8 +199,27 @@ impl Inner {
         let Some(turn) = state.turn.as_mut() else {
             return;
         };
+        let cause = usage::parse_cache_miss_telemetry(body).map(|t| t.reason_type);
+        let same = !message_id.is_empty()
+            && turn
+                .stream_usage
+                .as_ref()
+                .is_some_and(|(id, _)| *id == message_id);
+        if !same {
+            if !message_id.is_empty() && !turn.measured_messages.insert(message_id.clone()) {
+                return;
+            }
+            turn.cache_miss_cause = cause;
+        } else if cause.is_some() && cause != turn.cache_miss_cause {
+            turn.cache_miss_cause = cause;
+            // A final snapshot can supply diagnostics after the stream supplied the counts.
+            if let Some(UsageSample::Message(sample)) = turn.last_usage.clone() {
+                self.emit_usage(state, UsageSample::Message(sample), None);
+                return;
+            }
+        }
         let sample = match turn.stream_usage.as_mut() {
-            Some((id, _)) if *id != message_id => None,
+            Some(_) if !same => None,
             None => None,
             Some((_, None)) => return,
             Some((_, Some(stream))) => {
@@ -254,6 +273,7 @@ impl Inner {
             return;
         };
         snapshot.cost = cost;
+        snapshot.cache_miss_cause = turn.cache_miss_cause.clone();
         turn.last_usage = Some(sample);
         self.emit(EngineEvent::TokenUsage {
             turn_id: Some(turn.id.clone()),

@@ -57,9 +57,10 @@ function renderError(reload = vi.fn(async () => {})) {
 describe("MemoryDreamReviewCard", () => {
   it("renders the real proposal with neutral actions and resolves approve/dismiss", () => {
     const { resolve } = renderCard();
-    expect(container?.textContent).toContain("Review proposed MEMORY.md changes");
+    expect(container?.querySelector("section")?.getAttribute("aria-label")).toBe("Review proposed MEMORY.md changes");
+    expect(container?.querySelector("h2")?.textContent).toBe("Proposed memory");
     expect(container?.querySelector("[data-memory-dream-review-diff]")?.textContent).toBe("+Be clear.");
-    expect(container?.querySelector("[data-memory-dream-review-pending]")?.textContent).toBe("Review");
+    expect(container?.querySelector("[data-memory-dream-review-pending]")?.textContent).toContain("Proposed ");
     act(() => container?.querySelector<HTMLButtonElement>("[data-memory-dream-review-approve]")?.click());
     expect(resolve).toHaveBeenCalledWith(true);
     act(() => container?.querySelector<HTMLButtonElement>("[data-memory-dream-review-dismiss]")?.click());
