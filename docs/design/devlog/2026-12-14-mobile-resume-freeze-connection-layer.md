@@ -21,6 +21,9 @@ Line numbers below are at the baseline.
 | R5 | P2 | `packages/client-runtime/src/connection/connectedLease.ts:166-189,92` | Non-Pen targets (hub proxy, cloud relay) hold a 5 s `QUIET_RESUME_MS` before replacing a silent socket, and a failed `application-active-probe` probe does not end the lease. Pinned by an explicit test ("enforces the QUIET_RESUME_MS (5 s) hold even after a long resume") and shared with desktop focus probes. Mobile machines are Pen targets. | recorded, unchanged |
 | R6 | P2 | `packages/client-runtime/src/state/threads.ts:939-942,1138-1142` | A long wake (`application-active-long`) resubscribes every live thread subscription at once (shells are staggered, `shell.ts:200-240`). The number of live threads is the mounted screens, so a small burst; a replaced Pen session resubscribes again on the new session. Coalescing it with the resume race needs a design. | recorded |
 | R7 | — | `apps/mobile/src/connection/platform.ts:395-510`, `cursor-persistence.ts:111-150`, `penHttpTunnel.ts:263-283`, `background-activity.ts` | Checked: resume notifications coalesce within 1 s, the wake-watch interval stops while away, the cursor sync flush runs on leaving the foreground (small values), `resetPenHttpAfterResume` cancels only fetches started before the background and fires the native eviction without awaiting it, and presence reports are queued, debounced and time-limited. | no change |
+| R8 | P0 | `packages/client-runtime/src/goat2/session.ts:1390`, `goat2/wire.ts:141-149`, `@goat2/client` `silenceWatchdog.ts:65` | Found by the Gemini review. After a sleep past the 90 s silence timeout, `wire.responsive` (wall clock) is false while the watchdog's own `setTimeout` has not run (Android's JS timers use a clock that stops in deep sleep). `session.probe` failed at once without closing anything, so the resume race settled "closing" and the lease waited for a close event that came only with that timer, up to 90 s. | fixed |
+| R9 | P1 | `packages/client-runtime/src/connection/connectedLease.ts:665-676` | Found by the Gemini review. A network change arriving while a wake race dials (a roam while asleep: "active" first, the path change a moment later) was dropped, so the race waited out its stale replacement dial (15 s open timeout). | fixed |
+| R10 | P1 | `apps/mobile/src/connection/platform.ts:330-338,460-486`, `penHttpTunnel.ts:263-283` | Raised by ResumeFreeze-L1. Pen socket dials open their stream over the relay's multiplexed tunnels (`modules/goat-pen/go/socket.go` OpenSocket -> `dial`; `session_pool.go` `EvictTunnelSessions` -> `RetireTunnels`). The resume and network-change wakeups went out in the same tick as the fire-and-forget eviction, so a replacement or redial could ride a tunnel that died in the suspension. | fixed |
 
 ## Decisions
 - R1: a wake race (`startsResumeRace`: a foreground return or a network change) waits for a silent old socket on its
@@ -37,6 +40,12 @@ Line numbers below are at the baseline.
   per background stay (review round 1 P2). Android's native background marks are unchanged.
 - R4: `createResumeDeferredRunner` runs the retry 1.5 s after the app settles in "active", folds bounces into one run
   and cancels when the app leaves again (the background flush hook covers that path).
+- R8: `wire.expireIfSilent()` ends the wire as the watchdog would; `session.probe` calls it when it finds the wire
+  past its deadline, so the close reaches the lease at once.
+- R9: a network change (or a wake arriving during a request race) stops the race in flight, with the same handoff
+  check as the offline path (a replacement already handed off is adopted), and starts a wake race on the current path.
+- R10: resume and network-change wakeups go out once the eviction they started settled, at most
+  `PEN_TUNNEL_EVICTION_WAIT_MS` (500 ms) later; the eviction no longer waits on the network after L1's Go fix.
 
 ## Verification Proofs
 - RED at the baseline logic: `resumeRace.test.ts` (3 wake reasons) "expected { ... } to match object { phase:
@@ -54,10 +63,20 @@ Line numbers below are at the baseline.
    native dial path, so bounding it needs evidence of which stage stalls (L1 owns the native dial).
 3. Confirm on a device: lock the screen 30 s+ on a peer machine's thread, unlock, and check the thread stays live
    without a reconnecting state.
+4. Gemini review P2s, recorded: iOS `GoatBackgroundQuiesceModule` can deliver an overdue background mark before its
+   foreground cancel (hybrid cap only; native, L1); `flushGoat2CursorPersistenceSync` runs the background flush hooks
+   on every "inactive" bounce (kept: iOS goes inactive before background, and those writes must land before a
+   suspension); `waitForEstablishmentInterrupt` (`supervisor.ts:785-828`) does not interrupt a cold dial in flight on
+   `Wakeup "network-changed"`.
 
 ## Review
 - Round 1, Codex `anthropic/claude-opus-5-5` xhigh on 60c61002011: APPROVE, no P0/P1; it confirmed the R2 premise in
   React Native's source (RCTTiming restarts on WillEnterForeground, RCTAppState reports "active" on DidBecomeActive).
   P2s fixed in the next commit: slow live socket vs cutover, defer once, direct-as-LAN test. P2 stalled replacement:
   open gap 2.
+- Round 1, Antigravity `gemini-4-neon` xhigh on 26e25d5efd: BLOCK with R8 (P0) and R9 (P1), both fixed with tests
+  that fail on the previous code (`session.test.ts` "a probe past the silence deadline...": TimeoutError 1 s;
+  `resumeRace.test.ts` "a network change during a wake race...": replacementCount 1, not 2). Its P2 on the unanswered
+  request test is fixed (it now asserts the race started). R10's test (`platform.test.ts`) fails on the previous code
+  with the wakeup sent before the eviction settled.
 
