@@ -17,6 +17,7 @@ import {
 import { useWebT } from "../../i18n/index.ts";
 import { CloseSmallIcon, GeminiBrandIcon, MaskBrushIcon, MediaImageIcon, MediaVideoIcon, EditPencilIcon, PlusIcon, RatioGlyph, SparkleIcon } from "../../media-gen/icons.tsx";
 import { HintButton } from "../../media-gen/HintButton.tsx";
+import { formatMediaRatioLabel } from "../../media-gen/studio.ts";
 import { useMediaFileSrc } from "../../media-gen/useMediaFileSrc.ts";
 
 const PROVIDER_DRIVER: Record<string, string> = {
@@ -127,7 +128,16 @@ export function RatioOptions({
   return (
     <div className="ms-ratios" role="radiogroup" aria-label={t("mediaGen.studio.ratio")} data-media-ratio-picker="">
       {ratios.map((r) => (
-        <button key={r} type="button" role="radio" aria-checked={value === r} className="ms-ratio" data-media-ratio={r} onClick={() => onPick(r)}>
+        <button
+          key={r}
+          type="button"
+          role="radio"
+          aria-checked={value === r}
+          aria-label={formatMediaRatioLabel(r, t)}
+          className="ms-ratio"
+          data-media-ratio={r}
+          onClick={() => onPick(r)}
+        >
           <RatioGlyph ratio={mediaAspect(r)} className="size-4" />
           {r}
         </button>
@@ -212,7 +222,6 @@ export function ReferenceSlots({
           aria-pressed={hasMask === true}
           aria-label={t("mediaGen.studio.mask")}
           hint={t("mediaGen.studio.mask")}
-          style={hasMask ? { borderStyle: "solid", color: "var(--fg-primary)" } : undefined}
           onClick={onMask}
           data-media-mask=""
         >

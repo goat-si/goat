@@ -1,11 +1,18 @@
-import { type ComponentProps } from "react";
-import { ActivityIndicator, Pressable, View } from "react-native";
+import { useEffect, type ComponentProps } from "react";
+import { Pressable, View } from "react-native";
+import Animated, {
+  FadeIn,
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import type { AssetResource, EnvironmentId, ThreadId, TurnItemId } from "@goat2/contracts";
 import type { Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import {
   formatMediaDimensions,
   formatMediaDuration,
-  formatMediaProviderLabel,
+  mediaAspect,
   type MediaGenCardData,
 } from "@goat2/client";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -16,6 +23,8 @@ import { openMobileMediaStudio, updateMobileMediaStudioDraft } from "./events";
 import { fetchMobileMediaLibrary } from "./api";
 import { useEnvironments } from "../../state/environments";
 import { isGoat2PenTarget } from "../settings/SettingsRouteScreen.logic";
+import { formatMobileMediaModelLabel, sanitizeMobileMediaError } from "./displayFormat";
+import { MEDIA_STUDIO_MOTION, mediaTimingConfig } from "./motion";
 
 export interface MobileMediaGenCardProps {
   readonly environmentId: EnvironmentId;
@@ -55,6 +64,48 @@ function resolveImageResource(props: MobileMediaGenCardProps): ImageAssetResourc
 
 const noopPreview: ComponentProps<typeof ThreadMarkdownImage>["onPressPreview"] = () => {};
 
+function CardRunningPlaceholder({
+  heading,
+  aspectRatio,
+}: {
+  readonly heading: string;
+  readonly aspectRatio: number;
+}) {
+  const pulse = useSharedValue<number>(MEDIA_STUDIO_MOTION.shimmerMinOpacity);
+
+  useEffect(() => {
+    let high = true;
+    const timing = mediaTimingConfig(MEDIA_STUDIO_MOTION.shimmerHalfCycleMs);
+    pulse.set(withTiming(MEDIA_STUDIO_MOTION.shimmerMaxOpacity, timing));
+    const timer = setInterval(() => {
+      high = !high;
+      pulse.set(
+        withTiming(
+          high ? MEDIA_STUDIO_MOTION.shimmerMaxOpacity : MEDIA_STUDIO_MOTION.shimmerMinOpacity,
+          timing,
+        ),
+      );
+    }, MEDIA_STUDIO_MOTION.shimmerHalfCycleMs);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [pulse]);
+
+  const shimmerStyle = useAnimatedStyle(() => ({
+    opacity: pulse.value,
+  }));
+
+  return (
+    <View
+      className="w-full justify-end overflow-hidden bg-card-alt px-3.5 py-3"
+      style={{ aspectRatio: Math.max(0.75, Math.min(2, aspectRatio)) }}
+    >
+      <Animated.View pointerEvents="none" className="absolute inset-0 bg-card" style={shimmerStyle} />
+      <Text className="font-sans text-xs text-foreground-muted">{heading}</Text>
+    </View>
+  );
+}
+
 export function MobileMediaGenCard(props: MobileMediaGenCardProps) {
   const gt = useSafeGT();
   const { data, environmentId, threadId } = props;
@@ -62,10 +113,11 @@ export function MobileMediaGenCard(props: MobileMediaGenCardProps) {
 
   const videoResource = resolveVideoResource(props);
   const imageResource = resolveImageResource(props);
-  const providerLabel = formatMediaProviderLabel(data.provider, data.model);
+  const providerLabel = formatMobileMediaModelLabel(data.provider, data.model);
   const dimsLabel = formatMediaDimensions(data.width, data.height);
   const durationLabel = formatMediaDuration(data.durationMs);
   const effectivePath = data.savedPath ?? data.blobPath;
+  const cardAspect = data.aspectRatio ? mediaAspect(data.aspectRatio) : 16 / 9;
 
   const heading =
     data.status === "failed"
@@ -89,17 +141,24 @@ export function MobileMediaGenCard(props: MobileMediaGenCardProps) {
     let item;
     if (intent === "edit" && data.attachmentId && environment && isGoat2PenTarget(environment)) {
       try {
-        const page = await fetchMobileMediaLibrary(environment.entry.target as Goat2PenConnectionTarget, { attachmentId: data.attachmentId, threadId });
+        const page = await fetchMobileMediaLibrary(
+          environment.entry.target as Goat2PenConnectionTarget,
+          { attachmentId: data.attachmentId, threadId },
+        );
         item = page.items[0];
       } catch {
         // A missing library item still permits a prompt-only draft.
       }
     }
     updateMobileMediaStudioDraft(environmentId, (draft) => ({ ...draft, references: [], maskPath: null }));
-    openMobileMediaStudio({ environmentId, ...(item ? { item, intent } : {}),
-      ...(data.prompt ? { prompt: data.prompt } : {}), ...(data.model ? { model: data.model } : {}),
+    openMobileMediaStudio({
+      environmentId,
+      ...(item ? { item, intent } : {}),
+      ...(data.prompt ? { prompt: data.prompt } : {}),
+      ...(data.model ? { model: data.model } : {}),
       ...(data.aspectRatio ? { aspectRatio: data.aspectRatio } : {}),
-      mode: item && intent === "edit" ? "edit" : data.kind === "video" ? "video" : "image" });
+      mode: item && intent === "edit" ? "edit" : data.kind === "video" ? "video" : "image",
+    });
   }
 
   return (
@@ -113,7 +172,7 @@ export function MobileMediaGenCard(props: MobileMediaGenCardProps) {
         </Text>
         {providerLabel ? (
           <View className="rounded-md border border-border-subtle bg-card-alt px-1.5 py-0.5">
-            <Text className="font-mono text-xs text-foreground-muted" numberOfLines={1}>
+            <Text className="font-sans text-xs text-foreground-muted" numberOfLines={1}>
               {providerLabel}
             </Text>
           </View>
@@ -121,18 +180,18 @@ export function MobileMediaGenCard(props: MobileMediaGenCardProps) {
       </View>
 
       {data.status === "running" ? (
-        <View className="h-36 items-center justify-center gap-2 bg-card-alt px-4">
-          <ActivityIndicator size="small" />
-          <Text className="font-sans text-xs text-foreground-muted">{heading}</Text>
-        </View>
-      ) : data.status === "failed" ? (
+        <CardRunningPlaceholder heading={heading} aspectRatio={cardAspect} />
+      ) : data.status === "failed" || data.status === "interrupted" ? (
         <View className="bg-card-alt px-3 py-3">
-          <Text className="font-sans text-xs text-danger-foreground">
-            {data.errorMessage ?? gt("Generation failed")}
+          <Text className="font-sans text-xs text-foreground">
+            {sanitizeMobileMediaError(data.errorMessage, heading, gt)}
           </Text>
         </View>
       ) : videoResource ? (
-        <View className="bg-card-alt p-2">
+        <Animated.View
+          entering={FadeIn.duration(MEDIA_STUDIO_MOTION.crossfadeMs).reduceMotion(ReduceMotion.System)}
+          className="bg-card-alt p-2"
+        >
           <ThreadMarkdownVideo
             environmentId={environmentId}
             source={{
@@ -144,16 +203,19 @@ export function MobileMediaGenCard(props: MobileMediaGenCardProps) {
             }}
             onPlaybackStart={props.onPlaybackStart}
           />
-        </View>
+        </Animated.View>
       ) : imageResource ? (
-        <View className="bg-card-alt p-2">
+        <Animated.View
+          entering={FadeIn.duration(MEDIA_STUDIO_MOTION.crossfadeMs).reduceMotion(ReduceMotion.System)}
+          className="bg-card-alt p-2"
+        >
           <ThreadMarkdownImage
             environmentId={environmentId}
             resource={imageResource}
             alt={data.prompt ?? props.label}
             onPressPreview={props.onPressPreview ?? noopPreview}
           />
-        </View>
+        </Animated.View>
       ) : null}
 
       <View className="gap-2 px-3 py-2.5">
@@ -208,16 +270,22 @@ export function MobileMediaGenCard(props: MobileMediaGenCardProps) {
         <View className="flex-row flex-wrap gap-1.5 pt-0.5">
           <Pressable
             accessibilityRole="button"
-            onPress={() => { void openFromCard("reuse"); }}
-            className="rounded-lg border border-border bg-card-alt px-2.5 py-1.5 active:opacity-70"
+            hitSlop={6}
+            onPress={() => {
+              void openFromCard("reuse");
+            }}
+            className="rounded-lg border border-border bg-card-alt px-3 py-2 active:opacity-70"
           >
             <Text className="font-sans text-xs text-foreground">{gt("Reuse")}</Text>
           </Pressable>
           {data.status === "completed" ? (
             <Pressable
               accessibilityRole="button"
-              onPress={() => { void openFromCard("edit"); }}
-              className="rounded-lg border border-border bg-card-alt px-2.5 py-1.5 active:opacity-70"
+              hitSlop={6}
+              onPress={() => {
+                void openFromCard("edit");
+              }}
+              className="rounded-lg border border-border bg-card-alt px-3 py-2 active:opacity-70"
             >
               <Text className="font-sans text-xs text-foreground">{gt("Edit")}</Text>
             </Pressable>

@@ -1,9 +1,11 @@
 // Media Studio: one item's actions and facts. The lightbox's side column and the chat's right-panel tab both render it,
 // so Save, Download, Edit, Reuse, Use as reference, Copy prompt and Delete behave the same everywhere.
 import { useState, type ReactNode } from "react";
-import { formatMediaDimensions, formatMediaDuration, formatMediaProviderLabel, type MediaLibraryItem } from "@goat2/client";
+import { formatMediaDimensions, formatMediaDuration, type MediaLibraryItem } from "@goat2/client";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { downloadMediaItem } from "./api.ts";
+import { useMediaCapabilities } from "./capabilitiesStore.ts";
+import { formatFriendlyMediaModelLabel, formatMediaRatioLabel } from "./displayFormat.ts";
 import { CheckSmallIcon, CopyPathIcon, DownloadIcon, EditPencilIcon, ReferenceIcon, RerollIcon, StarIcon, TrashIcon } from "./icons.tsx";
 import { HintButton } from "./HintButton.tsx";
 
@@ -27,6 +29,7 @@ export function MediaInspector({
 }) {
   const t = useWebT();
   const locale = useWebLocale();
+  const caps = useMediaCapabilities();
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadFailed, setDownloadFailed] = useState(false);
@@ -97,7 +100,7 @@ export function MediaInspector({
           {copied ? <CheckSmallIcon className="size-3.5" /> : <CopyPathIcon className="size-3.5" />}
         </HintButton>
         {confirmDelete ? (
-          <button type="button" className="ms-icon-btn" data-danger="" data-media-action="delete-confirm" onClick={() => actions.onDelete(item)} onBlur={() => setConfirmDelete(false)}>
+          <button type="button" className="ms-icon-btn" data-danger="" data-goat-view-enter="" data-media-action="delete-confirm" onClick={() => actions.onDelete(item)} onBlur={() => setConfirmDelete(false)}>
             <TrashIcon className="size-3.5" />
             <span>{t("mediaGen.action.deleteConfirm")}</span>
           </button>
@@ -126,11 +129,11 @@ export function MediaInspector({
 
       <dl className="ms-ins-meta">
         <dt>{t("mediaGen.meta.model")}</dt>
-        <dd>{formatMediaProviderLabel(item.provider, item.model)}</dd>
+        <dd>{formatFriendlyMediaModelLabel(item.provider, item.model, caps.data)}</dd>
         {item.aspectRatio ? (
           <>
             <dt>{t("mediaGen.meta.ratio")}</dt>
-            <dd>{item.aspectRatio}</dd>
+            <dd>{formatMediaRatioLabel(item.aspectRatio, t)}</dd>
           </>
         ) : null}
         {size ? (

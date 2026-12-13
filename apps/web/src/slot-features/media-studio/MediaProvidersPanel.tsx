@@ -5,6 +5,7 @@ import { useState } from "react";
 import type { MediaProviderStatus } from "@goat2/client";
 import { useWebT } from "../../i18n/index.ts";
 import { CloseSmallIcon } from "../../media-gen/icons.tsx";
+import { sanitizeMediaErrorMessage } from "../../media-gen/studio.ts";
 import { MediaProviderMark } from "./MediaStudioOptions.tsx";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
@@ -25,41 +26,29 @@ export function MediaProvidersPanel({
   const localProviders = studio.providers.filter((p) => p.routeKind === "byos_cli");
   const byokProviders = studio.providers.filter((p) => p.routeKind === "byok");
 
-  async function onToggle(p: MediaProviderStatus) {
-    setBusyProvider(p.provider);
+  async function runAction(provider: string, action: () => Promise<void>) {
+    setBusyProvider(provider);
     setErrorText(null);
     try {
-      await studio.toggleProvider(p.provider, !p.enabled);
+      await action();
     } catch (err) {
-      setErrorText(err instanceof Error ? err.message : t("mediaGen.providers.saveFailed"));
+      setErrorText(sanitizeMediaErrorMessage(err instanceof Error ? err.message : null, t("mediaGen.providers.saveFailed"), t));
     }
     setBusyProvider(null);
   }
 
-  async function onSaveKey(provider: string) {
+  const onToggle = (p: MediaProviderStatus) => runAction(p.provider, () => studio.toggleProvider(p.provider, !p.enabled));
+
+  function onSaveKey(provider: string) {
     const raw = (draftKeys[provider] ?? "").trim();
     if (!raw) return;
-    setBusyProvider(provider);
-    setErrorText(null);
-    try {
+    void runAction(provider, async () => {
       await studio.saveProviderKey(provider, raw);
       setDraftKeys((prev) => ({ ...prev, [provider]: "" }));
-    } catch (err) {
-      setErrorText(err instanceof Error ? err.message : t("mediaGen.providers.saveFailed"));
-    }
-    setBusyProvider(null);
+    });
   }
 
-  async function onDeleteKey(provider: string) {
-    setBusyProvider(provider);
-    setErrorText(null);
-    try {
-      await studio.deleteProviderKey(provider);
-    } catch (err) {
-      setErrorText(err instanceof Error ? err.message : t("mediaGen.providers.saveFailed"));
-    }
-    setBusyProvider(null);
-  }
+  const onDeleteKey = (provider: string) => runAction(provider, () => studio.deleteProviderKey(provider));
 
   function statusLabel(p: MediaProviderStatus): string {
     if (p.routeKind === "byok") {
@@ -83,7 +72,7 @@ export function MediaProvidersPanel({
               <span className="ms-prov-name">{p.displayName}</span>
               <span className="ms-prov-status">
                 {statusLabel(p)}
-                {p.routeDetail && !isByok ? ` · ${p.routeDetail}` : ""}
+                {!isByok ? ` · ${t("mediaGen.providers.routeLocalCli")}` : ""}
               </span>
             </div>
           </div>
@@ -115,7 +104,7 @@ export function MediaProvidersPanel({
               value={keyValue}
               disabled={busy}
               aria-label={t("mediaGen.providers.keyInputAria", { name: p.displayName })}
-              placeholder={p.hasStoredKey ? t("mediaGen.providers.replaceKeyPlaceholder") : (p.secretName ?? t("mediaGen.route.byok"))}
+              placeholder={p.hasStoredKey ? t("mediaGen.providers.replaceKeyPlaceholder") : t("mediaGen.providers.enterKeyPlaceholder")}
               className="ms-key-input"
               data-media-key-input={p.provider}
               onChange={(e) => setDraftKeys((prev) => ({ ...prev, [p.provider]: e.target.value }))}
@@ -161,9 +150,12 @@ export function MediaProvidersPanel({
       </div>
       <p className="ms-providers-sub">{t("mediaGen.providers.subtitle")}</p>
       {errorText ? (
-        <div className="ms-hint" role="alert" data-media-providers-error="">
+        <div className="ms-hint" role="alert" data-goat-view-enter="" data-media-providers-error="">
           {errorText}
         </div>
+      ) : null}
+      {localProviders.length === 0 && byokProviders.length === 0 ? (
+        <p className="ms-providers-sub">{t("mediaGen.providers.empty")}</p>
       ) : null}
       {localProviders.length > 0 ? (
         <div className="ms-providers-group">

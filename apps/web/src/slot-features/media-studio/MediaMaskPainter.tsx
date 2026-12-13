@@ -3,13 +3,18 @@
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useWebT } from "../../i18n/index.ts";
+import { useStableCallback } from "../../lib/useLatest.ts";
 
 interface Stroke {
   readonly size: number;
   readonly points: ReadonlyArray<readonly [number, number]>;
 }
 
-const BRUSHES = [24, 48, 96] as const;
+const BRUSHES = [
+  { size: 24, dot: "sm", labelKey: "mediaGen.mask.brushSmall", shortKey: "mediaGen.mask.brushSmallShort" },
+  { size: 48, dot: "md", labelKey: "mediaGen.mask.brushMedium", shortKey: "mediaGen.mask.brushMediumShort" },
+  { size: 96, dot: "lg", labelKey: "mediaGen.mask.brushLarge", shortKey: "mediaGen.mask.brushLargeShort" },
+] as const;
 
 function drawStrokes(ctx: CanvasRenderingContext2D, strokes: ReadonlyArray<Stroke>, scale: number): void {
   ctx.lineCap = "round";
@@ -39,7 +44,7 @@ export function MediaMaskPainter({
   const canvas = useRef<HTMLCanvasElement | null>(null);
   const [natural, setNatural] = useState<{ readonly w: number; readonly h: number } | null>(null);
   const [strokes, setStrokes] = useState<ReadonlyArray<Stroke>>([]);
-  const [brush, setBrush] = useState<number>(BRUSHES[1]);
+  const [brush, setBrush] = useState<number>(BRUSHES[1].size);
   const drawing = useRef<Stroke | null>(null);
 
   function point(event: React.PointerEvent<HTMLCanvasElement>): [number, number] {
@@ -55,6 +60,15 @@ export function MediaMaskPainter({
     ctx.clearRect(0, 0, node.width, node.height);
     ctx.strokeStyle = "rgb(255 255 255 / 55%)";
     drawStrokes(ctx, list, 1);
+  }
+
+  function undoStroke() {
+    setStrokes((current) => {
+      if (current.length === 0) return current;
+      const next = current.slice(0, -1);
+      repaint(next);
+      return next;
+    });
   }
 
   function exportMask() {
@@ -74,8 +88,41 @@ export function MediaMaskPainter({
     }, "image/png");
   }
 
+  const stableCancel = useStableCallback(onCancel);
+  const stableUndo = useStableCallback(undoStroke);
+
   return createPortal(
-    <div className="ms-mask" role="dialog" aria-modal="true" aria-label={t("mediaGen.studio.mask")} data-media-mask-painter="">
+    <div
+      ref={(node) => {
+        if (!node) return;
+        const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        node.focus();
+        function onKey(event: KeyboardEvent) {
+          if (event.defaultPrevented || event.isComposing) return;
+          const target = event.target as HTMLElement | null;
+          if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            stableCancel();
+          } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
+            event.preventDefault();
+            stableUndo();
+          }
+        }
+        window.addEventListener("keydown", onKey, true);
+        return () => {
+          window.removeEventListener("keydown", onKey, true);
+          if (previous && previous.isConnected) previous.focus();
+        };
+      }}
+      tabIndex={-1}
+      className="ms-mask"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("mediaGen.studio.mask")}
+      data-media-mask-painter=""
+    >
       <div className="ms-mask-stage">
         <img
           src={src}
@@ -110,16 +157,25 @@ export function MediaMaskPainter({
       </div>
       <div className="ms-mask-bar">
         <div className="ms-seg" role="radiogroup" aria-label={t("mediaGen.mask.brush")}>
-          {BRUSHES.map((size, i) => (
-            <button key={size} type="button" role="radio" aria-checked={brush === size} className="ms-seg-btn" style={{ padding: "0 10px" }} onClick={() => setBrush(size)}>
-              {i === 0 ? "S" : i === 1 ? "M" : "L"}
+          {BRUSHES.map((entry) => (
+            <button
+              key={entry.size}
+              type="button"
+              role="radio"
+              aria-checked={brush === entry.size}
+              aria-label={t(entry.labelKey)}
+              className="ms-seg-btn ms-mask-brush-btn"
+              onClick={() => setBrush(entry.size)}
+            >
+              <span className="ms-mask-dot" data-size={entry.dot} aria-hidden="true" />
+              <span>{t(entry.shortKey)}</span>
             </button>
           ))}
         </div>
-        <button type="button" className="ms-lb-round" style={{ width: "auto", padding: "0 12px", fontSize: 12 }} onClick={() => { const next = strokes.slice(0, -1); setStrokes(next); repaint(next); }} disabled={strokes.length === 0}>
+        <button type="button" className="ms-lb-round ms-mask-btn" onClick={undoStroke} disabled={strokes.length === 0}>
           {t("mediaGen.mask.undo")}
         </button>
-        <button type="button" className="ms-lb-round" style={{ width: "auto", padding: "0 12px", fontSize: 12 }} onClick={onCancel}>
+        <button type="button" className="ms-lb-round ms-mask-btn" onClick={onCancel}>
           {t("mediaGen.mask.cancel")}
         </button>
         <button type="button" className="ms-generate" onClick={exportMask} disabled={strokes.length === 0} data-media-mask-done="">

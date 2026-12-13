@@ -439,5 +439,70 @@ describe("chat card and composer button", () => {
     const failed = await mountNode(createElement(MediaGenCard, { threadId: "thr_1", data: { ...card, status: "failed", errorMessage: "Quota exceeded" } }));
     expect(failed.container.querySelector('[role="alert"]')?.textContent).toBe("Quota exceeded");
     await failed.unmount();
+    const rawJsonFailed = await mountNode(createElement(MediaGenCard, { threadId: "thr_1", data: { ...card, status: "failed", errorMessage: '{"error":"rate_limit_exceeded"}' } }));
+    expect(rawJsonFailed.container.querySelector('[role="alert"]')?.textContent).toBe("Too many requests. Please wait a moment and try again.");
+    await rawJsonFailed.unmount();
+  });
+
+  it("shows filtered empty recovery, friendly inspector metadata, clean provider placeholders, and smooth lightbox close", async () => {
+    window.goat2Host = { wsUrl: "ws://127.0.0.1:41234/ws", token: "tok" };
+    let filterQuery = "all";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.endsWith("/api/media-gen/capabilities")) {
+        return json({
+          models: [model({ provider: "openai", modelId: "img-1", displayName: "Image One", routeKind: "byok", configured: true })],
+          providers: [
+            { provider: "codex_cli", displayName: "Codex (ChatGPT)", routeKind: "byos_cli", detected: true, enabled: true, ready: true, hasStoredKey: false, routeDetail: "codex CLI" },
+            { provider: "openai", displayName: "OpenAI", routeKind: "byok", detected: false, enabled: true, ready: false, secretName: "OPENAI_API_KEY", hasStoredKey: false, routeDetail: "OPENAI_API_KEY" },
+          ],
+        });
+      }
+      if (url.includes("/api/media-gen/library")) {
+        filterQuery = url.includes("saved=true") ? "saved" : "all";
+        return json(filterQuery === "saved" ? { items: [], total: 0 } : { items: [item("ml_a", { aspectRatio: "16:9" })], total: 1 });
+      }
+      return json({});
+    });
+
+    const MediaStudioMode = await loadStudio();
+    const view = await mountNode(createElement(MediaStudioMode, { top: null, rail: null, wrapSidebar: (c: React.ReactNode) => c, layout: STAGE_LAYOUT, openSettings: vi.fn() }));
+    await settle();
+
+    // Open providers panel: no raw "codex CLI" or "OPENAI_API_KEY" placeholder.
+    await act(async () => {
+      (view.container.querySelector("[data-media-providers-toggle]") as HTMLElement).click();
+    });
+    const panel = view.container.querySelector("[data-media-providers-panel]");
+    expect(panel?.textContent).toContain("Local subscription");
+    expect(panel?.textContent).not.toContain("codex CLI");
+    const keyInput = panel?.querySelector('[data-media-key-input="openai"]') as HTMLInputElement | null;
+    expect(keyInput?.placeholder).toBe("Enter API key");
+
+    // Open lightbox: friendly model name and ratio descriptor, then smooth close clears data-media-lightbox synchronously.
+    await act(async () => {
+      (view.container.querySelector('[data-media-tile="ml_a"]') as HTMLElement).click();
+    });
+    const inspector = document.querySelector("[data-media-inspector]");
+    expect(inspector?.textContent).toContain("OpenAI · Image One");
+    expect(inspector?.textContent).toContain("16:9 · Widescreen");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(document.querySelector("[data-media-lightbox]")).toBeNull();
+    expect(document.querySelector("[data-media-lightbox-closing]")).not.toBeNull();
+
+    // Switch to Saved filter (empty) -> offers Show all recovery button.
+    await act(async () => {
+      (view.container.querySelector('[data-media-filter="saved"]') as HTMLElement).click();
+    });
+    await settle();
+    const showAll = view.container.querySelector("[data-media-show-all]") as HTMLElement | null;
+    expect(showAll?.textContent).toBe("Show all");
+    await act(async () => showAll?.click());
+    await settle();
+    expect(view.container.querySelectorAll("[data-media-tile]")).toHaveLength(1);
+    await view.unmount();
   });
 });

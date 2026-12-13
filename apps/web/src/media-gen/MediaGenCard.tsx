@@ -2,11 +2,15 @@ import { useState, type ReactNode } from "react";
 import {
   formatMediaDimensions,
   formatMediaDuration,
+  mediaAspect,
   validateMediaOutputPath,
   type MediaGenCardData,
 } from "@goat2/client";
 import { useWebT } from "../i18n/index.ts";
+import { DisclosureFold, MediaRevealFrame } from "../motion/index.ts";
 import { fetchMediaLibraryItemForAttachment, saveMediaOutputViaApi } from "./api.ts";
+import { useMediaCapabilities } from "./capabilitiesStore.ts";
+import { formatMediaModelDisplayName, sanitizeMediaErrorMessage } from "./displayFormat.ts";
 import { openMediaStudio } from "./studio.ts";
 import {
   AlertSmallIcon,
@@ -44,6 +48,7 @@ function statusHeadingKey(data: MediaGenCardData) {
 /** A generated image or video in the chat: the media first, one quiet line under it, actions on hover or as icons. */
 export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer, onSavedPathChange, onInspect }: MediaGenCardProps) {
   const t = useWebT();
+  const caps = useMediaCapabilities();
   const [savedPath, setSavedPath] = useState<string | undefined>(data.savedPath);
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveInput, setSaveInput] = useState(
@@ -52,12 +57,16 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const completed = data.status === "completed";
+  const imgReady = mediaSrc !== null && mediaSrc !== undefined && loadedSrc === mediaSrc;
   const effectivePath = savedPath ?? data.savedPath ?? data.blobPath;
-  const meta = [data.model, formatMediaDimensions(data.width, data.height), formatMediaDuration(data.durationMs)]
+  const modelLabel = formatMediaModelDisplayName(data.provider, data.model, caps.data);
+  const meta = [modelLabel, formatMediaDimensions(data.width, data.height), formatMediaDuration(data.durationMs)]
     .filter((part) => part && part.length > 0)
     .join(" · ");
   const attachmentId = data.attachmentId;
+  const cardAspect = data.aspectRatio ? String(mediaAspect(data.aspectRatio)) : "16 / 9";
 
   async function handleCopyPath() {
     if (!effectivePath) return;
@@ -86,11 +95,11 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
       setSaveOpen(false);
       onSavedPathChange?.(result.savedPath);
     } catch (err: unknown) {
-      setSaveError(
+      const rawMessage =
         typeof err === "object" && err !== null && "message" in err && typeof err.message === "string"
           ? err.message
-          : t("mediaGen.card.failed"),
-      );
+          : null;
+      setSaveError(sanitizeMediaErrorMessage(rawMessage, t("mediaGen.card.failed"), t));
     }
     setSaving(false);
   }
@@ -108,7 +117,7 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
   }
 
   const iconBtn =
-    "inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[90ms] hover:bg-muted/60 hover:text-foreground hover:duration-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    "inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-[background-color,color,transform] duration-[90ms] hover:bg-muted/60 hover:text-foreground hover:duration-0 active:scale-95 active:duration-[30ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
   return (
     <article
@@ -118,13 +127,22 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
     >
       <div className="relative overflow-hidden rounded-[10px] bg-muted/30">
         {data.status === "running" ? (
-          <div data-media-gen-loading="true" className="flex aspect-video w-full items-end bg-muted/40 p-3">
-            <span className="text-xs text-muted-foreground">{t(statusHeadingKey(data))}</span>
+          <div
+            data-media-gen-loading="true"
+            className="relative flex w-full items-end overflow-hidden bg-muted/40 p-3"
+            style={{ aspectRatio: cardAspect }}
+          >
+            <div className="ms-pending-bg" aria-hidden="true">
+              <MediaRevealFrame phase="loading" className="ms-reveal-fill" style={{ aspectRatio: cardAspect }} />
+            </div>
+            <span className="relative z-10 text-xs text-muted-foreground">{t(statusHeadingKey(data))}</span>
           </div>
         ) : data.status === "failed" || data.status === "interrupted" ? (
           <div role="alert" className="flex items-start gap-2 px-3 py-3 text-xs text-foreground">
             <AlertSmallIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 break-words">{data.errorMessage ?? t(statusHeadingKey(data))}</span>
+            <span className="min-w-0 break-words">
+              {sanitizeMediaErrorMessage(data.errorMessage, t(statusHeadingKey(data)), t)}
+            </span>
           </div>
         ) : mediaSlot ? (
           <div className="flex items-center justify-center">{mediaSlot}</div>
@@ -132,11 +150,28 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
           data.kind === "video" ? (
             <video controls playsInline preload="metadata" src={mediaSrc} className="block max-h-[24rem] w-full bg-black object-contain" />
           ) : (
-            <img src={mediaSrc} alt={data.prompt ?? ""} className="block max-h-[24rem] w-full object-contain" />
+            <MediaRevealFrame
+              phase={imgReady ? "ready" : "loading"}
+              className="ms-reveal-inline"
+              style={{ aspectRatio: data.width && data.height ? `${data.width} / ${data.height}` : cardAspect }}
+            >
+              <img
+                ref={(node) => {
+                  if (node && node.complete && node.naturalWidth > 0 && loadedSrc !== mediaSrc) {
+                    setLoadedSrc(mediaSrc);
+                  }
+                }}
+                src={mediaSrc}
+                alt={data.prompt ?? ""}
+                onLoad={() => setLoadedSrc(mediaSrc)}
+                onError={() => setLoadedSrc(mediaSrc)}
+                className="block max-h-[24rem] w-full object-contain"
+              />
+            </MediaRevealFrame>
           )
         ) : null}
         {completed && attachmentId && onInspect ? (
-          <div className="pointer-events-none absolute right-2 top-2 flex gap-1 opacity-0 transition-opacity duration-[90ms] group-hover/media:pointer-events-auto group-hover/media:opacity-100 group-hover/media:duration-0 group-focus-within/media:pointer-events-auto group-focus-within/media:opacity-100">
+          <div className="pointer-events-none absolute right-2 top-2 z-20 flex gap-1 opacity-0 transition-opacity duration-[90ms] group-hover/media:pointer-events-auto group-hover/media:opacity-100 group-hover/media:duration-0 group-focus-within/media:pointer-events-auto group-focus-within/media:opacity-100">
             <HintButton type="button" className="ms-chip-btn" data-media-gen-inspect="" aria-label={t("mediaGen.action.inspect")} hint={t("mediaGen.action.inspect")} onClick={inspect}>
               <InfoIcon className="size-3.5" />
             </HintButton>
@@ -150,7 +185,7 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
       <div className="mt-1 flex items-center gap-1">
         <div className="min-w-0 flex-1 px-0.5">
           {data.prompt ? <p className="truncate text-xs text-foreground/85">{data.prompt}</p> : null}
-          {meta ? <p className="truncate text-[11px] text-muted-foreground">{meta}</p> : null}
+          {meta ? <p className="truncate text-xs text-muted-foreground">{meta}</p> : null}
         </div>
         <HintButton type="button" className={iconBtn} aria-label={t("mediaGen.action.reuse")} hint={t("mediaGen.action.reuse")} onClick={() => void openInStudio("reuse")} data-media-gen-reuse="">
           <RerollIcon className="size-3.5" />
@@ -179,7 +214,7 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
         ) : null}
       </div>
 
-      {saveOpen ? (
+      <DisclosureFold open={saveOpen}>
         <div className="mt-1 flex flex-col gap-1">
           <div className="flex items-center gap-1.5">
             <input
@@ -195,14 +230,14 @@ export function MediaGenCard({ threadId, data, mediaSrc, mediaSlot, onOpenViewer
               type="button"
               disabled={saving}
               onClick={() => void handleSaveSubmit()}
-              className="inline-flex h-7 shrink-0 items-center rounded-md bg-foreground px-2.5 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="inline-flex h-7 shrink-0 items-center rounded-md bg-foreground px-2.5 text-xs font-medium text-background transition-[opacity,transform] duration-[90ms] hover:opacity-90 active:scale-[0.98] disabled:opacity-50"
             >
               {saving ? t("mediaGen.card.saving") : t("mediaGen.card.saveConfirm")}
             </button>
           </div>
-          {saveError ? <div role="alert" className="text-[11px] text-destructive">{saveError}</div> : null}
+          {saveError ? <div role="alert" className="text-xs text-destructive">{saveError}</div> : null}
         </div>
-      ) : null}
+      </DisclosureFold>
     </article>
   );
 }
