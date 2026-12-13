@@ -1360,6 +1360,105 @@
       ],
       "type": "object"
     },
+    "CodexHookStateUpdate": {
+      "additionalProperties": false,
+      "description": "One hook trust or enablement mutation in a `codex_hooks` update batch.",
+      "properties": {
+        "enabled": {
+          "description": "Optional enablement toggle (refused server-side for `isManaged` hooks).",
+          "type": "boolean"
+        },
+        "hookId": {
+          "description": "Opaque `hookId` from `codex_hooks` `list`.",
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "trustedHash": {
+          "description": "Exact `currentHash` approved by the person. Verified against live `hooks/list` before write.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "hookId"
+      ],
+      "type": "object"
+    },
+    "CodexHooksRequest": {
+      "description": "Operation requested by a `codex_hooks` UI frame.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "List discovered Codex hooks for a provider instance, thread, or working directory.",
+          "properties": {
+            "cwd": {
+              "description": "Optional working directory on this host (refused on remote Pen 2 `UiSettings` requests).",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "forceRefresh": {
+              "description": "Bypass the host's short TTL cache and re-query Codex directly.",
+              "type": "boolean"
+            },
+            "instanceId": {
+              "$ref": "#/$defs/ProviderInstanceId",
+              "description": "Codex provider instance ID (defaults to `\"codex\"` when omitted and `threadId` is absent)."
+            },
+            "op": {
+              "const": "list",
+              "type": "string"
+            },
+            "threadId": {
+              "$ref": "#/$defs/ThreadId",
+              "description": "Optional Codex thread whose instance and workspace `cwd` are resolved server-side."
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Atomically approve trust hashes and/or toggle enablement for one or more Codex hooks.",
+          "properties": {
+            "cwd": {
+              "description": "Scope working directory matching the prior `list` so project hooks resolve cleanly.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            },
+            "instanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "op": {
+              "const": "update",
+              "type": "string"
+            },
+            "threadId": {
+              "$ref": "#/$defs/ThreadId",
+              "description": "Optional Codex thread whose instance and workspace `cwd` are resolved server-side."
+            },
+            "updates": {
+              "items": {
+                "$ref": "#/$defs/CodexHookStateUpdate"
+              },
+              "maxItems": 512,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "op",
+            "updates"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ComposerContextRecord": {
       "description": "One structured context reference attached to a composer message.",
       "oneOf": [
@@ -9543,6 +9642,10 @@
           "description": "Sets [crate::HostSettings::enable_agent_theme_writes]. Absent leaves it as it is; null is invalid.",
           "type": "boolean"
         },
+        "enableComputerScreenCapture": {
+          "description": "Sets [crate::HostSettings::enable_computer_screen_capture]. Absent leaves it; null\nis invalid. A person's setting: when false, computer use never captures pixels.",
+          "type": "boolean"
+        },
         "finalConfirm": {
           "description": "Sets [crate::HostSettings::final_confirm]. Absent leaves it; null is invalid.\nA person's setting: controls whether normal threads ask before external actions.",
           "type": "boolean"
@@ -12349,6 +12452,39 @@
         "reqId",
         "clientRequestId",
         "instanceId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List or update Codex lifecycle hook trust and enablement (`hooks/list` + `config/batchWrite`).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/ClosedMachineRef",
+          "description": "Target another Pen-linked machine (settings-scoped via `UiSettings`, thread-scoped via `UiThreadPanel`)."
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/CodexHooksRequest"
+        },
+        "type": {
+          "const": "codex_hooks",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "request"
       ],
       "type": "object"
     },

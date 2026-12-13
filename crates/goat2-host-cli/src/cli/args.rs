@@ -22,6 +22,7 @@ mod provider;
 mod repl;
 mod service;
 mod slot;
+mod storage;
 mod thread;
 
 use access::*;
@@ -32,6 +33,8 @@ use provider::*;
 use repl::*;
 use service::*;
 use slot::*;
+pub use storage::StorageCommand;
+use storage::*;
 pub use thread::ThreadWaitArgs;
 use thread::*;
 /// Top-level usage text printed for `-h` / `--help`.
@@ -108,6 +111,8 @@ Commands:
   channel list
   channel status
   doctor --reindex-threads    (GOAT 2 must not be running on the data folder)
+  storage audit [--days <n>] [--cache-dir <path>]
+  storage reclaim [--days <n>] [--cache-dir <path>] [--dry-run | --yes]
   import goat1 [--from <dir>] [--dry-run]
   repl \"<code>\" [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
   repl --file <path> [--thread <id> | --session <id>] [--timeout <ms>] [--reset]
@@ -446,6 +451,7 @@ pub enum CliCommand {
     Repl(ReplCommand),
     ThreadWait(ThreadWaitArgs),
     Doctor(DoctorCommand),
+    Storage(StorageCommand),
     Import(ImportCommand),
 }
 
@@ -647,6 +653,7 @@ fn parse_command(
         "wait" => parse_wait(tail, json),
         "thread" | "threads" => parse_thread(tail, json),
         "doctor" => parse_doctor(tail, json),
+        "storage" => parse_storage(tail, json),
         "import" | "migrate" => parse_import(tail, json),
         other if other.starts_with('-') => Err(ParseError::new(
             "invalid_arguments",

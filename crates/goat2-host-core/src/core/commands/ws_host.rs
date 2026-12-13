@@ -26,6 +26,33 @@ impl WsHost for Host {
     fn storage_measure_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
+    fn codex_hooks_served(&self) -> bool {
+        true
+    }
+    async fn codex_hooks(
+        &self,
+        request: goat2_contracts::CodexHooksRequest,
+    ) -> Option<Result<goat2_contracts::CodexHooksResult, CommandError>> {
+        let tid = match &request {
+            goat2_contracts::CodexHooksRequest::List { thread_id, .. }
+            | goat2_contracts::CodexHooksRequest::Update { thread_id, .. } => thread_id.clone(),
+        };
+        let cwd = match tid {
+            Some(ref id) => self
+                .thread_media_context(id)
+                .await
+                .and_then(|ctx| ctx.workspace_root)
+                .map(|p| p.display().to_string()),
+            None => None,
+        };
+        Some(
+            self.inner
+                .providers
+                .handle_codex_hooks(self, request, cwd)
+                .await
+                .map_err(super::providers::provider_refusal),
+        )
+    }
     fn asset_service(&self) -> Option<Arc<crate::assets::AssetService>> {
         Some(self.inner.files.assets().clone())
     }
@@ -925,6 +952,10 @@ impl WsHost for Host {
                 private_literals: literals,
             },
         ))
+    }
+
+    fn redact_dynamic_secrets(&self, text: &str) -> String {
+        self.approval_values().redact(text)
     }
 
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {

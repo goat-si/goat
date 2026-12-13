@@ -24,6 +24,7 @@
   "fleet.add.hostLabel": "SSH 호스트 또는 별칭",
   "fleet.add.hostPlaceholder": "호스트를 검색하거나 jun@devbox 입력",
   "fleet.add.joined": "{name}이(가) 플릿에 추가됐어요.",
+  "fleet.add.keepaliveNotice": "이 머신에는 systemd 사용자 서비스가 없어서 GOAT keepalive가 호스트를 계속 실행해요. 재부팅 후에는 아무것도 다시 시작하지 않으니, 그때는 머신을 다시 추가하세요.",
   "fleet.add.keysOnly": "GOAT는 SSH 키 또는 ssh-agent로만 로그인해요.",
   "fleet.add.lanLease": "이 창이 열려 있는 동안 이 네트워크의 새 기기가 코드로 이 기기에 들어올 수 있어요.",
   "fleet.add.lanLeaseRelayOnly": "이 창이 열려 있는 동안 다른 컴퓨터가 Pen 2 릴레이 또는 초대 코드로 연결할 수 있어요.",

@@ -1,8 +1,13 @@
-import { use } from "react";
+import { Suspense, lazy, use } from "react";
 import { useWebT } from "../../i18n/index.ts";
 import { Badge } from "../ui/badge";
 import { ToolRowDecorationsContext } from "../../timeline/toolRowDecorations.ts";
+import { useTimelineThreadId } from "../../timeline/threadContext.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../../environment.ts";
+import { TimelineRowCtx } from "./timelineRowContext";
 import { formatScreenRunDuration } from "./ScreenRunInline.tsx";
+
+const LazyProofTimelineCard = lazy(() => import("../../timeline/ProofTimelineCard.tsx"));
 
 const GENERIC_SCREEN_TITLES = new Set(["screen tool", "goat_screen_run"]);
 
@@ -17,6 +22,8 @@ export function ScreenRunMetaStrip({
   readonly expanded?: boolean;
 }) {
   const t = useWebT();
+  const threadId = useTimelineThreadId();
+  const rowCtx = use(TimelineRowCtx);
   const screenRun = use(ToolRowDecorationsContext).get(itemId ?? "")?.screenRun;
   if (!expanded || screenRun === undefined) return null;
 
@@ -34,8 +41,15 @@ export function ScreenRunMetaStrip({
 
   const showDetailHeader =
     title !== undefined || steps.length > 0 || errorCode !== undefined;
+  const envId = rowCtx?.activeThreadEnvironmentId;
+  const isRemoteThread =
+    typeof envId === "string" && envId.length > 0 && envId !== GOAT2_ENVIRONMENT_ID && envId !== "local";
+  const proofCellId =
+    threadId && screenRun.cellId && screenRun.status !== "running" && !isRemoteThread
+      ? screenRun.cellId
+      : null;
 
-  if (!showDetailHeader && !hasCalls) {
+  if (!showDetailHeader && !hasCalls && !proofCellId) {
     return null;
   }
 
@@ -95,6 +109,15 @@ export function ScreenRunMetaStrip({
             </div>
           ))}
         </div>
+      ) : null}
+      {proofCellId && threadId ? (
+        <Suspense fallback={null}>
+          <LazyProofTimelineCard
+            threadId={threadId}
+            cellId={proofCellId}
+            isRemoteThread={isRemoteThread}
+          />
+        </Suspense>
       ) : null}
     </div>
   );

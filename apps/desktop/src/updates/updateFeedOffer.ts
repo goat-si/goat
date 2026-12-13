@@ -8,6 +8,7 @@ import {
   resolveArtifactFileName, validateFeedUrl, type ValidateFeedUrlOptions,
 } from "./updateIntegrity.ts";
 import type { UpdateInfo } from "./UpdaterPort.ts";
+import { parseDeltaFromManifest, type DeltaOffer } from "./deltaOta.ts";
 
 export interface PendingOffer {
   readonly version: string;
@@ -23,6 +24,7 @@ export interface PendingOffer {
   readonly targetFileName: string;
   readonly minOs: string | null;
   readonly info: UpdateInfo;
+  readonly delta?: DeltaOffer;
 }
 
 const SAFE_CHANNEL_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/iu;
@@ -136,6 +138,7 @@ export function parseOfferFromManifest(
     ...(typeof rawManifest["releaseDate"] === "string" ? { releaseDate: rawManifest["releaseDate"] } : {}),
   };
 
+  const delta = parseDeltaFromManifest(rawManifest, artifact, manifestUrl, urlPolicy);
   return {
     version,
     channel: activeChannel,
@@ -150,6 +153,7 @@ export function parseOfferFromManifest(
     targetFileName,
     minOs,
     info,
+    ...(delta !== undefined ? { delta } : {}),
   };
 }
 

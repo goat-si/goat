@@ -1,10 +1,11 @@
-import { act, type ReactNode } from "react";
+import { Suspense, act, use, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { initialWorkspaceTabsState, type NavigationTab } from "./workspace-tabs-state";
 
 const mocks = vi.hoisted(() => ({
   selectTab: vi.fn<(tab: NavigationTab) => void>(),
+  reduceMotion: false,
   navigate: vi.fn(),
   keyboardDismiss: vi.fn(),
   keyboardVisible: false,
@@ -60,6 +61,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
+  I18nManager: { isRTL: false },
   Keyboard: { dismiss: mocks.keyboardDismiss },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
@@ -113,6 +115,32 @@ vi.mock("react-native-keyboard-controller", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 34, left: 0 }),
 }));
+vi.mock("react-native-reanimated", () => ({
+  default: {
+    View: (props: { children?: ReactNode; testID?: string }) => (
+      <div data-testid={props.testID}>{props.children}</div>
+    ),
+  },
+  makeMutable: (value: unknown) => ({ value }),
+  withSpring: (toValue: number) => ({ spring: toValue }),
+  useAnimatedStyle: () => ({}),
+  useReducedMotion: () => mocks.reduceMotion,
+}));
+vi.mock("react-native-worklets", () => ({
+  scheduleOnUI: (worklet: (...args: unknown[]) => void, ...args: unknown[]) => worklet(...args),
+}));
+vi.mock("react-native-gesture-handler", () => {
+  const gesture = {
+    enabled: () => gesture,
+    onTouchesDown: () => gesture,
+    onTouchesUp: () => gesture,
+    onTouchesCancelled: () => gesture,
+  };
+  return {
+    Gesture: { Manual: () => gesture },
+    GestureDetector: (props: { children?: ReactNode }) => <>{props.children}</>,
+  };
+});
 vi.mock("react-native-svg", () => ({
   default: (props: { children?: ReactNode }) => <svg>{props.children}</svg>,
   Path: () => <path />,
@@ -181,11 +209,41 @@ vi.mock("./WorkspaceTabsContext", () => ({
 }));
 
 const { WorkspaceMuseDock } = await import("./WorkspaceMuseDock");
+const { dockIndicator } = await import("./workspace-dock-indicator");
+const { NativeWorkspaceTabActivityContext } = await import("../../native/v5-workspace-context");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+/** A tab whose first render after a switch is still loading, so the switch stays pending. */
+const pendingForever = new Promise<never>(() => {});
+function renderDockBesideSlowTab(host: HTMLElement) {
+  let switchTab: (tab: NavigationTab) => void = () => {};
+  function SlowTabContent() {
+    const [tab, setTab] = useState<NavigationTab>("bots");
+    switchTab = setTab;
+    if (tab !== "bots") use(pendingForever);
+    return <div data-testid="tab-content">{tab}</div>;
+  }
+  mocks.selectTab.mockImplementation((tab) => switchTab(tab));
+  const root = createRoot(host);
+  act(() => {
+    root.render(
+      <>
+        <Suspense fallback={<div data-testid="tab-fallback" />}>
+          <SlowTabContent />
+        </Suspense>
+        <WorkspaceMuseDock onNewTask={() => {}} />
+      </>,
+    );
+  });
+  const tab = (name: NavigationTab) =>
+    host.querySelector(`[data-testid="muse-tab-${name}"]`) as HTMLButtonElement;
+  return { root, tab };
+}
 
 describe("WorkspaceMuseDock", () => {
   beforeEach(() => {
     mocks.selectTab.mockReset();
+    mocks.reduceMotion = false;
     mocks.navigate.mockReset();
     mocks.keyboardDismiss.mockReset();
     mocks.keyboardVisible = false;
@@ -273,6 +331,107 @@ describe("WorkspaceMuseDock", () => {
     expect(mocks.selectTab).toHaveBeenCalledWith("inbox");
 
     act(() => {
+      root.unmount();
+    });
+  });
+
+  it("selects the tapped tab and starts the pill on the press, while the tab itself is still rendering", async () => {
+    const host = document.createElement("div");
+    const { root, tab } = renderDockBesideSlowTab(host);
+    expect(tab("bots").getAttribute("aria-selected")).toBe("true");
+
+    await act(async () => {
+      tab("inbox").click();
+    });
+
+    // The dock answers the tap before the Inbox content is ready...
+    expect(tab("inbox").getAttribute("aria-selected")).toBe("true");
+    expect(tab("bots").getAttribute("aria-selected")).toBe("false");
+    expect(dockIndicator().position.value).toEqual({ spring: 2 });
+    // ...and the old tab stays on screen until it is (no blank fallback).
+    expect(host.querySelector('[data-testid="tab-fallback"]')).toBeNull();
+    expect(host.querySelector('[data-testid="tab-content"]')?.textContent).toBe("bots");
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("never swallows a rapid tap: going Inbox -> Library -> Bots while the switch is pending reaches each tab", async () => {
+    const host = document.createElement("div");
+    const { root, tab } = renderDockBesideSlowTab(host);
+
+    await act(async () => {
+      tab("inbox").click();
+    });
+    await act(async () => {
+      tab("library").click();
+    });
+    expect(tab("library").getAttribute("aria-selected")).toBe("true");
+    expect(dockIndicator().position.value).toEqual({ spring: 3 });
+    // Back to the tab that is still committed: the tap must count, not look like a re-tap.
+    await act(async () => {
+      tab("bots").click();
+    });
+    expect(mocks.selectTab.mock.calls.map(([name]) => name)).toEqual(["inbox", "library", "bots"]);
+    expect(tab("bots").getAttribute("aria-selected")).toBe("true");
+    expect(dockIndicator().position.value).toEqual({ spring: 0 });
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("jumps the pill without a spring under Reduce Motion", async () => {
+    mocks.reduceMotion = true;
+    const host = document.createElement("div");
+    const { root, tab } = renderDockBesideSlowTab(host);
+    await act(async () => {
+      tab("threads").click();
+    });
+    expect(dockIndicator().position.value).toBe(1);
+    await act(async () => {
+      root.unmount();
+    });
+  });
+  it("leaves the pill alone from a dock in a hidden iOS tab slot showing its own older tab", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    // The visible slot is on Bots and has placed the pill there.
+    mocks.workspace.state = initialWorkspaceTabsState("bots");
+    await act(async () => {
+      root.render(<WorkspaceMuseDock onNewTask={() => {}} />);
+    });
+    const placed = dockIndicator().position.value;
+    expect(dockIndicator().target.value).toBe(0);
+    // A retained slot behind it still renders its own tab, Library.
+    mocks.workspace.state = initialWorkspaceTabsState("library");
+    const hidden = { active: false, isActive: () => false };
+    await act(async () => {
+      root.render(
+        <NativeWorkspaceTabActivityContext value={hidden}>
+          <WorkspaceMuseDock onNewTask={() => {}} />
+        </NativeWorkspaceTabActivityContext>,
+      );
+    });
+    expect(dockIndicator().position.value).toBe(placed);
+    expect(dockIndicator().target.value).toBe(0);
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("leaves Settings in the same render as the tab it opens", async () => {
+    mocks.workspace.settingsOpen = true;
+    const host = document.createElement("div");
+    const { root, tab } = renderDockBesideSlowTab(host);
+    await act(async () => {
+      tab("inbox").click();
+    });
+    // Not deferred: the switch renders now (the slow tab shows its loading state) instead of after the old screen.
+    expect(mocks.selectTab).toHaveBeenCalledWith("inbox");
+    expect(host.querySelector('[data-testid="tab-fallback"]')).not.toBeNull();
+    await act(async () => {
       root.unmount();
     });
   });

@@ -110,6 +110,8 @@ pub struct Git {
     overflow: Overflow,
     allow_nonzero: bool,
     timeout: Duration,
+    /// Asks the folder's own git, never a private checkpoint git folder (shadow.rs).
+    real_only: bool,
 }
 
 /// A finished git call.
@@ -182,7 +184,14 @@ impl Git {
             overflow: Overflow::Truncate,
             allow_nonzero: false,
             timeout: DEFAULT_TIMEOUT,
+            real_only: false,
         }
+    }
+
+    /// Runs against the folder's own repository even when a private checkpoint git folder is attached to it.
+    pub fn real_only(mut self) -> Self {
+        self.real_only = true;
+        self
     }
 
     pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
@@ -263,6 +272,12 @@ impl Git {
             .kill_on_drop(true);
         for key in REPOSITORY_SELECTORS {
             cmd.env_remove(key);
+        }
+        // #5909: a folder that is no repository is checkpointed through its private git folder.
+        if !self.real_only
+            && let Some((root, git_dir)) = super::shadow::lookup(&self.cwd)
+        {
+            cmd.env("GIT_DIR", git_dir).env("GIT_WORK_TREE", root);
         }
         cmd.env("LANGUAGE", "C").env("GIT_TERMINAL_PROMPT", "0");
         for (key, value) in &self.env {

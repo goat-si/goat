@@ -97,6 +97,7 @@ func runMcp() -> Never {
   let terminal = NSLock()
   let terminate: (Int32, String) -> Never = { code, reason in
     terminal.lock()
+    AXPidRefcountPool.shared.forceReleaseAll()
     kill(child, SIGKILL)
     // Exit only once the driver has: a launcher that found it still running would end its whole
     // group, and the proxy would see a signal instead of this typed code.
@@ -117,6 +118,7 @@ func runMcp() -> Never {
   // service ends the driver it started. The driver is waited on without reaping below, so
   // `child` names it for as long as this process runs.
   let endDriver = {
+    AXPidRefcountPool.shared.forceReleaseAll()
     kill(child, SIGKILL)
     exit(137)
   }

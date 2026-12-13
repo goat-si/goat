@@ -262,6 +262,12 @@ impl CuaAppEngine {
         {
             return Err(Self::uipi_refused_error(&refusal));
         }
+        // G-06 live window-stack safety gate (fail-closed, zero peer metadata leak).
+        self.check_live_window_stack_locked(inner, key, tool, &forwarded, window_point)?;
+        let _ax_pid_guard = inner
+            .bound
+            .get(key)
+            .and_then(|bound| self.acquire_ax_pid_lease(bound.pid));
         self.activity_handle().touch_session(&ctx.thread);
         inner.leases.record_use(&ctx.thread, &need, now);
         self.refresh_cursor_badge_locked(inner, ctx.deadline).await;

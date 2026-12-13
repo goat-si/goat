@@ -276,6 +276,8 @@ fi
 FAKE_NO_USER_MANAGER=1; export FAKE_NO_USER_MANAGER
 install --archive "$scratch/host.tar.gz" --version v1
 grep -q 'No systemd user manager here' "$scratch/out"
+# #5900: SSH Add a machine reads this line as a running host (host_prepare KEEPALIVE_RUNNING_CONFIRMATION).
+grep -qx 'Keepalive status confirms a running host.' "$scratch/out"
 # Lingering was asked for first (systemd machines only) and could not start a manager.
 if [ -d /run/systemd/system ]; then grep -q '^enable-linger' "$HOME/loginctl.log"; fi
 grep -q 'Nothing starts the keepalive again after a reboot or VM rebuild' "$scratch/out"

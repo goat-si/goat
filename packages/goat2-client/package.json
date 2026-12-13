@@ -715,6 +715,10 @@
     "./genui": {
       "types": "./src/genui/index.ts",
       "import": "./src/genui/index.ts"
+    },
+    "./control-media-envelope": {
+      "types": "./src/controlMediaEnvelope.ts",
+      "import": "./src/controlMediaEnvelope.ts"
     }
   },
   "scripts": {

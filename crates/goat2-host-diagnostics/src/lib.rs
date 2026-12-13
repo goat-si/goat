@@ -18,8 +18,10 @@ pub mod memtrace;
 pub mod problem_report;
 pub mod problem_report_zip;
 pub mod storage;
+pub mod storage_hygiene;
 pub mod storage_measure;
 pub mod strays;
+pub mod support_share;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
@@ -63,4 +65,10 @@ pub use strays::{
     StrayCleanupOutcome, StrayCleanupResult, StrayProcess, StrayProcessMonitor, StrayReason,
     StrayScanReport, SystemProcessInspector, orphaned_server, orphaned_server_in_table,
     parse_ps_rows, serve_base_dir, stray_reason,
+};
+pub use support_share::{
+    BotAutonomyDiagnostics, MAX_SUPPORT_SHARE_ZIP_BYTES, SUPPORT_SHARE_SCHEMA_VERSION,
+    SUPPORT_SHARE_ZIP_CONTENT_TYPE, SupportShareBundle, SupportShareEntryDigest, SupportShareError,
+    SupportShareManifest, SupportShareRedactionProof, SupportShareRequest, build_support_share,
+    support_share_zip_file_name, verify_no_residual_leaks,
 };

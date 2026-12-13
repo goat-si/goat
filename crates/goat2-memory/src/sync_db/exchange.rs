@@ -193,6 +193,17 @@ impl SyncDb {
         Ok(expired)
     }
 
+    /// Timestamp (`unix_ms`) at which the oldest queued `sync_inbox` row expires, if any.
+    pub fn next_inbox_expiry_ms(&self) -> Result<Option<u64>, MemoryError> {
+        let min_received: Option<i64> =
+            self.conn
+                .query_row("SELECT MIN(received_at_ms) FROM sync_inbox", [], |r| {
+                    r.get(0)
+                })?;
+        let ttl_ms = self.limits.inbox_ttl_secs.saturating_mul(1000);
+        Ok(min_received.map(|ms| u64::try_from(ms).unwrap_or(0).saturating_add(ttl_ms)))
+    }
+
     /// Rows inserted, updated or deleted through this (the database's only) connection since it
     /// opened; unchanged means the journal, inbox, peers and vectors are unchanged.
     pub fn total_changes(&self) -> u64 {

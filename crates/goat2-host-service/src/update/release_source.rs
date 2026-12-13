@@ -223,6 +223,10 @@ pub struct HostFeedRelease {
     pub sums_url: Url,
     /// The archive for the requested platform, when one was asked for: its file name and URL.
     pub archive: Option<(String, Url)>,
+    /// Monotonic feed serial when the feed carries a positive integer `serial`. Absent on older feeds.
+    pub serial: Option<u64>,
+    /// The feed's `channel` (`stable` or `nightly`) when it names one.
+    pub channel: Option<String>,
 }
 
 /// Parse a host feed fetched from `origin`. With `platform` (`(key, archive file name)`,
@@ -266,7 +270,28 @@ pub fn parse_host_feed(
         tag,
         sums_url,
         archive,
+        serial: feed_serial(feed.get("serial"))?,
+        channel: feed
+            .get("channel")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
     })
+}
+
+/// A feed serial is a positive JSON integer. A string is refused rather than trimmed: trimming
+/// would let a non-canonical value pose as a higher floor.
+fn feed_serial(value: Option<&serde_json::Value>) -> Result<Option<u64>, String> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(number)) => {
+            let serial = number
+                .as_u64()
+                .filter(|serial| *serial > 0)
+                .ok_or("release feed serial is not a positive integer")?;
+            Ok(Some(serial))
+        }
+        Some(_) => Err("release feed serial must be a number".into()),
+    }
 }
 
 /// A host feed's JSON and its tag (size, `schemaVersion` 1 and a valid `tag` checked).

@@ -85,7 +85,11 @@ private final class SystemWindowAX: WindowAXFunctions {
     return owner.int32Value
   }
 
-  func application(_ pid: Int32) -> WindowAXElement? { WindowAXElement(AXUIElementCreateApplication(pid)) }
+  func application(_ pid: Int32) -> WindowAXElement? {
+    let (app, releaseLease) = AXPidRefcountPool.shared.acquireApplication(pid: pid)
+    defer { releaseLease() }
+    return WindowAXElement(app)
+  }
 
   func pid(_ element: WindowAXElement) -> Int32? {
     guard let element = ax(element) else { return nil }

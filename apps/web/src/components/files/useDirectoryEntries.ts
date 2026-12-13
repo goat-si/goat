@@ -23,6 +23,7 @@ import {
   joinWorkspaceDirectoryPath,
   stripWorkspaceDirectoryPrefix,
 } from "../../files/fileReadError.ts";
+import { hasParentDirSegment } from "../../files/filesBrowseRoot.ts";
 import { useEffect, useRef, useState } from "react";
 
 import { useClient, useHostSelector } from "../../host/HostProvider.tsx";
@@ -42,6 +43,26 @@ const TREE_GIT_STATUSES = new Set(["added", "deleted", "modified", "renamed", "u
 /** How long a burst of folder changes waits before the git status is asked again. */
 const GIT_STATUS_SETTLE_MS = 300;
 
+/** Runs one bounded directory listing task while guaranteeing concurrency slot release on any throw. */
+async function runWithConcurrencySlot<T>(
+  running: { current: number },
+  waiting: { current: Array<() => void> },
+  task: () => Promise<T>,
+): Promise<T> {
+  if (running.current >= 4) {
+    await new Promise<void>((resolve) => waiting.current.push(resolve));
+  } else {
+    running.current++;
+  }
+  try {
+    return await task();
+  } finally {
+    const next = waiting.current.shift();
+    if (next) next();
+    else running.current--;
+  }
+}
+
 /** The folders to watch: the root plus every listed open folder whose ancestors are all open. */
 export function openWatchSet(expanded: readonly string[], listed: (path: string) => boolean): string[] {
   const open = new Set(expanded.map((path) => path.replace(/\/$/, "")));
@@ -57,7 +78,11 @@ export function openWatchSet(expanded: readonly string[], listed: (path: string)
 export function useDirectoryEntries(
   environmentId: EnvironmentId,
   cwd: string,
-  options?: { readonly hostFolder?: boolean; readonly workspaceRoot?: string },
+  options?: {
+    readonly hostFolder?: boolean;
+    readonly workspaceRoot?: string;
+    readonly baseDirectory?: string;
+  },
 ) {
   const client = useClient();
   const threadId = useTimelineThreadId();
@@ -69,13 +94,20 @@ export function useDirectoryEntries(
       (findThreadCard(s.state.cards, threadId)?.machine != null || threadKeyParts(threadId) !== null),
     Object.is,
   );
-  // Local outside-repo host folders omit `threadId` so worktree threads are not rejected by
-  // `check_thread_read_cwd`; remote outside-repo host folders keep `threadId` + the thread's
-  // workspace `cwd` and pass the folder in `directoryPath` so the host routes to the owning machine.
-  const listCwd = hostFolder && isRemoteThread ? workspaceRoot : cwd;
-  const baseDirectory = hostFolder && isRemoteThread ? cwd : "";
+  // Explicit `baseDirectory` (used by switched Files roots on both local and remote threads) always
+  // keeps `cwd = workspaceRoot` + `threadId` so worktree threads pass host checks and external roots
+  // enforce ExternalDocumentRead policy uniformly. Legacy inline `hostFolder` omits `threadId` locally.
+  const baseDirectory =
+    options?.baseDirectory !== undefined
+      ? options.baseDirectory
+      : hostFolder && isRemoteThread
+        ? cwd
+        : "";
+  const listCwd = baseDirectory.length > 0 ? workspaceRoot : cwd;
   const listScope =
-    threadId && (!hostFolder || isRemoteThread) ? { threadId } : undefined;
+    threadId && (baseDirectory.length > 0 || !hostFolder) ? { threadId } : undefined;
+  const watchDisabled = baseDirectory.length > 0 || (hostFolder && isRemoteThread);
+  const gitStatusDisabled = hostFolder || baseDirectory.length > 0;
   const connection = useHostSelector((s) => s.connection, Object.is);
   const [directories, setDirectories] = useState(new Map<string, readonly ProjectEntry[]>());
   const [errors, setErrors] = useState(new Map<string, string>());
@@ -107,7 +139,7 @@ export function useDirectoryEntries(
   const gitStatusRunning = useRef(false);
   const gitStatusAgain = useRef(false);
   const askGitStatus = () => {
-    if (hostFolder) return;
+    if (gitStatusDisabled) return;
     if (gitStatusRunning.current) {
       gitStatusAgain.current = true;
       return;
@@ -158,23 +190,28 @@ export function useDirectoryEntries(
   };
 
   const startRequest = (directoryPath: string, refresh: boolean, silent: boolean): Promise<void> => {
+    if (directoryPath.length > 0 && hasParentDirSegment(directoryPath)) {
+      if (!silent) setPending((count) => Math.max(0, count - 1));
+      if (!refresh) {
+        setLoadingDirectories((previous) => {
+          const next = new Set(previous);
+          next.delete(directoryPath);
+          return next;
+        });
+      }
+      setErrors((previous) => new Map(previous).set(directoryPath, webT("files.loadFolderFailed")));
+      return Promise.resolve();
+    }
     const requestGeneration = effectGeneration.current;
     loaded.current.add(directoryPath);
     requested.current.add(directoryPath);
     stale.current.delete(directoryPath);
-    const request = (async () => {
-      if (running.current >= 4) await new Promise<void>((resolve) => waiting.current.push(resolve));
-      else running.current++;
+    const request = runWithConcurrencySlot(running, waiting, async () => {
       const wireDirectoryPath = joinWorkspaceDirectoryPath(baseDirectory, directoryPath);
-      const result =
-        active.current && effectGeneration.current === requestGeneration
-          ? await client.workspaceListEntries(listCwd, wireDirectoryPath, listScope)
-          : undefined;
-      const next = waiting.current.shift();
-      if (next) next();
-      else running.current--;
-      return result;
-    })()
+      return active.current && effectGeneration.current === requestGeneration
+        ? await client.workspaceListEntries(listCwd, wireDirectoryPath, listScope)
+        : undefined;
+    })
       .then((result) => {
         if (!active.current || effectGeneration.current !== requestGeneration || !result) return;
         const listing = result.ok ? result.value?.workspaceListing : undefined;
@@ -291,7 +328,7 @@ export function useDirectoryEntries(
 
   const subscribe = () => {
     watch.current?.close();
-    if (hostFolder && isRemoteThread) {
+    if (watchDisabled) {
       watch.current = null;
       return;
     }
@@ -312,9 +349,12 @@ export function useDirectoryEntries(
       loaded.current.clear();
       requested.current.clear();
       stale.current.clear();
+      watched.current = [""];
       listings.current = new Map();
       setDirectories(new Map());
       setErrors(new Map());
+      setGitStatus([]);
+      setWatchError(null);
       setPending(1);
       setLoadingDirectories(new Set([""]));
     }

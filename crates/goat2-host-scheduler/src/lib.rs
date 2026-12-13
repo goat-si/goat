@@ -12,8 +12,11 @@ use goat2_host_core::scheduled_tasks::{
     RunNowOutcome, ScheduleError, ScheduledTaskService, SchedulerPort, guards::ScheduleWakes,
 };
 
+pub mod email_trigger;
+pub mod gate_script;
 pub mod quiet;
 pub mod runner;
+pub mod team_routines;
 
 // Path aliases so moved files keep resolving `crate::...` paths cleanly.
 pub(crate) use goat2_host_core::{api, bot, core, gateway, util};
@@ -80,5 +83,7 @@ pub(crate) mod scheduled_tasks {
 mod cadence_tests;
 #[cfg(test)]
 mod gateway_webhook_tests;
+#[cfg(test)]
+mod part8_autonomy_tests;
 #[cfg(test)]
 mod tests;

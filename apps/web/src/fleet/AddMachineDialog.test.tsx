@@ -91,6 +91,24 @@ describe("Add a machine", () => {
     expect(container.textContent).toContain("devbox joined your fleet.");
     expect(container.textContent).toContain("GOAT 0.1.20 · Linux x64");
     expect(container.textContent).toContain("Codex 0.175.0");
+    expect(container.querySelector("[data-add-machine-keepalive]")).toBeNull();
+  });
+
+  // #5900: a Linux machine without a systemd user manager joined through the installer's keepalive; Add a machine says
+  // it joined and how it is kept running, never "Couldn't add".
+  it("shows a joined machine kept running by the keepalive with a non-fatal notice", async () => {
+    const port: AddMachinePort = {
+      listHosts: vi.fn().mockResolvedValue({ ok: true, value: { hosts: [] } }),
+      connect: vi.fn<AddMachinePort["connect"]>().mockResolvedValue({ ok: true, value: { target: "100.78.33.125", alias: "goat2-tsrepro2", outcome: "connected", step: "done", machine: { nodeId: "ts-2", name: "tsrepro2" }, prepare: { host: "goat2-tsrepro2", status: "ready", stage: "complete", version: "0.1.20", os: "linux", arch: "x64", serverHealthy: true, providersDiagnosed: [], serviceMode: "keepalive" } } }),
+    };
+    const { container } = mount(port);
+    await flush();
+    setValue(container.querySelector<HTMLInputElement>('input[name="ssh-host"]')!, "100.78.33.125");
+    await act(async () => button(container, "Connect").click());
+    await flush();
+    expect(container.textContent).toContain("tsrepro2 joined your fleet.");
+    expect(container.textContent).not.toContain("Couldn't add");
+    expect(container.querySelector("[data-add-machine-keepalive]")?.textContent).toContain("keepalive keeps its host running");
   });
 
   it("says why it failed and offers the fix command", async () => {

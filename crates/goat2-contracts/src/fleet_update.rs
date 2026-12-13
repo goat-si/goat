@@ -29,6 +29,15 @@ pub enum SshHostPrepareStage {
     Complete,
 }
 
+/// How a prepared host is kept running when it is not the platform service (#5900).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SshHostServiceMode {
+    /// No systemd user manager on the Linux host: the installer's keepalive loop started the host and restarts it
+    /// while the machine runs, but nothing starts it again after a reboot.
+    Keepalive,
+}
+
 /// Readiness probe summary for one provider CLI on a prepared host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +77,10 @@ pub struct SshHostPrepareResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub error: Option<String>,
+    /// Set when the host runs under the installer's keepalive instead of a platform service (#5900).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub service_mode: Option<SshHostServiceMode>,
 }
 
 /// Whether a server entry represents the local desktop app or a `goat2-host` server.

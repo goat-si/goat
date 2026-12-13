@@ -1,0 +1,10 @@
+{
+  "settings.control.pill.browserOff": "浏览器已关闭",
+  "settings.control.pill.browserOn": "浏览器已开启",
+  "settings.control.pill.computerOff": "桌面已关闭",
+  "settings.control.pill.computerOn": "桌面已开启",
+  "settings.control.pill.offline": "主机离线",
+  "settings.control.subtitle": "在一个控制中心统一管理桌面、浏览器和手机自动化界面。",
+  "settings.control.tabsAria": "控制界面",
+  "settings.control.title": "控制"
+}

@@ -14,6 +14,7 @@ import { openThreadPatch } from "../notifications/openThreadPatch.ts";
 import { threadKey, threadKeyNodeId } from "../host/threadIdentity.ts";
 import { parseThreadStartPath, type ThreadStartPath } from "../lib/threadAppLinks.ts";
 import { markInferredThreadKey } from "../threads/inferredThreadKeys.ts";
+import { markLinkedThreadKey } from "../threads/linkedThreadKeys.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { handleIncomingSnapShotEvent, refreshSnapShotState } from "./snapShot.ts";
 
@@ -434,6 +435,8 @@ export function useDesktopBridges(options: UseDesktopBridgesOptions): void {
           // P15: a remote thread docked back from a popout before its card arrived opens on that machine by inference;
           // RemoteThreadPending may move it to the machine locate_thread names, as a link opened in the thread would.
           if (cards[event.threadId] === undefined && threadKeyNodeId(event.threadId) !== null) markInferredThreadKey(event.threadId);
+          // #5910: a link to a thread this app does not hold shows not-found, never the new-thread composer.
+          if (cards[event.threadId] === undefined) markLinkedThreadKey(event.threadId);
           setUi(openThreadPatch(event.threadId, { cards, bots }));
         }
         revealWindow();

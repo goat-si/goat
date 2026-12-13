@@ -20,6 +20,7 @@ import ns_chart from "./zh/chart.json";
 import ns_chat from "./zh/chat.json";
 import ns_childApprovals from "./zh/childApprovals.json";
 import ns_codeCell from "./zh/codeCell.json";
+import ns_codexHooks from "./zh/codexHooks.json";
 import ns_composer from "./zh/composer.json";
 import ns_composerTasks from "./zh/composerTasks.json";
 import ns_computerUse from "./zh/computerUse.json";
@@ -66,6 +67,7 @@ import ns_prLink from "./zh/prLink.json";
 import ns_prWatch from "./zh/prWatch.json";
 import ns_preview from "./zh/preview.json";
 import ns_previewSessions from "./zh/previewSessions.json";
+import ns_proofTimeline from "./zh/proofTimeline.json";
 import ns_providers from "./zh/providers.json";
 import ns_pullRequest from "./zh/pullRequest.json";
 import ns_pullRequestPanel from "./zh/pullRequestPanel.json";
@@ -88,6 +90,7 @@ import ns_settings_archived from "./zh/settings.archived.json";
 import ns_settings_bot from "./zh/settings.bot.json";
 import ns_settings_channels from "./zh/settings.channels.json";
 import ns_settings_computerUse from "./zh/settings.computerUse.json";
+import ns_settings_control from "./zh/settings.control.json";
 import ns_settings_developer from "./zh/settings.developer.json";
 import ns_settings_deviceSettings from "./zh/settings.deviceSettings.json";
 import ns_settings_devices from "./zh/settings.devices.json";
@@ -158,6 +161,7 @@ const catalog = {
   ...ns_chat,
   ...ns_childApprovals,
   ...ns_codeCell,
+  ...ns_codexHooks,
   ...ns_composer,
   ...ns_composerTasks,
   ...ns_computerUse,
@@ -204,6 +208,7 @@ const catalog = {
   ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
+  ...ns_proofTimeline,
   ...ns_providers,
   ...ns_pullRequest,
   ...ns_pullRequestPanel,
@@ -226,6 +231,7 @@ const catalog = {
   ...ns_settings_bot,
   ...ns_settings_channels,
   ...ns_settings_computerUse,
+  ...ns_settings_control,
   ...ns_settings_developer,
   ...ns_settings_deviceSettings,
   ...ns_settings_devices,

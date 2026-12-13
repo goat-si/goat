@@ -3863,6 +3863,9 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
     .await;
 
     // 1. Local task.create with role: Review + isolation: Worktree binds Worktree workspace.
+    // Its folder is inside a Git repository: task.create refuses a worktree from any other (#5893).
+    let repo_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repo_dir.path().join(".git")).unwrap();
     let local_wt = unwrap_ok(
         peer_a
             .host
@@ -3874,7 +3877,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                     interaction_mode: None,
                     task: "Review changes in isolated worktree".into(),
                     title: Some("Worktree Reviewer".into()),
-                    cwd: Some("/tmp".into()),
+                    cwd: Some(repo_dir.path().display().to_string()),
                     host: None,
                     model: None,
                     target: None,

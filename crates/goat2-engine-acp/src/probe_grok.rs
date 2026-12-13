@@ -19,11 +19,11 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 
 use super::support::{
-    AUTH_PROBE_TIMEOUT_MS, SpawnFailure, auth_status, built_in_model, child_environment,
-    classify_spawn_failure, create_model_capabilities, empty_capabilities, instance_environment,
-    parse_cli_version_result, probe_homes, provider_models_from_settings, resolve_executable,
-    resolve_provider_probe_timeout, safe_process_cwd, spawn_and_collect,
-    spawn_failure_message_with_homes, with_login_shell_path_note,
+    AUTH_PROBE_TIMEOUT_MS, SpawnFailure, auth_status, built_in_model, classify_spawn_failure,
+    command_environments, create_model_capabilities, empty_capabilities, parse_cli_version_result,
+    probe_homes, provider_models_from_settings, resolve_executable, resolve_provider_probe_timeout,
+    safe_process_cwd, spawn_and_collect, spawn_failure_message_with_homes,
+    with_login_shell_path_note,
 };
 use super::{ProbeConfig, checked_at_now, effective_command};
 use crate::engine::AcpEngineFactory;
@@ -553,10 +553,9 @@ pub async fn check_grok_provider_status(
             );
         }
     };
-    let environment = instance_environment([command.env.as_slice()]);
+    let (environment, mut probe_env) = command_environments(&command);
     // v1 grokProbeEnvironment: suppress probe-time updater consoles and scrub OCX_*/OPENCODEX_*
     // variables so probes run strictly inside GOAT 2's active isolated GROK_HOME slot.
-    let mut probe_env = child_environment([command.env.as_slice()]);
     probe_env.retain(|name, _| !name.starts_with("OCX_") && !name.starts_with("OPENCODEX_"));
     probe_env.insert("GROK_DISABLE_AUTOUPDATER".into(), "1".into());
     let api_key = environment

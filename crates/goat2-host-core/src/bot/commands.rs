@@ -1465,6 +1465,7 @@ mod tests {
                 creator_model_selection: None,
                 creator_runtime_mode: None,
                 creator_cwd: None,
+                ..Default::default()
             })
             .expect("create enabled task");
         let disabled_task = host
@@ -1483,6 +1484,7 @@ mod tests {
                 creator_model_selection: None,
                 creator_runtime_mode: None,
                 creator_cwd: None,
+                ..Default::default()
             })
             .expect("create disabled task");
 
@@ -1673,6 +1675,7 @@ mod tests {
                 creator_model_selection: None,
                 creator_runtime_mode: None,
                 creator_cwd: None,
+                ..Default::default()
             })
             .expect("create task");
 
@@ -1825,6 +1828,7 @@ mod tests {
                 creator_model_selection: None,
                 creator_runtime_mode: None,
                 creator_cwd: None,
+                ..Default::default()
             })
             .expect("create routine");
 

@@ -16,6 +16,7 @@ import { demoTurnCheckpoints,encodedBytes,fakeFreshTail,redactFrame } from "./he
 import { fakeFoldSettledTurns } from "./fakeFold.ts";
 import { FakeHostForgeCommands } from "./commands-forge.ts";
 import { fakeScopedLedger, type FakeMachineLedger } from "./usageScope.ts";
+import { runFakeCodexHooksOp } from "./codexHooks.ts";
 
 /** A demo listing with the folders New folder made in that folder (a folder that exists only that way lists too). */
 function withCreatedFolders(
@@ -448,6 +449,33 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       return;
     }
     if (frame.type === "workspace_list_entries") {
+      const dirPath = frame.directoryPath.replace(/\/+$/u, "");
+      const isHostDir = dirPath.startsWith("/") || dirPath === "~" || dirPath.startsWith("~/");
+      const matchedProject = isHostDir
+        ? this.liveProjects().find((project) => {
+            const root = project.workspaceRoot.replace(/\/+$/u, "");
+            return dirPath === root || dirPath.startsWith(root + "/");
+          })
+        : undefined;
+      if (matchedProject) {
+        const root = matchedProject.workspaceRoot.replace(/\/+$/u, "");
+        const sub = dirPath === root ? "" : dirPath.slice(root.length + 1);
+        const base = demoProjectListing(root, sub);
+        const listing = base
+          ? {
+              ...base,
+              entries: base.entries.map((entry) => ({
+                ...entry,
+                path: `${root}/${entry.path}`,
+              })),
+            }
+          : undefined;
+        this.emit({
+          ...(listing ? this.ok({ workspaceListing: listing }) : this.unavailable("directory_list_failed", "not_found", "No such folder in the demo workspace.")),
+          reqId: frame.reqId,
+        } as CommandResult);
+        return;
+      }
       const listing = withCreatedFolders(
         demoProjectListing(frame.cwd, frame.directoryPath),
         this.createdWorkspaceFolders.get(frame.cwd),
@@ -503,6 +531,20 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       const gate = this.appearanceUpdateGate;
       if (gate) void gate.then(() => this.updateAppearance(frame));
       else this.updateAppearance(frame);
+      return;
+    }
+    if (frame.type === "codex_hooks") {
+      const outcome = runFakeCodexHooksOp(this.codexHooksState, frame.request);
+      if (!outcome.ok) {
+        this.emit({ ...this.fail(outcome.code, outcome.message), reqId: frame.reqId });
+      } else {
+        this.emit({
+          type: "command_result",
+          reqId: frame.reqId,
+          ok: true,
+          value: { codexHooks: outcome.result },
+        });
+      }
       return;
     }
     if (rawFrame["type"] === "fleet_update_check" && typeof rawFrame["reqId"] === "string") {

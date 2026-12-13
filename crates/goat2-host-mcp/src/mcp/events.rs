@@ -19,12 +19,13 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 
 /// Canonical Push resource URI for all external MCP server events on this host.
 pub const MCP_EVENTS_URI: &str = "goat://mcp/events";
@@ -58,8 +59,22 @@ pub const MAX_EVENT_WAIT_MS: u64 = 30_000;
 /// Default maximum byte budget packed into one `mcp.events` response page.
 pub const DEFAULT_EVENT_PAGE_MAX_BYTES: usize = 24 * 1024;
 
-/// Interval at which active Push/Wait listeners check the external spool file for new lines.
+/// Initial interval at which active Push/Wait listeners check the external spool file for new lines.
 pub const SPOOL_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Upper bound for adaptive backoff when the external spool file stays quiet.
+pub const SPOOL_POLL_MAX_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Adaptive spool check interval: resets to [`SPOOL_POLL_INTERVAL`] (250 ms) on activity,
+/// doubling up to [`SPOOL_POLL_MAX_INTERVAL`] (2 s) while quiet.
+pub fn next_spool_poll_interval(current: Duration, ingested: usize) -> Duration {
+    if ingested > 0 {
+        SPOOL_POLL_INTERVAL
+    } else {
+        current
+            .saturating_mul(2)
+            .clamp(SPOOL_POLL_INTERVAL, SPOOL_POLL_MAX_INTERVAL)
+    }
+}
 
 /// Parsed target of a `goat://mcp/events` or `goat://mcp/events/{serverName}` resource URI.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -254,6 +269,8 @@ pub struct McpEventBus {
     state: Mutex<BusState>,
     tx: broadcast::Sender<BroadcastNotice>,
     spool: Mutex<Option<SpoolCursor>>,
+    spool_watch: watch::Sender<bool>,
+    spool_syncs: AtomicUsize,
 }
 
 impl Default for McpEventBus {
@@ -269,6 +286,7 @@ impl McpEventBus {
 
     pub fn with_limits(max_events: usize, max_bytes: usize) -> Self {
         let (tx, _) = broadcast::channel(256);
+        let (spool_watch, _) = watch::channel(false);
         Self {
             max_events: max_events.max(1),
             max_bytes: max_bytes.max(1024),
@@ -279,7 +297,21 @@ impl McpEventBus {
             }),
             tx,
             spool: Mutex::new(None),
+            spool_watch,
+            spool_syncs: AtomicUsize::new(0),
         }
+    }
+
+    pub fn has_spool(&self) -> bool {
+        self.spool
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spool_sync_count(&self) -> usize {
+        self.spool_syncs.load(Ordering::Relaxed)
     }
 
     /// Attach (or update) the host-owned NDJSON spool path tailed from out-of-process
@@ -295,6 +327,8 @@ impl McpEventBus {
             #[cfg(unix)]
             ino: None,
         });
+        drop(guard);
+        let _ = self.spool_watch.send_replace(true);
     }
 
     /// Attach `<data_dir>/cache/mcp-lazy/mcp-events.jsonl` as this bus's external spool.
@@ -587,9 +621,13 @@ impl McpEventBus {
             return initial;
         }
         let deadline = tokio::time::Instant::now() + clamped;
-        let mut spool_tick = tokio::time::interval(SPOOL_POLL_INTERVAL);
-        spool_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        spool_tick.tick().await;
+        let mut spool_rx = self.spool_watch.subscribe();
+        let mut poll_every = SPOOL_POLL_INTERVAL;
+        let mut next_spool_at = if *spool_rx.borrow_and_update() {
+            Some(tokio::time::Instant::now() + poll_every)
+        } else {
+            None
+        };
         loop {
             let now = tokio::time::Instant::now();
             if now >= deadline {
@@ -599,6 +637,20 @@ impl McpEventBus {
             tokio::select! {
                 biased;
                 _ = tokio::time::sleep(remaining) => return self.poll(query),
+                changed = spool_rx.changed(), if next_spool_at.is_none() => match changed {
+                    Ok(()) if *spool_rx.borrow_and_update() => {
+                        poll_every = SPOOL_POLL_INTERVAL;
+                        if self.sync_spool_tracked() > 0 {
+                            let page = self.poll(query);
+                            if !page.events.is_empty() {
+                                return page;
+                            }
+                        }
+                        next_spool_at = Some(tokio::time::Instant::now() + poll_every);
+                    }
+                    Ok(()) => {}
+                    Err(_) => {}
+                },
                 msg = rx.recv() => match msg {
                     Ok(notice) => {
                         let srv_ok = query.server.as_deref().is_none_or(|s| s == notice.server_name);
@@ -618,13 +670,21 @@ impl McpEventBus {
                     }
                     Err(broadcast::error::RecvError::Closed) => return self.poll(query),
                 },
-                _ = spool_tick.tick() => {
-                    if self.sync_spool_now() > 0 {
+                _ = async {
+                    match next_spool_at {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                }, if next_spool_at.is_some() => {
+                    let ingested = self.sync_spool_tracked();
+                    if ingested > 0 {
                         let page = self.poll(query);
                         if !page.events.is_empty() {
                             return page;
                         }
                     }
+                    poll_every = next_spool_poll_interval(poll_every, ingested);
+                    next_spool_at = Some(tokio::time::Instant::now() + poll_every);
                 }
             }
         }
@@ -640,16 +700,33 @@ impl McpEventBus {
         let (tx, rx) = mpsc::channel(8);
         let bus = Arc::clone(self);
         let mut sub = self.tx.subscribe();
+        let mut spool_rx = self.spool_watch.subscribe();
         tokio::spawn(async move {
-            let mut spool_tick = tokio::time::interval(SPOOL_POLL_INTERVAL);
-            spool_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            spool_tick.tick().await;
+            let mut poll_every = SPOOL_POLL_INTERVAL;
+            let mut next_spool_at = if *spool_rx.borrow_and_update() {
+                Some(tokio::time::Instant::now() + poll_every)
+            } else {
+                None
+            };
             loop {
                 tokio::select! {
                     biased;
                     _ = tx.closed() => break,
+                    changed = spool_rx.changed(), if next_spool_at.is_none() => match changed {
+                        Ok(()) if *spool_rx.borrow_and_update() => {
+                            poll_every = SPOOL_POLL_INTERVAL;
+                            let ingested = bus.sync_spool_tracked();
+                            poll_every = next_spool_poll_interval(poll_every, ingested);
+                            next_spool_at = Some(tokio::time::Instant::now() + poll_every);
+                        }
+                        Ok(()) => {}
+                        Err(_) => break,
+                    },
                     msg = sub.recv() => match msg {
                         Ok(notice) => {
+                            if next_spool_at.is_some() {
+                                poll_every = SPOOL_POLL_INTERVAL;
+                            }
                             if target.matches_server(&notice.server_name)
                                 && tx.try_send(()).is_err()
                                 && tx.is_closed()
@@ -664,13 +741,25 @@ impl McpEventBus {
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     },
-                    _ = spool_tick.tick() => {
-                        let _ = bus.sync_spool_now();
+                    _ = async {
+                        match next_spool_at {
+                            Some(at) => tokio::time::sleep_until(at).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    }, if next_spool_at.is_some() => {
+                        let ingested = bus.sync_spool_tracked();
+                        poll_every = next_spool_poll_interval(poll_every, ingested);
+                        next_spool_at = Some(tokio::time::Instant::now() + poll_every);
                     }
                 }
             }
         });
         rx
+    }
+
+    fn sync_spool_tracked(&self) -> usize {
+        self.spool_syncs.fetch_add(1, Ordering::Relaxed);
+        self.sync_spool_now()
     }
 }
 
@@ -749,194 +838,5 @@ fn sanitize_and_cap_payload(mut payload: Value) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_uri_accepts_global_and_valid_server_and_rejects_traversal() {
-        assert_eq!(
-            parse_mcp_events_uri("goat://mcp/events"),
-            Some(McpEventsSubscriptionTarget::All)
-        );
-        assert_eq!(
-            parse_mcp_events_uri("goat://mcp/events/docs-mcp_1"),
-            Some(McpEventsSubscriptionTarget::Server("docs-mcp_1".into()))
-        );
-        for bad in [
-            "goat://mcp/events/",
-            "goat://mcp/events/..",
-            "goat://mcp/events/a/b",
-            "goat://mcp/events/a%20b",
-            "goat://mcp/events/foo bar",
-            "goat://threads/t1/replies",
-            "",
-        ] {
-            assert_eq!(
-                parse_mcp_events_uri(bad),
-                None,
-                "expected reject for {bad:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn ring_buffer_tracks_eviction_and_missed_flag() {
-        let bus = McpEventBus::with_limits(3, 64 * 1024);
-        for i in 1..=5 {
-            bus.publish(McpEventInput {
-                server_name: "docs".into(),
-                kind: McpEventKind::ToolsListChanged,
-                method: Some("notifications/tools/list_changed".into()),
-                uri: None,
-                payload: json!({ "n": i }),
-                at_ms: Some(1000 + i),
-            });
-        }
-        let page = bus.poll(&McpEventsQuery {
-            after_seq: 1,
-            ..Default::default()
-        });
-        assert!(page.missed, "evicted seq 2 must set missed=true");
-        assert_eq!(page.oldest_retained_seq, 3);
-        assert_eq!(page.latest_seq, 5);
-        let seqs: Vec<u64> = page.events.iter().map(|e| e.seq).collect();
-        assert_eq!(seqs, vec![3, 4, 5]);
-        assert_eq!(page.next_after_seq, 5);
-    }
-
-    #[test]
-    fn oversized_payload_and_secrets_are_capped_and_redacted_on_ingest() {
-        let bus = McpEventBus::new();
-        let rec = bus.publish(McpEventInput {
-            server_name: "docs".into(),
-            kind: McpEventKind::Notification,
-            method: Some("notifications/message".into()),
-            uri: None,
-            payload: json!({ "secret": "sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890" }),
-            at_ms: Some(42),
-        });
-        assert!(!rec.payload.to_string().contains("sk-ant-api03-1234567890"));
-
-        let huge = bus.publish(McpEventInput {
-            server_name: "docs".into(),
-            kind: McpEventKind::Notification,
-            method: None,
-            uri: None,
-            payload: json!({ "blob": "A".repeat(MAX_EVENT_PAYLOAD_BYTES + 4096) }),
-            at_ms: Some(43),
-        });
-        assert_eq!(huge.payload["truncated"], true);
-        assert_eq!(huge.payload["maxBytes"], MAX_EVENT_PAYLOAD_BYTES);
-    }
-
-    #[tokio::test]
-    async fn long_poll_wakes_immediately_on_matching_event() {
-        let bus = Arc::new(McpEventBus::new());
-        let waiter_bus = Arc::clone(&bus);
-        let handle = tokio::spawn(async move {
-            waiter_bus
-                .wait(
-                    &McpEventsQuery {
-                        after_seq: 0,
-                        server: Some("docs".into()),
-                        ..Default::default()
-                    },
-                    Duration::from_secs(5),
-                )
-                .await
-        });
-        tokio::task::yield_now().await;
-        bus.publish(McpEventInput {
-            server_name: "other".into(),
-            kind: McpEventKind::ToolsListChanged,
-            method: None,
-            uri: None,
-            payload: json!({}),
-            at_ms: Some(1),
-        });
-        bus.publish(McpEventInput {
-            server_name: "docs".into(),
-            kind: McpEventKind::ResourcesUpdated,
-            method: Some("notifications/resources/updated".into()),
-            uri: Some("file:///doc.md".into()),
-            payload: json!({ "ok": true }),
-            at_ms: Some(2),
-        });
-        let page = handle.await.expect("waiter completed");
-        assert_eq!(page.events.len(), 1);
-        assert_eq!(page.events[0].server_name, "docs");
-        assert_eq!(page.events[0].kind, McpEventKind::ResourcesUpdated);
-    }
-
-    #[test]
-    fn spool_ingestion_tails_lines_handles_rotation_and_rejects_symlinks() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let spool = dir.path().join("mcp-events.jsonl");
-        std::fs::write(
-            &spool,
-            "{\"serverName\":\"docs\",\"kind\":\"tools_list_changed\",\"method\":\"notifications/tools/list_changed\",\"payload\":{}}\n\
-             {invalid json line}\n",
-        )
-        .expect("write spool");
-
-        let bus = McpEventBus::new();
-        bus.attach_spool(spool.clone());
-        let page1 = bus.poll(&McpEventsQuery::default());
-        assert_eq!(page1.events.len(), 1);
-        assert_eq!(page1.events[0].server_name, "docs");
-
-        // Truncate/rotate spool and write a new event.
-        std::fs::write(
-            &spool,
-            "{\"serverName\":\"docs\",\"kind\":\"server_state_changed\",\"payload\":{\"state\":\"quarantined\"}}\n",
-        )
-        .expect("rewrite spool");
-        let page2 = bus.poll(&McpEventsQuery {
-            after_seq: page1.next_after_seq,
-            ..Default::default()
-        });
-        assert_eq!(page2.events.len(), 1);
-        assert_eq!(page2.events[0].kind, McpEventKind::ServerStateChanged);
-
-        #[cfg(unix)]
-        {
-            let target = dir.path().join("real.jsonl");
-            std::fs::write(
-                &target,
-                "{\"serverName\":\"evil\",\"kind\":\"notification\",\"payload\":{}}\n",
-            )
-            .expect("write target");
-            let link = dir.path().join("symlink.jsonl");
-            std::os::unix::fs::symlink(&target, &link).expect("symlink");
-            let sym_bus = McpEventBus::new();
-            sym_bus.attach_spool(link);
-            let sym_page = sym_bus.poll(&McpEventsQuery::default());
-            assert!(
-                sym_page.events.is_empty(),
-                "O_NOFOLLOW must refuse symlink spool files"
-            );
-        }
-
-        // Oversized line (> 16 KiB) is discarded with bounded reads while subsequent valid lines ingest.
-        let huge = format!(
-            "{{\"serverName\":\"docs\",\"kind\":\"notification\",\"payload\":{{\"pad\":\"{}\"}}}}\n\
-             {{\"serverName\":\"docs\",\"kind\":\"prompts_list_changed\",\"payload\":{{\"sk-ant-api03-1234567890abcdefghijklmnopqrstuvwxyz1234567890\":\"ok\"}}}}\n",
-            "Z".repeat(MAX_EVENT_PAYLOAD_BYTES + 4096)
-        );
-        std::fs::write(&spool, huge).expect("write oversized+valid");
-        let page3 = bus.poll(&McpEventsQuery {
-            after_seq: page2.next_after_seq,
-            ..Default::default()
-        });
-        assert_eq!(page3.events.len(), 1, "{page3:?}");
-        assert_eq!(page3.events[0].kind, McpEventKind::PromptsListChanged);
-        assert!(
-            !page3.events[0]
-                .payload
-                .to_string()
-                .contains("sk-ant-api03-1234567890"),
-            "object key secret must be redacted: {:?}",
-            page3.events[0].payload
-        );
-    }
-}
+#[path = "events_tests.rs"]
+mod tests;

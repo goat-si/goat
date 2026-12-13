@@ -218,6 +218,9 @@ fn folder_for_listing(
     }
 
     let trimmed = directory_path.trim();
+    if trimmed.chars().any(char::is_control) {
+        return Err(FilesError::DirectoryRestricted);
+    }
     let host_path = if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
         expand_home(trimmed)
     } else {
@@ -254,6 +257,9 @@ fn folder_for_listing(
         scope,
     ) != CandidateHit::None
     {
+        return Err(FilesError::DirectoryRestricted);
+    }
+    if super::paths::has_raw_parent_dir_segment(trimmed) {
         return Err(FilesError::DirectoryRestricted);
     }
     let directory = std::fs::canonicalize(&host_path).map_err(io_error)?;
@@ -543,7 +549,18 @@ pub fn list_excluding_with_scope(
     } else {
         AccessPurpose::WorkspaceDocumentRead
     };
-    list_resolved(cache, &folder, None, Some(&guard), purpose, scope, true)
+    // Outside-repo browse roots strictly confine symlinks to the selected root; workspace roots
+    // keep external regular-file symlink support (e.g. `.gestalt/doc.md`) under ExternalDocumentRead.
+    let allow_external_files = !folder.is_host_outside;
+    list_resolved(
+        cache,
+        &folder,
+        None,
+        Some(&guard),
+        purpose,
+        scope,
+        allow_external_files,
+    )
 }
 
 /// [list] reading through an already held root (search's walk), else holding one per call.

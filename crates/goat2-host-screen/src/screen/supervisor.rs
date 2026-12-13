@@ -485,7 +485,7 @@ impl CellActions {
         match method {
             PhoneOpenApp => self.launch = true,
             PhoneTap | PhoneType | PhoneSwipe | PhonePress | PhonePressKey | PhoneFillSecret
-            | PhoneFillLogin => self.input = true,
+            | PhoneFillLogin | PhoneBatch => self.input = true,
             PhoneBind | PhoneDescribe | PhoneObserve | PhoneClaimControl | PhoneReleaseControl
             | PhoneEmergencyStop | PhoneWaitFor | PhoneWaitGone | PhoneWaitStable
             | PhoneReleaseHid | PhoneWaitAuth => {}
@@ -510,8 +510,13 @@ impl CellActions {
             PhoneWaitStable => "phoneWaitStable",
             PhoneReleaseHid => "phoneReleaseHid",
             PhoneWaitAuth => "phoneWaitAuth",
+            PhoneBatch => "phoneBatch",
         };
         self.push_step(verb);
+    }
+
+    pub(super) fn note_phone_launch(&mut self) {
+        self.launch = true;
     }
 
     /// Record a safe desktop app target label (bounded to GOAT 1's 40-char `APP_NAME_MAX`,

@@ -29,6 +29,61 @@ fn safe_phone_device_label(value: &Value) -> Option<String> {
     safe_phone_platform_label(platform).map(str::to_owned)
 }
 
+/// Builds a strictly PII-free summary of a `phone_batch` that ended in `Effect::Unknown`
+/// (`taint_abort`): only step index, closed method name, verdict, effect, and bounded
+/// [`screen::phone_port::SafeRefusalCode`] tokens are preserved.
+fn sanitize_phone_batch_taint_summary(value: &Value) -> Option<Value> {
+    use screen::phone_port::SafeRefusalCode;
+
+    let steps = value.get("steps")?.as_array()?;
+    let sanitized_steps: Vec<Value> = steps
+        .iter()
+        .take(goat2_contracts::remote_phone::REMOTE_PHONE_BATCH_MAX_STEPS)
+        .map(|step| {
+            let step_index = step.get("stepIndex").and_then(Value::as_u64).unwrap_or(0);
+            let method = step
+                .get("method")
+                .and_then(Value::as_str)
+                .filter(|m| {
+                    goat2_contracts::remote_phone::RemotePhoneMethod::from_batch_step_wire(m)
+                        .is_some()
+                })
+                .unwrap_or("unknown");
+            let verdict = match step.get("verdict").and_then(Value::as_str) {
+                Some("confirmed") => "confirmed",
+                Some("delivered") => "delivered",
+                Some("refused") => "refused",
+                _ => "unverifiable",
+            };
+            let effect = match step.get("effect").and_then(Value::as_str) {
+                Some("not_sent") => "not_sent",
+                Some("started") => "started",
+                _ => "unknown",
+            };
+            let code = step
+                .get("code")
+                .and_then(Value::as_str)
+                .map(|c| SafeRefusalCode::parse_or_unknown(c).as_str().to_owned());
+            let mut obj = serde_json::Map::new();
+            obj.insert("stepIndex".into(), json!(step_index));
+            obj.insert("method".into(), json!(method));
+            obj.insert("verdict".into(), json!(verdict));
+            obj.insert("effect".into(), json!(effect));
+            if let Some(code) = code {
+                obj.insert("code".into(), json!(code));
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    Some(json!({
+        "halted": true,
+        "haltedAtStep": value.get("haltedAtStep").and_then(Value::as_u64),
+        "completedSteps": value.get("completedSteps").and_then(Value::as_u64).unwrap_or(0),
+        "totalSteps": value.get("totalSteps").and_then(Value::as_u64).unwrap_or(0),
+        "steps": sanitized_steps,
+    }))
+}
+
 impl CellState<'_> {
     /// A phone method: engine availability, halt gate, readiness, call and reply bookkeeping.
     pub(super) async fn on_phone_call(
@@ -60,7 +115,9 @@ impl CellState<'_> {
             write_inflight,
             write_queue,
             read_set,
+            call_budget,
             cell_halted_by,
+            halt_lift,
             next_step_index,
             notifications_truncated,
             phone_readiness,
@@ -150,6 +207,43 @@ impl CellState<'_> {
                     args.remove("targetRef");
                     args.remove("debug");
                 }
+                if method == PhoneMethod::PhoneBatch
+                    && let Some(steps) = args.get("steps").and_then(Value::as_array)
+                {
+                    if steps
+                        .iter()
+                        .any(|s| s.get("method").and_then(Value::as_str) == Some("open_app"))
+                    {
+                        actions.lock().unwrap().note_phone_launch();
+                    }
+                    if !steps.is_empty()
+                        && steps.len()
+                            <= goat2_contracts::remote_phone::REMOTE_PHONE_BATCH_MAX_STEPS
+                    {
+                        // `cell_loop` already admitted 1 slot for this call; charge the remaining N-1 steps.
+                        let extra =
+                            u32::try_from(steps.len().saturating_sub(1)).unwrap_or(u32::MAX);
+                        if !call_budget.admit_n(extra) {
+                            let resp = json!({
+                                "error": {
+                                    "code": "call_limit",
+                                    "message": "The phone batch exceeds this cell's remaining call budget; nothing was sent.",
+                                    "nextStep": "Split the steps across a new screen cell.",
+                                    "effectStarted": false,
+                                    "nothingSent": true,
+                                    "safety": {"possibleCommit": false}
+                                }
+                            });
+                            record_screen_call(actions, &frame, &resp, call_started);
+                            send_frame(
+                                input,
+                                &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":resp["error"]}),
+                            )
+                            .await?;
+                            return Ok(Flow::Continue);
+                        }
+                    }
+                }
                 let accepted = binding.as_ref().and(target.cloned());
                 let call_id = frame["callId"].as_u64().ok_or(ChildError::Protocol)?;
                 // Phone calls run one at a time (the engine call below is awaited inline), so
@@ -192,7 +286,7 @@ impl CellState<'_> {
                 match result {
                     Ok(mut reply) => {
                         if reply.effect == PhoneEffect::Unknown {
-                            let err_obj = json!({
+                            let mut err_obj = json!({
                                 "code": "unknown_outcome",
                                 "message": "Phone action outcome is unverifiable; physical input may have committed.",
                                 "nextStep": "Observe the phone in a new cell and clear taint before retrying.",
@@ -200,6 +294,13 @@ impl CellState<'_> {
                                 "nothingSent": false,
                                 "safety": {"possibleCommit": true}
                             });
+                            if method == PhoneMethod::PhoneBatch
+                                && let Some(summary) =
+                                    sanitize_phone_batch_taint_summary(&reply.value)
+                                && let Some(obj) = err_obj.as_object_mut()
+                            {
+                                obj.insert("batchSummary".into(), summary);
+                            }
                             record_screen_call(
                                 actions,
                                 &frame,
@@ -315,6 +416,13 @@ impl CellState<'_> {
                                 }
                             }
                         }
+                        if method == PhoneMethod::PhoneBatch
+                            && reply.value.get("halted").and_then(Value::as_bool) == Some(true)
+                            && reply.effect.may_have_landed()
+                        {
+                            *cell_halted_by = Some(call_id);
+                            *halt_lift = None;
+                        }
                         let wire_resp = json!({"result": {"v": reply.value}});
                         let size =
                             serde_json::to_vec(&wire_resp).map_or(usize::MAX, |bytes| bytes.len());
@@ -399,6 +507,7 @@ impl CellState<'_> {
                         }
                         if method.is_effecting() && error.effect().may_have_landed() {
                             *cell_halted_by = Some(call_id);
+                            *halt_lift = None;
                         }
                         err_resp
                     }

@@ -110,9 +110,10 @@ pub(super) fn configure_auto_vacuum(
 }
 
 pub(super) fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
-    // PRAGMA incremental_vacuum(N) yields one row per freed page; step through all rows so
-    // up to N pages are reclaimed rather than stopping after 1 page.
-    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
+    // PRAGMA incremental_vacuum(N) treats N <= 0 as a full freelist vacuum, so guard N > 0.
+    // It yields one row per freed page; step through all rows so up to N pages are reclaimed.
+    if vacuum_pages > 0
+        && let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
         && let Ok(mut rows) = stmt.query([])
     {
         while let Ok(Some(_)) = rows.next() {}

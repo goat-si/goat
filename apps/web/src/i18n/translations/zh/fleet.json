@@ -24,6 +24,7 @@
   "fleet.add.hostLabel": "SSH 主机或别名",
   "fleet.add.hostPlaceholder": "搜索主机或输入 jun@devbox",
   "fleet.add.joined": "{name} 已加入你的设备集群。",
+  "fleet.add.keepaliveNotice": "这台机器没有 systemd 用户服务，因此由 GOAT keepalive 保持主机运行。重启后不会自动重新启动，届时请再次添加这台机器。",
   "fleet.add.keysOnly": "GOAT 仅使用你的 SSH 密钥或 ssh-agent 登录。",
   "fleet.add.lanLease": "此窗口打开期间，此网络上的新设备可以用代码加入这台设备。",
   "fleet.add.lanLeaseRelayOnly": "此窗口打开期间，另一台计算机可通过 Pen 2 中继或邀请码加入。",

@@ -139,3 +139,46 @@ describe("Settings > Computer use > Strict input guards", () => {
   });
 });
 
+
+describe("Settings > Computer use > Screen capture (Part 90 G-01)", () => {
+  const captureToggle = (container: HTMLElement) =>
+    container.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Screen capture"]');
+
+  it("shows capture on when the host omits the key and saves only enableComputerScreenCapture", async () => {
+    const client = makeClient();
+    const update = vi
+      .spyOn(client, "updateSettings")
+      .mockResolvedValue({ type: "command_result", reqId: "r3", ok: true, value: {} });
+    const onPatchSaved = vi.fn();
+    const container = await render(
+      client,
+      <ComputerUseInputGuardsCard
+        setting="enableComputerScreenCapture"
+        hostSettings={defaultFakeHostSettings()}
+        settingsStatus="live"
+        onPatchSaved={onPatchSaved}
+        cardStyle={{}}
+      />,
+    );
+    expect(container.querySelector("[data-cua-screen-capture-card]")).not.toBeNull();
+    expect(container.querySelector("[data-cua-input-guards-card]")).toBeNull();
+    expect(container.textContent).toContain("no pixels reach the agent");
+    expect(captureToggle(container)?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => captureToggle(container)?.click());
+    expect(update).toHaveBeenCalledExactlyOnceWith({ enableComputerScreenCapture: false });
+    expect(onPatchSaved).toHaveBeenCalledExactlyOnceWith({ enableComputerScreenCapture: false });
+  });
+
+  it("reads an explicit off from the host", async () => {
+    const container = await render(
+      makeClient(),
+      <ComputerUseInputGuardsCard
+        setting="enableComputerScreenCapture"
+        hostSettings={defaultFakeHostSettings({ enableComputerScreenCapture: false })}
+        settingsStatus="live"
+        cardStyle={{}}
+      />,
+    );
+    expect(captureToggle(container)?.getAttribute("aria-checked")).toBe("false");
+  });
+});

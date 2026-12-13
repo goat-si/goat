@@ -176,3 +176,90 @@ fn request_and_outcome_round_trip() {
         out
     );
 }
+
+#[test]
+fn remote_batch_validates_nested_steps_and_blocks_inv4_smuggling() {
+    let ok = request(
+        RemotePhoneMethod::Batch,
+        Some("sim"),
+        json!({
+            "steps": [
+                {"method": "tap", "args": {"x": 10, "y": 20}},
+                {"method": "wait_for", "args": {"text": "Done", "timeoutMs": 1000}}
+            ],
+            "expectedForegroundBundle": "com.apple.Preferences"
+        }),
+    );
+    assert!(ok.validate().is_ok());
+
+    assert_eq!(
+        request(RemotePhoneMethod::Batch, Some("sim"), json!({"steps": []})).validate(),
+        Err(RemotePhoneInvalid::Limits)
+    );
+    let too_many: Vec<Value> = (0..=REMOTE_PHONE_BATCH_MAX_STEPS)
+        .map(|_| json!({"method": "press", "args": {"button": "home"}}))
+        .collect();
+    assert_eq!(
+        request(
+            RemotePhoneMethod::Batch,
+            Some("sim"),
+            json!({"steps": too_many})
+        )
+        .validate(),
+        Err(RemotePhoneInvalid::Limits)
+    );
+
+    for bad_method in [
+        "fill_secret",
+        "fill_login",
+        "wait_auth",
+        "batch",
+        "bind",
+        "claim_control",
+        "release_control",
+        "release_hid",
+        "emergency_stop",
+    ] {
+        assert_eq!(
+            request(
+                RemotePhoneMethod::Batch,
+                Some("sim"),
+                json!({"steps": [{"method": bad_method, "args": {}}]})
+            )
+            .validate(),
+            Err(RemotePhoneInvalid::UnknownArg),
+            "batch must reject forbidden nested method {bad_method}"
+        );
+    }
+
+    for bad_step in [
+        json!({"method": "type", "args": {"ref": "@e1", "text": "x", "handle": "secret:1"}}),
+        json!({"method": "tap", "args": {"x": 1, "y": 2, "secret": "hunter2"}}),
+        json!({"method": "tap", "args": {"x": 1, "y": 2}, "stopOnFailure": false}),
+    ] {
+        assert_eq!(
+            request(
+                RemotePhoneMethod::Batch,
+                Some("sim"),
+                json!({"steps": [bad_step]})
+            )
+            .validate(),
+            Err(RemotePhoneInvalid::UnknownArg)
+        );
+    }
+
+    assert_eq!(
+        request(
+            RemotePhoneMethod::Batch,
+            Some("sim"),
+            json!({
+                "steps": [
+                    {"method": "wait_for", "args": {"text": "A", "timeoutMs": 40_000}},
+                    {"method": "wait_for", "args": {"text": "B", "timeoutMs": 30_000}}
+                ]
+            })
+        )
+        .validate(),
+        Err(RemotePhoneInvalid::Limits)
+    );
+}

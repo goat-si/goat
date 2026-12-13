@@ -287,18 +287,21 @@ impl DreamLeaderOracle for LocalStandaloneLeaderOracle {
     }
 }
 
-/// RAII drop guard ensuring `MemoryDreamEngine::running`, `cancel_flag`, and `stage_tx` are cleared.
+/// RAII drop guard ensuring `MemoryDreamEngine::running`, `cancel_flag`, `running_tx`, and `stage_tx` are cleared.
+/// Clears `flag` BEFORE notifying watchers so woken waiters never observe stale `is_running() == true`.
 struct RunningGuard<'a> {
     flag: &'a AtomicBool,
     cancel_flag: &'a AtomicBool,
+    running_tx: &'a watch::Sender<bool>,
     stage_tx: &'a watch::Sender<Option<DreamStage>>,
 }
 
 impl Drop for RunningGuard<'_> {
     fn drop(&mut self) {
         self.cancel_flag.store(false, Ordering::SeqCst);
-        self.stage_tx.send_replace(None);
         self.flag.store(false, Ordering::SeqCst);
+        self.running_tx.send_replace(false);
+        self.stage_tx.send_replace(None);
     }
 }
 
@@ -308,6 +311,7 @@ pub struct MemoryDreamEngine {
     config: DreamConfig,
     extractor: Arc<dyn CandidateExtractor>,
     running: AtomicBool,
+    running_tx: watch::Sender<bool>,
     cancel_flag: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
     stage_tx: watch::Sender<Option<DreamStage>>,
@@ -335,11 +339,13 @@ impl MemoryDreamEngine {
         extractor: Arc<dyn CandidateExtractor>,
     ) -> Self {
         let (stage_tx, _) = watch::channel(None);
+        let (running_tx, _) = watch::channel(false);
         Self {
             memory_root,
             config,
             extractor,
             running: AtomicBool::new(false),
+            running_tx,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             cancel_notify: Arc::new(Notify::new()),
             stage_tx,
@@ -458,6 +464,12 @@ impl MemoryDreamEngine {
     /// Subscribes to live 4-stage dreaming progress updates (`Collect -> Consolidate -> Gate -> Commit`).
     pub fn watch_stage(&self) -> watch::Receiver<Option<DreamStage>> {
         self.stage_tx.subscribe()
+    }
+
+    /// Subscribes to dream/recovery running state transitions so waiters wake immediately when
+    /// the slot clears without fixed-interval polling.
+    pub fn watch_running(&self) -> watch::Receiver<bool> {
+        self.running_tx.subscribe()
     }
 
     /// Requests cancellation of an in-flight dreaming run. Returns `true` if a dream was active.

@@ -79,6 +79,10 @@ interface FileBrowserPanelProps {
   /** Host-folder entries use absolute paths. Avoid full traversal: disable expand-all and search only
    * loaded folders. */
   hostFolder?: boolean;
+  /** Explicit directoryPath base under `workspaceRoot` for switched Files roots (both local and remote). */
+  baseDirectory?: string;
+  /** Disable whole-workspace path search when browsing a non-default subfolder root. */
+  disablePathSearch?: boolean;
   onRefreshSelectedFile?: () => void;
   workspaceMutationId: string | null;
   /** GOAT 2: a control rendered last in the header, after the keyboard help (the Files surface's tree toggle). */
@@ -220,6 +224,8 @@ export default function FileBrowserPanel({
   onRefreshSelectedFile,
   workspaceMutationId,
   hostFolder = false,
+  baseDirectory,
+  disablePathSearch = false,
   headerTrailing,
   onCreateFolder,
 }: FileBrowserPanelProps) {
@@ -264,11 +270,20 @@ export default function FileBrowserPanel({
     error,
     isPending,
     loadingDirectories,
-  } = useDirectoryEntries(environmentId, cwd, { hostFolder, workspaceRoot });
+  } = useDirectoryEntries(environmentId, cwd, {
+    hostFolder,
+    workspaceRoot,
+    ...(baseDirectory !== undefined ? { baseDirectory } : {}),
+  });
   const [query, setQuery] = useState("");
   const [expandAll, setExpandAll] = useState(false);
   const pathSearch = useProjectPathSearch(
-    { environmentId, cwd: hostFolder ? null : cwd, query: query.slice(0, 256), threadId },
+    {
+      environmentId,
+      cwd: hostFolder || disablePathSearch ? null : cwd,
+      query: query.slice(0, 256),
+      threadId,
+    },
     200,
   );
   const { entries, entryKinds, treePaths, directoryPaths, expandableDirectoryPaths } =

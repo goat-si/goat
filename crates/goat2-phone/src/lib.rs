@@ -10,6 +10,7 @@ mod adapter_helpers;
 #[cfg(all(test, unix))]
 mod adapter_input_tests;
 mod batch;
+pub mod chunked_typing;
 mod cover;
 mod engine;
 mod guards;

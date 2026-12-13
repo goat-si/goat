@@ -296,6 +296,8 @@ export interface WindowsHelperArgsInput {
   readonly currentExe: string;
   readonly logPath: string;
   readonly readyPath: string;
+  /** Where GOAT writes "go <helper pid>" once the job the helper runs in passed windowsHelperJobVerdict (#5892). */
+  readonly goPath: string;
   readonly lockPath: string;
   readonly resultPath: string;
   readonly waitSeconds: number;
@@ -335,6 +337,8 @@ export function buildWindowsHelperArgs(input: WindowsHelperArgsInput): string[] 
     input.logPath,
     "-ReadyPath",
     input.readyPath,
+    "-GoPath",
+    input.goPath,
     "-LockPath",
     input.lockPath,
     "-ResultPath",
@@ -347,15 +351,79 @@ export function buildWindowsHelperArgs(input: WindowsHelperArgsInput): string[] 
   ];
 }
 
-/** "ready", "busy" (another helper holds the lock; this one exits) or "timeout". */
-async function waitForReady(readyPath: string, helperPid: number | undefined, timeoutMs: number): Promise<"ready" | "busy" | "timeout"> {
-  const deadline = Date.now() + timeoutMs;
+/** JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: every process in the job ends when the job's last handle closes. */
+export const WINDOWS_JOB_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+
+/**
+ * What the helper reports about the job Windows left it in (#5892), before it locks, waits for or installs anything:
+ * none at all, its immediate job (limit flags, and whether that job holds GOAT's own process, the first wait pid), or
+ * a job it could not read.
+ */
+export type WindowsHelperJobFacts =
+  | { readonly kind: "none" }
+  | { readonly kind: "job"; readonly limitFlags: number; readonly holdsApp: boolean }
+  | { readonly kind: "unreadable" };
+
+/** The helper's job report, "job <pid> none|unreadable|0x<flags> <1|0>", or null for any other marker. */
+export function parseWindowsHelperJobReport(content: string): { readonly pid: number; readonly facts: WindowsHelperJobFacts } | null {
+  const match = /^job (\d+) (?:(none)|(unreadable)|0x([0-9a-f]{8}) ([01]))$/u.exec(content);
+  if (match === null) return null;
+  const pid = Number(match[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  if (match[2] !== undefined) return { pid, facts: { kind: "none" } };
+  if (match[3] !== undefined) return { pid, facts: { kind: "unreadable" } };
+  return { pid, facts: { kind: "job", limitFlags: Number.parseInt(match[4] as string, 16), holdsApp: match[5] === "1" } };
+}
+
+const RUN_THE_INSTALLER = "; quit GOAT and run the new installer from the release page instead";
+
+/**
+ * Whether the helper outlives GOAT where Windows left it (#5892): null when it may go on, else why not.
+ *
+ * Breakaway leaves a job only up to the first enclosing job that refuses it (Nested Jobs), so a helper still in a job
+ * is in a suffix of the launcher's job chain. Its immediate job either holds GOAT's own process (the process list of a
+ * job holds its child jobs' processes too), and then it and every job enclosing it are jobs GOAT itself was started
+ * in, made outside GOAT (explorer.exe's own job, say): GOAT's own processes hold none of their handles. Or it does not,
+ * and then GOAT's own process tree made it. That one, a job that cannot be read, and a job GOAT runs in that ends its
+ * processes when it closes are refused, so GOAT stays open.
+ *
+ * Limit: only the immediate job's flags can be read. A kill-on-close job further out whose handle a wrapper that
+ * exits together with GOAT holds would still end the helper; Windows gives no public way to see enclosing jobs.
+ */
+export function windowsHelperJobVerdict(facts: WindowsHelperJobFacts): string | null {
+  if (facts.kind === "none") return null;
+  if (facts.kind === "unreadable") {
+    return "Windows did not let the update helper read the job it runs in, so GOAT cannot tell whether it would end with GOAT" + RUN_THE_INSTALLER;
+  }
+  if (!facts.holdsApp) {
+    return "Windows keeps the update helper in a job GOAT's own processes made, so it would end with GOAT" + RUN_THE_INSTALLER;
+  }
+  if ((facts.limitFlags & WINDOWS_JOB_LIMIT_KILL_ON_JOB_CLOSE) !== 0) {
+    return "GOAT runs in a Windows job that ends every process in it when the job closes, so the update helper could end with GOAT" + RUN_THE_INSTALLER;
+  }
+  return null;
+}
+
+type HelperAnswer =
+  | { readonly kind: "job"; readonly pid: number; readonly facts: WindowsHelperJobFacts; readonly raw: string }
+  | { readonly kind: "ready" }
+  | { readonly kind: "busy" }
+  | { readonly kind: "timeout" };
+
+/**
+ * Reads this helper's marker until it answers or the deadline passes. Before GOAT's go it answers with its job
+ * report; after it, with its pid ("ready") or "busy <pid>" (another helper holds the lock; this one exits).
+ */
+async function waitForHelper(readyPath: string, helperPid: number | undefined, deadline: number, phase: "job" | "ready"): Promise<HelperAnswer> {
+  const ours = (pid: string): boolean => helperPid === undefined || pid === String(helperPid);
   for (;;) {
     const content = await readFile(readyPath, "utf8").then((text) => text.trim(), () => "");
+    const report = parseWindowsHelperJobReport(content);
     const busy = /^busy (\d+)$/u.exec(content);
-    if (busy !== null && (helperPid === undefined || busy[1] === String(helperPid))) return "busy";
-    if (busy === null && content.length > 0 && (helperPid === undefined || content === String(helperPid))) return "ready";
-    if (Date.now() >= deadline) return "timeout";
+    if (phase === "job" && report !== null && ours(String(report.pid))) return { kind: "job", ...report, raw: content };
+    if (phase === "ready" && busy !== null && ours(busy[1] as string)) return { kind: "busy" };
+    if (phase === "ready" && /^\d+$/u.test(content) && ours(content)) return { kind: "ready" };
+    if (Date.now() >= deadline) return { kind: "timeout" };
     await new Promise((resolveDelay) => setTimeout(resolveDelay, READY_POLL_MS));
   }
 }
@@ -408,6 +476,7 @@ export async function startWindowsUpdateInstall(
   const id = randomBytes(6).toString("hex");
   const scriptPath = join(request.updatesDir, "install-helper-" + id + ".ps1");
   const readyPath = join(request.updatesDir, "install-helper-" + id + ".ready");
+  const goPath = join(request.updatesDir, "install-helper-" + id + ".go");
   await mkdir(request.updatesDir, { recursive: true });
   // UTF-8 with BOM and CRLF: what Windows PowerShell 5.1 reads without guessing the code page.
   await writeFile(scriptPath, "\uFEFF" + WINDOWS_INSTALL_HELPER_SCRIPT.replaceAll("\n", "\r\n"), "utf8");
@@ -422,6 +491,7 @@ export async function startWindowsUpdateInstall(
     currentExe,
     logPath,
     readyPath,
+    goPath,
     lockPath,
     resultPath,
     waitSeconds: clampWindowsWaitSeconds(request.waitSeconds),
@@ -436,21 +506,40 @@ export async function startWindowsUpdateInstall(
     if (error instanceof UpdateDiagnostic) throw error;
     fail("could not start the update helper: " + (error instanceof Error ? error.message : String(error)));
   }
+  const endHelper = (pid: number | undefined): void => {
+    if (pid === undefined) return;
+    try {
+      deps.killProcess?.(pid);
+    } catch {
+      // Already gone.
+    }
+  };
   try {
-    const answer = await waitForReady(readyPath, helperPid, request.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS);
-    if (answer === "busy") fail(ANOTHER_UPDATE_RUNS);
-    if (answer === "timeout") {
-      if (helperPid !== undefined) {
-        try {
-          deps.killProcess?.(helperPid);
-        } catch {
-          // Already gone.
-        }
-      }
+    // Each step gets the whole ready timeout: the job report includes PowerShell's start and the probe's compile.
+    const timeoutMs = request.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+    const report = await waitForHelper(readyPath, helperPid, Date.now() + timeoutMs, "job");
+    if (report.kind !== "job") {
+      endHelper(helperPid);
+      fail("the update helper did not start (see " + WINDOWS_HELPER_LOG_FILENAME + ")");
+    }
+    // #5892: the helper waits, holding nothing, until GOAT lets it go on; refused, it is ended (it also gives up by
+    // itself), the install lock was never taken and GOAT stays open.
+    const refused = windowsHelperJobVerdict(report.facts);
+    if (refused !== null) {
+      endHelper(helperPid ?? report.pid);
+      // The helper's own report goes with the reason, so a refusal on a real machine says which job refused it.
+      fail("could not start the update helper: " + refused + " (" + report.raw + ")");
+    }
+    await writeFile(goPath, "go " + String(report.pid), "utf8");
+    const answer = await waitForHelper(readyPath, report.pid, Date.now() + timeoutMs, "ready");
+    if (answer.kind === "busy") fail(ANOTHER_UPDATE_RUNS);
+    if (answer.kind !== "ready") {
+      endHelper(helperPid ?? report.pid);
       fail("the update helper did not start (see " + WINDOWS_HELPER_LOG_FILENAME + ")");
     }
   } finally {
     await rm(readyPath, { force: true }).catch(() => undefined);
+    await rm(goPath, { force: true }).catch(() => undefined);
     await rm(scriptPath, { force: true }).catch(() => undefined);
   }
   return { logPath, helperPid };
@@ -460,9 +549,9 @@ export async function startWindowsUpdateInstall(
  * #4764: what the hidden launcher compiles (Add-Type) to start the helper. CreateProcessW with the helper's standard
  * handles on NUL (PROC_THREAD_ATTRIBUTE_HANDLE_LIST: no other handle, Node's pipe included, is inherited),
  * CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP and CREATE_BREAKAWAY_FROM_JOB. A job that refuses breakaway
- * (ERROR_ACCESS_DENIED) gets one start without it. Either way the helper starts suspended, and if it is still in any job
- * (an outer nested job may keep it after a partial breakaway) it is ended and the start fails, so GOAT stays open: the
- * job might be KILL_ON_JOB_CLOSE.
+ * (ERROR_ACCESS_DENIED) gets one start without it. A helper still in a job after that (an enclosing job that refuses
+ * breakaway keeps it, #5892: explorer.exe may run in one) is not ended here: it reports that job and does nothing
+ * until GOAT judged it (windowsHelperJobVerdict, in startWindowsUpdateInstall).
  */
 export const WINDOWS_HELPER_SPAWNER_SOURCE = String.raw`using System;
 using System.ComponentModel;
@@ -499,8 +588,6 @@ public static class Goat2UpdateSpawn {
   [DllImport("kernel32.dll")]
   static extern void DeleteProcThreadAttributeList(IntPtr list);
   [DllImport("kernel32.dll", SetLastError = true)]
-  static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
-  [DllImport("kernel32.dll", SetLastError = true)]
   static extern uint ResumeThread(IntPtr thread);
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool TerminateProcess(IntPtr process, uint code);
@@ -513,7 +600,7 @@ public static class Goat2UpdateSpawn {
   static readonly IntPtr PROC_THREAD_ATTRIBUTE_HANDLE_LIST = (IntPtr)0x20002;
 
   // Starts file with its standard handles on NUL (the only handle it inherits), hidden, in its own process group and
-  // outside every Job Object, so quitting GOAT (or the job it runs in closing) never ends it. Returns its pid.
+  // out of every job that lets it leave, so quitting GOAT (or a job GOAT made closing) does not end it. Returns its pid.
   public static int Start(string file, string arguments, string workingDirectory) {
     SECURITY_ATTRIBUTES sa = new SECURITY_ATTRIBUTES();
     sa.nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
@@ -553,13 +640,8 @@ public static class Goat2UpdateSpawn {
         }
       }
       try {
-        // Breakaway from nested jobs can be partial (an outer job that refuses it keeps the child): whichever start
-        // worked, the helper runs only when it is in no job at all.
-        bool inJob;
-        if (!IsProcessInJob(pi.hProcess, IntPtr.Zero, out inJob) || inJob) {
-          TerminateProcess(pi.hProcess, 1);
-          throw new InvalidOperationException("Windows keeps the update helper in the job GOAT runs in, so it would end with GOAT");
-        }
+        // Started suspended so that a failed resume never leaves a half-started helper. Whether the job Windows left
+        // it in (if any) lets it outlive GOAT is the helper's own report to GOAT, before it does anything.
         if (ResumeThread(pi.hThread) == 0xFFFFFFFF) {
           int error = Marshal.GetLastWin32Error();
           TerminateProcess(pi.hProcess, 1);

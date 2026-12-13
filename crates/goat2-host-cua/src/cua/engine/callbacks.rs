@@ -418,6 +418,7 @@ impl CuaAppEngine {
             activity_tx: self.activity_tx.clone(),
             expiry_task: self.activity_expiry_task.clone(),
             live_frames_signal: self.live_frames_signal.clone(),
+            ax_pid_leases: self.ax_pid_leases.clone(),
         }
     }
 

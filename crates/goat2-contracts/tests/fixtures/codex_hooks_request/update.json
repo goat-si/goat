@@ -1,0 +1,12 @@
+{
+  "op": "update",
+  "instanceId": "codex",
+  "threadId": "thr_1234567890abcdef",
+  "updates": [
+    {
+      "hookId": "codex_hook_0123456789abcdef0123456789abcdef",
+      "trustedHash": "decl123/content456",
+      "enabled": true
+    }
+  ]
+}

@@ -119,6 +119,10 @@ impl CuaAppEngine {
                 let generation = calls.signal.generation();
                 if generation != last_generation { tracker.reset(); last_generation = generation; }
                 let now = tokio::time::Instant::now();
+                activity.ax_pid_leases.reap_expired(now.into_std());
+                let _ = activity.ax_pid_leases.evict_exited_or_reused(
+                    &crate::cua::pid_ownership::SystemProcessInspector,
+                );
                 let (session, lease, expiry) = activity.prune_and_max_expiry(now);
                 if calls.count() > 0 || activity.in_flight_calls.load(std::sync::atomic::Ordering::Acquire) > 0 {
                     tracker.reset();
@@ -225,6 +229,7 @@ impl CuaAppEngine {
                     let confirmed = CuaAppEngine::stop_driver_and_monitor(
                         &active_kill, &dirty, &fenced, Duration::from_secs(5), &mut guard,
                     ).await;
+                    activity.ax_pid_leases.force_release_all();
                     if confirmed && healthy { guard.reconfigure_restart_pending = true; }
                     if !confirmed { stop_handle.mark_unconfirmed_stop_locked(&mut guard); }
                     #[cfg(test)]
@@ -248,6 +253,14 @@ impl CuaAppEngine {
                 let recheck = (pending.load(std::sync::atomic::Ordering::Acquire) > 0)
                     .then(|| tokio::time::Instant::now() + PENDING_APPROVAL_RECHECK);
                 let next = match (next, recheck) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                let ax_deadline = activity
+                    .ax_pid_leases
+                    .next_release_deadline()
+                    .map(tokio::time::Instant::from_std);
+                let next = match (next, ax_deadline) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),
                 };

@@ -1,0 +1,10 @@
+{
+  "settings.control.pill.browserOff": "Navigateur désactivé",
+  "settings.control.pill.browserOn": "Navigateur activé",
+  "settings.control.pill.computerOff": "Ordinateur désactivé",
+  "settings.control.pill.computerOn": "Ordinateur activé",
+  "settings.control.pill.offline": "Hôte hors ligne",
+  "settings.control.subtitle": "Gérez les surfaces d’automatisation bureau, navigateur et téléphone depuis un hub unique.",
+  "settings.control.tabsAria": "Surfaces de contrôle",
+  "settings.control.title": "Contrôle"
+}

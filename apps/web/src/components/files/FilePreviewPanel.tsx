@@ -1210,7 +1210,9 @@ export default function FilePreviewPanel({
   const renderMarkdownPreview = isMarkdown && effectiveMarkdownMode === "preview";
   const renderMarkdown = renderMarkdownWysiwyg || renderMarkdownPreview;
   const renderMermaid = isMermaid && renderMermaidPreferred && revealHandled;
-  const renderBrowserFile = isPdf || (isHtml && renderBrowserFilePreferred && revealHandled);
+  // External host HTML files are never served as unauthenticated asset URLs; show read-only source instead.
+  const renderBrowserFile =
+    isPdf || (isHtml && !isHostFile && renderBrowserFilePreferred && revealHandled);
   // Rendered documents and media reload through their URL; text views re-read the file.
   const refreshOpenFile = () => {
     setFileRefreshRevision((value) => value + 1);
@@ -1224,7 +1226,7 @@ export default function FilePreviewPanel({
       ? ("markdown" as const)
       : tableDelimiter
         ? ("table" as const)
-        : isHtml
+        : isHtml && !isHostFile
           ? ("html" as const)
           : null;
   const canToggleRendered =

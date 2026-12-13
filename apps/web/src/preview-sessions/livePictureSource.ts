@@ -14,6 +14,16 @@ import {
 import type { PreviewSessionFrameEvent } from "@goat2/contracts";
 import type { HostClient } from "../host/client.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
+import { createControlMediaStreamClient } from "./controlMediaStream.ts";
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const parts: string[] = [];
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.byteLength; i += chunk) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + chunk, bytes.byteLength))));
+  }
+  return btoa(parts.join(""));
+}
 
 const MAX_PRIVATE_CARDS = 256;
 /** Remembers cards that received a `private` refusal across stack unmount/remount cycles. */
@@ -140,7 +150,12 @@ export function useLiveDesktopFrame(
   client: HostClient | null,
   target: LivePreviewTarget | null,
   watching: boolean,
-  options: { readonly maxWidth?: number; readonly frameIntervalMs?: number } = {},
+  options: {
+    readonly maxWidth?: number;
+    readonly frameIntervalMs?: number;
+    /** Prefer dedicated zero-`/ws` binary `/ws/control/media` when connected to a local host. */
+    readonly useBinaryMedia?: boolean;
+  } = {},
 ): PreviewFrameEvent | null {
   const [state, setState] = useState(EMPTY_FRAME_STATE);
   const cardId = target?.cardId;
@@ -154,8 +169,9 @@ export function useLiveDesktopFrame(
   const label = target?.target;
   const maxWidth = options.maxWidth ?? PREVIEW_FRAME_MAX_WIDTH;
   const frameIntervalMs = options.frameIntervalMs ?? PREVIEW_FRAME_MIN_INTERVAL_MS;
+  const useBinaryMedia = options.useBinaryMedia === true;
   const key = target
-    ? `${cardId ?? ""}\0${target.threadId}\0${machineNodeId}\0${surface ?? ""}\0${tabId ?? ""}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}`
+    ? `${cardId ?? ""}\0${target.threadId}\0${machineNodeId}\0${surface ?? ""}\0${tabId ?? ""}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}\0${useBinaryMedia ? "bin" : "ws"}`
     : null;
   const subKey = watching && client && threadId && typeof client.subscribePreviewFrames === "function" ? key : null;
 
@@ -163,33 +179,120 @@ export function useLiveDesktopFrame(
   useEffect(() => {
     if (!subKey || !client || !threadId || typeof client.subscribePreviewFrames !== "function") return;
     let active = true;
-    const unsubscribe = client.subscribePreviewFrames(
-      {
-        threadId,
-        ...(machineNodeId ? { machine: { nodeId: machineNodeId, name: machineName } } : {}),
-        ...(surface === "browser" ? { surface } : {}),
-        ...(surface === "browser" && tabId ? { tabId } : {}),
-        ...(bundleId ? { bundleId } : {}),
-        ...(label ? { target: label } : {}),
-        maxWidth,
-        frameIntervalMs,
-      },
-      (event) => {
-        if (!active) return;
-        setState({ client, subKey, event });
-      },
-      () => {
-        if (!active) return;
-        if (cardId) markPreviewCardDisconnected(cardId);
-        setState({ client, subKey, event: null });
-      },
-    );
+    let fallbackUnsubscribe: (() => void) | null = null;
+    const startLegacySubscription = () => {
+      if (!active || fallbackUnsubscribe !== null) return;
+      fallbackUnsubscribe = client.subscribePreviewFrames(
+        {
+          threadId,
+          ...(machineNodeId ? { machine: { nodeId: machineNodeId, name: machineName } } : {}),
+          ...(surface === "browser" ? { surface } : {}),
+          ...(surface === "browser" && tabId ? { tabId } : {}),
+          ...(bundleId ? { bundleId } : {}),
+          ...(label ? { target: label } : {}),
+          maxWidth,
+          frameIntervalMs,
+        },
+        (event) => {
+          if (!active) return;
+          setState({ client, subKey, event });
+        },
+        () => {
+          if (!active) return;
+          if (cardId) markPreviewCardDisconnected(cardId);
+          setState({ client, subKey, event: null });
+        },
+      );
+    };
+
+    const httpBase = useBinaryMedia && !machineNodeId ? hostHttpBase() : null;
+    const token = useBinaryMedia && !machineNodeId ? hostAuthToken() : null;
+    if (
+      httpBase !== null &&
+      token !== null &&
+      typeof WebSocket === "function" &&
+      typeof fetch === "function"
+    ) {
+      let latestViewport: { readonly width: number; readonly height: number } | null = null;
+      const mediaClient = createControlMediaStreamClient(
+        {
+          httpBase,
+          token,
+          surface: surface === "browser" ? "browser" : "desktop",
+          threadId,
+          ...(surface === "browser" && tabId ? { targetId: tabId } : {}),
+          ...(bundleId ? { bundleId } : {}),
+          maxWidth,
+          frameIntervalMs,
+        },
+        {
+          onViewport: (viewportWidth, viewportHeight) => {
+            if (!active) return;
+            latestViewport = { width: viewportWidth, height: viewportHeight };
+          },
+          onFrame: (frame, mimeType) => {
+            if (!active || mimeType !== "image/jpeg") return;
+            setState({
+              client,
+              subKey,
+              event: {
+                type: "frame",
+                seq: frame.seq,
+                width: frame.width,
+                height: frame.height,
+                ...(latestViewport
+                  ? { viewportWidth: latestViewport.width, viewportHeight: latestViewport.height }
+                  : {}),
+                mime: "image/jpeg",
+                data: bytesToBase64(frame.payload),
+                ageMs: frame.timestampDeltaMs,
+              },
+            });
+          },
+          onUnavailable: (reason) => {
+            if (!active) return;
+            latestViewport = null;
+            setState({ client, subKey, event: { type: "unavailable", reason } });
+          },
+          onPrivateWipe: () => {
+            if (!active) return;
+            latestViewport = null;
+            if (cardId) markPreviewCardPrivate(cardId);
+            setState({ client, subKey, event: { type: "unavailable", reason: "private" } });
+          },
+          onDisconnected: () => {
+            if (!active) return;
+            latestViewport = null;
+            if (cardId) markPreviewCardDisconnected(cardId);
+            setState({ client, subKey, event: null });
+          },
+          onRevoked: () => {
+            if (!active) return;
+            latestViewport = null;
+            if (cardId) markPreviewCardDisconnected(cardId);
+            setState({ client, subKey, event: { type: "unavailable", reason: "stopped" } });
+          },
+          onUnauthorized: () => {
+            if (!active) return;
+            startLegacySubscription();
+          },
+        },
+      );
+      return () => {
+        active = false;
+        mediaClient.stop();
+        fallbackUnsubscribe?.();
+        setState((prev) => (prev.client === client && prev.subKey === subKey ? EMPTY_FRAME_STATE : prev));
+      };
+    }
+
+    startLegacySubscription();
     return () => {
       active = false;
-      unsubscribe();
+      fallbackUnsubscribe?.();
       setState((prev) => (prev.client === client && prev.subKey === subKey ? EMPTY_FRAME_STATE : prev));
     };
-  }, [client, subKey, cardId, threadId, machineNodeId, machineName, surface, tabId, bundleId, label, maxWidth, frameIntervalMs]);
+  }, [client, subKey, cardId, threadId, machineNodeId, machineName, surface, tabId, bundleId, label, maxWidth, frameIntervalMs, useBinaryMedia]);
 
   return subKey !== null && state.subKey === subKey && state.client === client ? state.event : null;
 }

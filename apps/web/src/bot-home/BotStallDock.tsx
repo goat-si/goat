@@ -57,6 +57,8 @@ export function currentStalls(
     const row = rows?.find((r) => r.threadId === stall.threadId);
     if (!row || row.state !== "no_progress" || !sameInstant(row.since, stall.lastActivityAt)) continue;
     const card = cards[stall.threadId];
+    // An archived worker's stall is not the person's to look at (#5893).
+    if (card?.archivedAt) continue;
     if (card?.activeRunId && card.activeRunId !== stall.runId) continue;
     out.push({ ...current, title: row.title });
   }

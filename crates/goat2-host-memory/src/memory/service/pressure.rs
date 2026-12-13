@@ -119,11 +119,23 @@ async fn pressure_worker(weak: std::sync::Weak<MemoryService>) {
             }
             match svc.run_pressure_dream_if_due(Utc::now()).await {
                 Ok(PressureDreamOutcome::Skipped("already_running")) => {
-                    // Keep the request and wait for the running dream to finish.
+                    // Keep the request and wake immediately when the running dream or recovery
+                    // clears the slot (with a 2s fallback for tests that toggle `running` directly).
                     svc.pressure_pending.store(true, Ordering::SeqCst);
+                    let mut running_rx = svc.dream.watch_running();
+                    if !svc.dream.is_running() {
+                        continue;
+                    }
                     drop(svc);
                     loop {
-                        tokio::time::sleep(PRESSURE_IDLE_POLL).await;
+                        tokio::select! {
+                            res = running_rx.changed() => {
+                                if res.is_err() {
+                                    return;
+                                }
+                            }
+                            _ = tokio::time::sleep(PRESSURE_IDLE_POLL) => {}
+                        }
                         let Some(svc) = weak.upgrade() else {
                             return;
                         };

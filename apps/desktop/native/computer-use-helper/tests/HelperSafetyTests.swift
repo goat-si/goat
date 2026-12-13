@@ -517,6 +517,48 @@ struct HelperSafetyTests {
         && JSONSerialization.isValidJSONObject(withInputMonitoringTrue)
         && JSONSerialization.isValidJSONObject(withInputMonitoringFalse))
 
+    // G-06: checkDesktopTargetSafe occlusion, excluded window, private browsing & redaction.
+    let targetWin = LiveWindowEntry(
+      windowId: 10, pid: 100, bundleId: "com.apple.Notes", title: "Notes", titleReadable: true,
+      bounds: CGRect(x: 0, y: 0, width: 800, height: 600), layer: 0, zOrder: 1,
+      isOnScreen: true, alpha: 1.0, isHostOwned: false)
+    let peerWin = LiveWindowEntry(
+      windowId: 20, pid: 200, bundleId: "com.example.Bank", title: "Secret Balance $999",
+      titleReadable: true, bounds: CGRect(x: 0, y: 0, width: 300, height: 300), layer: 0, zOrder: 0,
+      isOnScreen: true, alpha: 1.0, isHostOwned: false)
+    let overlayWin = LiveWindowEntry(
+      windowId: 500, pid: 1, bundleId: nil, title: nil, titleReadable: true,
+      bounds: CGRect(x: 0, y: 0, width: 900, height: 700), layer: 25, zOrder: 0,
+      isOnScreen: true, alpha: 1.0, isHostOwned: true)
+    let occ = HelperSafety.checkDesktopTargetSafe(
+      targetPid: 100, targetWindowId: 10, targetBundleId: "com.apple.Notes",
+      liveWindows: [peerWin, targetWin], points: [CGPoint(x: 150, y: 150)])
+    if case .unsafe(let code, _, let redacted) = occ {
+      check(
+        "checkDesktopTargetSafe refuses occluded point and redacts peer title",
+        code == "window_occluded" && redacted?.title == "[REDACTED]" && redacted?.samePid == false)
+    } else {
+      check("checkDesktopTargetSafe refuses occluded point", false)
+    }
+    check(
+      "checkDesktopTargetSafe ignores explicit non-interactive overlay window id",
+      HelperSafety.checkDesktopTargetSafe(
+        targetPid: 100, targetWindowId: 10, targetBundleId: "com.apple.Notes",
+        liveWindows: [overlayWin, targetWin], points: [CGPoint(x: 400, y: 300)],
+        overlayWindowIds: [500]) == .safe)
+    let unreadableBrowser = LiveWindowEntry(
+      windowId: 77, pid: 700, bundleId: "com.apple.Safari", title: nil, titleReadable: false,
+      bounds: CGRect(x: 0, y: 0, width: 800, height: 600), layer: 0, zOrder: 0,
+      isOnScreen: true, alpha: 1.0, isHostOwned: false)
+    if case .unsafe(let code, _, _) = HelperSafety.checkDesktopTargetSafe(
+      targetPid: 700, targetWindowId: 77, targetBundleId: "com.apple.Safari",
+      liveWindows: [unreadableBrowser], points: [CGPoint(x: 100, y: 100)])
+    {
+      check("checkDesktopTargetSafe fails closed on unreadable browser title", code == "window_stack_unverified")
+    } else {
+      check("checkDesktopTargetSafe fails closed on unreadable browser title", false)
+    }
+
     exit(failures == 0 ? 0 : 1)
   }
 }

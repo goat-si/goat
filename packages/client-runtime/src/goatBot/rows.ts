@@ -150,12 +150,20 @@ export interface GoatBotPendingInput {
   readonly requestKey: string | null;
   /** A final rejection cannot be retried with this input's key. */
   readonly rejectionReason?: string;
+  /** Held while the bot could not take it: it sends by itself once the computer can take it again. */
+  readonly waitingForConnection?: true;
 }
 
 export type GoatBotDelivery =
   | { readonly state: "queued" }
   | { readonly state: "sending" }
-  | { readonly state: "failed"; readonly clientKey: string; readonly rejectionReason?: string }
+  | {
+      readonly state: "failed";
+      readonly clientKey: string;
+      readonly rejectionReason?: string;
+      /** Never sent (or retried): it goes by itself once the computer can take it again. */
+      readonly waitingForConnection?: true;
+    }
   | { readonly state: "sent" }
   | { readonly state: "delivered" }
   | { readonly state: "read"; readonly readAt: string };
@@ -850,6 +858,7 @@ export function buildGoatBotTimeline(input: {
                 ...(entry.rejectionReason === undefined
                   ? {}
                   : { rejectionReason: entry.rejectionReason }),
+                ...(entry.waitingForConnection === true ? { waitingForConnection: true as const } : {}),
               }
             : entry.state === "accepted"
               ? { state: "sent" }

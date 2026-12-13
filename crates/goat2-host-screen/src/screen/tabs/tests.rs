@@ -666,8 +666,9 @@ async fn without_an_attached_desktop_tab_calls_say_how_to_attach_and_send_nothin
     assert!(result.possibly_landed_call_ids.is_empty());
 }
 
-/// An unknown answer is possibly landed (never nothingSent), and a desktop refusal is
-/// nothingSent with the desktop's reason.
+/// An unknown answer is possibly landed (never nothingSent) and halts later effecting calls in the
+/// same cell (`not_run`, G-06 3-surface interlock), while a desktop refusal is nothingSent with the
+/// desktop's reason and does not halt the cell.
 #[tokio::test]
 async fn unknown_is_possibly_landed_and_only_a_refusal_is_nothing_sent() {
     let relay = relay();
@@ -683,14 +684,18 @@ async fn unknown_is_possibly_landed_and_only_a_refusal_is_nothing_sent() {
     });
     let s = supervisor(&relay, None);
     let result = cell(&s, "turn", "a", "const t = await screen.openTab({url:'http://localhost:3000'}); const out = []; \
-            for (const step of [() => t.goto('http://x.test'), () => t.back()]) { try { await step() } catch (e) { out.push([e.code, e.nothingSent]) } } return out").await;
+            for (const step of [() => t.back(), () => t.goto('http://x.test'), () => t.back()]) { try { await step() } catch (e) { out.push([e.code, e.nothingSent]) } } return out").await;
     assert_eq!(
         result.frame["value"],
-        json!([["unknown_outcome", false], ["user_in_control", true]]),
+        json!([
+            ["user_in_control", true],
+            ["unknown_outcome", false],
+            ["not_run", true]
+        ]),
         "{}",
         result.frame
     );
-    assert_eq!(result.possibly_landed_call_ids, vec![1, 2]);
+    assert_eq!(result.possibly_landed_call_ids, vec![1, 3]);
 }
 
 /// A tab kept in screen.state from an earlier turn is refused by the host before anything
@@ -5221,6 +5226,18 @@ fn render_element_body_places_state_tokens_before_element_label_for_truncation_s
     assert!(
         rendered_box.starts_with("checkbox [checked, disabled, required] \"A very long label"),
         "state tokens must precede the label so truncation never hides control state; got: {rendered_box}"
+    );
+
+    // Part 4-2 2.7 compact prefix: one fixed order and no repeats, whatever order the source gave.
+    let messy = json!({
+        "role": "checkbox",
+        "name": "Terms",
+        "states": ["focused", "required", "disabled", "checked", "disabled", "busy"],
+        "field": {"required": true}
+    });
+    assert_eq!(
+        super::render_element_body(&messy),
+        "checkbox [checked, disabled, required, focused, busy] \"Terms\""
     );
 }
 

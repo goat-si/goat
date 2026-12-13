@@ -2,8 +2,13 @@
 import type { ProviderCliDiagnosis } from "./ProviderCliDiagnosis.ts";
 import type { SshHostPrepareStage } from "./SshHostPrepareStage.ts";
 import type { SshHostPrepareStatus } from "./SshHostPrepareStatus.ts";
+import type { SshHostServiceMode } from "./SshHostServiceMode.ts";
 
 /**
  * Structured result returned by `ssh_host_prepare` / `ssh.host_prepare`.
  */
-export type SshHostPrepareResult = { host: string, status: SshHostPrepareStatus, stage: SshHostPrepareStage, version?: string, os?: string, arch?: string, serverHealthy: boolean, providersDiagnosed: Array<ProviderCliDiagnosis>, error?: string, };
+export type SshHostPrepareResult = { host: string, status: SshHostPrepareStatus, stage: SshHostPrepareStage, version?: string, os?: string, arch?: string, serverHealthy: boolean, providersDiagnosed: Array<ProviderCliDiagnosis>, error?: string,
+/**
+ * Set when the host runs under the installer's keepalive instead of a platform service (#5900).
+ */
+serviceMode?: SshHostServiceMode, };

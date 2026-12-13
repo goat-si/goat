@@ -1,0 +1,10 @@
+{
+  "settings.control.pill.browserOff": "Browser aus",
+  "settings.control.pill.browserOn": "Browser ein",
+  "settings.control.pill.computerOff": "Computer aus",
+  "settings.control.pill.computerOn": "Computer ein",
+  "settings.control.pill.offline": "Host offline",
+  "settings.control.subtitle": "Verwalten Sie Desktop-, Browser- und Telefon-Automatisierungsflächen zentral.",
+  "settings.control.tabsAria": "Steuerungsflächen",
+  "settings.control.title": "Steuerung"
+}

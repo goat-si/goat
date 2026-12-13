@@ -1,6 +1,9 @@
 import { useState, useSyncExternalStore } from "react";
+import type { MachineRef } from "@goat2/contracts-rs";
+import type { ProviderWireUsage } from "@goat2/contracts-rs";
 import { useProviderEntries, useProviderFeed } from "../providers/context.tsx";
 import type { Selection } from "../providers/ModelChip.tsx";
+import { useFleetUsageFeed } from "../usage/useFleetUsageFeed.ts";
 import { selectUsage } from "./usageSelection.ts";
 
 /** Minimum interval between focus/visibilitychange refreshes so paired alt-tab events coalesce into one render. */
@@ -51,26 +54,55 @@ function createUsageClock() {
   };
 }
 
-/**
- * The selection's usage reading. Its own hook: a hook's result is frozen, so the reading computed from it after the clock
- * below is cached on its inputs (inline, React Compiler could not cache it across the clock's hooks and every render of a
- * thread column built a new reading, which re-rendered its status banners on each streamed delta).
- */
-function useUsageSource(selection: Selection | null) {
-  const entries = useProviderEntries();
-  const entry = entries?.find((item) => item.instanceId === selection?.instanceId);
-  return entry && entry.usage?.providerInstanceId === selection?.instanceId ? entry.usage : undefined;
+interface ScopedUsageSource {
+  readonly source: ProviderWireUsage | undefined;
+  readonly unavailable: boolean;
+  readonly feedStale: boolean;
 }
 
-export function useProviderUsage(selection: Selection | null) {
-  const source = useUsageSource(selection);
-  const feed = useProviderFeed();
+/**
+ * The selection's usage reading, strictly scoped to `(machine, selection.instanceId)`. Its own hook: a hook's result
+ * is frozen, so the reading computed from it after the clock below is cached on its inputs (inline, React Compiler
+ * could not cache it across the clock's hooks and every render of a thread column built a new reading, which
+ * re-rendered its status banners on each streamed delta).
+ */
+function useUsageSource(selection: Selection | null, machine: MachineRef | null): ScopedUsageSource {
+  const entries = useProviderEntries();
+  const localFeed = useProviderFeed();
+  const fleetUsage = useFleetUsageFeed(machine != null);
+
+  if (machine != null) {
+    // Remote Pen 2 peer thread/bot: NEVER read local providerEntries or local feed status.
+    const unavailable = fleetUsage.refusal !== null || fleetUsage.supported === false;
+    const machineRow = fleetUsage.machines.find((row) => row.machine.nodeId === machine.nodeId);
+    const reading =
+      selection && !unavailable
+        ? machineRow?.providers.find((provider) => provider.instanceId === selection.instanceId)
+        : undefined;
+    const source =
+      reading && reading.usage.providerInstanceId === selection?.instanceId ? reading.usage : undefined;
+    const feedStale = !fleetUsage.live || machineRow?.state !== "online";
+    return { source, unavailable, feedStale };
+  }
+
+  const entry = selection ? entries?.find((item) => item.instanceId === selection.instanceId) : undefined;
+  const source =
+    entry && entry.usage?.providerInstanceId === selection?.instanceId ? entry.usage : undefined;
+  return {
+    source,
+    unavailable: localFeed?.status === "refused",
+    feedStale: localFeed?.status !== "live",
+  };
+}
+
+export function useProviderUsage(selection: Selection | null, machine: MachineRef | null = null) {
+  const { source, unavailable, feedStale } = useUsageSource(selection, machine);
   const model = selection?.model ?? "";
   // The reset time does not depend on the clock; only whether it has passed does.
   const resetsAt = selectUsage(source, model, 0).resetsAt;
   const [clock] = useState(createUsageClock);
   const { now } = useSyncExternalStore((onChange) => clock.subscribe(resetsAt, onChange), clock.read, clock.read);
   const result = selectUsage(source, model, now);
-  if (feed?.status === "refused") return { ...result, state: "unavailable" as const };
-  return { ...result, stale: result.stale || feed?.status !== "live" };
+  if (unavailable) return { ...result, state: "unavailable" as const };
+  return { ...result, stale: result.stale || feedStale };
 }

@@ -39,9 +39,11 @@ impl MemoryDreamEngine {
             return Ok(skipped_report(run_id, &ts_str));
         }
         self.cancel_flag.store(false, Ordering::SeqCst);
+        self.running_tx.send_replace(true);
         let _guard = RunningGuard {
             flag: &self.running,
             cancel_flag: &self.cancel_flag,
+            running_tx: &self.running_tx,
             stage_tx: &self.stage_tx,
         };
 

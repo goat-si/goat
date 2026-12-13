@@ -38,6 +38,7 @@ import {
   type SecuritySystemTab,
 } from "./SettingsMode.tsx";
 import { SettingsNav, settingsSection, settingsSectionDisplayLabel, type SettingsNavReturnProps } from "./SettingsNav.tsx";
+import { ControlSettingsHub, controlPathForTab, controlTabForPath } from "./ControlSettingsPage.tsx";
 import type { GeneralSettingsMain as GeneralPage } from "./GeneralSettingsPage.tsx";
 import type { AccountSettingsMain as AccountPage } from "./AccountSettingsPage.tsx";
 import type { AppearanceSettingsMain as AppearancePage } from "./AppearanceSettingsPage.tsx";
@@ -482,6 +483,18 @@ export function SettingsRouteContent({
     case SETTINGS_DEVICES_PATH:
       page = <DevicesSettingsMain onOpenFleetControlCenter={() => navigateSettings(SETTINGS_FLEET_PATH)} />;
       break;
+  }
+
+  const controlHubTab = controlTabForPath(activeSettingsPath);
+  if (controlHubTab !== null) {
+    page = (
+      <ControlSettingsHub
+        activeTab={controlHubTab}
+        onSelectTab={(tab) => navigateSettings(controlPathForTab(tab))}
+      >
+        {page}
+      </ControlSettingsHub>
+    );
   }
 
   return (

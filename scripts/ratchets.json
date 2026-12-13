@@ -142,7 +142,7 @@
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
     },
     "v1-seam-pkg-v1-imports": {
-      "max": 101,
+      "max": 96,
       "description": "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime by name or by a relative path into packages/ (lifted v1 package debt; D-2026-12-10-B freeze)"
     },
     "host-client-lines": {
@@ -202,7 +202,7 @@
       "description": "Production files in packages/client-runtime that are not re-export shims (every statement export ... from another package): Part 13 countdown"
     },
     "deep-relative-package": {
-      "max": 16,
+      "max": 13,
       "description": "Relative import sites in production app and package code whose path lands in another package or app (use the package name): Part 13 countdown"
     },
     "lifted-v1-package-stale-files": {
@@ -216,6 +216,14 @@
     "feature-imports-core-internal": {
       "max": 0,
       "description": "Imports in apps/web/src/slot-features/ beyond a feature's public surfaces (packages, its own folder, src/feature-sdk/, the kit and the shared modules scripts/lib/ratchet-features.ts lists; never src/app/, src/shell/, src/feature-slots/ or another feature), and value imports of app code in src/feature-sdk/ (P15-10)"
+    },
+    "macos-private-spi-symbols": {
+      "max": 0,
+      "description": "Private macOS SPI symbols (SkyLight, CGS/SLS/SLPS, _AXUIElementGetWindow, PrivateFrameworks/*.framework) in production Rust, Swift, ObjC/C and helper build scripts (REJ-06; scripts/lib/ratchet-private-spi.ts)"
+    },
+    "android-expoview-missing-layout": {
+      "max": 0,
+      "description": "Android ExpoView subclasses embedding RecyclerView/WebView/ViewPager2/NestedScrollView without override val shouldUseAndroidLayout = true (or manual onMeasure+onLayout) beyond scripts/android-expoview-layout-allowlist.json (custom subclasses of those views are outside the identifier scan; scripts/lib/ratchet-android-expoview.ts)"
     }
   }
 }

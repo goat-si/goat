@@ -21,6 +21,8 @@ use super::{
 /// begin and end arrive back to back as a no-op; this matches a short human tap.
 pub(super) const PHONE_TAP_DWELL: std::time::Duration = std::time::Duration::from_millis(80);
 
+#[path = "phone_engine_batch.rs"]
+mod batch;
 #[path = "phone_engine_collab.rs"]
 mod collab;
 #[path = "phone_engine_handlers.rs"]
@@ -387,6 +389,11 @@ impl PhoneEngine for Goat2PhoneEngine {
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.handle_wait_auth(&ctx, binding, &args).await
+            }
+            PhoneMethod::PhoneBatch => {
+                self.require_readiness(&ctx.thread).await?;
+                let binding = self.require_binding(&ctx)?;
+                self.handle_batch(&ctx, binding, &args).await
             }
             PhoneMethod::PhoneEmergencyStop => {
                 let stop_all = match args.get("all") {

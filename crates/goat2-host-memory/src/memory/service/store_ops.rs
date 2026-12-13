@@ -507,6 +507,20 @@ impl MemoryService {
         Ok(res)
     }
 
+    /// Computes the maximum safe idle sleep for the background compaction loop without delaying
+    /// a pending forget WAL purge, an inbox TTL expiration, or the hourly idle sync GC sweep.
+    pub(super) async fn compaction_cap_duration(&self, base: Duration) -> Duration {
+        let now = now_unix_ms();
+        let base_ms = u64::try_from(base.as_millis()).unwrap_or(60_000);
+        match self
+            .run_blocking(move |s| Ok(s.next_compaction_cap_ms(now, base_ms)))
+            .await
+        {
+            Ok(ms) => Duration::from_millis(ms),
+            Err(_) => base,
+        }
+    }
+
     pub async fn rebuild_index(&self) -> Result<MemoryRebuildIndexResult, MemoryError> {
         self.rebuild_fts_and_vectors().await.map(|(fts, _)| fts)
     }

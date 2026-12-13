@@ -1387,7 +1387,7 @@ fn persist_tickets_atomic(
 }
 
 /// Identity of one regular file: device, inode, length, modification and change times, and a
-/// SHA-256 of its contents. Rewriting, touching or replacing the file changes it.
+/// BLAKE3 digest of its contents. Rewriting, touching or replacing the file changes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // discipline-allow: suppression-reason off Unix no identity is ever built (nothing is removable there)
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -1405,15 +1405,14 @@ struct FileIdentity {
 #[cfg(unix)]
 const MAX_HASHED_LOG_BYTES: u64 = 64 * 1024 * 1024;
 
-/// SHA-256 of exactly `len` bytes read from `reader`; None on a read error or another length.
+/// BLAKE3 digest of exactly `len` bytes streamed from `reader`; None on error, cap overflow, or length drift.
 #[cfg(unix)]
-fn content_hash(mut reader: impl std::io::Read, len: u64) -> Option<[u8; 32]> {
+fn content_hash(reader: impl std::io::Read, len: u64) -> Option<[u8; 32]> {
     if len > MAX_HASHED_LOG_BYTES {
         return None;
     }
-    let mut buf = Vec::new();
-    reader.read_to_end(&mut buf).ok()?;
-    (buf.len() as u64 == len).then(|| crate::content_hash::hash_bytes(&buf))
+    let (digest, read_len) = crate::content_hash::hash_reader_bounded(reader, len).ok()?;
+    (read_len == len).then_some(digest)
 }
 
 impl FileIdentity {

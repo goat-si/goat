@@ -21,6 +21,7 @@ pub mod phone_pairing;
 pub mod problem_report_zip_http;
 pub mod provider_oauth_relay;
 pub mod remote_mcp_http;
+pub mod support_share_http;
 pub mod ws;
 pub mod ws_remote;
 pub use ws_remote::WsRemoteDispatch;
@@ -67,11 +68,27 @@ pub fn auth_routing_router(
     ))
     .merge(bot_avatar_http::router(
         host.0.clone(),
+        auth.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(ws::control_media::router(
+        host.0.clone(),
+        auth.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(ws::control_proofs::router(
         auth.0,
         auth.1.clone(),
         auth.2.clone(),
     ))
     .merge(problem_report_zip_http::router(
+        host.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(support_share_http::router(
         host.0.clone(),
         auth.1.clone(),
         auth.2.clone(),

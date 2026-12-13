@@ -24,6 +24,7 @@
   "fleet.add.hostLabel": "SSH host or alias",
   "fleet.add.hostPlaceholder": "Search hosts or type jun@devbox",
   "fleet.add.joined": "{name} joined your fleet.",
+  "fleet.add.keepaliveNotice": "This machine has no systemd user service, so a GOAT keepalive keeps its host running. It won't start again after a reboot; add the machine again then.",
   "fleet.add.keysOnly": "GOAT signs in with your SSH keys or ssh-agent only.",
   "fleet.add.lanLease": "While this window is open, a new machine on this network can join this one with a code.",
   "fleet.add.lanLeaseRelayOnly": "While this window is open, another computer can join through Pen 2 relay or an invite code.",

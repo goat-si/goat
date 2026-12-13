@@ -1,13 +1,25 @@
 //! Report-only count of simulator and emulator bytes unused for more than 30 days.
 //! This module never deletes a file and never runs a developer-tool shim.
+//!
+//! Safety & bounds:
+//! - Skips symlinks at top level and at every recursive step (`symlink_metadata`).
+//! - Bounds recursive folder scans by depth, entry count, and wall-clock deadline.
+//! - Caps `device.plist` reads at 64 KiB (with `O_NOFOLLOW` on Unix) and checks CoreSimulator's
+//!   `<key>state</key><integer>3</integer>` booted state in addition to lock files.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
 pub const DEVICE_UNUSED_AFTER: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const MAX_AUDIT_DEPTH: usize = 8;
+const MAX_AUDIT_ENTRIES: usize = 20_000;
+const MAX_AUDIT_TIME: Duration = Duration::from_secs(2);
+const MAX_PLIST_BYTES: u64 = 64 * 1024;
+const CORESIM_STATE_BOOTED: i64 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +40,7 @@ pub enum DeviceVerdict {
     Unknown,
 }
 
+#[derive(Debug, Clone)]
 pub struct SimRow {
     pub name: String,
     pub shutdown: bool,
@@ -35,6 +48,13 @@ pub struct SimRow {
     pub bytes: u64,
 }
 
+#[derive(Debug, Clone)]
+pub struct SimEntry {
+    pub udid: String,
+    pub row: SimRow,
+}
+
+#[derive(Debug, Clone)]
 pub struct AvdRow {
     pub name: String,
     pub locked: bool,
@@ -43,6 +63,14 @@ pub struct AvdRow {
 }
 
 pub fn classify_simulator(row: &SimRow, now: SystemTime) -> DeviceVerdict {
+    classify_simulator_with_days(row, now, 30)
+}
+
+pub fn classify_simulator_with_days(
+    row: &SimRow,
+    now: SystemTime,
+    unused_after_days: u32,
+) -> DeviceVerdict {
     if row.name.starts_with("GOAT Dev") {
         return DeviceVerdict::Protected;
     }
@@ -52,13 +80,22 @@ pub fn classify_simulator(row: &SimRow, now: SystemTime) -> DeviceVerdict {
     let Some(at) = row.last_booted_at else {
         return DeviceVerdict::Unknown;
     };
+    let cutoff = Duration::from_secs(u64::from(unused_after_days.max(1)) * 24 * 60 * 60);
     match now.duration_since(at) {
-        Ok(age) if age > DEVICE_UNUSED_AFTER => DeviceVerdict::Reclaimable { bytes: row.bytes },
+        Ok(age) if age > cutoff => DeviceVerdict::Reclaimable { bytes: row.bytes },
         _ => DeviceVerdict::Fresh,
     }
 }
 
 pub fn classify_avd(row: &AvdRow, now: SystemTime) -> DeviceVerdict {
+    classify_avd_with_days(row, now, 30)
+}
+
+pub fn classify_avd_with_days(
+    row: &AvdRow,
+    now: SystemTime,
+    unused_after_days: u32,
+) -> DeviceVerdict {
     if row.name == "goat-dev" {
         return DeviceVerdict::Protected;
     }
@@ -68,8 +105,9 @@ pub fn classify_avd(row: &AvdRow, now: SystemTime) -> DeviceVerdict {
     let Some(at) = row.newest else {
         return DeviceVerdict::Unknown;
     };
+    let cutoff = Duration::from_secs(u64::from(unused_after_days.max(1)) * 24 * 60 * 60);
     match now.duration_since(at) {
-        Ok(age) if age > DEVICE_UNUSED_AFTER => DeviceVerdict::Reclaimable { bytes: row.bytes },
+        Ok(age) if age > cutoff => DeviceVerdict::Reclaimable { bytes: row.bytes },
         _ => DeviceVerdict::Fresh,
     }
 }
@@ -107,7 +145,7 @@ fn fold(report: &mut DeviceStorageAudit, simulator: bool, verdict: DeviceVerdict
 }
 
 /// Reads an AVD root (`*.avd` folders). A `*.lock` entry marks the folder in use.
-/// The newest file time is the last use. Missing roots yield an empty list.
+/// The newest file time is the last use. Missing roots yield an empty list. Symlinks are skipped.
 pub fn read_avds(root: &Path) -> Vec<AvdRow> {
     let mut rows = Vec::new();
     let Ok(entries) = fs::read_dir(root) else {
@@ -115,6 +153,12 @@ pub fn read_avds(root: &Path) -> Vec<AvdRow> {
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
         if path.extension().and_then(|ext| ext.to_str()) != Some("avd") {
             continue;
         }
@@ -123,45 +167,88 @@ pub fn read_avds(root: &Path) -> Vec<AvdRow> {
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_owned();
-        let (bytes, newest, locked) = folder_facts(&path);
+        let facts = folder_facts(&path);
         rows.push(AvdRow {
             name,
-            locked,
-            newest,
-            bytes,
+            locked: facts.locked,
+            newest: facts.newest,
+            bytes: facts.bytes,
         });
     }
     rows
 }
 
-/// Reads one subdirectory per simulator under a CoreSimulator Devices directory.
-/// The name comes from device.plist when present. Last use is the newest file time.
-/// A lock file marks the simulator in use. A missing directory yields an empty list.
-/// This never starts a developer-tool process.
-pub fn read_simulators(root: &Path) -> Vec<SimRow> {
+/// Reads one subdirectory per simulator under a CoreSimulator Devices directory, including its
+/// directory name (`udid`). Never follows symlinks and never starts a developer-tool process.
+pub fn read_simulator_entries(root: &Path) -> Vec<SimEntry> {
     let mut rows = Vec::new();
     let Ok(entries) = fs::read_dir(root) else {
         return rows;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
             continue;
         }
-        let (bytes, newest, locked) = folder_facts(&path);
-        let name = plist_name(&path.join("device.plist")).unwrap_or_default();
-        rows.push(SimRow {
-            name,
-            shutdown: !locked,
-            last_booted_at: newest,
-            bytes,
+        let udid = entry.file_name().to_string_lossy().into_owned();
+        let facts = folder_facts(&path);
+        let plist_text = read_plist_bounded(&path.join("device.plist"));
+        let name = plist_text
+            .as_deref()
+            .and_then(plist_name_from_str)
+            .unwrap_or_default();
+        let booted = plist_text
+            .as_deref()
+            .and_then(plist_state_from_str)
+            .is_some_and(|st| st == CORESIM_STATE_BOOTED);
+        rows.push(SimEntry {
+            udid,
+            row: SimRow {
+                name,
+                shutdown: !facts.locked && !booted,
+                last_booted_at: facts.newest,
+                bytes: facts.bytes,
+            },
         });
     }
     rows
 }
 
-fn plist_name(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
+/// Reads one subdirectory per simulator under a CoreSimulator Devices directory.
+/// The name and booted state come from `device.plist` when present. Last use is the newest file
+/// time. A lock file or booted state marks the simulator in use. Never follows symlinks.
+pub fn read_simulators(root: &Path) -> Vec<SimRow> {
+    read_simulator_entries(root)
+        .into_iter()
+        .map(|entry| entry.row)
+        .collect()
+}
+
+fn read_plist_bounded(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_PLIST_BYTES {
+        return None;
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_PLIST_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_PLIST_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+fn plist_name_from_str(text: &str) -> Option<String> {
     let key = text.find("<key>name</key>")?;
     let rest = &text[key..];
     let start = rest.find("<string>")? + "<string>".len();
@@ -169,29 +256,117 @@ fn plist_name(path: &Path) -> Option<String> {
     Some(rest[start..end].trim().to_owned())
 }
 
-fn folder_facts(path: &Path) -> (u64, Option<SystemTime>, bool) {
+fn plist_state_from_str(text: &str) -> Option<i64> {
+    let key = text.find("<key>state</key>")?;
+    let rest = &text[key..];
+    let start = rest.find("<integer>")? + "<integer>".len();
+    let end = rest[start..].find("</integer>")? + start;
+    rest[start..end].trim().parse::<i64>().ok()
+}
+
+/// Outcome of a bounded, symlink-skipping recursive walk.
+/// `truncated == true` means depth, entry count, or deadline was hit, so callers making deletion
+/// decisions MUST fail closed and treat the folder as active/unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FolderFacts {
+    pub bytes: u64,
+    pub newest: Option<SystemTime>,
+    pub locked: bool,
+    pub truncated: bool,
+}
+
+fn newest_stamp(meta: &fs::Metadata, include_ctime: bool) -> Option<SystemTime> {
+    let mut best = meta.modified().ok();
+    #[cfg(unix)]
+    if include_ctime {
+        use std::os::unix::fs::MetadataExt;
+        if meta.ctime() > 0 {
+            let ct = SystemTime::UNIX_EPOCH + Duration::from_secs(meta.ctime() as u64);
+            best = Some(best.map_or(ct, |cur| cur.max(ct)));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = include_ctime;
+    best
+}
+
+pub(crate) fn folder_facts(root: &Path) -> FolderFacts {
+    folder_facts_with_limits(
+        root,
+        MAX_AUDIT_DEPTH,
+        MAX_AUDIT_ENTRIES,
+        Instant::now() + MAX_AUDIT_TIME,
+        false,
+    )
+}
+
+pub(crate) fn folder_facts_with_limits(
+    root: &Path,
+    max_depth: usize,
+    max_entries: usize,
+    deadline: Instant,
+    include_dir_and_ctime: bool,
+) -> FolderFacts {
     let mut bytes = 0u64;
-    let mut newest = None;
-    let mut locked = false;
-    let Ok(entries) = fs::read_dir(path) else {
-        return (0, None, false);
+    let mut newest: Option<SystemTime> = if include_dir_and_ctime {
+        fs::symlink_metadata(root)
+            .ok()
+            .and_then(|m| newest_stamp(&m, true))
+    } else {
+        None
     };
-    for entry in entries.flatten() {
-        let child = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&child) else {
+    let mut locked = false;
+    let mut truncated = false;
+    let mut visited = 0usize;
+
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if visited >= max_entries || Instant::now() >= deadline {
+            truncated = true;
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
-        if child.extension().and_then(|ext| ext.to_str()) == Some("lock") {
-            locked = true;
-        }
-        if meta.is_file() {
-            bytes = bytes.saturating_add(meta.len());
-            if let Ok(modified) = meta.modified() {
-                newest = Some(newest.map_or(modified, |cur: SystemTime| cur.max(modified)));
+        for entry in entries.flatten() {
+            if visited >= max_entries || Instant::now() >= deadline {
+                truncated = true;
+                break;
+            }
+            visited += 1;
+            let child = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&child) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if child.extension().and_then(|ext| ext.to_str()) == Some("lock") {
+                locked = true;
+            }
+            if meta.is_file() {
+                bytes = bytes.saturating_add(meta.len());
+                if let Some(stamp) = newest_stamp(&meta, include_dir_and_ctime) {
+                    newest = Some(newest.map_or(stamp, |cur| cur.max(stamp)));
+                }
+            } else if meta.is_dir() {
+                if include_dir_and_ctime && let Some(stamp) = newest_stamp(&meta, true) {
+                    newest = Some(newest.map_or(stamp, |cur| cur.max(stamp)));
+                }
+                if depth < max_depth {
+                    stack.push((child, depth + 1));
+                } else {
+                    truncated = true;
+                }
             }
         }
     }
-    (bytes, newest, locked)
+    FolderFacts {
+        bytes,
+        newest,
+        locked,
+        truncated,
+    }
 }
 
 /// Confirms a scan does not remove anything under `root`.
@@ -308,23 +483,56 @@ mod tests {
     }
 
     #[test]
-    fn simulator_folder_uses_the_plist_name_and_is_not_deleted() {
+    fn simulator_folder_uses_plist_name_booted_state_recursive_bytes_and_skips_symlinks() {
         let dir = tempfile::tempdir().unwrap();
-        let device = dir.path().join("UDID");
-        fs::create_dir(&device).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.bin"), vec![1u8; 5000]).unwrap();
+
+        let device = dir.path().join("UDID-1");
+        fs::create_dir_all(device.join("data").join("Library")).unwrap();
         let plist = device.join("device.plist");
-        fs::write(&plist, "<key>name</key><string>GOAT Dev iPhone</string>").unwrap();
-        fs::write(device.join("data"), b"abc").unwrap();
+        fs::write(
+            &plist,
+            "<key>name</key><string>Old Phone</string><key>state</key><integer>1</integer>",
+        )
+        .unwrap();
+        let nested = device.join("data").join("Library").join("payload.bin");
+        fs::write(&nested, vec![0u8; 128]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), device.join("data").join("escape")).unwrap();
+
+        let booted_dev = dir.path().join("UDID-BOOTED");
+        fs::create_dir_all(&booted_dev).unwrap();
+        fs::write(
+            booted_dev.join("device.plist"),
+            "<key>name</key><string>Booted Sim</string><key>state</key><integer>3</integer>",
+        )
+        .unwrap();
+
         let old = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
         filetime_set(&plist, old).unwrap();
-        filetime_set(&device.join("data"), old).unwrap();
+        filetime_set(&nested, old).unwrap();
+        filetime_set(&booted_dev.join("device.plist"), old).unwrap();
+
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(40 * 24 * 60 * 60);
-        let rows = read_simulators(dir.path());
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].name, "GOAT Dev iPhone");
+        let entries = read_simulator_entries(dir.path());
+        assert_eq!(entries.len(), 2);
+
+        let old_sim = entries.iter().find(|e| e.udid == "UDID-1").unwrap();
+        assert_eq!(old_sim.row.name, "Old Phone");
+        assert!(old_sim.row.shutdown);
+        // Includes nested 128-byte file + plist, NOT the 5000-byte symlinked outside file.
+        assert!(old_sim.row.bytes >= 128 && old_sim.row.bytes < 1000);
+
+        let booted_sim = entries.iter().find(|e| e.udid == "UDID-BOOTED").unwrap();
+        assert!(
+            !booted_sim.row.shutdown,
+            "CoreSimulator state=3 must be treated as booted"
+        );
+
+        let rows: Vec<SimRow> = entries.into_iter().map(|e| e.row).collect();
         let report = audit(&rows, &[], now);
-        assert_eq!(report.protected, 1);
-        assert_eq!(report.reclaimable_bytes, 0);
+        assert_eq!(report.simulators_unused, 1);
         assert!(plist.exists());
     }
 }

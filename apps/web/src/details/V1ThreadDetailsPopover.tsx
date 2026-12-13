@@ -8,9 +8,8 @@ import { StageModeRail, StageModeSurface } from "../preview-sessions/stageModeSu
 // ThreadDetailsCard.tsx @7514fe58d14. The header toggle and canvas card share v1's handle, anchor,
 // presentation and rightPanelStore visibility; the lifted card owns layout, density and motion.
 import { createContext, useContext, useRef, useState, type ReactNode, type RefObject } from "react";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
-import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
-import { providerUsageToV1Limits } from "@goat2/usage-model";
+import { EnvironmentId, ProjectId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
+import type { ThreadCard } from "@goat2/contracts-rs";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { BranchToolbar } from "../components/BranchToolbar";
@@ -20,15 +19,15 @@ import ProjectScriptsControl from "../components/ProjectScriptsControl";
 import type { ProjectScriptActionResult } from "../projectScriptEditorModel";
 import { ChatCanvas } from "../components/chat/ChatCanvas";
 import { ThreadDetailsCard } from "../components/chat/ThreadDetailsCard";
-import { remainingPercent } from "./remainingPercent.ts";
-import { resolveThreadDetailsLimits } from "../components/chat/ThreadDetailsUsage.logic";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { ThreadDetailsSection } from "../components/chat/ThreadDetailsSection";
 import { THREAD_DETAILS_PANEL_LOCKED_ROW_CLASS } from "../components/chat/threadDetailsPanelStyles";
 import { OpenInPicker } from "../components/chat/OpenInPicker";
 import { FolderIcon, GitBranchIcon, SquareMenuIcon } from "../components/solar";
 import { ComputerUseHistorySection } from "../components/chat/ComputerUseHistorySection";
-import { shortQuotaWindowLabel, ThreadDetailsTelemetryStrip, type QuotaWindowMetric } from "../components/chat/ThreadDetailsTelemetry";
+import { ThreadDetailsTelemetryStrip } from "../components/chat/ThreadDetailsTelemetry";
+import { resolveThreadDetailsQuota } from "./threadDetailsQuota.ts";
+import { useFleetUsageFeed } from "../usage/useFleetUsageFeed.ts";
 import { ThreadAutomationsPanel } from "../components/chat/ThreadAutomationsPanel";
 import { PopoverCreateHandle, PopoverTrigger } from "../components/ui/popover";
 import { Toggle } from "../components/ui/toggle";
@@ -50,7 +49,6 @@ import { GOAT2_SCRATCH_PROJECT_ID, listedProjects, useNewThreadDraft } from "../
 import type { GitStatusSnapshot } from "../forge/V1GitActionsControl";
 import { V1ThreadPrChip } from "../forge/V1ThreadPrChip";
 import { GOAT2_SCRIPTS_UNAVAILABLE } from "../NewThreadCanvas";
-import { tryToServerProvider } from "../providerPort";
 import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { ThreadProjectScriptsControl } from "../terminal/ThreadProjectScriptsControl";
 import { ComputerUseAppsSection } from "./ComputerUseAppsSection";
@@ -61,7 +59,6 @@ import { useNavigate } from "../npm-shims/tanstack-react-router";
 
 const noop = () => {};
 const refused = async (): Promise<ProjectScriptActionResult> => AsyncResult.failure(Cause.fail(new Error(GOAT2_SCRIPTS_UNAVAILABLE)));
-const EMPTY_USAGE_SOURCES: import("@goat2/contracts").UsageLimitSourceSnapshots = [];
 
 interface StartedThreadDetailsContextValue {
   readonly anchor: RefObject<Element | null>;
@@ -145,45 +142,12 @@ export function projectOfFolder<Project extends { readonly id: string; readonly 
 function StartedThreadTelemetryActive({ card, showMachineLoad }: { readonly card: ThreadCard; readonly showMachineLoad: boolean }) {
   const entries = useProviderEntries();
   const feed = useProviderFeed();
+  const fleetUsage = useFleetUsageFeed(card.machine != null);
   const now = Date.parse(`${useNowMinute()}:00Z`);
-  let quotaWindows: readonly QuotaWindowMetric[] = [];
-  if (feed?.status === "live" && entries !== null) {
-    const providers = entries.flatMap((entry: ServerProviderEntry) => {
-      const provider = tryToServerProvider(entry);
-      if (provider === null) return [];
-      const usageLimits = entry.usage?.status === "stale" || entry.usage?.status === "unavailable"
-        ? null
-        : providerUsageToV1Limits(entry);
-      return [usageLimits === null ? provider : { ...provider, usageLimits }];
-    });
-    const resolved = resolveThreadDetailsLimits(
-      ProviderInstanceId.make(card.engine.providerInstanceId),
-      card.engine.modelSelection.model,
-      providers,
-      EMPTY_USAGE_SOURCES,
-      now,
-    );
-    if (resolved) {
-      quotaWindows =
-        resolved.kind === "pool"
-          ? resolved.windows.map((window) => ({
-              id: window.id,
-              label: window.label,
-              shortLabel: shortQuotaWindowLabel(window.label),
-              remaining: window.remainingPercent,
-              resetsAt: window.resets[0]?.member.window.resetsAt ?? null,
-            }))
-          : resolved.limits.windows.map((window) => ({
-              id: window.id,
-              label: window.label,
-              shortLabel: shortQuotaWindowLabel(window.label),
-              remaining: remainingPercent(window),
-              resetsAt: window.resetsAt ?? null,
-            }));
-    }
-  }
+  const quota = resolveThreadDetailsQuota({ card, entries, feed, fleetUsage, now });
   return <ThreadDetailsTelemetryStrip
-    quotaWindows={quotaWindows}
+    quotaWindows={quota.windows}
+    quotaAccountLabel={quota.accountLabel}
     machineNodeId={card.machine?.nodeId ?? null}
     showMachineLoad={showMachineLoad}
     now={now}

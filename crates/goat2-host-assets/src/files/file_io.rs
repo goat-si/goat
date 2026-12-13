@@ -616,6 +616,9 @@ fn resolve_read_target(
     // subject to SensitivePathPolicy and thread-scoped HostStatePolicy.
     // A network/device path still has to sit inside the workspace (Windows signs in to its host).
     if host_path.is_absolute() {
+        if requested.chars().any(char::is_control) {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
+        }
         let ws_root = paths::normalize_root(cwd).ok();
         let ws_real_root = ws_root.as_deref().and_then(|r| fs::canonicalize(r).ok());
         let mut allowed_network_root: Option<PathBuf> = None;
@@ -649,6 +652,9 @@ fn resolve_read_target(
             CandidateHit::Sensitive => return Err(FileFailure::SensitivePathBlocked),
             CandidateHit::Internal => return Err(FileFailure::WorkspacePathOutsideRoot),
             CandidateHit::None => {}
+        }
+        if paths::has_raw_parent_dir_segment(requested) {
+            return Err(FileFailure::WorkspacePathOutsideRoot);
         }
         return match fs::canonicalize(&host_path) {
             Ok(real) => {

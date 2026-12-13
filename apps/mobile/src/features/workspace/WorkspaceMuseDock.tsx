@@ -6,8 +6,11 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { Keyboard, Platform, Pressable, View } from "react-native";
+import { startTransition, use, useLayoutEffect, useMemo, useOptimistic, useState } from "react";
+import { I18nManager, Keyboard, Platform, Pressable, View } from "react-native";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { useKeyboardState } from "react-native-keyboard-controller";
+import Animated, { useAnimatedStyle, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";
 import { withUniwind } from "uniwind";
@@ -16,6 +19,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useSafeGT } from "../../i18n/safeGT";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { decisionInbox } from "../../state/threads";
 import { useMobilePreviewDemoState } from "../showcase/mobilePreviewDemo";
 import { NAVIGATION_TAB_ORDER, type NavigationTab } from "./navigation-tab-order";
@@ -23,6 +27,18 @@ import { WORKSPACE_TAB_LABELS } from "./navigation-tabs";
 import { localizedWorkspaceTabLabel } from "./workspace-tab-labels";
 import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
+import {
+  dockIndicator,
+  dockSlotAt,
+  dockTouchDown,
+  dockTouchUp,
+  pressDockIndicator,
+  syncDockIndicator,
+} from "./workspace-dock-indicator";
+
+const RTL = I18nManager.isRTL;
+/** The tab row's last measured size: a dock mounting in another native slot starts with the pill drawn at once. */
+let lastRow = { width: 0, height: 0 };
 
 const ThemedPath = withUniwind(Path);
 
@@ -66,6 +82,60 @@ export function WorkspaceMuseDock(props: {
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const inboxSummary = useAtomValue(decisionInbox.summaryAtom);
   const demo = useMobilePreviewDemoState();
+  const reduceMotion = useReducedMotion();
+  // iOS keeps a dock in every retained native tab slot; only the visible slot's dock drives the shared pill (Android
+  // has one dock and no slot context).
+  const drivesPill = use(NativeWorkspaceTabActivityContext)?.active ?? true;
+  const committedTab = workspace && !workspace.settingsOpen ? workspace.state.selectedTab : null;
+  // The tab the dock shows: the tapped one from the press until the switch commits (or is dropped).
+  const [shownTab, showTab] = useOptimistic<NavigationTab | null>(committedTab);
+  const [row, setRow] = useState(() => lastRow);
+  const rowWidth = row.width;
+  const indicator = dockIndicator();
+  const position = indicator.position;
+  const slotWidth = rowWidth / NAVIGATION_TAB_ORDER.length;
+  const pillStyle = useAnimatedStyle(() => ({
+    width: slotWidth,
+    transform: [{ translateX: position.value * slotWidth * (RTL ? -1 : 1) }],
+  }));
+  // UI-thread tap path: a tap that lifts on the tab it went down on moves the pill on touch-up, even while the JS
+  // thread is busy. The gesture never activates, so it cancels nothing; the Pressable still selects the tab (and
+  // serves accessibility) on the JS thread.
+  const pillTouch = useMemo(() => {
+    const tabCount = NAVIGATION_TAB_ORDER.length;
+    const { width, height } = row;
+    const animate = !reduceMotion;
+    return Gesture.Manual()
+      .enabled(drivesPill)
+      .onTouchesDown((event) => {
+        "worklet";
+        const touch = event.changedTouches[0];
+        const inRow = touch !== undefined && touch.y >= 0 && touch.y <= height;
+        // Only the first finger starts a tap; a second finger would otherwise replace it.
+        if (touch === undefined || event.allTouches.length > 1) return;
+        dockTouchDown(indicator, touch.id, inRow ? dockSlotAt(touch.x, width, tabCount, RTL) : -1);
+      })
+      .onTouchesUp((event, manager) => {
+        "worklet";
+        const touch = event.changedTouches[0];
+        const inRow = touch !== undefined && touch.y >= 0 && touch.y <= height;
+        if (touch !== undefined) {
+          dockTouchUp(indicator, touch.id, inRow ? dockSlotAt(touch.x, width, tabCount, RTL) : -1, animate);
+        }
+        manager.fail();
+      })
+      .onTouchesCancelled(() => {
+        "worklet";
+        // A system gesture or a call took the touch: no tap.
+        dockTouchDown(indicator, -1, -1);
+      });
+  }, [row, reduceMotion, drivesPill, indicator]);
+  const committedIndex = committedTab === null ? -1 : NAVIGATION_TAB_ORDER.indexOf(committedTab);
+  // oxlint-disable-next-line goat/react-effect-budget -- moves the shared UI-thread pill when the tab changes without a dock tap (deep link, Back, another bar)
+  useLayoutEffect(() => {
+    if (!drivesPill || shownTab !== committedTab) return;
+    syncDockIndicator(committedIndex, { animate: !reduceMotion });
+  }, [drivesPill, shownTab, committedTab, committedIndex, workspace, reduceMotion]);
 
   if (!workspace || keyboardVisible) return null;
 
@@ -98,12 +168,26 @@ export function WorkspaceMuseDock(props: {
   };
 
   const handleSelectTab = (tab: NavigationTab) => {
-    if (!settingsOpen && tab === selectedTab) return;
+    // Every press is counted, a re-tap included, so the UI-thread and JS tap counts stay aligned.
+    pressDockIndicator(NAVIGATION_TAB_ORDER.indexOf(tab), { animate: !reduceMotion });
+    // Compare with the shown tab: going back to the committed tab while a switch is pending is a real tap.
+    if (tab === shownTab) return;
     if (Platform.OS === "ios") {
       void Haptics.selectionAsync().catch(() => {});
     }
     Keyboard.dismiss();
-    selectTab(tab);
+    // Leaving Settings also closes its route in the navigation store, which React always renders at once; selecting
+    // the tab in the same render keeps the two in one commit.
+    if (settingsOpen) {
+      selectTab(tab);
+      return;
+    }
+    // The switch renders as a transition: the dock paints the tapped tab first, and a later tap interrupts
+    // a switch that is still rendering instead of waiting behind it.
+    startTransition(() => {
+      showTab(tab);
+      selectTab(tab);
+    });
   };
 
   const bottomPadding = Math.max(insets.bottom, 12);
@@ -145,72 +229,91 @@ export function WorkspaceMuseDock(props: {
               </View>
             ) : null}
 
-            <View
-              className="flex-row items-center"
-              accessibilityRole={Platform.OS === "ios" ? "tabbar" : "tablist"}
-            >
-              {NAVIGATION_TAB_ORDER.map((tab) => {
-                const selected = !settingsOpen && selectedTab === tab;
-                const showAttentionDot = tab === "inbox" && needsYouCount > 0;
-                const tabLabel = localizedWorkspaceTabLabel(tab, gt) || WORKSPACE_TAB_LABELS[tab];
-                return (
-                  <Pressable
-                    key={tab}
-                    testID={`muse-tab-${tab}`}
-                    accessibilityRole={Platform.OS === "ios" ? "button" : "tab"}
-                    accessibilityLabel={
-                      showAttentionDot
-                        ? gt("{label}, {count} waiting", {
-                            label: tabLabel,
-                            count: needsYouCount,
-                          })
-                        : tabLabel
-                    }
-                    accessibilityState={{ selected }}
-                    onPress={() => handleSelectTab(tab)}
-                    className={
-                      selected
-                        ? "min-h-[48px] flex-1 items-center justify-center gap-0.5 rounded-full bg-thread-selected py-1"
-                        : "min-h-[48px] flex-1 items-center justify-center gap-0.5 rounded-full py-1"
-                    }
-                  >
-                    <View className="relative items-center justify-center">
-                      {tab === "bots" ? (
-                        <GoatTabGlyph selected={selected} size={20} />
-                      ) : (
-                        <SymbolView
-                          name={
-                            tab === "threads"
-                              ? "text.alignleft"
-                              : tab === "inbox"
-                                ? "tray"
-                                : "square.grid.2x2"
-                          }
-                          size={19}
-                          tintColorClassName={selected ? "accent-icon" : "accent-icon-muted"}
-                        />
-                      )}
-                      {showAttentionDot ? (
-                        <View
-                          testID="inbox-needs-you-dot"
-                          className="absolute -top-1 -right-2 size-2 rounded-full bg-attention"
-                        />
-                      ) : null}
-                    </View>
-                    <Text
-                      numberOfLines={1}
+            <GestureDetector gesture={pillTouch}>
+              <View
+                className="flex-row items-center"
+                accessibilityRole={Platform.OS === "ios" ? "tabbar" : "tablist"}
+                onLayout={(event) => {
+                  const { width, height } = event.nativeEvent.layout;
+                  lastRow = { width, height };
+                  setRow((current) =>
+                    current.width === width && current.height === height ? current : { width, height },
+                  );
+                }}
+              >
+                {shownTab !== null && rowWidth > 0 ? (
+                  <Animated.View
+                    testID="muse-tab-indicator"
+                    pointerEvents="none"
+                    accessibilityElementsHidden
+                    importantForAccessibility="no-hide-descendants"
+                    className="absolute inset-y-0 start-0 rounded-full bg-thread-selected"
+                    style={pillStyle}
+                  />
+                ) : null}
+                {NAVIGATION_TAB_ORDER.map((tab) => {
+                  const selected = shownTab === tab;
+                  const showAttentionDot = tab === "inbox" && needsYouCount > 0;
+                  const tabLabel = localizedWorkspaceTabLabel(tab, gt) || WORKSPACE_TAB_LABELS[tab];
+                  return (
+                    <Pressable
+                      key={tab}
+                      testID={`muse-tab-${tab}`}
+                      accessibilityRole={Platform.OS === "ios" ? "button" : "tab"}
+                      accessibilityLabel={
+                        showAttentionDot
+                          ? gt("{label}, {count} waiting", {
+                              label: tabLabel,
+                              count: needsYouCount,
+                            })
+                          : tabLabel
+                      }
+                      accessibilityState={{ selected }}
+                      onPress={() => handleSelectTab(tab)}
                       className={
-                        selected
-                          ? "font-goat-medium text-2xs text-foreground"
-                          : "font-sans text-2xs text-foreground-muted"
+                        selected && rowWidth === 0
+                          ? "min-h-[48px] flex-1 items-center justify-center gap-0.5 rounded-full bg-thread-selected py-1"
+                          : "min-h-[48px] flex-1 items-center justify-center gap-0.5 rounded-full py-1"
                       }
                     >
-                      {tabLabel}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+                      <View className="relative items-center justify-center">
+                        {tab === "bots" ? (
+                          <GoatTabGlyph selected={selected} size={20} />
+                        ) : (
+                          <SymbolView
+                            name={
+                              tab === "threads"
+                                ? "text.alignleft"
+                                : tab === "inbox"
+                                  ? "tray"
+                                  : "square.grid.2x2"
+                            }
+                            size={19}
+                            tintColorClassName={selected ? "accent-icon" : "accent-icon-muted"}
+                          />
+                        )}
+                        {showAttentionDot ? (
+                          <View
+                            testID="inbox-needs-you-dot"
+                            className="absolute -top-1 -right-2 size-2 rounded-full bg-attention"
+                          />
+                        ) : null}
+                      </View>
+                      <Text
+                        numberOfLines={1}
+                        className={
+                          selected
+                            ? "font-goat-medium text-2xs text-foreground"
+                            : "font-sans text-2xs text-foreground-muted"
+                        }
+                      >
+                        {tabLabel}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </GestureDetector>
           </View>
         </GlassSurface>
       </View>
