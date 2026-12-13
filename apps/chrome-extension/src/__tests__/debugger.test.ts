@@ -488,6 +488,19 @@ describe("debugger: error mapping & orphan reconciliation", () => {
       code: "restricted_cdp_method",
       nothingSent: true,
     });
+    // Part 4-2: the debugger domain, scripts for every new document, and drags carrying files or links.
+    for (const [method, params] of [
+      ["Debugger.enable", {}],
+      ["Debugger.setScriptSource", { scriptId: "1", scriptSource: "" }],
+      ["Page.addScriptToEvaluateOnNewDocument", { source: "1" }],
+      ["Input.dispatchDragEvent", { type: "drop", x: 1, y: 1, data: { items: [], files: ["/etc/passwd"], dragOperationsMask: 1 } }],
+      ["Input.dispatchDragEvent", { type: "drop", x: 1, y: 1, data: { items: [{ mimeType: "Text/URI-List", data: "file:///etc/passwd" }], dragOperationsMask: 1 } }],
+    ] as const) {
+      await expect(h1.dbg.sendCommand(10, method, params)).rejects.toMatchObject({
+        code: "restricted_cdp_method",
+        nothingSent: true,
+      });
+    }
   });
 
   it("reconciles orphan attachments by adopting tracked tabs on reconnect and detaching orphans", async () => {

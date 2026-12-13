@@ -533,17 +533,44 @@ pub fn inbound_auth_notice(
         "Your Slack account is linked to GOAT. Mention me or send me a DM to start.";
     const BAD_CODE: &str = "That link code is invalid or expired. Create a new one in GOAT under Settings > Channels > Slack.";
     const NEED_LINK: &str = "Link your Slack account to GOAT first: in GOAT open Settings > Channels > Slack, create a link code, and send me `link <code>` in a DM.";
-    let ok = || ag.allow_auth_notice(conn, &ev.user_id);
+    let unlinked_key = format!("{}:unlinked", ev.user_id);
+    let bad_code_key = format!("{}:bad_code", ev.user_id);
     match out {
         AccountLinked {
             reply_address: a, ..
         } => {
             ag.clear_auth_notice_cooldown(conn, &ev.user_id);
+            ag.clear_auth_notice_cooldown(conn, &unlinked_key);
+            ag.clear_auth_notice_cooldown(conn, &bad_code_key);
             Some((a.clone(), LINKED))
         }
-        LinkCodeRejected { reply_address: a } if ok() => Some((a.clone(), BAD_CODE)),
-        Denied { reason: Unlinked } if ok() => Some((conversation_of(ev).1, NEED_LINK)),
+        LinkCodeRejected { reply_address: a } if ag.allow_auth_notice(conn, &bad_code_key) => {
+            Some((a.clone(), BAD_CODE))
+        }
+        Denied { reason: Unlinked } if ag.allow_auth_notice(conn, &unlinked_key) => {
+            Some((conversation_of(ev).1, NEED_LINK))
+        }
         _ => None,
+    }
+}
+
+/// Releases the cooldown key stamped by [`inbound_auth_notice`] when persisting the notice reply fails.
+pub fn clear_inbound_auth_notice_cooldown(
+    out: &SlackIngestOutcome,
+    ev: &SlackInboundEvent,
+    ag: &AgentState,
+    conn: &str,
+) {
+    match out {
+        SlackIngestOutcome::LinkCodeRejected { .. } => {
+            ag.clear_auth_notice_cooldown(conn, &format!("{}:bad_code", ev.user_id));
+        }
+        SlackIngestOutcome::Denied {
+            reason: SlackAuthDenyReason::AccountNotLinked,
+        } => {
+            ag.clear_auth_notice_cooldown(conn, &format!("{}:unlinked", ev.user_id));
+        }
+        _ => {}
     }
 }
 

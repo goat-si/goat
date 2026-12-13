@@ -13,6 +13,34 @@ import { Pressable, Text, TextInput, View } from "react-native";
 
 import { useSafeGT } from "../../i18n/safeGT";
 
+function formatBotChannelError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return redactBotChannelSecrets(message);
+}
+
+function buildConfigureByobOp(params: {
+  readonly platform: ChannelPlatform;
+  readonly editingId: string | null;
+  readonly botToken: string;
+  readonly appToken: string;
+  readonly signingSecret: string;
+}): MobileBotChannelPhoneOp {
+  return {
+    op: "configure_byob",
+    platform: params.platform,
+    ...(params.editingId ? { connectionId: params.editingId } : {}),
+    enabled: true,
+    credentials: {
+      botToken: params.botToken,
+      ...(params.platform === "slack" && params.appToken ? { appToken: params.appToken } : {}),
+      ...(params.platform === "slack" && params.signingSecret
+        ? { signingSecret: params.signingSecret }
+        : {}),
+      clearCredentials: false,
+    },
+  };
+}
+
 function CompactActionButton(props: {
   readonly label: string;
   readonly onPress: () => void;
@@ -63,20 +91,27 @@ export function MobileBotBindingsSection(props: {
   const saveBindings = async (next: readonly ChannelBotBinding[], successMsg: string) => {
     setSaving(true);
     setFeedback(null);
+    const op: MobileBotChannelPhoneOp = {
+      op: "update_routing",
+      platform: config.platform,
+      connectionId: config.connectionId,
+      botBindings: [...next],
+    };
     try {
-      const res = await props.run({
-        op: "update_routing",
-        platform: config.platform,
-        connectionId: config.connectionId,
-        botBindings: [...next],
-      });
+      const res = await props.run(op);
       if (res.ok) {
         setFeedback({ text: successMsg, error: false });
       } else {
         setFeedback({ text: redactBotChannelSecrets(res.message), error: true });
       }
-    } finally {
       setSaving(false);
+    } catch (error) {
+      setFeedback({
+        text: formatBotChannelError(error),
+        error: true,
+      });
+      setSaving(false);
+      throw error;
     }
   };
 
@@ -240,19 +275,15 @@ export function MobileByobConfigPanel(props: {
     }
     setSaving(true);
     setFeedback(null);
+    const op = buildConfigureByobOp({
+      platform: props.platform,
+      editingId,
+      botToken: trimmedBot,
+      appToken: trimmedApp,
+      signingSecret: trimmedSecret,
+    });
     try {
-      const res = await props.run({
-        op: "configure_byob",
-        platform: props.platform,
-        ...(editingId ? { connectionId: editingId } : {}),
-        enabled: true,
-        credentials: {
-          botToken: trimmedBot,
-          ...(props.platform === "slack" && trimmedApp ? { appToken: trimmedApp } : {}),
-          ...(props.platform === "slack" && trimmedSecret ? { signingSecret: trimmedSecret } : {}),
-          clearCredentials: false,
-        },
-      });
+      const res = await props.run(op);
       if (res.ok) {
         setBotToken("");
         setAppToken("");
@@ -263,8 +294,14 @@ export function MobileByobConfigPanel(props: {
       } else {
         setFeedback({ text: redactBotChannelSecrets(res.message), error: true });
       }
-    } finally {
       setSaving(false);
+    } catch (error) {
+      setFeedback({
+        text: formatBotChannelError(error),
+        error: true,
+      });
+      setSaving(false);
+      throw error;
     }
   };
 

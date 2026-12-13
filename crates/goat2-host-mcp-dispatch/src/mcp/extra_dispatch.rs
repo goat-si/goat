@@ -195,13 +195,7 @@ fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()
     }
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-    let tmp = path.with_extension(format!("json.tmp.{}", crate::util::new_id("w")));
-    std::fs::write(&tmp, bytes)?;
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
+    goat2_host_kit::durable_fs::write_file_atomic(path, &bytes)
 }
 
 fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {

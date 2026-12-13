@@ -228,27 +228,11 @@ fn journal_path(prefix: &Path) -> PathBuf {
     prefix.join("versions").join(JOURNAL)
 }
 
-/// Writes `path` atomically: a flushed temporary file renamed over it, then its folder flushed
-/// (Unix), so a crash leaves the old or the new contents, never a torn file.
+/// Writes `path` atomically: a durably flushed temporary file renamed over it, then its folder
+/// flushed (Unix), so a crash leaves the old or the new contents, never a torn file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or("no parent folder")?;
-    let tmp = parent.join(format!(
-        ".{}.{}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
-        uuid::Uuid::new_v4().simple()
-    ));
-    let written = fs::File::create(&tmp)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::rename(&tmp, path));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("cannot write {}: {e}", path.display()));
-    }
-    #[cfg(unix)]
-    if let Ok(dir) = fs::File::open(parent) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+    goat2_host_kit::durable_fs::write_file_atomic(path, bytes)
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// A launcher switch in progress: the journal is on disk until [Activation::commit] or

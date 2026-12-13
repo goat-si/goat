@@ -160,13 +160,16 @@ export function createGoatBotSendQueue<A extends GoatBotAttachmentLabel = GoatBo
             },
             (error: unknown) => {
               next.state = "failed";
-              if (
-                typeof error === "object" &&
-                error !== null &&
-                "attachmentProblem" in error &&
-                error.attachmentProblem === "expired"
-              ) {
-                next.rejectionReason = "Attachment expired. Please re-attach the file.";
+              if (typeof error === "object" && error !== null) {
+                if ("attachmentProblem" in error && error.attachmentProblem === "expired") {
+                  next.rejectionReason = "Attachment expired. Please re-attach the file.";
+                } else if (
+                  "deliverableProblem" in error &&
+                  typeof error.deliverableProblem === "string" &&
+                  error.deliverableProblem.trim().length > 0
+                ) {
+                  next.rejectionReason = error.deliverableProblem.trim();
+                }
               }
             },
           )

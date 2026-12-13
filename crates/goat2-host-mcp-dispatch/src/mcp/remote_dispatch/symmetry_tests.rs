@@ -189,7 +189,9 @@ async fn a_full_peer_stops_and_interrupts_any_thread_under_its_mode_a_worker_doe
 
     let stop = |node: &'static str, id: ThreadId, mode: Option<RuntimeMode>| {
         let (host, access) = (host.clone(), access.clone());
-        async move { handle_remote_stop(&host, &peer(node), caller(), id, mode, Some(&access)).await }
+        async move {
+            handle_remote_stop(&host, &peer(node), caller(), id, mode, Some(&access), None).await
+        }
     };
     // A full peer reaches a thread it did not launch, under its caller's mode.
     assert_eq!(reason(&stop(FULL, low.clone(), mode.clone()).await), "ok");

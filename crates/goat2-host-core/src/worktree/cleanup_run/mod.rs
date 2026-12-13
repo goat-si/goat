@@ -9,8 +9,8 @@
 //! verified snapshot (the removal core, `worktree/removal.rs`); pinned threads, threads in progress
 //! and worktrees no thread uses that are younger than 1 hour are always kept; candidates beyond the
 //! keep count are ranked by their threads' last activity (worktrees no thread uses by their folder's
-//! age); the first run (and any run whose planned set grows) is a preview that removes nothing
-//! until a person saw it a day ago or confirmed it.
+//! age); preview gating tracks each worktree individually so already-seen (after a day) or
+//! confirmed worktrees clean up without being reset when newly planned worktrees join.
 //!
 //! Differences from v1, also in `docs/PROVENANCE.md`: `worktree_on_merge` reaches a worktree only
 //! when a linked pull request of its thread from that branch merged (never a fresh zero-commit
@@ -37,7 +37,7 @@ use super::git::Git;
 use super::inventory::{
     InventoryContext, WorktreeFacts, contains_project, host_context, scan_with, threads_within,
 };
-use super::removal::{RemovalInput, RemovalOutcome, remove};
+use super::removal::{RemovalInput, remove};
 use super::storage::{Begin, FollowUp, RunOutcome, WhenActive};
 use super::{disk_usage, other_homes};
 
@@ -199,14 +199,9 @@ pub async fn respond_and_publish(
         return Ok((latest(), None));
     }
     let confirm = matches!(response, CleanupPreviewResponse::Confirm);
-    let data_dir = host.inner.opts.data_dir.clone();
-    let lock = host.inner.forge.storage_cleanup().preview_lock();
-    let generation = host.inner.forge.storage_cleanup().preview_generation();
-    let (answer, generation) = tokio::task::spawn_blocking(move || {
-        respond(&data_dir, &lock, &generation, &preview_id, &response)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let storage = host.inner.forge.storage_cleanup();
+    let (answer, generation) =
+        respond_async(&host.inner.opts.data_dir, storage, preview_id, response).await?;
     if answer == Answer::Stale || (answer == Answer::Repeat && !confirm) {
         return Ok((latest(), None));
     }
@@ -589,39 +584,29 @@ async fn run_pass_inner(
     let _ = tokio::task::spawn_blocking(move || expire_trash(&trash_for_expire, started)).await;
     let mut entries = Vec::new();
     let mut preview = None;
+    let storage = host.inner.forge.storage_cleanup();
     if let Some(rules) = rules(&settings) {
         let snapshot_covers =
             rules.worktree_snapshot_changes && !keep_any_local_files(&rules.worktree_keep_when);
         let decisions = plan_with(host, &rules, started, Some(progress)).await?;
+        if crate::worktree::cleanup_run::rules(&host.inner.settings.get()).is_none() {
+            clear_preview_async(&data_dir, storage).await;
+            return Ok(Pass {
+                trigger,
+                entries,
+                preview,
+            });
+        }
         let planned: Vec<String> = decisions
             .iter()
             .filter(|d| d.remove.is_some())
             .map(|d| d.facts.entry.path.to_string_lossy().into_owned())
             .collect();
-        // The gate reads and writes the preview file under the preview lock, and the generation
-        // read in the same section says which responses this pass saw (later ones ask the run for
-        // another pass).
-        let gating = preview_setting && !planned.is_empty();
-        let dir = data_dir.clone();
-        let p = planned.clone();
-        let lock = host.inner.forge.storage_cleanup().preview_lock();
-        let counter = host.inner.forge.storage_cleanup().preview_generation();
-        let (gated, seen) = tokio::task::spawn_blocking(move || {
-            let _preview = lock
-                .lock()
-                .map_err(|_| "cleanup preview lock".to_string())?;
-            let seen = counter.load(Ordering::SeqCst);
-            let gated = if gating {
-                gate(&dir, &p, started)?
-            } else {
-                None
-            };
-            Ok::<_, String>((gated, seen))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        let (gated, seen) =
+            gate_async(preview_setting, &data_dir, planned, started, storage).await?;
         *generation = seen;
-        preview = gated;
+        preview = gated.preview.clone();
+        let mut removed = Vec::new();
         #[cfg(test)]
         {
             let hook = AFTER_GATE.lock().unwrap().remove(&data_dir);
@@ -643,7 +628,7 @@ async fn run_pass_inner(
                 e.files = size.map(|u| u.files);
                 e
             };
-            if preview.is_some() {
+            if gated.holds(&d.facts.entry.path) {
                 progress.checked(&StorageCleanupOutcome::Kept);
                 let mut e = sized(entry(
                     StorageCleanupOutcome::Kept,
@@ -801,42 +786,13 @@ async fn run_pass_inner(
                 },
             )
             .await;
-            match outcome {
-                RemovalOutcome::Removed { snapshot_ref, .. } => {
-                    if let Err(error) =
-                        super::managed_record::retire(&host.inner.opts.data_dir, &path)
-                    {
-                        tracing::warn!(%error, "could not retire managed worktree ownership");
-                    }
-                    disk_usage::forget(&path);
-                    let mut e = sized(entry(StorageCleanupOutcome::Removed, reason));
-                    e.snapshot_ref = Some(text(snapshot_ref));
-                    entries.push(e);
-                }
-                RemovalOutcome::Kept { reason } => {
-                    entries.push(entry(StorageCleanupOutcome::Kept, reason));
-                }
-                RemovalOutcome::Retained {
-                    snapshot_ref,
-                    recoverable_path,
-                    reason,
-                    ..
-                } => {
-                    let mut e = entry(
-                        StorageCleanupOutcome::Failed,
-                        format!("{reason}; it is at {}", recoverable_path.display()),
-                    );
-                    e.snapshot_ref = Some(text(snapshot_ref));
-                    entries.push(e);
-                }
-                RemovalOutcome::Unknown { reason, .. } => {
-                    entries.push(entry(StorageCleanupOutcome::Failed, reason));
-                }
-            }
-            if let Some(last) = entries.last() {
-                progress.checked(&last.outcome);
-            }
+            let e = record_removal_outcome(&data_dir, &d, reason, size, outcome, &mut removed);
+            progress.checked(&e.outcome);
+            entries.push(e);
         }
+        retire_preview_async(&data_dir, storage, removed).await;
+    } else {
+        clear_preview_async(&data_dir, storage).await;
     }
     Ok(Pass {
         trigger,

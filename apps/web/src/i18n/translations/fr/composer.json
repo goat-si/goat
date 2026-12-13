@@ -39,6 +39,8 @@
   "composer.alsoIn": "également dans {sources}",
   "composer.alwaysAllowed": "Toujours autorisé",
   "composer.attachFiles": "Joindre des fichiers",
+  "composer.attachmentDirectPathPassthroughOne": "1 fichier local volumineux (>50 Mo) référencé directement par chemin.",
+  "composer.attachmentDirectPathPassthroughOther": "{count} fichiers locaux volumineux (>50 Mo) référencés directement par chemin.",
   "composer.attachmentDuplicate": "Déjà joint : {name}",
   "composer.attachmentFailed": "Échec de la pièce jointe",
   "composer.attachmentsUnsupported": "Ce serveur ne prend pas en charge les pièces jointes.",

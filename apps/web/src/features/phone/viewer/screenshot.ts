@@ -1,6 +1,6 @@
 // @effect-diagnostics globalFetch:off - This browser transport runs without an Effect runtime, like the live stream.
 import { extractPng } from "@goat2/shared/png";
-import { withDeviceHubQuery } from "../../../../../../packages/client-runtime/src/device/hubAccess.ts";
+import { withDeviceHubQuery } from "@goat2/client-runtime/device/hub-access";
 import type { DeviceStreamTarget } from "~/lib/deviceStream.types.ts";
 
 export class DeviceScreenshotError extends Error {

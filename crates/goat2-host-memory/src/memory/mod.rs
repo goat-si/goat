@@ -42,19 +42,23 @@ pub mod search_embed;
 pub mod service;
 pub mod watcher;
 
-pub use access::{LaunchMemoryCeiling, MemoryAccessError, MemoryOperation, authorize_caller};
+pub use access::{
+    LaunchMemoryCeiling, MemoryAccessError, MemoryOperation, SessionMemoryPolicy, authorize_caller,
+};
 pub use bot_notes::{BotNotesError, UnifiedBotNotesStore, tokenize_cjk_aware};
 pub use dream::{
-    CandidateExtractor, CandidateFact, ClaimGateFailure, DeterministicTurnExtractor, DreamConfig,
-    DreamCursor, DreamCursorStore, DreamLeaderOracle, DreamLeaderStatus, DreamRecoverySummary,
-    DreamRunFileChange, DreamScheduleConfig, DreamSchedulerHandle, DreamStage, DreamThreadInput,
-    DreamTurn, DreamTurnRole, DreamTurnSource, DreamWatermarkStore, LocalStandaloneLeaderOracle,
+    AntiWipeoutConfig, AntiWipeoutFileDelta, AntiWipeoutGuard, AntiWipeoutViolation,
+    CandidateExtractor, CandidateFact, ClaimGateFailure, DeterministicTurnExtractor,
+    DiskStagingSession, DreamConfig, DreamCursor, DreamCursorStore, DreamLeaderOracle,
+    DreamLeaderStatus, DreamRecoverySummary, DreamRunFileChange, DreamScheduleConfig,
+    DreamSchedulerHandle, DreamStage, DreamStagingOverlay, DreamThreadInput, DreamTurn,
+    DreamTurnRole, DreamTurnSource, DreamWatermarkStore, LocalStandaloneLeaderOracle,
     MEMORY_BOT_L1_MAX_CHARS, MEMORY_DREAM_INTERVAL_SECS, MEMORY_DREAM_MAX_ENTRIES_PER_RUN,
     MEMORY_DREAM_MIN_SESSIONS, MEMORY_RULES_L1_MAX_CHARS, MEMORY_USER_L1_MAX_CHARS,
-    MemoryDreamEngine, PendingL1Approval, TransactionalDreamOptions, TransactionalDreamResult,
-    VerificationFailure, prune_expired_episodic, spawn_dream_scheduler,
-    spawn_transactional_dream_scheduler, validate_claim_level_diff_gate,
-    verify_candidate_against_turns,
+    MemoryDreamEngine, MemoryTrustGate, PendingL1Approval, TransactionalDreamOptions,
+    TransactionalDreamResult, TrustGateMode, TrustGateViolation, VerificationFailure,
+    prune_expired_episodic, spawn_dream_scheduler, spawn_transactional_dream_scheduler,
+    validate_claim_level_diff_gate, verify_candidate_against_turns,
 };
 pub use extract::{
     BridgedEpisodicLlmExtractor, EPISODIC_ENTRY_MAX_CHARS, EXTRACTOR_QUEUE_CAPACITY,

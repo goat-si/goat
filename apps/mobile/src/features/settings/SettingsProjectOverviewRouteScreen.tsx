@@ -434,7 +434,22 @@ function ProjectOverviewContent(props: {
           );
         })}
       </SettingsSection>
-      <ProjectActionsSettings members={props.members} environments={props.environments} />
+      <ProjectActionsSettings
+        members={props.members}
+        environments={props.environments}
+        taskFolderProject={
+          props.members[0]
+            ? {
+                id: String(props.members[0].id),
+                memberRoots: props.members.map((m, idx) => ({
+                  id: String(m.id),
+                  path: m.workspaceRoot,
+                  primary: idx === 0,
+                })),
+              }
+            : undefined
+        }
+      />
       <SettingsSection title={gt("Danger")}>
         <SettingsActionRow
           icon="trash"

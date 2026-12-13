@@ -113,7 +113,7 @@ impl MemoryDreamEngine {
         // ---- Stage 1: COLLECT ----
         self.stage_tx.send_replace(Some(DreamStage::Collect));
         if !opts.dry_run {
-            let _ = self.recover_incomplete_dreams(service).await;
+            let _ = self.recover_incomplete_dreams_inner(service).await;
             let _ = self.expire_stale_pending_l1_approvals(service).await;
         }
 
@@ -810,6 +810,13 @@ impl MemoryDreamEngine {
         let mut facts_rejected: u32 = 0;
         let mut failed_families: BTreeSet<String> = BTreeSet::new();
 
+        let trust_mode = if executed_mode == "deterministic" {
+            TrustGateMode::Universal
+        } else {
+            TrustGateMode::UntrustedLlm
+        };
+        let anti_wipeout = AntiWipeoutGuard::default();
+
         for plan in plans {
             if plan
                 .family
@@ -819,8 +826,8 @@ impl MemoryDreamEngine {
                 skipped_paths.insert(plan.path.clone());
                 continue;
             }
-            // Claim-level diff gate + secret/PII + shrink + L1 budget; a page family is gated as
-            // one page (its merged base against its consolidated result).
+            // Claim-level diff gate + Layer 3 MemoryTrustGate + Layer 2 AntiWipeoutGuard; a page
+            // family is gated as one page (its merged base against its consolidated result).
             let (gate_path, gate_base, gate_new) = match (&plan.family, &plan.gate) {
                 (Some(root), Some((base, new))) => (root.as_str(), base.as_str(), new.as_str()),
                 _ => (
@@ -829,16 +836,35 @@ impl MemoryDreamEngine {
                     plan.new_content.as_str(),
                 ),
             };
+            if let Err(trust_err) =
+                MemoryTrustGate::validate_edit(gate_path, gate_base, gate_new, trust_mode)
+            {
+                facts_rejected = facts_rejected.saturating_add(1);
+                skipped_paths.insert(plan.path.clone());
+                if let Some(root) = &plan.family {
+                    failed_families.insert(root.clone());
+                }
+                conflicts.push(MemoryDreamConflict {
+                    path: plan.path.clone(),
+                    kind: MemoryDreamConflictKind::UnverifiedClaim,
+                    existing_fact: String::new(),
+                    candidate_fact: format!("{trust_err:?}"),
+                    source_turn_id: None,
+                    resolution: "rejected_by_trust_gate".to_owned(),
+                });
+                continue;
+            }
+            let cleanup_phase_a = CleanupGateOptions {
+                allow_broken_fragments: needs_cleanup_migration,
+                cross_file_preserved_claims: None,
+            };
             let phase_a_gate = validate_claim_level_diff_gate_with_cleanup(
                 gate_path,
                 gate_base,
                 gate_new,
                 &tombstones,
                 &plan.archived_demoted_keys,
-                CleanupGateOptions {
-                    allow_broken_fragments: needs_cleanup_migration,
-                    cross_file_preserved_claims: None,
-                },
+                cleanup_phase_a,
             );
             let allow_cross_file_relocation = needs_cleanup_migration || executed_mode == "agentic";
             let defer_for_relocation = match &phase_a_gate {
@@ -864,6 +890,31 @@ impl MemoryDreamEngine {
                     continue;
                 }
             };
+            if !defer_for_relocation
+                && let Err(wipeout_err) = anti_wipeout.check_single_file(
+                    gate_path,
+                    gate_base,
+                    gate_new,
+                    &tombstones,
+                    &plan.archived_demoted_keys,
+                    cleanup_phase_a,
+                )
+            {
+                facts_rejected = facts_rejected.saturating_add(1);
+                skipped_paths.insert(plan.path.clone());
+                if let Some(root) = &plan.family {
+                    failed_families.insert(root.clone());
+                }
+                conflicts.push(MemoryDreamConflict {
+                    path: plan.path.clone(),
+                    kind: MemoryDreamConflictKind::UnverifiedClaim,
+                    existing_fact: String::new(),
+                    candidate_fact: format!("{wipeout_err:?}"),
+                    source_turn_id: None,
+                    resolution: "rejected_by_anti_wipeout".to_owned(),
+                });
+                continue;
+            }
 
             // SHA-256 optimistic concurrency check: skip any page actively edited by the user.
             let latest_content = match service.read_file(plan.path.clone(), false).await {
@@ -910,6 +961,51 @@ impl MemoryDreamEngine {
             !failed
         });
 
+        // Layer 2 aggregate batch wipeout check over Stage 3 Phase A gated plans (representing each
+        // page family once by its merged `(base, new)` so splits are never double-counted).
+        if !gated_plans.is_empty() {
+            let mut seen_families: BTreeSet<&str> = BTreeSet::new();
+            let mut batch_deltas: Vec<AntiWipeoutFileDelta<'_>> = Vec::new();
+            for p in &gated_plans {
+                if let (Some(root), Some((base, new))) = (&p.family, &p.gate) {
+                    if seen_families.insert(root.as_str()) {
+                        batch_deltas.push(AntiWipeoutFileDelta {
+                            path: root.as_str(),
+                            base_content: base.as_str(),
+                            new_content: new.as_str(),
+                            archived_demoted_keys: &p.archived_demoted_keys,
+                            allow_broken_fragments: needs_cleanup_migration,
+                        });
+                    }
+                } else {
+                    batch_deltas.push(AntiWipeoutFileDelta {
+                        path: p.path.as_str(),
+                        base_content: p.base_content.as_str(),
+                        new_content: p.new_content.as_str(),
+                        archived_demoted_keys: &p.archived_demoted_keys,
+                        allow_broken_fragments: needs_cleanup_migration,
+                    });
+                }
+            }
+            if let Err(batch_err) = anti_wipeout.check_batch(&batch_deltas, &tombstones) {
+                for p in gated_plans.drain(..) {
+                    facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(p.path.clone());
+                    if let Some(root) = p.family {
+                        skipped_paths.insert(root);
+                    }
+                }
+                conflicts.push(MemoryDreamConflict {
+                    path: "MEMORY.md".to_owned(),
+                    kind: MemoryDreamConflictKind::UnverifiedClaim,
+                    existing_fact: String::new(),
+                    candidate_fact: format!("{batch_err:?}"),
+                    source_turn_id: None,
+                    resolution: "rejected_by_anti_wipeout_batch".to_owned(),
+                });
+            }
+        }
+
         // For dry_run preview only, evaluate Phase B relocations against Phase A gated plans
         // (never against unapproved pending_l1_list). Real commits defer Phase B until Phase A
         // has actually committed to disk!
@@ -929,16 +1025,17 @@ impl MemoryDreamEngine {
                 }
             }
             for plan in deferred_relocation_plans.drain(..) {
+                let cleanup_b = CleanupGateOptions {
+                    allow_broken_fragments: needs_cleanup_migration,
+                    cross_file_preserved_claims: Some(&phase_a_claims),
+                };
                 if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
                     &plan.path,
                     &plan.base_content,
                     &plan.new_content,
                     &tombstones,
                     &plan.archived_demoted_keys,
-                    CleanupGateOptions {
-                        allow_broken_fragments: needs_cleanup_migration,
-                        cross_file_preserved_claims: Some(&phase_a_claims),
-                    },
+                    cleanup_b,
                 ) {
                     facts_rejected = facts_rejected.saturating_add(1);
                     skipped_paths.insert(plan.path.clone());
@@ -949,6 +1046,24 @@ impl MemoryDreamEngine {
                         candidate_fact: format!("{gate_err:?}"),
                         source_turn_id: None,
                         resolution: "rejected_by_claim_gate".to_owned(),
+                    });
+                } else if let Err(wipeout_err) = anti_wipeout.check_single_file(
+                    &plan.path,
+                    &plan.base_content,
+                    &plan.new_content,
+                    &tombstones,
+                    &plan.archived_demoted_keys,
+                    cleanup_b,
+                ) {
+                    facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(plan.path.clone());
+                    conflicts.push(MemoryDreamConflict {
+                        path: plan.path.clone(),
+                        kind: MemoryDreamConflictKind::UnverifiedClaim,
+                        existing_fact: String::new(),
+                        candidate_fact: format!("{wipeout_err:?}"),
+                        source_turn_id: None,
+                        resolution: "rejected_by_anti_wipeout".to_owned(),
                     });
                 } else {
                     gated_plans.push(plan);
@@ -1005,22 +1120,41 @@ impl MemoryDreamEngine {
                     Err(MemoryError::NotFound { .. }) => String::new(),
                     Err(e) => return Err(e),
                 };
+                let cleanup_dry = CleanupGateOptions {
+                    allow_broken_fragments: needs_cleanup_migration,
+                    cross_file_preserved_claims: None,
+                };
+                let archived_dry = if target_path == "MEMORY.md" {
+                    &pending_l1_archived_keys
+                } else {
+                    static EMPTY: BTreeSet<String> = BTreeSet::new();
+                    &EMPTY
+                };
                 if sha256_str_hex(&base_mem) == pending.base_sha256
+                    && MemoryTrustGate::validate_edit(
+                        &target_path,
+                        &base_mem,
+                        &pending.proposed_content,
+                        trust_mode,
+                    )
+                    .is_ok()
+                    && anti_wipeout
+                        .check_single_file(
+                            &target_path,
+                            &base_mem,
+                            &pending.proposed_content,
+                            &tombstones,
+                            archived_dry,
+                            cleanup_dry,
+                        )
+                        .is_ok()
                     && validate_claim_level_diff_gate_with_cleanup(
                         &target_path,
                         &base_mem,
                         &pending.proposed_content,
                         &tombstones,
-                        if target_path == "MEMORY.md" {
-                            &pending_l1_archived_keys
-                        } else {
-                            static EMPTY: BTreeSet<String> = BTreeSet::new();
-                            &EMPTY
-                        },
-                        CleanupGateOptions {
-                            allow_broken_fragments: needs_cleanup_migration,
-                            cross_file_preserved_claims: None,
-                        },
+                        archived_dry,
+                        cleanup_dry,
                     )
                     .is_ok()
                 {
@@ -1134,48 +1268,23 @@ impl MemoryDreamEngine {
             });
         }
 
-        // Stage all gated files into `.dream/<runId>/` with manifest.json.
-        let staging_dir =
-            resolve_no_symlinks(&self.memory_root, &Path::new(WATERMARK_DIR).join(&run_id))?;
-        let files_dir = staging_dir.join("files");
-        fs::create_dir_all(&files_dir)?;
-
-        let mut manifest_entries = Vec::with_capacity(gated_plans.len());
-        for (idx, plan) in gated_plans.iter().enumerate() {
-            let staged_rel = format!("files/{idx:04}-{}.md", sanitize_slug(&plan.path));
-            let staged_abs = staging_dir.join(&staged_rel);
-            atomic_write_bytes_no_symlinks(&staged_abs, plan.new_content.as_bytes())?;
-            manifest_entries.push(StagedFileEntry {
-                path: plan.path.clone(),
-                staged_rel,
-                base_sha256: plan.base_sha256.clone(),
-                new_sha256: sha256_str_hex(&plan.new_content),
-                is_l1: plan.is_l1,
-                family: plan.family.clone(),
-                allow_shrink: plan.allow_shrink,
-                archive_deps: plan.archive_deps.clone(),
-                archived_demoted_keys: plan.archived_demoted_keys.clone(),
-            });
-        }
-
-        let mut manifest = DreamStagingManifest {
-            run_id: run_id.clone(),
-            epoch: run_epoch,
-            state: StagingState::Staged,
-            created_at: ts_str.clone(),
-            entries: manifest_entries,
-        };
-        let manifest_path = staging_dir.join("manifest.json");
-        atomic_write_bytes_no_symlinks(&manifest_path, &serde_json::to_vec_pretty(&manifest)?)?;
+        // Layer 1: DiskStagingSession materializes all gated files into `.dream/<runId>/` with
+        // atomic symlink-free writes and RAII rollback if cancelled before `mark_committing()`.
+        let mut disk_staging = DiskStagingSession::materialize_to_disk(
+            &self.memory_root,
+            &run_id,
+            run_epoch,
+            &ts_str,
+            &gated_plans,
+        )?;
 
         if self.cancel_flag.load(Ordering::SeqCst) {
-            let _ = fs::remove_dir_all(&staging_dir);
+            disk_staging.abort();
             return Ok(cancelled_transactional_result(run_id, &ts_str, run_epoch));
         }
 
         // Flip manifest to Committing before mutating any live file.
-        manifest.state = StagingState::Committing;
-        atomic_write_bytes_no_symlinks(&manifest_path, &serde_json::to_vec_pretty(&manifest)?)?;
+        disk_staging.mark_committing()?;
 
         let mut file_changes = Vec::new();
         let mut facts_written: u32 = 0;
@@ -1357,16 +1466,55 @@ impl MemoryDreamEngine {
                         preserved.extend(claims.iter().cloned());
                     }
                 }
+                let cleanup_b = CleanupGateOptions {
+                    allow_broken_fragments: needs_cleanup_migration,
+                    cross_file_preserved_claims: Some(&preserved),
+                };
+                if let Err(trust_err) = MemoryTrustGate::validate_edit(
+                    &plan.path,
+                    &plan.base_content,
+                    &plan.new_content,
+                    trust_mode,
+                ) {
+                    facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(plan.path.clone());
+                    conflicts.push(MemoryDreamConflict {
+                        path: plan.path.clone(),
+                        kind: MemoryDreamConflictKind::UnverifiedClaim,
+                        existing_fact: String::new(),
+                        candidate_fact: format!("{trust_err:?}"),
+                        source_turn_id: None,
+                        resolution: "rejected_by_trust_gate".to_owned(),
+                    });
+                    continue;
+                }
+                if let Err(wipeout_err) = anti_wipeout.check_single_file(
+                    &plan.path,
+                    &plan.base_content,
+                    &plan.new_content,
+                    &tombstones,
+                    &plan.archived_demoted_keys,
+                    cleanup_b,
+                ) {
+                    facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(plan.path.clone());
+                    conflicts.push(MemoryDreamConflict {
+                        path: plan.path.clone(),
+                        kind: MemoryDreamConflictKind::UnverifiedClaim,
+                        existing_fact: String::new(),
+                        candidate_fact: format!("{wipeout_err:?}"),
+                        source_turn_id: None,
+                        resolution: "rejected_by_anti_wipeout".to_owned(),
+                    });
+                    continue;
+                }
                 if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
                     &plan.path,
                     &plan.base_content,
                     &plan.new_content,
                     &tombstones,
                     &plan.archived_demoted_keys,
-                    CleanupGateOptions {
-                        allow_broken_fragments: needs_cleanup_migration,
-                        cross_file_preserved_claims: Some(&preserved),
-                    },
+                    cleanup_b,
                 ) {
                     facts_rejected = facts_rejected.saturating_add(1);
                     skipped_paths.insert(plan.path.clone());
@@ -1492,6 +1640,16 @@ impl MemoryDreamEngine {
                     Err(MemoryError::NotFound { .. }) => String::new(),
                     Err(e) => return Err(e),
                 };
+                let cleanup_pending = CleanupGateOptions {
+                    allow_broken_fragments: needs_cleanup_migration,
+                    cross_file_preserved_claims: on_disk_non_l1_claims.as_ref(),
+                };
+                let archived_pending = if target_path == "MEMORY.md" {
+                    &pending_gate_archived
+                } else {
+                    static EMPTY: BTreeSet<String> = BTreeSet::new();
+                    &EMPTY
+                };
                 if sha256_str_hex(&live_mem) != pending.base_sha256
                     || current_pending_run_id != prior_pending_run_id
                 {
@@ -1504,21 +1662,47 @@ impl MemoryDreamEngine {
                         source_turn_id: None,
                         resolution: "skipped_concurrent_user_edit".to_owned(),
                     });
+                } else if let Err(trust_err) = MemoryTrustGate::validate_edit(
+                    &target_path,
+                    &live_mem,
+                    &pending.proposed_content,
+                    trust_mode,
+                ) {
+                    facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(target_path.clone());
+                    conflicts.push(MemoryDreamConflict {
+                        path: target_path,
+                        kind: MemoryDreamConflictKind::UnverifiedClaim,
+                        existing_fact: String::new(),
+                        candidate_fact: format!("{trust_err:?}"),
+                        source_turn_id: None,
+                        resolution: "rejected_by_trust_gate".to_owned(),
+                    });
+                } else if let Err(wipeout_err) = anti_wipeout.check_single_file(
+                    &target_path,
+                    &live_mem,
+                    &pending.proposed_content,
+                    &tombstones,
+                    archived_pending,
+                    cleanup_pending,
+                ) {
+                    facts_rejected = facts_rejected.saturating_add(1);
+                    skipped_paths.insert(target_path.clone());
+                    conflicts.push(MemoryDreamConflict {
+                        path: target_path,
+                        kind: MemoryDreamConflictKind::UnverifiedClaim,
+                        existing_fact: String::new(),
+                        candidate_fact: format!("{wipeout_err:?}"),
+                        source_turn_id: None,
+                        resolution: "rejected_by_anti_wipeout".to_owned(),
+                    });
                 } else if let Err(gate_err) = validate_claim_level_diff_gate_with_cleanup(
                     &target_path,
                     &live_mem,
                     &pending.proposed_content,
                     &tombstones,
-                    if target_path == "MEMORY.md" {
-                        &pending_gate_archived
-                    } else {
-                        static EMPTY: BTreeSet<String> = BTreeSet::new();
-                        &EMPTY
-                    },
-                    CleanupGateOptions {
-                        allow_broken_fragments: needs_cleanup_migration,
-                        cross_file_preserved_claims: on_disk_non_l1_claims.as_ref(),
-                    },
+                    archived_pending,
+                    cleanup_pending,
                 ) {
                     facts_rejected = facts_rejected.saturating_add(1);
                     skipped_paths.insert(target_path.clone());
@@ -1540,9 +1724,7 @@ impl MemoryDreamEngine {
             pending_l1_list = surviving;
         }
 
-        manifest.state = StagingState::Committed;
-        let _ =
-            atomic_write_bytes_no_symlinks(&manifest_path, &serde_json::to_vec_pretty(&manifest)?);
+        let _ = disk_staging.mark_committed();
 
         // Advance `.dream/cursor.json` sidecar (never mutating episodic shards).
         // Do NOT mark entries consumed if any target file they feed (topic page or L1 file) was
@@ -1630,7 +1812,7 @@ impl MemoryDreamEngine {
         };
 
         // Remove committed staging dir.
-        let _ = fs::remove_dir_all(&staging_dir);
+        disk_staging.cleanup_committed();
 
         // Apply episodic retention pruning (`Never | 30d | 90d`), preserving provenance stub,
         // emitting deletion tombstones into `forgotten.jsonl` + Pen 2 `sync_db`, and suppressing

@@ -634,6 +634,13 @@ pub(super) async fn restore_folder(
     {
         tracing::warn!(snapshot_ref, error = %e, "worktree restored, but snapshot ledger update failed");
     }
+    let storage = host.inner.forge.storage_cleanup();
+    crate::worktree::cleanup_core::retire_preview_path_async(
+        data_dir,
+        storage,
+        &loaded.worktree_path,
+    )
+    .await;
 
     Ok((
         state.restored_from.into(),

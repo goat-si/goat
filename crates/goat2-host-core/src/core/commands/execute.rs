@@ -231,6 +231,8 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::VcsDiff { .. }
         | Command::VcsPatch { .. }
         | Command::VcsDiffFileContents { .. }
+        | Command::CheckpointRestore { .. }
+        | Command::CheckpointRedo { .. }
         | Command::TerminalOpen { .. }
         | Command::TerminalList { .. }
         | Command::TerminalClose { .. }

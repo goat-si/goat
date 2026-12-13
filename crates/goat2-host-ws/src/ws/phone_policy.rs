@@ -722,6 +722,8 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // - Git branch delete & checkpoint file revert
         | ClientFrame::GitDeleteBranch { .. }
         | ClientFrame::RevertCheckpoint { .. }
+        | ClientFrame::CheckpointRestore { .. }
+        | ClientFrame::CheckpointRedo { .. }
         // - Verdict 49: scheduled task creation and permanent deletion stay desktop-only
         | ClientFrame::CreateScheduledTask { .. }
         | ClientFrame::DeleteScheduledTask { .. }

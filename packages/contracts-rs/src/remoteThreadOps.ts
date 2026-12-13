@@ -113,6 +113,9 @@ export const REMOTE_THREAD_OPS = {
   answer_secret_request: { remote: "owner", since: "remoteSecretAnswers", what: "Answering a secret request of" },
   mcp_app_request: { remote: "owner", since: "remoteProjects", what: "Using app views of" },
   revert_checkpoint: cmd("Reverting a checkpoint of"), memory_turn_receipt: { remote: "owner", since: "remoteMergeAndReceipts", what: "Reading memory receipts of" },
+  // Part 2-02 §3.1-3.2: served by the machine that owns the thread; not forwarded yet (the frames carry no machine).
+  checkpoint_restore: { remote: "unsupported", what: "Previewing a checkpoint restore of" },
+  checkpoint_redo: { remote: "unsupported", what: "Bringing back the files of" },
   subscribe_preview_frames: { remote: "owner", since: "remotePreview", what: "Watching the live preview of" },
   live_view_take_control: { remote: "owner", since: "remotePreview", what: "Taking control of the live view of" },
   live_view_release_control: { remote: "owner", since: "remotePreview", what: "Releasing control of the live view of" },

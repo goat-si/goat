@@ -9,14 +9,17 @@
 //!   symlinks unlink cleanly without deleting external target directories
 //! - `read_for_turn`: builds bounded `<goat_skill>` blocks + truncation/omission notice
 
+pub mod budget;
 pub mod builtin;
 mod disk;
 pub mod frontmatter;
+pub mod instructions;
 mod mentions;
 pub mod phone_use;
 pub mod plugins;
 mod prompt_paths;
 pub mod provider;
+pub mod read_dedup;
 mod roots;
 mod turn;
 
@@ -37,10 +40,26 @@ use self::frontmatter::{SkillFrontmatter, parse_skill_frontmatter};
 use self::prompt_paths::env_home_dir;
 use self::roots::{NAMED_BUILT_IN_SKILL_META, discover_skill_roots_for_driver_with_host_root};
 
+pub use self::budget::{
+    BUILTIN_SKILL_INDEX_BUDGET_CHARS, BUILTIN_SKILL_TURN_BUDGET_CHARS,
+    CUSTOM_SKILL_INDEX_BUDGET_CHARS, FIRST_TURN_TRIGGER_MAX_CHARS, FirstTurnSkillIndex,
+    MAX_BUILTIN_SKILLS_PER_TURN, SkillIndexBudgets, format_first_turn_skill_index,
+    format_first_turn_skill_index_with_budgets,
+};
+pub use self::instructions::{
+    DEFAULT_WORKSPACE_INSTRUCTION_FILES, InstructionLoadError, LoadedInstructionFile,
+    WORKSPACE_INSTRUCTION_MAX_BYTES, discover_workspace_instruction_files,
+    read_workspace_instruction_file,
+};
 pub use self::mentions::mentioned_skill_names;
 pub use self::prompt_paths::{
     CompressedSkillPaths, compress_path_for_prompt, compress_path_with_home,
     compress_skill_file_paths, compress_skill_paths,
+};
+pub use self::read_dedup::{
+    ALREADY_READ_FILE_TAG, DEFAULT_MAX_TRACKED_FILES, DEFAULT_MAX_TRACKED_THREADS,
+    FileMentionDedupDecision, ThreadFileReadRegistry, ThreadFileReadTracker, content_sha256_hex,
+    format_already_read_file_marker,
 };
 pub use self::roots::{
     DiscoveredSkillRoot, SkillListOptions, discover_skill_roots, discover_skill_roots_for_driver,

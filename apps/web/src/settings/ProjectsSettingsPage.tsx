@@ -31,6 +31,7 @@ import {
   toClosedModelSelection,
 } from "./projects/projectHelpers.ts";
 import { ProjectScriptsCard } from "./projects/ProjectScriptsCard.tsx";
+import { ProjectTaskFolderSecretsCard } from "./projects/ProjectTaskFolderSecretsCard.tsx";
 import {
   CARD_STYLE,
   CardHeader,
@@ -532,6 +533,23 @@ export function ProjectDetails({
 
       {/* Scripts */}
       <ProjectScriptsCard project={project} allScriptIds={allScriptIds} busy={busy} onSaveScripts={saveScripts} onSaveRepositoryActions={saveRepositoryActions} />
+
+      {/* Task Folder & Secrets (P15-PR5) */}
+      <ProjectTaskFolderSecretsCard
+        project={project}
+        disabled={busy}
+        onSaveMembers={async (memberRoots) => {
+          const res = await run(
+            {
+              type: "update_project",
+              projectId: project.id,
+              memberRoots: [...memberRoots],
+            },
+            webT("settings.projects.secrets.checkFailed"),
+          );
+          if (!res.ok) throw new Error(res.errorMessage ?? webT("settings.projects.secrets.checkFailed"));
+        }}
+      />
 
       {/* Live Checkouts & Worktrees */}
       <ProjectCheckoutsCard project={project} />

@@ -6,10 +6,6 @@ export function isDesktopLocalConnectionTarget(_target: ConnectionTarget): boole
   return false;
 }
 
-export function isWslConnectionTarget(_target: ConnectionTarget): boolean {
-  return false;
-}
-
 export function desktopLocalBackendId(_target: ConnectionTarget): string | null {
   return null;
 }

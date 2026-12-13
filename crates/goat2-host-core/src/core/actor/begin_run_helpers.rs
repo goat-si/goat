@@ -72,12 +72,10 @@ impl Drop for StartWatchGuard {
 
 /// This turn's recalled memory, recorded only once the turn is accepted.
 pub(super) struct TurnRecall {
-    pub(super) newly_recalled_keys: Vec<(String, String)>,
     pub(super) pending_provided_l1: Option<crate::memory::context::FrozenL1Context>,
     pub(super) pending_recall_receipt: Option<RecallReceipt>,
-    /// P0-01.8: the input's text before the recalled block, the session's recalled chunks
-    /// before this turn.
-    pub(super) recall_fence: Option<(String, std::collections::HashSet<(String, String)>)>,
+    pub(super) pending_recalled_dedup: Option<std::collections::HashSet<(String, String)>>,
+    pub(super) recall_fence: Option<String>,
 }
 
 impl Actor {
@@ -340,134 +338,151 @@ impl Actor {
         });
     }
 
-    /// Memory v2 §4.1 + §4.2: appends this turn's recalled memories to the last input.
-    #[allow(clippy::too_many_arguments)] // reason: the recall phase reads this many values of the start, kept as they were inline
-    pub(super) async fn recall_turn_memory(
-        &mut self,
-        eligible: bool,
+    /// Starts turn-start parallel memory prewarming before the pre-run checkpoint/handoff work.
+    #[allow(clippy::too_many_arguments)] // reason: captures turn policy and query inputs once for parallel prewarm
+    pub(super) fn start_turn_memory_prewarm(
+        &self,
         card: &ThreadCard,
         run_id: &RunId,
         batch: &[QueuedInput],
+        eligible: bool,
         native_compact: bool,
-        brief_present: bool,
         raw_user_query: Option<&str>,
         cwd: &str,
+    ) -> (
+        u64,
+        crate::memory::LaunchMemoryCeiling,
+        Option<crate::memory::recall::TurnMemoryPrewarm>,
+    ) {
+        let memory = self.host.inner.secrets.memory();
+        let generation = memory.policy_generation_for(&self.id);
+        let ceiling = memory.thread_ceiling(&self.id);
+        if !eligible {
+            return (generation, ceiling, None);
+        }
+        let Some(current_msg) = raw_user_query else {
+            return (generation, ceiling, None);
+        };
+        let (prior_chunks, prior_recall_turns, prev_user_msg) = self
+            .session
+            .as_ref()
+            .map(|live| {
+                (
+                    live.recalled_chunks.clone(),
+                    live.recalled_turns_count,
+                    live.last_user_message.clone(),
+                )
+            })
+            .unwrap_or_default();
+        let bot_profile = resolve_owning_bot(&self.host, card);
+        let memory_settings = self.host.inner.settings.get();
+        let is_slash = native_compact
+            || crate::core::handoff::is_deferred_slash_command(batch)
+            || crate::memory::recall::is_bare_slash_input(current_msg);
+        let recall_req = crate::memory::recall::TurnRecallRequest {
+            thread_id: self.id.clone(),
+            turn_id: Some(run_id.as_str().to_owned()),
+            memory_enabled: memory_settings.memory_enabled
+                && crate::bot::capabilities::personal_memory_access(&self.host, &self.id),
+            thread_kind: card.kind.clone(),
+            ceiling,
+            incognito: false,
+            is_continuation: false,
+            is_bare_slash_command: is_slash,
+            bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
+            exclude_shared_memory: !crate::bot::capabilities::effective_thread_capabilities(
+                &self.host, &self.id,
+            )
+            .personal_memory,
+            current_user_message: current_msg.to_owned(),
+            previous_user_message: prev_user_msg,
+            project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
+            cwd: Some(cwd.to_owned()),
+            prior_recall_turns,
+            brief_included_bot_notes: false,
+        };
+        let prewarm = crate::memory::recall::TurnMemoryPrewarm::start(
+            Arc::clone(memory),
+            recall_req,
+            prior_chunks,
+            generation,
+            ceiling,
+        );
+        (generation, ceiling, Some(prewarm))
+    }
+
+    /// Awaits the parallel turn-start memory prewarm and appends `<recalled_memories>` to inputs.
+    #[allow(clippy::too_many_arguments)] // reason: collects prewarmed recall with live brief/isolation/stop guards
+    pub(super) async fn finish_turn_memory_prewarm(
+        &self,
+        prewarm: Option<crate::memory::recall::TurnMemoryPrewarm>,
+        eligible: bool,
+        card: &ThreadCard,
+        brief_present: bool,
         inputs: &mut [crate::engine::EngineInput],
         stopped_during_start: &std::sync::atomic::AtomicBool,
         start_stop_notify: &tokio::sync::Notify,
     ) -> TurnRecall {
-        let mut newly_recalled_keys: Vec<(String, String)> = Vec::new();
-        let mut pending_provided_l1: Option<crate::memory::context::FrozenL1Context> = None;
-        let mut pending_recall_receipt: Option<(
-            crate::memory::recall::TurnRecallRequest,
-            crate::memory::recall::TurnRecallOutput,
-        )> = None;
-        // P0-01.8: what to restore if memory was turned off (or the ceiling changed) before the
-        // send: (the input's text before the recalled block, the session's recalled chunks
-        // before this turn).
-        let mut recall_fence = None;
-        if eligible {
-            let (receipt_l1, prior_recalled_chunks, prior_recall_turns, prev_user_msg) =
-                if let Some(live) = self.session.as_ref() {
-                    let l1 = if !live.provided_receipt_recorded {
-                        live.frozen_l1.clone()
-                    } else {
-                        None
-                    };
-                    (
-                        l1,
-                        live.recalled_chunks.clone(),
-                        live.recalled_turns_count,
-                        live.last_user_message.clone(),
-                    )
-                } else {
-                    (None, std::collections::HashSet::new(), 0, None)
-                };
-            pending_provided_l1 = receipt_l1;
-
-            if let Some(current_msg) = raw_user_query {
-                let bot_profile = resolve_owning_bot(&self.host, card);
-                let memory_settings = self.host.inner.settings.get();
-                let is_slash = native_compact
-                    || crate::core::handoff::is_deferred_slash_command(batch)
-                    || crate::memory::recall::is_bare_slash_input(current_msg);
-                let brief_included_bot_notes = brief_present
-                    && inputs.first().is_some_and(|i| {
-                        i.text.contains("## Standing notes\n")
-                            && !i.text.contains("## Standing notes\n(none)")
-                    });
-                let recall_req = crate::memory::recall::TurnRecallRequest {
-                    thread_id: self.id.clone(),
-                    turn_id: Some(run_id.as_str().to_owned()),
-                    memory_enabled: memory_settings.memory_enabled
-                        && crate::bot::capabilities::personal_memory_access(&self.host, &self.id),
-                    thread_kind: card.kind.clone(),
-                    ceiling: self.host.inner.secrets.memory().thread_ceiling(&self.id),
-                    incognito: false,
-                    is_continuation: false,
-                    is_bare_slash_command: is_slash,
-                    bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
-                    exclude_shared_memory:
-                        !crate::bot::capabilities::effective_thread_capabilities(
-                            &self.host, &self.id,
-                        )
-                        .personal_memory,
-                    current_user_message: current_msg.to_owned(),
-                    previous_user_message: prev_user_msg,
-                    project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
-                    cwd: Some(cwd.to_owned()),
-                    prior_recall_turns,
-                    brief_included_bot_notes,
-                };
-                let prior_chunks = prior_recalled_chunks.clone();
-                let mut dedup_set = prior_recalled_chunks;
-                let recalled_opt = if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst)
-                {
-                    None
-                } else {
-                    let notified = start_stop_notify.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-                    if stopped_during_start.load(std::sync::atomic::Ordering::SeqCst) {
-                        None
-                    } else {
-                        tokio::select! {
-                            biased;
-                            () = &mut notified => None,
-                            recalled = crate::memory::recall::recall_for_turn(
-                                self.host.inner.secrets.memory(),
-                                &recall_req,
-                                &mut dedup_set,
-                            ) => recalled,
-                        }
-                    }
-                };
-                if let Some(recalled) = recalled_opt
-                    && let Some(last_input) = inputs.last_mut()
-                {
-                    recall_fence = Some((last_input.text.clone(), prior_chunks));
-                    if last_input.text.is_empty() {
-                        last_input.text = recalled.rendered_block.clone();
-                    } else {
-                        last_input.text.push_str("\n\n");
-                        last_input.text.push_str(&recalled.rendered_block);
-                    }
-                    newly_recalled_keys = recalled
-                        .chunks
-                        .iter()
-                        .map(|c| c.chunk_key.clone())
-                        .collect();
-                    pending_recall_receipt = Some((recall_req, recalled));
-                    if let Some(live) = self.session.as_mut() {
-                        live.recalled_chunks = dedup_set;
-                    }
-                }
-            }
-        }
+        let pending_provided_l1 = if eligible {
+            self.session
+                .as_ref()
+                .filter(|live| !live.provided_receipt_recorded)
+                .and_then(|live| live.frozen_l1.clone())
+        } else {
+            None
+        };
+        let Some(prewarm) = prewarm else {
+            return TurnRecall {
+                pending_provided_l1,
+                pending_recall_receipt: None,
+                pending_recalled_dedup: None,
+                recall_fence: None,
+            };
+        };
+        let brief_included_bot_notes = brief_present
+            && inputs.first().is_some_and(|i| {
+                i.text.contains("## Standing notes\n")
+                    && !i.text.contains("## Standing notes\n(none)")
+            });
+        let current_exclude_shared =
+            !crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
+                .personal_memory;
+        let current_bot_id =
+            resolve_owning_bot(&self.host, card).map(|b| b.bot_id.as_str().to_owned());
+        let Some(ready) = prewarm
+            .finish(
+                eligible,
+                brief_included_bot_notes,
+                current_exclude_shared,
+                current_bot_id.as_deref(),
+                stopped_during_start,
+                start_stop_notify,
+            )
+            .await
+        else {
+            return TurnRecall {
+                pending_provided_l1,
+                pending_recall_receipt: None,
+                pending_recalled_dedup: None,
+                recall_fence: None,
+            };
+        };
+        let recall_fence = crate::memory::recall::append_recalled_block_to_inputs(
+            inputs,
+            &ready.output.rendered_block,
+        );
+        let (pending_recall_receipt, pending_recalled_dedup) = if recall_fence.is_some() {
+            (
+                Some((ready.req, ready.output)),
+                Some(ready.updated_dedup_set),
+            )
+        } else {
+            (None, None)
+        };
         TurnRecall {
-            newly_recalled_keys,
             pending_provided_l1,
             pending_recall_receipt,
+            pending_recalled_dedup,
             recall_fence,
         }
     }
@@ -505,6 +520,7 @@ impl Actor {
         run_id: &RunId,
         pending_provided_l1: &Option<crate::memory::context::FrozenL1Context>,
         pending_recall_receipt: &Option<RecallReceipt>,
+        pending_recalled_dedup: Option<std::collections::HashSet<(String, String)>>,
         raw_user_query: &Option<String>,
     ) {
         self.host
@@ -555,6 +571,9 @@ impl Actor {
                 );
         }
         if let Some(live) = self.session.as_mut() {
+            if let Some(dedup) = pending_recalled_dedup {
+                live.recalled_chunks = dedup;
+            }
             if pending_provided_l1.is_some() {
                 live.provided_receipt_recorded = true;
             }

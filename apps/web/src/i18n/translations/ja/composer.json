@@ -39,6 +39,8 @@
   "composer.alsoIn": "{sources} にもあります",
   "composer.alwaysAllowed": "常に許可",
   "composer.attachFiles": "ファイルを添付",
+  "composer.attachmentDirectPathPassthroughOne": "50 MB を超えるローカルファイル 1 件をパスで直接参照しました。",
+  "composer.attachmentDirectPathPassthroughOther": "50 MB を超えるローカルファイル {count} 件をパスで直接参照しました。",
   "composer.attachmentDuplicate": "添付済み: {name}",
   "composer.attachmentFailed": "添付に失敗しました",
   "composer.attachmentsUnsupported": "このサーバーは添付ファイルをサポートしていません。",

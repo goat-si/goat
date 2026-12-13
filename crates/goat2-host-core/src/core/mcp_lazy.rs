@@ -118,7 +118,7 @@ pub(crate) fn apply_with(
 
 #[cfg(not(test))]
 fn locate_bridge(_data_dir: &Path) -> Option<std::path::PathBuf> {
-    goat2_engine_acp::McpBridgeCommand::locate().map(|b| b.program)
+    crate::engine::acp::locate_mcp_bridge()
 }
 
 /// Unit tests see only the bridge set for their own host's data dir: never one from the environment or beside the

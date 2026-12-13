@@ -390,11 +390,6 @@ export function closeSideChats(client: Client, parentId: string, threadIds: read
   }
 }
 
-/** Kept as a no-op compatibility helper; closing side chats no longer opens a confirmation modal. */
-export function answerCloseSideChats(_client: Client, _close: boolean, _dontAskAgain: boolean): void {
-  useSideChatClose.setState({ confirm: null });
-}
-
 // The host client of the thread view, for v1 callers outside React (queueSideChatQuestion).
 let boundClient: Client | null = null;
 

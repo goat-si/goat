@@ -368,6 +368,10 @@
       "types": "./src/shared/htmlRender.ts",
       "import": "./src/shared/htmlRender.ts"
     },
+    "./doc-viewer-sandbox": {
+      "types": "./src/docViewerSandbox.ts",
+      "import": "./src/docViewerSandbox.ts"
+    },
     "./bot-face-head": {
       "types": "./src/shared/botFaceHead.ts",
       "import": "./src/shared/botFaceHead.ts"

@@ -8,6 +8,7 @@ pub mod antigravity_goat_tools;
 pub mod antigravity_media;
 pub mod antigravity_prompt;
 pub mod antigravity_protocol;
+pub mod antigravity_recovery;
 pub mod antigravity_sign_in;
 pub mod antigravity_subagent;
 pub mod antigravity_transcript;

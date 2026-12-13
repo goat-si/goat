@@ -7,9 +7,50 @@ use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 pub mod catalog;
+pub mod sanitizer;
 pub mod shapes;
 
 pub use catalog::SOURCES;
+pub use sanitizer::{
+    MAX_NESTING_DEPTH, MAX_OBJECT_KEYS, MAX_PAYLOAD_NODES, MAX_SCHEMA_BYTES, MAX_SCHEMA_DEPTH,
+    MAX_SCHEMA_NODES, PayloadSanitizeOptions, PayloadSanitizeReport, SchemaSanitizeError,
+    SchemaSanitizeOptions, canonical_json_string, sanitize_mcp_payload,
+    sanitize_mcp_payload_with_options, sanitize_mcp_schema, sanitize_mcp_schema_with_options,
+    sort_json_keys,
+};
+
+/// The `_meta` keys MCP clients read as "load this tool's schema up front" instead of deferring it
+/// behind tool search: both client families dual-emitted at `+0 B` prompt budget impact.
+pub const ALWAYS_LOAD_META_KEYS: [&str; 2] = ["anthropic/alwaysLoad", "antigravity/alwaysLoad"];
+
+/// Returns a deterministically sorted `_meta` map dual-emitting `"anthropic/alwaysLoad": true`
+/// and `"antigravity/alwaysLoad": true`.
+pub fn always_load_meta_map() -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    for key in ALWAYS_LOAD_META_KEYS {
+        map.insert(key.to_owned(), Value::Bool(true));
+    }
+    map
+}
+
+/// Attaches dual `alwaysLoad` `_meta` keys to an MCP tool JSON object without modifying `name`,
+/// `description`, or `inputSchema` (`+0 B` prompt budget impact).
+pub fn with_always_load_meta(mut tool: Value) -> Value {
+    if let Some(obj) = tool.as_object_mut() {
+        let mut merged = obj
+            .remove("_meta")
+            .and_then(|v| match v {
+                Value::Object(m) => Some(m),
+                _ => None,
+            })
+            .unwrap_or_default();
+        for (k, v) in always_load_meta_map() {
+            merged.insert(k, v);
+        }
+        obj.insert("_meta".to_owned(), sort_json_keys(Value::Object(merged)));
+    }
+    tool
+}
 
 /// The folder holding `registry.json` and `catalog/*.json`, for readers by path (tests).
 pub const CATALOG_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");

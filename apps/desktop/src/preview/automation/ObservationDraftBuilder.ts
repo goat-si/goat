@@ -20,10 +20,10 @@
 // - Hidden: elements without layout or with visibility hidden are not emitted (their children are still walked, so
 //   display: contents works); input type=hidden is skipped.
 // - Budget: at most maxDraftElements elements are emitted; the rest is counted as cap.
+import { maskPasswordBullets } from "@goat2/browser-core";
 import type { FieldAttributes } from "@goat2/secret-redaction";
 import { isSensitiveOopifOrigin, type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect } from "./Observation.ts";
 import { collectElementStates, computeOccludedNodes } from "./ObservationElementMeta.ts";
-import { MASKED_VALUE } from "./pageSecrets.ts";
 
 /** The parts of DOMSnapshot.captureSnapshot this step reads (Chromium protocol shapes). */
 export interface DomSnapshot {
@@ -119,10 +119,10 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
 /**
  * Chromium puts one mask glyph per character of a hidden password value into accessible names (a field labelled by
  * itself, a group or button labelled or described by the field): U+2022 on macOS and Linux, U+25CF on Windows, and
- * the -webkit-text-security shapes. Every run of two or more becomes MASKED_VALUE, so a name never tells the length.
+ * the -webkit-text-security shapes. Every run of two or more becomes the fixed eight bullets (browser-core
+ * PASSWORD_VALUE_MASK, one pass over the name), so a name never tells the length.
  */
-const MASK_GLYPH_RUN = /[\u2022\u2219\u25A0\u25CF\u25E6]{2,}/g;
-export const maskPasswordGlyphRuns = (name: string): string => name.replace(MASK_GLYPH_RUN, MASKED_VALUE);
+export const maskPasswordGlyphRuns = (name: string): string => maskPasswordBullets(name);
 
 const originOf = (url: string): string | null => {
   try {
