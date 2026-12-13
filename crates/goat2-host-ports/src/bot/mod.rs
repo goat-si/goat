@@ -5,6 +5,7 @@ pub mod asks;
 pub mod async_promise;
 pub mod decisions;
 pub mod fast_tier;
+pub mod model_policy;
 pub mod models;
 pub mod prompts;
 pub mod registry;
