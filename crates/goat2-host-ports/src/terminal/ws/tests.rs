@@ -376,6 +376,19 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
         }
     }
     // Only now does the slow client read: it gets bounded frames, a gap, and the end.
+    // The attach opens with its lifecycle frames, ahead of any output.
+    for expected in ["terminal_status", "terminal_resume"] {
+        let frame = tokio::time::timeout(Duration::from_secs(5), slow.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .0;
+        assert_eq!(frame["type"], expected, "{frame}");
+        if expected == "terminal_status" {
+            assert_eq!(frame["status"], "running", "{frame}");
+            assert_eq!(frame["live"], true, "{frame}");
+        }
+    }
     let mut delivered = 0usize;
     let mut gap = false;
     loop {
@@ -384,6 +397,7 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
             .unwrap()
             .unwrap()
             .0;
+        assert_eq!(frame["type"], "terminal_output");
         delivered += frame["data"].as_str().unwrap().len();
         gap |= frame["gap"] == true;
         if frame["cursor"]["position"].as_u64() == Some(total) {

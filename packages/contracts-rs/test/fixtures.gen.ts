@@ -8892,6 +8892,26 @@ export const host_frame__terminal_resized = {
   "type": "terminal_resized"
 } satisfies HostFrame;
 
+export const host_frame__terminal_resume = {
+  "cursor": {
+    "epoch": 3,
+    "position": 4096
+  },
+  "resumed": true,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_resume"
+} satisfies HostFrame;
+
+export const host_frame__terminal_status = {
+  "exitCode": 0,
+  "live": false,
+  "status": "exited",
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_status"
+} satisfies HostFrame;
+
 export const host_frame__text_append = {
   "itemId": "example",
   "offset": 1,

@@ -11224,7 +11224,7 @@
           "type": "object"
         },
         "memoryDreamAuthorizedProviders": {
-          "description": "Provider instance IDs explicitly authorized by a person to receive sanitized memory pages\nfor Tier 1 / Tier 2 LLM dreaming consolidation (default empty = fail-closed Tier 0).",
+          "description": "Provider instance IDs / opt-out rules (`!<id>`, `!*`) for Tier 1 / Tier 2 LLM dreaming\nconsolidation (default empty = connected authenticated ready providers authorized by default).",
           "items": {
             "type": "string"
           },

@@ -47,6 +47,10 @@ const armed = (frame: HTMLElement) => frame.hasAttribute("data-row-laid-out");
 // content-visibility skips what is inside a frame, so ask about the frame's content.
 const skipped = (frame: HTMLElement) =>
   !(frame.firstElementChild as HTMLElement).checkVisibility({ contentVisibilityAuto: true });
+// Chromium decides whether a content-visibility: auto row is near the viewport in the next rendering update; read in
+// between, every newly armed row reports skipped. The second rAF callback runs after that update.
+const afterRenderedFrame = () =>
+  new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
 describe("timeline row skipping", () => {
   it("skips a far row only after it was laid out, at its real height, while nearby rows stay rendered", async () => {
@@ -60,6 +64,7 @@ describe("timeline row skipping", () => {
 
     await vi.waitFor(() => expect(rows.every(armed)).toBe(true));
     expect(getComputedStyle(far).contentVisibility).toBe("auto");
+    await afterRenderedFrame();
     await vi.waitFor(() => expect(skipped(far)).toBe(true));
     // Visible and near-viewport rows remain rendered; the skipped far row keeps its 640px height.
     expect(skipped(visible)).toBe(false);
