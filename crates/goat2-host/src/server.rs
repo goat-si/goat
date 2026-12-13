@@ -373,7 +373,7 @@ async fn start_inner(
         Some(engine) => std::collections::BTreeMap::from([("codex".to_owned(), engine)]),
         None => built_in_factories(&cfg, &data_dir),
     };
-    let default_cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
+    let default_cwd = start_support::default_cwd()?;
     let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd)
         .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch));
     opts.bot_runtime = Some(goat2_host_bot::BotService::FACTORY);
