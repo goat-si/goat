@@ -30,3 +30,14 @@ RED, before refuse_launch_path existed: cargo test -p goat2-host-cua --lib deskt
 GREEN: cargo fmt -p goat2-host-cua -- --check exited 0. cargo test -p goat2-host-cua --lib desktop:: exited 0 (193 passed). cargo clippy -p goat2-host-cua --all-targets -- -D warnings exited 0.
 
 NOT RUN: full cargo test -p goat2-host-cua, cargo test -p goat2-contracts, hosted CI, a Windows DACL probe on a Windows machine, a real Linux launch through the driver.
+
+The third review of a2a894a9da split. One reviewer passed with a P2: reading an app-bundle directory returned unreadable. The other failed with two P1s: every directory symlink skipped the jail, and an executable symlink did not check the resolved file for a secret extension or secret directory.
+
+A directory is now kept only when the resolved name is an app bundle, and that path is not read. Other directory symlinks use the document jail. An executable keeps the caller's path, including a relative symlink target, and is refused when the resolved file is a blocked document, a secret extension, a secret directory, or a private-key header. A relative launch string that contains a parent segment is refused. Plain command names are not.
+
+## Proof (resolved target)
+RED, on a2a894a9da plus the new tests and before this classification change: five launch tests failed. Executable symlinks to a secret file and to a secret directory returned Ok. An app-bundle directory returned open_file_unreadable. Directory symlinks returned open_file_unreadable instead of the jail result.
+
+GREEN: cargo fmt -p goat2-host-cua exited 0. cargo test -p goat2-host-cua --lib for the launch and open_file tests exited 0 (18 passed). cargo clippy -p goat2-host-cua --all-targets -- -D warnings exited 0.
+
+NOT RUN: full cargo test -p goat2-host-cua, cargo test -p goat2-contracts, hosted CI, a Windows DACL probe on a Windows machine, a real Linux launch through the driver.

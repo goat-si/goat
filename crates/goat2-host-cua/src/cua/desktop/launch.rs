@@ -110,6 +110,7 @@ fn vet_launch_args(args: Value, handler: Option<&str>) -> Result<Value, Box<Scre
             continue;
         };
         if !Path::new(path).is_absolute() {
+            super::guards::open_file::refuse_launch_spelling(path)?;
             continue;
         }
         super::guards::open_file::refuse_launch_path(path, handler)?;
@@ -974,6 +975,65 @@ mod tests {
         let error = linux_launch(link.to_str().unwrap()).unwrap_err();
         assert_eq!(error.code, "permission_denied");
         assert_eq!(error.detail.as_deref(), Some("open_file_private_key"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_symlink_outside_home_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("folder");
+        std::fs::create_dir(&target).unwrap();
+        let link = dir.path().join("folder-link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let error = linux_launch(link.to_str().unwrap()).unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+        assert_eq!(error.detail.as_deref(), Some("open_file_symlink_escape"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_app_bundle_directory_keeps_its_launch_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Editor.app");
+        std::fs::create_dir(&bundle).unwrap();
+        let path = bundle.to_str().unwrap();
+        let plan = launch_plan(
+            "darwin",
+            &LaunchQuery {
+                path: Some(path.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.args["name"], json!(path));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_executable_symlink_to_a_secret_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("vault.kdbx");
+        std::fs::write(&target, b"certificate").unwrap();
+        std::fs::set_permissions(&target, executable_mode()).unwrap();
+        let link = dir.path().join("launcher");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let error = linux_launch(link.to_str().unwrap()).unwrap_err();
+        assert_eq!(error.code, "permission_denied");
+        assert_eq!(error.detail.as_deref(), Some("open_file_secret_extension"));
+    }
+
+    #[test]
+    fn a_relative_parent_segment_is_refused_before_launch() {
+        let error = launch_plan(
+            "linux",
+            &LaunchQuery {
+                launch_path: Some("../etc/passwd".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert_eq!(error.detail.as_deref(), Some("open_file_dotdot"));
     }
 
     #[cfg(unix)]

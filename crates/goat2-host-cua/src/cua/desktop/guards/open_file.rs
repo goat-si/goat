@@ -1,7 +1,7 @@
 //! Fail-closed check before a desktop `open_file` hands a path to a handler app.
 //!
 //! Relative paths, `..` segments, NUL and other control bytes, and paths longer than 1024 bytes
-//! are refused before any filesystem access. A symlink whose target leaves the caller's allowed
+//! are refused before any filesystem access. A symlink whose target leaves the allowed
 //! roots is refused. Secret and private-key files are refused even when the path is otherwise
 //! legal, and a hard-blocked handler never receives the path.
 
@@ -209,7 +209,15 @@ pub(crate) fn vetted_open_path(
     path: &str,
     handler: Option<&str>,
 ) -> Result<PathBuf, Box<ScreenRunError>> {
-    let home = user_home();
+    vetted_open_path_in(path, handler, &user_home())
+}
+
+fn vetted_open_path_in(
+    path: &str,
+    handler: Option<&str>,
+    home: &Path,
+) -> Result<PathBuf, Box<ScreenRunError>> {
+    let home = canonical_home(home);
     let roots = if home.as_os_str().is_empty() {
         Vec::new()
     } else {
@@ -226,13 +234,35 @@ pub(crate) fn vetted_open_path(
 
 /// Refuse an unsafe launch path without rewriting it.
 ///
-/// An application executable is often a symlink whose target lives outside the home directory,
-/// including a relative target that contains `..`. Those launches keep the caller's path. A
-/// document symlink still has to stay inside the home directory, and a blocked document type,
-/// secret file, or unsafe spelling is refused either way.
+/// An application executable, including a symlink whose target lives outside the home
+/// directory, keeps the caller's path. The resolved file is still refused when it is a
+/// secret. A directory is kept only when it is an app bundle. Any other directory or
+/// document symlink uses the home jail.
 pub(crate) fn refuse_launch_path(
     path: &str,
     handler: Option<&str>,
+) -> Result<(), Box<ScreenRunError>> {
+    refuse_launch_path_in(path, handler, &user_home())
+}
+
+/// Refuse a parent segment or a control character in a launch string that is not absolute.
+pub(crate) fn refuse_launch_spelling(path: &str) -> Result<(), Box<ScreenRunError>> {
+    if path.chars().any(is_forbidden_path_char) {
+        return Err(Box::new(OpenFileDeny::ControlChar.error()));
+    }
+    if Path::new(path)
+        .components()
+        .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
+    {
+        return Err(Box::new(OpenFileDeny::DotDot.error()));
+    }
+    Ok(())
+}
+
+fn refuse_launch_path_in(
+    path: &str,
+    handler: Option<&str>,
+    home: &Path,
 ) -> Result<(), Box<ScreenRunError>> {
     fn denied(reason: OpenFileDeny) -> Box<ScreenRunError> {
         Box::new(reason.error())
@@ -248,17 +278,18 @@ pub(crate) fn refuse_launch_path(
     if secret_extension(file) {
         return Err(denied(OpenFileDeny::SecretExtension));
     }
-    if secret_location(file, &user_home()) {
+    let home = canonical_home(home);
+    if secret_location(file, &home) {
         return Err(denied(OpenFileDeny::SecretLocation));
     }
-    if executable_launch_target(file).map_err(denied)? {
-        if opened_file_is_private_key(file).map_err(denied)? {
-            return Err(denied(OpenFileDeny::PrivateKey));
+    match classify_launch_target(file).map_err(denied)? {
+        LaunchTarget::AppBundle => Ok(()),
+        LaunchTarget::Executable => refuse_resolved_executable(file, &home).map_err(denied),
+        LaunchTarget::Other => {
+            vetted_open_path_in(path, handler, &home)?;
+            Ok(())
         }
-        return Ok(());
     }
-    vetted_open_path(path, handler)?;
-    Ok(())
 }
 
 fn lexical_open_path(path: &str) -> Result<(), OpenFileDeny> {
@@ -284,21 +315,64 @@ fn lexical_open_path(path: &str) -> Result<(), OpenFileDeny> {
     Ok(())
 }
 
-/// True when the path is an app bundle or an executable file. Symlinks are followed only to
-/// classify the target; the caller keeps the original path.
-fn executable_launch_target(path: &Path) -> Result<bool, OpenFileDeny> {
+enum LaunchTarget {
+    AppBundle,
+    Executable,
+    Other,
+}
+
+/// Classify the file a symlink points at. The caller still launches the original path.
+fn classify_launch_target(path: &Path) -> Result<LaunchTarget, OpenFileDeny> {
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(LaunchTarget::Other),
         Err(_) => return Err(OpenFileDeny::Unreadable),
     };
     if meta.is_dir() {
-        return Ok(true);
+        let resolved = std::fs::canonicalize(path).map_err(|_| OpenFileDeny::Unreadable)?;
+        return Ok(if is_app_bundle(&resolved) {
+            LaunchTarget::AppBundle
+        } else {
+            LaunchTarget::Other
+        });
     }
-    if !meta.is_file() {
-        return Ok(false);
+    if meta.is_file() && file_is_executable(path, &meta) {
+        return Ok(LaunchTarget::Executable);
     }
-    Ok(file_is_executable(path, &meta))
+    Ok(LaunchTarget::Other)
+}
+
+fn is_app_bundle(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            let name = name.trim_end_matches([' ', '.']).to_ascii_lowercase();
+            name.ends_with(".app") && name != ".app"
+        })
+}
+
+fn refuse_resolved_executable(path: &Path, home: &Path) -> Result<(), OpenFileDeny> {
+    let resolved = std::fs::canonicalize(path).map_err(|_| OpenFileDeny::Unreadable)?;
+    if blocked_document(&resolved) {
+        return Err(OpenFileDeny::BlockedHandler);
+    }
+    if secret_extension(&resolved) {
+        return Err(OpenFileDeny::SecretExtension);
+    }
+    if secret_location(&resolved, home) {
+        return Err(OpenFileDeny::SecretLocation);
+    }
+    if opened_file_is_private_key(path)? {
+        return Err(OpenFileDeny::PrivateKey);
+    }
+    Ok(())
+}
+
+fn canonical_home(home: &Path) -> PathBuf {
+    if home.as_os_str().is_empty() {
+        return PathBuf::new();
+    }
+    std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf())
 }
 
 fn file_is_executable(path: &Path, meta: &std::fs::Metadata) -> bool {
@@ -327,7 +401,11 @@ fn opened_file_is_private_key(path: &Path) -> Result<bool, OpenFileDeny> {
         Err(_) => return Err(OpenFileDeny::Unreadable),
     };
     let mut buf = [0_u8; SNIFF_BYTES];
-    let n = file.read(&mut buf).map_err(|_| OpenFileDeny::Unreadable)?;
+    let n = match file.read(&mut buf) {
+        Ok(n) => n,
+        Err(err) if err.kind() == std::io::ErrorKind::IsADirectory => return Ok(false),
+        Err(_) => return Err(OpenFileDeny::Unreadable),
+    };
     Ok(sample_is_private_key(&buf[..n]))
 }
 
@@ -692,5 +770,35 @@ mod tests {
             let error = admission(args.as_object().unwrap(), None).unwrap();
             assert_eq!(error.detail.as_deref(), Some("open_file_secret_location"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_symlink_into_a_secret_directory_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap().join("home");
+        let target = home.join(".gnupg");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = dir.path().join("keyring-link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let error = refuse_launch_path_in(link.to_str().unwrap(), None, &home).unwrap_err();
+        assert_eq!(error.detail.as_deref(), Some("open_file_secret_location"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_executable_symlink_into_a_secret_directory_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap().join("home");
+        let keys = home.join(".ssh");
+        std::fs::create_dir_all(&keys).unwrap();
+        let target = keys.join("id_ed25519");
+        std::fs::write(&target, b"not a header").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.path().join("launcher");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let error = refuse_launch_path_in(link.to_str().unwrap(), None, &home).unwrap_err();
+        assert_eq!(error.detail.as_deref(), Some("open_file_secret_location"));
     }
 }
