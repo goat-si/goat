@@ -424,22 +424,7 @@ jobs:
                 echo "::error::Stable release blocked: promoted nightly '$promoted_nightly_tag' has no published_at timestamp for 24h soak verification"
                 exit 1
               fi
-              soak_status="$(PUBLISHED_AT="$nightly_published_at" HOTFIX="${INPUT_HOTFIX_OVERRIDE:-}" python3 -c '
-import datetime, os, sys
-raw = os.environ["PUBLISHED_AT"].strip().replace("Z", "+00:00")
-pub = datetime.datetime.fromisoformat(raw)
-now = datetime.datetime.now(datetime.timezone.utc)
-elapsed_s = (now - pub).total_seconds()
-hotfix = os.environ.get("HOTFIX", "").strip()
-if elapsed_s < 0:
-    print("future")
-elif elapsed_s >= 24 * 3600:
-    print("ok")
-elif len(hotfix) >= 8:
-    print("waived")
-else:
-    print(f"young:{elapsed_s / 3600:.2f}")
-')"
+              soak_status="$(PUBLISHED_AT="$nightly_published_at" HOTFIX="${INPUT_HOTFIX_OVERRIDE:-}" python3 -c 'import datetime, os; raw = os.environ["PUBLISHED_AT"].strip().replace("Z", "+00:00"); elapsed = (datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(raw)).total_seconds(); hotfix = os.environ.get("HOTFIX", "").strip(); print("future" if elapsed < 0 else ("ok" if elapsed >= 86400 else ("waived" if len(hotfix) >= 8 else f"young:{elapsed / 3600:.2f}")))')"
               if [ "$soak_status" = "future" ]; then
                 echo "::error::Stable release blocked: promoted nightly published_at ($nightly_published_at) is in the future"
                 exit 1
