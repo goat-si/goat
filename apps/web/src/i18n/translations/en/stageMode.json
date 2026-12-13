@@ -10,6 +10,9 @@
   "stageMode.railLabel": "Plan and actions",
   "stageMode.region": "Stage",
   "stageMode.surfaces": "Live surfaces",
+  "stageMode.tileLeft": "Tile left",
+  "stageMode.tileRestore": "Restore",
+  "stageMode.tileRight": "Tile right",
   "stageMode.yielding": "Pausing the agent…",
   "stageMode.yourDevice": "Your device — GOAT will not shut it down"
 }

@@ -1,0 +1,189 @@
+{
+  "$defs": {
+    "GenUiStateValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "Scalar value stored in local GenUI card state."
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "All 8 declarative GenUI typed intents (user-gesture gated, zero auto-execution).",
+  "oneOf": [
+    {
+      "description": "1. Sends a rendered plain-text follow-up prompt to the active thread.",
+      "properties": {
+        "kind": {
+          "const": "send_prompt",
+          "type": "string"
+        },
+        "promptTemplate": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "promptTemplate"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "2. Submits selected bound card state keys as a structured follow-up message.",
+      "properties": {
+        "fields": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "const": "submit_form",
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "fields"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "3. Updates a single local card state key.",
+      "properties": {
+        "kind": {
+          "const": "set_state",
+          "type": "string"
+        },
+        "stateKey": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/GenUiStateValue"
+        }
+      },
+      "required": [
+        "kind",
+        "stateKey",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "4. Resets local card state to `initialState`.",
+      "properties": {
+        "kind": {
+          "const": "reset_state",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "5. Copies plain text (with safe `{{key}}` interpolation) to the clipboard on click.",
+      "properties": {
+        "kind": {
+          "const": "copy_text",
+          "type": "string"
+        },
+        "textTemplate": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "textTemplate"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "6. Opens a validated workspace-relative file path in the viewer panel.",
+      "properties": {
+        "kind": {
+          "const": "open_file",
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "relativePath": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "relativePath"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "7. Proposes a shell command to the thread/composer for explicit user review (never executes).",
+      "properties": {
+        "commandTemplate": {
+          "type": "string"
+        },
+        "kind": {
+          "const": "run_command_proposal",
+          "type": "string"
+        },
+        "rationale": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "commandTemplate"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "8. Dismisses or collapses the interactive card locally.",
+      "properties": {
+        "kind": {
+          "const": "dismiss",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "GenUiIntent"
+}

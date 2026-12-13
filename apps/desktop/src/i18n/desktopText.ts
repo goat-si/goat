@@ -9,7 +9,7 @@ export const DESKTOP_TEXT_EN = {
   copyEmail: "Copy Email Address", copyImage: "Copy Image",
   trayUntitledThread: "Untitled thread", trayUntitledBot: "Untitled bot", trayMainBot: "Main bot", trayMainBotOn: "Main bot · {machine}",
   trayPinned: "Pinned", trayStopComputerUseOne: "Stop all computer use ({count})", trayStopComputerUseOther: "Stop all computer use ({count})", trayNeedsYouOne: "Needs you {count}", trayNeedsYouOther: "Needs you {count}",
-  trayBots: "Bots", trayRecentThreads: "Recent threads", trayMore: "More", trayOpen: "Open",
+  trayBots: "Bots", trayRunningThreads: "Running threads", trayRecentThreads: "Recent threads", trayMore: "More", trayOpen: "Open",
   trayNewThread: "New Thread", trayQuit: "Quit", trayRunningOne: "{name} · {count} running", trayRunningOther: "{name} · {count} running",
   quitCountOne: "{count} thread running on this Mac will stop", quitCountOther: "{count} threads running on this Mac will stop",
   quitDetail: "Keep GOAT 2 running in the background to let them finish, or quit and stop them.",

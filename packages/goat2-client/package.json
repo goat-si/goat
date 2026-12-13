@@ -695,6 +695,10 @@
     "./goat-mcp-tool-definition": {
       "types": "./src/shared/goatMcpToolDefinition.ts",
       "import": "./src/shared/goatMcpToolDefinition.ts"
+    },
+    "./genui": {
+      "types": "./src/genui/index.ts",
+      "import": "./src/genui/index.ts"
     }
   },
   "scripts": {

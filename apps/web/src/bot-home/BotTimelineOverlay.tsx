@@ -36,7 +36,7 @@ interface SlotEntry {
 
 const ANSWER_ROW = '[data-timeline-row-kind="message"][data-message-role="assistant"]';
 /** What ChatMarkdown draws for a live visual (LiveVisualFrame), a chart (ChartJsonCard) or an embedded page. */
-const LIVE_VISUAL = "[data-live-visual], [data-chart-json], iframe";
+const LIVE_VISUAL = "[data-live-visual], [data-chart-json], [data-genui-card], iframe";
 const USER_ROW = '[data-timeline-row-kind="message"][data-message-role="user"]';
 /** v1's per-answer meta row (MessagesTimeline AssistantMessageMeta) holds this button; Reply joins it there. */
 const V1_META_COPY = 'button[aria-label="Copy message"]';

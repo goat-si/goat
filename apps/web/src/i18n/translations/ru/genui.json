@@ -1,0 +1,14 @@
+{
+  "genui.actionSent": "Действие отправлено",
+  "genui.collapse": "Свернуть",
+  "genui.commandProposalPrefix": "Предложенная команда (проверьте перед запуском):",
+  "genui.copied": "Скопировано",
+  "genui.copy": "Копировать",
+  "genui.dismiss": "Скрыть",
+  "genui.dismissed": "Интерактивная карточка скрыта",
+  "genui.expand": "Развернуть",
+  "genui.openFileUnavailable": "Предпросмотр файла недоступен в этом контексте",
+  "genui.reset": "Сброшено к исходным значениям",
+  "genui.restore": "Показать карточку",
+  "genui.streaming": "Отрисовка интерактивной карточки..."
+}

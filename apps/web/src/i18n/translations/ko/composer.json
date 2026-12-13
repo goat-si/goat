@@ -228,6 +228,8 @@
   "composer.snapshotCapturing": "스냅샷을 캡처하는 중",
   "composer.snapshotCapturingHint": "스냅샷을 캡처하는 중… 취소하려면 Esc를 누르세요",
   "composer.snapshotContext": "스냅샷 컨텍스트",
+  "composer.snapshotCopied": "복사됨",
+  "composer.snapshotCopy": "복사",
   "composer.snapshotShortcut": "스냅샷 찍기 ({shortcut})",
   "composer.snapshotTake": "스냅샷 찍기",
   "composer.snapshotUnsupported": "스냅샷은 현재 macOS에서 지원돼요",

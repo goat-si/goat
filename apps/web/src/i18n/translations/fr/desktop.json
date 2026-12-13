@@ -239,6 +239,7 @@
   "desktop.trayRecentThreads": "Fils récents",
   "desktop.trayRunningOne": "{name} · {count} en cours",
   "desktop.trayRunningOther": "{name} · {count} en cours",
+  "desktop.trayRunningThreads": "Fils en cours",
   "desktop.trayStopComputerUseOne": "Arrêter toute utilisation de l’ordinateur ({count})",
   "desktop.trayStopComputerUseOther": "Arrêter toute utilisation de l’ordinateur ({count})",
   "desktop.trayStopFailed": "Impossible d'arrêter l'utilisation de l'ordinateur",
