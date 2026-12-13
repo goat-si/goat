@@ -216,10 +216,12 @@ jobs:
       - name: Install Node dependencies for host tests
         run: pnpm install --frozen-lockfile
 
-      # goat2-host screen supervisor tests spawn target/debug/goat2-screen-cell,
-      # which a scoped `cargo test -p goat2-host` does not build automatically.
-      - name: Build screen-cell helper for host tests
-        run: cargo build --locked -p goat2-screen-cell
+      # goat2-host screen supervisor tests spawn target/debug/goat2-screen-cell and the H-28 workflow
+      # sandbox tests run target/debug/goat2-sandbox-exec; a scoped `cargo test -p goat2-host` builds neither.
+      - name: Build screen-cell and sandbox-exec helpers for host tests
+        run: |
+          cargo build --locked -p goat2-screen-cell
+          cargo build --locked -p goat2-sandbox --bin goat2-sandbox-exec
 
       # --no-fail-fast inside: every failing test binary shows up in one run (any failure still fails the job).
       - name: Run Rust tests (${{ matrix.shard }})
@@ -790,7 +792,7 @@ jobs:
       # packaging hook (P14-7) with a fake app run.
       - name: Test the ademark bench harness, build-info writer and compile cache hook
         shell: bash
-        run: node --test scripts/bench/ademark/*.test.ts apps/desktop/scripts/write-build-info.test.ts apps/desktop/scripts/prepare-compile-cache.test.ts
+        run: node --test scripts/bench/ademark/*.test.ts apps/desktop/scripts/write-build-info.test.ts apps/desktop/src/runtime/compileCache.test.ts apps/desktop/scripts/prepare-compile-cache.test.ts
 
       # The browser and phone e2e harnesses (Node built-ins only, no pnpm install): goat-browser-e2e's matrix, verdict and
       # printed goat_screen_run cell; mobile-paired-e2e's scratch guard, device commands, teardown and Replay agent;
@@ -1129,14 +1131,17 @@ jobs:
           pnpm --filter @goat2/oxlint-plugin test
           pnpm lint:oxlint
 
-      # @goat2/client's own suite (no other job runs it), then the Part 3 parity gate: the shared scenarios
+      # @goat2/client's and @goat2/motion's own suites (no other job runs them), then the Part 3 parity gate: the shared scenarios
       # (@goat2/client/testing/coreParity and embeddedScriptTokens) through the web's and the phone's own folds, so a
       # change to the client core, the contracts, the web or the phone that splits the two fails here (~5 s).
+      # motionCoreParity pins mobile's @goat2/client/motion subset to @goat2/motion; the two motion tests are the
+      # MotionClock delta and grapheme-safe reveal proofs (PRD Part 5-02 §2.5).
       - name: Test @goat2/client and web/mobile core parity
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           pnpm --filter @goat2/client test
-          pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts
+          pnpm --filter @goat2/motion test
+          pnpm --filter @goat2/web exec vitest run --project unit src/coreParity.test.ts src/timeline/embeddedScriptTokens.test.ts src/motion/motionCoreParity.test.ts src/motion/motionClockDeltas.test.ts src/motion/streamingWordRevealGraphemes.test.tsx
           pnpm --filter @goat/mobile exec vp test run --project unit src/lib/coreParity.test.ts src/lib/highlights.parity.test.ts
 
       # P14-4b: what the web app parses before its first frame. Builds apps/web and fails on a module the entry must not
@@ -1472,9 +1477,11 @@ jobs:
       - name: Refresh ONNX Runtime download
         run: cargo clean -p ort-sys
 
-      - name: Build screen-cell helper for host tests
+      - name: Build screen-cell and sandbox-exec helpers for host tests
         if: ${{ startsWith(matrix.shard, 'host-') }}
-        run: cargo build --locked -p goat2-screen-cell
+        run: |
+          cargo build --locked -p goat2-screen-cell
+          cargo build --locked -p goat2-sandbox --bin goat2-sandbox-exec
 
       - name: Run the touched crates of this shard
         shell: bash

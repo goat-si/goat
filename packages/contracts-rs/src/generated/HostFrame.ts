@@ -9,6 +9,7 @@ import type { BotWorkRow } from "./BotWorkRow.ts";
 import type { BrowserTabOwner } from "./BrowserTabOwner.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { ChannelAttentionEvent } from "./ChannelAttentionEvent.ts";
+import type { CheckpointRestoreAnswer } from "./CheckpointRestoreAnswer.ts";
 import type { ClientAppearanceSettings } from "./ClientAppearanceSettings.ts";
 import type { CodeJoinRequest } from "./CodeJoinRequest.ts";
 import type { CommandError } from "./CommandError.ts";
@@ -165,6 +166,11 @@ remoteDeleteArchive?: boolean,
  * chat or fork there. A host before this field refuses both. Omitted when false.
  */
 remoteSideChatFork?: boolean,
+/**
+ * This host answers `checkpoint_restore` (dry-run plan and apply) and `checkpoint_redo`
+ * for its own threads (part 2-02 §3.1-3.2). Omitted when false.
+ */
+checkpointRestorePlan?: boolean,
 /**
  * This host forwards `reorder_pinned_thread` and `stop_held_turn` naming another machine to
  * that machine (a host before this field refuses the `machine` field). Omitted when false.
@@ -580,7 +586,7 @@ pullRequestMethods?: Array<string>,
  * through (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has
  * nothing to say, which is also what a host before this field sends.
  */
-providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, } | { "type": "providers", subId: string,
+providerRoutes?: Array<ProviderRouteHealth>, } | { "type": "phones", subId: string, phones: Array<PhoneRow>, } | { "type": "phone_pairing", subId: string, pairingId: string, inviteId: string, code: string, name: string, platform: string, expiresAt: string, } | { "type": "phone_pairing_ended", subId: string, pairingId: string, outcome: PhonePairingOutcome, } | { "type": "phone_invite_ended", subId: string, inviteId: string, reason: PhoneInviteEndReason, } | { "type": "notification_dismissed", sequence: number, threadId: ThreadId, requestId?: RequestId, reason: NotificationDismissReason, threadOpenAsks: number, badgeCount?: number, } | { "type": "temporary_web_session_alert", alert: TemporaryWebSessionAlert, } | { "type": "phone_alert", eventId: string, kind: PhoneAlertKind, threadId: ThreadId, botId?: string, requestId?: RequestId, preview?: string, viaPush: boolean, } | { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "thread_groups", subId: string, groups: Array<ThreadGroup>, cursor?: string, nextCursor?: string, hasMore?: boolean, } | { "type": "providers", subId: string,
 /**
  * Present when this feed serves another Pen-linked machine; absent for the local host.
  */
@@ -772,7 +778,7 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, patch: DiffPatch, } | {
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileContents, } | { "type": "git_action_progress",
+machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileContents, } | { "type": "checkpoint_restore", reqId: string, threadId: ThreadId, answer: CheckpointRestoreAnswer, } | { "type": "checkpoint_redo", reqId: string, threadId: ThreadId, answer: CheckpointRestoreAnswer, } | { "type": "git_action_progress",
 /**
  * Forwarded origin; absent for this host.
  */

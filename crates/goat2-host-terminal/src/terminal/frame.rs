@@ -8,6 +8,63 @@ pub const CREDIT: u8 = 1;
 pub const CLOSE: u8 = 2;
 pub const RESIZE: u8 = 3;
 pub const FOCUS: u8 = 4;
+/// herdr-core 0.1.22 automatic input frame kind.
+pub const AUTOMATIC_INPUT: u8 = 6;
+
+/// Collaborative terminal framed transport kinds (host <-> client, disjoint from herdr-core 0..=6).
+pub const PANE_INPUT: u8 = 0x80;
+pub const INPUT_ACK: u8 = 0x81;
+pub const INPUT_REJECTED: u8 = 0x82;
+pub const LEASE_HOLDER_CHANGED: u8 = 0x83;
+
+/// Writer-side fate of a single outbound frame, tracked via [`WriteFateGuard`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameWriteFate {
+    NotWrittenRejected,
+    NotWrittenClosed,
+    NotWrittenBrainDeadline,
+    Written,
+    OutcomeUnknown,
+}
+
+/// Drop-guarded fate tracker owned by an outbound frame. Ensures every queued frame records an
+/// exact outcome even if the writer task is aborted mid-write or the caller future is cancelled.
+pub struct WriteFateGuard {
+    started: bool,
+    on_fate: Option<Box<dyn FnOnce(FrameWriteFate) + Send>>,
+}
+
+impl WriteFateGuard {
+    pub fn new(on_fate: impl FnOnce(FrameWriteFate) + Send + 'static) -> Self {
+        Self {
+            started: false,
+            on_fate: Some(Box::new(on_fate)),
+        }
+    }
+
+    pub fn mark_started(&mut self) {
+        self.started = true;
+    }
+
+    pub fn resolve(mut self, fate: FrameWriteFate) {
+        if let Some(cb) = self.on_fate.take() {
+            cb(fate);
+        }
+    }
+}
+
+impl Drop for WriteFateGuard {
+    fn drop(&mut self) {
+        if let Some(cb) = self.on_fate.take() {
+            let fate = if self.started {
+                FrameWriteFate::OutcomeUnknown
+            } else {
+                FrameWriteFate::NotWrittenClosed
+            };
+            cb(fate);
+        }
+    }
+}
 
 /// The largest payload the core accepts.
 pub const MAX_PAYLOAD: usize = 16 << 20;

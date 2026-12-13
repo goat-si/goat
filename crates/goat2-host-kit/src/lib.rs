@@ -16,6 +16,7 @@ pub mod build_info;
 pub mod channel_ssrf;
 pub mod chromium;
 pub mod data_dir;
+pub mod durable_fs;
 pub mod fleet_routing;
 pub mod heap;
 pub mod http_guard;
@@ -25,6 +26,7 @@ pub mod lan_switch;
 // The lightweight background model catalog and the Auto ranker Dreaming and text generation share.
 pub mod lightweight_model;
 pub mod live_access;
+pub mod low_memory_watchdog;
 pub mod net;
 pub mod owner_log;
 // Moved to goat2-engine-api (layer 0) so engine drivers share it; re-exported at its old path.

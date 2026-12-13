@@ -615,6 +615,18 @@ impl TelegramBotApiClient {
                 value: pm,
             });
         }
+        if let Err(err) =
+            goat2_host_secrets::check_outbound_upload_bytes(Some(req.filename), req.bytes).and_then(
+                |()| {
+                    req.caption
+                        .map(goat2_host_secrets::check_outbound_upload_text)
+                        .unwrap_or(Ok(()))
+                },
+            )
+        {
+            return perm_400(err.to_string());
+        }
+
         let files = [MultipartFile {
             field_name: file_field,
             filename: req.filename,

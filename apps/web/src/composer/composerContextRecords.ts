@@ -12,7 +12,7 @@ import {
   stripControlChars,
 } from "@goat2/client";
 import type { ComposerContextRecord, MachineRef } from "@goat2/contracts-rs";
-import { safeDecodeURIComponent } from "../../../../packages/shared/src/markdownLinks.ts";
+import { safeDecodeURIComponent } from "@goat2/client/markdown-links";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
   encodeReadableLinkUrl,
@@ -114,6 +114,8 @@ class RecordCollector {
     app: 0,
     window: 0,
     thread: 0,
+    // The web composer never addresses a message to a bot (a mobile bot-chat `@` pick does): no bot mention ids.
+    bot: 0,
   };
 
   private allocateMentionId(kind: ComposerContextRecord["kind"], preferred?: unknown): string {

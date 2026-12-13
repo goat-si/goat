@@ -312,8 +312,13 @@ impl AcpEngineFactory {
         let mut resume_id = spec
             .resume
             .as_ref()
-            // An empty id is no session (a start that never opened one, [SigninPending]).
-            .filter(|r| r.driver == flavor.engine_driver() && !r.id.is_empty())
+            // An empty id is no session (a start that never opened one, [SigninPending]), and a
+            // retired session id (e.g. corrupted thinking signature) must open a fresh session.
+            .filter(|r| {
+                r.driver == flavor.engine_driver()
+                    && !r.id.is_empty()
+                    && !flavor.is_session_retired(&r.id)
+            })
             .map(|r| r.id.clone());
         let setup_once = |resume_target: Option<String>| {
             let mcp_servers = mcp_servers.clone();
@@ -517,11 +522,19 @@ impl AcpEngineFactory {
                 if !self.probe
                     && resume_id.is_some()
                     && flavor.transient_open_retries() > 0
-                    && is_stale_session_error(&error) =>
+                    && (is_stale_session_error(&error)
+                        || flavor.retire_session_after_prompt_error(&PromptError {
+                            code: i32::from(error.code),
+                            message: error.message.clone(),
+                            data: error.data.clone(),
+                        })) =>
             {
-                // Stale/missing resumed session (e.g. after hard process kill or account
-                // re-login): fall back cleanly to a fresh session so the thread is never trapped.
-                resume_id = None;
+                // Stale/missing or corrupted resumed session (e.g. after hard process kill,
+                // account re-login, or corrupted thinking signature after host restart): retire
+                // and fall back cleanly to a fresh session so the thread is never trapped.
+                if let Some(poisoned) = resume_id.take() {
+                    flavor.retire_session(&poisoned);
+                }
                 match setup_once(None).await {
                     Ok(setup) => setup,
                     Err(_) if was_refused() => {

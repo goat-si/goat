@@ -198,13 +198,59 @@ pub async fn serve(
     (format!("ws://{addr}/ws?token={TOKEN}"), task)
 }
 
-pub type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+pub struct Socket {
+    inner: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+    zstd: bool,
+}
 
 pub async fn connect(url: &str) -> Socket {
-    tokio_tungstenite::connect_async(url)
+    let inner = tokio_tungstenite::connect_async(url)
         .await
         .expect("connect")
-        .0
+        .0;
+    Socket { inner, zstd: false }
+}
+
+/// Connects and negotiates `client_ws.zstd/1` with the pinned 32 KiB dictionary (post-#5830).
+pub async fn connect_zstd(url: &str) -> Socket {
+    use goat2_contracts::{
+        CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP, CLIENT_WS_ZSTD_DICT_SHA256_16,
+    };
+    let mut ws = connect(url).await;
+    send(
+        &mut ws,
+        json!({
+            "type": "transport_negotiate",
+            "reqId": "wire-zstd",
+            "offer": [CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP],
+        }),
+    )
+    .await;
+    let reply = until(&mut ws, |v| v["type"] == "transport_negotiated")
+        .await
+        .pop()
+        .expect("transport_negotiated");
+    let granted: Vec<&str> = reply.value["granted"]
+        .as_array()
+        .expect("granted array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        granted.contains(&CLIENT_WS_ZSTD_CAP) && granted.contains(&CLIENT_WS_ZSTD_DICT_CAP),
+        "expected client_ws.zstd/1 + dict grant, got {}",
+        reply.text
+    );
+    assert_eq!(
+        reply.value["zstdDictHash"].as_str(),
+        Some(CLIENT_WS_ZSTD_DICT_SHA256_16),
+        "dict hash mismatch: {}",
+        reply.text
+    );
+    assert!(reply.value.get("dictMismatch").is_none(), "{}", reply.text);
+    assert!(reply.value.get("error").is_none(), "{}", reply.text);
+    ws.zstd = true;
+    ws
 }
 
 /// One frame as the client received it.
@@ -212,34 +258,72 @@ pub async fn connect(url: &str) -> Socket {
 pub struct Frame {
     pub text: String,
     pub value: Value,
+    pub compressed_on_wire: bool,
 }
 
 /// Sends a client frame; answers its payload size.
 pub async fn send(ws: &mut Socket, frame: Value) -> usize {
     let text = frame.to_string();
     let len = text.len();
-    ws.send(Message::Text(text.into())).await.expect("send");
+    ws.inner
+        .send(Message::Text(text.into()))
+        .await
+        .expect("send");
     len
 }
 
-/// The next text frame, or None when the socket ended. `timed`: give up after 60 s (a real clock);
-/// a paused clock reads without a deadline (auto-advance would fire it early).
+/// The next host frame (text or decoded `client_ws.zstd/1` `Z1` binary), or None when the socket
+/// ended. `timed`: give up after 60 s (a real clock); a paused clock reads without a deadline.
 pub async fn next(ws: &mut Socket, timed: bool) -> Option<Frame> {
+    use goat2_host_ws::ws::client_compression::{self, ClientWsZstdMode};
     loop {
         let message = if timed {
-            tokio::time::timeout(Duration::from_secs(60), ws.next())
+            tokio::time::timeout(Duration::from_secs(60), ws.inner.next())
                 .await
                 .expect("no frame from the host within 60 s")
         } else {
-            ws.next().await
+            ws.inner.next().await
         };
         match message? {
             Ok(Message::Text(text)) => {
                 let text = text.to_string();
+                if ws.zstd {
+                    assert!(
+                        client_compression::encode_outbound(&text, ClientWsZstdMode::Dict)
+                            .is_none(),
+                        "negotiated client_ws.zstd/1 socket received uncompressed compressible frame: {}",
+                        text.get(..160).unwrap_or(&text)
+                    );
+                }
                 let value = serde_json::from_str(&text).expect("host frame JSON");
-                return Some(Frame { text, value });
+                return Some(Frame {
+                    text,
+                    value,
+                    compressed_on_wire: false,
+                });
             }
-            Ok(Message::Binary(_)) => panic!("binary frame on a JSON client socket"),
+            Ok(Message::Binary(packed)) => {
+                assert!(ws.zstd, "binary frame on a JSON client socket");
+                let text = client_compression::decode_binary_envelope(
+                    &packed,
+                    ClientWsZstdMode::Dict,
+                    goat2_contracts::limits::HOST_FRAME_MAX_BYTES,
+                )
+                .expect("valid Z1 binary frame");
+                let reencoded = client_compression::encode_outbound(&text, ClientWsZstdMode::Dict)
+                    .expect("binary Z1 frame must be compressible");
+                assert_eq!(
+                    packed.len(),
+                    reencoded.len(),
+                    "live Z1 wire bytes must match client_compression::encode_outbound"
+                );
+                let value = serde_json::from_str(&text).expect("decoded host frame JSON");
+                return Some(Frame {
+                    text,
+                    value,
+                    compressed_on_wire: true,
+                });
+            }
             Ok(Message::Close(_)) | Err(_) => return None,
             Ok(_) => {}
         }
@@ -401,6 +485,24 @@ pub fn texts(frames: &[Frame]) -> Vec<String> {
 
 pub fn bytes(frames: &[Frame]) -> usize {
     texts(frames).iter().map(String::len).sum()
+}
+
+/// Deterministic wire bytes of `frames`: compressed frames use `client_ws.zstd/1` (`Dict`) over the
+/// normalized text ([measured]), uncompressed frames use their normalized text length.
+pub fn wire_bytes(frames: &[Frame]) -> usize {
+    use goat2_host_ws::ws::client_compression::{self, ClientWsZstdMode};
+    frames
+        .iter()
+        .map(|f| {
+            let norm = measured(&f.text);
+            if f.compressed_on_wire {
+                client_compression::encode_outbound(&norm, ClientWsZstdMode::Dict)
+                    .map_or(norm.len(), |packed| packed.len())
+            } else {
+                norm.len()
+            }
+        })
+        .sum()
 }
 
 /// Canonical JSON of a serializable value (the source side of a SHA-256 check).

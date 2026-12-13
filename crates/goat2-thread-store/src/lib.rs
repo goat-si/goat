@@ -17,10 +17,12 @@ pub mod fold;
 mod fsutil;
 mod index;
 mod known;
+pub mod limit_auto_resume;
 mod line;
 mod log;
 pub mod remote_card_cache;
 mod segment;
+pub mod sqlite_space;
 mod store;
 mod syncgroup;
 mod writers;
@@ -43,6 +45,10 @@ pub use error::{Result, StoreError};
 pub use find::{FIND_MATCHES_MAX_BYTES, ThreadFindScan};
 /// The Windows device-name rule the store applies to new thread folders, for callers naming files.
 pub use fsutil::is_windows_reserved_device_name;
+pub use limit_auto_resume::{
+    LIMIT_AUTO_RESUME_FILE, LimitAutoResumeError, LimitAutoResumeHold, LimitAutoResumeQueue,
+    NewLimitAutoResumeHold,
+};
 pub use store::{
     Appended, CardFilter, CardUpdate, CardsRead, Faults, FlushWaker, IndexOutcome, LOCK_WAIT, Page,
     Problem, Repaired, Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store,

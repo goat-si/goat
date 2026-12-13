@@ -49,12 +49,21 @@ describe("Labs catalog", () => {
 });
 
 describe("Labs switch rows", () => {
-  it("says whether a feature runs now and what the next launch does", () => {
-    const chosen = record({ overrides: { "mobile.feedThread": "native" } });
-    expect(row({}, record())).toMatchObject({ status: "off", chosen: false, editable: true, switchable: true });
-    expect(row({}, chosen)).toMatchObject({ status: "next-on", chosen: true });
-    expect(row({ "mobile.feedThread": "native" }, chosen)).toMatchObject({ status: "active", chosen: true });
-    expect(row({ "mobile.feedThread": "native" }, record())).toMatchObject({ status: "next-off", chosen: false });
+  it("says whether a feature runs now and what the next launch does, on by default (Cut R4)", () => {
+    const turnedOff = record({ overrides: { "mobile.feedThread": "rn" } });
+    expect(row({ "mobile.feedThread": "native" }, record())).toMatchObject({
+      status: "active",
+      chosen: true,
+      editable: true,
+      switchable: true,
+    });
+    expect(row({ "mobile.feedThread": "native" }, turnedOff)).toMatchObject({ status: "next-off", chosen: false });
+    expect(row({}, turnedOff)).toMatchObject({ status: "off", chosen: false });
+    // A launch that ran safe values (an older record, a lifted kill): the default comes back at the next launch.
+    expect(row({}, record())).toMatchObject({ status: "next-on", chosen: true });
+    // An override equal to the default reads like no override.
+    const explicit = record({ overrides: { "mobile.feedThread": "native" } });
+    expect(row({ "mobile.feedThread": "native" }, explicit)).toMatchObject({ status: "active", chosen: true });
   });
 
   it("applies a kill to the next launch whatever was chosen, and locks the switch", () => {
@@ -118,10 +127,11 @@ describe("Labs notice", () => {
   it("explains a crash-loop kill until Settings lifts it", () => {
     const killed = record({ killed: "crash-loop" });
     expect(labsNotice({ launchSource: "crash-loop", record: killed, lifted: null })).toBe("crash-loop");
-    const chosen = record({ overrides: { "mobile.feedBot": "native" } });
-    expect(labsNotice({ launchSource: "crash-loop", record: chosen, lifted: "resume" })).toBe("resumed");
-    // Nothing left to come back once every switch is off again.
-    expect(labsNotice({ launchSource: "crash-loop", record: record(), lifted: "resume" })).toBeNull();
+    // The Cut R4 defaults come back after Turn back on even with no stored choice.
+    expect(labsNotice({ launchSource: "crash-loop", record: record(), lifted: "resume" })).toBe("resumed");
+    // Nothing left to come back once every switch is off.
+    const allOff = record({ overrides: { ...SAFE } });
+    expect(labsNotice({ launchSource: "crash-loop", record: allOff, lifted: "resume" })).toBeNull();
     expect(labsNotice({ launchSource: "crash-loop", record: record(), lifted: "reset" })).toBeNull();
   });
 

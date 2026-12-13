@@ -60,8 +60,6 @@
     "goat_goal_delete",
     "goat_goal_get",
     "goat_goal_list",
-    "goat_goal_pause",
-    "goat_goal_resume",
     "goat_goatclaw_sync",
     "goat_host_cordon",
     "goat_host_drain",

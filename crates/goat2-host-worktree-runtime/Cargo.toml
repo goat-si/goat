@@ -1,0 +1,59 @@
+[package]
+name = "goat2-host-worktree-runtime"
+version = "0.0.0"
+description = "GOAT 2 host: worktree runtime (storage cleanup runs, person handoff finish, keyed removal, workspace restore, orphan fork cleanup), moved up out of goat2-host-core (P16-1 Wave C2.2)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py). Above goat2-host-core:
+# host-core reaches this crate only through WorktreeRuntimePort installed by goat2-host.
+[package.metadata.goat2]
+layer = 6
+
+[features]
+test-support = ["goat2-host-core/test-support", "goat2-host-worktree/test-support"]
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
+goat2-host-api.workspace = true
+goat2-host-checkpoint.workspace = true
+goat2-host-core.workspace = true
+goat2-host-forge.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-ports.workspace = true
+goat2-host-projects.workspace = true
+goat2-host-service.workspace = true
+goat2-host-store.workspace = true
+goat2-host-terminal.workspace = true
+goat2-host-worktree.workspace = true
+goat2-thread-store.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+goat2-host-checkpoint = { workspace = true, features = ["test-support"] }
+goat2-host-core = { workspace = true, features = ["test-support"] }
+goat2-host-ports = { workspace = true, features = ["test-support"] }
+goat2-host-store = { workspace = true, features = ["test-support"] }
+goat2-host-terminal = { workspace = true, features = ["test-support"] }
+goat2-host-testkit.workspace = true
+goat2-host-worktree = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true

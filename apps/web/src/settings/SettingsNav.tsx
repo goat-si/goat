@@ -49,6 +49,7 @@ import {
 import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
+import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 
 export interface SettingsSection {
   readonly path: string;
@@ -212,12 +213,14 @@ export interface SettingsNavReturnProps {
 export function SettingsNav({
   path,
   onOpen,
+  onPrewarmSection,
   returnControl,
   memoryReviewPending = false,
   currentSearch,
 }: {
   readonly path: string;
   readonly onOpen: (path: string, hash?: string) => void;
+  readonly onPrewarmSection?: ((path: string) => void) | undefined;
   readonly returnControl?: SettingsNavReturnProps | null | undefined;
   readonly memoryReviewPending?: boolean;
   readonly currentSearch?: Readonly<Record<string, string>> | undefined;
@@ -228,6 +231,7 @@ export function SettingsNav({
   const [activeIndex, setActiveIndex] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const returnRef = useLatestRef(returnControl);
+  const sectionPrewarm = usePerceivedPerfPrewarmList("settings-section", onPrewarmSection);
 
   const resolvedActive = resolveSettingsRoute(path);
   const canonicalActivePath = resolvedActive.kind === "settings" ? resolvedActive.canonicalPath : path;
@@ -586,6 +590,7 @@ export function SettingsNav({
                     aria-selected={active}
                     data-settings-search-result={item.id}
                     tabIndex={-1}
+                    {...sectionPrewarm.propsFor(item.path, item.path !== canonicalActivePath)}
                     onClick={() => openSearchResult(item)}
                     style={{
                       all: "unset",
@@ -624,7 +629,7 @@ export function SettingsNav({
           </div>
         )
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+        <div {...sectionPrewarm.containerProps} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
           {groups.map((g, groupIndex) => (
             <div key={g.label} role="group" aria-label={g.displayLabel} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
               <div
@@ -648,6 +653,7 @@ export function SettingsNav({
                     aria-current={on ? "page" : undefined}
                     data-settings-section={s.path}
                     data-settings-live="true"
+                    {...sectionPrewarm.propsFor(s.path, !on)}
                     onClick={() => onOpen(s.path)}
                     style={{
                       all: "unset",

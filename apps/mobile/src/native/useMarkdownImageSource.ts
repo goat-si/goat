@@ -24,7 +24,7 @@ import {
 } from "./useRetryingImageSource";
 
 export function useMarkdownImageSource(props: {
-  readonly environmentId: EnvironmentId;
+  readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId | null;
   readonly workspaceRoot: string | null;
   readonly captured?: boolean;
@@ -33,7 +33,9 @@ export function useMarkdownImageSource(props: {
   const connection = usePreparedConnection(environmentId);
   const environment = useEnvironmentPresentation(environmentId);
   const connectionPhase = environment.presentation?.connection.phase;
-  const session = useEnvironmentQuery(environmentSession.sessionStateAtom(environmentId));
+  const session = useEnvironmentQuery(
+    environmentId === null ? null : environmentSession.sessionStateAtom(environmentId),
+  );
   const fileAccess = resolveFilesystemReadAccess({
     isCatalogReady: environment.isReady,
     connection: environment.presentation?.connection ?? null,
@@ -58,6 +60,7 @@ export function useMarkdownImageSource(props: {
         throw new NonRetryableMarkdownImageError("Markdown image is unavailable");
       }
       if (
+        environmentId === null ||
         !fileAccess.canReadFiles ||
         httpBaseUrl === null ||
         connectionPhase === "offline" ||

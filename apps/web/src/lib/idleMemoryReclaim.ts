@@ -9,8 +9,14 @@
 // most IDLE_RECLAIM_PASS_TIMEOUT_MS (a hidden page may give no idle period until it is shown again), or at once where
 // the browser has none; candidates before it share it.
 
-/** What may start a reclaim pass: the desktop controller's candidates (ReclaimCandidate there). */
-export type IdleReclaimCandidate = "thread-switch" | "panel-close" | "stream-idle" | "window-hidden" | "window-blur";
+/** What may start a reclaim pass: the desktop controller's candidates (ReclaimCandidate there) plus low-memory watchdog signals. */
+export type IdleReclaimCandidate =
+  | "thread-switch"
+  | "panel-close"
+  | "stream-idle"
+  | "window-hidden"
+  | "window-blur"
+  | "memory-watchdog";
 
 export interface IdleReclaimPass {
   /** Date.now() when the pass runs. */
@@ -29,6 +35,7 @@ const reclaimers = new Set<IdleReclaimer>();
 let busy = false;
 let queued: IdleReclaimCandidate | null = null;
 let listening = false;
+let rpcListening = false;
 
 function runPass(): void {
   const reason = queued;
@@ -49,12 +56,26 @@ function runPass(): void {
 }
 
 function listen(): void {
-  if (listening || typeof window === "undefined" || typeof document === "undefined") return;
-  listening = true;
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") noteIdleReclaimCandidate("window-hidden");
-  });
-  window.addEventListener("blur", () => noteIdleReclaimCandidate("window-blur"));
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  if (!listening) {
+    listening = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") noteIdleReclaimCandidate("window-hidden");
+    });
+    window.addEventListener("blur", () => noteIdleReclaimCandidate("window-blur"));
+  }
+  if (!rpcListening && typeof window.goat2Desktop?.rpc?.subscribe === "function") {
+    rpcListening = true;
+    // H-23: subscribe to desktop low-memory watchdog pushes over the unified MessagePort RPC bridge.
+    window.goat2Desktop.rpc.subscribe("memory:watchdog", (payload) => {
+      if ((payload as { readonly severity?: unknown } | null)?.severity === "critical") {
+        queued = "memory-watchdog";
+        runPass();
+      } else {
+        noteIdleReclaimCandidate("memory-watchdog");
+      }
+    });
+  }
 }
 
 /** Runs `reclaimer` on every pass until the returned function unregisters it. */

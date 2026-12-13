@@ -229,6 +229,66 @@ it("channel.ingest sends a GOAT Bot message as send_input on the bot's session t
   expect(sessionGrantsScope(result.state, AuthOrchestrationOperateScope)).toBe(true);
 });
 
+// A host that routes a message addressed to another bot the way goat2-host-core bot_target.rs does.
+const routingHost = () =>
+  cardsHost(CARDS, (frame) => {
+    if (frame.type !== "send_input") return { type: "command_result", ok: true };
+    const record = (frame.contextRecords ?? []).find((r) => r.kind === "bot");
+    if (record !== undefined && record.kind === "bot" && record.botId === "ghost") {
+      return {
+        type: "command_result",
+        ok: false,
+        error: {
+          code: "not_found",
+          reason: "bot_target_unavailable",
+          message: 'Bot "ghost" is not available. Reachable bots: GOAT Bot, Ops.',
+          retryable: false,
+        },
+      };
+    }
+    const threadId = record !== undefined && record.kind === "bot" && record.botId === "bot-ops" ? "t-bot-ops" : frame.threadId;
+    return { type: "command_result", ok: true, value: { threadId, inputId: `in-${frame.clientRequestId}` } };
+  });
+
+it("channel.ingest addresses a message to another bot with a bot record and answers with the chat it landed in", async () => {
+  const host = routingHost();
+  const result = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+        const ingest = session.client[CHANNEL_GATEWAY_WS_METHODS.ingest];
+        const routed = yield* ingest({ ...ingestInput("t-bot-main", "to-ops", "요약해줘"), targetBotId: "bot-ops" as never });
+        const plain = yield* ingest(ingestInput("t-bot-main", "plain"));
+        const ghost = yield* Effect.flip(
+          ingest({ ...ingestInput("t-bot-main", "to-ghost"), targetBotId: "ghost" as never }),
+        );
+        const withTask = yield* Effect.flip(
+          ingest({ ...ingestInput("t-bot-main", "to-task"), targetBotId: "bot-ops" as never, taskId: "t-fix" as never }),
+        );
+        return { routed, plain, ghost, withTask };
+      }),
+    ),
+  );
+  expect(result.routed).toMatchObject({ inputId: "in-to-ops", conversationId: "t-bot-ops", bindingId: "goat2-bot:bot-ops" });
+  expect(result.plain).toMatchObject({ conversationId: "t-bot-main", bindingId: "goat2-bot:main" });
+  // An unavailable bot fails visibly with the host's words; it is never delivered to the current bot.
+  expect(result.ghost).toMatchObject({
+    reason: "not_found",
+    deliverableProblem: 'Bot "ghost" is not available. Reachable bots: GOAT Bot, Ops.',
+  });
+  expect((result.withTask as { reason?: string }).reason).toBe("invalid_input");
+  const sends = host.sent.filter((frame) => frame.type === "send_input");
+  expect(sends).toEqual([
+    expect.objectContaining({
+      threadId: "t-bot-main",
+      text: "요약해줘",
+      contextRecords: [{ kind: "bot", mentionId: "bot-target", botId: "bot-ops", name: "Ops" }],
+    }),
+    expect.not.objectContaining({ contextRecords: expect.anything() }),
+    expect.objectContaining({ contextRecords: [{ kind: "bot", mentionId: "bot-target", botId: "ghost" }] }),
+  ]);
+});
+
 it("channel.ingest refuses a thread that is no bot, another machine and non-GOAT input without sending", async () => {
   const host = sendHost();
   const reasons = await Effect.runPromise(
@@ -458,4 +518,66 @@ it("channel.listBotThreads lists the work a bot's chat tab started (#4246)", asy
     row.kind === "task" ? [row.task.title] : [],
   );
   expect(titles).toEqual(["Tab work", "Weekly report"]);
+});
+
+it("channel.ingest preserves payload_too_large reason as non-retryable delivery_failed with deliverableProblem (#5823)", async () => {
+  const host = cardsHost(CARDS, (frame) => {
+    if (frame.type !== "send_input") return { type: "command_result", ok: true };
+    return {
+      type: "command_result",
+      ok: false,
+      error: {
+        code: "invalid_request",
+        reason: "payload_too_large",
+        message: "message is larger than 64 KB",
+        retryable: false,
+      },
+    };
+  });
+  const error = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+        const ingest = session.client[CHANNEL_GATEWAY_WS_METHODS.ingest];
+        return yield* Effect.flip(ingest(ingestInput("t-bot-main", "k-huge", "x".repeat(70_000))));
+      }),
+    ),
+  );
+  expect(error).toMatchObject({
+    _tag: "ChannelGatewayError",
+    reason: "delivery_failed",
+    deliveryOutcome: "not_sent",
+    deliverableProblem: "message is larger than 64 KB",
+  });
+});
+
+it("channel.ingest also preserves resource_exhausted payload_too_large as delivery_failed with deliverableProblem (#5823)", async () => {
+  const host = cardsHost(CARDS, (frame) => {
+    if (frame.type !== "send_input") return { type: "command_result", ok: true };
+    return {
+      type: "command_result",
+      ok: false,
+      error: {
+        code: "resource_exhausted",
+        reason: "payload_too_large",
+        message: "message is larger than 64 KB",
+        retryable: false,
+      },
+    };
+  });
+  const error = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, { recordIdentity: false });
+        const ingest = session.client[CHANNEL_GATEWAY_WS_METHODS.ingest];
+        return yield* Effect.flip(ingest(ingestInput("t-bot-main", "k-huge-2", "x".repeat(70_000))));
+      }),
+    ),
+  );
+  expect(error).toMatchObject({
+    _tag: "ChannelGatewayError",
+    reason: "delivery_failed",
+    deliveryOutcome: "not_sent",
+    deliverableProblem: "message is larger than 64 KB",
+  });
 });

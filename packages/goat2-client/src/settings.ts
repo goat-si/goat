@@ -22,6 +22,7 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "cliProxyEndpoint",
   "pullRequestWatchPolicySupported",
   "memoryDreamAuthorizedProviders",
+  "allowedModelProviders",
 ] as const;
 
 type HostSettingsAbsentByDefault = (typeof HOST_SETTINGS_ABSENT_BY_DEFAULT)[number];

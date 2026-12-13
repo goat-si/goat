@@ -602,7 +602,7 @@ pub(crate) async fn fleet_update_report_rpc(
 
 /// What a member answered when this hub asked it to set its own drain state (#4438).
 #[derive(Debug)]
-pub(crate) enum MachineDrainAnswer {
+pub enum MachineDrainAnswer {
     /// The member ran the transition on itself: its result, or its own refusal (`not_draining`, ...).
     Answered(Box<SurfaceResult>),
     /// The member runs a GOAT 2 without [goat2_host_peer::peer::MESH_CAP_MACHINE_DRAIN]; nothing was sent.
@@ -616,7 +616,7 @@ pub(crate) enum MachineDrainAnswer {
 /// Asks one Pen member (by its device id) to apply `action` to its own drain registry (#4438). It first reads the
 /// member's drain fence, then sends the change naming that fence on the same stream: the member refuses it
 /// (`drain_changed`) if anything changed in between, so a request that arrives late never undoes a later one.
-pub(crate) async fn machine_drain_rpc(
+pub async fn machine_drain_rpc(
     host: &Host,
     device_id: &str,
     action: goat2_host_peer::rpc::MachineDrainAction,
@@ -689,7 +689,7 @@ pub(crate) async fn machine_drain_rpc(
 
 /// Which fleet capability a [fleet_peer_call] needs the member to advertise (#4437).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FleetPeerCap {
+pub enum FleetPeerCap {
     Decommission,
     Forget,
 }
@@ -697,7 +697,7 @@ pub(crate) enum FleetPeerCap {
 /// Sends one decommission-family request (#4437: [PeerRpcBody::MachineDecommission] or [PeerRpcBody::MachineForget])
 /// to the Pen member `device_id`, which must advertise `cap`. A member without it gets nothing
 /// ([MachineDrainAnswer::Outdated]); a request that left without an answer is [MachineDrainAnswer::Unknown].
-pub(crate) async fn fleet_peer_call(
+pub async fn fleet_peer_call(
     host: &Host,
     device_id: &str,
     cap: FleetPeerCap,
@@ -830,7 +830,7 @@ pub(super) fn peer_workspace_request_id(peer_node_id: &str, request_id: &str) ->
 }
 
 /// Fail closed if the thread changed after its peer workspace boundary was checked.
-pub(crate) fn check_peer_workspace_binding(
+pub fn check_peer_workspace_binding(
     card: &goat2_contracts::ThreadCard,
 ) -> Result<(), Box<goat2_contracts::CommandError>> {
     PEER_WORKSPACE_BINDING
@@ -852,7 +852,7 @@ pub(crate) fn check_peer_workspace_binding(
         .unwrap_or(Ok(()))
 }
 
-pub(crate) fn check_peer_restore_project(
+pub fn check_peer_restore_project(
     project: &std::path::Path,
 ) -> Result<(), Box<goat2_contracts::CommandError>> {
     PEER_WORKSPACE_BINDING

@@ -167,15 +167,10 @@ export abstract class HostClientFrames extends HostClientConnection {
   }
 
   private applyFrame(frame: HostFrame) {
-    // Hot path: streaming text / tool-output deltas only ever fold through store.apply (never match feeds below).
+    // Hot path: high-frequency text_append deltas coalesce inside the Chunked CoW StreamingDeltaDraft
+    // (one immutable CoW snapshot per frame / TOOL_OUTPUT_BATCH_MS window instead of per-delta spine churn).
     if (frame.type === "text_append") {
-      const toolOutput = isToolOutputFrame(this.snapshot.state, frame);
-      const { state, outgoing } = apply(this.snapshot.state, frame);
-      if (state !== this.snapshot.state) {
-        if (toolOutput) this.setToolOutput(state);
-        else this.setState(state);
-      }
-      for (const f of outgoing) this.send(f);
+      this.stageTextAppend(frame);
       return;
     }
     if (
@@ -183,6 +178,8 @@ export abstract class HostClientFrames extends HostClientConnection {
       frame.type === "vcs_diff" ||
       frame.type === "vcs_patch" ||
       frame.type === "vcs_diff_file_contents" ||
+      frame.type === "checkpoint_restore" ||
+      frame.type === "checkpoint_redo" ||
       (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))
     ) {
       const reqId = frame.reqId;
@@ -496,6 +493,7 @@ export abstract class HostClientFrames extends HostClientConnection {
     }
     if (this.applyFullSync(frame)) return;
     if (frame.type === "thread_caught_up" && this.retryUnderNewReplayRule(frame)) return;
+    this.flushStreamDrafts();
     const toolOutput = isToolOutputFrame(this.snapshot.state, frame);
     const { state, outgoing } = apply(this.snapshot.state, frame);
     if (state !== this.snapshot.state) {

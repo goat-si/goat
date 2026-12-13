@@ -65,6 +65,37 @@ pub struct TelegramPhotoSize {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TelegramAudio {
+    pub file_id: String,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub file_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TelegramVideo {
+    pub file_id: String,
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub file_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TelegramVoice {
+    pub file_id: String,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub file_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ManagedBotCreated {
     pub bot: TelegramUser,
 }
@@ -93,6 +124,12 @@ pub struct TelegramMessage {
     pub document: Option<TelegramDocument>,
     #[serde(default)]
     pub photo: Vec<TelegramPhotoSize>,
+    #[serde(default)]
+    pub audio: Option<TelegramAudio>,
+    #[serde(default)]
+    pub video: Option<TelegramVideo>,
+    #[serde(default)]
+    pub voice: Option<TelegramVoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_bot_created: Option<ManagedBotCreated>,
 }

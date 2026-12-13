@@ -64,6 +64,7 @@ import {
   registerDesktopProtocol,
   registerDesktopSchemePrivilegesSync,
 } from "./electron/ElectronProtocol.ts";
+import { enforcePackagedCookieEncryptionPolicy } from "./electron/cookieEncryptionPolicy.ts";
 import {
   desktopChannelIdentity,
   resolveDesktopBuildChannel,
@@ -111,6 +112,7 @@ import {
   PREVIEW_PROMPT_SETTLED_CHANNEL,
 } from "./preview/channels.ts";
 import { LOCAL_PREVIEW_CUSTOM_SCHEME } from "./preview/localPreviewScheme.ts";
+import { DOC_VIEWER_CUSTOM_SCHEME } from "./security/docViewerScheme.ts";
 import type { ScreenRelayTarget } from "./screen/ScreenRelay.ts";
 import {
   inspectorAllowed,
@@ -141,7 +143,7 @@ import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
 import { createMainQuit } from "./mainQuit.ts";
 import { createMainIpcHandlers } from "./mainIpcHandlers.ts";
 import { beginDesktopHostStart, configurePreReadyDesktopIdentity, desktopMenuActions, installDesktopTraySafe, logDesktopStartup, registerProtocolClients, setDesktopAboutPanel } from "./mainReady.ts";
-import { desktopSettingsDeps } from "./mainSettingsBridge.ts";
+import { registerDesktopSettingsIpc } from "./mainSettingsBridge.ts";
 import { desktopAppUserModelId } from "./notifications/desktopPlatformIdentity.ts";
 import { resolveShippedHostVersion } from "./app/shippedHostVersion.ts";
 import { createAfterFirstPaint, FIRST_PAINT_CAP_MS } from "./app/afterFirstPaint.ts";
@@ -173,6 +175,8 @@ let permissionDock!: ReturnType<Subsystems["createBrowserPermissionDockBridge"]>
 let promptBridge!: ReturnType<Subsystems["createBrowserPromptBridge"]>;
 let browserDownloads!: ReturnType<Subsystems["createBrowserDownloadManager"]>;
 let browserSessions!: ReturnType<typeof lazy.createBrowserSessionManager<Electron.Session>>;
+let desktopRuntime: ReturnType<Subsystems["buildLateDesktopSubsystems"]>["desktopRuntime"] | undefined;
+let docViewerIsolation: ReturnType<Subsystems["createDocViewerIsolation"]> | undefined;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // An app opened over SSH on macOS (`open -a` from an SSH login) still runs in the local GUI session:
@@ -209,7 +213,7 @@ prepareDesktopDataDir(DATA_DIR);
 const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
 const logsDir = join(DATA_DIR, "logs"), dataDirProblem = checkDataDir(DATA_DIR, logsDir, { app, dialog, clipboard }, DISPLAY_NAME); // #5639 (app/dataDirBootstrap.ts)
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
-registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME]);
+registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME, DOC_VIEWER_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
 app.setPath("userData", join(DATA_DIR, "desktop"));
 const crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null); // #5631, after userData
@@ -273,11 +277,11 @@ if (droppedSshSessionNames.length > 0) {
   installInspectorGuard(process, inspectorOk, log);
   publishInspectorDecision(process.env, inspectorOk);
   const scrubbed = scrubNodeOptions(process.env, inspectorOk, app.isPackaged);
-  if (scrubbed === "all")
-    log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
-  else if (scrubbed === "inspector")
-    log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
+  if (scrubbed === "all") log("NODE_OPTIONS is not honoured by a packaged build: removed for the host and its helpers");
+  else if (scrubbed === "inspector") log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
 }
+// Packaged builds lock EnableCookieEncryption on (electron-fuses-config.ts): reject downgrade flags before ready.
+enforcePackagedCookieEncryptionPolicy({ argv: process.argv, isPackaged: app.isPackaged, commandLine: app.commandLine, log, exit: (c) => app.exit(c) });
 
 // Lane P3-B / W2-H: the built-in browser (docs/structure/10_processes.md proposal: main also runs the browser
 // manager, and each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run
@@ -628,6 +632,7 @@ function createWindow(): BrowserWindow {
     browserSessions,
     installGuestContextMenu: (owner, contents, write) => lazy.installGuestContextMenu(owner, contents, write),
     previewManager,
+    docViewer: () => docViewerIsolation,
   });
   const revealOnLaunch = createInitialWindowReveal(win, saved.mainWindowMaximized,
     startedInBackground.take, (target) => backgroundThrottling.reconcile(target));
@@ -703,10 +708,12 @@ const trustedInvoke = createTrustedInvoke({
 });
 // Perf-R1: idle memory reclaim of app windows, fed only by trusted top frames (window/idleMemoryReclaimWindow.ts).
 const idleReclaim = createIdleMemoryReclaim<Electron.IpcMainEvent>({ enabled: idleReclaimEnabled(process.env), log, trusted: trustedInvoke,
-  sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request) });
+  sendProbe: (contents, request) => contents.send(IPC_CHANNELS.RENDERER_MEMORY_PROBE, request),
+  onFullReclaim: () => desktopRuntime?.idleHeapReclaim.noteCandidate("renderer-reclaimed") });
 ipcMain.on(IPC_CHANNELS.RENDERER_ACTIVITY, (event, payload: unknown) => idleReclaim.activity(event, payload));
 ipcMain.on(IPC_CHANNELS.BENCH_RENDERER, (event, payload: unknown) => bench?.report(event, payload, trustedInvoke));
 ipcMain.on(IPC_CHANNELS.RENDERER_MEMORY_SAMPLE, (event, payload: unknown) => idleReclaim.sample(event, payload));
+ipcMain.on(IPC_CHANNELS.RPC_PORT, (event) => desktopRuntime?.rpc.handlePortRequest(event));
 const mainIpc = createMainIpcHandlers({
   trustedInvoke,
   log,
@@ -744,8 +751,7 @@ ipcMain.handle(PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, (event, payload) => mainIp
 ipcMain.handle(PREVIEW_PERMISSION_RESPOND_CHANNEL, (event, payload) => mainIpc.respondPermission(event, payload));
 ipcMain.handle(PREVIEW_PERMISSION_LIST_CHANNEL, (event) => mainIpc.listPermissions(event));
 ipcMain.handle(IPC_CHANNELS.REVEAL_WINDOW, (event) => mainIpc.revealWindowIpc(event));
-mainIpc.installNotificationIpc(ipcMain);
-mainIpc.installThreadPopoutIpc(ipcMain);
+mainIpc.installWindowIpc(ipcMain);
 ipcMain.on(IPC_CHANNELS.DEEP_LINK_READY, (event) => mainIpc.onDeepLinkReady(event));
 ipcMain.on(IPC_CHANNELS.OPEN_FILE_READY, (event) => mainIpc.onOpenFileReady(event));
 ipcMain.handle(IPC_CHANNELS.GET_AVAILABLE_EDITORS, (event) => mainIpc.getAvailableEditors(event));
@@ -760,26 +766,13 @@ const checkMacAccessibilityAccess = (): boolean =>
   process.platform === "darwin" && systemPreferences.isTrustedAccessibilityClient(false);
 function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
   return {
-    log,
-    backgroundThrottling,
-    hostEnv,
-    powerGuard,
-    supervisor,
-    mainWindow,
-    getPromptBridge: () => promptBridge,
-    // Browser 4.1: undefined until the late subsystems install (the preview manager is built before them).
-    getBrowserSessions: () => browserSessions,
-    getBrowserDownloads: () => browserDownloads,
-    syncTrayComputerUseFromSafety,
-    isDevChannel: IS_DEV_CHANNEL,
-    channel: CHANNEL,
-    trustedInvoke,
-    liveAppWindows,
-    isAppUrl,
-    activateTrayWindow,
-    checkMacAccessibilityAccess,
-    livePermissionDockContents: () => mainIpc.livePermissionDockContents(),
-    livePromptContents: () => mainIpc.livePromptContents(),
+    log, backgroundThrottling, hostEnv, powerGuard, supervisor, mainWindow,
+    getPromptBridge: () => promptBridge, getBrowserSessions: () => browserSessions, getBrowserDownloads: () => browserDownloads,
+    syncTrayComputerUseFromSafety, isDevChannel: IS_DEV_CHANNEL, channel: CHANNEL,
+    trustedInvoke, liveAppWindows, isAppUrl, activateTrayWindow, checkMacAccessibilityAccess,
+    livePermissionDockContents: () => mainIpc.livePermissionDockContents(), livePromptContents: () => mainIpc.livePromptContents(),
+    reclaimRenderersOnPressure: (severity) => idleReclaim.reclaimOnMemoryPressure(severity),
+    getAvailableEditors: () => externalLauncher.getAvailableEditors(),
     dataDir: DATA_DIR,
   };
 }
@@ -811,6 +804,8 @@ function installSubsystems(m: Subsystems): void {
   promptBridge = late.promptBridge;
   browserDownloads = late.browserDownloads;
   browserSessions = late.browserSessions;
+  desktopRuntime = late.desktopRuntime;
+  docViewerIsolation = late.docViewerIsolation;
   installPreviewIpc(late.previewIpc);
   installPreviewEventForwarding(previewManager, late.forwardEvents, late.forwardExtras);
   subsystemsInstalled = true;
@@ -958,6 +953,7 @@ const mainQuit = createMainQuit({
   macSnapShot: () => macSnapShotIpc,
   localPreview: () => localPreviewProtocol,
   previewManager: () => previewManager,
+  desktopRuntime: () => desktopRuntime,
 });
 mainQuit.registerBeforeQuit();
 app.on("will-quit", (event) => {
@@ -965,32 +961,11 @@ app.on("will-quit", (event) => {
   afterFirstPaint.cancel();
   mainQuit.finishWillQuit(event);
 });
-const settingsDeps = (event: Electron.IpcMainInvokeEvent) => desktopSettingsDeps(event, {
-  trustedInvoke, lazy, DATA_DIR, cuaSafetyBridge, log,
+registerDesktopSettingsIpc({
+  ipcMain,
+  trustedInvoke,
+  getLazy: () => lazy,
+  DATA_DIR,
+  getCuaSafetyBridge: () => cuaSafetyBridge,
+  log,
 });
-ipcMain.handle(IPC_CHANNELS.OPEN_SYSTEM_SETTINGS, (event, pane: unknown, target: unknown) =>
-  lazy.openSystemSettings(event, pane, settingsDeps(event), target),
-);
-ipcMain.handle(IPC_CHANNELS.OPEN_PERMISSION_GUIDE, (event, pane: unknown, target: unknown) =>
-  lazy.openPermissionGuide(event, pane, settingsDeps(event), target),
-);
-ipcMain.handle(IPC_CHANNELS.REQUEST_COMPUTER_USE_PERMISSION, (event) =>
-  lazy.requestComputerUsePermissionPrompt(event, {
-    trustedInvoke,
-    platform: process.platform,
-    requestHost: () => cuaSafetyBridge.requestPermissionPrompt(),
-  }),
-);
-ipcMain.handle(IPC_CHANNELS.CLOSE_PERMISSION_GUIDE, (event) =>
-  lazy.closePermissionGuideIpc(event, {
-    trustedInvoke,
-    platform: process.platform,
-    closeGuide: () => {
-      lazy.closeLocalPermissionGuide();
-      void cuaSafetyBridge.invalidateReadiness();
-    },
-  }),
-);
-// Legacy settings callers see the retired HUD as disabled, including on upgrades.
-ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, () => false);
-ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, () => false);

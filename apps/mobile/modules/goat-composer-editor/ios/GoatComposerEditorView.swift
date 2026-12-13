@@ -78,6 +78,10 @@ private final class ComposerContextAccessibilityElement: UIAccessibilityElement 
 private final class ComposerTextView: UITextView {
   private static let pastedImageDirectoryName = "t3-composer-paste" // goat-rename: legacy
   private static let stalePastedImageAge: TimeInterval = 60 * 60
+  /// Room beside the text for the caret. Without it a line that fills the width (Hangul,
+  /// kana and Han glyphs are all one em, so they often end flush) puts the caret on the
+  /// clipped border instead of inside the box.
+  static let caretGutter: CGFloat = 2
   private static let readOnlyActions = Set([
     "cut:",
     "delete:",
@@ -527,7 +531,7 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
     textView.delegate = self
     textView.textDropDelegate = self
     textView.backgroundColor = .clear
-    textView.textContainerInset = .zero
+    textView.textContainerInset = UIEdgeInsets(top: 0, left: ComposerTextView.caretGutter, bottom: 0, right: ComposerTextView.caretGutter)
     textView.textContainer.lineFragmentPadding = 0
     textView.keyboardDismissMode = .interactive
     textView.alwaysBounceVertical = false
@@ -781,9 +785,9 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
     self.contentInsetVertical = contentInsetVertical
     textView.textContainerInset = UIEdgeInsets(
       top: contentInsetVertical,
-      left: 0,
+      left: ComposerTextView.caretGutter,
       bottom: contentInsetVertical,
-      right: 0
+      right: ComposerTextView.caretGutter
     )
     setNeedsLayout()
   }
@@ -1204,6 +1208,10 @@ public final class GoatComposerEditorView: ExpoView, UITextViewDelegate, UITextD
     let paragraph = NSMutableParagraphStyle()
     paragraph.minimumLineHeight = lineHeight
     paragraph.maximumLineHeight = lineHeight
+    // Wrap CJK by character while typing: Hangul word priority and push-out move whole words
+    // or earlier lines as each syllable lands, so the line in progress jumps instead of flowing.
+    paragraph.lineBreakMode = .byWordWrapping
+    paragraph.lineBreakStrategy = []
     return [
       .font: font,
       .foregroundColor: UIColor(composerHex: theme.text) ?? .label,

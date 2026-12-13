@@ -473,6 +473,10 @@ pub(super) async fn execute_1(
                     .into());
                 }
             };
+            goat2_host_ports::control::settings::check_provider_allowed_cmd(
+                &host.inner.providers,
+                engine.provider_instance_id.as_str(),
+            )?;
             let mut inherited_plan = false;
             let mut reservation = None;
             let mut parent_mode = main.map(|card| card.engine.runtime_mode);

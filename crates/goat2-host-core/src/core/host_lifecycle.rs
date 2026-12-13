@@ -183,21 +183,34 @@ impl Host {
         }
         let id = self
             .inner
+            .engine_lifecycle
             .start_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        self.inner.starting.lock().expect("starting").insert(
-            id,
-            StartInFlight {
-                group: None,
-                task: None,
-            },
-        );
+        self.inner
+            .engine_lifecycle
+            .starting
+            .lock()
+            .expect("starting")
+            .insert(
+                id,
+                StartInFlight {
+                    group: None,
+                    task: None,
+                },
+            );
         Some(id)
     }
 
     /// The task running an admitted start (aborted if it outlives the shutdown budget).
     pub(crate) fn start_task(&self, id: u64, task: tokio::task::AbortHandle) {
-        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+        if let Some(start) = self
+            .inner
+            .engine_lifecycle
+            .starting
+            .lock()
+            .expect("starting")
+            .get_mut(&id)
+        {
             start.task = Some(task);
         }
     }
@@ -206,7 +219,14 @@ impl Host {
     /// shutting down: the caller shuts the engine down instead of handing it on.
     pub(crate) fn start_produced(&self, id: u64, group: Option<i32>) -> bool {
         let _sessions = self.inner.sessions.lock().expect("sessions");
-        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+        if let Some(start) = self
+            .inner
+            .engine_lifecycle
+            .starting
+            .lock()
+            .expect("starting")
+            .get_mut(&id)
+        {
             start.group = group;
         }
         self.is_shutting_down()
@@ -234,25 +254,32 @@ impl Host {
     pub(crate) fn settle_start(&self, id: u64) {
         if self
             .inner
+            .engine_lifecycle
             .starting
             .lock()
             .expect("starting")
             .remove(&id)
             .is_some()
         {
-            self.inner.starts_settled.notify_waiters();
+            self.inner.engine_lifecycle.starts_settled.notify_waiters();
         }
     }
 
     pub fn is_shutting_down(&self) -> bool {
         self.inner
+            .engine_lifecycle
             .shutting_down
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Engine starts admitted and not settled yet: launching, or waiting for a start slot.
     pub fn admitted_starts(&self) -> usize {
-        self.inner.starting.lock().expect("starting").len()
+        self.inner
+            .engine_lifecycle
+            .starting
+            .lock()
+            .expect("starting")
+            .len()
     }
 
     /// Replace the peer dialer used for Pen 2 remote dispatch (tests).
@@ -320,12 +347,14 @@ impl Host {
         let (sessions, retiring): (Vec<_>, Vec<RetiringEngine>) = {
             let mut sessions = self.inner.sessions.lock().expect("sessions");
             self.inner
+                .engine_lifecycle
                 .shutting_down
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             let _ = self.inner.secrets.secret_events().send(None);
             // Retired engines whose shutdown still runs are this host's engines too.
             let retiring = self
                 .inner
+                .engine_lifecycle
                 .retiring_engines
                 .lock()
                 .expect("retiring engines")
@@ -421,10 +450,17 @@ impl Host {
             // Starts admitted before the fence end within the same budget: each one shuts its engine
             // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
             loop {
-                let settled = self.inner.starts_settled.notified();
+                let settled = self.inner.engine_lifecycle.starts_settled.notified();
                 tokio::pin!(settled);
                 settled.as_mut().enable();
-                if self.inner.starting.lock().expect("starting").is_empty() {
+                if self
+                    .inner
+                    .engine_lifecycle
+                    .starting
+                    .lock()
+                    .expect("starting")
+                    .is_empty()
+                {
                     break;
                 }
                 if tokio::time::timeout_at(deadline, settled).await.is_err() {
@@ -433,6 +469,7 @@ impl Host {
             }
             let stuck: Vec<StartInFlight> = self
                 .inner
+                .engine_lifecycle
                 .starting
                 .lock()
                 .expect("starting")
@@ -473,19 +510,10 @@ impl Host {
             task.abort();
         }
         aborted.extend(tasks);
-        // An aborted task drops its Host clone (and, with the last one, the store lock) only
-        // when the runtime polls it again; the flush below may finish without yielding, so wait
-        // for them (bounded) and a caller can reopen the data folder right after (P3-T: 4 of 722
-        // reopens in the same runtime found the store still locked). A task aborted while it
-        // awaits spawn_blocking reports finished while that blocking closure may still hold the
-        // store until it returns.
         let deadline = Instant::now() + Duration::from_secs(2);
         while aborted.iter().any(|task| !task.is_finished()) && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        // The inbox feed's recompute in flight runs in spawn_blocking (abort cannot stop it) and
-        // holds a Host clone while it reads the store; its task has ended above, so no new one
-        // starts. Wait for it within the same budget.
         if let Some(job) = self.inner.bot.inbox_feed().take_job() {
             while !job.is_finished() && Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -519,6 +547,10 @@ impl Host {
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
         self.inner.card_forward.stop();
+        let release = Instant::now() + Duration::from_secs(2);
+        while std::sync::Arc::strong_count(&self.inner) > 1 && Instant::now() < release {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 }
 

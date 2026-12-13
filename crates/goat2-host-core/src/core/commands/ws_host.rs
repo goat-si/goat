@@ -790,6 +790,9 @@ impl WsHost for Host {
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         Some(self.inner.forge.checkpoints().clone())
     }
+    fn card_runtime_busy(&self, card: &ThreadCard) -> bool {
+        crate::worktree::restore::card_is_busy(self, card)
+    }
 
     fn watch_usage(&self) -> Option<crate::api::UsageWatch> {
         Some(self.inner.usage_ledger.subscribe())

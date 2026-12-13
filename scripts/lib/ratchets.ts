@@ -724,8 +724,12 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
   Record<string, { readonly maxMatches: number; readonly reason: string }>
 > = {
   "crates/goat2-host-core/src/worktree/wiring.rs": {
-    maxMatches: 3,
-    reason: "resolver engine_in_workspace, initial workspace creation, and cleanup project-root discovery",
+    maxMatches: 2,
+    reason: "resolver engine_in_workspace and initial workspace creation",
+  },
+  "crates/goat2-host-worktree-runtime/src/worktree/wiring_cleanup.rs": {
+    maxMatches: 1,
+    reason: "cleanup project-root discovery (moved out of goat2-host-core/src/worktree/wiring.rs in P16-1 C2.2a)",
   },
   "crates/goat2-host-core/src/core/actor/permit.rs": {
     maxMatches: 6,
@@ -776,7 +780,7 @@ export const ENGINE_CWD_ALLOWLIST: Readonly<
     maxMatches: 1,
     reason: "a remote thread's repository folder name: its project root (engine cwd) when the card has no workspace root",
   },
-  "crates/goat2-host-core/src/core/repository_keys.rs": {
+  "crates/goat2-host-ports/src/core/repository_keys.rs": {
     maxMatches: 1,
     reason: "the repository key's folder: the project root (engine cwd) when the card has no workspace root; read-only git identity",
   },

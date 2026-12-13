@@ -210,8 +210,18 @@ impl ArtifactStore {
             .fetch_add(1, Ordering::Relaxed)
             + 1;
         if n >= MAINTENANCE_INTERVAL {
-            self.maintain();
+            self.maintain_after_commit();
         }
+    }
+
+    pub(super) fn maintain_after_commit(&self) {
+        let _ = self.gc();
+        self.inner
+            .writes_since_maintenance
+            .store(0, Ordering::Relaxed);
+        let conn = self.writer();
+        let _ = sqlite::maintain_commit(&conn, &self.inner.db_path);
+        let _ = sqlite::harden_files(&self.inner.db_path);
     }
 
     /// GC (design section 5, P1-C section 6): releases `aborted` intents whose files can now go

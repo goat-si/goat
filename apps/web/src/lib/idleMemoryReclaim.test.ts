@@ -77,3 +77,35 @@ it("reports a failing reclaimer and still runs the others", () => {
   expect(ran).toEqual(["next"]);
   expect(reported).toHaveLength(1);
 });
+
+it("subscribes to desktop MessagePort RPC memory:watchdog events and reclaims immediately on critical", () => {
+  const listeners = new Map<string, (payload: unknown) => void>();
+  window.goat2Desktop = {
+    platform: "linux",
+    revealWindow: async () => undefined,
+    setNotificationBadge: async () => undefined,
+    rpc: {
+      call: <T = unknown>() => Promise.resolve(undefined as T),
+      isConnected: () => true,
+      subscribe: (topic, listener) => {
+        listeners.set(topic, listener);
+        return () => {
+          listeners.delete(topic);
+        };
+      },
+    },
+  };
+  const reasons: string[] = [];
+  unregister.push(registerIdleReclaimer(({ reason }) => reasons.push(reason)));
+  const watchdogListener = listeners.get("memory:watchdog");
+  expect(watchdogListener).toBeDefined();
+  // Warning schedules an idle reclaim pass.
+  watchdogListener?.({ severity: "warning", reason: "available_memory_low" });
+  expect(reasons).toEqual([]);
+  idleQueue.shift()?.();
+  expect(reasons).toEqual(["memory-watchdog"]);
+  // Critical runs immediately without waiting for requestIdleCallback.
+  watchdogListener?.({ severity: "critical", reason: "available_memory_critical" });
+  expect(reasons).toEqual(["memory-watchdog", "memory-watchdog"]);
+  delete window.goat2Desktop;
+});

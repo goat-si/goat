@@ -412,6 +412,8 @@ impl Exec<'_, '_> {
         if !file.is_absolute() {
             return Err(SlackToolError::invalid("path must be absolute"));
         }
+        goat2_host_secrets::check_outbound_upload_path(file)
+            .map_err(|err| SlackToolError::refused(err.code, err.message))?;
         let meta = std::fs::metadata(file).map_err(|err| {
             SlackToolError::invalid(format!("{} cannot be read: {err}", file.display()))
         })?;
@@ -426,6 +428,8 @@ impl Exec<'_, '_> {
                 "the file must hold 1 byte to {UPLOAD_MAX_BYTES} bytes"
             )));
         }
+        goat2_host_secrets::check_outbound_upload_file(file)
+            .map_err(|err| SlackToolError::refused(err.code, err.message))?;
         let mut params = json!({
             "channelId": target.channel_id,
             "path": file.display().to_string(),
@@ -435,10 +439,16 @@ impl Exec<'_, '_> {
             params["threadTs"] = json!(ts);
         }
         if let Some(title) = args.title {
-            params["title"] = json!(non_empty("title", &title, 250)?);
+            let clean_title = non_empty("title", &title, 250)?;
+            goat2_host_secrets::check_outbound_upload_text(&clean_title)
+                .map_err(|err| SlackToolError::refused(err.code, err.message))?;
+            params["title"] = json!(clean_title);
         }
         if let Some(comment) = args.comment {
-            params["comment"] = json!(non_empty("comment", &comment, 4000)?);
+            let clean_comment = non_empty("comment", &comment, 4000)?;
+            goat2_host_secrets::check_outbound_upload_text(&clean_comment)
+                .map_err(|err| SlackToolError::refused(err.code, err.message))?;
+            params["comment"] = json!(clean_comment);
         }
         let uploaded = self.ask("slack/upload", params, UPLOAD_TIMEOUT).await?;
         Ok(json!({"uploaded": true, "fileId": uploaded["fileId"], "bytes": meta.len()}))

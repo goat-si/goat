@@ -2,7 +2,6 @@ import { CheckIcon } from "~/components/solar";
 import type { ComponentProps, ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
-import { AnimatedHeight } from "../AnimatedHeight";
 import { DialogPopup, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "./dialog";
 import { ScrollArea } from "./scroll-area";
 
@@ -132,13 +131,16 @@ export function WizardSteps({
   );
 }
 
+/**
+ * A wizard step's body. Its height follows its content at once: animating the change between two steps would need
+ * its heights measured (the old AnimatedHeight read them on every resize), which PRD Part 5-02 §2.5 removes. Content
+ * that opens and closes inside a step folds with DisclosureFold (0fr <-> 1fr, no measuring).
+ */
 export function WizardPanel({
   children,
-  holdHeight = false,
   className,
 }: {
   readonly children: ReactNode;
-  readonly holdHeight?: boolean;
   readonly className?: string;
 }) {
   return (
@@ -149,7 +151,7 @@ export function WizardPanel({
         className,
       )}
     >
-      <AnimatedHeight holdHeight={holdHeight}>{children}</AnimatedHeight>
+      <div>{children}</div>
     </div>
   );
 }

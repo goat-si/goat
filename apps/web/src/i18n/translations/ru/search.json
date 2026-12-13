@@ -57,6 +57,8 @@
   "search.palette.loadingFolders": "Загрузка папок...",
   "search.palette.lookup": "Найти",
   "search.palette.needsSourceControl": "Этому подключению нужно право записи в систему контроля версий и добавления проектов.",
+  "search.palette.openInlineDiff": "Открыть встроенный diff",
+  "search.palette.pointAndAsk": "Указать и спросить (SnapShot)",
   "search.palette.projectName": "Название проекта",
   "search.palette.relativeNeedsProject": "Для относительных путей нужен активный проект.",
   "search.palette.repoPathHint": "Введите путь к репозиторию и нажмите Enter, чтобы найти его.",

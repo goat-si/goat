@@ -2437,7 +2437,8 @@ async fn config_keys_lists_all_31_settings_offline() {
     // + proactiveBot (#5428, person only).
     // + promptSuggestions (#5496, agent writable).
     // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
-    assert_eq!(keys.len(), 53);
+    // + allowedModelProviders (PRD Part 2, person only).
+    assert_eq!(keys.len(), 54);
 
     let agent_count = keys
         .iter()
@@ -2454,8 +2455,9 @@ async fn config_keys_lists_all_31_settings_offline() {
     // lanConnections and cuaStrictInputGuards add two; githubAccountChoices (#4224) adds one;
     // providerOrder (#4257) adds one; enableAgentBrowserAccess (Part 6A-4) adds one; directMode (TS-1) adds one; remoteLiveAccess adds one;
     // blockedBrowserHosts (Track 6A-2) adds one; notifications (#4885) adds one; finalConfirm adds one; proactiveBot (#5428) adds one;
-    // memoryDreamAuthorizedProviders (#5494) and memoryDreamModel (#5506) add two.
-    assert_eq!(person_only_count, 32);
+    // memoryDreamAuthorizedProviders (#5494) and memoryDreamModel (#5506) add two;
+    // allowedModelProviders (PRD Part 2) adds one.
+    assert_eq!(person_only_count, 33);
     assert!(
         keys.iter()
             .any(|entry| entry["key"] == "automaticGitFetchInterval" && entry["scope"] == "agent"),

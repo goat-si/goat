@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { describe, it } from "node:test";
 import { runInNewContext } from "node:vm";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
+import { preloadRequire } from "./testing/preloadRequire.ts";
 
 interface Endpoint {
   readonly wsUrl: string | null;
@@ -43,12 +44,12 @@ function loadPreload(answer: { wsUrl: string | null; token: string | null; build
   };
   const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-    require: () => ({
+    require: preloadRequire(() => ({
       ipcRenderer,
       contextBridge: { exposeInMainWorld: (name: string, value: unknown) => (exposed[name] = value) },
       webFrame: { getZoomFactor: () => 1 },
       webUtils: {},
-    }),
+    })),
     process,
     Date,
   });

@@ -4237,7 +4237,7 @@ fn core_extra_catalog_entries_parse_and_match_struct_schemas() {
             .json,
     )
     .expect("core_extra.json must be valid JSON array");
-    assert_eq!(entries.len(), 5);
+    assert_eq!(entries.len(), 7);
 
     fn check_fields<T: serde::de::DeserializeOwned + serde::Serialize>(e: &serde_json::Value) {
         let decoded: T = serde_json::from_value(e["examples"][0]["args"].clone())
@@ -4266,6 +4266,12 @@ fn core_extra_catalog_entries_parse_and_match_struct_schemas() {
             "task.cancel" => check_fields::<TaskCancelArgs>(e),
             "thread.search" => check_fields::<ThreadSearchArgs>(e),
             "thread.unwatch" => check_fields::<ThreadUnwatchArgs>(e),
+            "thread.side_chat.create" => {
+                check_fields::<goat2_host_ports::mcp::extra_dispatch::ThreadSideChatCreateArgs>(e)
+            }
+            "thread.pre_compact_fork" => {
+                check_fields::<goat2_host_ports::mcp::extra_dispatch::ThreadPreCompactForkArgs>(e)
+            }
             other => panic!("unexpected path in core_extra.json: {other}"),
         }
     }

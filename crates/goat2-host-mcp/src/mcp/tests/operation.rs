@@ -33,6 +33,7 @@ async fn serve_producer_with_settlement(
         operations: operations::OperationRegistry::new(host.data_dir()),
         history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
         listen_sessions: Arc::new(ListenSessionTracker::default()),
+        event_bus: crate::mcp::events::global_mcp_event_bus().clone(),
         producer_entry: Some(producer_entry()),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

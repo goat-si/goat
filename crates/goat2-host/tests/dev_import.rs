@@ -354,7 +354,10 @@ impl TestWsHost {
 }
 
 async fn start_ws_host(target_dir: &Path, dev_dir: Option<&Path>) -> TestWsHost {
-    let mut opts = HostOptions::new(target_dir.to_path_buf(), 1, TOKEN.into(), "/tmp".into());
+    let mut opts = HostOptions::new(target_dir.to_path_buf(), 1, TOKEN.into(), "/tmp".into())
+        .with_worktree_runtime(std::sync::Arc::new(
+            goat2_host::worktree::WorktreeRuntimeDispatch,
+        ));
     opts.dev_data_dir = dev_dir.map(Path::to_path_buf);
     let (store, _) = LaneAStore::open(target_dir).unwrap();
     let stall = StallRecorder::open(target_dir).unwrap();

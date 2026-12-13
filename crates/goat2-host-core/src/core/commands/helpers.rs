@@ -82,8 +82,10 @@ impl From<Box<Refused>> for Refused {
 /// An actor's refusal keeps its mark ([Refusal::passing]).
 impl From<Refusal> for Refused {
     fn from(r: Refusal) -> Self {
+        let mut error = command_error(r.code, r.message);
+        error.details = r.details;
         Self {
-            error: command_error(r.code, r.message),
+            error,
             passing: r.passing,
             reconcile_fork: false,
         }

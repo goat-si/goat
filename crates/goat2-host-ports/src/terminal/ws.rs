@@ -184,7 +184,9 @@ pub fn command_err(e: TerminalError) -> CommandError {
 
 fn reason(e: &TerminalError) -> Reason {
     match e {
-        TerminalError::NotOwned(_) | TerminalError::NotRestartable(_) => Reason::NotAllowed,
+        TerminalError::NotOwned(_)
+        | TerminalError::NotRestartable(_)
+        | TerminalError::NotLeaseHolder { .. } => Reason::NotAllowed,
         TerminalError::IdempotencyConflict => Reason::IdempotencyConflict,
         TerminalError::BadAddress(_) | TerminalError::NotAttached(_) | TerminalError::Ended(_) => {
             Reason::InvalidRequest

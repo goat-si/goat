@@ -26,7 +26,7 @@ import {
 import { resolveMarkdownFontSizes } from "../../lib/appearancePreferences";
 import { themeColorToNativeColor, themeColorWithAlpha } from "../../lib/mobileTheme";
 import { goatBotRenderKey } from "./goatBotChatRows";
-import { hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
+import { hasGoatBotInlineMedia, hasGoatBotLiveVisual } from "./goatBotLiveVisuals";
 import { goatBotMarkdownLinkTarget, type GoatBotMarkdownLinkTarget } from "./goatBotMarkdownLinks";
 import { GOAT_THREAD_FEED_VIEW, goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
 import { splitGoatBotReply } from "./goatBotReplyParts";
@@ -58,6 +58,7 @@ export type GoatBotNativeFallback =
   | "live-visual"
   | "table"
   | "media-attachment"
+  | "markdown-media"
   | "invalid-row"
   | "refused";
 
@@ -71,10 +72,11 @@ function hasMediaAttachment(row: Extract<GoatBotRow, { kind: "user" }>): boolean
   });
 }
 
-/** Text the RN reply draws with a viewer the native cells lack: a live visual or a table card. */
+/** Text the RN reply draws with a viewer the native cells lack: a live visual, table card or inline media. */
 function replyFallback(text: string): GoatBotNativeFallback | null {
   if (hasGoatBotLiveVisual(text)) return "live-visual";
   if (splitGoatBotReply(text).some((part) => part.kind === "table")) return "table";
+  if (hasGoatBotInlineMedia(text)) return "markdown-media";
   return null;
 }
 

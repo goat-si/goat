@@ -47,6 +47,7 @@ fn sample_event(conn_id: &str, lease_seq: u64, msg_id: &str, user_id: &str) -> D
         username: Some("alice".to_owned()),
         author_is_bot: false,
         text: "hello goat".to_owned(),
+        has_attachments: false,
         requested_runtime_mode: None,
     }
 }
@@ -141,6 +142,7 @@ async fn byob_live_verify_persists_secret_and_redacts_invalid_token_errors() {
             bot_user_id: Some("managed-bot-1".into()),
             bot_handle: Some("GOAT".into()),
             target_bot_id: Some(BotId::new("goat")),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(managed.mode, ChannelConnectionMode::OAuthManaged);
@@ -605,4 +607,73 @@ async fn lifecycle_ping_reconnect_disconnect_listed_scope_and_dm_link_flow() {
         .unwrap(),
         DiscordIngestOutcome::RejectedStaleLease { .. }
     ));
+}
+
+#[tokio::test]
+async fn managed_slash_commands_guild_link_and_dm_workspace_auth_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = make_manager("http://127.0.0.1:1", &dir);
+    mgr.complete_oauth_managed(DiscordCompleteOAuthRequest {
+        connection_id: "disc-managed".into(),
+        guild_id: "g-1".into(),
+        guild_name: Some("Managed Guild".into()),
+        bot_user_id: Some("bot-1".into()),
+        bot_handle: Some("GOAT#6642".into()),
+        target_bot_id: None,
+        ..Default::default()
+    })
+    .unwrap();
+    let lease = mgr
+        .leases()
+        .acquire("disc-managed", "mac-host-1", 1_000)
+        .unwrap();
+
+    // 1. /link <code> works in a guild slash interaction (not only in DMs!)
+    let issued = mgr.issue_link_code("disc-managed", "owner", 1_100).unwrap();
+    let mut guild_link = sample_event("disc-managed", lease.lease_seq, "m-skip", "u-guild-1");
+    guild_link.message_id = None;
+    guild_link.interaction_id = Some("int-link-1".into());
+    guild_link.guild_id = Some("g-1".into());
+    guild_link.is_direct_message = false;
+    guild_link.text = format!("/link {}", issued.code);
+    assert_eq!(
+        mgr.admit_event(guild_link, None, 1_200).unwrap(),
+        DiscordIngestOutcome::AccountLinked {
+            account_id: "owner".into(),
+            external_user_id: "u-guild-1".into(),
+        }
+    );
+
+    // 2. /goat <prompt> strips the /goat command prefix cleanly
+    let mut goat_cmd = sample_event("disc-managed", lease.lease_seq, "m-skip", "u-guild-1");
+    goat_cmd.message_id = None;
+    goat_cmd.interaction_id = Some("int-goat-1".into());
+    goat_cmd.guild_id = Some("g-1".into());
+    goat_cmd.text = "/goat hello world".into();
+    let acc = match mgr.admit_event(goat_cmd, None, 1_300).unwrap() {
+        DiscordIngestOutcome::Accepted(a) => a,
+        other => panic!("expected Accepted, got {other:?}"),
+    };
+    assert_eq!(acc.text, "hello world");
+
+    // 3. Even under Workspace mode, an unlinked DM MUST be denied (no guild membership proof)
+    mgr.update_routing(DiscordUpdateRoutingRequest {
+        connection_id: "disc-managed".into(),
+        auth_mode: Some(ChannelAuthMode::Workspace),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut unlinked_dm = sample_event("disc-managed", lease.lease_seq, "m-skip", "u-stranger");
+    unlinked_dm.message_id = None;
+    unlinked_dm.interaction_id = Some("int-dm-unlinked".into());
+    unlinked_dm.guild_id = None;
+    unlinked_dm.is_direct_message = true;
+    unlinked_dm.channel_id = "dm-stranger".into();
+    unlinked_dm.text = "/goat sneak in".into();
+    assert_eq!(
+        mgr.admit_event(unlinked_dm, None, 1_400).unwrap(),
+        DiscordIngestOutcome::Denied {
+            reason: DiscordAuthDenyReason::AccountNotLinked,
+        }
+    );
 }

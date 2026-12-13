@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::worktree::cleanup_fs::{expire_trash, folder_age_ms, moved_at_ms};
-use goat2_contracts::storage_cleanup::StorageCleanupKind;
+use goat2_contracts::storage_cleanup::{CleanupPreviewResponse, StorageCleanupKind};
 
 /// 2025-01-01 00:00 UTC: an mtime far older than any age limit.
 fn long_ago() -> std::time::SystemTime {
@@ -423,4 +423,447 @@ fn entry_priority_orders_failures_and_removals_ahead_of_kept() {
         entries[4].thread_id.as_ref().map(|t| t.as_str()),
         Some("t1")
     );
+}
+
+#[test]
+fn batch_of_seen_worktrees_is_not_starved_when_new_worktree_joins() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = Mutex::new(());
+    let generation = AtomicU64::new(0);
+    let t0 = 1_750_000_000_000_i64;
+    let initial: Vec<String> = (1..=5).map(|i| format!("/wt/old-{i}")).collect();
+
+    // T0: initial batch enters preview; all 5 are held.
+    let first = gate(dir.path(), &initial, t0).unwrap();
+    let first_preview = first
+        .preview
+        .as_ref()
+        .expect("initial batch must be previewed");
+    assert_eq!(first_preview.planned_count, 5);
+    assert_eq!(first_preview.seen_at, None);
+    for p in &initial {
+        assert!(first.holds(Path::new(p)), "unseen {p} must be held");
+    }
+
+    // T0: user sees the preview via respond_at.
+    let (ans, _) = respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &first_preview.id.0,
+        &CleanupPreviewResponse::Seen,
+        t0,
+    )
+    .unwrap();
+    assert_eq!(ans, Answer::Changed);
+
+    // T0 + 12h: 1 new worktree joins the planned set; original 5 keep seen_at = T0.
+    let t12 = t0 + 12 * HOUR_MS;
+    let mut grown = initial.clone();
+    let added = "/wt/new-1".to_string();
+    grown.push(added.clone());
+    let at_12h = gate(dir.path(), &grown, t12).unwrap();
+    let preview_12h = at_12h
+        .preview
+        .as_ref()
+        .expect("grown batch still waits at T0 + 12h");
+    assert_eq!(preview_12h.planned_count, 6);
+    assert_eq!(
+        preview_12h.seen_at, None,
+        "new worktree has not been seen yet"
+    );
+    assert_ne!(preview_12h.id, first_preview.id);
+    for p in &grown {
+        assert!(at_12h.holds(Path::new(p)), "{p} still waits at T0 + 12h");
+    }
+
+    // T0 + 12h: user sees the updated preview; original 5 keep T0, new worktree gets T0 + 12h.
+    let (ans, _) = respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &preview_12h.id.0,
+        &CleanupPreviewResponse::Seen,
+        t12,
+    )
+    .unwrap();
+    assert_eq!(ans, Answer::Changed);
+    let after_seen_12h = gate(dir.path(), &grown, t12).unwrap();
+    let seen_preview_12h = after_seen_12h.preview.as_ref().unwrap();
+    assert_eq!(seen_preview_12h.seen_at, Some(iso(t0)));
+    assert_eq!(seen_preview_12h.activates_at, Some(iso(t0 + DAY_MS)));
+
+    // Repeated seen is a no-op.
+    let (repeat, _) = respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &seen_preview_12h.id.0,
+        &CleanupPreviewResponse::Seen,
+        t12 + 1_000,
+    )
+    .unwrap();
+    assert_eq!(repeat, Answer::Repeat);
+
+    // T0 + 25h: original 5 have passed their 24h window and proceed to cleanup;
+    // the 1 new worktree waits until T0 + 36h.
+    let t25 = t0 + 25 * HOUR_MS;
+    let at_25h = gate(dir.path(), &grown, t25).unwrap();
+    for p in &initial {
+        assert!(
+            !at_25h.holds(Path::new(p)),
+            "original matured worktree {p} must not be starved"
+        );
+    }
+    assert!(
+        at_25h.holds(Path::new(&added)),
+        "new worktree must still wait until T0 + 36h"
+    );
+    let preview_25h = at_25h
+        .preview
+        .as_ref()
+        .expect("the 1 new worktree still waits at T0 + 25h");
+    assert_eq!(preview_25h.planned_count, 1);
+    assert_eq!(preview_25h.seen_at, Some(iso(t12)));
+    assert_eq!(preview_25h.activates_at, Some(iso(t12 + DAY_MS)));
+
+    // Retire the 5 removed worktrees after removal.
+    retire_preview(dir.path(), &lock, &initial).unwrap();
+
+    // T0 + 35h: the 1 new worktree still waits.
+    let at_35h = gate(dir.path(), std::slice::from_ref(&added), t0 + 35 * HOUR_MS).unwrap();
+    assert!(at_35h.holds(Path::new(&added)));
+    assert_eq!(at_35h.preview.as_ref().unwrap().planned_count, 1);
+
+    // T0 + 36h: the 1 new worktree matures and is permitted for cleanup with no preview left.
+    let at_36h = gate(dir.path(), std::slice::from_ref(&added), t0 + 36 * HOUR_MS).unwrap();
+    assert!(!at_36h.holds(Path::new(&added)));
+    assert!(at_36h.preview.is_none());
+
+    // Retiring the final removed worktree deletes the preview file.
+    retire_preview(dir.path(), &lock, std::slice::from_ref(&added)).unwrap();
+    assert!(!preview_file(dir.path()).exists());
+}
+
+#[test]
+fn unseen_new_worktree_waits_even_when_user_offline_while_matured_batch_cleans() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = Mutex::new(());
+    let generation = AtomicU64::new(0);
+    let t0 = 1_750_000_000_000_i64;
+    let initial = vec!["/wt/a".to_string(), "/wt/b".to_string()];
+
+    let p0 = gate(dir.path(), &initial, t0).unwrap().preview.unwrap();
+    respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &p0.id.0,
+        &CleanupPreviewResponse::Seen,
+        t0,
+    )
+    .unwrap();
+
+    // T0 + 12h: new worktree joins while user is offline (no Seen sent for it).
+    let grown = vec![
+        "/wt/a".to_string(),
+        "/wt/b".to_string(),
+        "/wt/c".to_string(),
+    ];
+    let at_12h = gate(dir.path(), &grown, t0 + 12 * HOUR_MS).unwrap();
+    assert!(at_12h.preview.as_ref().unwrap().seen_at.is_none());
+
+    // T0 + 25h: /wt/a and /wt/b mature and clean up; unseen /wt/c MUST stay held.
+    let at_25h = gate(dir.path(), &grown, t0 + 25 * HOUR_MS).unwrap();
+    assert!(!at_25h.holds(Path::new("/wt/a")));
+    assert!(!at_25h.holds(Path::new("/wt/b")));
+    assert!(at_25h.holds(Path::new("/wt/c")));
+    let preview = at_25h.preview.as_ref().unwrap();
+    assert_eq!(preview.planned_count, 1);
+    assert_eq!(preview.seen_at, None);
+    assert_eq!(preview.activates_at, None);
+}
+
+#[test]
+fn legacy_preview_json_without_entries_migrates_without_resetting_clock() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = Mutex::new(());
+    let generation = AtomicU64::new(0);
+    let t0 = 1_750_000_000_000_i64;
+
+    // 1. Legacy unseen file: gate() and respond_at() preserve the legacy id.
+    std::fs::write(
+        preview_file(dir.path()),
+        serde_json::json!({
+            "id": "legacyunseen0001",
+            "planned": ["/wt/u1", "/wt/u2"],
+            "startedAt": t0,
+            "seenAt": null,
+            "confirmed": false
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let unseen = gate(dir.path(), &["/wt/u1".into(), "/wt/u2".into()], t0 + 1_000).unwrap();
+    let p_unseen = unseen.preview.as_ref().unwrap();
+    assert_eq!(p_unseen.id.0, "legacyunseen0001");
+    assert!(p_unseen.seen_at.is_none());
+    let (ans, _) = respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        "legacyunseen0001",
+        &CleanupPreviewResponse::Seen,
+        t0 + 1_000,
+    )
+    .unwrap();
+    assert_eq!(ans, Answer::Changed);
+
+    // 2. Legacy confirmed file: all legacy planned paths proceed, while newly added path waits.
+    std::fs::write(
+        preview_file(dir.path()),
+        serde_json::json!({
+            "id": "legacyconfirm001",
+            "planned": ["/wt/c1", "/wt/c2"],
+            "startedAt": t0,
+            "seenAt": t0,
+            "confirmed": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let confirmed = gate(
+        dir.path(),
+        &["/wt/c1".into(), "/wt/c2".into(), "/wt/c3".into()],
+        t0 + 2_000,
+    )
+    .unwrap();
+    assert!(!confirmed.holds(Path::new("/wt/c1")));
+    assert!(!confirmed.holds(Path::new("/wt/c2")));
+    assert!(confirmed.holds(Path::new("/wt/c3")));
+
+    // 3. Legacy seen file written by older host (no `entries` field):
+    // upgrading right when a 3rd worktree joins at T0 + 25h lets legacy 1 & 2 mature immediately,
+    // while new 3 stays held with seen_at = None.
+    std::fs::write(
+        preview_file(dir.path()),
+        serde_json::json!({
+            "id": "legacy0123456789",
+            "planned": ["/wt/1", "/wt/2"],
+            "startedAt": t0,
+            "seenAt": t0,
+            "confirmed": false
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let grown = vec![
+        "/wt/1".to_string(),
+        "/wt/2".to_string(),
+        "/wt/3".to_string(),
+    ];
+    let out = gate(dir.path(), &grown, t0 + 25 * HOUR_MS).unwrap();
+    assert!(!out.holds(Path::new("/wt/1")));
+    assert!(!out.holds(Path::new("/wt/2")));
+    assert!(out.holds(Path::new("/wt/3")));
+    let preview = out.preview.as_ref().unwrap();
+    assert_eq!(preview.planned_count, 1);
+    assert_eq!(preview.seen_at, None);
+}
+
+#[test]
+fn confirm_approves_only_confirmed_paths_and_holds_newly_joined_unseen_path() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = Mutex::new(());
+    let generation = AtomicU64::new(0);
+    let t0 = 1_750_000_000_000_i64;
+    let initial = vec!["/wt/a".to_string(), "/wt/b".to_string()];
+
+    let p0 = gate(dir.path(), &initial, t0).unwrap().preview.unwrap();
+    let (ans, _) = respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &p0.id.0,
+        &CleanupPreviewResponse::Confirm,
+        t0,
+    )
+    .unwrap();
+    assert_eq!(ans, Answer::Changed);
+
+    // Before the pass runs, /wt/c joins: a and b proceed, unseen c MUST wait.
+    let grown = vec![
+        "/wt/a".to_string(),
+        "/wt/b".to_string(),
+        "/wt/c".to_string(),
+    ];
+    let out = gate(dir.path(), &grown, t0 + 1_000).unwrap();
+    assert!(!out.holds(Path::new("/wt/a")));
+    assert!(!out.holds(Path::new("/wt/b")));
+    assert!(out.holds(Path::new("/wt/c")));
+    let preview = out.preview.as_ref().unwrap();
+    assert_eq!(preview.planned_count, 1);
+    assert_eq!(preview.seen_at, None);
+}
+
+#[test]
+fn pruned_or_retired_paths_never_resurrect_stale_approval_and_get_new_id() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = Mutex::new(());
+    let generation = AtomicU64::new(0);
+    let t0 = 1_750_000_000_000_i64;
+
+    // Confirm [a, b], then b is pinned so only [a] runs, then a is retired.
+    let p0 = gate(dir.path(), &["/wt/a".into(), "/wt/b".into()], t0)
+        .unwrap()
+        .preview
+        .unwrap();
+    respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &p0.id.0,
+        &CleanupPreviewResponse::Confirm,
+        t0,
+    )
+    .unwrap();
+    let only_a = gate(dir.path(), &["/wt/a".into()], t0 + 1_000).unwrap();
+    assert!(!only_a.holds(Path::new("/wt/a")));
+    assert!(only_a.preview.is_none());
+    retire_preview(dir.path(), &lock, &["/wt/a".into()]).unwrap();
+    assert!(!preview_file(dir.path()).exists());
+
+    // Later b is unpinned and re-enters planned: must NOT inherit stale confirmation!
+    let b_reentered = gate(dir.path(), &["/wt/b".into()], t0 + 2_000).unwrap();
+    assert!(b_reentered.holds(Path::new("/wt/b")));
+    let pb1 = b_reentered.preview.as_ref().unwrap();
+    assert_eq!(pb1.planned_count, 1);
+    assert_eq!(pb1.seen_at, None);
+
+    // Retire b (e.g. restored) and re-enter at a later timestamp: must get a distinct preview id.
+    retire_preview(dir.path(), &lock, &["/wt/b".into()]).unwrap();
+    let b_again = gate(dir.path(), &["/wt/b".into()], t0 + 5_000).unwrap();
+    let pb2 = b_again.preview.as_ref().unwrap();
+    assert_ne!(
+        pb1.id, pb2.id,
+        "re-entered path must get a fresh preview id"
+    );
+}
+
+#[test]
+fn clock_skew_overflow_and_corrupted_preview_fail_closed() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    let dir = tempfile::tempdir().unwrap();
+    let lock = Mutex::new(());
+    let generation = AtomicU64::new(0);
+    let t0 = 1_750_000_000_000_i64;
+
+    // Corrupted JSON fails closed (holds worktree with fresh unseen preview).
+    std::fs::write(preview_file(dir.path()), "{not json").unwrap();
+    let out = gate(dir.path(), &["/wt/x".into()], t0).unwrap();
+    assert!(out.holds(Path::new("/wt/x")));
+    let p = out.preview.unwrap();
+    respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &p.id.0,
+        &CleanupPreviewResponse::Seen,
+        t0,
+    )
+    .unwrap();
+
+    // Clock skew backwards (now < seen_at) keeps worktree held.
+    let skewed = gate(dir.path(), &["/wt/x".into()], t0 - HOUR_MS).unwrap();
+    assert!(skewed.holds(Path::new("/wt/x")));
+
+    // Extreme timestamp near i64::MAX must not overflow or falsely mature in gate()/preview_wire().
+    let mut extreme = read_preview(dir.path()).unwrap();
+    extreme.seen_at = Some(i64::MAX - 10);
+    for entry in extreme.entries.values_mut() {
+        entry.seen_at = Some(i64::MAX - 10);
+    }
+    write_preview(dir.path(), &extreme).unwrap();
+    let wired = preview_wire(&extreme);
+    assert!(wired.activates_at.is_none());
+    let overflow_safe = gate(dir.path(), &["/wt/x".into()], i64::MAX).unwrap();
+    assert!(overflow_safe.holds(Path::new("/wt/x")));
+
+    // Empty planned set clears the preview file and causes respond_at to return Stale.
+    let empty = gate(dir.path(), &[], t0 + DAY_MS).unwrap();
+    assert!(empty.preview.is_none());
+    assert!(!preview_file(dir.path()).exists());
+    let (stale, _) = respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &p.id.0,
+        &CleanupPreviewResponse::Confirm,
+        t0 + DAY_MS,
+    )
+    .unwrap();
+    assert_eq!(stale, Answer::Stale);
+}
+
+#[cfg(unix)]
+#[test]
+fn retire_preview_matches_canonical_path_through_symlink() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicU64;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real_root = dir.path().join("real");
+    let wt_real = real_root.join("wt-1");
+    std::fs::create_dir_all(&wt_real).unwrap();
+    let link_root = dir.path().join("link");
+    std::os::unix::fs::symlink(&real_root, &link_root).unwrap();
+    let wt_canonical = wt_real
+        .canonicalize()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let wt_via_link = link_root.join("wt-1").to_string_lossy().into_owned();
+    assert_ne!(wt_canonical, wt_via_link);
+
+    let lock = Mutex::new(());
+    let generation = AtomicU64::new(0);
+    let t0 = 1_750_000_000_000_i64;
+    let p = gate(dir.path(), std::slice::from_ref(&wt_canonical), t0)
+        .unwrap()
+        .preview
+        .unwrap();
+    respond_at(
+        dir.path(),
+        &lock,
+        &generation,
+        &p.id.0,
+        &CleanupPreviewResponse::Confirm,
+        t0,
+    )
+    .unwrap();
+
+    // Retiring via the non-canonical symlink path (e.g. from restore_in_place) must still
+    // remove the canonical entry stored by git worktree list.
+    retire_preview(dir.path(), &lock, std::slice::from_ref(&wt_via_link)).unwrap();
+    assert!(!preview_file(dir.path()).exists());
+    let after = gate(dir.path(), std::slice::from_ref(&wt_canonical), t0 + 1_000).unwrap();
+    assert!(after.holds(Path::new(&wt_canonical)));
 }

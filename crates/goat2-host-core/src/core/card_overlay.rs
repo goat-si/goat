@@ -71,6 +71,16 @@ impl Inner {
         card.run_stop = run_stop;
         card.background_wake = background_wake;
         if card.machine.is_none() {
+            if let Ok(qs) = self.held_queues.lock() {
+                card.queue_held = qs.is_held(&card.id);
+                let rev = qs.current_revision(&card.id, card.applied_seq);
+                card.queue_revision = (rev > 0).then_some(rev);
+            }
+            card.pre_compaction_recommended =
+                goat2_host_ports::core::pre_compaction::is_pre_compaction_recommended(
+                    card.context_usage.as_deref(),
+                    None,
+                );
             card.can_promote_to_steer = can_promote_to_steer;
             card.active_background_processes =
                 Some(self.mcp.bg_processes().active_summaries(&card.id)).filter(|v| !v.is_empty());

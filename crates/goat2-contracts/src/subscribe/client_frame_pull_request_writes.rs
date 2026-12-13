@@ -3,7 +3,7 @@
 
 macro_rules! client_frame_pull_request_writes {
     ($($variants:tt)*) => {
-        client_frame_enum! {
+        client_frame_queue_precompact! {
             $($variants)*
             #[serde(deserialize_with = "closed_pr_run_action")]
             #[schemars(extend("additionalProperties" = false))]

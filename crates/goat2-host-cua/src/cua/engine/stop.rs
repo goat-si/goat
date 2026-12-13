@@ -39,6 +39,7 @@ const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(8);
 impl CuaAppEngine {
     /// Stops any active driver and human-input monitor when Computer Use is disabled.
     pub(super) async fn stop_for_disabled(&self) {
+        self.abort_active_recordings("computer_use_disabled").await;
         self.live_control_state.revoke_all();
         self.overlay_bridge
             .lock()
@@ -136,6 +137,8 @@ impl CuaAppEngine {
         inner.monitor = None;
         inner.cursor_synced = None;
         inner.secret_fill_host_key = None;
+        inner.snapshot_deltas.clear();
+        inner.ephemeral_frames.purge_all();
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
         }
@@ -166,8 +169,11 @@ impl CuaAppEngine {
         let handle = self.stop_handle();
         let (now, normalized, newly_stopped, inflight_threads) =
             handle.trigger_emergency_stop_now(reason);
+        self.abort_active_recordings(&normalized).await;
         let halted_threads = {
             let mut inner = self.inner.lock().await;
+            inner.snapshot_deltas.clear();
+            inner.ephemeral_frames.purge_all();
             handle
                 .finish_cleanup_locked(&mut inner, inflight_threads)
                 .await

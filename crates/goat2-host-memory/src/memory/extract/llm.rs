@@ -25,8 +25,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    MemoryAccessCeiling, ModelSelection, ServerProviderAuthStatus, ServerProviderEntry,
-    ServerProviderModel, ServerProviderState,
+    ModelSelection, ServerProviderAuthStatus, ServerProviderEntry, ServerProviderModel,
+    ServerProviderState,
 };
 use goat2_engine_api::TextGenerationRequest;
 use goat2_host_kit::lightweight_model::{self as light, AutoCandidate, AutoChoice};
@@ -469,7 +469,12 @@ pub async fn extract_digest_with_llm_async(
     if digest.is_incognito {
         return Ok(ExtractionOutcome::skipped("incognito"));
     }
-    if digest.access_ceiling < MemoryAccessCeiling::ReadWrite {
+    let session_policy = crate::memory::access::SessionMemoryPolicy::from_ceiling(
+        memory_enabled,
+        digest.is_incognito,
+        digest.access_ceiling,
+    );
+    if !session_policy.allows_extraction() {
         return Ok(ExtractionOutcome::skipped(
             "access_ceiling_below_read_write",
         ));

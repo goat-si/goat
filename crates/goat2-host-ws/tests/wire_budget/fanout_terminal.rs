@@ -11,7 +11,7 @@ use serde_json::json;
 use crate::boot_shell::{burst_integrity, cards_of};
 use crate::data;
 use crate::gate::{self, Row};
-use crate::host::{self, BudgetHost, Frame, bytes, canonical, send, texts, until};
+use crate::host::{self, BudgetHost, Frame, bytes, canonical, send, texts, until, wire_bytes};
 
 fn row(
     id: u32,
@@ -26,7 +26,7 @@ fn row(
         name,
         bucket: "B5",
         ring: "B",
-        wire: bytes(frames) + up,
+        wire: wire_bytes(frames) + up,
         decoded: bytes(frames) + up,
         frames: frames.len(),
         projected: gate::projected_ws(&texts(frames)) + up,
@@ -69,7 +69,7 @@ pub async fn fanout(rows: &mut Vec<Row>) {
         )
         .expect("create");
     let (url, server) = host::serve(host.clone(), host::options()).await;
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     send(
         &mut ws,
         json!({"type": "subscribe_cards", "subId": "cards", "after": null, "includeRemote": true}),
@@ -184,7 +184,7 @@ pub async fn terminal(rows: &mut Vec<Row>) {
         )
         .expect("create");
     let (url, server) = host::serve(host.clone(), host::options()).await;
-    let mut ws = host::connect(&url).await;
+    let mut ws = host::connect_zstd(&url).await;
     send(&mut ws, json!({"type": "terminal_open", "reqId": "open", "clientRequestId": "open-1", "threadId": "term", "cwd": "/tmp", "cols": 120, "rows": 30})).await;
     let opened = until(&mut ws, |v| {
         v["type"] == "command_result" && v["reqId"] == "open"
@@ -217,7 +217,7 @@ pub async fn terminal(rows: &mut Vec<Row>) {
     .await;
 
     // #24: a second client attaches and gets the kept scrollback.
-    let mut attach = host::connect(&url).await;
+    let mut attach = host::connect_zstd(&url).await;
     send(&mut attach, json!({"type": "subscribe_terminal", "subId": "attach", "terminalId": terminal, "cols": 120, "rows": 30})).await;
     let mut replayed = String::new();
     let frames = until(&mut attach, |v| {

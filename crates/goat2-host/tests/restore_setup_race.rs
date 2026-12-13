@@ -129,6 +129,9 @@ fn a_restore_paused_after_its_checks_starts_no_setup_script_once_its_thread_is_d
         let opts = HostOptions {
             idle_stop: Duration::from_secs(30),
             ..HostOptions::new(data.clone(), 1, "ui-token".into(), "/tmp".into())
+                .with_worktree_runtime(std::sync::Arc::new(
+                    goat2_host::worktree::WorktreeRuntimeDispatch,
+                ))
         };
         let fake = FakeEngine::new(FakeScript::default());
         let stall = StallRecorder::open(&data).unwrap();

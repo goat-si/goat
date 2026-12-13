@@ -21,12 +21,14 @@ pub mod owned_groups;
 #[cfg(windows)]
 pub mod owner_acl;
 pub mod path_env;
+pub mod pending_command_registry;
 pub mod private_fs;
 pub mod process;
 pub mod retired_switch;
 pub mod spawn_guard;
 pub mod terminal_text;
 pub mod time;
+pub mod tool_assembler;
 pub mod tool_media;
 pub mod tool_redaction;
 pub mod verbatim;

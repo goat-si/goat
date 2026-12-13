@@ -89,10 +89,13 @@ export function MobileBotWork(props: {
   readonly taskCard?: ReactNode;
   /** The bot's face for the header chip Android draws above the chat. */
   readonly chipFace?: ReactNode;
-  /** Android: an action after the chat's header chip (Find in chat). */
+  /** Android: trailing actions after the chat's header chip (Reopen closed chat, Find in chat). */
   readonly chipTrailing?: ReactNode;
   /** Back action for Android's custom top bar when the screen can pop. */
   readonly onBack?: (() => void) | undefined;
+  /** Android: starts a new chat tab beside the bot name chip in the single top header line. */
+  readonly onNewChat?: (() => void) | undefined;
+  readonly newChatDisabled?: boolean | undefined;
   readonly heroFace?: ReactNode;
   /** The home sheet's open state when the chat's header chip controls it. */
   readonly open?: boolean;
@@ -840,6 +843,8 @@ export function MobileBotWork(props: {
           trailing={props.chipTrailing}
           onOpen={() => setOpen(true)}
           onBack={props.onBack}
+          onNewChat={props.onNewChat}
+          newChatDisabled={props.newChatDisabled}
         />
       ) : null}
       {actions.approvalTask && renderTaskApprovals?.(actions.approvalTask)}

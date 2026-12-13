@@ -1,0 +1,14 @@
+{
+  "genui.actionSent": "Action sent",
+  "genui.collapse": "Collapse",
+  "genui.commandProposalPrefix": "Proposed command (review before running):",
+  "genui.copied": "Copied",
+  "genui.copy": "Copy",
+  "genui.dismiss": "Dismiss",
+  "genui.dismissed": "Interactive card dismissed",
+  "genui.expand": "Expand",
+  "genui.openFileUnavailable": "File preview unavailable in this context",
+  "genui.reset": "Reset to defaults",
+  "genui.restore": "Show card",
+  "genui.streaming": "Rendering interactive card..."
+}

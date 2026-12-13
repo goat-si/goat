@@ -20,6 +20,8 @@ import {
   type Ref,
 } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
+import { createHoverIntent } from "../lib/hoverPrefetch.ts";
+import { isPrewarmFocusVisible } from "../lib/perceivedPerfPrewarm.ts";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { useShallow } from "zustand/react/shallow";
 import { useRightPanelStore, type RightPanelSurface } from "../rightPanelStore";
@@ -52,6 +54,8 @@ export interface SidebarThreadHoverPreviewProps {
   readonly isActive: boolean;
   readonly dragging: boolean;
   readonly onOpenThread: (threadId: string) => void;
+  /** Optional speculative sidebar-thread prewarm fired after hover/focus dwell on inactive rows. */
+  readonly onPrewarm?: (() => void) | undefined;
   readonly children: ReactNode;
 }
 
@@ -86,12 +90,14 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     isActive,
     dragging,
     onOpenThread,
+    onPrewarm,
     children,
   } = props;
   const triggerRef = useRef<HTMLElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const pointerDownInsideRef = useRef(false);
   const [anchorRect, setAnchorRect] = useState<HoverAnchorRect | null>(null);
+  const prewarmEnabled = !isActive && !dragging && onPrewarm !== undefined;
 
   const resolvedEnvId =
     environmentId && environmentId.length > 0
@@ -173,6 +179,8 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
 
   const latestHandlersRef = useLatestRef({
     enabled,
+    prewarmEnabled,
+    onPrewarm,
     open: hover.open,
     isActive: hover.isActive,
     onTriggerEnter: hover.onTriggerEnter,
@@ -193,6 +201,7 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
       document.querySelector<HTMLElement>(`[data-thread-item="${escaped}"]`);
     triggerRef.current = targetEl;
     if (!targetEl) return;
+    const prewarmIntent = createHoverIntent(() => latestHandlersRef.current.onPrewarm?.());
 
     if (hasSpace) {
       targetEl.setAttribute("data-sidebar-hover-preview-trigger", threadId);
@@ -203,7 +212,9 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     // Also on pointerover: coming back from a row control to the row body brings the card back.
     const onPointerOver = (event: PointerEvent) => {
       const h = latestHandlersRef.current;
-      if (!h.enabled || isNestedPreviewTarget(event.target, targetEl)) return;
+      if (isNestedPreviewTarget(event.target, targetEl)) return;
+      if (h.prewarmEnabled && event.pointerType !== "touch") prewarmIntent.start();
+      if (!h.enabled) return;
       if (isSidebarRowControlTarget(event.target, targetEl)) return;
       // An open or pending card keeps its place; entering again only cancels a pending close.
       if (!h.isActive()) h.measureAnchor(targetEl);
@@ -211,11 +222,14 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     };
     const onPointerLeave = (event: PointerEvent) => {
       const h = latestHandlersRef.current;
-      if (!h.enabled || isNestedPreviewTarget(event.target, targetEl)) return;
+      if (isNestedPreviewTarget(event.target, targetEl)) return;
+      prewarmIntent.cancel();
+      if (!h.enabled) return;
       h.onTriggerLeave();
     };
     const onPointerDown = (event: PointerEvent) => {
       if (isNestedPreviewTarget(event.target, targetEl)) return;
+      prewarmIntent.cancel();
       pointerDownInsideRef.current = true;
       queueMicrotask(() => {
         pointerDownInsideRef.current = false;
@@ -225,7 +239,11 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     };
     const onFocusIn = (event: FocusEvent) => {
       const h = latestHandlersRef.current;
-      if (!h.enabled || pointerDownInsideRef.current || isNestedPreviewTarget(event.target, targetEl)) return;
+      if (pointerDownInsideRef.current || isNestedPreviewTarget(event.target, targetEl)) return;
+      if (h.prewarmEnabled && event.target instanceof Element && isPrewarmFocusVisible(event.target)) {
+        prewarmIntent.start();
+      }
+      if (!h.enabled) return;
       if (isSidebarRowControlTarget(event.target, targetEl)) {
         // A focused row control names itself with its own tooltip.
         if (h.isActive()) h.closeImmediately();
@@ -240,6 +258,7 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
       if (next instanceof Node && (targetEl.contains(next) || cardRef.current?.contains(next))) {
         return;
       }
+      prewarmIntent.cancel();
       latestHandlersRef.current.closeImmediately();
     };
 
@@ -250,6 +269,7 @@ export function SidebarThreadHoverPreview(props: SidebarThreadHoverPreviewProps)
     targetEl.addEventListener("focusin", onFocusIn);
     targetEl.addEventListener("focusout", onFocusOut);
     return () => {
+      prewarmIntent.cancel();
       targetEl.removeEventListener("pointerenter", onPointerOver);
       targetEl.removeEventListener("pointerover", onPointerOver);
       targetEl.removeEventListener("pointerleave", onPointerLeave);

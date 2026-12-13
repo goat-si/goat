@@ -195,6 +195,69 @@ pub struct TurnsListResponse {
     pub data: Vec<TurnInfo>,
 }
 
+/// Maximum page size accepted by Codex `thread/metadata/list`.
+pub const THREAD_METADATA_LIST_MAX_LIMIT: u32 = 128;
+
+/// `thread/metadata/list` params (Codex `0.177.4` v2 protocol).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMetadataListParams {
+    pub thread_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+impl ThreadMetadataListParams {
+    pub fn new(
+        thread_id: impl Into<String>,
+        turn_id: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<u32>,
+    ) -> Self {
+        Self {
+            thread_id: thread_id.into(),
+            turn_id: turn_id.map(str::to_owned),
+            cursor: cursor.map(str::to_owned),
+            limit: limit.map(|n| n.clamp(1, THREAD_METADATA_LIST_MAX_LIMIT)),
+        }
+    }
+}
+
+/// One metadata fact emitted by `thread/metadata/list` or inline on a turn's summary page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMetadataEntry {
+    pub turn_id: String,
+    pub first_seen_ordinal: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_item_id: Option<String>,
+    pub record: Value,
+}
+
+/// First page of metadata carried inline on a `thread/turns/list` turn summary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadTurnMetadataPage {
+    pub data: Vec<ThreadMetadataEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// `thread/metadata/list` response (Codex `0.177.4` v2 protocol).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMetadataListResponse {
+    pub data: Vec<ThreadMetadataEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub unavailable_turn_ids: Vec<String>,
+}
+
 /// A user input item.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -228,6 +291,9 @@ impl UserInput {
 pub struct TurnStartParams {
     pub thread_id: String,
     pub input: Vec<UserInput>,
+    /// Caller-supplied opaque turn identifier echoed back on `Turn.clientTurnId` (Codex `0.177.4`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_turn_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_user_message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -288,12 +354,20 @@ pub struct TurnSteerResponse {
 
 /// A `Turn` (fields GOAT reads).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TurnInfo {
     pub id: String,
+    /// Caller-supplied opaque identifier echoed by Codex `0.177.4+`.
+    #[serde(default)]
+    pub client_turn_id: Option<String>,
     #[serde(default)]
     pub status: Option<TurnStatusWire>,
     #[serde(default)]
     pub error: Option<TurnError>,
+    /// Optional first metadata page returned on `thread/turns/list` entries (`thread/metadata/list`
+    /// continues via `nextCursor`).
+    #[serde(default)]
+    pub metadata: Option<ThreadTurnMetadataPage>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -574,6 +648,7 @@ pub fn turn_start_params(
     TurnStartParams {
         thread_id: thread_id.into(),
         input,
+        client_turn_id: None,
         client_user_message_id: client_message_id.map(str::to_string),
         cwd: None,
         model: model.map(str::to_string),
@@ -706,5 +781,77 @@ mod tests {
             .expect("config present");
         assert!(!cfg.contains_key(SHELL_ENV_GOAT_THREAD_ID_KEY));
         assert!(!cfg.contains_key("tools.mcp__goat__"));
+    }
+
+    #[test]
+    fn codex_0_177_4_client_turn_id_and_thread_metadata_list_round_trip() {
+        let mut params = turn_start_params(
+            "thr-1",
+            vec![UserInput::text("hello")],
+            Some("msg-1"),
+            Some("gpt-6.1-terra"),
+            Some("high"),
+        );
+        params.client_turn_id = Some("run_abc123".into());
+        let wire = serde_json::to_value(&params).unwrap();
+        assert_eq!(wire["clientTurnId"], json!("run_abc123"));
+        assert_eq!(wire["clientUserMessageId"], json!("msg-1"));
+
+        // `TurnInfo` decodes `clientTurnId` and inline `metadata` page.
+        let turn: TurnInfo = serde_json::from_value(json!({
+            "id": "turn-7",
+            "clientTurnId": "run_abc123",
+            "status": "completed",
+            "metadata": {
+                "data": [{
+                    "turnId": "turn-7",
+                    "firstSeenOrdinal": 2,
+                    "sourceItemId": "item-9",
+                    "record": { "type": "attachment", "path": "README.md" }
+                }],
+                "nextCursor": "cur-2"
+            }
+        }))
+        .unwrap();
+        assert_eq!(turn.client_turn_id.as_deref(), Some("run_abc123"));
+        let page = turn.metadata.expect("inline metadata page");
+        assert_eq!(page.data.len(), 1);
+        assert_eq!(page.data[0].turn_id, "turn-7");
+        assert_eq!(page.data[0].first_seen_ordinal, 2);
+        assert_eq!(page.data[0].source_item_id.as_deref(), Some("item-9"));
+        assert_eq!(page.next_cursor.as_deref(), Some("cur-2"));
+
+        // `ThreadMetadataListParams` clamps limit into 1..=128 and serializes camelCase.
+        let low = ThreadMetadataListParams::new("thr-1", Some("turn-7"), None, Some(0));
+        assert_eq!(low.limit, Some(1));
+        let high = ThreadMetadataListParams::new("thr-1", None, Some("cur-2"), Some(999));
+        assert_eq!(high.limit, Some(THREAD_METADATA_LIST_MAX_LIMIT));
+        let wire_list = serde_json::to_value(&high).unwrap();
+        assert_eq!(wire_list["threadId"], json!("thr-1"));
+        assert_eq!(wire_list["cursor"], json!("cur-2"));
+        assert_eq!(wire_list["limit"], json!(128));
+        assert!(wire_list.get("turnId").is_none());
+
+        // `ThreadMetadataListResponse` decodes data, nextCursor, and unavailableTurnIds.
+        let resp: ThreadMetadataListResponse = serde_json::from_value(json!({
+            "data": [{
+                "turnId": "turn-7",
+                "firstSeenOrdinal": 5,
+                "sourceItemId": null,
+                "record": { "type": "steer", "contentIndex": 0, "input": { "type": "text", "text": "hi" } }
+            }],
+            "nextCursor": null,
+            "unavailableTurnIds": ["turn-6"]
+        }))
+        .unwrap();
+        assert_eq!(resp.data.len(), 1);
+        assert_eq!(resp.next_cursor, None);
+        assert_eq!(resp.unavailable_turn_ids, vec!["turn-6".to_owned()]);
+
+        // `deadline_for` covers `thread/metadata/list`.
+        assert_eq!(
+            crate::transport::deadline_for(crate::protocol::methods::THREAD_METADATA_LIST),
+            Some(std::time::Duration::from_secs(30))
+        );
     }
 }

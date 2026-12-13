@@ -375,3 +375,10 @@ export const LockOpenIcon = /* @__PURE__ */ solarIcon(solar.lockUnlocked, "LockO
 export const ListPlusIcon = /* @__PURE__ */ solarIcon(solar.listPlus, "ListPlusIcon");
 export const VolumeIcon = /* @__PURE__ */ solarIcon(solar.volumeLoud, "VolumeIcon");
 export const VolumeOffIcon = /* @__PURE__ */ solarIcon(solar.volumeCross, "VolumeOffIcon");
+export const PauseIcon = /* @__PURE__ */ solarIcon(
+  [
+    ["rect", { x: "6", y: "5", width: "4", height: "14", rx: "1.5" }],
+    ["rect", { x: "14", y: "5", width: "4", height: "14", rx: "1.5" }],
+  ],
+  "PauseIcon",
+);

@@ -135,6 +135,9 @@ impl<'a> PeerSecretFilter<'a> {
         for instance_id in &mut settings.provider_order {
             *instance_id = self.redact_str(instance_id);
         }
+        for provider in &mut settings.allowed_model_providers {
+            *provider = self.redact_str(provider);
+        }
         let sanitize_sel = |sel: &mut goat2_contracts::ModelSelection| {
             let redacted_id = self.redact_str(sel.instance_id.as_str());
             if redacted_id != sel.instance_id.as_str() {

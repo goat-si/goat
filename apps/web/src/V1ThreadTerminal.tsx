@@ -22,9 +22,6 @@ import { useTerminalContextInserter } from "./terminal/terminalContextInsert";
 
 const refOf = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
 
-/** Default v1 terminal.toggle binding label (mod+j); components should prefer useThreadTerminalDrawer().shortcutLabel for live rebinds. */
-export const terminalToggleShortcutLabel = shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "terminal.toggle");
-
 export interface TerminalToggleKeyEventLike extends ShortcutEventLike {
   readonly defaultPrevented?: boolean | undefined;
   readonly isComposing?: boolean | undefined;

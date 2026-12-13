@@ -1,6 +1,6 @@
 import { desktopText } from "../i18n/desktopText.ts";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { writeFileAtomicGraceful } from "../app/enospcFallback.ts";
 
 export type DesktopSnapShotCaptureMode = "interactive" | "window";
 
@@ -262,19 +262,11 @@ export function readSnapShotSettings(filePath: string): DesktopSnapShotSettings 
 }
 
 export function writeSnapShotSettings(filePath: string, settings: DesktopSnapShotSettings): void {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.${process.pid}.tmp`;
-  try {
-    writeFileSync(tempPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
-    renameSync(tempPath, filePath);
-  } catch (error) {
-    try {
-      unlinkSync(tempPath);
-    } catch {
-      // Best-effort cleanup of temp file.
-    }
-    throw error;
-  }
+  writeFileAtomicGraceful(filePath, `${JSON.stringify(settings, null, 2)}\n`, {
+    onDiskFull: () => {
+      process.stderr.write("GOAT 2: disk full while saving SnapShot settings; keeping in-memory settings.\n");
+    },
+  });
 }
 
 export interface GlobalShortcutApi {

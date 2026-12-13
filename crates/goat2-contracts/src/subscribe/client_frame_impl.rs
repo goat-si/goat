@@ -147,6 +147,18 @@ impl ClientFrame {
             | Self::ResumeQueue {
                 client_request_id, ..
             }
+            | Self::HoldQueue {
+                client_request_id, ..
+            }
+            | Self::ListQueued {
+                client_request_id, ..
+            }
+            | Self::CreateSideChat {
+                client_request_id, ..
+            }
+            | Self::PreCompactFork {
+                client_request_id, ..
+            }
             | Self::ResolveRequest {
                 client_request_id, ..
             }

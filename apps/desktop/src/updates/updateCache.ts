@@ -1,5 +1,8 @@
-import { lstat, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { renameWithTransientRetry, writeFileAtomic } from "./writeFileAtomic.ts";
+
+export { renameWithTransientRetry };
 
 /**
  * The update cache holds one artifact: the one downloading, waiting to install, or handed to a waiting helper.
@@ -15,38 +18,6 @@ const PARTIAL_DOWNLOAD_RE = /^\..+\.part(?:\.meta\.json)?$/u;
 export function cachePathKey(path: string, platform: NodeJS.Platform = process.platform): string {
   const full = resolve(path);
   return platform === "win32" ? full.toLowerCase() : full;
-}
-
-const TRANSIENT_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
-
-/**
- * #4764: rename that rides out a moment of antivirus scanning. Right after a ~300 MB installer was written and hashed,
- * Windows Defender may still hold it, and rename answers EPERM/EBUSY/EACCES for a second or two; one failure used to
- * throw away the verified download. Tries up to attempts times with a growing delay (100 ms doubling, at most 1 s;
- * about 6.5 s in all by default), then throws the last error. Other errors throw at once.
- */
-export async function renameWithTransientRetry(
-  from: string,
-  to: string,
-  options: {
-    readonly attempts?: number;
-    readonly rename?: (from: string, to: string) => Promise<void>;
-    readonly sleep?: (ms: number) => Promise<void>;
-  } = {},
-): Promise<void> {
-  const attempts = Math.max(1, options.attempts ?? 10);
-  const doRename = options.rename ?? rename;
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await doRename(from, to);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (attempt >= attempts || typeof code !== "string" || !TRANSIENT_RENAME_CODES.has(code)) throw error;
-      await sleep(Math.min(1000, 100 * 2 ** (attempt - 1)));
-    }
-  }
 }
 
 export async function pruneUpdateCache(input: {
@@ -118,9 +89,7 @@ async function writeHandoffs(updatesDir: string, handoffs: readonly HandoffRecor
     await rm(target, { force: true });
     return;
   }
-  const temp = target + "." + String(process.pid) + ".tmp";
-  await writeFile(temp, JSON.stringify({ handoffs }) + "\n", { mode: 0o600 });
-  await rename(temp, target);
+  await writeFileAtomic(target, JSON.stringify({ handoffs }) + "\n", { mode: 0o600 });
 }
 
 function helperAlive(pid: number): boolean {

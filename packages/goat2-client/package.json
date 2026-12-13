@@ -368,6 +368,10 @@
       "types": "./src/shared/htmlRender.ts",
       "import": "./src/shared/htmlRender.ts"
     },
+    "./doc-viewer-sandbox": {
+      "types": "./src/docViewerSandbox.ts",
+      "import": "./src/docViewerSandbox.ts"
+    },
     "./bot-face-head": {
       "types": "./src/shared/botFaceHead.ts",
       "import": "./src/shared/botFaceHead.ts"
@@ -656,6 +660,22 @@
       "types": "./src/queueTracker.ts",
       "import": "./src/queueTracker.ts"
     },
+    "./queue-rpc": {
+      "types": "./src/queueRpc.ts",
+      "import": "./src/queueRpc.ts"
+    },
+    "./goal-control": {
+      "types": "./src/goalControl.ts",
+      "import": "./src/goalControl.ts"
+    },
+    "./side-chat-rpc": {
+      "types": "./src/sideChatRpc.ts",
+      "import": "./src/sideChatRpc.ts"
+    },
+    "./pre-compaction": {
+      "types": "./src/preCompaction.ts",
+      "import": "./src/preCompaction.ts"
+    },
     "./subagents": {
       "types": "./src/subagents.ts",
       "import": "./src/subagents.ts"
@@ -691,6 +711,10 @@
     "./goat-mcp-tool-definition": {
       "types": "./src/shared/goatMcpToolDefinition.ts",
       "import": "./src/shared/goatMcpToolDefinition.ts"
+    },
+    "./genui": {
+      "types": "./src/genui/index.ts",
+      "import": "./src/genui/index.ts"
     }
   },
   "scripts": {

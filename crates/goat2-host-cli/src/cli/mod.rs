@@ -140,6 +140,10 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         return domains::repl_cmd::execute_output(&data_dir, repl_cmd, parsed.json).await;
     }
 
+    if let args::CliCommand::ThreadWait(wait_args) = &parsed.command {
+        return domains::wait_cmd::execute_output(&data_dir, wait_args, parsed.json).await;
+    }
+
     let outcome = match &parsed.command {
         args::CliCommand::SlotRun(slot_args) => slot::execute(&data_dir, slot_args).await,
         args::CliCommand::ServiceInstall { .. }
@@ -152,6 +156,25 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         }
         args::CliCommand::ComputerUseInstallDriver => {
             computer_use_cmd::execute_install_driver(&data_dir).await
+        }
+        args::CliCommand::ComputerUseSnapshot {
+            pid,
+            window_id,
+            app,
+            since,
+            compact,
+            read_only,
+        } => {
+            computer_use_cmd::execute_snapshot(
+                &data_dir,
+                *pid,
+                *window_id,
+                app.as_deref(),
+                since.as_deref(),
+                *compact,
+                *read_only,
+            )
+            .await
         }
         args::CliCommand::Ssh(cmd @ args::SshCommand::Add { .. }) => {
             use std::io::IsTerminal as _;

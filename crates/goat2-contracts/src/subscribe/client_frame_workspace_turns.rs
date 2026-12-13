@@ -859,8 +859,8 @@ macro_rules! client_frame_workspace_turns {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
-            /// Direct non-chat 1-click control of a thread's native provider goal (ChatGPT.app parity:
-            /// `thread/goal/set { origin: "user", status: "active" | "paused" }` and
+            /// Direct non-chat 1-click control of a thread's native provider goal
+            /// (`thread/goal/set { origin: "user", status: "active" | "paused" }` and
             /// `thread/goal/clear { origin: "user" }`). Never injects a user chat message, never sends
             /// an empty `turn/start`, and never writes a synthetic assistant turn.
             #[serde(deserialize_with = "closed_goal_control")]
@@ -964,6 +964,15 @@ macro_rules! client_frame_workspace_turns {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+                /// Optional optimistic CAS revision (`queueRevision`).
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    with = "crate::serde_util::safe_u64_nonnull"
+                )]
+                #[ts(optional, type = "number")]
+                #[schemars(with = "u64")]
+                expected_queue_revision: Option<u64>,
             },
         }
     };

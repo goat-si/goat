@@ -10,4 +10,8 @@ export type ComposerContextRecord = { "kind": "tab", mentionId: string, tabId: s
  * by remote `ThreadCard`s since L1 S2). Absent for local threads; additive so older hosts
  * ignore it cleanly.
  */
-machine?: MachineRef, };
+machine?: MachineRef, } | { "kind": "bot", mentionId: string, botId: string,
+/**
+ * Display snapshot of the bot's name when it was picked.
+ */
+name?: string, };

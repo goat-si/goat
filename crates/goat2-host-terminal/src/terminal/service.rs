@@ -30,6 +30,10 @@ use super::frame;
 use super::history::{
     BoundedHistory, DEFAULT_HISTORY_BYTE_LIMIT, DEFAULT_HISTORY_LINE_LIMIT, HistoryRead,
 };
+use super::lease::{
+    LeaseClock, LeaseHolderChanged, PaneLeaseState, TypingLeaseSnapshot, default_lease_clock,
+};
+use super::osc7501::{EffectiveProgramState, ProgramStateStore};
 use super::paths;
 
 mod attach;
@@ -145,6 +149,12 @@ pub enum TerminalError {
     /// effect (this machine paused or slept, or a wait outlasted it); nothing was done.
     #[error("not done: this machine's Pool brain permit ran out before the terminal operation")]
     BrainDeadline,
+    /// An active collaborative typing lease is held on this terminal by another client (H-45).
+    #[error("terminal {address} typing lease is held by {}", holder.as_deref().unwrap_or("another client"))]
+    NotLeaseHolder {
+        address: String,
+        holder: Option<String>,
+    },
 }
 
 /// Right before a terminal effect: the Pool brain deadline of the MCP call this task runs (none
@@ -200,6 +210,12 @@ pub enum TerminalEvent {
     /// A person cleared the terminal: the buffer starts again at `at` (a new cursor epoch, position
     /// 0). Read again.
     Cleared { at: TerminalCursor },
+    /// Collaborative typing lease holder changed (acquired, released, expired, or taken over).
+    LeaseHolderChanged(LeaseHolderChanged),
+    /// Effective program state changed (coalesced across OSC 7501, OSC 133;A, and native agent status).
+    ProgramStateChanged {
+        state: Option<EffectiveProgramState>,
+    },
 }
 
 /// Where a reader is: positions count bytes of one attach's buffer, so they mean nothing in another.
@@ -238,6 +254,10 @@ pub struct Subscription {
     /// The terminal's grid when `events` started (`at`: the end of the buffer then); later changes
     /// arrive as [`TerminalEvent::Resized`] with a higher `seq`.
     pub grid: GridChange,
+    /// Snapshot of the pane's active typing lease when `events` started (no `lease_token`).
+    pub lease: TypingLeaseSnapshot,
+    /// Effective program state when `events` started (native agent status or OSC 7501).
+    pub program_state: Option<EffectiveProgramState>,
     /// The attach itself: read its buffer by position even after it left the registry (revoked,
     /// replaced by a newer attach), so a stream never mixes two attaches.
     pub attach: AttachHandle,
@@ -308,6 +328,29 @@ impl AttachHandle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .grid_now()
+    }
+
+    /// Current typing lease snapshot (for recovery after a lagged subscription).
+    pub fn lease(&self) -> TypingLeaseSnapshot {
+        let now_ms = self.0.0.lease_clock.now_ms();
+        self.0
+            .0
+            .control
+            .lease
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot(now_ms)
+    }
+
+    /// Current effective program state (for recovery after a lagged subscription).
+    pub fn program_state(&self) -> Option<EffectiveProgramState> {
+        self.0
+            .0
+            .control
+            .program_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .effective_status()
     }
 }
 
@@ -459,6 +502,10 @@ struct Attached {
     /// Held while a resize is registered and enqueued, so `AttachedState::queued` has the
     /// writer's order whichever connections resize at once.
     resize_order: tokio::sync::Mutex<()>,
+    /// Per-pane typing lease, monotonic input ledger, and OSC 7501 program-state store (shared
+    /// with `Registry::controls` so monotonic epochs survive transient stream reconnects).
+    control: Arc<PaneControl>,
+    lease_clock: Arc<dyn LeaseClock>,
 }
 
 impl Attached {
@@ -502,19 +549,56 @@ impl Attached {
     }
 }
 
+pub(super) struct PaneControl {
+    pub(super) lease: Arc<Mutex<PaneLeaseState>>,
+    pub(super) input_order: Arc<tokio::sync::Mutex<()>>,
+    pub(super) program_state: Arc<Mutex<ProgramStateStore>>,
+}
+
+impl PaneControl {
+    fn new(initial_lease_epoch: u64) -> Self {
+        Self {
+            lease: Arc::new(Mutex::new(PaneLeaseState::new(initial_lease_epoch))),
+            input_order: Arc::new(tokio::sync::Mutex::new(())),
+            program_state: Arc::new(Mutex::new(ProgramStateStore::new())),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Registry {
     attached: HashMap<String, Arc<Attached>>,
     /// Ended attaches, oldest first, kept readable up to [`KEEP_ENDED`].
     ended: VecDeque<String>,
+    /// Per-pane collaborative lease + OSC 7501 state, surviving transient hc stream reconnects
+    /// and cleaned up on every `forget` / `revoke` / orphan sweep.
+    controls: HashMap<String, Arc<PaneControl>>,
 }
 
 impl Registry {
+    pub(super) fn control_for(
+        &mut self,
+        address: &str,
+        initial_lease_epoch: u64,
+    ) -> Arc<PaneControl> {
+        self.controls
+            .entry(address.to_owned())
+            .or_insert_with(|| Arc::new(PaneControl::new(initial_lease_epoch)))
+            .clone()
+    }
+
+    /// Prunes any control state for addresses that no longer exist in `attached`.
+    pub(super) fn prune_controls_outside(&mut self, keep: &std::collections::HashSet<String>) {
+        self.controls
+            .retain(|addr, _| self.attached.contains_key(addr) || keep.contains(addr));
+    }
+
     /// A person closed the terminal: its buffered history goes with it once the open streams (which
     /// hold their own handle, and get the kill's `Exited`) end; a new subscribe or read finds nothing.
     fn forget(&mut self, address: &str) {
         self.attached.remove(address);
         self.ended.retain(|a| a != address);
+        self.controls.remove(address);
     }
 
     fn forget_where(&mut self, predicate: impl Fn(&Attached) -> bool) -> Vec<String> {
@@ -537,6 +621,7 @@ impl Registry {
     }
 
     fn revoke(&mut self, address: &str) {
+        self.controls.remove(address);
         if let Some(attached) = self.attached.remove(address) {
             attached.revoked.store(true, Ordering::Release);
             let reason = json!({"reason": "not_owned"});
@@ -790,6 +875,10 @@ pub struct TerminalService {
     holder_restart_window: Duration,
     /// When unwatched and ended terminals compress their buffers ([suspend]); shared by every attach.
     suspend_policy: Arc<SuspendPolicy>,
+    /// Monotonic clock for typing lease TTLs (injectable in tests).
+    lease_clock: Arc<dyn LeaseClock>,
+    /// Per-host-start seed for initial pane `lease_epoch` values.
+    lease_epoch_seed: u64,
 }
 
 /// The thread store's write gate (`Store::with_thread_write_gate`, goat2_win_store_write_gate
@@ -876,7 +965,20 @@ impl TerminalService {
             holder_restart_at: Mutex::new(None),
             holder_restart_window: HOLDER_RESTART_WINDOW,
             suspend_policy: Arc::new(SuspendPolicy::from_env()),
+            lease_clock: default_lease_clock(),
+            lease_epoch_seed: base,
         }
+    }
+
+    /// Overrides the monotonic lease clock and optional starting epoch seed (tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_lease_clock(&mut self, clock: Arc<dyn LeaseClock>) {
+        self.lease_clock = clock;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_lease_epoch_seed(&mut self, seed: u64) {
+        self.lease_epoch_seed = seed;
     }
 
     /// Sets how long an unwatched terminal and an ended one wait before compressing their buffers
@@ -1017,3 +1119,6 @@ mod resize_bookkeeping_tests;
 
 #[cfg(test)]
 mod core_placement_tests;
+
+#[cfg(all(test, unix))]
+mod lease_service_tests;

@@ -10,6 +10,9 @@
   "stageMode.railLabel": "Plan y acciones",
   "stageMode.region": "Escenario",
   "stageMode.surfaces": "Superficies en vivo",
+  "stageMode.tileLeft": "Acoplar a la izquierda",
+  "stageMode.tileRestore": "Restaurar",
+  "stageMode.tileRight": "Acoplar a la derecha",
   "stageMode.yielding": "Pausando al agente…",
   "stageMode.yourDevice": "Tu dispositivo — GOAT no lo apagará"
 }

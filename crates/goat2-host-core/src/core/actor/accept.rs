@@ -621,6 +621,7 @@ impl Actor {
             let _registration = self
                 .host
                 .inner
+                .child_waits
                 .child_registrations
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());

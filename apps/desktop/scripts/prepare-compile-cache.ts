@@ -12,13 +12,13 @@
 //   ELECTRON_RUN_AS_NODE.
 // - Linux: --no-sandbox (a staged chrome-sandbox is not set-uid root) and, with no display, --ozone-platform=headless.
 // - A run that fails, times out or leaves an incomplete cache throws: the packager stops.
-// - Used by scripts/release/package-platform-release.ts (Linux and Windows). macOS (scripts/build-dev-app.sh) is not
-//   wired yet: its fused Electron Framework runs only once signed, so the run would need a sign, run, sign-again order
-//   (docs/design/devlog/2026-12-13-p14-7-compile-cache-packaging-index-refresh.md).
+// - Used by scripts/release/package-platform-release.ts (Linux and Windows) and scripts/build-dev-app.sh (macOS,
+//   Stage 2 between pre-sign and final re-sign; docs/design/devlog/2026-12-13-p14-7-compile-cache-packaging-index-refresh.md).
 import { spawn } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { machine, tmpdir } from "node:os";
-import { join, posix, win32 } from "node:path";
+import { join, posix, resolve, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   COMPILE_CACHE_DIR_NAME,
   PREPARED_DIST_PREFIX,
@@ -26,6 +26,7 @@ import {
   compileCacheVersionKey,
   parsePreparedManifest,
 } from "../src/runtime/compileCache.ts";
+import { readAsarHeader } from "./pack-app-asar.ts";
 
 export type TargetPlatform = "darwin" | "linux" | "win32";
 export type TargetArch = "x64" | "arm64";
@@ -94,6 +95,9 @@ export function warmEnvironment(
   const temp = path.join(scratchDir, "tmp");
   if (platform === "win32") {
     Object.assign(env, { USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local"), TEMP: temp, TMP: temp });
+  } else if (platform === "darwin") {
+    // Cocoa/CoreFoundation look up ~/Library from the account record unless CFFIXED_USER_HOME is set.
+    Object.assign(env, { HOME: home, CFFIXED_USER_HOME: home, TMPDIR: temp });
   } else {
     Object.assign(env, { HOME: home, TMPDIR: temp });
   }
@@ -169,10 +173,28 @@ export async function readPreparedCompileCache(preparedDir: string): Promise<{ r
   return { listing, manifestText };
 }
 
-/** The lazy chunks a packaged app loads: every dist/*.js but the entry main.js. */
-export async function desktopDistChunks(distDir: string): Promise<string[]> {
-  const entries = await readdir(distDir, { withFileTypes: true });
-  return entries.filter((entry) => entry.isFile() && entry.name.endsWith(".js") && entry.name !== "main.js").map((entry) => entry.name).sort();
+export type AsarDistChunksResult =
+  | { readonly status: "chunks"; readonly chunks: readonly string[] }
+  | { readonly status: "no-dist" }
+  | { readonly status: "missing" }
+  | { readonly status: "error"; readonly message: string };
+
+/** Reads the direct lazy dist/*.js chunks (excluding main.js) straight from a packed app.asar header. */
+export async function asarDistChunks(asarPath: string): Promise<AsarDistChunksResult> {
+  const present = await stat(asarPath).then((st) => st.isFile(), () => false);
+  if (!present) return { status: "missing" };
+  try {
+    const { header } = readAsarHeader(asarPath);
+    const distNode = header.files["dist"];
+    if (distNode === undefined || !("files" in distNode)) return { status: "no-dist" };
+    const chunks = Object.entries(distNode.files)
+      .filter(([name, node]) => !("files" in node) && name.endsWith(".js") && name !== "main.js")
+      .map(([name]) => name)
+      .sort();
+    return chunks.length > 0 ? { status: "chunks", chunks } : { status: "no-dist" };
+  } catch (error) {
+    return { status: "error", message: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 export interface WarmRunResult {
@@ -288,13 +310,18 @@ export async function prepareBundledCompileCache(options: {
   const guard = compileCacheWarmGuard(options.host ?? { platform: process.platform, machine: machine() }, options);
   if (!guard.run) return { status: "skipped", reason: guard.reason };
   if (options.chunks.length === 0) throw new Error("no lazy chunks to prepare a compile cache for");
-  const layout = packagedAppLayout(options.platform, options.appPath, options.exeName);
+  // Always resolve the staged app path so macOS /var -> /private/var symlinks match Electron's module paths.
+  const appPath = await realpath(options.appPath).catch(() => resolve(options.appPath));
+  const layout = packagedAppLayout(options.platform, appPath, options.exeName);
+  const pathApi = options.platform === "win32" ? win32 : posix;
+  // A stapled bundle has shipped: removing its sealed cache below would break its signature.
+  const ticket = pathApi.join(pathApi.dirname(layout.resourcesDir), "CodeResources");
+  if (await stat(ticket).then(() => true, () => false)) throw new Error("the app carries a notarization ticket (" + ticket + "): a shipped bundle is never prepared");
   // A kept stage may hold an earlier run's folder: this run starts from nothing.
   await rm(layout.preparedDir, { recursive: true, force: true });
   // Nothing but the prepared folder may change in the app: whatever else the run wrote would ship.
-  const pathApi = options.platform === "win32" ? win32 : posix;
-  const preparedRel = pathApi.relative(options.appPath, layout.preparedDir).split(pathApi.sep).join("/");
-  const before = await snapshotAppTree(options.appPath, preparedRel);
+  const preparedRel = pathApi.relative(appPath, layout.preparedDir).split(pathApi.sep).join("/");
+  const before = await snapshotAppTree(appPath, preparedRel);
   const scratch = await mkdtemp(join(tmpdir(), "goat2-compile-cache-"));
   let result: WarmRunResult;
   let desktopLog = "";
@@ -314,7 +341,7 @@ export async function prepareBundledCompileCache(options: {
     const how = result.timedOut ? "stopped after " + (options.timeoutMs ?? PREPARE_TIMEOUT_MS) + " ms" : result.code === null ? "ended by " + String(result.signal) : "exit " + result.code;
     throw new Error("the prepare run failed (" + how + "): " + (lines(desktopLog) || result.output.trim().slice(-2000)));
   }
-  const changed = appTreeChanges(before, await snapshotAppTree(options.appPath, preparedRel));
+  const changed = appTreeChanges(before, await snapshotAppTree(appPath, preparedRel));
   if (changed.length > 0) throw new Error("the prepare run changed the app outside " + COMPILE_CACHE_DIR_NAME + ": " + changed.slice(0, 10).join(", "));
   const read = await readPreparedCompileCache(layout.preparedDir);
   const issues = read === null
@@ -324,7 +351,7 @@ export async function prepareBundledCompileCache(options: {
   return { status: "prepared", entries: options.chunks.length, preparedDir: layout.preparedDir };
 }
 
-/** verify-release-artifacts: checks the prepared cache a shipped desktop app of version and shortSha carries (none is allowed). */
+/** verify-release-artifacts & package-mac-release: checks the prepared cache a shipped desktop app carries. */
 export async function checkPreparedCompileCache(params: {
   readonly platform: TargetPlatform;
   readonly arch: TargetArch;
@@ -334,15 +361,126 @@ export async function checkPreparedCompileCache(params: {
   readonly label: string;
   readonly problems: string[];
   readonly checks: string[];
+  readonly requirePresent?: boolean;
 }): Promise<void> {
-  const { preparedDir } = packagedAppLayout(params.platform, params.appPath, "");
+  const { resourcesDir, preparedDir } = packagedAppLayout(params.platform, params.appPath, "");
   const read = await readPreparedCompileCache(preparedDir);
   if (read === null) {
-    params.checks.push(params.label + ": no prepared compile cache (the first launch compiles)");
+    if (params.requirePresent === true) {
+      const relDir = params.platform === "darwin" ? "Contents/Resources/" + COMPILE_CACHE_DIR_NAME : "resources/" + COMPILE_CACHE_DIR_NAME;
+      params.problems.push(params.label + ": prepared compile cache: missing " + relDir);
+    } else {
+      params.checks.push(params.label + ": no prepared compile cache (the first launch compiles)");
+    }
+    return;
+  }
+  const asarChunks = await asarDistChunks(join(resourcesDir, "app.asar"));
+  if (asarChunks.status === "error") {
+    params.problems.push(params.label + ": prepared compile cache: app.asar unreadable: " + asarChunks.message);
     return;
   }
   const versionKey = compileCacheVersionKey(params.version, params.shortSha);
-  const issues = verifyPreparedCompileCache(read.listing, read.manifestText, { platform: params.platform, arch: params.arch, versionKey, electron: null, chunks: null });
+  const issues = verifyPreparedCompileCache(read.listing, read.manifestText, {
+    platform: params.platform,
+    arch: params.arch,
+    versionKey,
+    electron: null,
+    chunks: asarChunks.status === "chunks" ? asarChunks.chunks : null,
+  });
   if (issues.length > 0) for (const issue of issues) params.problems.push(params.label + ": prepared compile cache: " + issue);
   else params.checks.push(params.label + ": prepared compile cache (" + (read.listing.length - 1) + " entries)");
+}
+
+export interface PrepareCliArgs {
+  readonly platform: TargetPlatform;
+  readonly arch: TargetArch;
+  readonly appPath: string;
+  readonly exeName: string;
+  readonly version: string;
+  readonly commit: string;
+  readonly electronVersion: string;
+  readonly timeoutMs?: number;
+}
+
+export function parsePrepareArgs(argv: readonly string[]): PrepareCliArgs {
+  let platform: TargetPlatform | undefined;
+  let arch: TargetArch | undefined;
+  let appPath: string | undefined;
+  let exeName: string | undefined;
+  let version: string | undefined;
+  let commit: string | undefined;
+  let electronVersion: string | undefined;
+  let timeoutMs: number | undefined;
+  const valueOf = (i: number, flag: string): string => {
+    const val = argv[i];
+    if (val === undefined || val.startsWith("--")) throw new Error(flag + " requires a value");
+    return val;
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--platform") {
+      const val = valueOf(++i, arg);
+      if (val !== "darwin" && val !== "linux" && val !== "win32") throw new Error("--platform must be darwin, linux or win32");
+      platform = val;
+    } else if (arg === "--arch") {
+      const val = valueOf(++i, arg);
+      if (val !== "x64" && val !== "arm64") throw new Error("--arch must be x64 or arm64");
+      arch = val;
+    } else if (arg === "--app") appPath = valueOf(++i, arg);
+    else if (arg === "--exe") exeName = valueOf(++i, arg);
+    else if (arg === "--version") version = valueOf(++i, arg);
+    else if (arg === "--commit") commit = valueOf(++i, arg);
+    else if (arg === "--electron-version") electronVersion = valueOf(++i, arg);
+    else if (arg === "--timeout-ms") {
+      const raw = Number(valueOf(++i, arg));
+      if (!Number.isInteger(raw) || raw <= 0) throw new Error("--timeout-ms must be a positive integer");
+      timeoutMs = raw;
+    } else {
+      throw new Error("unknown argument: " + String(arg));
+    }
+  }
+  if (!platform) throw new Error("missing required flag: --platform");
+  if (!arch) throw new Error("missing required flag: --arch");
+  if (!appPath) throw new Error("missing required flag: --app");
+  if (!exeName) throw new Error("missing required flag: --exe");
+  if (!version) throw new Error("missing required flag: --version");
+  if (!commit) throw new Error("missing required flag: --commit");
+  if (!electronVersion) throw new Error("missing required flag: --electron-version");
+  return { platform, arch, appPath, exeName, version, commit, electronVersion, ...(timeoutMs !== undefined ? { timeoutMs } : {}) };
+}
+
+function isMainModule(): boolean {
+  const entry = process.argv[1];
+  return entry !== undefined && resolve(entry) === fileURLToPath(import.meta.url);
+}
+
+if (isMainModule()) {
+  let args: PrepareCliArgs;
+  try {
+    args = parsePrepareArgs(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`prepare-compile-cache: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(2);
+  }
+  try {
+    const layout = packagedAppLayout(args.platform, args.appPath, args.exeName);
+    const asar = await asarDistChunks(join(layout.resourcesDir, "app.asar"));
+    if (asar.status === "missing") throw new Error("app.asar not found at " + join(layout.resourcesDir, "app.asar"));
+    if (asar.status === "error") throw new Error("app.asar unreadable: " + asar.message);
+    if (asar.status === "no-dist") throw new Error("app.asar contains no lazy dist/*.js chunks");
+    const result = await prepareBundledCompileCache({
+      platform: args.platform,
+      arch: args.arch,
+      appPath: args.appPath,
+      exeName: args.exeName,
+      versionKey: compileCacheVersionKey(args.version, args.commit),
+      chunks: asar.chunks,
+      electronVersion: args.electronVersion,
+      ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
+    });
+    process.stdout.write(describePreparedCompileCache(result) + "\n");
+  } catch (error) {
+    process.stderr.write(`prepare-compile-cache: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(1);
+  }
 }

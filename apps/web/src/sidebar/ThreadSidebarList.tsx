@@ -46,7 +46,7 @@ import { createSidebarListMotion } from "../components/Sidebar.motion.ts";
 import { SidebarPointerSensor } from "../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardEnvironmentId, cardShell, effectiveWokeAt, projectFolderOf, resolveCardWokeAt, type Goat2EnvironmentThreadShell, type Goat2SidebarCard } from "./cardShell.ts";
-import { useThreadLastVisitedTimes, useUiStateStore } from "../uiStateStore.ts";
+import { uiStateActions, useUiStateStore } from "../uiStateStore.ts";
 import { Goat2SidebarLaunchGroup } from "./Goat2SidebarLaunchGroup.tsx";
 import { shownLaunchChildrenWithAttention } from "./launchFoldFamilies.ts";
 import { deriveSidebarPartition, deriveSidebarShells, type SidebarPartitionResult } from "./sidebarPartitionCache.ts";
@@ -151,7 +151,7 @@ const ownRank = (thread: Goat2EnvironmentThreadShell): ThreadPriorityRank | null
   return rank;
 };
 const ACK_WOKE = (threadRef: ScopedThreadRef, visitedAt: string) => {
-  useUiStateStore.getState().markThreadVisited(scopedThreadKey(threadRef), visitedAt);
+  uiStateActions.markThreadVisited(scopedThreadKey(threadRef), visitedAt);
 };
 const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new Map<string, EnvironmentProject>();
@@ -186,7 +186,6 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const { cards, activeThreadId, localNodeId } = props;
   const tl = useWebT();
   const { layout: rowLayout, detailLine } = useEffectiveSidebarRows();
-  const threadLastVisitedAtById = useThreadLastVisitedTimes();
   const openedChild = openSubagent(cards, activeThreadId);
   const openChildShell = openedChild ? cardShell(openedChild.child, cards, localNodeId) : null;
   const shellsData = deriveSidebarShells(cards, keyOf, { localNodeId });
@@ -607,7 +606,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           dragOverPinned={false}
           sweepAction={null}
           snoozeWakeLabelText={snoozeWakeLabelText}
-          wokeAt={effectiveWokeAt(thread as Goat2EnvironmentThreadShell, now, threadLastVisitedAtById)}
+          wokeAt={resolveCardWokeAt(thread as Goat2EnvironmentThreadShell, now)}
           isActive={key === activeKey}
           isRouteThread={key === selectedKey}
           readOpensPullRequestsInRightPanel={returnFalse}
@@ -669,13 +668,13 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     });
   const markReadTargetsOf = (threads: readonly EnvironmentThreadShell[]) =>
     selectPriorityMarkReadTargets({ threads, localLastVisitedAtByKey: {}, canOperate: () => true });
-  const wokeAtMapOf = (threads: readonly EnvironmentThreadShell[]) =>
-    new Map(threads.map((row) => [keyOf(row), effectiveWokeAt(row as Goat2EnvironmentThreadShell, now, threadLastVisitedAtById)]));
-  const clearOf = (threads: readonly EnvironmentThreadShell[]) =>
+  const wokeAtMapOf = (threads: readonly EnvironmentThreadShell[], visitedById: Readonly<Record<string, string>>) =>
+    new Map(threads.map((row) => [keyOf(row), effectiveWokeAt(row as Goat2EnvironmentThreadShell, now, visitedById)]));
+  const clearOf = (threads: readonly EnvironmentThreadShell[], visitedById: Readonly<Record<string, string>>) =>
     selectPriorityClear({
       threads,
       localLastVisitedAtByKey: {},
-      wokeAtByKey: wokeAtMapOf(threads),
+      wokeAtByKey: wokeAtMapOf(threads, visitedById),
       attentionByOwnerKey: new Map(threads.filter((row) => childAttentionOf(keyOf(row))).map((row) => [keyOf(row), true])),
       canOperate: () => true,
     });
@@ -684,7 +683,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const targets = markReadTargetsOf(priorityRows);
     return withFolded({ markRead: targets, releaseKeys: targets.map(keyOf) });
   };
-  const clearPlan = () => withFolded(clearOf(priorityRows));
+  const clearPlan = () => withFolded(clearOf(priorityRows, useUiStateStore.getState().threadLastVisitedAtById));
   // withFoldedUnseen visits every row's folded unread work and releases a row held only by it, so: Mark all read does
   // something when a row is a target or has folded unread work; Clear read when a row is released or held only by it.
   const hasFoldedUnseen = (row: EnvironmentThreadShell) => foldedUnseenUnder(fold, keyOf(row)).length > 0;
@@ -701,7 +700,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     const attention = childAttentionOf(keyOf(row));
     const hit = clearableCache.get(row);
     if (hit !== undefined && hit.attention === attention) return hit.yes;
-    const yes = clearOf([row]).releaseKeys.length > 0;
+    const yes = clearOf([row], {}).releaseKeys.length > 0;
     clearableCache.set(row, { attention, yes });
     return yes;
   };

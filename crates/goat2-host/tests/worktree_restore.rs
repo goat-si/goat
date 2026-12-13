@@ -49,6 +49,9 @@ async fn open_host_with(data: &Path, script: FakeScript) -> TestHost {
     let opts = HostOptions {
         idle_stop: Duration::from_secs(30),
         ..HostOptions::new(data.to_path_buf(), 1, "ui-token".into(), "/tmp".into())
+            .with_worktree_runtime(std::sync::Arc::new(
+                goat2_host::worktree::WorktreeRuntimeDispatch,
+            ))
     };
     let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
@@ -634,6 +637,7 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             client_request_id: "cfg".into(),
             machine: None,
             provider_order: None,
+            allowed_model_providers: None,
             remote_live_access: None,
             notifications: None,
             goat_bot_alerts: None,
@@ -926,6 +930,7 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             client_request_id: "cfg2".into(),
             machine: None,
             provider_order: None,
+            allowed_model_providers: None,
             remote_live_access: None,
             notifications: None,
             goat_bot_alerts: None,

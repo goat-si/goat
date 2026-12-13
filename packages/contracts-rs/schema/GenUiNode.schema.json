@@ -1,0 +1,1002 @@
+{
+  "$defs": {
+    "GenUiAlign": {
+      "description": "Closed cross-axis alignment token.",
+      "enum": [
+        "start",
+        "center",
+        "end",
+        "stretch"
+      ],
+      "type": "string"
+    },
+    "GenUiButtonVariant": {
+      "description": "Closed button visual variant token (`primary` = monochrome ink keycap).",
+      "enum": [
+        "primary",
+        "secondary",
+        "ghost",
+        "danger"
+      ],
+      "type": "string"
+    },
+    "GenUiDirection": {
+      "description": "Closed flex direction token for `stack`.",
+      "enum": [
+        "vertical",
+        "horizontal"
+      ],
+      "type": "string"
+    },
+    "GenUiJustify": {
+      "description": "Closed main-axis justification token.",
+      "enum": [
+        "start",
+        "center",
+        "end",
+        "between"
+      ],
+      "type": "string"
+    },
+    "GenUiKeyValueItem": {
+      "description": "One key/value entry inside a `key_value` node.",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "mono": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "type": "object"
+    },
+    "GenUiListItem": {
+      "description": "One item in a `list` node.",
+      "properties": {
+        "checked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "GenUiListStyle": {
+      "description": "Closed list display style token.",
+      "enum": [
+        "unordered",
+        "ordered",
+        "checklist"
+      ],
+      "type": "string"
+    },
+    "GenUiSelectOption": {
+      "description": "One choice option for `select` or `radio_group`.",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "type": "object"
+    },
+    "GenUiSpacing": {
+      "description": "Closed layout spacing token (no raw pixel/CSS injection).",
+      "enum": [
+        "compact",
+        "default",
+        "relaxed"
+      ],
+      "type": "string"
+    },
+    "GenUiTabItem": {
+      "description": "One tab pane inside a `tabs` node.",
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "children"
+      ],
+      "type": "object"
+    },
+    "GenUiTableColumn": {
+      "description": "One column header in a `table` node.",
+      "properties": {
+        "align": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiAlign"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "numeric": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "label"
+      ],
+      "type": "object"
+    },
+    "GenUiTextStyle": {
+      "description": "Closed text presentation style token.",
+      "enum": [
+        "body",
+        "muted",
+        "caption",
+        "mono"
+      ],
+      "type": "string"
+    },
+    "GenUiTone": {
+      "description": "Closed semantic tone token (`FE-COLOR-RESTRAINT-01`: neutral default, signal only when semantic).",
+      "enum": [
+        "neutral",
+        "muted",
+        "info",
+        "danger"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "All 22 declarative GenUI interactive card node types.",
+  "oneOf": [
+    {
+      "description": "1. Flex container stacking children vertically or horizontally.",
+      "properties": {
+        "align": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiAlign"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "children": {
+          "items": {
+            "$ref": "#"
+          },
+          "type": "array"
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiDirection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "gap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiSpacing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "justify": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiJustify"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "stack",
+          "type": "string"
+        },
+        "wrap": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "children"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "2. Responsive multi-column grid (1..=4 columns).",
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#"
+          },
+          "type": "array"
+        },
+        "columns": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiSpacing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "grid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "columns",
+        "children"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "3. Titled section container (optionally collapsible).",
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#"
+          },
+          "type": "array"
+        },
+        "collapsible": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "defaultCollapsed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "type": {
+          "const": "section",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "title",
+        "children"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "4. 1px hairline divider with optional label.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "divider",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "5. Explicit spacing token element.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiSpacing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "spacer",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "6. Tabbed container switched via local card state.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "stateKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tabs": {
+          "items": {
+            "$ref": "#/$defs/GenUiTabItem"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "tabs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "tabs"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "7. Section or card heading (level 1..=3).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "level": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "type": {
+          "const": "heading",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "8. Plain text block (zero HTML).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "style": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiTextStyle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiTone"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "9. Compact semantic badge/pill.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiTone"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "badge",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "10. Single numeric/status KPI metric with tabular-nums.",
+      "properties": {
+        "delta": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "type": {
+          "const": "metric",
+          "type": "string"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "label",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "11. Structured key/value pairs list.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/GenUiKeyValueItem"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "key_value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "items"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "12. Declarative read-only data table with tabular-nums.",
+      "properties": {
+        "caption": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/GenUiTableColumn"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "table",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "columns",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "13. Monospace code snippet with optional copy action.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "copyable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "code",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "code"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "14. Determinate progress bar (0..=100).",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "progress",
+          "type": "string"
+        },
+        "value": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "15. Full-bordered notice callout (zero side-accent stripes).",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tone": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiTone"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "callout",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "body"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "16. Ordered, unordered, or checklist items.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/GenUiListItem"
+          },
+          "type": "array"
+        },
+        "style": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiListStyle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "items"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "17. Interactive button triggering a named typed intent.",
+      "properties": {
+        "disabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "intentId": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "type": {
+          "const": "button",
+          "type": "string"
+        },
+        "variant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenUiButtonVariant"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "label",
+        "intentId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "18. Single-line or multi-line plain text input bound to card state.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "multiline": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "placeholder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stateKey": {
+          "type": "string"
+        },
+        "submitIntentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "text_input",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "label",
+        "stateKey"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "19. Option selector dropdown bound to card state.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/GenUiSelectOption"
+          },
+          "type": "array"
+        },
+        "stateKey": {
+          "type": "string"
+        },
+        "type": {
+          "const": "select",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "label",
+        "stateKey",
+        "options"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "20. Boolean toggle switch bound to card state.",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "stateKey": {
+          "type": "string"
+        },
+        "type": {
+          "const": "toggle",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "label",
+        "stateKey"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "21. Numeric range slider bound to card state.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "max": {
+          "format": "double",
+          "type": "number"
+        },
+        "min": {
+          "format": "double",
+          "type": "number"
+        },
+        "stateKey": {
+          "type": "string"
+        },
+        "step": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "slider",
+          "type": "string"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "label",
+        "stateKey",
+        "min",
+        "max"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "22. Mutually exclusive radio group bound to card state.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/GenUiSelectOption"
+          },
+          "type": "array"
+        },
+        "stateKey": {
+          "type": "string"
+        },
+        "type": {
+          "const": "radio_group",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "id",
+        "label",
+        "stateKey",
+        "options"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "GenUiNode"
+}

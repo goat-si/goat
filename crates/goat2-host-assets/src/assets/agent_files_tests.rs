@@ -126,6 +126,12 @@ fn workspace_save_is_refused_where_no_anchored_write_exists() {
 fn strip_verbatim_drops_prefixes_only() {
     assert_eq!(strip_verbatim(r"\\?\C:\work\a.png"), r"C:\work\a.png");
     assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\a"), r"\\srv\share\a");
+    assert!(!is_unc_or_network_raw(&strip_verbatim(
+        r"\\?\C:\work\a.png"
+    )));
+    assert!(is_unc_or_network_raw(&strip_verbatim(
+        r"\\?\UNC\srv\share\a"
+    )));
     assert_eq!(strip_verbatim(r"\\?\Volume{x}\a"), r"\\?\Volume{x}\a");
     assert_eq!(strip_verbatim("/Users/a/b"), "/Users/a/b");
     assert_eq!(display_name(r"\\?\C:\work\shot.png"), "shot.png");
@@ -483,4 +489,113 @@ fn a_root_swapped_for_a_link_before_holding_is_judged_by_where_it_leads() {
         &policy,
     );
     assert!(roots.is_empty());
+}
+
+#[test]
+fn admit_or_passthrough_local_allows_oversized_local_and_blocks_remote_secrets_and_cap() {
+    let temp = tempfile::tempdir().unwrap();
+    let ws = temp.path().join("workspace");
+    fs::create_dir_all(ws.join("data")).unwrap();
+    fs::create_dir_all(ws.join(".ssh")).unwrap();
+    let small = ws.join("data/small.txt");
+    let big = ws.join("data/dataset.bin");
+    let secret_big = ws.join(".ssh/id_rsa");
+    fs::write(&small, b"hello").unwrap();
+    fs::write(&big, vec![b'x'; 2048]).unwrap();
+    fs::write(&secret_big, vec![b'k'; 2048]).unwrap();
+
+    let roots = hold(&[(&ws, RootKind::Workspace)]);
+
+    // Under limit -> Inline
+    let inline = admit_or_passthrough_local(
+        &s(&small),
+        &roots,
+        AttachmentTargetLocality::LocalOnly,
+        Some(1024),
+    )
+    .unwrap();
+    assert!(
+        matches!(inline, AdmitOutcome::Inline(ref f) if f.name == "small.txt" && f.size_bytes == 5)
+    );
+
+    // Over inline limit, under passthrough cap, local -> DirectPathPassthrough (canonical path, no hash)
+    let passthrough = admit_or_passthrough_local(
+        &s(&big),
+        &roots,
+        AttachmentTargetLocality::LocalOnly,
+        Some(1024),
+    )
+    .unwrap();
+    match passthrough {
+        AdmitOutcome::DirectPathPassthrough(ref r) => {
+            assert_eq!(r.name, "dataset.bin");
+            assert_eq!(r.size_bytes, 2048);
+            let canonical_big = simplify(fs::canonicalize(&big).unwrap());
+            assert_eq!(r.path, canonical_big);
+        }
+        AdmitOutcome::Inline(_) => {
+            panic!("expected DirectPathPassthrough for oversized local file")
+        }
+    }
+
+    // Over inline limit on remote target -> TooLarge
+    assert_eq!(
+        admit_or_passthrough_local(
+            &s(&big),
+            &roots,
+            AttachmentTargetLocality::Remote,
+            Some(1024),
+        )
+        .unwrap_err(),
+        AdmitError::TooLarge { limit: 1024 }
+    );
+
+    // Oversized secret file -> Secret (even for LocalOnly)
+    assert_eq!(
+        admit_or_passthrough_local(
+            &s(&secret_big),
+            &roots,
+            AttachmentTargetLocality::LocalOnly,
+            Some(1024),
+        )
+        .unwrap_err(),
+        AdmitError::Secret
+    );
+
+    // Mixed-slash UNC & macOS ephemeral drag paths -> Rejected before open
+    for rejected in [
+        r"\\server\share\huge.bin",
+        r"\/server/share/huge.bin",
+        r"/\server\share\huge.bin",
+        "/var/folders/ab/cd/T/TemporaryItems/NSIRD_tmp/huge.bin",
+    ] {
+        assert_eq!(
+            admit_or_passthrough_local(
+                rejected,
+                &roots,
+                AttachmentTargetLocality::LocalOnly,
+                Some(1024),
+            )
+            .unwrap_err(),
+            AdmitError::Invalid,
+            "{rejected} should be rejected"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let sym = ws.join("data/sym_big.bin");
+        symlink(&big, &sym).unwrap();
+        assert_eq!(
+            admit_or_passthrough_local(
+                &s(&sym),
+                &roots,
+                AttachmentTargetLocality::LocalOnly,
+                Some(1024),
+            )
+            .unwrap_err(),
+            AdmitError::Symlink
+        );
+    }
 }

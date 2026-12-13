@@ -3,6 +3,7 @@
 
 pub mod agent_rule;
 pub mod attachments;
+pub mod bot_address;
 pub mod bridge_client;
 pub mod channel_scope;
 pub mod discord;

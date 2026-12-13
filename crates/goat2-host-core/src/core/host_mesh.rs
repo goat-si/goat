@@ -146,7 +146,7 @@ impl MeshState {
     }
 
     /// The current Pen links, if a Pen service run is in a mesh (a poisoned slot is taken over).
-    pub(crate) fn pen_links(&self) -> Option<Arc<crate::pen_links::PenLinks>> {
+    pub fn pen_links(&self) -> Option<Arc<crate::pen_links::PenLinks>> {
         self.pen_links
             .lock()
             .unwrap_or_else(|p| p.into_inner())

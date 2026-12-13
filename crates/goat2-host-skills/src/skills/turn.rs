@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use goat2_contracts::{GOAT_SKILL_SCOPE, SkillSource, is_valid_skill_folder_name};
 
+use super::budget::{BUILTIN_SKILL_TURN_BUDGET_CHARS, MAX_BUILTIN_SKILLS_PER_TURN};
 use super::disk::{
     find_plugin_skill_in_roots, find_skill_in_ordered_roots, is_disk_skill_disabled,
     read_skill_file_nofollow, sanitize_skill_body,
@@ -172,6 +173,7 @@ impl GlobalSkills {
 
         let mut seen: HashSet<String> = HashSet::new();
         let mut resolved: Vec<ResolvedSource> = Vec::new();
+        let mut builtin_slots = 0usize;
 
         for raw in names {
             if resolved.len() >= MAX_SKILLS_PER_TURN {
@@ -182,11 +184,13 @@ impl GlobalSkills {
             }
 
             if !personal_skills {
-                if let Some(skill) = builtin::parse_built_in_skill(raw)
+                if builtin_slots < MAX_BUILTIN_SKILLS_PER_TURN
+                    && let Some(skill) = builtin::parse_built_in_skill(raw)
                     && builtin::is_named_built_in_skill(skill)
                     && !disabled_builtin.contains(builtin::built_in_skill_str(skill))
                     && let Some(body) = builtin::named_built_in_skill_body(skill, &listed)
                 {
+                    builtin_slots += 1;
                     resolved.push(ResolvedSource::BuiltIn {
                         name: raw.clone(),
                         body,
@@ -257,10 +261,13 @@ impl GlobalSkills {
                 continue;
             }
 
-            // 4. Named built-in skills ($goat-discipline, $goat-docs, $phone-use) at lowest precedence.
-            if !disabled_builtin.contains(raw.as_str())
+            // 4. Named built-in skills ($goat-discipline, $goat-docs, $phone-use) at lowest precedence,
+            //    bounded to MAX_BUILTIN_SKILLS_PER_TURN so custom skills keep >= 5 of 8 slots.
+            if builtin_slots < MAX_BUILTIN_SKILLS_PER_TURN
+                && !disabled_builtin.contains(raw.as_str())
                 && let Some(body) = builtin::named_built_in_skill_body_by_name(raw, &listed)
             {
+                builtin_slots += 1;
                 resolved.push(ResolvedSource::BuiltIn {
                     name: raw.clone(),
                     body,
@@ -273,8 +280,6 @@ impl GlobalSkills {
             return String::new();
         }
 
-        let mut blocks: Vec<String> = Vec::new();
-        let mut unread: Vec<(String, Option<PathBuf>)> = Vec::new();
         let all_candidates: Vec<(String, Option<PathBuf>)> = resolved
             .iter()
             .map(|r| match r {
@@ -284,23 +289,25 @@ impl GlobalSkills {
             .collect();
         let worst_notice = read_in_full_paths_notice(&all_candidates);
 
-        for item in resolved {
-            match item {
+        // Render every block first, so the built-in pool can be sized from what the custom skills
+        // in this turn actually need.
+        struct Prepared {
+            name: String,
+            dir: Option<PathBuf>,
+            builtin: bool,
+            block: Option<BoundedSkillBlock>,
+        }
+        let prepared: Vec<Prepared> = resolved
+            .into_iter()
+            .map(|item| match item {
                 ResolvedSource::BuiltIn { name, body } => {
-                    let attr_name = escape_xml_attr(&name);
-                    let (slice, was_truncated) = slice_utf16(&body, MAX_SKILL);
-                    let safe_slice = sanitize_skill_body(slice);
-                    let block =
-                        format!("<goat_skill name=\"{attr_name}\">\n{safe_slice}\n</goat_skill>");
-                    let candidate_len =
-                        joined_utf16_len(&blocks, Some(&block), Some(&worst_notice));
-                    if candidate_len > MAX_TOTAL {
-                        unread.push((name, None));
-                    } else {
-                        blocks.push(block);
-                        if was_truncated {
-                            unread.push((name, None));
-                        }
+                    let open_tag = format!("<goat_skill name=\"{}\">", escape_xml_attr(&name));
+                    let block = bounded_skill_block(&open_tag, &body);
+                    Prepared {
+                        name,
+                        dir: None,
+                        builtin: true,
+                        block: Some(block),
                     }
                 }
                 ResolvedSource::File {
@@ -308,32 +315,77 @@ impl GlobalSkills {
                     dir,
                     confinement_boundary,
                 } => {
-                    let Ok(text) =
+                    let block =
                         read_skill_file_nofollow(&dir, confinement_boundary.as_deref(), MAX_FILE)
-                    else {
-                        unread.push((name, Some(dir)));
-                        continue;
-                    };
-                    let attr_name = escape_xml_attr(&name);
-                    let attr_path = escape_xml_attr(&dir.to_string_lossy());
-                    let (slice, was_truncated) = slice_utf16(&text, MAX_SKILL);
-                    let safe_slice = sanitize_skill_body(slice);
-                    let block = format!(
-                        "<goat_skill name=\"{attr_name}\" path=\"{attr_path}\">\n{safe_slice}\n</goat_skill>"
-                    );
-                    let candidate_len =
-                        joined_utf16_len(&blocks, Some(&block), Some(&worst_notice));
-                    if candidate_len > MAX_TOTAL {
-                        unread.push((name, Some(dir)));
-                    } else {
-                        blocks.push(block);
-                        if was_truncated {
-                            unread.push((name, Some(dir)));
-                        }
+                            .ok()
+                            .map(|text| {
+                                let open_tag = format!(
+                                    "<goat_skill name=\"{}\" path=\"{}\">",
+                                    escape_xml_attr(&name),
+                                    escape_xml_attr(&dir.to_string_lossy())
+                                );
+                                bounded_skill_block(&open_tag, &text)
+                            });
+                    Prepared {
+                        name,
+                        dir: Some(dir),
+                        builtin: false,
+                        block,
                     }
                 }
+            })
+            .collect();
+
+        // Two-pass placement: pass 1 enforces the 20k built-in floor so custom skills always keep
+        // at least MAX_TOTAL - BUILTIN_SKILL_TURN_BUDGET_CHARS. Pass 2 expands the built-in cap
+        // using only the custom blocks that actually placed in pass 1, so unplaced custom blocks
+        // never starve a built-in that still fits (including built-ins alone loading in full).
+        let notice_units = worst_notice.encode_utf16().count();
+        let place = |builtin_cap: usize| {
+            let mut blocks: Vec<String> = Vec::new();
+            let mut unread: Vec<(String, Option<PathBuf>)> = Vec::new();
+            let mut builtin_used = 0usize;
+            let mut custom_used = 0usize;
+            for item in &prepared {
+                let Some(bounded) = item.block.as_ref() else {
+                    unread.push((item.name.clone(), item.dir.clone()));
+                    continue;
+                };
+                // A block that does not fit is left out whole and named in the notice, as before
+                // the built-in pool existed; it is never cut to fill the remaining space.
+                // Each placed block costs its length plus the "\n\n" separator, matching
+                // `joined_utf16_len` when the notice follows.
+                let cost = bounded.units + 2;
+                let over_builtin_pool = item.builtin && builtin_used + cost > builtin_cap;
+                if over_builtin_pool
+                    || joined_utf16_len(&blocks, Some(&bounded.block), Some(&worst_notice))
+                        > MAX_TOTAL
+                {
+                    unread.push((item.name.clone(), item.dir.clone()));
+                    continue;
+                }
+                if item.builtin {
+                    builtin_used += cost;
+                } else {
+                    custom_used += cost;
+                }
+                blocks.push(bounded.block.clone());
+                if bounded.truncated {
+                    unread.push((item.name.clone(), item.dir.clone()));
+                }
             }
-        }
+            (blocks, unread, custom_used)
+        };
+
+        let (pass1_blocks, pass1_unread, placed_custom) = place(BUILTIN_SKILL_TURN_BUDGET_CHARS);
+        let expanded_cap = BUILTIN_SKILL_TURN_BUDGET_CHARS
+            .max(MAX_TOTAL.saturating_sub(placed_custom + notice_units));
+        let (mut blocks, unread) = if expanded_cap > BUILTIN_SKILL_TURN_BUDGET_CHARS {
+            let (b, u, _) = place(expanded_cap);
+            (b, u)
+        } else {
+            (pass1_blocks, pass1_unread)
+        };
 
         if !unread.is_empty() {
             let notice = read_in_full_paths_notice(&unread);
@@ -399,5 +451,34 @@ impl GlobalSkills {
     ) -> String {
         let names = mentioned_skill_names(text);
         self.read_for_turn_with_policy(&names, ctx, listed, false)
+    }
+}
+
+/// One rendered `<goat_skill>` block with its UTF-16 length.
+struct BoundedSkillBlock {
+    block: String,
+    units: usize,
+    truncated: bool,
+}
+
+/// Renders one `<goat_skill>` block whose body stays within `MAX_SKILL` UTF-16 units after
+/// `sanitize_skill_body` escapes closing tags. Each retry cuts the raw body by at least the overflow,
+/// and escaping never shortens text, so the loop ends after a few rounds.
+fn bounded_skill_block(open_tag: &str, raw_body: &str) -> BoundedSkillBlock {
+    let mut body_budget = MAX_SKILL;
+    loop {
+        let (slice, truncated) = slice_utf16(raw_body, body_budget);
+        let safe = sanitize_skill_body(slice);
+        let safe_units = safe.encode_utf16().count();
+        if safe_units <= MAX_SKILL || body_budget == 0 {
+            let block = format!("{open_tag}\n{safe}\n</goat_skill>");
+            let units = block.encode_utf16().count();
+            return BoundedSkillBlock {
+                block,
+                units,
+                truncated,
+            };
+        }
+        body_budget = body_budget.saturating_sub(safe_units - MAX_SKILL);
     }
 }

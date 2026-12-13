@@ -243,6 +243,15 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "not_granted" => before(FailedPrecondition),
         "unknown_app" => before(InvalidRequest),
         "app_not_allowed" => before(PermissionDenied),
+        "model_provider_not_allowed" => before(PermissionDenied),
+        "workflow_sandbox_required" => before(PermissionDenied),
+        "workflow_script_hash_mismatch" => before(PermissionDenied),
+        "workflow_toctou_detected" => before(PermissionDenied),
+        "workflow_symlink_rejected" => before(PermissionDenied),
+        "workflow_payload_too_large" => before(InvalidRequest),
+        "workflow_invalid_input" => before(InvalidRequest),
+        "workflow_output_cap_exceeded" => c(ResourceExhausted),
+        "workflow_timeout" => c(Timeout),
         // A newer, different request from the same thread replaced this one before anyone answered.
         "superseded" => before(Cancelled),
         // Browser preview control (PreviewAutomationControlReason)

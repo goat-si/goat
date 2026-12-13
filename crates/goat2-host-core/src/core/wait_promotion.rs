@@ -66,6 +66,7 @@ impl Drop for InflightWaitGuard {
         let mut hub = self
             .host
             .inner
+            .child_waits
             .inflight_waits
             .lock()
             .expect("inflight_waits");
@@ -83,7 +84,12 @@ impl Host {
         &self,
         future: impl std::future::Future<Output = ()> + Send + 'static,
     ) {
-        let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+        let mut hub = self
+            .inner
+            .child_waits
+            .inflight_waits
+            .lock()
+            .expect("inflight_waits");
         if hub.background_stopping {
             return;
         }
@@ -93,7 +99,12 @@ impl Host {
 
     pub(crate) async fn shutdown_background_waits(&self) {
         let tasks = {
-            let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+            let mut hub = self
+                .inner
+                .child_waits
+                .inflight_waits
+                .lock()
+                .expect("inflight_waits");
             hub.background_stopping = true;
             std::mem::take(&mut hub.background_tasks)
         };
@@ -173,7 +184,12 @@ impl Host {
     ) -> (InflightWaitGuard, oneshot::Receiver<PromotionSignal>) {
         let (tx, rx) = oneshot::channel();
         let detached = Arc::new(AtomicBool::new(false));
-        let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+        let mut hub = self
+            .inner
+            .child_waits
+            .inflight_waits
+            .lock()
+            .expect("inflight_waits");
         let id = hub.next_id;
         hub.next_id = hub.next_id.checked_add(1).expect("wait id overflow");
         hub.by_caller
@@ -204,7 +220,12 @@ impl Host {
         run: &RunId,
         input_id: InputId,
     ) -> usize {
-        let mut hub = self.inner.inflight_waits.lock().expect("inflight_waits");
+        let mut hub = self
+            .inner
+            .child_waits
+            .inflight_waits
+            .lock()
+            .expect("inflight_waits");
         let Some(waits) = hub.by_caller.get_mut(caller) else {
             return 0;
         };

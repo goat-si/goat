@@ -791,7 +791,35 @@ impl Actor {
         Box::pin(self.edit_queue_inner(edit))
     }
 
+    pub(super) fn check_queue_cas(&self, expected: Option<u64>) -> Result<(), Refusal> {
+        let current = self.host.queue_revision(&self.id);
+        goat2_host_ports::core::queue_revision::check_queue_revision_cas(current, expected).map_err(
+            |err| Refusal {
+                code: Reason::QueueRevisionMismatch,
+                message: err.message,
+                passing: false,
+                details: err.details,
+            },
+        )
+    }
+
     pub(super) async fn edit_queue_inner(&mut self, edit: QueueEdit) -> Result<(), Refusal> {
+        let expected_rev = match &edit {
+            QueueEdit::Edit {
+                expected_queue_revision,
+                ..
+            }
+            | QueueEdit::Cancel {
+                expected_queue_revision,
+                ..
+            }
+            | QueueEdit::Reorder {
+                expected_queue_revision,
+                ..
+            } => *expected_queue_revision,
+            QueueEdit::PromoteToSteer { .. } => None,
+        };
+        self.check_queue_cas(expected_rev)?;
         let pending = self.pending();
         let is_queued = |id: &InputId| pending.iter().any(|q| &q.input_id == id);
         let not_queued = || Refusal::new(Reason::NotQueued, "the input is no longer queued");
@@ -807,7 +835,7 @@ impl Actor {
             starts_run: None,
         };
         let events = match edit {
-            QueueEdit::Edit { input_id, text } => {
+            QueueEdit::Edit { input_id, text, .. } => {
                 let q = pending
                     .iter()
                     .find(|q| q.input_id == input_id)
@@ -824,7 +852,7 @@ impl Actor {
                     ..change(input_id)
                 })]
             }
-            QueueEdit::Cancel { input_id } => {
+            QueueEdit::Cancel { input_id, .. } => {
                 let q = pending
                     .iter()
                     .find(|q| q.input_id == input_id)
@@ -844,7 +872,7 @@ impl Actor {
                 }
                 return Ok(());
             }
-            QueueEdit::Reorder { input_ids } => {
+            QueueEdit::Reorder { input_ids, .. } => {
                 if input_ids.iter().any(|id| !is_queued(id)) {
                     return Err(not_queued());
                 }

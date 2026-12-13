@@ -383,25 +383,26 @@ impl Runner {
 
         let is_fresh_thread = task.bound_thread_id.is_none();
 
+        let mk_failed = |thread_id: Option<String>, err: &str| LastRunRecord {
+            firing_id: firing_id.clone(),
+            run_id: None,
+            thread_id,
+            status: "failed".to_owned(),
+            dispatch_status: "failed".to_owned(),
+            requested_at: requested_at.clone(),
+            dispatched_at: None,
+            completed_at: Some(format_rfc3339_ms(self.now_ms())),
+            error: Some(err.to_owned()),
+            notification_suppressed: None,
+            nothing_to_do: None,
+        };
         // Resolve target thread (either existing bound thread or create a new top-level User thread).
         let (target_tid, bound_thread_id_update) = match &task.bound_thread_id {
             Some(bound_id) => {
                 let tid = ThreadId::new(bound_id.clone());
                 if host.store().card(&tid).is_none() {
                     let err_msg = "bound thread not found";
-                    let failed_run = LastRunRecord {
-                        firing_id: firing_id.clone(),
-                        run_id: None,
-                        thread_id: Some(bound_id.clone()),
-                        status: "failed".to_owned(),
-                        dispatch_status: "failed".to_owned(),
-                        requested_at,
-                        dispatched_at: None,
-                        completed_at: Some(format_rfc3339_ms(self.now_ms())),
-                        error: Some(err_msg.to_owned()),
-                        notification_suppressed: None,
-                        nothing_to_do: None,
-                    };
+                    let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
                     self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
                     return Err(ScheduleError::NotFound(format!(
                         "bound thread '{}' not found",
@@ -412,19 +413,7 @@ impl Runner {
                     .is_some_and(|b| b.archived_at.is_some())
                 {
                     let err_msg = "bound bot is archived";
-                    let failed_run = LastRunRecord {
-                        firing_id: firing_id.clone(),
-                        run_id: None,
-                        thread_id: Some(bound_id.clone()),
-                        status: "failed".to_owned(),
-                        dispatch_status: "failed".to_owned(),
-                        requested_at: requested_at.clone(),
-                        dispatched_at: None,
-                        completed_at: Some(format_rfc3339_ms(self.now_ms())),
-                        error: Some(err_msg.to_owned()),
-                        notification_suppressed: None,
-                        nothing_to_do: None,
-                    };
+                    let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
                     self.record_failed_firing(&task, now_ms, failed_run, err_msg, automatic);
                     return Err(ScheduleError::PermissionDenied(
                         "bound bot is archived; restore the bot before running this scheduled task"
@@ -434,24 +423,22 @@ impl Runner {
                 (tid, None)
             }
             None => {
+                if host
+                    .provider_registry()
+                    .current()
+                    .as_deref()
+                    .is_none_or(|l| !goat2_host_core::providers::list_settled(l))
+                {
+                    let _ = host
+                        .providers_ready(goat2_host_core::providers::FIRST_LIST_WAIT)
+                        .await;
+                }
                 let (cwd, selection, runtime_mode, project_id) =
                     match resolve_new_thread_defaults(host, &task) {
                         Ok(resolved) => resolved,
                         Err(err) => {
                             let err_msg = err.to_string();
-                            let failed_run = LastRunRecord {
-                                firing_id: firing_id.clone(),
-                                run_id: None,
-                                thread_id: None,
-                                status: "failed".to_owned(),
-                                dispatch_status: "failed".to_owned(),
-                                requested_at: requested_at.clone(),
-                                dispatched_at: None,
-                                completed_at: Some(format_rfc3339_ms(self.now_ms())),
-                                error: Some(err_msg.clone()),
-                                notification_suppressed: None,
-                                nothing_to_do: None,
-                            };
+                            let failed_run = mk_failed(None, &err_msg);
                             self.record_failed_firing(
                                 &task, now_ms, failed_run, &err_msg, automatic,
                             );
@@ -739,26 +726,30 @@ pub(crate) fn resolve_new_thread_defaults(
         .unwrap_or_else(|| host.options().default_cwd.clone());
 
     let catalog = host.provider_registry().current();
-    let provider_enabled = |instance_id: &str| -> bool {
+    let provider_ok = |id: &str, reject_disabled: bool| -> bool {
         if let Some(list) = catalog.as_ref() {
             return list
                 .iter()
-                .find(|e| e.instance_id.as_str() == instance_id)
-                .is_some_and(|e| e.enabled);
+                .find(|e| e.instance_id.as_str() == id)
+                .is_some_and(|e| {
+                    e.enabled
+                        && (!reject_disabled
+                            || e.probe.status != goat2_contracts::ServerProviderState::Disabled)
+                });
         }
         host.provider_registry()
-            .instance(instance_id)
+            .instance(id)
             .is_some_and(|i| i.enabled)
     };
 
     let model_selection = task
         .creator_model_selection
         .clone()
-        .filter(|sel| provider_enabled(sel.instance_id.as_str()))
+        .filter(|sel| provider_ok(sel.instance_id.as_str(), false))
         .or_else(|| {
             project
                 .and_then(|p| p.default_model_selection)
-                .filter(|sel| provider_enabled(sel.instance_id.as_str()))
+                .filter(|sel| provider_ok(sel.instance_id.as_str(), false))
         })
         .or_else(|| {
             catalog
@@ -770,7 +761,7 @@ pub(crate) fn resolve_new_thread_defaults(
                 .into_iter()
                 .find(|b| b.role == BotRole::Main)
                 .map(|b| b.default_model_selection)
-                .filter(|sel| provider_enabled(sel.instance_id.as_str()))
+                .filter(|sel| provider_ok(sel.instance_id.as_str(), true))
         })
         .ok_or_else(|| {
             ScheduleError::InvalidRequest(

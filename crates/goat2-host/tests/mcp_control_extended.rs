@@ -72,13 +72,14 @@ const AGENT_WRITABLE_SETTINGS: [&str; 21] = [
     "automaticGitFetchInterval",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 32] = [
+const PERSON_ONLY_SETTINGS: [&str; 33] = [
     "githubAccountChoices",
     "pullRequestWatchPolicy",
     "mcpServers",
     "goatBotAlerts",
     "notifications",
     "proactiveBot",
+    "allowedModelProviders",
     "keepAwakeWhileAgentsWork",
     "lanConnections",
     "directMode",
@@ -634,11 +635,11 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     // + blockedBrowserHosts (Track 6A-2) + notifications (#4885)
     // + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (person only)
     // + promptSuggestions (agent writable) + memoryDreamAuthorizedProviders (#5494, person only)
-    // + memoryDreamModel (#5506, person only)
-    // = 53 total (21 agent-writable, 32 person-only, including pullRequestWatchPolicy).
-    assert_eq!(all["value"]["total"], 53);
+    // + memoryDreamModel (#5506, person only) + allowedModelProviders (PRD Part 2, person only)
+    // = 54 total (21 agent-writable, 33 person-only, including pullRequestWatchPolicy).
+    assert_eq!(all["value"]["total"], 54);
     assert_eq!(all["value"]["agentWritableCount"], 21);
-    assert_eq!(all["value"]["personOnlyCount"], 32);
+    assert_eq!(all["value"]["personOnlyCount"], 33);
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries

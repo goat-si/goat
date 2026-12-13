@@ -96,9 +96,16 @@ import { V1PullRequestsSurface } from "../forge/V1PullRequestsSurface";
 import { V1PullRequestDetailSurface } from "../forge/V1PullRequestDetailSurface";
 import { SpacesChip } from "../preview/SpacesChip";
 import type { Goat2BrowserAskPage } from "../browser/V1BrowserTab";
+import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
 
-const V1BrowserTab = lazy(() => import("../browser/V1BrowserTab").then((module) => ({ default: module.V1BrowserTab })));
-const V1DeviceTab = lazy(() => import("../device/V1DeviceTab").then((module) => ({ default: module.V1DeviceTab })));
+const loadBrowserTab = () => import("../browser/V1BrowserTab");
+const loadDeviceTab = () => import("../device/V1DeviceTab");
+const V1BrowserTab = lazy(() => loadBrowserTab().then((module) => ({ default: module.V1BrowserTab })));
+const V1DeviceTab = lazy(() => loadDeviceTab().then((module) => ({ default: module.V1DeviceTab })));
+
+function prewarmRightPanelSurface(key: string): void {
+  void runPerceivedPerfPrewarm("right-panel-tab", key, key.startsWith("preview:") ? loadBrowserTab : loadDeviceTab).catch(() => undefined);
+}
 
 const NO_PENDING: ReadonlySet<string> = new Set();
 
@@ -758,6 +765,7 @@ function PresentRightPanel(
           focusTerminal(ref, surface.activeTerminalId);
         }
       }}
+      onPrewarmSurface={prewarmRightPanelSurface}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
       onCloseSurface={(surface) => closeSurfaces([surface], () => closes.closeSurface(surface))}
       onCloseOtherSurfaces={(surface) =>

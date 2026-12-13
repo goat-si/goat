@@ -10,6 +10,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  MessageChannelMain,
   nativeImage,
   powerMonitor,
   session,
@@ -26,6 +27,7 @@ import {
   PREVIEW_PROMPT_REQUEST_CHANNEL,
   PREVIEW_PROMPT_SETTLED_CHANNEL,
 } from "./preview/channels.ts";
+import type { DocViewerContentsLike, DocViewerSessionLike } from "./security/docViewerIsolation.ts";
 import { performForceQuitAndRelaunch } from "./updates/forceQuitRelaunch.ts";
 import type { InstallChoice } from "./updates/DesktopUpdates.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
@@ -54,6 +56,8 @@ export interface DesktopSubsystemInstallDeps {
   readonly checkMacAccessibilityAccess: () => boolean;
   readonly livePermissionDockContents: () => Electron.WebContents[];
   readonly livePromptContents: () => Electron.WebContents[];
+  readonly reclaimRenderersOnPressure: (severity: "warning" | "critical") => Promise<number>;
+  readonly getAvailableEditors: () => Promise<unknown>;
   readonly dataDir: string;
 }
 
@@ -354,8 +358,10 @@ export function buildLateDesktopSubsystems(
     createBrowserPromptBridge,
     createBrowserSessionManager,
     createLocalPreviewProtocol,
+    createDocViewerIsolation,
     installBrowserClientHints,
     installBrowserPermissions,
+    installDocViewerIpc,
     resolveAgentDownloadsDir,
   } = m;
   const {
@@ -460,7 +466,79 @@ export function buildLateDesktopSubsystems(
     }
   };
   const forwardExtras = { downloads: browserDownloads };
+  const rpc = m.createMainMessagePortRpc({
+    trustedInvoke,
+    createChannel: () => new MessageChannelMain(),
+    log,
+  });
+  const idleHeapReclaim = m.createMainIdleHeapReclaim({
+    enabled: m.mainIdleHeapReclaimEnabled(process.env),
+    log,
+  });
+  const watchdog = m.createLowMemoryWatchdog({
+    enabled: m.lowMemoryWatchdogEnabled(process.env),
+    readAppWorkingSetBytes: () => {
+      try {
+        return app.getAppMetrics().reduce((sum, metric) => sum + (metric.memory?.workingSetSize ?? 0) * 1024, 0);
+      } catch {
+        return null;
+      }
+    },
+    reclaimMainHeap: (reason) => idleHeapReclaim.reclaimNow(reason),
+    reclaimRenderers: deps.reclaimRenderersOnPressure,
+    publishEvent: (event) => {
+      rpc.publish("memory:watchdog", event);
+    },
+    log,
+  });
+  rpc.registerMethod("memory.reclaimNow", () => idleHeapReclaim.reclaimNow("rpc"));
+  rpc.registerMethod("memory.reclaimStats", () => idleHeapReclaim.stats());
+  rpc.registerMethod("memory.watchdogStatus", () => watchdog.status());
+  rpc.registerMethod("memory.watchdogCheck", () => watchdog.evaluateNow("rpc"));
+  rpc.registerMethod("desktop.availableEditors", () => deps.getAvailableEditors());
+
+  const onWindowBlur = (): void => {
+    idleHeapReclaim.noteCandidate("window-blur");
+    void watchdog.evaluateNow("window-blur");
+  };
+  const onWindowFocus = (): void => {
+    idleHeapReclaim.noteActivity();
+  };
+  const onPowerResume = (): void => {
+    void watchdog.evaluateNow("power-resume");
+  };
+  app.on("browser-window-blur", onWindowBlur);
+  app.on("browser-window-focus", onWindowFocus);
+  powerMonitor.on("resume", onPowerResume);
+
+  const desktopRuntime = {
+    rpc,
+    idleHeapReclaim,
+    watchdog,
+    dispose() {
+      app.removeListener("browser-window-blur", onWindowBlur);
+      app.removeListener("browser-window-focus", onWindowFocus);
+      powerMonitor.removeListener("resume", onPowerResume);
+      watchdog.dispose();
+      idleHeapReclaim.dispose();
+      rpc.dispose();
+    },
+  };
+  // The Files panel document viewer's memory-only session, shared with nothing (security/docViewerIsolation.ts).
+  const docViewerIsolation = createDocViewerIsolation({
+    fromPartition: (partition) => session.fromPartition(partition) as unknown as DocViewerSessionLike,
+    fromId: (id) => (webContents.fromId(id) ?? undefined) as DocViewerContentsLike | undefined,
+    log,
+  });
+  installDocViewerIpc({
+    ipcMain,
+    isolation: docViewerIsolation,
+    trustedInvoke,
+    // Main windows are built with <webview> (window/mainWindowWebPreferences.ts); thread popouts are not.
+    canHostWebview: (sender) => liveAppWindows().some((win) => win.webContents === sender),
+  });
   return {
+    docViewerIsolation,
     localPreviewProtocol,
     permissionDock,
     promptBridge,
@@ -469,6 +547,7 @@ export function buildLateDesktopSubsystems(
     previewIpc,
     forwardEvents,
     forwardExtras,
+    desktopRuntime,
   };
 }
 

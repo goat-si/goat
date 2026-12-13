@@ -169,7 +169,11 @@ async fn make_peer_with(
     let path = dir.path().to_path_buf();
     let mut opts = HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
         .with_peer_tools(std::sync::Arc::new(goat2_host_mcp_dispatch::McpDispatch))
-        .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch));
+        .with_ws_remote(std::sync::Arc::new(goat2_host_ws::WsRemoteDispatch))
+        // As the server installs it (server.rs): worktree restore on resend runs through it (#5888).
+        .with_worktree_runtime(std::sync::Arc::new(
+            goat2_host_worktree_runtime::WorktreeRuntimeDispatch,
+        ));
     opts.bot_runtime = Some(goat2_host::bot::runtime::BotService::FACTORY);
     opts.plan_mode_enabled = true; // Plan coverage behind the host switch (off by default, owner 2026-12-05)
     opts.bot_tools_enabled = true; // bot tool limits behind their switch (lane goat2_p7_host_events)

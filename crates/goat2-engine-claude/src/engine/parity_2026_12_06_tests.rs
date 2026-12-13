@@ -918,3 +918,231 @@ fn eight_identical_tool_calls_in_a_row_raise_one_warning_and_keep_the_turn() {
     );
     assert!(state.turn.is_some(), "the turn keeps running");
 }
+
+#[test]
+fn claude_2_1_346_not_text_skips_file_change_patch_and_scrubs_read_summary() {
+    // 1. FileChange `create` with `notText` must NOT synthesize a text diff or bogus line counts.
+    let body = items::tool_body(
+        "Write",
+        &json!({"file_path": "/tmp/image.bin", "content": "raw\nlines\nhere"}),
+        Some(&json!({
+            "type": "create",
+            "filePath": "/tmp/image.bin",
+            "content": "raw\nlines\nhere",
+            "notText": "binary file"
+        })),
+        false,
+    );
+    match body {
+        TurnItemBody::FileChange {
+            patch,
+            patch_omitted,
+            additions,
+            deletions,
+            ..
+        } => {
+            assert_eq!(patch, None, "notText result must not synthesize a patch");
+            assert_eq!(patch_omitted, None);
+            assert_eq!(
+                additions, None,
+                "notText result must not count bogus additions"
+            );
+            assert_eq!(deletions, None);
+        }
+        other => panic!("expected FileChange, got {other:?}"),
+    }
+
+    // 2. DynamicTool `Read` with `notText` surfaces a scrubbed, VT-stripped, bounded tool_summary.
+    let (inner, mut events) =
+        tool_redaction_tests::test_inner_with_events("goat-secret-tok-77", &[]);
+    let mut state = inner.state.lock().unwrap();
+    state.turn = Some(Turn::new("turn-not-text".into(), None, None, None));
+    inner.on_assistant(
+        &mut state,
+        &json!({
+            "type": "assistant",
+            "message": {
+                "id": "msg-read-1",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu-read-1",
+                    "name": "Read",
+                    "input": {"file_path": "/tmp/archive.zip"}
+                }]
+            }
+        }),
+    );
+    inner.on_user(
+        &mut state,
+        &json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu-read-1",
+                    "content": "cannot read binary"
+                }]
+            },
+            "tool_use_result": {
+                "file": {
+                    "filePath": "/tmp/archive.zip",
+                    "notText": "\u{1b}[31mbinary archive\u{1b}[0m goat-secret-tok-77 sk-proj-ABCDEFGHIJKLMNOP1234"
+                }
+            }
+        }),
+    );
+    drop(state);
+
+    let mut summary = None;
+    while let Ok(ev) = events.try_recv() {
+        if let EngineEvent::ItemCompleted { item, .. } = ev
+            && let TurnItemBody::DynamicTool { tool_summary, .. } = item.body
+        {
+            summary = tool_summary;
+        }
+    }
+    let summary = summary.expect("Read with notText should populate tool_summary");
+    assert!(summary.starts_with("Not text: "), "{summary}");
+    assert!(summary.contains("binary archive"), "{summary}");
+    assert!(
+        !summary.contains("\u{1b}"),
+        "VT escape must be stripped: {summary}"
+    );
+    assert!(
+        !summary.contains("goat-secret-tok-77"),
+        "session secret must be scrubbed: {summary}"
+    );
+    assert!(
+        !summary.contains("sk-proj-ABCDEFGHIJKLMNOP1234"),
+        "API key must be scrubbed: {summary}"
+    );
+}
+
+#[test]
+fn claude_2_1_346_cache_miss_telemetry_parses_real_nested_and_flat_shapes_and_dedups() {
+    let inner = Arc::new(tool_redaction_tests::test_inner("goat-tok-123", &[]));
+    let session = ClaudeSession {
+        inner: Arc::clone(&inner),
+    };
+    {
+        let mut state = inner.state.lock().unwrap();
+        state.turn = Some(Turn::new("turn-cache".into(), None, None, None));
+
+        // 1. Real Claude 2.1.346 stream_event(message_start) nested diagnostics shape.
+        let msg_start = json!({
+            "type": "stream_event",
+            "event": {
+                "type": "message_start",
+                "message": {
+                    "id": "msg_cache_1",
+                    "model": "claude-sonnet-4-6",
+                    "usage": {
+                        "input_tokens": 3,
+                        "cache_creation_input_tokens": 11897,
+                        "cache_read_input_tokens": 24699,
+                        "cache_creation": {
+                            "ephemeral_5m_input_tokens": 0,
+                            "ephemeral_1h_input_tokens": 11897
+                        },
+                        "output_tokens": 8
+                    },
+                    "diagnostics": {
+                        "cache_miss_reason": {
+                            "type": "messages_changed",
+                            "cache_missed_input_tokens": 12220
+                        }
+                    }
+                }
+            }
+        });
+        inner.on_stream_event(&mut state, &msg_start);
+
+        // 2. Subsequent `assistant` snapshot for the SAME message_id must deduplicate (no double count).
+        inner.on_assistant(
+            &mut state,
+            &json!({
+                "type": "assistant",
+                "message": {
+                    "id": "msg_cache_1",
+                    "model": "claude-sonnet-4-6",
+                    "content": [{"type": "text", "text": "hello"}],
+                    "usage": {
+                        "input_tokens": 3,
+                        "cache_creation_input_tokens": 11897,
+                        "cache_read_input_tokens": 24699,
+                        "output_tokens": 8
+                    },
+                    "diagnostics": {
+                        "cache_miss_reason": {
+                            "type": "messages_changed",
+                            "cache_missed_input_tokens": 12220
+                        }
+                    }
+                }
+            }),
+        );
+
+        // 3. Flat string + camelCase sibling shape on a second message_id, even after message_start
+        //    already reported input_tokens > 0 (bypasses track_snapshot_usage early return).
+        inner.on_stream_event(
+            &mut state,
+            &json!({
+                "type": "stream_event",
+                "event": {
+                    "type": "message_start",
+                    "message": {
+                        "id": "msg_cache_2",
+                        "model": "claude-sonnet-4-6",
+                        "usage": { "input_tokens": 100, "output_tokens": 5 },
+                        "diagnostics": null
+                    }
+                }
+            }),
+        );
+        inner.on_assistant(
+            &mut state,
+            &json!({
+                "type": "assistant",
+                "message": {
+                    "id": "msg_cache_2",
+                    "model": "claude-sonnet-4-6",
+                    "content": [{"type": "text", "text": "world"}],
+                    "usage": { "input_tokens": 100, "cache_creation_input_tokens": 500, "output_tokens": 5 },
+                    "diagnostics": {
+                        "cacheMissReason": "tools_changed",
+                        "cacheMissedInputTokens": 450
+                    }
+                }
+            }),
+        );
+
+        // 4. `<synthetic>` frames are ignored.
+        inner.on_assistant(
+            &mut state,
+            &json!({
+                "type": "assistant",
+                "message": {
+                    "id": "msg_synth",
+                    "model": "<synthetic>",
+                    "content": [],
+                    "diagnostics": { "cache_miss_reason": { "type": "synthetic" } }
+                }
+            }),
+        );
+    }
+
+    let misses = session.cache_miss_telemetry();
+    assert_eq!(misses.len(), 2, "{misses:?}");
+    assert_eq!(misses[0].message_id.as_deref(), Some("msg_cache_1"));
+    assert_eq!(misses[0].reason_type, "messages_changed");
+    assert_eq!(misses[0].cache_missed_input_tokens, Some(12220));
+    assert_eq!(misses[0].cache_creation_input_tokens, Some(11897));
+    assert_eq!(misses[0].cache_read_input_tokens, Some(24699));
+    assert_eq!(misses[0].ephemeral_5m_input_tokens, Some(0));
+    assert_eq!(misses[0].ephemeral_1h_input_tokens, Some(11897));
+
+    assert_eq!(misses[1].message_id.as_deref(), Some("msg_cache_2"));
+    assert_eq!(misses[1].reason_type, "tools_changed");
+    assert_eq!(misses[1].cache_missed_input_tokens, Some(450));
+}

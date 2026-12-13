@@ -3,9 +3,92 @@
 //! `pub(crate)` or private and the compiler keeps the facade off `Inner`. Each method returns or sets the
 //! field it names, nothing more.
 
+use std::sync::Weak;
+
 use super::*;
 
+/// Weak handle to a running [Host], for background tasks in L6 runtime crates.
+#[derive(Clone)]
+pub struct WeakHost(Weak<Inner>);
+
+impl WeakHost {
+    pub fn upgrade(&self) -> Option<Host> {
+        self.0.upgrade().map(|inner| Host { inner })
+    }
+}
+
 impl Host {
+    /// Downgrade this host handle for a background task that must stop once the host drops.
+    pub fn downgrade(&self) -> WeakHost {
+        WeakHost(Arc::downgrade(&self.inner))
+    }
+
+    /// The host's per-key command lock.
+    pub fn command_lock(&self) -> &goat2_host_ports::core::command_lock::CommandLock {
+        &self.inner.command_lock
+    }
+
+    /// Whether any keyed command is currently in flight on this host.
+    pub fn has_in_flight_commands(&self) -> bool {
+        !self
+            .inner
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    /// Whether a keyed command with `key` is currently in flight on this host.
+    pub fn has_in_flight_command_key(&self, key: &str) -> bool {
+        self.inner
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(key)
+    }
+
+    /// Per-key fork cleanup claims held while background orphan cleanup runs.
+    pub fn fork_cleanup_claims(
+        &self,
+    ) -> &Mutex<HashMap<String, tokio::sync::watch::Receiver<bool>>> {
+        &self.inner.fork_cleanup_claims
+    }
+
+    /// Threads whose agent may still use a workspace folder (busy, active run, live subagents, or open session).
+    pub fn live_thread_ids_for_cleanup(&self) -> Vec<String> {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, rt)| {
+                rt.busy || rt.active_run.is_some() || rt.live_subagents > 0 || rt.session_alive
+            })
+            .map(|(id, _)| id.as_str().to_string())
+            .collect()
+    }
+
+    /// Threads whose engine session is currently open.
+    pub fn session_alive_thread_ids(&self) -> Vec<String> {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, rt)| rt.session_alive)
+            .map(|(id, _)| id.as_str().to_string())
+            .collect()
+    }
+
+    /// Whether `thread_id` is fenced after a log write failure.
+    pub fn is_thread_fenced(&self, thread_id: &ThreadId) -> bool {
+        self.inner
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread_id)
+            .is_some_and(|rt| rt.fenced.is_some())
+    }
     /// Install this host's remote card links once (`OnceLock::set`: a second call returns the links back).
     pub fn set_remote_links(
         &self,
@@ -183,13 +266,13 @@ impl Host {
 
     /// The lock that serializes a follow-up child.started read-check-append across MCP and person sends.
     pub fn child_registrations(&self) -> &Mutex<()> {
-        &self.inner.child_registrations
+        &self.inner.child_waits.child_registrations
     }
 
     /// The parent runs blocked on each thread, for tests that take a wait's sender out from under it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn waiters(&self) -> &Mutex<HashMap<ThreadId, Vec<Waiter>>> {
-        &self.inner.waiters
+        &self.inner.child_waits.waiters
     }
 
     /// Each thread's runtime state, for tests that set it up directly.
@@ -206,13 +289,13 @@ impl Host {
     /// The engine starts in flight, for tests that wait for them to settle.
     #[cfg(any(test, feature = "test-support"))]
     pub fn starting_table(&self) -> &Mutex<HashMap<u64, StartInFlight>> {
-        &self.inner.starting
+        &self.inner.engine_lifecycle.starting
     }
 
     /// The child slots reserved by in-flight starts, per parent.
     #[cfg(any(test, feature = "test-support"))]
     pub fn child_reservations_table(&self) -> &Mutex<HashMap<ThreadId, usize>> {
-        &self.inner.child_reservations
+        &self.inner.child_waits.child_reservations
     }
 
     /// The card broadcast, for tests that send a card update themselves.

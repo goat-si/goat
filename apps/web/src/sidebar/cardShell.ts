@@ -330,11 +330,7 @@ function wireLaunchedBy(
   };
 }
 
-/** The v1 wire shell for a card (exported for tests). localNodeId: as cardShell. */
-export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>, localNodeId?: string | null): Record<string, unknown> {
-  return wireShellWith(card, cards, backgroundTasksOf(card, cards, localNodeId), localNodeId);
-}
-
+/** The v1 wire shell for a card. */
 function wireShellWith(
   card: Goat2SidebarCard,
   cards: Readonly<Record<string, Goat2SidebarCard>>,
@@ -589,8 +585,6 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
   }
   return shell;
 }
-
-export const goat2ThreadId = (id: string) => ThreadId.make(id);
 
 /** Assigns collision-free Tailwind globe hue classes for all remote machines present in the card list. */
 export function remoteEnvironmentHuesOf(cards: ReadonlyArray<Pick<Goat2SidebarCard, "machine">>): {

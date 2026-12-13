@@ -30,7 +30,7 @@ const BASE_BACKOFF: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(600);
 
 mod linked;
-mod rechecks;
+use goat2_host_ports::core::pr_sync_rechecks as rechecks;
 use rechecks::BackfillQueue;
 pub(crate) use rechecks::SweepPolicy;
 #[cfg(test)]

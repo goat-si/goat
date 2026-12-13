@@ -36,7 +36,7 @@ import {
   rankSkillsTwoZone,
 } from "./skillRanking.ts";
 import { resolveModelShortName } from "./modelShortName";
-import type { ServerProviderSkill } from "../../../../packages/contracts/src/server.ts";
+import type { ServerProviderSkill } from "@goat2/contracts";
 import type { Goat2BrowserTab } from "../previewStateStore.ts";
 import { basenameForChipPath } from "./composerChipNodes.tsx";
 import {

@@ -64,6 +64,17 @@ pub(super) fn validate_host_model_selection(
         return Err(invalid_params(msg));
     }
     let instance_id = selection.instance_id.as_str();
+    if let Err(violation) = host
+        .provider_registry()
+        .check_model_provider_allowed(instance_id)
+    {
+        return Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            crate::providers::ERR_MODEL_PROVIDER_NOT_ALLOWED,
+            violation.message,
+            false,
+        ));
+    }
     match host.provider_registry().instance(instance_id) {
         None => {
             return Err(SurfaceResult::err(

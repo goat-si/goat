@@ -17,8 +17,8 @@ import { CODE_JOIN_DISMISSED_KEY, CodeJoinGate } from "./CodeJoinGate.tsx";
 import { CodeJoinDock } from "./CodeJoinDock.tsx";
 import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../test/imeKeyEvents.ts";
 import { prefetchAddMachineDialog } from "../fleet/useAddMachine";
-// The surface is a deferred chunk (Perf-R6): load it once so the test renders it synchronously.
-beforeAll(() => prefetchAddMachineDialog(), 30_000);
+// The surfaces are deferred chunks: load them once so the test renders them synchronously.
+beforeAll(() => Promise.all([prefetchAddMachineDialog(), CodeJoinGate.preload()]), 30_000);
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

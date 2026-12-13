@@ -573,13 +573,24 @@ async fn upload(ctx: &ApiCtx, params: &Params) -> Result<Map<String, Value>, Sla
     if !Path::new(&path).is_absolute() {
         return Err(SlackError::validation("path must be absolute"));
     }
+    goat2_host_secrets::check_outbound_upload_path(Path::new(&path))
+        .map_err(|err| SlackError::validation(err.to_string()))?;
     let bytes = read_bounded(&path).await?;
     let filename = Path::new(&path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // TOCTOU-proof guard on the exact buffer read from disk before requesting an upload ticket.
+    goat2_host_secrets::check_outbound_upload_bytes(Some(&filename), &bytes)
+        .map_err(|err| SlackError::validation(err.to_string()))?;
     let title = opt_text(params, "title", 250)?.unwrap_or_else(|| filename.clone());
     let comment = opt_text(params, "comment", 4000)?;
+    goat2_host_secrets::check_outbound_upload_text(&title)
+        .map_err(|err| SlackError::validation(err.to_string()))?;
+    if let Some(ref c) = comment {
+        goat2_host_secrets::check_outbound_upload_text(c)
+            .map_err(|err| SlackError::validation(err.to_string()))?;
+    }
     // Slack documents this method as form-encoded only.
     let ticket = ctx
         .call(

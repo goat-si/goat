@@ -377,7 +377,9 @@ fn map_error(err: MediaGenError) -> SurfaceResult {
         MediaGenError::SsrfBlocked(_) => ErrorCode::PermissionDenied,
         MediaGenError::Timeout(_) => ErrorCode::Unavailable,
         MediaGenError::Cancelled(_) => ErrorCode::Cancelled,
-        MediaGenError::Provider(_) | MediaGenError::Storage(_) => ErrorCode::Unavailable,
+        MediaGenError::CircuitOpen(_) | MediaGenError::Provider(_) | MediaGenError::Storage(_) => {
+            ErrorCode::Unavailable
+        }
     };
     SurfaceResult::err(code, err.code(), err.safe_message(), err.retryable())
 }

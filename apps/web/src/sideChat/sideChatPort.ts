@@ -11,6 +11,7 @@ import { localizeHostError } from "../i18n/hostErrors";
 // chat, asking first when it has a conversation, with "Don't ask again". Listed in docs/PROVENANCE.md (P3-T side chat).
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
+import { buildCreateSideChatCommand } from "@goat2/client/side-chat-rpc";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import { matchesKeybindingShortcut } from "@goat2/shared/keybindings";
 import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
@@ -183,9 +184,13 @@ export function newSideChat(
       ? [...options.contextRecords]
       : undefined;
   return startSideChat(parentId, async () => {
-    const created = await client.command(machine
-      ? { type: "start_thread", kind: "user", title, sideChatOf: parent.id, machine }
-      : { type: "start_thread", kind: "user", title, sideChatOf: parentId });
+    const created = await client.command(
+      buildCreateSideChatCommand({
+        threadId: machine ? parent.id : parentId,
+        title,
+        machine,
+      }),
+    );
     // The machine's own id comes back: the side chat is known here by its machine-scoped key.
     const threadId = created.ok && created.value?.threadId ? threadKey(created.value.threadId, machine) : undefined;
     if (!threadId) return { ok: false, message: created.error?.message ?? webT("sideChat.startFailed") };
@@ -383,11 +388,6 @@ export function closeSideChats(client: Client, parentId: string, threadIds: read
   if (talkedToEntries.length > 0) {
     retire(client, parentId, talkedToEntries);
   }
-}
-
-/** Kept as a no-op compatibility helper; closing side chats no longer opens a confirmation modal. */
-export function answerCloseSideChats(_client: Client, _close: boolean, _dontAskAgain: boolean): void {
-  useSideChatClose.setState({ confirm: null });
 }
 
 // The host client of the thread view, for v1 callers outside React (queueSideChatQuestion).

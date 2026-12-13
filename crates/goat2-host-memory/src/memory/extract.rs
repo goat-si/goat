@@ -469,7 +469,12 @@ pub fn extract_digest_now(
     if digest.is_incognito {
         return Ok(ExtractionOutcome::skipped("incognito"));
     }
-    if digest.access_ceiling < MemoryAccessCeiling::ReadWrite {
+    let session_policy = crate::memory::access::SessionMemoryPolicy::from_ceiling(
+        memory_enabled,
+        digest.is_incognito,
+        digest.access_ceiling,
+    );
+    if !session_policy.allows_extraction() {
         return Ok(ExtractionOutcome::skipped(
             "access_ceiling_below_read_write",
         ));

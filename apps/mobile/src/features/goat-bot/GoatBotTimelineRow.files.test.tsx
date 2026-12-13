@@ -19,6 +19,13 @@ vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 // The model sheet hook needs the workspace's settings route provider; useGoatBotSettingsSheet.test covers it.
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
+vi.mock("../../components/markdown/markdownMediaRenderer", () => ({
+  createMarkdownMediaRenderer: () => () => null,
+}));
+vi.mock("../../lib/environmentMediaUri", () => ({ readMobileMediaConnection: () => undefined }));
+vi.mock("../../native/useMarkdownImageSource", () => ({
+  useMarkdownImageSource: () => async () => null,
+}));
 vi.mock("uniwind", () => ({ withUniwind: <T,>(component: T) => component }));
 // The chat reads Reduce Motion for its jump to unread; the native harness has no AccessibilityInfo seed.
 vi.mock("../../lib/appState", () => ({

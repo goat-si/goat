@@ -32,6 +32,7 @@ export interface MainQuitContext {
   readonly macSnapShot: () => { dispose(): void };
   readonly localPreview: () => { revokeAll(): void };
   readonly previewManager: () => { destroy(): Promise<void> };
+  readonly desktopRuntime?: () => { dispose(): void } | undefined;
 }
 
 export function createMainQuit(ctx: MainQuitContext): {
@@ -90,6 +91,7 @@ export function createMainQuit(ctx: MainQuitContext): {
     ctx.browserDownloads().dispose();
     ctx.macSnapShot().dispose();
     ctx.localPreview().revokeAll();
+    ctx.desktopRuntime?.()?.dispose();
     if (previewClosedForQuit) {
       updater.dispose();
       return;

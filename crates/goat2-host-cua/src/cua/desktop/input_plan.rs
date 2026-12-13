@@ -473,6 +473,7 @@ pub fn validate_return_compact_summary(
 /// Whether the caller explicitly requested foreground delivery for this input.
 pub fn requests_foreground_delivery(args: &Map<String, Value>) -> bool {
     args.get("foreground") == Some(&Value::Bool(true))
+        || args.get("headed") == Some(&Value::Bool(true))
         || args.get("delivery_mode").and_then(Value::as_str) == Some("foreground")
 }
 

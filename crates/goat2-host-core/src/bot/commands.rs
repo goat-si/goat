@@ -214,22 +214,11 @@ pub(crate) async fn apply_bot_model_selection(
     let current = card.engine.provider_instance_id.to_string();
     let wanted = selection.instance_id.to_string();
     let cross_provider = wanted != current;
+    goat2_host_ports::control::settings::validate_provider_enabled_and_allowed_cmd(
+        &host.inner.providers,
+        &wanted,
+    )?;
     if cross_provider {
-        match host.inner.providers.instance(&wanted) {
-            None => {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    format!("No provider instance {wanted}."),
-                ));
-            }
-            Some(instance) if !instance.enabled => {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    format!("provider {wanted} is turned off in settings"),
-                ));
-            }
-            Some(_) => {}
-        }
         if let Some(other) = host
             .inner
             .providers
@@ -728,7 +717,13 @@ pub async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
             for queued in fold.queued_inputs {
                 let input_id = queued.input_id;
                 let _ = crate::core::commands::ask(host, &thread_id, |tx| {
-                    Msg::Queue(QueueEdit::Cancel { input_id }, tx)
+                    Msg::Queue(
+                        QueueEdit::Cancel {
+                            input_id,
+                            expected_queue_revision: None,
+                        },
+                        tx,
+                    )
                 })
                 .await;
             }
@@ -757,7 +752,13 @@ pub async fn archive_bot(host: &Host, bot_id: &BotId) -> CommandReply {
             for queued in fold.queued_inputs {
                 let input_id = queued.input_id;
                 let _ = crate::core::commands::ask(host, tab_id, |tx| {
-                    Msg::Queue(QueueEdit::Cancel { input_id }, tx)
+                    Msg::Queue(
+                        QueueEdit::Cancel {
+                            input_id,
+                            expected_queue_revision: None,
+                        },
+                        tx,
+                    )
                 })
                 .await;
             }
@@ -1370,6 +1371,7 @@ mod tests {
                     req_id: "r-resq-arch".into(),
                     client_request_id: "c-resq-arch".into(),
                     thread_id: thread_id.clone(),
+                    expected_queue_revision: None,
                 },
             ),
             (

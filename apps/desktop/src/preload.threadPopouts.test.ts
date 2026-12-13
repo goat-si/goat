@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { describe, it } from "node:test";
 import { runInNewContext } from "node:vm";
+import { preloadRequire } from "./testing/preloadRequire.ts";
 
 interface ThreadPopoutsBridge {
   open(request: unknown): Promise<unknown>;
@@ -32,11 +33,11 @@ function loadPreload(build: unknown) {
   };
   const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-    require: () => ({
+    require: preloadRequire(() => ({
       ipcRenderer,
       contextBridge: { exposeInMainWorld: (name: string, value: unknown) => (exposed[name] = value) },
       webUtils: {},
-    }),
+    })),
     process,
     Date,
   });

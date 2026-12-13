@@ -1,9 +1,16 @@
 import "./goatBotScreenTestHarness";
-vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
+vi.mock("../../state/entities", () => ({
+  useThreadShell: () => null,
+  useEnvironmentServerConfig: () => null,
+  useQuietThreadShells: () => [],
+}));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({ environments: [], presentationById: new Map() }),
+}));
 vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => undefined }));
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 
-import { BotId, ChannelTaskId, EnvironmentId, ThreadId, type BotProfile } from "@goat2/contracts";
+import { BotId, EnvironmentId, ThreadId, type BotProfile } from "@goat2/contracts";
 import { act } from "react";
 import { Platform } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -16,6 +23,7 @@ import {
   render,
   screenSession,
   setupComposer,
+  triggers,
   typeInto,
   workspaceDetail,
 } from "./goatBotScreenTestHarness";
@@ -29,7 +37,7 @@ const ENV_ID = EnvironmentId.make("env-1");
 const mainBot: BotProfile = {
   botId: BotId.make("main"),
   role: "main",
-  name: "GOAT Bot",
+  name: "GOAT",
   avatar: null,
   purpose: "Coordinator",
   defaultModelSelection: null,
@@ -41,31 +49,33 @@ const mainBot: BotProfile = {
   updatedAt: "2026-12-09T00:00:00Z",
 };
 
-const scoutBot: BotProfile = {
-  botId: BotId.make("scout"),
+const newBot: BotProfile = {
+  botId: BotId.make("new-bot"),
   role: "member",
-  name: "Scout",
-  avatar: null,
+  name: "New-bot",
+  avatar: "cloud",
+  color: "ember",
   purpose: "CI reviews",
   defaultModelSelection: null,
   defaultProjectId: null,
   environmentId: ENV_ID,
-  sessionThreadId: ThreadId.make("thr-scout"),
+  sessionThreadId: ThreadId.make("thr-new-bot"),
   state: "active",
   createdAt: "2026-12-09T00:00:00Z",
   updatedAt: "2026-12-09T00:00:00Z",
 };
 
-const koreanBot: BotProfile = {
-  botId: BotId.make("ko-research"),
+const shuffleBot: BotProfile = {
+  botId: BotId.make("shuffle"),
   role: "member",
-  name: "리서치 봇",
-  avatar: null,
+  name: "셔플",
+  avatar: "squircle",
+  color: "wheat",
   purpose: "문서 요약",
   defaultModelSelection: null,
   defaultProjectId: null,
   environmentId: ENV_ID,
-  sessionThreadId: ThreadId.make("thr-ko"),
+  sessionThreadId: ThreadId.make("thr-shuffle"),
   state: "active",
   createdAt: "2026-12-09T00:00:00Z",
   updatedAt: "2026-12-09T00:00:00Z",
@@ -74,8 +84,10 @@ const koreanBot: BotProfile = {
 beforeEach(() => {
   setupComposer();
   screenSession.rows = [bot];
+  screenSession.environmentId = ENV_ID;
+  screenSession.threadId = ThreadId.make("thr-main");
   screenSession.send.mockClear();
-  workspaceDetail.select.mockClear();
+  triggers.sources = null;
   navigation.canGoBack.mockReset();
   navigation.canGoBack.mockReturnValue(false);
   navigation.goBack.mockClear();
@@ -84,94 +96,121 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  triggers.sources = null;
   Platform.OS = "ios";
 });
 
-it("hides the top @ bot tag bar for single-bot chats and task screens", async () => {
-  const single = await render(<GoatBotScreen visible main={mainBot} rosterBots={[mainBot]} />);
-  expect(single.container.querySelector('[data-testid="goat-bot-tag-bar"]')).toBeNull();
-  await single.unmount();
-
-  screenSession.supportsTaskThreads = true;
-  const taskView = await render(
-    <GoatBotScreen
-      visible
-      main={mainBot}
-      rosterBots={[mainBot, scoutBot]}
-      taskId={ChannelTaskId.make("task-1")}
-    />,
-  );
-  expect(taskView.container.querySelector('[data-testid="goat-bot-tag-bar"]')).toBeNull();
-  await taskView.unmount();
-  screenSession.supportsTaskThreads = false;
-});
-
-it("tags @bot from the top bar, prepends deduplicated @handle on send, clears without losing draft, and switches chats", async () => {
+it("keeps the top area one line with no bot shortcut chip bar and no extra chat switcher row for a single chat", async () => {
+  const closedTabBot: BotProfile = {
+    ...mainBot,
+    chatTabs: [{ threadId: ThreadId.make("thr-closed"), closedAt: "2026-12-12T00:00:00Z" }],
+  };
   const view = await render(
-    <GoatBotScreen visible main={mainBot} rosterBots={[mainBot, scoutBot, koreanBot]} />,
+    <GoatBotScreen visible main={closedTabBot} rosterBots={[closedTabBot, newBot, shuffleBot]} />,
   );
   try {
-    expect(view.container.querySelector('[data-testid="goat-bot-tag-bar"]')).not.toBeNull();
+    // Top bot chip bar is gone even with 3 active bots.
+    expect(view.container.querySelector('[data-testid="goat-bot-tag-bar"]')).toBeNull();
+    // Single open chat renders no extra switcher row below the header.
+    expect(view.container.querySelector('[data-testid="goat-bot-chats"]')).toBeNull();
+    // `+` (New chat) and `↺` (Reopen closed chat) live in the single top header line.
+    expect(view.container.querySelector('[data-testid="goat-bot-chat-new"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-testid="goat-bot-header-reopen"]')).not.toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
 
-    // 1-tap tag @Scout at the top.
+it("addresses the message to a bot picked from @: the box says To 셔플, the text keeps no @, and 셔플's chat opens", async () => {
+  triggers.sources = { skills: [], threads: [], machines: [], providerCommands: [] };
+  workspaceDetail.select.mockClear();
+  const view = await render(
+    <GoatBotScreen visible main={mainBot} rosterBots={[mainBot, newBot, shuffleBot]} />,
+  );
+  try {
+    const input = view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]')!;
     await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[data-testid="goat-bot-tag-chip-scout"]')?.click();
+      input.focus();
     });
-    expect(view.container.querySelector('[data-testid="goat-bot-tagged-pill-scout"]')).not.toBeNull();
+    await typeInto(view.container, "@셔");
+    const tray = view.container.querySelector('[data-testid="goat-bot-suggest-tray"]');
+    expect(tray?.querySelector("[data-avatar]")).not.toBeNull();
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('button[aria-label="Tag bot @셔플"]')?.click();
+    });
 
-    await typeInto(view.container, "check fast CI");
-    await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click();
-    });
-    expect(screenSession.send).toHaveBeenLastCalledWith("@Scout check fast CI", []);
-
-    // Already-present @Scout is not duplicated.
-    await typeInto(view.container, "ask @Scout again");
-    await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click();
-    });
-    expect(screenSession.send).toHaveBeenLastCalledWith("ask @Scout again", []);
-
-    // Tagging a Korean bot prepends @리서치-봇 cleanly.
-    await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[data-testid="goat-bot-tag-chip-ko-research"]')?.click();
-    });
+    // The pick leaves no @handle in the text; the box names the recipient instead.
+    expect(input.value).toBe("");
+    expect(view.container.querySelector('[aria-label="Sending to 셔플"]')?.textContent).toBe("To 셔플");
     await typeInto(view.container, "보고서 정리해줘");
     await act(async () => {
       view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click();
     });
-    expect(screenSession.send).toHaveBeenLastCalledWith("@리서치-봇 보고서 정리해줘", []);
+    expect(screenSession.send).toHaveBeenLastCalledWith("보고서 정리해줘", [], {
+      botId: "shuffle",
+      threadId: "thr-shuffle",
+    });
+    expect(workspaceDetail.select).toHaveBeenLastCalledWith({ name: "GoatBot", params: { botId: "shuffle" } });
+    // Sent: the recipient goes back to the chat's own bot.
+    expect(view.container.querySelector('[aria-label="Sending to 셔플"]')).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
 
-    // Clearing the tag keeps the user's draft text intact.
-    await typeInto(view.container, "keep my draft");
+it("removing the recipient sends to the chat's own bot", async () => {
+  triggers.sources = { skills: [], threads: [], machines: [], providerCommands: [] };
+  workspaceDetail.select.mockClear();
+  const view = await render(
+    <GoatBotScreen visible main={mainBot} rosterBots={[mainBot, newBot, shuffleBot]} />,
+  );
+  try {
     await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[data-testid="goat-bot-tag-clear"]')?.click();
+      view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]')?.focus();
     });
-    expect(view.container.querySelector('[data-testid="goat-bot-tagged-active"]')).toBeNull();
-    const input = view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]');
-    expect(input?.value).toBe("keep my draft");
+    await typeInto(view.container, "@New");
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('button[aria-label="Tag bot @New-bot"]')?.click();
+    });
+    expect(view.container.querySelector('[aria-label="Sending to New-bot"]')).not.toBeNull();
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[aria-label="Stop sending to New-bot"]')?.click();
+    });
+    expect(view.container.querySelector('[aria-label="Sending to New-bot"]')).toBeNull();
+    await typeInto(view.container, "hi");
+    await act(async () => {
+      view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click();
+    });
+    expect(screenSession.send).toHaveBeenLastCalledWith("hi", []);
+    expect(workspaceDetail.select).not.toHaveBeenCalled();
+  } finally {
+    await view.unmount();
+  }
+});
 
-    // Tag Scout again and tap Open to jump directly into Scout's chat.
+it("a hand-typed @handle reaches that bot, and one no active bot answers to is refused in the box", async () => {
+  triggers.sources = { skills: [], threads: [], machines: [], providerCommands: [] };
+  const view = await render(
+    <GoatBotScreen visible main={mainBot} rosterBots={[mainBot, newBot, shuffleBot]} />,
+  );
+  try {
+    await typeInto(view.container, "@셔플 요약해줘");
     await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[data-testid="goat-bot-tag-chip-scout"]')?.click();
+      view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click();
     });
-    await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[data-testid="goat-bot-tag-open-scout"]')?.click();
-    });
-    expect(workspaceDetail.select).toHaveBeenCalledWith({
-      name: "GoatBot",
-      params: { botId: "scout" },
+    expect(screenSession.send).toHaveBeenLastCalledWith("요약해줘", [], {
+      botId: "shuffle",
+      threadId: "thr-shuffle",
     });
 
-    // Switching member bot resets any active top tag cleanly without stale tags or cross-component render updates.
+    screenSession.send.mockClear();
+    await typeInto(view.container, "@ghost hi");
     await act(async () => {
-      view.container.querySelector<HTMLButtonElement>('[data-testid="goat-bot-tag-chip-scout"]')?.click();
+      view.container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.click();
     });
-    expect(view.container.querySelector('[data-testid="goat-bot-tagged-pill-scout"]')).not.toBeNull();
-    await view.rerender(
-      <GoatBotScreen visible main={mainBot} member={scoutBot} rosterBots={[mainBot, scoutBot, koreanBot]} />,
-    );
-    expect(view.container.querySelector('[data-testid="goat-bot-tagged-active"]')).toBeNull();
+    // Never delivered to the current bot: nothing is sent and the box says why.
+    expect(screenSession.send).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain("No active bot is named @ghost. Pick one from the @ list.");
   } finally {
     await view.unmount();
   }
@@ -179,7 +218,7 @@ it("tags @bot from the top bar, prepends deduplicated @handle on send, clears wi
 
 it("isolates composer keystrokes from GoatBotScreen feed re-renders and tunes LegendList virtualization", async () => {
   const view = await render(
-    <GoatBotScreen visible main={mainBot} rosterBots={[mainBot, scoutBot]} />,
+    <GoatBotScreen visible main={mainBot} rosterBots={[mainBot, newBot]} />,
   );
   try {
     expect(list.props?.estimatedItemSize).toBe(140);
@@ -210,12 +249,13 @@ it("dismisses GoatBotSuggestTray on Android hardware Back before popping the scr
     <GoatBotSuggestTray
       items={[
         {
-          id: "bot:scout",
+          id: "bot:new-bot",
           kind: "bot",
-          botId: "scout",
-          label: "@Scout",
+          botId: "new-bot",
+          bot: { botId: "new-bot", name: "New-bot", role: "member", avatar: "cloud", color: "ember" },
+          label: "@New-bot",
           description: "CI reviews",
-          insert: "@Scout",
+          insert: "@New-bot",
         },
       ]}
       onSelect={onSelect}
@@ -233,22 +273,31 @@ it("dismisses GoatBotSuggestTray on Android hardware Back before popping the scr
   expect(backHandlers.size).toBe(0);
 });
 
-it("renders an Android 48dp Back button beside MobileBotHomeChip when onBack is provided", async () => {
+it("renders Android 48dp Back and New chat (+) buttons on one line in MobileBotHomeChip", async () => {
   Platform.OS = "android";
   const onBack = vi.fn();
   const onOpen = vi.fn();
+  const onNewChat = vi.fn();
   const view = await render(
-    <MobileBotHomeChip botName="GOAT Bot" onOpen={onOpen} onBack={onBack} />,
+    <MobileBotHomeChip botName="GOAT" onOpen={onOpen} onBack={onBack} onNewChat={onNewChat} />,
   );
   try {
     const backButton = view.container.querySelector<HTMLButtonElement>(
       '[data-testid="goat-bot-android-back"]',
     );
+    const newChatButton = view.container.querySelector<HTMLButtonElement>(
+      '[data-testid="goat-bot-chat-new"]',
+    );
     expect(backButton).not.toBeNull();
     expect(backButton?.getAttribute("data-class")).toContain("min-h-[48px]");
     expect(backButton?.getAttribute("data-class")).toContain("min-w-[48px]");
+    expect(newChatButton).not.toBeNull();
+    expect(newChatButton?.getAttribute("data-class")).toContain("min-h-[48px]");
+    expect(newChatButton?.getAttribute("data-class")).toContain("min-w-[48px]");
     await act(async () => backButton?.click());
+    await act(async () => newChatButton?.click());
     expect(onBack).toHaveBeenCalledTimes(1);
+    expect(onNewChat).toHaveBeenCalledTimes(1);
   } finally {
     await view.unmount();
   }

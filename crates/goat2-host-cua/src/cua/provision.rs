@@ -37,9 +37,8 @@ use super::pin;
 pub const AUTO_INSTALL_ENV: &str = "GOAT2_CUA_AUTO_INSTALL";
 
 /// Release download base URL for pinned `goat-cu` archives (strictly HTTPS): the public binary
-/// mirror [pin::RELEASES_REPO], since the source repository is private.
-pub const RELEASE_DOWNLOAD_BASE_URL: &str =
-    "https://github.com/goat-si/goat-cu-releases/releases/download";
+/// release repository [pin::RELEASES_REPO], since the source repository is private.
+pub const RELEASE_DOWNLOAD_BASE_URL: &str = "https://github.com/goat-si/goat-cu/releases/download";
 
 /// Maximum wall-clock time allowed for downloading a pinned driver archive.
 pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);

@@ -1,0 +1,268 @@
+//! A person's bot-chat message addressed to another bot (`bot` composer record, core/commands/bot_target.rs):
+//! routed to that bot's session thread, kept in the chat for its own bot, refused visibly for an unknown or archived bot.
+
+use goat2_contracts::{
+    BotFace, BotId, BotRole, ClientFrame, CommandError, CommandValue, ComposerContextRecord,
+    InputMode, InputSource, LogEvent, ThreadId, ThreadKind,
+};
+
+use crate::api::WsHost;
+use crate::core::Host;
+use crate::core::test_hosts::{make_host_with, selection};
+use crate::engine::fake::FakeScript;
+
+async fn setup() -> (Host, tempfile::TempDir) {
+    let (host, dir, _fake) = make_host_with(
+        |_| {},
+        FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        },
+    )
+    .await;
+    (host, dir)
+}
+
+fn member(host: &Host, name: &str) -> (BotId, ThreadId) {
+    let face = BotFace {
+        shape: "circle".into(),
+        color: "blue".into(),
+        goat: false,
+        image_url: None,
+        image_crop: None,
+    };
+    let bot = crate::bot::registry::create_bot(
+        host,
+        name.into(),
+        "test".into(),
+        face,
+        selection(),
+        BotRole::Member,
+    )
+    .unwrap();
+    (bot.bot_id, bot.session_thread_id)
+}
+
+fn to_bot(bot: &BotId) -> ComposerContextRecord {
+    ComposerContextRecord::Bot {
+        mention_id: "bot-target".into(),
+        bot_id: bot.as_str().into(),
+        name: None,
+    }
+}
+
+async fn send(
+    host: &Host,
+    thread: &ThreadId,
+    key: &str,
+    records: Option<Vec<ComposerContextRecord>>,
+) -> Result<CommandValue, CommandError> {
+    host.command(ClientFrame::SendInput {
+        machine: None,
+        context_records: records,
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        thread_id: thread.clone(),
+        text: format!("hello from {key}"),
+        mode: InputMode::Followup,
+        attachments: None,
+        workspace_strategy: None,
+        model_override: None,
+    })
+    .await
+}
+
+/// The person's inputs logged on `thread`: (client request id, records).
+fn inputs(host: &Host, thread: &ThreadId) -> Vec<(String, Vec<ComposerContextRecord>)> {
+    host.inner
+        .store
+        .read_after(thread, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::InputAccepted(input) if input.from == InputSource::User => Some((
+                input.client_request_id.clone(),
+                input.context_records.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_message_addressed_to_another_bot_lands_in_that_bots_chat_as_the_persons_input() {
+    let (host, _dir) = setup().await;
+    let (_writer, writer_chat) = member(&host, "Writer");
+    let (shuffle, shuffle_chat) = member(&host, "셔플");
+
+    let routed = send(&host, &writer_chat, "routed", Some(vec![to_bot(&shuffle)]))
+        .await
+        .expect("routed send");
+    assert_eq!(routed.thread_id.as_ref(), Some(&shuffle_chat));
+    assert!(routed.input_id.is_some());
+    // The record is consumed: the target logs the person's message without it; the source chat logs nothing.
+    assert_eq!(
+        inputs(&host, &shuffle_chat),
+        vec![("routed".into(), vec![])]
+    );
+    assert!(inputs(&host, &writer_chat).is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn without_a_target_or_with_the_chats_own_bot_the_message_stays_in_the_chat() {
+    let (host, _dir) = setup().await;
+    let (writer, writer_chat) = member(&host, "Writer");
+    let (_shuffle, shuffle_chat) = member(&host, "셔플");
+
+    let plain = send(&host, &writer_chat, "plain", None).await.unwrap();
+    assert_eq!(plain.thread_id.as_ref(), Some(&writer_chat));
+    let own = send(&host, &writer_chat, "own", Some(vec![to_bot(&writer)]))
+        .await
+        .unwrap();
+    assert_eq!(own.thread_id.as_ref(), Some(&writer_chat));
+    let logged = inputs(&host, &writer_chat);
+    assert_eq!(logged.len(), 2);
+    assert!(logged.iter().all(|(_, records)| records.is_empty()));
+    assert!(inputs(&host, &shuffle_chat).is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unknown_or_archived_bot_is_refused_visibly_and_nothing_is_written() {
+    let (host, _dir) = setup().await;
+    let (_writer, writer_chat) = member(&host, "Writer");
+    let (old, old_chat) = member(&host, "Old bot");
+    crate::bot::registry::update_bot(&host, &old, |b| {
+        b.archived_at = Some("2026-12-13T00:00:00Z".into());
+    })
+    .unwrap();
+
+    let ghost = send(
+        &host,
+        &writer_chat,
+        "ghost",
+        Some(vec![to_bot(&BotId::new("ghost"))]),
+    )
+    .await
+    .expect_err("an unknown bot is refused");
+    assert_eq!(ghost.reason, "bot_target_unavailable");
+    assert!(
+        ghost
+            .message
+            .starts_with("Bot \"ghost\" is not available. Reachable bots: "),
+        "{}",
+        ghost.message
+    );
+    assert!(ghost.message.contains("Writer"), "{}", ghost.message);
+
+    let archived = send(&host, &writer_chat, "archived", Some(vec![to_bot(&old)]))
+        .await
+        .expect_err("an archived bot is refused");
+    assert_eq!(archived.reason, "bot_target_unavailable");
+    assert!(
+        archived
+            .message
+            .starts_with("Bot \"Old bot\" is not available."),
+        "{}",
+        archived.message
+    );
+    assert!(
+        !archived.message.contains("Reachable bots: Old bot"),
+        "{}",
+        archived.message
+    );
+
+    assert!(
+        inputs(&host, &writer_chat).is_empty(),
+        "never falls back to the current bot"
+    );
+    assert!(inputs(&host, &old_chat).is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_bot_target_outside_a_persons_bot_chat_send_is_refused() {
+    let (host, _dir) = setup().await;
+    let (shuffle, shuffle_chat) = member(&host, "셔플");
+    let (_writer, writer_chat) = member(&host, "Writer");
+
+    // Two bots in one message.
+    let two = send(
+        &host,
+        &writer_chat,
+        "two",
+        Some(vec![
+            to_bot(&shuffle),
+            ComposerContextRecord::Bot {
+                mention_id: "bot-2".into(),
+                bot_id: "goat".into(),
+                name: None,
+            },
+        ]),
+    )
+    .await
+    .expect_err("one bot per message");
+    assert!(two.message.contains("one bot"), "{}", two.message);
+
+    // A coding thread is no bot chat.
+    let coding = host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: "start-plain".into(),
+            kind: ThreadKind::User,
+            title: Some("coding".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(selection()),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: None,
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let from_coding = send(&host, &coding, "coding", Some(vec![to_bot(&shuffle)]))
+        .await
+        .expect_err("only a bot chat addresses a bot");
+    assert_eq!(from_coding.reason, "invalid_request");
+
+    // start_thread never takes one.
+    let start = host
+        .command(ClientFrame::StartThread {
+            context_records: Some(vec![to_bot(&shuffle)]),
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "r".into(),
+            client_request_id: "start-bot".into(),
+            kind: ThreadKind::User,
+            title: Some("addressed".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(selection()),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("hi".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .expect_err("start_thread refuses a bot record");
+    assert_eq!(start.reason, "invalid_request");
+
+    assert!(inputs(&host, &writer_chat).is_empty());
+    assert!(inputs(&host, &shuffle_chat).is_empty());
+    host.shutdown().await;
+}

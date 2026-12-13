@@ -1615,6 +1615,7 @@ async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
             req_id: "r".into(),
             client_request_id: "resume-1".into(),
             thread_id: bot.clone(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap();
@@ -1956,6 +1957,7 @@ async fn queue_edit_cancel_reorder_and_promote() {
         thread_id: id.clone(),
         input_id: a.clone(),
         text: "a2".into(),
+        expected_queue_revision: None,
     })
     .await
     .unwrap();
@@ -1965,6 +1967,7 @@ async fn queue_edit_cancel_reorder_and_promote() {
         client_request_id: "e2".into(),
         thread_id: id.clone(),
         input_id: b.clone(),
+        expected_queue_revision: None,
     })
     .await
     .unwrap();
@@ -1974,6 +1977,7 @@ async fn queue_edit_cancel_reorder_and_promote() {
         client_request_id: "e3".into(),
         thread_id: id.clone(),
         input_ids: vec![c.clone(), a.clone()],
+        expected_queue_revision: None,
     })
     .await
     .unwrap();
@@ -1993,6 +1997,7 @@ async fn queue_edit_cancel_reorder_and_promote() {
         client_request_id: "e4".into(),
         thread_id: id.clone(),
         input_id: b.clone(),
+        expected_queue_revision: None,
     })
     .await
     .unwrap_err();
@@ -7844,6 +7849,7 @@ async fn a_queued_continuation_cannot_be_steered_or_edited_and_a_cancel_drops_it
             thread_id: id.clone(),
             input_id: input_id.clone(),
             text: "changed".into(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap_err();
@@ -7859,6 +7865,7 @@ async fn a_queued_continuation_cannot_be_steered_or_edited_and_a_cancel_drops_it
             client_request_id: "cq-3".into(),
             thread_id: id.clone(),
             input_id,
+            expected_queue_revision: None,
         })
         .await
         .unwrap();
@@ -8368,6 +8375,7 @@ async fn a_start_that_fails_after_its_only_input_was_cancelled_writes_no_run() {
             client_request_id: "cancelled-start-cq".into(),
             thread_id: id.clone(),
             input_id,
+            expected_queue_revision: None,
         })
         .await
         .unwrap();
@@ -11432,6 +11440,7 @@ async fn a_person_stop_marks_the_run_and_a_parent_stop_does_not() {
             req_id: "r".into(),
             client_request_id: "sb-resume".into(),
             thread_id: bot.clone(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap();
@@ -11930,6 +11939,7 @@ async fn stop_held_queue_persists_across_restart_until_resumed_or_emptied() {
             req_id: "r".into(),
             client_request_id: "held-resume".into(),
             thread_id: id.clone(),
+            expected_queue_revision: None,
         })
         .await
         .unwrap();

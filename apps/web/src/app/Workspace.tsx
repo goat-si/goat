@@ -5,7 +5,8 @@ import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { openPaletteProject } from "../surfaces.shell.ts";
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { mergeProps } from "@base-ui/react/merge-props";
 import { useShallow } from "zustand/react/shallow";
 import * as P from "../paper/parts.tsx";
 import { useArtifactsFeed } from "../artifacts/api.ts";
@@ -70,21 +71,28 @@ import { CodeJoinDock } from "../onboarding/CodeJoinDock.tsx";
 import { AccountJoinDock } from "../onboarding/AccountJoinDock.tsx";
 import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
-import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected } from "./workspaceParts.tsx";
+import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
 import { BotChatRoute, SplitThreadPaneRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
+import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
+import {
+  ArtifactsMode,
+  FleetMode,
+  InboxMode,
+  NewBotDialog,
+  PullsMode,
+  RoutinesMode,
+  SettingsRouteContent,
+  UsageMode,
+  prewarmBotSidebarTarget,
+  prewarmRailDestination,
+  type WorkspaceRailPrewarmId,
+} from "./workspacePrewarm.ts";
 
-const SettingsRouteContent = lazy(() => import("../settings/SettingsRouteContent.tsx").then((m) => ({ default: m.SettingsRouteContent })));
-
-const FleetMode = lazy(() => import("../fleet/FleetMode.tsx").then((m) => ({ default: m.FleetMode })));
-const InboxMode = lazy(() => import("../inbox/InboxMode.tsx").then((m) => ({ default: m.InboxMode })));
-const PullsMode = lazy(() => import("../pulls/PullsMode.tsx").then((m) => ({ default: m.PullsMode })));
-const UsageMode = lazy(() => import("../usage/UsageMode.tsx").then((m) => ({ default: m.UsageMode })));
-const NewBotDialog = lazy(() => import("../bot-home/NewBot.tsx").then((m) => ({ default: m.NewBotDialog })));
-const RoutinesMode = lazy(() => import("../settings/routines/RoutinesMode.tsx").then((m) => ({ default: m.RoutinesMode })));
-const ArtifactsMode = lazy(() => import("../artifacts/ArtifactsMode.tsx").then((m) => ({ default: m.ArtifactsMode })));
+const withPrewarm = (trigger: P.El, extra: unknown, more?: P.El): P.El =>
+  mergeProps<"div">(trigger, extra as P.El, more) as P.El;
 // Feature slots (P15-10): the bot inspector and Media Studio are features (src/slot-features/), each its own chunk.
 const BOT_PANEL_SLOT = { panel: "bot" };
 const MEDIA_STAGE_SLOT = { mode: "media" };
@@ -347,6 +355,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const artifactsFeed = useArtifactsFeed(client);
   // Unknown until host_status answers: kept off the rail so it never flashes in on a host without artifacts.
   const artifactsAvailable = artifactsFeed.known && artifactsFeed.available;
+  const railPrewarm = usePerceivedPerfPrewarmList<WorkspaceRailPrewarmId>("rail-destination", prewarmRailDestination);
   const railDestinationMeta = useRailDestinationMeta({ artifactsAvailable, inbox, locale, setUi, ui });
   const explicitlyHiddenScheduled = ui.railPrefs?.hidden?.includes("scheduled") ?? false;
   const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
@@ -381,9 +390,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const rail = (
     <P.Rail
       main={main ? <RailDestinationTooltip label={main.name} slot={railSlot(0, main.name)}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
-        button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), trigger)} />}</RailDestinationTooltip> : null}
+        button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), withPrewarm(trigger, railPrewarm.propsFor("bots", ui.mode !== "bots")))} />}</RailDestinationTooltip> : null}
       extra={railExtra}
-      home={<RailDestinationTooltip label={webT("nav.threads")} slot={railSlot(railThreadsSlot, webT("nav.threads"))}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={{ ...trigger, "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) }} />}</RailDestinationTooltip>}
+      home={<RailDestinationTooltip label={webT("nav.threads")} slot={railSlot(railThreadsSlot, webT("nav.threads"))}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={withPrewarm(trigger, railPrewarm.propsFor("threads", ui.mode !== "threads"), { "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) })} />}</RailDestinationTooltip>}
       more={<div ref={railMoreRef} style={{ position: "relative" }}>
         <RailDestinationTooltip label={webT("nav.moreCustomizeRail")}>{(trigger) => <P.RailMore button={railTrigger(btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch }), trigger)} />}</RailDestinationTooltip>
         {railSearch && (
@@ -410,6 +419,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       </div>}
       nav={
         <div
+          {...railPrewarm.containerProps}
           data-rail-nav-scroll=""
           style={{
             alignItems: "center",
@@ -428,7 +438,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         >
           {resolvedRailDestinations.filter((item) => item.shown).map((item, i) => (
             <div key={item.id} data-rail-dest={item.id} style={{ display: "contents" }}>
-              <RailDestinationTooltip label={railDestinationMeta[item.id].tooltip ?? railDestinationMeta[item.id].label} slot={railSlot(railThreadsSlot + 1 + i, railDestinationMeta[item.id].label)}>{(trigger) => railDestinationMeta[item.id].renderRailItem(trigger)}</RailDestinationTooltip>
+              <RailDestinationTooltip label={railDestinationMeta[item.id].tooltip ?? railDestinationMeta[item.id].label} slot={railSlot(railThreadsSlot + 1 + i, railDestinationMeta[item.id].label)}>{(trigger) => railDestinationMeta[item.id].renderRailItem(withPrewarm(trigger, railPrewarm.propsFor(item.id)))}</RailDestinationTooltip>
             </div>
           ))}
         </div>
@@ -525,6 +535,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
             if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
           }}
           onOpenPalette={() => openPalette()}
+          onPrewarm={(target) => prewarmBotSidebarTarget(client, target)}
           onSelectBot={() => {
             if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
           }}
@@ -897,6 +908,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           <HostedTempSessionCountdown expiresAtMs={hostedTempSessionExpiresAt} fallbackNowMs={FAKE_TEMP_SESSION_NOW_MS} />
         ) : null}
         {hostedSnap.active && hostedSnap.gate === "ready" ? <HostedPrimaryHubOfflineBanner /> : null}
+        {ui.mode !== "threads" && !(ui.mode === "bots" && bot !== null) ? <WorkspaceStatusBannerFallback /> : null}
         <div style={hostedSnap.active ? { flex: 1, minHeight: 0, position: "relative" } : { display: "contents" }}>
           {ui.mode === "settings"
             ? <RootErrorBoundary key="settings" route={recoveryRoute}>{screen}<ConfirmUpdateWorkspace onOpenAboutUpdates={() => { setSettingsHash("#app-updates"); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_ABOUT_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} /></RootErrorBoundary>

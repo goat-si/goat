@@ -52,18 +52,20 @@ async function startHost() {
     stdio: ["pipe", "pipe", "pipe"],
     env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", USER: process.env.USER ?? "", LANG: process.env.LANG ?? "", GOAT2_ENGINE: "fake", GOAT2_SHELL_PROBE: "0" },
   }));
-  let stdout = "";
-  let stderr = "";
-  child.stderr.on("data", chunk => { stderr += chunk.toString(); });
+  const stdoutChunks = [];
+  const stderrChunks = [];
+  child.stderr.on("data", chunk => { stderrChunks.push(chunk.toString()); });
   const ready = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("host ready timeout: " + stderr.slice(-1000))), 90000);
+    let settled = false;
+    const timer = setTimeout(() => { settled = true; reject(new Error("host ready timeout: " + stderrChunks.join("").slice(-1000))); }, 90000);
     child.stdout.on("data", chunk => {
-      stdout += chunk.toString();
-      const line = stdout.split("\n").find(value => value.trim().startsWith("{"));
+      if (settled) return;
+      stdoutChunks.push(chunk.toString());
+      const line = stdoutChunks.join("").split("\n").find(value => value.trim().startsWith("{"));
       if (!line) return;
-      try { const parsed = JSON.parse(line); clearTimeout(timer); resolve(parsed); } catch {}
+      try { const parsed = JSON.parse(line); settled = true; clearTimeout(timer); resolve(parsed); } catch {}
     });
-    child.once("exit", code => { clearTimeout(timer); reject(new Error("host exited before ready: " + code + " " + stderr.slice(-1000))); });
+    child.once("exit", code => { if (settled) return; settled = true; clearTimeout(timer); reject(new Error("host exited before ready: " + code + " " + stderrChunks.join("").slice(-1000))); });
   });
   const value = await ready;
   const record = JSON.parse(await fs.readFile(path.join(dataDir, "host.json"), "utf8"));

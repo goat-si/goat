@@ -23,6 +23,7 @@ test-support = []
 goat2-contracts.workspace = true
 # The process-wide spawn lock (spawn_guard): the overlay socketpair and the helper spawns take it.
 goat2-engine-api.workspace = true
+image.workspace = true
 goat2-host-api.workspace = true
 # The @ picker listing (cua/desktop_apps.rs) mints app icon URLs through the asset service.
 goat2-host-assets.workspace = true

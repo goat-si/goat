@@ -22,6 +22,9 @@ new_sqlite_classes = ["HostHub"]
 [triggers]
 crons = ["*/2 * * * *"]
 
+[observability]
+enabled = true
+
 [vars]
 BRIDGE_PUBLIC_ORIGIN = "https://channels.trygoat.ai"
 ENTITLEMENT_ISSUER = "https://auth.trygoat.ai"

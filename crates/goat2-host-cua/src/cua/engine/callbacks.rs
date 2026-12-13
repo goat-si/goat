@@ -154,8 +154,14 @@ impl CuaAppEngine {
                 let cleanup = stop_handle.clone();
                 if let Ok(rt) = tokio::runtime::Handle::try_current() {
                     rt.spawn(async move {
+                        crate::cua::helper::HelperServiceManager::global()
+                            .abort_all_recordings(&normalized)
+                            .await;
                         let halted = {
                             let mut locked = cleanup.inner.lock().await;
+                            let _ = locked.active_recordings.take_active();
+                            locked.snapshot_deltas.clear();
+                            locked.ephemeral_frames.purge_all();
                             cleanup
                                 .finish_cleanup_locked(&mut locked, inflight_threads)
                                 .await
@@ -459,6 +465,7 @@ impl CuaAppEngine {
         self.session_locked
             .store(locked, std::sync::atomic::Ordering::SeqCst);
         if locked {
+            self.abort_active_recordings("screen_locked").await;
             self.live_control_state.revoke_all();
             {
                 let mut bridge = self

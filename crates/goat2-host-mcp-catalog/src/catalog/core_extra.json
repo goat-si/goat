@@ -292,5 +292,81 @@
       "idempotentHint": true,
       "openWorldHint": false
     }
+  },
+  {
+    "path": "thread.side_chat.create",
+    "name": "goat_thread_side_chat_create",
+    "summary": "Create a side chat beside a main thread",
+    "description": "Create a side chat attached to a main thread (inheriting its workspace, model, and capability ceiling) with an optional initial prompt.",
+    "effect": "write",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "title": { "type": "string" },
+        "prompt": { "type": "string" },
+        "clientRequestId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Open a side chat beside the current thread",
+        "args": {
+          "prompt": "Summarize the latest test failure.",
+          "clientRequestId": "side-chat-1"
+        }
+      }
+    ],
+    "guide": "Create a side chat attached to your own thread or an owned main thread (side chats cannot nest inside another side chat). Omit title to assign the next sequential Side N label. Reuse clientRequestId for idempotent retries.",
+    "annotations": {
+      "title": "Create a side chat",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "thread.pre_compact_fork",
+    "name": "goat_thread_pre_compact_fork",
+    "summary": "Fork a thread at 65% context usage with a 9-section checkpoint summary",
+    "description": "Create a clean forked thread seeded with a redacted 9-section structured checkpoint summary once context usage reaches 65% (or when force is true).",
+    "effect": "write",
+    "capability": "threads.launch",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string" },
+        "force": { "type": "boolean" },
+        "title": { "type": "string" },
+        "clientRequestId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Fork the current thread with a 9-section checkpoint summary",
+        "args": {
+          "force": true,
+          "clientRequestId": "pre-compact-fork-1"
+        }
+      }
+    ],
+    "guide": "When a thread's context usage is at or above 65% (or force: true), fork into a fresh thread with no bloated native session and seed a redacted 9-section structured checkpoint summary handoff.",
+    "annotations": {
+      "title": "Fork with 9-section checkpoint summary",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
   }
 ]

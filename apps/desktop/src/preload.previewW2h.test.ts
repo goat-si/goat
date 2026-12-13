@@ -6,6 +6,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { describe, it } from "node:test";
 import { runInNewContext } from "node:vm";
 import type { DesktopPreviewBridge, DesktopPreviewDownloadRecord } from "./preview/previewContracts.ts";
+import { preloadRequire } from "./testing/preloadRequire.ts";
 
 function loadPreload(build: { commit: string; branch: string; builtAt: string | null; dirty: boolean } | null) {
   const listeners = new Map<string, (event: unknown, payload: unknown) => void>();
@@ -29,7 +30,7 @@ function loadPreload(build: { commit: string; branch: string; builtAt: string | 
 
   const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
-    require: () => ({
+    require: preloadRequire(() => ({
       ipcRenderer,
       contextBridge: {
         exposeInMainWorld: (name: string, value: unknown) => {
@@ -38,7 +39,7 @@ function loadPreload(build: { commit: string; branch: string; builtAt: string | 
       },
       webFrame: { getZoomFactor: () => 1 },
       webUtils: {},
-    }),
+    })),
     process,
     Date,
   });

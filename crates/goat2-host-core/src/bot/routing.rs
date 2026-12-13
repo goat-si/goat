@@ -372,43 +372,45 @@ pub fn escalate(
 /// When the wake already reached the parent's log (the stop came between the wake and the route
 /// file), the route is rebuilt around that wake and nothing is sent twice.
 pub fn reconcile(host: &Host) {
-    let host = host.clone();
-    tokio::spawn(async move {
-        let h = host.clone();
-        let unrouted = tokio::task::spawn_blocking(move || unrouted(&h))
-            .await
-            .unwrap_or_default();
-        let mut adopted = false;
-        for (child, request, sent) in unrouted {
-            match sent {
-                Some((parent, wake)) => {
-                    let id = super::decisions::item_id(&child, &request);
-                    adopted |= with(&host, |routes| {
-                        if routes.contains_key(&id) {
-                            return false;
-                        }
-                        let wake = Some(wake);
-                        let escalation = None;
-                        routes.insert(
-                            id,
-                            Route {
-                                parent,
-                                wake,
-                                escalation,
-                            },
-                        );
-                        true
-                    });
+    host.track(&{
+        let host = host.clone();
+        tokio::spawn(async move {
+            let h = host.clone();
+            let unrouted = tokio::task::spawn_blocking(move || unrouted(&h))
+                .await
+                .unwrap_or_default();
+            let mut adopted = false;
+            for (child, request, sent) in unrouted {
+                match sent {
+                    Some((parent, wake)) => {
+                        let id = super::decisions::item_id(&child, &request);
+                        adopted |= with(&host, |routes| {
+                            if routes.contains_key(&id) {
+                                return false;
+                            }
+                            let wake = Some(wake);
+                            let escalation = None;
+                            routes.insert(
+                                id,
+                                Route {
+                                    parent,
+                                    wake,
+                                    escalation,
+                                },
+                            );
+                            true
+                        });
+                    }
+                    None => opened(host.clone(), child, request).await,
                 }
-                None => opened(host.clone(), child, request).await,
             }
-        }
-        if adopted {
-            if let Err(err) = save(&host) {
-                tracing::warn!(%err, "decision routes not written");
+            if adopted {
+                if let Err(err) = save(&host) {
+                    tracing::warn!(%err, "decision routes not written");
+                }
+                changed(&host);
             }
-            changed(&host);
-        }
+        })
     });
 }
 

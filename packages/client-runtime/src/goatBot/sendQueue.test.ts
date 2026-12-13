@@ -47,6 +47,16 @@ describe("createGoatBotSendQueue", () => {
     expect(queue.pendingInputs().map((entry) => entry.state)).toEqual(["sending", "sending"]);
   });
 
+  it("sends a message addressed to another bot from this chat and shows it pending in that bot's chat", () => {
+    const { queue, calls } = setup();
+    const routeTo = { botId: "shuffle", threadId: "t-shuffle" };
+    queue.submit("to shuffle", bot, [], undefined, undefined, routeTo);
+    expect(calls).toEqual([expect.objectContaining({ text: "to shuffle", bot, routeTo })]);
+    expect(queue.pendingInputs()).toEqual([expect.objectContaining({ text: "to shuffle", threadId: "t-shuffle" })]);
+    // A routed message is never a task's answer.
+    expect(() => queue.submit("x", bot, [], ChannelTaskId.make("task"), undefined, routeTo)).toThrow();
+  });
+
   it("treats the same thread in different environments as separate conversations", () => {
     const { queue, calls } = setup();
     queue.submit("A1", bot);
@@ -375,4 +385,63 @@ it("fails only the messages for a bot that cannot take them; others still send (
       ["to main", "accepted", "bot"],
     ],
   );
+});
+
+it("records deliverableProblem as a permanent rejectionReason and refuses retry (#5823)", async () => {
+  let attempts = 0;
+  const failed = deferred<void>();
+  const queue = createGoatBotSendQueue({
+    send: async () => {
+      attempts += 1;
+      throw {
+        _tag: "ChannelGatewayError",
+        reason: "delivery_failed",
+        deliveryOutcome: "not_sent",
+        deliverableProblem: "message is larger than 64 KB",
+      };
+    },
+    canDispatch: () => true,
+    onChange: () => {
+      if (queue.pendingInputs()[0]?.state === "failed") failed.resolve();
+    },
+    makeKey: () => "too-large",
+  });
+  queue.submit("x".repeat(70_000), bot);
+  await failed.promise;
+  expect(queue.pendingInputs()[0]).toMatchObject({
+    state: "failed",
+    rejectionReason: "message is larger than 64 KB",
+  });
+  queue.retry("too-large");
+  expect(attempts).toBe(1);
+  expect(queue.pendingInputs()[0]?.state).toBe("failed");
+});
+
+it("keeps unknown-outcome delivery_failed retryable when no deliverableProblem is present (#5823)", async () => {
+  let attempts = 0;
+  const failed = deferred<void>();
+  const queue = createGoatBotSendQueue({
+    send: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw {
+          _tag: "ChannelGatewayError",
+          reason: "delivery_failed",
+          deliveryOutcome: "unknown",
+        };
+      }
+      return { requestKey: "in-retry-ok" };
+    },
+    canDispatch: () => true,
+    onChange: () => {
+      if (queue.pendingInputs()[0]?.state === "failed") failed.resolve();
+    },
+    makeKey: () => "unknown-key",
+  });
+  queue.submit("hello", bot);
+  await failed.promise;
+  expect(queue.pendingInputs()[0]?.rejectionReason).toBeUndefined();
+  queue.retry("unknown-key");
+  await vi.waitFor(() => expect(queue.pendingInputs()[0]?.state).toBe("accepted"));
+  expect(attempts).toBe(2);
 });

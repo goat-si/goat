@@ -1,45 +1,7 @@
-//! Held queues on disk and [Host::start_queued_input]; moved out of `core/mod.rs` unchanged (R3-SPLIT-HOST-CORE-MCP-MOD).
+//! [Host::start_queued_input]; held-queue & monotonic revision persistence live in
+//! `goat2_host_ports::core::queue_revision`.
 
 use super::*;
-
-const HELD_QUEUES_FILE: &str = "held-queues.json";
-
-pub(super) fn load_held_queues(data_dir: &std::path::Path) -> HashSet<ThreadId> {
-    let path = data_dir.join(HELD_QUEUES_FILE);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return HashSet::new();
-    };
-    serde_json::from_slice::<Vec<ThreadId>>(&bytes)
-        .unwrap_or_default()
-        .into_iter()
-        .collect()
-}
-
-pub(super) fn save_held_queues(
-    data_dir: &std::path::Path,
-    held: &HashSet<ThreadId>,
-) -> std::io::Result<()> {
-    let target = data_dir.join(HELD_QUEUES_FILE);
-    if held.is_empty() {
-        return match std::fs::remove_file(&target) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err),
-        };
-    }
-    if !data_dir.exists() {
-        return Ok(());
-    }
-    let mut sorted: Vec<&str> = held.iter().map(ThreadId::as_str).collect();
-    sorted.sort_unstable();
-    let bytes = serde_json::to_vec(&sorted).map_err(std::io::Error::other)?;
-    let tmp = target.with_extension(format!("{}.tmp", crate::util::new_id("h")));
-    std::fs::write(&tmp, bytes)
-        .and_then(|()| std::fs::rename(&tmp, &target))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
-}
 
 /// [Host::start_queued_input]'s answer: the start was accepted (acceptance is not execution).
 #[derive(Debug, Clone, PartialEq, Eq)]

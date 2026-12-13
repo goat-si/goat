@@ -679,3 +679,165 @@ async fn an_older_agent_forks_whole_sessions_only() {
     );
     assert!(forks(&log).is_empty());
 }
+
+#[tokio::test]
+async fn corrupted_thinking_signature_retires_session_and_opens_fresh_session_on_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let fail_script = write_script(
+        dir.path(),
+        &[json!({
+            "error": {
+                "code": -32603,
+                "message": "Invalid thought signature in conversation history (thinking signature mismatch)"
+            }
+        })],
+    );
+    let factory = factory(Antigravity::default());
+    let target1 = target(
+        &log,
+        &[
+            ("GOAT_ACP_SESSION_ID", SESSION_ID),
+            ("GOAT_ACP_SCRIPT", fail_script.to_str().unwrap()),
+        ],
+    );
+    let mut handle = factory.start(spec(&cwd, &target1)).await.expect("start 1");
+    let _turn_id = accepted(&handle, "continue").await;
+    let mut events = Vec::new();
+    let outcome = until_finished(
+        &mut handle,
+        &mut events,
+        Duration::from_secs(20),
+        "corrupted signature fails turn",
+    )
+    .await;
+    assert!(
+        matches!(outcome, TurnOutcome::Failed { ref reason } if reason.contains("corrupted thinking signature")),
+        "{outcome:?}"
+    );
+    // Process exits cleanly after retiring the poisoned session.
+    let exited = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match handle.events.recv().await {
+                Some(EngineEvent::Exited { .. }) => return true,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        exited,
+        "poisoned process should exit after corrupted thinking signature"
+    );
+
+    // Next start passes `spec.resume = Some(SESSION_ID)`, but because SESSION_ID was retired,
+    // the driver must skip `session/resume` and open a fresh `session/new`.
+    let log2 = dir.path().join("log2.jsonl");
+    let ok_script = write_script(
+        dir.path(),
+        &[json!({"respond": {"stopReason": "end_turn"}})],
+    );
+    let target2 = target(
+        &log2,
+        &[
+            ("GOAT_ACP_SESSION_ID", "fresh-session-2"),
+            ("GOAT_ACP_SCRIPT", ok_script.to_str().unwrap()),
+        ],
+    );
+    let mut resume_spec = spec(&cwd, &target2);
+    resume_spec.resume = Some(EngineRef {
+        driver: EngineDriver::Antigravity,
+        id: SESSION_ID.into(),
+    });
+    let handle2 = factory
+        .start(resume_spec)
+        .await
+        .expect("fresh start after retired session");
+    assert_eq!(handle2.engine_ref.id, "fresh-session-2");
+    let raw_log2 = std::fs::read_to_string(&log2).unwrap_or_default();
+    assert!(
+        raw_log2.contains("\"session/new\""),
+        "retired session must open session/new: {raw_log2}"
+    );
+    assert!(
+        !raw_log2.contains("\"session/resume\"") && !raw_log2.contains("\"session/load\""),
+        "retired session must never attempt session/resume or session/load: {raw_log2}"
+    );
+    handle2.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn quota_exhausted_emits_usage_limited_without_restarting_process() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let script = write_script(
+        dir.path(),
+        &[json!({
+            "error": {
+                "code": -32603,
+                "message": "RESOURCE_EXHAUSTED: model quota reached",
+                "data": {
+                    "details": [{ "quotaResetTimeStamp": "2026-12-13T08:00:00Z" }]
+                }
+            }
+        })],
+    );
+    let factory = factory(Antigravity::default());
+    let t = target(
+        &log,
+        &[
+            ("GOAT_ACP_SESSION_ID", SESSION_ID),
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+        ],
+    );
+    let mut handle = factory.start(spec(&cwd, &t)).await.expect("start");
+    let _turn_id = accepted(&handle, "run").await;
+    let mut events = Vec::new();
+    let outcome = until_finished(
+        &mut handle,
+        &mut events,
+        Duration::from_secs(20),
+        "quota error fails turn",
+    )
+    .await;
+    assert!(
+        matches!(outcome, TurnOutcome::Failed { ref reason } if reason.contains("2026-12-13T08:00:00Z")),
+        "{outcome:?}"
+    );
+    let usage_limited = events.iter().find_map(|e| match e {
+        EngineEvent::UsageLimited {
+            message, reset_at, ..
+        } => Some((message.clone(), reset_at.clone())),
+        _ => None,
+    });
+    assert!(
+        matches!(
+            usage_limited,
+            Some((ref msg, Some(ref ts))) if msg.contains("quota") && ts == "2026-12-13T08:00:00Z"
+        ),
+        "expected UsageLimited with reset_at, got {events:#?}"
+    );
+    // Process must stay alive (no restart thrash on quota exhaustion).
+    let exited_soon = tokio::time::timeout(Duration::from_millis(250), async {
+        loop {
+            match handle.events.recv().await {
+                Some(EngineEvent::Exited { .. }) => return true,
+                Some(_) => {}
+                None => return true,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        !exited_soon,
+        "quota exhaustion must not terminate/thrash the ACP process"
+    );
+    handle.session.shutdown().await;
+}
