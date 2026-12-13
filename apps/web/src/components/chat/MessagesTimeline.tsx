@@ -11,6 +11,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { useDeferredWorkLoading } from "./useDeferredWorkLoading";
 import { useHoverPrefetch } from "~/hooks/useHoverPrefetch";
 import type { HostFoldedTurn } from "../../timeline/messages-timeline/turnFolds";
+import { armTimelineRowSkipping } from "../../timeline/rowVisibility";
 import { liveAnswerPreview, useTimelineDisplay } from "./MessagesTimeline.toolCallVisibility";
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
 import type { OpenThreadOptions } from "../../lib/sentFromNavigation";
@@ -1466,6 +1467,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
             ref={attachTimelineViewportElement}
             className="relative h-full min-h-0"
             data-assistant-citation-viewport="true"
+            // A11 row skipping (timeline/rowVisibility.ts), off while find reads rows or a citation is placed.
+            data-timeline-row-skip={findActive || citationPositioning ? undefined : ""}
           >
             {onCiteAssistantText && citationThreadRef ? (
               <AssistantSelectionToolbar
@@ -1598,8 +1601,18 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
               : "pb-4",
         isAssistantMessage || row.kind === "assistant-meta" ? "group/assistant" : null,
       )}
+      ref={armTimelineRowSkipping}
       data-timeline-row-id={row.id}
       data-timeline-row-kind={row.kind}
+      // Live rows keep rendering when off screen (timeline/rowVisibility.ts).
+      data-row-live={
+        (row.kind === "message" && row.message.streaming) ||
+        row.kind === "work-live" ||
+        row.kind === "working" ||
+        row.kind === "thinking"
+          ? ""
+          : undefined
+      }
       data-message-id={
         row.kind === "message" || row.kind === "assistant-meta" ? row.message.id : undefined
       }

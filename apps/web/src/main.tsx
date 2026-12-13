@@ -16,6 +16,7 @@ import { HostProvider, createHostFromLocation, type HostContextValue } from "./h
 import { isHostedBrowserOrigin } from "./hosted/hostedRuntime.ts";
 import { guardDomAgainstPageTranslation } from "./lib/pageTranslationGuard.ts";
 import { installMotionController } from "./motion/index.ts";
+import { scheduleMarkdownPrewarm } from "./markdownPrewarm.ts";
 import { installOverlayScrollbars } from "./shell/overlayScrollbars.ts";
 import { UiStore, type UiState } from "./ui-state/uiState.ts";
 
@@ -78,6 +79,8 @@ function render(host: HostContextValue, ui: UiStore) {
   const preloadRoutes = () => { preloadWorkspaceRoutes().catch(() => undefined); };
   requestAnimationFrame(() => setTimeout(preloadRoutes, 0));
   setTimeout(preloadRoutes, 1_000);
+  // H2-#10: after the first frame, one idle-time warm-up of the markdown parser and highlighter (markdownPrewarm.ts).
+  requestAnimationFrame(() => scheduleMarkdownPrewarm());
 }
 
 if (new URLSearchParams(location.search).has("v1fixture")) {

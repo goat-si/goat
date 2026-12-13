@@ -1,0 +1,12 @@
+/* A11 transcript row skipping (rowVisibility.ts). Every row records its rendered height from its first layout, also
+   while skipping is off (thread find, citation positioning), so a row that later skips keeps its real height in the
+   virtualized list; a row skips only after it was laid out, while it is at rest. */
+[data-timeline-row-id] {
+  contain-intrinsic-block-size: auto 90px;
+}
+
+[data-timeline-row-skip] [data-timeline-row-id][data-row-laid-out]:not([data-row-live], :has(:fullscreen)) {
+  content-visibility: auto;
+  /* content-visibility implies paint containment: let focus rings at a row's edge show. */
+  overflow-clip-margin: 4px;
+}
