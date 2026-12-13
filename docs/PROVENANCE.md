@@ -4881,3 +4881,13 @@ T3 Code and Orca have no agent-facing pull request write tool (Orca's bot guide 
 | `packages/goat2-client/src/forge-definitions/` | `packages/source-control-*/src/shared/`, `packages/shared/src/git.ts`, `packages/shared/src/sourceControl.ts` @ `916b5ccc1b2` | Moved pure forge metadata, git remote parsing and registry behavior to the client. V1 wrappers retain settings and branded kinds for the helper. GitHub media uses a try/catch URL parser for Hermes. |
 | `packages/client-runtime/src/threadPullRequests.ts` | `packages/source-control-core/src/shared/threadPullRequests.ts` @ `916b5ccc1b2` | Inlined the v1 thread pull-request logic at its only client boundary. |
 Provider metadata data and ACP local presets in `packages/goat2-client/src/provider-meta/` come from the corresponding `packages/provider-*` client definitions and `packages/provider-acp-registry/src/localPresets.ts` at `916b5ccc1b2`. Annotated settings schemas in `apps/web/src/lib/providers/` (`apps/web/src/runtime-overrides/provider-*/` until Part 13 P13-3) come from the corresponding v1 settings files at that revision; client seam code is newly written. The previously lifted provider packages and effect-acp were deleted.
+
+## Project card windows
+
+`apps/web/src/sidebar/ThreadSidebarProjectsView.tsx` and `sidebarPaging.tsx` adapt
+the Show more and Show less controls from GOAT 1
+`apps/web/src/components/LegacySidebar.tsx:1140-1168` at `bd37d35b333b`. The GOAT 2
+budget grows by 20 instead of opening the whole list. GOAT 1
+`packages/client-runtime/src/state/olderSettledThreads.ts:271-301` at that revision
+pages explicitly settled rows only. The new Rust card windows also cover idle
+project roots and use the card stream's machine identity.
