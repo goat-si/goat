@@ -260,6 +260,11 @@ mod tests {
         host.inner.providers.refresh(&host, None).await.unwrap();
 
         let memory = host.inner.secrets.memory().clone();
+        memory
+            .dream_engine()
+            .model_consent_store()
+            .grant_provider_egress("codex")
+            .unwrap();
         let ep_dir = memory.memory_root().join("episodic/2026-12-12");
         std::fs::create_dir_all(&ep_dir).unwrap();
         std::fs::write(
