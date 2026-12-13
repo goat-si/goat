@@ -76,23 +76,43 @@ export async function sendUtterance(io: SpeechIO, text: string, nodeId: string) 
       else reject(new Error("Voice reply unavailable"));
     };
     const abort = () => finish();
+    // Bound a missing projection, never the duration of a queued or active
+    // turn. When a queue placeholder becomes a run, its id can change.
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const waitForProjection = () => {
+      deadline ??= setTimeout(abort, 180_000);
+    };
     const read = () => {
       if (done || !io.valid()) return abort();
       const projection = appAtomRegistry.get(atom)?.projection;
-      if (!projection) return;
-      const messages = projection.messages.slice(-64);
-      const sent = messages.find((m) => m.id === inputId && m.role === "user");
-      if (!sent?.runId) return;
-      const run = projection.runs.find((r) => r.id === sent.runId);
-      const answer = messages.findLast((m) => m.runId === sent.runId && m.role === "assistant");
+      if (!projection) return waitForProjection();
+      const sent = projection.messages.findLast((m) => m.id === inputId && m.role === "user");
+      const run = projection.runs.findLast(
+        (r) => r.id === sent?.runId || r.userMessageId === inputId,
+      );
+      if (!run) return waitForProjection();
+      clearTimeout(deadline);
+      deadline = undefined;
+      const answer = projection.messages.findLast(
+        (m) => m.runId === run.id && m.role === "assistant",
+      );
       if (answer && answer.text !== last) {
         last = answer.text;
         io.caption(last.slice(-500));
       }
-      if (run?.status === "completed") finish(answer?.text.trim());
-      else if (run && ["failed", "interrupted", "cancelled"].includes(run.status)) abort();
+      switch (run.status) {
+        case "queued":
+        case "preparing":
+        case "starting":
+        case "running":
+        case "waiting":
+          return;
+        case "completed":
+          return finish(answer?.text.trim());
+        default:
+          return abort();
+      }
     };
-    const deadline = setTimeout(abort, 180_000);
     const unsubscribe = appAtomRegistry.subscribe(atom, read);
     io.signal.addEventListener("abort", abort, { once: true });
     read();

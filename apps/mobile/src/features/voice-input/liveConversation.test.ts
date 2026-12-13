@@ -221,3 +221,53 @@ it.each(["scope", "mute", "switch", "end"])("discards late speech after %s", asy
   expect(mock.send).not.toHaveBeenCalled();
   expect(mock.listeners.size).toBe(0);
 });
+
+it("keeps a queued and then running voice turn alive through a long typed turn", async () => {
+  vi.useFakeTimers();
+  const h = connect();
+  try {
+    await h.first.promise;
+    const sent = {
+      id: "speech-id",
+      text: "Spoken",
+      role: "user",
+      runId: "speech-id",
+      streaming: false,
+    };
+    const run = { id: "speech-id", userMessageId: sent.id, status: "queued" };
+    mock.send.mockImplementationOnce(async () => {
+      mock.receipt(sent.id);
+      mock.messages.push(sent);
+      mock.runs.push(run);
+      return { _tag: "Success", value: {} };
+    });
+    h.event("final", sent.text);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mock.listeners.has("thread")).toBe(true);
+    for (const status of ["queued", "preparing", "starting", "running", "waiting"]) {
+      if (status !== "queued") sent.runId = run.id = "real-run";
+      run.status = status;
+      mock.listeners.get("thread")?.();
+      await vi.advanceTimersByTimeAsync(181_000);
+      expect(h.feedback.phase).not.toHaveBeenCalledWith("error");
+      expect(mock.audio.speak).not.toHaveBeenCalled();
+    }
+    run.status = "completed";
+    mock.messages.push({
+      id: "answer",
+      role: "assistant",
+      runId: run.id,
+      text: "Done",
+      streaming: false,
+    });
+    mock.listeners.get("thread")?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mock.audio.speak).toHaveBeenCalledWith(expect.any(String), "Done", expect.any(String));
+    endLiveCall();
+    h.playback.resolve();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    h.dispose();
+    vi.useRealTimers();
+  }
+});
