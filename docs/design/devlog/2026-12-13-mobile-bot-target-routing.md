@@ -70,8 +70,13 @@ chat's own bot); the sent message needs no inline bot logo or `@` chip.
   failing in #5878's devlog).
 - typecheck 0 errors: contracts, contracts-rs, client-runtime, mobile, web, desktop. `pnpm check:ratchets` pass
   (`host-core-src-lines` 110328/110330); `pnpm check:i18n` 0 missing; frontend layers ok; discipline 0 findings.
-- NOT RUN: iOS simulator before/after for this head. The task machine has Command Line Tools only (no Xcode,
-  no `simctl`), and a worker thread may not launch a thread or task on the Mac with Xcode (`thread.launch` refused:
-  `depth_limit`). The PR shows #5878's own captures of the parent head as "before".
+- iOS simulator (2026-12-13, head 9e85bf92aa1, code unchanged after it): Release Hermes build on GOAT Dev iPhone paired
+  to an isolated scratch host (scripts/mobile-paired-e2e.ts --open-bot, member bot 셔플 added there), run by the origin
+  on the Mac with Xcode; this task's machine has none. Seen in the captures (pr-assets pr/5890/9e85bf92aa18-after-*):
+  the @ tray with bot avatars; picking 셔플 shows "To 셔플" with an empty box and no @ text; after Send 셔플's chat opens
+  with the person's message and the Replay reply; GOAT's chat does not hold it; "@ghost hi" shows "No active bot is
+  named @ghost. Pick one from the @ list." and sends nothing. Before: #5878's captures of its head 56bfa905.
+- Follow-ups (P3, not in #5890): the placeholder still reads "Message GOAT" while the chip says To 셔플; a hand-typed
+  @word shows the editor's generic mention style until Send, as on goat2 before #5878.
 - NOT RUN: Android emulator / Gradle (the Kotlin files return to their `goat2` versions plus #5878's `setSelection` guard).
 - NOT RUN: live LLM turn in the target bot's chat (routing proven against the real `send_input` path in host tests).
