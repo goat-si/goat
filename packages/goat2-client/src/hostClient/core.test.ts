@@ -336,4 +336,62 @@ describe("HostClientCore on its platform", () => {
     flushRaf();
     expect(allWakes).toHaveBeenCalledTimes(1);
   });
+
+  it("ignores identical same-cardSeq card_changed refreshes without notifying subscribers or replacing state.cards", () => {
+    const { client, timers, deliver } = setup();
+    const subId = client.getSnapshot().state.cardsSubId;
+    const allWakes = vi.fn();
+    const cardWakes = vi.fn();
+    client.subscribe(allWakes);
+    client.subscribeCards(cardWakes);
+
+    const flushTimers = () => {
+      for (const t of [...timers]) {
+        if (!t.cleared) {
+          t.cleared = true;
+          t.run();
+        }
+      }
+    };
+
+    const waitingCard = (): ThreadCard =>
+      ({
+        ...card("t1"),
+        cardSeq: 7,
+        status: "idle",
+        activeBackgroundProcesses: [
+          {
+            processId: "proc-1",
+            label: "Watch ci:full 49099445368 (6deac2c68d7d) to completion",
+            mode: "command",
+            startedAt: "2026-12-13T10:00:00.000Z",
+          },
+        ],
+      }) as unknown as ThreadCard;
+
+    deliver({ type: "card_changed", subId, card: waitingCard() });
+    flushTimers();
+    expect(allWakes).toHaveBeenCalledTimes(1);
+    expect(cardWakes).toHaveBeenCalledTimes(1);
+    const cardsBefore = client.getSnapshot().state.cards;
+
+    allWakes.mockClear();
+    cardWakes.mockClear();
+
+    // Repeated identical JSON-cloned same-cardSeq refreshes must be complete no-ops.
+    for (let i = 0; i < 3; i += 1) {
+      deliver({ type: "card_changed", subId, card: waitingCard() });
+      flushTimers();
+    }
+    expect(allWakes).not.toHaveBeenCalled();
+    expect(cardWakes).not.toHaveBeenCalled();
+    expect(client.getSnapshot().state.cards).toBe(cardsBefore);
+
+    // Genuine change at the same cardSeq (process finished) notifies immediately.
+    deliver({ type: "card_changed", subId, card: { ...waitingCard(), activeBackgroundProcesses: [] } as unknown as ThreadCard });
+    flushTimers();
+    expect(allWakes).toHaveBeenCalledTimes(1);
+    expect(cardWakes).toHaveBeenCalledTimes(1);
+    expect(client.getSnapshot().state.cards["t1"]?.activeBackgroundProcesses).toEqual([]);
+  });
 });

@@ -191,6 +191,10 @@ pub(super) struct DownloadedRelease {
     /// The host feed this release was found through, saved under its published name
     /// (`host-<feed>.json`): its exact bytes must be listed in the signed SHA256SUMS.
     feed_path: Option<PathBuf>,
+    /// Monotonic serial from a host feed, recorded only after the signed sums verify.
+    feed_serial: Option<u64>,
+    /// Channel the serial belongs to (`stable` or `nightly`).
+    feed_channel: Option<String>,
 }
 
 /// The ML-DSA-65 signature URL beside a SHA256SUMS URL: the last path segment replaced, so a
@@ -301,6 +305,8 @@ pub(super) fn download_from_host_feed(
         sig_path: sig,
         mldsa_sig_path,
         feed_path: Some(feed_path),
+        feed_serial: release.serial,
+        feed_channel: release.channel,
     })
 }
 
@@ -442,6 +448,8 @@ pub(super) fn download(
         sig_path: sig,
         mldsa_sig_path,
         feed_path: None,
+        feed_serial: None,
+        feed_channel: None,
     })
 }
 
@@ -571,6 +579,7 @@ pub(super) fn stage_and_publish_as(
     options: &Options,
     build: &BuildTrust<'_>,
 ) -> Result<StagedRelease, String> {
+    super::volume_guard::ensure_update_prefix_writable(&options.prefix)?;
     let channel = build.channel;
     let embedded = build.mldsa65;
     // Trust is settled before anything is fetched: a key given by hand is read (and refused on release
@@ -720,6 +729,18 @@ pub(super) fn stage_and_publish_as(
     }
     // The signed binary's own version is what gets installed: `--archive` included.
     release_source::check_update_target(&version, build.current, options.target_policy)?;
+    // A release found through a host feed keeps that channel's serial floor: the channel is the one the verified
+    // tag names (the feed's own text only on a local build), and a feed without a serial is refused once a floor
+    // exists, so a feed signed before serials cannot be replayed past one.
+    if let Some(release) = &downloaded
+        && release.feed_path.is_some()
+    {
+        let channel_name = release_source::channel_of(&version)
+            .map(|channel| channel.name().to_owned())
+            .or_else(|| release.feed_channel.clone().filter(|name| !name.is_empty()))
+            .unwrap_or_else(|| "host".to_owned());
+        super::serial::admit_feed_serial(&versions, &channel_name, release.feed_serial)?;
+    }
     let target = publish_version(&stage, &versions, &version)?;
     // A staged release keeps its verified archive and signed checksums, so its activation verifies
     // them again offline instead of downloading the release a second time (#4768).

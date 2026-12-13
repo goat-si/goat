@@ -43,7 +43,7 @@ export type SubscribeBody<T extends SubscribeFrame["type"] = SubscribeFrame["typ
 
 export type TerminalFrame = FrameOf<
   HostFrame,
-  "terminal_output" | "terminal_exited" | "terminal_resized" | "error"
+  "terminal_output" | "terminal_exited" | "terminal_resized" | "terminal_status" | "terminal_resume" | "error"
 >;
 export type LogType = LogLine["type"];
 export type LineOf<T extends LogType> = Extract<LogLine, { type: T }>;
@@ -140,6 +140,8 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   terminal_exited: true,
   terminal_output: true,
   terminal_resized: true,
+  terminal_resume: true,
+  terminal_status: true,
   text_append: true,
   thread_caught_up: true,
   thread_event: true,

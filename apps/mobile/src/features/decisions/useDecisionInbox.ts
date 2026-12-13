@@ -9,6 +9,7 @@ import {
   orderDecisionQueue,
 } from "@goat2/client-runtime/state/decision-inbox";
 import {
+  isApprovalRequestNoLongerOpen,
   seedUserInputDraftAnswers,
   type ThreadUserInputQuestion,
   userInputDraftKey,
@@ -294,13 +295,26 @@ export function useDecisionInbox(
       setBusyById((previous) => prune(previous, (id) => id !== item.id));
       setErrorsById((previous) => ({ ...previous, [item.id]: message }));
     }
+    function release() {
+      if (inFlight.current.get(item.id) !== item) return;
+      inFlight.current.delete(item.id);
+      setBusyById((previous) => prune(previous, (id) => id !== item.id));
+    }
+    const closedElsewhere = (outcome: unknown) =>
+      item.kind === "approval" && isApprovalRequestNoLongerOpen(outcome);
     try {
       const result = await execute();
       if (result._tag === "Failure") {
-        fail(formatDecisionCommandFailure(result));
+        // First reply wins: a request settled elsewhere releases this one without an error; the
+        // card says it is closed until the projection drops it.
+        if (closedElsewhere(result)) release();
+        else fail(formatDecisionCommandFailure(result));
       }
+      return result;
     } catch (error) {
-      fail(decisionResponseErrorMessage(error));
+      if (closedElsewhere(error)) release();
+      else fail(decisionResponseErrorMessage(error));
+      return error;
     }
   }
 

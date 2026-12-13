@@ -82,6 +82,7 @@ import type { StorageCleanupRun } from "./StorageCleanupRun.ts";
 import type { TemporaryWebSessionAlert } from "./TemporaryWebSessionAlert.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { TerminalExitReason } from "./TerminalExitReason.ts";
+import type { TerminalWireStatus } from "./TerminalWireStatus.ts";
 import type { ThreadCard } from "./ThreadCard.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadFindMatchCoord } from "./ThreadFindMatchCoord.ts";
@@ -409,6 +410,11 @@ remoteArtifacts?: boolean,
  * [crate::THREAD_GROUPS_CAPABILITY]). Omitted when false, which is also what a host before it sends.
  */
 threadGroups?: boolean,
+/**
+ * This host serves `codex_hooks` (`list` and `update`) for Codex hook approval and management.
+ * Omitted when false, which is also what a host before this field sends.
+ */
+codexHooks?: boolean,
 /**
  * Connections on this network (docs/design/pen-lan-off.md). Omitted by a host that does not drive Pen's
  * switch, as a host before this field sends; the UI shows the switch only when present.
@@ -782,7 +788,7 @@ machine?: MachineRef, reqId: string, threadId: ThreadId, contents: DiffFileConte
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "proactive_changed", subId: string, status: ProactiveStatusSnapshot, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "terminal_resized", subId: string, terminalId: string, cols: number, rows: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest,
+machine?: MachineRef, reqId: string, cwd: string, action: GitStackedAction, event: GitActionProgressEvent, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "bot_work_changed", subId: string, botId: BotId, rows: Array<BotWorkRow>, } | { "type": "proactive_changed", subId: string, status: ProactiveStatusSnapshot, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "terminal_resized", subId: string, terminalId: string, cols: number, rows: number, } | { "type": "terminal_status", subId: string, terminalId: string, status: TerminalWireStatus, live: boolean, exitCode?: number, signal?: number, } | { "type": "terminal_resume", subId: string, terminalId: string, cursor: TerminalCursor, resumed: boolean, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, } | { "type": "screen_tab_request", id: ScreenRelayRequestId, threadKey: ScreenRelayThreadKey, budgetMs: number, deadlineAtMs: number, request: ScreenTabRequest,
 /**
  * The person's agent browser policy when the host wrote this frame (Track 6A-2). The desktop
  * installs it before serving unless it already holds a newer generation; a frame whose policy is

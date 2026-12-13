@@ -52,7 +52,7 @@ const TIER_A_ORIGINS: &[(&str, &str)] = &[
 ];
 
 /// Why an agent may not load this URL, or None when it is in the one plain form.
-pub(super) fn problem(raw: &str) -> Option<&'static str> {
+pub(in crate::screen) fn problem(raw: &str) -> Option<&'static str> {
     if raw.is_empty() || raw.trim() != raw {
         return Some("The URL is empty or starts or ends with whitespace");
     }
@@ -214,7 +214,7 @@ fn is_dotted_quad(host: &str) -> bool {
 
 /// The address as the desktop opens it: a scheme-less one gets http for a loopback host and https otherwise
 /// (apps/desktop/src/preview/previewUrl.ts normalizePreviewUrl).
-pub(super) fn normalized(raw: &str) -> String {
+pub(in crate::screen) fn normalized(raw: &str) -> String {
     let has_scheme = raw.eq_ignore_ascii_case("about:blank")
         || split_scheme(raw).is_some_and(|(scheme, rest)| {
             rest.starts_with("//") || !(scheme == "localhost" || scheme.contains('.'))
@@ -272,7 +272,7 @@ fn percent_decoded(path: &str) -> String {
 
 /// Whether this page is an extension store or a password-manager vault (tier A). Scheme-less addresses are read
 /// as https.
-pub(super) fn is_tier_a(raw: &str) -> bool {
+pub(in crate::screen) fn is_tier_a(raw: &str) -> bool {
     let parsed = Url::parse(raw)
         .ok()
         .filter(|u| matches!(u.scheme(), "http" | "https"))

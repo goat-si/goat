@@ -251,6 +251,16 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::ResetBotMemory { .. }
             | ClientFrame::SlackChannel { .. }
             | ClientFrame::BotChannel { .. }
+            | ClientFrame::CodexHooks {
+                request: goat2_contracts::CodexHooksRequest::List {
+                    thread_id: None,
+                    ..
+                } | goat2_contracts::CodexHooksRequest::Update {
+                    thread_id: None,
+                    ..
+                },
+                ..
+            }
     ) || is_provider_flow_frame(frame)
 }
 
@@ -557,7 +567,8 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::CreateSecret { req_id, .. }
                 | ClientFrame::RotateSecret { req_id, .. }
                 | ClientFrame::RevokeSecret { req_id, .. }
-                | ClientFrame::RemoveMcpServer { req_id, .. } => req_id.clone(),
+                | ClientFrame::RemoveMcpServer { req_id, .. }
+                | ClientFrame::CodexHooks { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };
             // Manual completion, cancel, or sign-out from ANY connection immediately tears down any

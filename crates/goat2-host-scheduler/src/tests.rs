@@ -35,6 +35,7 @@ fn base_interval_request(project_id: &str, title: &str) -> CreateTaskRequest {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        ..Default::default()
     }
 }
 
@@ -176,6 +177,8 @@ fn sqlite_persistence_survives_drop_and_reopen_without_leaking_secret() {
 
         let raw_secret = "whsec_super_secret_do_not_persist_in_json";
         let req2 = CreateTaskRequest {
+            gate_script: None,
+            gate_timeout_ms: None,
             project_id: "proj_a".to_owned(),
             title: "GitHub PR hook".to_owned(),
             prompt: "Review PR payload".to_owned(),
@@ -474,6 +477,8 @@ fn webhook_deliveries_ordered_newest_first_and_cascade_deleted() {
 
     let task = svc
         .create_task(CreateTaskRequest {
+            gate_script: None,
+            gate_timeout_ms: None,
             project_id: "proj_wh".to_owned(),
             title: "Webhook Listener".to_owned(),
             prompt: "Handle event".to_owned(),
@@ -599,6 +604,8 @@ fn store_claim_due_tasks_advances_next_run_atomically_and_caps_recent_runs() {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        gate_script: None,
+        gate_timeout_ms: None,
         timing: Default::default(),
         created_at_ms: t0,
         updated_at_ms: t0,
@@ -758,6 +765,8 @@ fn reopen_settles_stale_running_tasks_to_failed() {
     let task_id = {
         let mut store = ScheduleStore::open(dir.path()).unwrap();
         let task = super::TaskRecord {
+            gate_script: None,
+            gate_timeout_ms: None,
             id: "sched_stale_1".to_owned(),
             project_id: "proj_1".to_owned(),
             title: "Interrupted job".to_owned(),
@@ -846,6 +855,8 @@ fn scheduled_tasks_store_enables_incremental_auto_vacuum_and_checkpoints_wal() {
     let payload = "p".repeat(8192);
     for i in 0..32 {
         let task = super::TaskRecord {
+            gate_script: None,
+            gate_timeout_ms: None,
             id: format!("task_hygiene_{i}"),
             project_id: "proj_1".to_owned(),
             title: format!("Hygiene task {i}"),
@@ -1007,6 +1018,8 @@ fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
         creator_model_selection: None,
         creator_runtime_mode: None,
         creator_cwd: None,
+        gate_script: None,
+        gate_timeout_ms: None,
         timing: Default::default(),
         created_at_ms: t0,
         updated_at_ms: t0,

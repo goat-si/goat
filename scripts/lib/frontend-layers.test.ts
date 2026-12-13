@@ -585,3 +585,60 @@ test("a specifier with a dollar sign is read", () => {
   assert.equal(status, 1, out);
   assert.match(out, /NEW {3}layer packages\/icons\/src\/index\.ts -> @goat2\/client/u);
 });
+
+test("--changed: android-expoview-layout-allowlist and react-compiler-bailouts only shrink and reject note mutation", () => {
+  const ktFile = "apps/mobile/modules/feed/android/src/main/FeedView.kt";
+  const root = fixture({
+    [ktFile]: "class FeedView\n",
+    "scripts/react-compiler-bailouts.json": JSON.stringify({ bailouts: { "apps/web/src/App.tsx#App": "P2 (try/finally): base" } }),
+  });
+  const base = git(root, "rev-parse", "HEAD").trim();
+
+  // Bootstrap allowlist for an unchanged base file passes; adding a new/changed file fails.
+  write(root, {
+    "scripts/android-expoview-layout-allowlist.json": JSON.stringify({
+      entries: [{ file: ktFile, className: "FeedView", reason: "base" }],
+    }),
+  });
+  assert.equal(check(root, "--changed", base).status, 0);
+
+  write(root, {
+    "apps/mobile/modules/feed/android/src/main/NewView.kt": "class NewView\n",
+    "scripts/android-expoview-layout-allowlist.json": JSON.stringify({
+      entries: [
+        { file: ktFile, className: "FeedView", reason: "base" },
+        { file: "apps/mobile/modules/feed/android/src/main/NewView.kt", className: "NewView", reason: "new" },
+      ],
+    }),
+  });
+  const bootstrapFail = check(root, "--changed", base);
+  assert.equal(bootstrapFail.status, 1, bootstrapFail.out);
+  assert.match(bootstrapFail.out, /GROWN scripts\/android-expoview-layout-allowlist\.json: .*NewView\.kt#NewView/u);
+
+  // Commit valid allowlist, then verify growing it or mutating a react-compiler-bailouts note fails.
+  write(root, {
+    "apps/mobile/modules/feed/android/src/main/NewView.kt": null,
+    "scripts/android-expoview-layout-allowlist.json": JSON.stringify({
+      entries: [{ file: ktFile, className: "FeedView", reason: "base" }],
+    }),
+  });
+  git(root, "add", "-A");
+  git(root, "commit", "-q", "-m", "add allowlist");
+  const base2 = git(root, "rev-parse", "HEAD").trim();
+
+  write(root, {
+    "scripts/android-expoview-layout-allowlist.json": JSON.stringify({
+      entries: [
+        { file: ktFile, className: "FeedView", reason: "base" },
+        { file: ktFile, className: "SecondView", reason: "added" },
+      ],
+    }),
+    "scripts/react-compiler-bailouts.json": JSON.stringify({
+      bailouts: { "apps/web/src/App.tsx#App": "P2 (try/finally, ref read/write in render): widened" },
+    }),
+  });
+  const grown = check(root, "--changed", base2);
+  assert.equal(grown.status, 1, grown.out);
+  assert.match(grown.out, /GROWN scripts\/android-expoview-layout-allowlist\.json: .*#SecondView/u);
+  assert.match(grown.out, /GROWN scripts\/react-compiler-bailouts\.json: apps\/web\/src\/App\.tsx#App \(reason note changed against base\)/u);
+});

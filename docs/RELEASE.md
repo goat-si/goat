@@ -157,7 +157,9 @@ Nothing starts the keepalive again after the machine restarts or the VM is rebui
 - **Android beta**: selects the newest published release whose tag matches `goat2-android-v*` and that carries an `.apk` asset, with its `.apk.sha256` beside it. When the release list cannot be read (GitHub answers 403 or 429 for an exhausted rate limit, or the request fails), the page names no APK: it says it could not check and links to the Android releases on `goat-si/goat2-releases`. It never falls back to a build fixed in the page, which would offer an old APK with no warning (#5584). The page is deployed outside this repository; as of 2026-12-13 the live page still has that fixed fallback until the owner deploys the fix.
 - Every release title encodes `(<shortSha>)`, and every downloadable asset carries a verified SHA-256 digest in `SHA256SUMS`.
 
-## Stable Promotion (Immutable-Commit Rebuild)
+## Stable Promotion (Immutable-Commit Rebuild & No-Rebuild Promotion Ladder)
+
+For the full **No-Rebuild Promotion Ladder (`Nightly -> RC -> Canary -> Stable`)**, fail-closed `GOAT2_STABLE_HOLD` guard, 24-hour soak gate + audited `hotfix_override`, monotonic updater serial enforcement, and **T+75m Emergency Rollback** runbook, see [docs/operations/stable-promotion-and-rollback.md](./operations/stable-promotion-and-rollback.md) (`.github/workflows/goat2-promote.yml`, `.github/workflows/goat2-rollback.yml`, `scripts/release/promotion-ladder.ts`, `scripts/release/rollback-stable.ts`).
 
 Matching v1 `.github/workflows/goat-nightly.yml:9-15`, stable promotion builds from the exact promoted nightly's immutable git commit SHA rather than copying mutable GitHub Release assets:
 

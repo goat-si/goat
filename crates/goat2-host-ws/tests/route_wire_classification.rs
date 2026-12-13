@@ -53,6 +53,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/ws", Wire::Stream),
     ("/ws/control/media", Wire::Stream),
     ("/ws/speech/{session_id}", Wire::Stream),
+    ("/ws/speech/live/{session_id}", Wire::Stream),
     ("/mesh/cards", Wire::Stream),
     ("/mesh/thread", Wire::Stream),
     ("/mesh/panel_stream", Wire::Stream),
@@ -167,6 +168,12 @@ const ROUTES: &[(&str, Wire)] = &[
         "/api/speech/catalog",
         Wire::Exempt(
             "speech model catalog for the voice settings page; not behind http_wire yet (Snapshot candidate)",
+        ),
+    ),
+    (
+        "/api/speech/live/capabilities",
+        Wire::Exempt(
+            "live voice transport capabilities for the Live button and voice settings, small JSON; not behind http_wire yet",
         ),
     ),
 ];

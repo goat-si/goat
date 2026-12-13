@@ -367,35 +367,16 @@ pub(super) async fn handle_remote_launch(
 /// volume, a privacy refusal) is named as such with its retryable folder reason, never as "not a
 /// Git repository" (#4106).
 pub(super) async fn default_folder_refusal(default_cwd: &std::path::Path) -> Option<SurfaceResult> {
-    if let Err(problem) = goat2_host_worktree::folder_access::probe_folder(default_cwd).await {
-        use goat2_host_worktree::folder_access::FolderProblem;
-        let code = match problem.problem {
-            FolderProblem::Missing => ErrorCode::FailedPrecondition,
-            FolderProblem::PermissionDenied => ErrorCode::PermissionDenied,
-            FolderProblem::Io => ErrorCode::Unavailable,
-        };
-        return Some(SurfaceResult::err(
-            code,
-            problem.problem.reason_code(),
-            format!(
-                "A worktree launch without cwd or projectId uses this host's default folder. {}",
-                problem.describe(&format!("That folder ({})", default_cwd.display()))
-            ),
-            true,
-        ));
-    }
-    if default_cwd.ancestors().any(|d| d.join(".git").exists()) {
-        return None;
-    }
-    Some(SurfaceResult::err(
-        ErrorCode::InvalidRequest,
+    goat2_host_ports::core::worktree_folder::worktree_folder_refusal(
+        default_cwd,
+        "A worktree launch without cwd or projectId uses this host's default folder.",
         "target_required",
-        format!(
+        || format!(
             "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
             default_cwd.display()
         ),
-        false,
-    ))
+    )
+    .await
 }
 
 /// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still

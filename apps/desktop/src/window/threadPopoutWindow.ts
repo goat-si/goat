@@ -211,8 +211,11 @@ export interface ThreadPopoutManager<W extends ThreadPopoutWindowLike> {
   open(request: ThreadPopoutRequest): ThreadPopoutOpenResult;
   /** Closes the thread's popout; false when it has none. */
   close(ref: ThreadPopoutRef): boolean;
-  /** Focuses the popout showing the thread with this cards key (a notification's threadId); false when none does. */
-  focusThread(openKey: string): boolean;
+  /**
+   * Focuses the popout showing the thread with this cards key (a notification's threadId); false when none does.
+   * beforeFocus runs on that window first (a deep link leaves its fullscreen there, window/fullscreenExit.ts).
+   */
+  focusThread(openKey: string, beforeFocus?: (win: W) => void): boolean;
   /** Whether the window is one of the open popouts. */
   isPopout(win: unknown): boolean;
   /** The thread a popout window shows. */
@@ -314,9 +317,10 @@ export function createThreadPopoutManager<W extends ThreadPopoutWindowLike>(
       else entry.win.close();
       return true;
     },
-    focusThread(openKey) {
+    focusThread(openKey, beforeFocus) {
       const entry = live().find((candidate) => threadOpenKey(candidate.ref) === openKey);
       if (entry === undefined) return false;
+      beforeFocus?.(entry.win);
       focus(entry.win);
       return true;
     },

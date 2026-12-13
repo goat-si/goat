@@ -252,9 +252,11 @@ const POPOVER_CLASS =
 
 export function QuotaTelemetryCapsule({
   windows,
+  accountLabel = null,
   now = Date.now(),
 }: {
   readonly windows: readonly QuotaWindowMetric[];
+  readonly accountLabel?: string | null;
   readonly now?: number;
 }) {
   const gt = useGT();
@@ -267,6 +269,7 @@ export function QuotaTelemetryCapsule({
   const summary = windows
     .map((w) => `${w.label}: ${t("providers.usage.left", { percent: clampPercent(w.remaining) })}`)
     .join(", ");
+  const trimmedAccount = typeof accountLabel === "string" && accountLabel.trim().length > 0 ? accountLabel.trim() : null;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -275,7 +278,7 @@ export function QuotaTelemetryCapsule({
           <Link
             to="/usage"
             data-telemetry-quota=""
-            aria-label={`${gt("Usage limits")}: ${summary}`}
+            aria-label={`${gt("Usage limits")}${trimmedAccount ? ` (${trimmedAccount})` : ""}: ${summary}`}
             className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         }
@@ -288,7 +291,17 @@ export function QuotaTelemetryCapsule({
       </TooltipTrigger>
       <TooltipPopup side="bottom" align="start" className={POPOVER_CLASS}>
         <div className="w-full space-y-2 px-1 py-1 text-left" data-telemetry-quota-popover="">
-          <div className="font-medium text-muted-foreground text-xs">{gt("Usage limits")}</div>
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="shrink-0 font-medium text-muted-foreground text-xs">{gt("Usage limits")}</div>
+            {trimmedAccount ? (
+              <div
+                className="min-w-0 truncate text-right text-[11px] text-muted-foreground"
+                data-telemetry-quota-account=""
+              >
+                {trimmedAccount}
+              </div>
+            ) : null}
+          </div>
           {windows.map((window) => {
             const pct = clampPercent(window.remaining);
             const windowTone = quotaTone(pct);
@@ -388,11 +401,13 @@ export function MachineLoadCapsule({
 /** Single 1-line section combining Quota (left) and Machine Load (right) capsules for the 280px details card. */
 export function ThreadDetailsTelemetryStrip({
   quotaWindows,
+  quotaAccountLabel = null,
   machineNodeId,
   showMachineLoad,
   now,
 }: {
   readonly quotaWindows: readonly QuotaWindowMetric[];
+  readonly quotaAccountLabel?: string | null;
   readonly machineNodeId: string | null;
   readonly showMachineLoad: boolean;
   readonly now?: number;
@@ -413,7 +428,7 @@ export function ThreadDetailsTelemetryStrip({
     <ThreadDetailsSection headingId="thread-details-telemetry-heading" title={title} showHeading={false}>
       <TooltipProvider delay={0} closeDelay={0} timeout={300}>
         <div className="flex min-w-0 items-center justify-between gap-2 px-2.5 py-1 text-xs" data-thread-details-telemetry="">
-          {hasQuota ? <QuotaTelemetryCapsule windows={quotaWindows} {...(now !== undefined ? { now } : {})} /> : <span />}
+          {hasQuota ? <QuotaTelemetryCapsule windows={quotaWindows} accountLabel={quotaAccountLabel} {...(now !== undefined ? { now } : {})} /> : <span />}
           {hasHost ? <MachineLoadCapsule nodeId={machineNodeId} metrics={metrics} /> : null}
         </div>
       </TooltipProvider>

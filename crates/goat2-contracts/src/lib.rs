@@ -28,6 +28,7 @@ pub mod checkpoint_restore;
 pub mod client_ws_dict;
 pub mod code_join;
 pub mod codegen;
+pub mod codex_hooks;
 pub mod computer_use_permissions;
 pub mod connect;
 pub mod context;
@@ -102,6 +103,7 @@ pub mod serde_util;
 pub use serde_util::is_ecmascript_whitespace;
 pub mod forge_pr;
 pub mod push;
+pub mod realtime_voice;
 pub mod settings;
 mod settings_read_issue;
 pub mod side_chat;
@@ -156,6 +158,7 @@ pub use client_ws_dict::{
     parse_dict_hash_token,
 };
 pub use code_join::*;
+pub use codex_hooks::*;
 pub use computer_use_permissions::{
     ComputerUseApp, ComputerUseApps, ComputerUseControlState, ComputerUseDisplayServer,
     ComputerUseDisplayServerKnown, ComputerUseDriverInstall, ComputerUseDriverSource,
@@ -233,6 +236,7 @@ pub use prompt_suggestion::*;
 pub use provider::*;
 pub use push::*;
 pub use queue::*;
+pub use realtime_voice::*;
 pub use remote_app::*;
 pub use scheduled_task::*;
 pub use screen::*;

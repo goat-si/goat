@@ -10,7 +10,18 @@ export const SYSTEM_SETTINGS_URLS = Object.freeze({
   notifications: "x-apple.systempreferences:com.apple.preference.notifications",
   automation: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation",
 });
-export function systemSettingsUrl(pane: unknown): string | null {
+// macOS 27.3 split "Device Control and Data Access": apps that control other apps need "System & App
+// Protection Override", added by hand with +, and Privacy_Accessibility now lands on the assistive-only
+// list. Open Privacy & Security there (Part 90 G-08; crates/goat2-host-cua MacosTccPaneKind).
+const PRIVACY_AND_SECURITY_URL = "x-apple.systempreferences:com.apple.preference.security";
+
+function splitsControlGrant(macosVersion: string | null | undefined): boolean {
+  const [major = Number.NaN, minor = 0] = (macosVersion ?? "").trim().split(".").map(Number);
+  return Number.isInteger(major) && Number.isInteger(minor) && (major > 27 || (major === 27 && minor >= 3));
+}
+
+export function systemSettingsUrl(pane: unknown, macosVersion?: string | null): string | null {
+  if (pane === "accessibility" && splitsControlGrant(macosVersion)) return PRIVACY_AND_SECURITY_URL;
   return typeof pane === "string" && Object.hasOwn(SYSTEM_SETTINGS_URLS, pane)
     ? SYSTEM_SETTINGS_URLS[pane as keyof typeof SYSTEM_SETTINGS_URLS] : null;
 }
@@ -18,6 +29,8 @@ export function systemSettingsUrl(pane: unknown): string | null {
 export interface OpenSystemSettingsDeps<E> {
   trustedInvoke(event: E): boolean;
   platform: string;
+  /** The running macOS product version (e.g. "27.3"); absent keeps the classic panes. */
+  macosVersion?: string | null;
   openExternal(url: string): Promise<void>;
   showGuide?(pane: "accessibility" | "screen-recording", target?: MacPermissionTarget): Promise<void>;
   resolveTarget?(
@@ -32,7 +45,7 @@ export async function openSystemSettings<E>(
   rawTarget?: unknown,
 ): Promise<boolean> {
   if (!deps.trustedInvoke(event)) return false;
-  const url = systemSettingsUrl(pane);
+  const url = systemSettingsUrl(pane, deps.macosVersion);
   if (deps.platform !== "darwin" || url === null) return false;
   const isGuidePane = pane === "accessibility" || pane === "screen-recording";
   let resolvedTarget: MacPermissionTarget | undefined;

@@ -30,6 +30,7 @@ import {
 } from "../components/chat/ThreadActivityBanners";
 import { Button } from "../components/ui/button";
 import { goalBannerItem } from "./goalBannerItem.tsx";
+import { useCodexHooksBanner } from "../codexHooks/useCodexHooksBanner.tsx";
 import { latestActivityAt, presentProviderWait } from "./providerWait.ts";
 import { runStopBannerItem } from "./runStopBannerItem.ts";
 import {
@@ -94,6 +95,8 @@ export interface ThreadComposerBannerStackProps {
   readonly attachedAbove?: ReactNode;
   /** Suppresses the background-work banner when an adjacent right sidebar already displays active workers. */
   readonly hideBackgroundWorkBanner?: boolean | undefined;
+  /** Suppresses the Codex hooks approval banner (e.g. strict-MCP / tool-narrowed bot runs). */
+  readonly hideCodexHooksBanner?: boolean | undefined;
 }
 
 const dismissedUsageForSession = new Set<string>();
@@ -158,7 +161,15 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
   const toggleTasks = () => setTasksOpen((open) => !open);
 
   const v1ThreadId = ThreadId.make(props.threadId);
+  const codexHooks = useCodexHooksBanner({
+    threadId: props.threadId,
+    card: props.card,
+    resolvedProviderDriver,
+    fenced: props.fenced,
+    hideCodexHooksBanner: props.hideCodexHooksBanner,
+  });
   const items: ComposerBannerStackItem[] = [];
+  if (codexHooks.bannerItem) items.push(codexHooks.bannerItem);
 
   if (shownUsage && !props.fenced) {
     const dismiss = props.onDismissUsageLimit;
@@ -380,13 +391,15 @@ export function ThreadComposerBannerStack(props: ThreadComposerBannerStackProps)
     stackEntries.length === 0 &&
     !props.attachedAbove &&
     !showStandaloneTasksDrawer &&
-    !showStandaloneTasksTab
+    !showStandaloneTasksTab &&
+    !codexHooks.modal
   ) {
     return null;
   }
 
   return (
     <>
+      {codexHooks.modal}
       <ComposerBannerStack
         key={props.threadId}
         className="relative z-0"

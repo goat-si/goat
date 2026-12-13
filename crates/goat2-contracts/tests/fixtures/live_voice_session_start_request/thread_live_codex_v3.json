@@ -1,0 +1,8 @@
+{
+  "mode": "thread_live",
+  "transport": "codex_webrtc_v3_byos",
+  "threadId": "thr_1",
+  "voice": "marin",
+  "sdpOffer": "v=0\r\n",
+  "vadEnabled": true
+}

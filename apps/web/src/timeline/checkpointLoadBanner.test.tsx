@@ -36,9 +36,23 @@ if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
   window.matchMedia = () => ({ matches: false, media: "", onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as MediaQueryList;
 }
 
-function makeCard(id: string): ThreadCard {
+function makeCard(id: string, overrides: Partial<ThreadCard> = {}): ThreadCard {
   const base = Object.values(demoWorld().threads)[0]!.card;
-  return { ...base, id, kind: "user", projectId: "proj-1", sideChatOf: undefined } as unknown as ThreadCard;
+  return { ...base, id, kind: "user", projectId: "proj-1", sideChatOf: undefined, ...overrides } as unknown as ThreadCard;
+}
+
+function runningTurnLines(threadId: string): LogLine[] {
+  const t0 = "2026-12-01T00:00:00.000Z";
+  const t1 = "2026-12-01T00:00:05.000Z";
+  const t2 = "2026-12-01T00:00:10.000Z";
+  return [
+    makeLine(1, t0, { type: "input.accepted", inputId: "u-1", text: "Explain architecture", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(2, t0, { type: "run.started", runId: "r-1", inputIds: ["u-1"], generation: 1, engineRef: null }),
+    makeLine(3, t1, { type: "item.completed", runId: "r-1", engineLocator: null, item: makeItem(threadId, "r-1", "a-1", t1, { type: "assistant_message", messageId: "a-1", text: "Architecture overview.", streaming: false }) }),
+    makeLine(4, t1, { type: "run.finished", runId: "r-1", outcome: "completed" }),
+    makeLine(5, t2, { type: "input.accepted", inputId: "u-2", text: "Add helper", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+    makeLine(6, t2, { type: "run.started", runId: "r-2", inputIds: ["u-2"], generation: 1, engineRef: null }),
+  ];
 }
 
 function twoTurnLines(threadId: string): LogLine[] {
@@ -168,5 +182,107 @@ describe("checkpoint load banner", () => {
     await act(async () => { render(client2, card2.id, twoTurnLines(card2.id)); });
     await vi.waitFor(() => expect(banner()?.getAttribute("data-checkpoint-load-error")).toBe("remote_unreachable"), { timeout: 2000 });
     expect(banner()?.textContent).toContain("Checkpoints didn't load (remote machine unreachable)");
+  });
+
+  it("never reads checkpoints or renders a load banner for a worker (subagent) thread", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-worker-running", { kind: "worker", status: "running" });
+    const lines = runningTurnLines(card.id);
+    world.threads[card.id] = { card, lines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "vcsDiff").mockRejectedValue(new Error("request timed out"));
+    await act(async () => { render(client, card.id, lines); });
+    await act(async () => { await Promise.resolve(); });
+    expect(turnListReads(client)).toBe(0);
+    expect(banner()).toBeNull();
+    expect(container.textContent).not.toContain("Checkpoints didn't load");
+  });
+
+  it("suppresses transient run-in-progress checkpoint errors while a normal thread is running and reloads when it finishes", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-running-reload", { status: "running" });
+    const runningLines = runningTurnLines(card.id);
+    const finishedLines = twoTurnLines(card.id);
+    world.threads[card.id] = { card, lines: runningLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    const real = client.vcsDiff.bind(client);
+    let failWhileRunning = true;
+    vi.spyOn(client, "vcsDiff").mockImplementation((input) => {
+      if (input.scope === "turn" && input.runId === undefined && failWhileRunning) {
+        return Promise.reject(new Error("request timed out"));
+      }
+      return real(input);
+    });
+
+    await act(async () => { render(client, card.id, runningLines); });
+    await vi.waitFor(() => expect(turnListReads(client)).toBe(1), { timeout: 2000 });
+    await act(async () => { await Promise.resolve(); });
+    expect(banner()).toBeNull();
+    expect(container.textContent).not.toContain("Checkpoints didn't load");
+    expect(container.textContent).not.toContain("run still in progress");
+
+    // Once the run finishes, checkpoints reload automatically with no error banner.
+    failWhileRunning = false;
+    await act(async () => { render(client, card.id, finishedLines); });
+    await vi.waitFor(() => expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.loaded).toBe(true), { timeout: 2000 });
+    expect(turnListReads(client)).toBeGreaterThanOrEqual(2);
+    expect(useCheckpointRollbackStore.getState().checkpointsByThread[card.id]?.error ?? null).toBeNull();
+    expect(banner()).toBeNull();
+  });
+
+  it("surfaces genuine post-run checkpoint errors with Retry once a running thread goes idle", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-running-then-idle-fail", { status: "running" });
+    const runningLines = runningTurnLines(card.id);
+    const finishedLines = twoTurnLines(card.id);
+    world.threads[card.id] = { card, lines: runningLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "vcsDiff").mockRejectedValue(new Error("request timed out"));
+
+    await act(async () => { render(client, card.id, runningLines); });
+    await vi.waitFor(() => expect(turnListReads(client)).toBe(1), { timeout: 2000 });
+    await act(async () => { await Promise.resolve(); });
+    expect(banner()).toBeNull();
+
+    await act(async () => { render(client, card.id, finishedLines); });
+    await vi.waitFor(() => expect(banner()).not.toBeNull(), { timeout: 2000 });
+    expect(banner()?.getAttribute("data-checkpoint-load-error")).toBe("timeout");
+    expect(banner()?.textContent).toContain("Checkpoints didn't load (request timed out)");
+    expect(banner()?.querySelector("button")?.textContent).toContain("Retry");
+  });
+
+  it("hides a stale pre-run timeout banner when a new run starts instead of relabelling it run still in progress", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-stale-then-running");
+    const idleLines = twoTurnLines(card.id);
+    const nextRunningLines = [
+      ...idleLines,
+      makeLine(9, "2026-12-01T00:00:20.000Z", { type: "input.accepted", inputId: "u-3", text: "Continue", from: { kind: "user" }, mode: "steer" } as unknown as Parameters<typeof makeLine>[2]),
+      makeLine(10, "2026-12-01T00:00:20.000Z", { type: "run.started", runId: "r-3", inputIds: ["u-3"], generation: 1, engineRef: null }),
+    ];
+    world.threads[card.id] = { card, lines: idleLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "vcsDiff").mockRejectedValue(new Error("request timed out"));
+
+    await act(async () => { render(client, card.id, idleLines); });
+    await vi.waitFor(() => expect(banner()?.getAttribute("data-checkpoint-load-error")).toBe("timeout"), { timeout: 2000 });
+
+    await act(async () => { render(client, card.id, nextRunningLines); });
+    expect(banner()).toBeNull();
+    expect(container.textContent).not.toContain("run still in progress");
+  });
+
+  it("still surfaces non-transient disk pressure errors while a normal thread is running", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-running-disk-pressure", { status: "running" });
+    const runningLines = runningTurnLines(card.id);
+    world.threads[card.id] = { card, lines: runningLines };
+    const client = new HostClient(new FakeHost(world, { connect: "open" }), { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "vcsDiff").mockRejectedValue(new Error("This turn's checkpoint could not be taken (disk_pressure: low disk space on host)."));
+
+    await act(async () => { render(client, card.id, runningLines); });
+    await vi.waitFor(() => expect(banner()).not.toBeNull(), { timeout: 2000 });
+    expect(banner()?.getAttribute("data-checkpoint-load-error")).toBe("disk_pressure");
+    expect(banner()?.textContent).toContain("Checkpoints didn't load (low disk space on host)");
   });
 });

@@ -238,6 +238,20 @@ export function ComposerBannerStack({ className, items, attachedAbove }: Compose
 }
 
 const SUBPIXEL_ROUNDING = 0.001;
+const DETAILS_HIDE_HYSTERESIS_PX = 1;
+
+function measureDetailsRecovery(details: HTMLButtonElement | null): number {
+  if (!details) return 0;
+  let container = details.parentElement;
+  while (container && getComputedStyle(container).display === "contents") {
+    container = container.parentElement;
+  }
+  const gap = container ? Number.parseFloat(getComputedStyle(container).columnGap) : 0;
+  const raw = details.getBoundingClientRect().width + (Number.isFinite(gap) ? gap : 0);
+  // Keep 1px of hide hysteresis while the details trigger is mounted so subpixel rounding
+  // or non-16px root font scaling cannot toggle the button on/off in a ResizeObserver loop.
+  return Math.max(0, raw - DETAILS_HIDE_HYSTERESIS_PX);
+}
 
 export function NoticeText({
   children,
@@ -259,7 +273,7 @@ export function NoticeText({
     const measure = () => {
       // Ignore the space taken by the details button itself so it cannot
       // sustain its own overflow after the text would otherwise fit.
-      const recoveredWidth = detailsRef.current ? detailsRef.current.offsetWidth + 4 : 0;
+      const recoveredWidth = measureDetailsRecovery(detailsRef.current);
       const hidden = getComputedStyle(text).position === "absolute";
       setShowDetails(
         hidden ||
@@ -363,7 +377,7 @@ function NoticeContent({
     const measure = () => {
       // Ignore the space taken by the single details button itself so it cannot
       // sustain its own overflow after the text would otherwise fit.
-      const recoveredWidth = detailsRef.current ? detailsRef.current.offsetWidth + 4 : 0;
+      const recoveredWidth = measureDetailsRecovery(detailsRef.current);
       setShowDetails(targets.some((el) => isElementOverflowing(el, range, recoveredWidth)));
     };
     measure();

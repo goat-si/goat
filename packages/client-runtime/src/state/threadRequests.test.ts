@@ -1,6 +1,7 @@
 import { presentThreadShell } from "./models.ts";
 import { threadKey } from "./entities.ts";
 import {
+  CommandId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -11,12 +12,14 @@ import {
   RuntimeRequestId,
   TurnItemId,
   type OrchestrationV2ThreadProjection,
+  OrchestrationV2DispatchCommandError,
 } from "@goat2/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { Atom, AtomRegistry, AsyncResult } from "effect/reactivity";
 import * as Cause from "effect/Cause";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
 import { v2Now, v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import { Goat2CommandError } from "../goat2/wire.ts";
 import {
   createQuestionHistoryProjector,
   createChildThreadApprovalsAtom,
@@ -25,6 +28,7 @@ import {
   APPROVAL_TEXT_LIMIT,
   approvalTextParts,
   declinePendingApprovals,
+  isApprovalRequestNoLongerOpen,
   sendApprovalFeedback,
   makeThreadRequestsResolvedAnnouncer,
   onThreadRequestsResolved,
@@ -39,6 +43,35 @@ import {
 
 const requestId = RuntimeRequestId.make("async-question");
 const nodeId = NodeId.make("async-question-node");
+
+describe("an approval answer that lost to another reply (first reply wins)", () => {
+  const hostRefusal = new Goat2CommandError({
+    code: "not_found",
+    reason: "request_not_found",
+    message: "request is not open",
+  });
+  const dispatchRefusal = new OrchestrationV2DispatchCommandError({
+    commandId: CommandId.make("cmd-1"),
+    commandType: "runtime-request.respond",
+    message: "request is not open",
+    detail: "request_not_found",
+    cause: hostRefusal,
+  });
+
+  it("recognizes the host's refusal however the client carries it", () => {
+    expect(isApprovalRequestNoLongerOpen(hostRefusal)).toBe(true);
+    expect(isApprovalRequestNoLongerOpen(dispatchRefusal)).toBe(true);
+    expect(isApprovalRequestNoLongerOpen(AsyncResult.failure(Cause.fail(dispatchRefusal)))).toBe(true);
+  });
+
+  it("leaves every other failure an error", () => {
+    const other = new Goat2CommandError({ code: "not_allowed", reason: "not_allowed", message: "no" });
+    expect(isApprovalRequestNoLongerOpen(other)).toBe(false);
+    expect(isApprovalRequestNoLongerOpen(AsyncResult.failure(Cause.fail("decline failed")))).toBe(false);
+    expect(isApprovalRequestNoLongerOpen(AsyncResult.success(undefined))).toBe(false);
+    expect(isApprovalRequestNoLongerOpen(undefined)).toBe(false);
+  });
+});
 
 describe("declining approvals before sending", () => {
   const approval: ThreadPendingApproval = {
@@ -82,6 +115,12 @@ describe("declining approvals before sending", () => {
   );
 
   it("skips approvals the provider can no longer answer", async () => {
+    const closed = AsyncResult.failure(
+      Cause.fail(new Goat2CommandError({ code: "not_found", reason: "request_not_found", message: "closed" })),
+    );
+    const send = vi.fn();
+    if (await declinePendingApprovals([approval], async () => closed)) send();
+    expect(send).toHaveBeenCalledOnce();
     const respond = vi.fn(async () => AsyncResult.success(undefined));
     expect(
       await declinePendingApprovals(

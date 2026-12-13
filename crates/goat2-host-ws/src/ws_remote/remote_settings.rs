@@ -461,6 +461,64 @@ impl<'a> PeerSecretFilter<'a> {
         }
         error
     }
+
+    fn redact_codex_hooks_result(&self, res: &mut goat2_contracts::CodexHooksResult) {
+        self.redact_opt(&mut res.message);
+        for entry in &mut res.entries {
+            entry.cwd = self.redact_str(&entry.cwd);
+            for w in &mut entry.warnings {
+                *w = self.redact_str(w);
+            }
+            for err in &mut entry.errors {
+                err.path = self.redact_str(&err.path);
+                err.message = self.redact_str(&err.message);
+            }
+            for hook in &mut entry.hooks {
+                // Keep opaque hook_id and current_hash intact; redact all display strings.
+                hook.source_path = self.redact_str(&hook.source_path);
+                self.redact_opt(&mut hook.matcher);
+                self.redact_opt(&mut hook.status_message);
+                self.redact_opt(&mut hook.plugin_id);
+                self.redact_opt(&mut hook.environment_id);
+                match &mut hook.handler {
+                    goat2_contracts::CodexHookHandler::Command { command, .. } => {
+                        *command = self.redact_str(command);
+                    }
+                    goat2_contracts::CodexHookHandler::McpTool { server, tool } => {
+                        *server = self.redact_str(server);
+                        *tool = self.redact_str(tool);
+                    }
+                    goat2_contracts::CodexHookHandler::Prompt {}
+                    | goat2_contracts::CodexHookHandler::Agent {} => {}
+                }
+            }
+        }
+    }
+}
+
+/// Executes a peer-authenticated `codex_hooks` request against `host` and redacts all display
+/// fields through [`PeerSecretFilter`] (used by both `UiSettings` and `UiThreadPanel`).
+pub(super) async fn run_filtered_codex_hooks(
+    host: &Host,
+    request: goat2_contracts::CodexHooksRequest,
+) -> Result<Value, CommandError> {
+    let filter = PeerSecretFilter::new(host);
+    let mut result = match host.codex_hooks(request).await {
+        Some(Ok(result)) => result,
+        Some(Err(err)) => return Err(filter.redact_error(err)),
+        None => {
+            return Err(command_error(
+                Reason::NotAvailable,
+                "Codex hooks are not available on this host.",
+            ));
+        }
+    };
+    filter.redact_codex_hooks_result(&mut result);
+    let cmd_value = goat2_contracts::CommandValue {
+        codex_hooks: Some(Box::new(result)),
+        ..goat2_contracts::CommandValue::default()
+    };
+    serde_json::to_value(cmd_value).map_err(|e| command_error(Reason::Internal, e.to_string()))
 }
 
 /// Executes one authenticated peer `UiSettings` frame locally on this host.
@@ -625,6 +683,9 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::ProviderAuthLogout {
         client_request_id, ..
     }
+    | ClientFrame::CodexHooks {
+        client_request_id, ..
+    }
     | ClientFrame::RevokeSecret {
         client_request_id, ..
     } = &mut *frame
@@ -768,6 +829,33 @@ pub(crate) async fn execute_peer_settings_frame(
                     include_built_in,
                 };
                 run_filtered(host, &filter, own).await
+            }
+            // Settings > Providers > Codex hooks (MESH_CAP_UI_REMOTE_CODEX_HOOKS): this machine's
+            // global/provider-level hooks only (cwd and threadId are unconditionally stripped).
+            ClientFrame::CodexHooks { request, .. } => {
+                let own_request = match request {
+                    goat2_contracts::CodexHooksRequest::List {
+                        instance_id,
+                        force_refresh,
+                        ..
+                    } => goat2_contracts::CodexHooksRequest::List {
+                        instance_id,
+                        cwd: None,
+                        thread_id: None,
+                        force_refresh,
+                    },
+                    goat2_contracts::CodexHooksRequest::Update {
+                        instance_id,
+                        updates,
+                        ..
+                    } => goat2_contracts::CodexHooksRequest::Update {
+                        instance_id,
+                        cwd: None,
+                        thread_id: None,
+                        updates,
+                    },
+                };
+                run_filtered_codex_hooks(host, own_request).await
             }
             // On/off, dropped keys and removal of an MCP server: no command, argument, URL or secret
             // text in either direction (the answer is empty; the settings feed shows the result,

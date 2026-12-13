@@ -2,6 +2,10 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FleetUsageFeed } from "@goat2/client";
+import type { FleetMachineUsage } from "@goat2/contracts-rs";
+import { HostProvider } from "../host/HostProvider.tsx";
+import type { HostClient } from "../host/client.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
 import type { HostProviderPort } from "../providers/hostProviderPort.ts";
 import { USAGE_FOCUS_COALESCE_MS, useProviderUsage } from "./useProviderUsage.ts";
@@ -170,5 +174,95 @@ describe("useProviderUsage focus/visibility coalescing (Perf #14)", () => {
     show("2026-11-30T10:06:00.000Z");
     expect(latest.resetsAt).toBe("2026-11-30T10:06:00.000Z");
     expect(latest.stale).toBe(true);
+  });
+
+  it("isolates remote machine usage from local providers and local feed status", () => {
+    const remoteMachine = { nodeId: "node-remote", name: "Mac Studio" };
+    let feedState: FleetUsageFeed = {
+      supported: true,
+      live: true,
+      machines: [
+        {
+          machine: remoteMachine,
+          state: "online",
+          lastSeenAt: "2026-11-30T10:00:00.000Z",
+          providers: [
+            {
+              instanceId: "codex",
+              driver: "codex",
+              usage: {
+                providerInstanceId: "codex",
+                checkedAt: "2026-11-30T10:00:00.000Z",
+                windows: [{ id: "5h", kind: "session", label: "5h", usedPercent: 12, resetsAt: "2026-11-30T15:00:00.000Z" }],
+              },
+            },
+          ],
+        } as FleetMachineUsage,
+      ],
+      refusal: null,
+    };
+    const listeners = new Set<(feed: FleetUsageFeed) => void>();
+    const client = {
+      watchFleetUsage: (cb: (feed: FleetUsageFeed) => void) => {
+        listeners.add(cb);
+        cb(feedState);
+        return () => { listeners.delete(cb); };
+      },
+      setDocumentHidden: () => {},
+    } as unknown as HostClient;
+
+    let latest!: ReturnType<typeof useProviderUsage>;
+    function Probe() {
+      // Pass remote machine as second argument; local port has 35% used (65% left) on "codex".
+      latest = (useProviderUsage as (sel: { instanceId: string; model: string } | null, machine?: typeof remoteMachine | null) => ReturnType<typeof useProviderUsage>)(
+        { instanceId: "codex", model: "gpt-6-luna" },
+        remoteMachine,
+      );
+      return null;
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+    act(() => {
+      root.render(
+        <HostProvider value={{ client, now: () => new Date("2026-11-30T10:00:00.000Z"), desktop: false, build: null }}>
+          <ProvidersProvider port={fakePort("2026-11-30T15:00:00.000Z")}>
+            <Probe />
+          </ProvidersProvider>
+        </HostProvider>,
+      );
+    });
+
+    // Must show remote's 88% remaining (12% used), NEVER local's 65% remaining (35% used).
+    expect(latest.state).toBe("value");
+    expect(latest.remainingPercent).toBe(88);
+    expect(latest.stale).toBe(false);
+
+    // Offline remote machine with a cached reading must be marked stale even though local provider feed is live.
+    act(() => {
+      feedState = {
+        ...feedState,
+        machines: [
+          {
+            ...feedState.machines[0]!,
+            state: "offline",
+          },
+        ],
+      };
+      for (const listener of listeners) listener(feedState);
+    });
+    expect(latest.stale).toBe(true);
+
+    // Unsupported fleet feed must fail closed to unavailable rather than reading local providers.
+    act(() => {
+      feedState = { supported: false, live: false, machines: [], refusal: null };
+      for (const listener of listeners) listener(feedState);
+    });
+    expect(latest.state).toBe("unavailable");
   });
 });

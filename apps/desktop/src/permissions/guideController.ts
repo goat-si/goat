@@ -54,6 +54,7 @@ type Options = {
 type Result = { shown: true } | { already_granted: true } | { refused: true; reason: "unsupported" | "not_authorized" | "unavailable" | "expired" };
 type Helper = {
   close(): void;
+  isOpen?(): boolean;
   show(
     permission: Permission,
     preload: string,
@@ -302,5 +303,6 @@ export function createGuideController(deps: { helper: Helper; platform: string; 
     if (!shown || current?.generation !== mine) return { refused: true, reason: "unavailable" };
     return { shown: true };
   }
-  return { showPermissionGuide, closePermissionGuide, closeLocalPermissionGuide };
+  const isPermissionGuideOpen = () => deps.helper.isOpen?.() === true;
+  return { showPermissionGuide, closePermissionGuide, closeLocalPermissionGuide, isPermissionGuideOpen };
 }

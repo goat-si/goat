@@ -467,3 +467,93 @@ fn storage_frames_target_a_machine_and_need_their_capability() {
     }
     assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_STORAGE));
 }
+
+#[test]
+fn codex_hooks_settings_boundary_refuses_cwd_or_thread_and_tracks_mutation() {
+    let machine = json!({ "nodeId": "dev-b", "name": "Mac Studio" });
+    let mut list: ClientFrame = serde_json::from_value(json!({
+        "type": "codex_hooks",
+        "reqId": "r1",
+        "clientRequestId": "c1",
+        "request": { "op": "list", "instanceId": "codex" },
+        "machine": machine
+    }))
+    .unwrap();
+    assert!(is_codex_hooks_frame(&list));
+    assert!(!is_mutating_settings_frame(&list));
+    assert_eq!(settings_machine(&list).unwrap().node_id, "dev-b");
+    assert!(clear_settings_machine(&mut list));
+    assert!(settings_machine(&list).is_none());
+
+    let mut update: ClientFrame = serde_json::from_value(json!({
+        "type": "codex_hooks",
+        "reqId": "r2",
+        "clientRequestId": "c2",
+        "request": {
+            "op": "update",
+            "instanceId": "codex",
+            "updates": [{ "hookId": "codex_hook_0123456789abcdef0123456789abcdef", "trustedHash": "a/b" }]
+        },
+        "machine": machine
+    }))
+    .unwrap();
+    assert!(is_codex_hooks_frame(&update));
+    assert!(is_mutating_settings_frame(&update));
+    assert_eq!(settings_machine(&update).unwrap().node_id, "dev-b");
+    assert!(clear_settings_machine(&mut update));
+    assert!(settings_machine(&update).is_none());
+
+    for allowed in [
+        json!({ "type": "codex_hooks", "reqId": "r", "clientRequestId": "c", "request": { "op": "list", "instanceId": "codex" } }),
+        json!({
+            "type": "codex_hooks", "reqId": "r", "clientRequestId": "c",
+            "request": {
+                "op": "update", "instanceId": "codex",
+                "updates": [{ "hookId": "codex_hook_0123456789abcdef0123456789abcdef", "enabled": false }]
+            }
+        }),
+    ] {
+        let parsed: SettingsEnvelope = serde_json::from_value(json!({ "frame": allowed }))
+            .expect("settings-scoped codex_hooks frame is allowlisted");
+        assert!(is_codex_hooks_frame(&parsed.frame));
+    }
+
+    for refused in [
+        json!({ "type": "codex_hooks", "reqId": "r", "clientRequestId": "c", "request": { "op": "list", "cwd": "/Users/x/repo" } }),
+        json!({ "type": "codex_hooks", "reqId": "r", "clientRequestId": "c", "request": { "op": "list", "threadId": "thr_1" } }),
+        json!({
+            "type": "codex_hooks", "reqId": "r", "clientRequestId": "c",
+            "request": {
+                "op": "update", "cwd": "/Users/x/repo",
+                "updates": [{ "hookId": "codex_hook_0123456789abcdef0123456789abcdef", "trustedHash": "a/b" }]
+            }
+        }),
+        json!({
+            "type": "codex_hooks", "reqId": "r", "clientRequestId": "c",
+            "request": {
+                "op": "update", "threadId": "thr_1",
+                "updates": [{ "hookId": "codex_hook_0123456789abcdef0123456789abcdef", "trustedHash": "a/b" }]
+            }
+        }),
+    ] {
+        let frame: ClientFrame = serde_json::from_value(refused.clone()).unwrap();
+        assert!(skills_mcp_refusal(&frame).is_some(), "{refused}");
+        assert!(
+            serde_json::from_value::<SettingsEnvelope>(json!({ "frame": refused.clone() }))
+                .is_err(),
+            "UiSettings must refuse {refused}"
+        );
+    }
+
+    // Thread-scoped frames do NOT route through UiSettings (`settings_machine` is None).
+    let thread_scoped: ClientFrame = serde_json::from_value(json!({
+        "type": "codex_hooks",
+        "reqId": "r3",
+        "clientRequestId": "c3",
+        "request": { "op": "list", "threadId": "thr_1" },
+        "machine": machine
+    }))
+    .unwrap();
+    assert!(settings_machine(&thread_scoped).is_none());
+    assert!(crate::peer::MESH_CAPABILITIES.contains(&crate::peer::MESH_CAP_UI_REMOTE_CODEX_HOOKS));
+}

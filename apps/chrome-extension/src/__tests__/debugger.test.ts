@@ -926,3 +926,24 @@ describe("debugger: MV3 recovery against Chrome's debugger state", () => {
     expect(h.dbg.getTabState(10)).toBe("user_in_control");
   });
 });
+
+describe("debugger: Accessibility password redaction", () => {
+  it("masks password glyph runs in every Accessibility.* answer and leaves other methods untouched", async () => {
+    const h = createHarness({
+      sendCommandHandler: async (_target, method) => {
+        if (method.startsWith("Accessibility.") || method === "DOM.describeNode") {
+          const value = Object.freeze({ value: "\u25CF".repeat(13) });
+          const node = Object.freeze({ value, properties: Object.freeze([{ name: "protected", value: { value: true } }]) });
+          return method === "Accessibility.getRootAXNode" ? { node } : { nodes: [node] };
+        }
+        return {};
+      },
+    });
+    const tree = (await h.dbg.sendCommand(10, "Accessibility.getFullAXTree")) as { nodes: Array<{ value: { value: string } }> };
+    expect(tree.nodes[0]?.value.value).toBe("\u2022".repeat(8));
+    const root = (await h.dbg.sendCommand(10, "Accessibility.getRootAXNode")) as { node: { value: { value: string } } };
+    expect(root.node.value.value).toBe("\u2022".repeat(8));
+    const other = (await h.dbg.sendCommand(10, "DOM.describeNode")) as { nodes: Array<{ value: { value: string } }> };
+    expect(other.nodes[0]?.value.value).toBe("\u25CF".repeat(13));
+  });
+});

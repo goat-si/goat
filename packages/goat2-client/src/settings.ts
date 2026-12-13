@@ -23,6 +23,7 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "pullRequestWatchPolicySupported",
   "memoryDreamAuthorizedProviders",
   "allowedModelProviders",
+  "enableComputerScreenCapture",
 ] as const;
 
 type HostSettingsAbsentByDefault = (typeof HOST_SETTINGS_ABSENT_BY_DEFAULT)[number];

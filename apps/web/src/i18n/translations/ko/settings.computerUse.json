@@ -178,6 +178,8 @@
   "settings.computerUse.revealFailed": "Finder에서 헬퍼를 보여 주지 못했어요.",
   "settings.computerUse.safetyNote": "에이전트는 승인한 앱에서만 동작해요. 언제든 Esc를 누르면 즉시 멈춰요.",
   "settings.computerUse.saveFailed": "컴퓨터 조작 설정을 저장하지 못했어요.",
+  "settings.computerUse.screenCapture.description": "기본값은 켜짐이에요. 컴퓨터 사용이 제어하는 창의 스크린샷을 찍을 수 있어요. 끄면 접근성 트리만 사용해요. 스크린샷은 거절되고 에이전트에게 픽셀이 전달되지 않아요.",
+  "settings.computerUse.screenCapture.title": "화면 캡처",
   "settings.computerUse.setup.accessibility.detail": "버튼과 입력란을 읽고, 승인한 앱에서 클릭하거나 입력합니다.",
   "settings.computerUse.setup.accessibility.title": "손쉬운 사용",
   "settings.computerUse.setup.allSet": "모두 준비됨",

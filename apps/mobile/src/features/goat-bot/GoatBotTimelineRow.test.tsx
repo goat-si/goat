@@ -275,6 +275,24 @@ it("offers retry only for a recoverable failure", async () => {
   expect(view.container.textContent).toContain("Retry");
 });
 
+it("says a message held offline sends by itself, with Discard and no Retry, until the bot can take it (H-36)", async () => {
+  h = createNativeMemoryHarness();
+  const onDiscard = vi.fn();
+  const held = user({ state: "failed", clientKey: "held", waitingForConnection: true }, true);
+  view = renderNative(
+    h,
+    <GoatBotTimelineRow {...props} canSend={false} row={held} onDiscard={onDiscard} />,
+  );
+  await view.render();
+  expect(view.container.textContent).toContain("Sends when back online");
+  expect(view.container.textContent).not.toContain("Not Delivered");
+  expect(view.container.textContent).not.toContain("Retry");
+  expect(view.container.textContent).toContain("Discard");
+  await view.rerender(<GoatBotTimelineRow {...props} canSend row={held} onDiscard={onDiscard} />);
+  expect(view.container.textContent).toContain("Not Delivered");
+  expect(view.container.textContent).toContain("Retry");
+});
+
 it("explains the 64 KB limit without Retry and wires Edit and Discard for permanent size rejection (#5823)", async () => {
   h = createNativeMemoryHarness();
   const onEdit = vi.fn();

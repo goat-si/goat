@@ -178,6 +178,8 @@
   "settings.computerUse.revealFailed": "Der Helfer konnte nicht im Finder angezeigt werden.",
   "settings.computerUse.safetyNote": "Agenten bedienen nur freigegebene Apps. Drücken Sie jederzeit Esc zum Stoppen.",
   "settings.computerUse.saveFailed": "Einstellung der Computersteuerung konnte nicht gespeichert werden.",
+  "settings.computerUse.screenCapture.description": "Standardmäßig an. Die Computersteuerung darf Bildschirmfotos der Fenster aufnehmen, die sie steuert. Aus beschränkt sie auf den Bedienungshilfen-Baum: Bildschirmfotos werden abgelehnt und kein Pixel erreicht den Agenten.",
+  "settings.computerUse.screenCapture.title": "Bildschirmaufnahme",
   "settings.computerUse.setup.accessibility.detail": "Liest Tasten und Felder und klickt oder tippt in freigegebenen Apps.",
   "settings.computerUse.setup.accessibility.title": "Bedienungshilfen",
   "settings.computerUse.setup.allSet": "Alles bereit",
