@@ -759,7 +759,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             // messages and decisions only. Its full trace stays one click away (the pane's Full button opens the thread view).
             {...(splitPane && card.kind === "bot" ? { rowsFilter: botChatRows } : {})}
             enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
-            enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && !fenced && Boolean(effectiveThreadCwd(card))}
+            enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && card.kind !== "worker" && !fenced && Boolean(effectiveThreadCwd(card))}
             onSetComposerDraft={setComposerDraftFromTimeline}
             onVisualFollowUp={fenced ? undefined : sendVisualFollowUp}
             botName={bot?.name ?? null} locale={locale}
