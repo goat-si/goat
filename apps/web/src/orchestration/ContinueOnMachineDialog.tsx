@@ -66,7 +66,7 @@ export function ContinueOnMachineDialog({
           onClick={onClose}
           aria-label={t("worktree.continueOnMachine.cancel")}
         >
-          <XIcon aria-hidden="true" className="size-4" />
+          <XIcon aria-hidden="true" style={{ width: 16, height: 16 }} />
         </button>
       </div>
 

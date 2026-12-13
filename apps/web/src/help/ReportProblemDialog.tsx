@@ -293,7 +293,7 @@ export function ReportProblemDialog({
                     aria-checked={selected}
                     tabIndex={selected ? 0 : -1}
                     data-report-category={item.id}
-                    className={selected ? "goat2-modal-btn" : "goat2-modal-btn"}
+                    className="goat2-modal-btn"
                     data-variant={selected ? "primary" : undefined}
                     onClick={() => {
                       setCategory(item.id);

@@ -2,7 +2,7 @@
 // Uses neutral AlertDialog controls, clear consequence copy, fresh external-edits safety check on open,
 // inline expandable external-edits warning with aria-controls, optional "Inspect diff" jump,
 // active-turn blocking, and "Restore files & edit" vs "Copy to composer only".
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import {
@@ -53,6 +53,8 @@ export interface CheckpointRollbackDialogProps {
   readonly onInspectDiff?: (() => void) | undefined;
 }
 
+const EXTERNAL_EDITS_LIST_ID = "checkpoint-external-edits-list";
+
 export function CheckpointRollbackDialog({
   request,
   isWorking,
@@ -62,7 +64,6 @@ export function CheckpointRollbackDialog({
   onCopyToComposerOnly,
   onInspectDiff,
 }: CheckpointRollbackDialogProps) {
-  const externalEditsListId = useId();
   const tr = useWebT();
   const client = useOptionalHostClient();
   const [expandedRequestKey, setExpandedRequestKey] = useState<string | null>(null);
@@ -219,7 +220,7 @@ export function CheckpointRollbackDialog({
               <button
                 type="button"
                 aria-expanded={showExternalPaths}
-                aria-controls={externalEditsListId}
+                aria-controls={EXTERNAL_EDITS_LIST_ID}
                 data-checkpoint-external-edits-toggle=""
                 onClick={() =>
                   setExpandedRequestKey((current) => (current === requestKey ? null : requestKey))
@@ -230,7 +231,7 @@ export function CheckpointRollbackDialog({
               </button>
               {showExternalPaths ? (
                 <ul
-                  id={externalEditsListId}
+                  id={EXTERNAL_EDITS_LIST_ID}
                   data-checkpoint-external-edits-list=""
                   className="mt-1.5 max-h-32 space-y-0.5 overflow-y-auto border-t border-[var(--goat2-overlay-divider)] pt-1.5 font-mono text-xs text-muted-foreground"
                 >

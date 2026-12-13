@@ -11,6 +11,7 @@ import type {
 import { sha256HexUtf8 } from "@goat2/client";
 import { useClient } from "../host/HostProvider.tsx";
 import { useWebT, webT } from "../i18n/index.ts";
+import { useLatestRef } from "../lib/useLatest.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { XIcon } from "../components/solar/index.tsx";
 import { runProactiveAction } from "./proactiveClient.ts";
@@ -68,22 +69,25 @@ export function ProactiveDraftModal({
     };
   }, [client, draft.id]);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Bind Escape key to close the draft confirmation modal while idle.
+  const busyRef = useLatestRef(busy);
+  const onCloseRef = useLatestRef(onClose);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- Bind Escape key to close the draft confirmation modal while idle and restore prior focus on unmount.
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const onKey = (event: KeyboardEvent) => {
       if (isImeComposingEvent(event)) return;
-      if (event.key === "Escape" && busy === null) {
+      if (event.key === "Escape" && busyRef.current === null) {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
-      previous?.focus();
+      if (previous?.isConnected) previous.focus();
     };
-  }, [busy, onClose]);
+  }, [busyRef, onCloseRef]);
 
   const platformLabel =
     draft.platform === "slack"
@@ -204,7 +208,7 @@ export function ProactiveDraftModal({
             onClick={onClose}
             aria-label={tr("settings.bot.cancel")}
           >
-            <XIcon aria-hidden="true" className="size-4" />
+            <XIcon aria-hidden="true" style={{ width: 16, height: 16 }} />
           </button>
         </div>
 

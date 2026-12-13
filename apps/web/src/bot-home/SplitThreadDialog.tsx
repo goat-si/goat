@@ -36,7 +36,7 @@ export function SplitThreadDialog({ cards, currentThreadId, onClose, onSelect }:
       <div className="goat2-modal-header">
         <h2 id={titleId} className="goat2-modal-title">{t("split.open")}</h2>
         <button type="button" className="goat2-modal-close" onClick={onClose} aria-label={t("split.close")}>
-          <XIcon aria-hidden="true" className="size-4" />
+          <XIcon aria-hidden="true" style={{ width: 16, height: 16 }} />
         </button>
       </div>
       <div className="goat2-modal-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>

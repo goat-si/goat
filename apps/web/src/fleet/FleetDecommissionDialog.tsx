@@ -177,7 +177,7 @@ export function FleetDecommissionDialog({ machineId, machineLabel, record, onReq
             onClick={onClose}
             aria-label={webT(locked ? "fleet.decommission.close" : "fleet.decommission.cancel")}
           >
-            <XIcon aria-hidden="true" className="size-4" />
+            <XIcon aria-hidden="true" style={{ width: 16, height: 16 }} />
           </button>
         </div>
 
@@ -270,16 +270,16 @@ export function FleetDecommissionDialog({ machineId, machineLabel, record, onReq
             {webT(locked ? "fleet.decommission.close" : "fleet.decommission.cancel")}
           </button>
           {live !== null && isDecommissionActive(live.state) ? (
-            <button type="button" className="goat2-modal-btn" data-variant="danger" data-action="decommission-abort" onClick={() => void call({ kind: "abort" })} disabled={busy}>
+            <button type="button" className="goat2-modal-btn" data-variant="danger" data-provider-action="decommission-abort" onClick={() => void call({ kind: "abort" })} disabled={busy}>
               {webT("fleet.decommission.abort")}
             </button>
           ) : null}
           {!locked ? (
             <>
-              <button type="button" className="goat2-modal-btn" data-action="decommission-preview" onClick={() => void call({ kind: "preview" })} disabled={busy}>
+              <button type="button" className="goat2-modal-btn" data-provider-action="decommission-preview" onClick={() => void call({ kind: "preview" })} disabled={busy}>
                 {busy && preview === null ? webT("fleet.decommission.previewing") : webT("fleet.decommission.preview")}
               </button>
-              <button type="button" className="goat2-modal-btn" data-variant="danger" data-action="decommission-run" onClick={() => void call({ kind: "run", confirm })} disabled={!canRun}>
+              <button type="button" className="goat2-modal-btn" data-variant="danger" data-provider-action="decommission-run" onClick={() => void call({ kind: "run", confirm })} disabled={!canRun}>
                 {webT("fleet.decommission.start")}
               </button>
             </>

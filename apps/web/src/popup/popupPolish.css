@@ -146,7 +146,6 @@ html.dark[data-high-contrast="true"] {
   box-shadow: var(--goat2-overlay-shadow-dialog);
   font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Inter", system-ui, sans-serif);
   animation: goat2-modal-enter var(--goat2-overlay-duration) var(--goat2-overlay-ease);
-  will-change: transform, opacity;
 }
 
 .goat2-modal-dialog:focus {
@@ -258,14 +257,14 @@ html.dark[data-high-contrast="true"] {
 }
 
 .goat2-modal-btn[data-variant="danger"] {
-  border-color: var(--goat2-danger-border, rgb(216 58 58 / 38%));
-  background-color: var(--goat2-danger, #D83A3A);
-  color: #FFFFFF;
+  border-color: var(--goat2-danger-border);
+  background-color: transparent;
+  color: var(--signal-danger-text, var(--goat2-danger-text));
 }
 
 .goat2-modal-btn[data-variant="danger"]:hover:not(:disabled) {
   transition-duration: 0ms;
-  opacity: 0.9;
+  background-color: color-mix(in srgb, var(--goat2-danger) 10%, transparent);
 }
 
 .goat2-modal-btn[data-variant="ghost"] {

@@ -74,6 +74,18 @@ Eliminate stock T3 Code styling, raw unstyled fixed-div modals, `< 12px` typogra
 - **Reviewer 1 (`antigravity / gemini-4-neon`, `thr_2b226559b93721402029b236f6ce4995`):** `NEEDS_CHANGES` — caught P0 layer violation (`dialog.tsx` -> `popupPolish.css`), P0 test/nesting regressions from portaling 5 modals (`SplitThreadDialog`, `FleetDecommissionDialog`, `AddMachineDialog`/`WelcomeShell`, `HelpAndReportDialogs`, `ContinueOnMachineDialog`), P0 `UpdateEverythingDialog.tsx` 999-line ratchet, P0 `react-effect-hooks` ratchet, and P1 `.bg-primary` custom-theme regression. **All resolved in Decisions #2–#6 above.**
 - **Reviewer 2 (`codex / anthropic/claude-opus-5-5`, `thr_6bc8b50f06fbb5308e3a979550269131`):** `NEEDS_CHANGES` — independently confirmed `.bg-primary` custom-theme regression, `UpdateEverythingDialog.tsx` 999-line cap, `react-effect-hooks` cap (recommending `useEscapeLayer`), `AddMachineDialog`/`WelcomeShell` nesting, `--goat2-scrim` leak to settings files, `RightPanelSheet` Browser webview gap G32, and i18n gate rules (`UNTRANSLATABLE_GT_CEILING`, core vs lazy groups, hardcoded baseline). **All resolved in Decisions #2–#9 above.**
 
+## Dual C-Gate Review Log (2026-12-13)
+
+- **Round 1 — Opus 5.5 (`codex / anthropic/claude-opus-5-5`, `thr_b2589a6acf8822021f79a0d985fca653`):** `NEEDS_CHANGES` on `bc7e557982`:
+  - **P1-1 (fixed):** Restored fixed `EXTERNAL_EDITS_LIST_ID = "checkpoint-external-edits-list"` in `CheckpointRollbackDialog.tsx` (fixes `checkpointRollback.test.tsx:681`).
+  - **P1-2 & P3-8 (fixed):** Replaced fixed white-on-red `.goat2-modal-btn[data-variant="danger"]` fill (2.77:1 Dark / 1.90:1 Dark high-contrast) with AA+ token-only outlined danger button (`border-color: var(--goat2-danger-border)`, `color: var(--signal-danger-text, var(--goat2-danger-text))`, 6.2:1+ contrast).
+  - **P1-3 (fixed):** Switched `ProactiveDraftModal.tsx` Escape/focus-restore effect to `useLatestRef` (`busyRef`, `onCloseRef`) so cleanup restores focus ONLY on unmount, never on parent re-renders or `busy` changes (0 net new `useEffect`s).
+  - **P2-4 (fixed):** Replaced `className="size-4"` on `XIcon` outside `[data-v1]` with explicit `style={{ width: 16, height: 16 }}` in `ProactiveDraftModal`, `SplitThreadDialog`, `FleetDecommissionDialog`, and `ContinueOnMachineDialog`.
+  - **P2-5 (documented):** Removing `onMouseEnter` state mutation in `ProjectContentSearchDialog.tsx` is required by `DESIGN.md` §8.2 (`MOTION-HOVER-01`: 100% pure CSS `:hover`, reserving JS `data-keyboard-highlighted` strictly for keyboard navigation).
+  - **P2-6 (fixed):** Restored `data-provider-action` attributes on `FleetDecommissionDialog.tsx` footer buttons.
+  - **P3-7, P3-9, P3-10 (fixed):** Removed redundant ternary in `ReportProblemDialog.tsx`, restored `<Button type="submit">` in `ModelPricesDialog.tsx` so initial focus stays on the first field, and removed permanent `will-change: transform, opacity` on `.goat2-modal-dialog`.
+- **Round 1 — Gemini 4 Neon (`antigravity / gemini-4-neon`, `thr_86bc754aec262962229b04fa85e00c87`):** Hit quota window prior to 23:40 KST reset; launching Round 2 against both Opus 5.5 and Gemini 4 Neon after fixing all Round 1 findings.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |

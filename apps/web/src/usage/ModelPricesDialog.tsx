@@ -7,7 +7,6 @@ import { RotateCcwIcon, XIcon } from "~/components/solar";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
-  DialogAction,
   DialogClose,
   DialogDescription,
   DialogFooter,
@@ -252,9 +251,9 @@ function ModelPricesDialogBody({
         <DialogClose render={<Button type="button" size="sm" variant="outline" />}>
           {t("devImport.done")}
         </DialogClose>
-        <DialogAction type="submit" size="sm">
+        <Button type="submit" size="sm">
           {t("usage.prices.save")}
-        </DialogAction>
+        </Button>
       </DialogFooter>
     </form>
   );
