@@ -772,3 +772,51 @@ fn patch_line_counts(result: &Value) -> (Option<u32>, Option<u32>) {
     }
     (None, None)
 }
+
+/// Extract Claude `2.1.346+` `notText` reason from a structured `tool_use_result` (top-level
+/// `notText` / `not_text` or nested `file.notText` / `file.not_text`). Accepts non-empty strings,
+/// `true` (normalized to `"non-text file"`), or structured objects carrying `reason` / `message` /
+/// `kind` / `mimeType` / `mime_type`.
+pub fn read_not_text_reason(structured: Option<&Value>) -> Option<String> {
+    let extract = |val: &Value| -> Option<String> {
+        match val {
+            Value::String(s) => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+            Value::Bool(true) => Some("non-text file".to_owned()),
+            Value::Object(map) => {
+                for key in ["reason", "message", "kind", "mimeType", "mime_type"] {
+                    if let Some(s) = map
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return Some(s.to_owned());
+                    }
+                }
+                (!map.is_empty()).then(|| "non-text file".to_owned())
+            }
+            _ => None,
+        }
+    };
+    let root = structured?.as_object()?;
+    for key in ["notText", "not_text"] {
+        if let Some(val) = root.get(key)
+            && let Some(reason) = extract(val)
+        {
+            return Some(reason);
+        }
+    }
+    if let Some(file) = root.get("file").and_then(Value::as_object) {
+        for key in ["notText", "not_text"] {
+            if let Some(val) = file.get(key)
+                && let Some(reason) = extract(val)
+            {
+                return Some(reason);
+            }
+        }
+    }
+    None
+}

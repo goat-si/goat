@@ -467,3 +467,100 @@ impl State {
         });
     }
 }
+
+/// Settles the steers still pending when the turn ends. On `Done`, a steer whose prompt finished
+/// cleanly completes, unless a permission, elicitation or question was still open
+/// (`open_request`): its answer is unknown, so the steer is cancelled (and the host requeues it)
+/// rather than claimed read.
+pub(super) fn emit_remaining_steers(
+    turn_id: &str,
+    turn: &mut ActiveTurn,
+    outcome: &TurnOutcome,
+    open_request: bool,
+    out: &mut Vec<EngineEvent>,
+) {
+    let remaining = std::mem::take(&mut turn.steered_inputs);
+    if remaining.is_empty() {
+        return;
+    }
+    match outcome {
+        TurnOutcome::Done => {
+            let mut completed = Vec::new();
+            let mut declined = Vec::new();
+            let mut unfinished = Vec::new();
+            let mut unanswered = Vec::new();
+            for mut steer in remaining {
+                if steer.had_unresolved_decline {
+                    declined.append(&mut steer.input_ids);
+                } else if !steer.sent || !turn.succeeded_prompts.contains(&steer.prompt_seq) {
+                    unfinished.append(&mut steer.input_ids);
+                } else if open_request {
+                    unanswered.append(&mut steer.input_ids);
+                } else {
+                    completed.append(&mut steer.input_ids);
+                }
+            }
+            if !completed.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: completed,
+                    status: SteerStatus::Completed,
+                });
+            }
+            if !declined.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: declined,
+                    status: SteerStatus::Cancelled {
+                        reason:
+                            "steered prompt ended after tool permission was refused without a reply"
+                                .into(),
+                    },
+                });
+            }
+            if !unfinished.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: unfinished,
+                    status: SteerStatus::Cancelled {
+                        reason: "turn ended before steered prompt finished".into(),
+                    },
+                });
+            }
+            if !unanswered.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids: unanswered,
+                    status: SteerStatus::Cancelled {
+                        reason: "turn ended while a permission or question request was still open"
+                            .into(),
+                    },
+                });
+            }
+        }
+        TurnOutcome::Interrupted => {
+            let input_ids: Vec<InputId> = remaining.into_iter().flat_map(|s| s.input_ids).collect();
+            if !input_ids.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids,
+                    status: SteerStatus::Cancelled {
+                        reason: "turn interrupted before steered prompt finished".into(),
+                    },
+                });
+            }
+        }
+        TurnOutcome::Failed { reason } => {
+            let input_ids: Vec<InputId> = remaining.into_iter().flat_map(|s| s.input_ids).collect();
+            if !input_ids.is_empty() {
+                out.push(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids,
+                    status: SteerStatus::Cancelled {
+                        reason: reason.clone(),
+                    },
+                });
+            }
+        }
+    }
+}
