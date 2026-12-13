@@ -84,6 +84,14 @@ impl Supervisor {
         self.tab_port = tab_port;
         self
     }
+    /// Returns the Chrome MV3 Native Messaging broker handle attached to the active tab port.
+    pub fn chrome_bridge_broker(
+        &self,
+    ) -> Option<crate::chrome_bridge::broker::ChromeBridgeBrokerHandle> {
+        self.tab_port
+            .as_ref()
+            .and_then(|port| port.chrome_bridge_broker())
+    }
     /// The host-owned agent cursor phase tracker for live cursor snapshot emissions.
     pub fn with_cursor_phases(
         mut self,
