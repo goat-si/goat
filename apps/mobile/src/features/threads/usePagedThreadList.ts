@@ -44,21 +44,22 @@ function pageStore(key: string) {
   };
 }
 
-function useProjectTitleSearch(partialKey: string, query: string) {
+function useProjectTitleSearch(partialKey: string, query: string, filters: string) {
   const [attempt, retry] = useState(0);
   const [result, setResult] = useState<{ key: string; ok: boolean } | null>(null);
-  const key = JSON.stringify([partialKey, query, attempt]);
+  const key = JSON.stringify([partialKey, query, attempt, filters]);
   // oxlint-disable-next-line goat/react-effect-budget -- synchronize the visible title query with the connected shell pagers
   useEffect(() => {
     const ids: string[] = JSON.parse(partialKey);
-    const reads = ids.map(id => projectCardPagerFor(id).search(query));
+    const scopes: Record<string, { projectId: string; nodeId?: string }[]> | null = JSON.parse(filters);
+    const reads = ids.map(id => projectCardPagerFor(id).search(query, scopes?.[id]));
     if (!query || !reads.length) return;
     let current = true;
     void Promise.all(reads).then(results => {
       if (current) setResult({ key, ok: results.every(Boolean) });
     });
     return () => { current = false; };
-  }, [partialKey, query, key]);
+  }, [partialKey, query, key, filters]);
   const active = !!query && partialKey !== "[]";
   return {
     pending: active && result?.key !== key,
@@ -103,7 +104,13 @@ export function usePagedThreadList(input: Input) {
   // thread may be restored before the first card_page arrives.
   const partialKey = JSON.stringify([...new Set(members.map(member => member.id))]);
   const title = useDeferredValue(input.visible ? query.slice(0, 256) : "");
-  const search = useProjectTitleSearch(partialKey, title);
+  const filters = refs || transport !== null ? Object.fromEntries(sources.map(({ id }) => [
+    id, members.flatMap(member => {
+      const { projectId, nodeId } = member.page;
+      return member.id === id && projectId !== null ? [{ projectId, ...(nodeId ? { nodeId } : {}) }] : [];
+    }),
+  ])) : null;
+  const search = useProjectTitleSearch(partialKey, title, JSON.stringify(filters));
   const selected = input.selectedThreadKey;
   const missing = selected && !input.threads.some(thread =>
     scopedThreadKey(thread.environmentId, thread.id) === selected) ? selected : null;

@@ -1,6 +1,6 @@
 // Project windows are independent of the live CardCursor. Only a matching card_page
 // can advance one window. Search and direct selection may warm cards but never page it.
-import type { ProjectCardPage, ProjectCardRequest, ThreadCard } from "@goat2/contracts-rs";
+import type { ProjectCardPage, ProjectCardRequest, ProjectCardScope, ThreadCard } from "@goat2/contracts-rs";
 
 export interface ProjectPageState extends ProjectCardPage {
   readonly loading: boolean;
@@ -27,7 +27,7 @@ export class ProjectCardPager {
   private readonly listeners = new Set<() => void>();
   private readonly flights = new Map<string, Flight>();
   private ready = false;
-  private searchQuery = "";
+  private searchKey = "";
 
   private readonly load: Read;
   private readonly accept: Accept;
@@ -56,7 +56,7 @@ export class ProjectCardPager {
 
   private idle() {
     this.flights.clear();
-    this.searchQuery = "";
+    this.searchKey = "";
     return this.pages.map(page => page.loading ? { ...page, loading: false } : page);
   }
 
@@ -98,7 +98,7 @@ export class ProjectCardPager {
       try {
         const answer = await this.load(request);
         if (this.flights.get(key) !== flight) return false;
-        if (request.kind === "search" && request.query !== this.searchQuery) return false;
+        if (request.kind === "search" && key !== this.searchKey) return false;
         const next = page && answer.pages.find(entry => sameScope(entry, page));
         if (page && (!next || (next.remaining > 0 && (!next.before ||
           (page.sort === sort && next.before === page.before))))) throw new Error("Missing project page cursor");
@@ -132,10 +132,14 @@ export class ProjectCardPager {
     return this.read(request, page, order);
   }
 
-  search(query: string): Promise<boolean> {
-    this.searchQuery = query.trim();
-    if (!this.searchQuery || !this.partial) return Promise.resolve(true);
-    return this.read({ kind: "search", query: this.searchQuery });
+  search(query: string, scopes?: readonly ProjectCardScope[]): Promise<boolean> {
+    const request: ProjectCardRequest = {
+      kind: "search", query: query.trim(),
+      ...(scopes ? { scopes: [...scopes] } : {}),
+    };
+    this.searchKey = JSON.stringify(request);
+    if (!request.query || !this.partial || scopes?.length === 0) return Promise.resolve(true);
+    return this.read(request);
   }
 
   async lookup(threadIds: readonly string[], nodeId?: string): Promise<boolean> {

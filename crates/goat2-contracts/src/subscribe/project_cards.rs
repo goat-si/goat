@@ -87,6 +87,15 @@ pub enum ProjectCardRequest {
         #[serde(deserialize_with = "read_query")]
         #[schemars(length(min = 1, max = 256))]
         query: String,
+        /// Restrict the title scan before ranking so another project cannot consume the window.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "read_scopes"
+        )]
+        #[ts(optional, as = "Option<Vec<ProjectCardScope>>")]
+        #[schemars(length(min = 1, max = 200))]
+        scopes: Vec<ProjectCardScope>,
     },
 }
 
@@ -149,4 +158,34 @@ fn read_ids<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
         return Err(de::Error::custom("invalid project page thread ids"));
     }
     Ok(ids)
+}
+
+/// One physical project. An omitted node names the serving machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectCardScope {
+    #[serde(deserialize_with = "read_query")]
+    #[schemars(length(min = 1, max = 256))]
+    pub project_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::push::read_node",
+        serialize_with = "crate::push::write_node"
+    )]
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub node_id: Option<String>,
+}
+
+fn read_scopes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ProjectCardScope>, D::Error> {
+    let scopes = Vec::<ProjectCardScope>::deserialize(d)?;
+    if !(1..=200).contains(&scopes.len()) {
+        return Err(de::Error::custom("invalid project search scopes"));
+    }
+    Ok(scopes)
 }

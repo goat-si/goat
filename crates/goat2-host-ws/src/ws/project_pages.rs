@@ -388,12 +388,25 @@ pub(super) fn terminal(
         ProjectCardRequest::Lookup { thread_ids, .. } => {
             cards.retain(|card| thread_ids.contains(&card.id.0));
         }
-        ProjectCardRequest::Search { query } => {
+        ProjectCardRequest::Search { query, scopes } => {
             let query = query.trim().to_lowercase();
             if query.is_empty() {
                 return Err("empty project search");
             }
-            cards.retain(|card| card.title.to_lowercase().contains(&query));
+            let selected: HashSet<_> = scopes
+                .iter()
+                .map(|scope| (scope.node_id.as_deref(), scope.project_id.as_str()))
+                .collect();
+            cards.retain(|card| {
+                (selected.is_empty()
+                    || card.project_id.as_ref().is_some_and(|id| {
+                        selected.contains(&(
+                            card.machine.as_ref().map(|m| m.node_id.as_str()),
+                            id.as_str(),
+                        ))
+                    }))
+                    && card.title.to_lowercase().contains(&query)
+            });
             cards.sort_by_cached_key(|card| {
                 (
                     Order::Updated.key(card),

@@ -800,6 +800,7 @@ export type * from "./ProactiveUrgencyTier.ts";
 export type * from "./Project.ts";
 export type * from "./ProjectCardPage.ts";
 export type * from "./ProjectCardRequest.ts";
+export type * from "./ProjectCardScope.ts";
 export type * from "./ProjectCloneActionResult.ts";
 export type * from "./ProjectCloneFailureReason.ts";
 export type * from "./ProjectCloneInput.ts";

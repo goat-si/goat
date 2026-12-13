@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import type { ProjectCardPager } from "@goat2/client";
-import type { ProjectId } from "@goat2/contracts";
+import type { ProjectCardPager, ProjectPageState } from "@goat2/client";
+import { ProjectId } from "@goat2/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS } from "../palette/search.ts";
 import { useThreadSearch } from "../state/queries.ts";
@@ -12,11 +12,16 @@ const SEARCH_ENVIRONMENT_IDS = [GOAT2_ENVIRONMENT_ID] as const;
 // path pages the browse cursor. Filter hydrated rows by the sidebar's logical scope,
 // which can include remote checkouts with a different project id.
 export function usePagedThreadSearch(
-  pager: ProjectCardPager | undefined, rawQuery: string, projectIds?: readonly ProjectId[],
+  pager: ProjectCardPager | undefined, rawQuery: string,
+  projectIds: readonly ProjectId[] | undefined, pages: readonly ProjectPageState[],
 ) {
   const query = rawQuery.trim();
   const partial = pager !== undefined;
-  const messages = useThreadSearch(SEARCH_ENVIRONMENT_IDS, query, !partial && projectIds ? { projectIds } : undefined);
+  const scopes = projectIds && pages.flatMap(({ projectId, nodeId }) =>
+    projectId === null ? [] : [{ projectId, ...(nodeId ? { nodeId } : {}) }]);
+  const scopeKey = scopes && JSON.stringify(scopes);
+  const ids = projectIds && [...new Set([...projectIds, ...(scopes ?? []).map(s => ProjectId.make(s.projectId))])];
+  const messages = useThreadSearch(SEARCH_ENVIRONMENT_IDS, query, ids ? { projectIds: ids } : undefined);
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ query: string; ok: boolean; attempt: number } | null>(null);
   const active = Boolean(partial && query);
@@ -26,7 +31,7 @@ export function usePagedThreadSearch(
     setResult(null);
     let current = true;
     const timer = setTimeout(() => {
-      void pager.search(query).then((ok) => {
+      void pager.search(query, scopeKey ? JSON.parse(scopeKey) : undefined).then((ok) => {
         if (current) setResult({ query, ok, attempt });
       });
     }, DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS);
@@ -35,7 +40,7 @@ export function usePagedThreadSearch(
       current = false;
       void pager.search("");
     };
-  }, [pager, query, active, attempt]);
+  }, [pager, query, active, attempt, scopeKey]);
   const settled = result?.query === query && result.attempt === attempt;
   const failed = active && settled && !result.ok;
   return {

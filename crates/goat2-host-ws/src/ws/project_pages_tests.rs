@@ -420,3 +420,28 @@ async fn cursor_survives_anchor_deletion_and_newer_insert_without_a_live_receive
             .all(|(f, _)| f["card"]["machine"]["nodeId"] == "other")
     );
 }
+
+#[tokio::test]
+async fn project_title_filter_runs_before_the_twenty_hit_limit() {
+    let (_dir, host, url) = push_host().await;
+    seed_project(&host, "z", 1);
+    seed_project(&host, "a", 25);
+    let mut ws = connect(&url).await;
+    let all = terminal_read(&mut ws, "all", json!({"kind":"search","query":"-00"})).await;
+    assert_eq!(ids(&all).len(), 20);
+    assert!(!ids(&all).iter().any(|id| id == "z-0000"));
+    let filtered = terminal_read(
+        &mut ws,
+        "only-z",
+        json!({"kind":"search","query":"-00","scopes":[{"projectId":"z"}]}),
+    )
+    .await;
+    assert_eq!(ids(&filtered), ["z-0000"]);
+    let peer = terminal_read(
+        &mut ws,
+        "peer-z",
+        json!({"kind":"search","query":"-00","scopes":[{"projectId":"z","nodeId":"another"}]}),
+    )
+    .await;
+    assert!(ids(&peer).is_empty());
+}

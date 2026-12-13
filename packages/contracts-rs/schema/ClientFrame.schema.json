@@ -4572,6 +4572,15 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "scopes": {
+              "description": "Restrict the title scan before ranking so another project cannot consume the window.",
+              "items": {
+                "$ref": "#/$defs/ProjectCardScope"
+              },
+              "maxItems": 200,
+              "minItems": 1,
+              "type": "array"
             }
           },
           "required": [
@@ -4581,6 +4590,27 @@
           "type": "object"
         }
       ]
+    },
+    "ProjectCardScope": {
+      "additionalProperties": false,
+      "description": "One physical project. An omitted node names the serving machine.",
+      "properties": {
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "projectId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "projectId"
+      ],
+      "type": "object"
     },
     "ProjectEntryKindKnown": {
       "enum": [

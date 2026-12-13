@@ -505,3 +505,15 @@ describe("project card coverage", () => {
     expect(pager.getSnapshot()).toBe(previous);
   });
 });
+
+it("narrows title hits before the host cap even for a remote project with the same id", async () => {
+  const { client, sent, deliver } = setup();
+  const scope = { projectId: "atlas", nodeId: "peer" };
+  deliver({ type: "card_page", subId: "cards-1", pages: [{ ...scope, before: "10", remaining: 90, totalCount: 100 }] });
+  deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "epoch", cardSeq: 100 } });
+  const request = client.projectPages.search("release", [scope]);
+  const read = sent.filter(frame => frame.type === "subscribe_cards").at(-1)!;
+  expect(read.projectPage).toEqual({ kind: "search", query: "release", scopes: [scope] });
+  deliver({ type: "card_page", subId: read.subId, pages: [] });
+  expect(await request).toBe(true);
+});

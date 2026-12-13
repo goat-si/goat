@@ -894,6 +894,26 @@ describe("Phone Threads home list and running bots", () => {
     expect(load).toHaveBeenCalledTimes(4);
   });
 
+  it("scopes title search to the selected remote project before applying the host limit", async () => {
+    const page = { projectId: PROJECT_ID, before: "ten", remaining: 20, totalCount: 30 };
+    const remote = { ...page, nodeId: "remote:1" };
+    const load = vi.fn<ConstructorParameters<typeof ProjectCardPager>[0]>()
+      .mockResolvedValue({ cards: [], pages: [] });
+    const pager = new ProjectCardPager(load, noop);
+    pager.replace([page, remote, { ...page, nodeId: "another" }], undefined, "settled");
+    using _pager = vi.spyOn(projectPages, "projectCardPagerFor").mockReturnValue(pager);
+    await act(async () => {
+      renderHome([makeThread()], undefined, {
+        selectedEnvironmentId: remoteMachineKey(ENV_ID, remote.nodeId),
+        searchQuery: "release",
+        environments: [{ environmentId: ENV_ID, label: "Hub", connectionState: "connected" }],
+      });
+    });
+    expect(load).toHaveBeenCalledExactlyOnceWith({
+      kind: "search", query: "release", scopes: [{ projectId: PROJECT_ID, nodeId: remote.nodeId }],
+    });
+  });
+
   it("requests only the selected machine, even with identical project ids", async () => {
     const page = { projectId: PROJECT_ID, before: "ten", remaining: 20, totalCount: 30 };
     const remote = { ...page, nodeId: "remote:1" };
