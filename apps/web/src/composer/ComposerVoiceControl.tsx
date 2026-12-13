@@ -14,7 +14,7 @@ import { StreamingPcmEncoder } from "../voice/streamingPcmEncoder.ts";
 import { readVoicePreferences, useVoicePreferences, voiceLocale } from "../voice/voicePreferences.ts";
 import { readLiveVoicePreferences } from "../voice/liveVoicePreferences.ts";
 import { copyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
-import { isLiveVoiceSessionActive, registerDictationCanceller, useLiveVoiceSnapshot } from "../voice/liveVoiceSession.ts";
+import { registerDictationCanceller, useLiveVoiceActive } from "../voice/liveVoiceStore.ts";
 import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
@@ -41,6 +41,12 @@ interface DictationSession {
 const MAX_RECORDING_SECONDS = 5 * 60;
 /** Push-to-talk listens only to key presses inside the composer that holds this control. */
 const PUSH_TO_TALK_SCOPE = "[data-chat-composer-form]";
+
+function copyDictationStealthIfEnabled(text: string): void {
+  if (readLiveVoicePreferences().stealthPasteHandoff) {
+    void copyDictationHiddenFromHistory(text);
+  }
+}
 
 /** The push-to-talk shortcut Settings › Voice shows: Alt+Space (⌥ Space on macOS), no other modifier. */
 function isPushToTalkKey(event: KeyboardEvent): boolean {
@@ -75,8 +81,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
   const [preview, setPreview] = useState("");
   const [durationMs, setDurationMs] = useState(0);
   const [autoTranscribe, setAutoTranscribe] = useState(true);
-  const liveSnap = useLiveVoiceSnapshot();
-  const liveVoiceBusy = isLiveVoiceSessionActive(liveSnap);
+  const liveVoiceBusy = useLiveVoiceActive();
   const effectiveDisabled = disabled === true || liveVoiceBusy;
   const { pushToTalkEnabled } = useVoicePreferences();
   const rootRef = useRef<HTMLSpanElement | null>(null);
@@ -214,9 +219,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       }
       if (disabledNow.current) return;
       if (!text.trim()) raise(new Error(t("voice.noSpeech")));
-      if (readLiveVoicePreferences().stealthPasteHandoff) {
-        void copyDictationHiddenFromHistory(text);
-      }
+      copyDictationStealthIfEnabled(text);
       transcript.current(text);
       setPhase("idle");
       setPreview("");
@@ -241,9 +244,7 @@ export function ComposerVoiceControl({ scopeKey, disabled, onTranscript }: Compo
       const text = await transcribeRecording(recording.chunks, recording.sampleRate, current);
       if (text === null || disabledNow.current) return;
       if (!text.trim()) raise(new Error(t("voice.noSpeech")));
-      if (readLiveVoicePreferences().stealthPasteHandoff) {
-        void copyDictationHiddenFromHistory(text);
-      }
+      copyDictationStealthIfEnabled(text);
       transcript.current(text);
       setPhase("idle");
     } catch (cause) {

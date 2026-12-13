@@ -91,11 +91,18 @@ Both independent C-Gate reviewers audited `a01a7595460` (`0 P0`, `9 P1` combined
   - Reviewer A (`codex/gpt-6.1-terra`, `xhigh`) returned **PASS** (`0 P0 / 0 P1`) on `c65770a931a`.
   - Reviewer B (`antigravity/gemini-4-neon`, `high`) verified 4/6 P1s + all P2s passed and caught that React Compiler dead-code-eliminated `void` dependency statements in `syncVisualProps` and `scrollCaptionsToEnd`. Replaced both with real runtime data flow (`controllerRef.current?.sync({ visualState, muted, active, size })` with change-guard and `lastScrolledTailRef.current !== captionTailKey`) plus only advancing `lastPushedKeyRef` on successful `pushLiveVoiceContextUpdate`; verified directly in the rebuilt `LiveVoiceOrbHost-BwC6nXAZ.js` chunk that both callbacks now carry exact `[active, muted, size, visualState]` and `[captionTailKey]` memoization guards.
 
+- **Entry-bundle diet & Fast CI fix (PR #5991)**:
+  - `Fast TypeScript checks` on `900dfc64e90` failed strictly on `apps/web/scripts/check-entry-bundle.mjs` (`entry JS` was `4,901,878 B` raw / `1,443,372 B` gzip against `4,877,000 B` / `1,428,000 B`).
+  - Split `apps/web/src/voice/liveVoiceStore.ts` (minimal external state store without `IDLE_SNAPSHOT`) and `apps/web/src/voice/LiveVoiceWorkspaceShell.tsx` (lazy-loading `LiveVoiceWorkspaceHost`, `liveVoiceSession`, `liveVoiceContext`, `liveVoiceByokChannel`, `liveVoiceAudioMeter`, and `LiveVoiceOrbHost` only when a Live Voice session activates).
+  - Moved `settings.voice.json` into lazy catalog group `groups/settings.ts` (switching 4 forge status badges to core `providers.state.unavailable`), extracted 29 Orb-only strings into lazy `groups/liveVoiceOrb.ts`, and extracted 19 `voiceModels.*` strings into lazy `groups/voiceModels.ts` loaded by `VoiceModelDialog.tsx`.
+  - Restored `StreamingPcmEncoder` default frame size to `1_000 ms` (preserving dictation's `ComposerVoiceLive.test.tsx` 32 KiB contract) while `liveVoiceSession.ts` continues passing `100 ms` explicitly for low-latency Live Voice PCM.
+  - Result: `entry JS: 4,852,485 B raw` (`/ 4,877,000 B`), `1,427,689 B gzip` (`/ 1,428,000 B`), `first-frame JS (threads with terminal drawer): 2,949,876 B gzip` (`/ 2,960,000 B`), `goat.media-studio: 18,345 / 18,500 B`, `react-compiler-bailouts: 0/0`.
+
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or base SHA (date) |
 |---|---|---|---|
-| `goat/6bf66cb5` | LiveVoice-Orb-UX lane | Web/Desktop Live Voice Orb, morphing composer, host WS `append_context` + paired-phone Live routes, tests | Base `9c0b9e1923a` -> R1 `a01a7595460` -> R2 `c65770a931a` (2026-12-14) |
+| `goat/6bf66cb5` | LiveVoice-Orb-UX lane | Web/Desktop Live Voice Orb, morphing composer, host WS `append_context` + paired-phone Live routes, tests | Base `9c0b9e1923a` -> R1 `a01a7595460` -> R2 `c65770a931a` -> R3 `900dfc64e90` -> bundle-diet commit (PR #5991, 2026-12-14) |
 
 ## Verification Proofs
 
@@ -106,12 +113,12 @@ Both independent C-Gate reviewers audited `a01a7595460` (`0 P0`, `9 P1` combined
   - `cargo test -p goat2-host-ws --test route_wire_classification` -> PASS (4/4).
   - `cargo clippy -p goat2-host-speech -p goat2-host-ws --all-targets -- -D warnings` -> PASS (0 warnings, 0 errors).
 - **Web / Monorepo**:
-  - `pnpm -r typecheck` -> PASS (0 errors).
-  - `pnpm lint:oxlint` -> PASS (0 warnings, 0 errors across 12,409 files).
-  - `pnpm check:ratchets` -> PASS (0 regressions; `os-side-effect-apis: 0/0`, `ime-enter-guard-missing: 0/0`, `react-effect-hooks-justified: 395/395`, `ts-orphan-exports-and-stubs: 218/219`, `file-lines-over-1000: 0/0`).
+  - `pnpm -r typecheck` + `pnpm --filter @goat2/web typecheck` -> PASS (0 errors).
+  - `pnpm lint:oxlint` -> PASS (0 warnings, 0 errors across 12,413 files).
+  - `pnpm check:ratchets` -> PASS (0 regressions; `react-compiler-bailouts: 0/0`, `os-side-effect-apis: 0/0`, `ime-enter-guard-missing: 0/0`, `react-effect-hooks-justified: 395/395`, `ts-orphan-exports-and-stubs: 218/219`, `file-lines-over-1000: 0/0`).
   - `pnpm check:i18n` -> PASS (0 problems across 9 locales, 11,073 keys).
-  - `pnpm --filter @goat2/web build` -> PASS (`LiveVoiceOrbHost` lazy chunk: 26 KB JS + 11 KB CSS).
-  - `pnpm --filter @goat2/web exec vitest run src/voice/liveVoiceStateMachine.test.ts src/voice/liveVoiceSession.test.ts src/voice/ComposerLiveVoiceControl.test.tsx src/composer/ComposerVoiceControl.test.tsx src/composer/V1ThreadComposer.test.tsx src/bot-home/BotChat.test.tsx` -> PASS (70/70).
+  - `pnpm --filter @goat2/web build && node apps/web/scripts/check-entry-bundle.mjs` -> PASS (`entry JS: 4,852,485 B raw / 1,427,689 B gzip`; `first-frame threads+terminal: 2,949,876 B gzip`; `goat.media-studio: 18,345 / 18,500 B`).
+  - `pnpm --filter @goat2/web exec vitest run src/i18n/catalogGroups.test.ts src/components/chat/ComposerVoiceModels.test.tsx src/composer/ComposerVoiceControl.test.tsx src/composer/ComposerVoiceLive.test.tsx src/voice/liveVoiceStateMachine.test.ts src/voice/liveVoiceSession.test.ts src/voice/ComposerLiveVoiceControl.test.tsx src/composer/V1ThreadComposer.test.tsx src/bot-home/BotChat.test.tsx` -> PASS (11 test files, 89/89).
   - `pnpm --filter @goat2/web exec vitest run --project browser src/voice/LiveVoice.browser.test.tsx src/composer/ComposerPrimaryActionPolish.browser.test.tsx` -> PASS (7/7).
 - **NOT RUN**:
   - `apps/mobile` native iOS/Android builds and simulator E2E (out of scope; owned by parallel `Mobile-LiveVoice-Orb` lane).
@@ -119,4 +126,4 @@ Both independent C-Gate reviewers audited `a01a7595460` (`0 P0`, `9 P1` combined
 
 ## Open Gaps
 
-- Push branch, open Ready PR against `goat2` (`0 ci:*` labels, `authority.merge = false`), upload all 8 final Light & Dark screenshots via `scripts/pr-evidence-upload.sh`, watch Fast CI to green, and report to origin.
+- Push bundle-diet commit to PR #5991 (`0 ci:*` labels, `authority.merge = false`), re-upload all 8 Light & Dark screenshots from the exact new `HEAD`, watch Fast CI to green, and report to origin.

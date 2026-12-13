@@ -49,6 +49,7 @@ import ns_hostError from "./fr/hostError.json";
 import ns_hosted from "./fr/hosted.json";
 import ns_inbox from "./fr/inbox.json";
 import ns_lineage from "./fr/lineage.json";
+import ns_liveVoiceOrb from "./fr/liveVoiceOrb.json";
 import ns_mcpApp from "./fr/mcpApp.json";
 import ns_mediaGen from "./fr/mediaGen.json";
 import ns_modelChip from "./fr/modelChip.json";
@@ -136,6 +137,7 @@ import ns_turnMemory from "./fr/turnMemory.json";
 import ns_usage from "./fr/usage.json";
 import ns_ux from "./fr/ux.json";
 import ns_voice from "./fr/voice.json";
+import ns_voiceModels from "./fr/voiceModels.json";
 import ns_welcome from "./fr/welcome.json";
 import ns_workspace from "./fr/workspace.json";
 import ns_worktree from "./fr/worktree.json";
@@ -190,6 +192,7 @@ const catalog = {
   ...ns_hosted,
   ...ns_inbox,
   ...ns_lineage,
+  ...ns_liveVoiceOrb,
   ...ns_mcpApp,
   ...ns_mediaGen,
   ...ns_modelChip,
@@ -277,6 +280,7 @@ const catalog = {
   ...ns_usage,
   ...ns_ux,
   ...ns_voice,
+  ...ns_voiceModels,
   ...ns_welcome,
   ...ns_workspace,
   ...ns_worktree,

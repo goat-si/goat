@@ -5,6 +5,7 @@ import type { LiveVoiceCapabilitiesSnapshot, LiveVoiceTransportKind } from "@goa
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import type { LiveVoiceTransportPreference } from "./liveVoicePreferences.ts";
+import { setLiveVoiceNoTransportAvailable } from "./liveVoiceStore.ts";
 
 export type LiveVoiceCapabilitiesStoreState =
   | { readonly phase: "idle" }
@@ -27,6 +28,10 @@ export function registerLiveVoiceEndpointResetHook(hook: () => void): () => void
 }
 
 function notifyCapListeners(): void {
+  const unavailable =
+    capSnapshot.phase === "loaded" &&
+    !capSnapshot.capabilities.transports.some((entry) => entry.available);
+  setLiveVoiceNoTransportAvailable(unavailable);
   for (const listener of capListeners) listener();
 }
 

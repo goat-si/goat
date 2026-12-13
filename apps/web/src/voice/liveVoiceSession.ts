@@ -9,7 +9,6 @@ import type {
   LiveVoiceServerEvent,
   LiveVoiceSessionStartRequest,
   LiveVoiceSessionStartResponse,
-  LiveVoiceSessionState,
   LiveVoiceTransportKind,
 } from "@goat2/contracts-rs";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
@@ -19,6 +18,27 @@ import { startVoiceCapture, voiceCaptureSupported, type VoiceCapture } from "./v
 import { StreamingPcmEncoder } from "./streamingPcmEncoder.ts";
 import { readVoicePreferences, voiceLocale } from "./voicePreferences.ts";
 import { readLiveVoicePreferences } from "./liveVoicePreferences.ts";
+import {
+  cancelActiveDictation,
+  getLiveVoiceSnapshotOrNull,
+  isLiveVoiceSessionActive,
+  readLiveVoiceShellContext,
+  setLiveVoicePresentation,
+  setLiveVoiceSnapshot,
+  subscribeLiveVoiceSnapshot,
+  type LiveVoiceCaption,
+  type LiveVoiceUiSnapshot,
+  type StartLiveVoiceInput,
+} from "./liveVoiceStore.ts";
+export {
+  isLiveVoiceSessionActive,
+  registerDictationCanceller,
+  setLiveVoicePresentation,
+  subscribeLiveVoiceSnapshot,
+  type LiveVoiceCaption,
+  type LiveVoiceUiSnapshot,
+  type StartLiveVoiceInput,
+} from "./liveVoiceStore.ts";
 import {
   cancelBrowserSpeechPlayback,
   getLiveVoiceCapabilitiesSnapshot,
@@ -58,10 +78,7 @@ import {
   sendByokToolOutput,
   wireByokDataChannel,
 } from "./liveVoiceByokChannel.ts";
-import {
-  LiveVoiceHeldWorkQueue,
-  type LiveVoicePresentation,
-} from "./liveVoiceStateMachine.ts";
+import { LiveVoiceHeldWorkQueue } from "./liveVoiceStateMachine.ts";
 
 async function createWebRtcOffer(): Promise<{
   readonly peer: RTCPeerConnection;
@@ -102,7 +119,7 @@ async function createWebRtcOffer(): Promise<{
 
 registerLiveVoiceEndpointResetHook(() => {
   // Endpoint changed: tear down any active/connecting Live Voice call immediately.
-  if (liveSnapshot.state !== "idle" || activeMicStream !== null || activePeer !== null) {
+  if (getLiveVoiceSnapshot().state !== "idle" || activeMicStream !== null || activePeer !== null) {
     void stopLiveVoiceSession();
   }
 });
@@ -122,7 +139,6 @@ export interface LiveVoiceWorkspaceBridge {
 }
 
 let workspaceBridge: LiveVoiceWorkspaceBridge | null = null;
-const dictationCancellers = new Set<() => void>();
 
 export function registerLiveVoiceWorkspaceBridge(bridge: LiveVoiceWorkspaceBridge | null): () => void {
   workspaceBridge = bridge;
@@ -131,61 +147,26 @@ export function registerLiveVoiceWorkspaceBridge(bridge: LiveVoiceWorkspaceBridg
   };
 }
 
-export function registerDictationCanceller(cancel: () => void): () => void {
-  dictationCancellers.add(cancel);
-  return () => {
-    dictationCancellers.delete(cancel);
+function resolveContextSource(input: {
+  readonly mode: LiveVoiceMode;
+  readonly threadId: string | null;
+  readonly botId: string | null;
+  readonly botName: string | null;
+}): LiveVoiceWorkspaceContextSource | null {
+  const fromBridge = workspaceBridge?.getContextSource(input) ?? null;
+  if (fromBridge) return fromBridge;
+  const shell = readLiveVoiceShellContext();
+  if (!shell) return null;
+  return {
+    client: shell.client,
+    mode: input.mode,
+    activeThreadId: input.threadId ?? shell.activeThreadId,
+    activeBotId: input.botId ?? shell.activeBotId,
+    activeBotName: input.botName ?? shell.activeBotName,
   };
 }
 
-function cancelActiveDictation(): void {
-  for (const cancel of dictationCancellers) {
-    try {
-      cancel();
-    } catch {
-      // Best-effort mutual exclusion.
-    }
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Active Live Voice Session Store
-// ---------------------------------------------------------------------------
-
-export interface LiveVoiceCaption {
-  readonly id: string;
-  readonly role: "user" | "assistant" | "system";
-  readonly text: string;
-  readonly turnId: number;
-  readonly final: boolean;
-  readonly timestampMs: number;
-}
-
-export interface LiveVoiceUiSnapshot {
-  readonly scopeKey: string | null;
-  readonly sessionId: string | null;
-  readonly mode: LiveVoiceMode | null;
-  readonly transport: LiveVoiceTransportKind | null;
-  readonly state: LiveVoiceSessionState;
-  readonly presentation: LiveVoicePresentation;
-  readonly muted: boolean;
-  readonly vadActive: boolean;
-  readonly turnId: number;
-  readonly startedAtMs: number | null;
-  readonly contextLabel: string | null;
-  readonly activeThreadId: string | null;
-  readonly activeBotId: string | null;
-  readonly botName: string | null;
-  readonly preview: string;
-  readonly previewRole: "user" | "assistant" | null;
-  readonly captions: readonly LiveVoiceCaption[];
-  readonly pendingToolConfirmation: LiveVoicePendingToolConfirmation | null;
-  readonly lastBargeInTurnId: number | null;
-  readonly error: string | null;
-}
-
 const MAX_CAPTIONS = 40;
-
 const IDLE_SNAPSHOT: LiveVoiceUiSnapshot = Object.freeze({
   scopeKey: null,
   sessionId: null,
@@ -209,18 +190,22 @@ const IDLE_SNAPSHOT: LiveVoiceUiSnapshot = Object.freeze({
   error: null,
 });
 
-export interface StartLiveVoiceInput {
-  readonly scopeKey: string;
-  readonly mode: LiveVoiceMode;
-  readonly threadId?: string | undefined;
-  readonly botId?: string | undefined;
-  readonly botName?: string | undefined;
-  readonly contextLabel?: string | undefined;
-  readonly initialPresentation?: LiveVoicePresentation | undefined;
+export function getLiveVoiceSnapshot(): LiveVoiceUiSnapshot {
+  return getLiveVoiceSnapshotOrNull() ?? IDLE_SNAPSHOT;
 }
 
-let liveSnapshot: LiveVoiceUiSnapshot = IDLE_SNAPSHOT;
-const liveListeners = new Set<() => void>();
+export function useLiveVoiceSnapshot(): LiveVoiceUiSnapshot {
+  return useSyncExternalStore(
+    subscribeLiveVoiceSnapshot,
+    getLiveVoiceSnapshot,
+    () => IDLE_SNAPSHOT,
+  );
+}
+
+function patchLiveVoiceSnapshot(patch: Partial<LiveVoiceUiSnapshot>): void {
+  setLiveVoiceSnapshot({ ...getLiveVoiceSnapshot(), ...patch });
+}
+
 const turnGuard = new LiveVoiceTurnGuard();
 let activeGeneration = 0;
 let captionCounter = 0;
@@ -234,59 +219,10 @@ let activeMicStream: MediaStream | null = null;
 let activeEscapeCleanup: (() => void) | null = null;
 let activePageHideCleanup: (() => void) | null = null;
 
-function setLiveSnapshot(next: LiveVoiceUiSnapshot): void {
-  liveSnapshot = next;
-  for (const listener of liveListeners) listener();
-}
-
-function patchLiveSnapshot(patch: Partial<LiveVoiceUiSnapshot>): void {
-  setLiveSnapshot({ ...liveSnapshot, ...patch });
-}
-
-export function isLiveVoiceSessionActive(snap: LiveVoiceUiSnapshot = liveSnapshot): boolean {
-  return snap.state !== "idle" && snap.state !== "closed" && snap.state !== "error";
-}
-
-export function subscribeLiveVoiceSnapshot(listener: () => void): () => void {
-  liveListeners.add(listener);
-  return () => {
-    liveListeners.delete(listener);
-  };
-}
-
-export function getLiveVoiceSnapshot(): LiveVoiceUiSnapshot {
-  return liveSnapshot;
-}
-
-export function useLiveVoiceSnapshot(): LiveVoiceUiSnapshot {
-  return useSyncExternalStore(
-    subscribeLiveVoiceSnapshot,
-    getLiveVoiceSnapshot,
-    () => IDLE_SNAPSHOT,
-  );
-}
-
-export function setLiveVoicePresentation(presentation: LiveVoicePresentation): void {
-  if (liveSnapshot.state === "idle" || liveSnapshot.state === "closed") return;
-  if (liveSnapshot.presentation === presentation) return;
-  patchLiveSnapshot({ presentation });
-}
-
 export function dismissLiveVoiceError(): void {
-  if (liveSnapshot.state !== "error") return;
+  if (getLiveVoiceSnapshot().state !== "error") return;
   detachMediaAndListeners();
-  setLiveSnapshot(IDLE_SNAPSHOT);
-}
-
-export function toggleLiveVoiceMute(): void {
-  if (!isLiveVoiceSessionActive()) return;
-  const nextMuted = !liveSnapshot.muted;
-  if (activeMicStream) {
-    for (const track of activeMicStream.getAudioTracks()) {
-      track.enabled = !nextMuted;
-    }
-  }
-  patchLiveSnapshot({ muted: nextMuted, ...(nextMuted ? { vadActive: false } : {}) });
+  setLiveVoiceSnapshot(IDLE_SNAPSHOT);
 }
 
 export function updateLiveVoiceContextMeta(meta: {
@@ -296,12 +232,23 @@ export function updateLiveVoiceContextMeta(meta: {
   readonly botName?: string | null | undefined;
 }): void {
   if (!isLiveVoiceSessionActive()) return;
-  patchLiveSnapshot({
+  patchLiveVoiceSnapshot({
     ...(meta.contextLabel !== undefined ? { contextLabel: meta.contextLabel } : {}),
     ...(meta.activeThreadId !== undefined ? { activeThreadId: meta.activeThreadId } : {}),
     ...(meta.activeBotId !== undefined ? { activeBotId: meta.activeBotId } : {}),
     ...(meta.botName !== undefined ? { botName: meta.botName } : {}),
   });
+}
+
+export function toggleLiveVoiceMute(): void {
+  if (!isLiveVoiceSessionActive()) return;
+  const nextMuted = !getLiveVoiceSnapshot().muted;
+  if (activeMicStream) {
+    for (const track of activeMicStream.getAudioTracks()) {
+      track.enabled = !nextMuted;
+    }
+  }
+  patchLiveVoiceSnapshot({ muted: nextMuted, ...(nextMuted ? { vadActive: false } : {}) });
 }
 
 function appendOrUpdateCaption(
@@ -313,7 +260,7 @@ function appendOrUpdateCaption(
 ): void {
   const trimmed = isDeltaAppend ? text : text.trim();
   if (!trimmed) return;
-  const current = liveSnapshot.captions;
+  const current = getLiveVoiceSnapshot().captions;
   const last = current.at(-1);
   if (last && !last.final && last.role === role && last.turnId === turnId) {
     const mergedText = isDeltaAppend ? `${last.text}${trimmed}` : trimmed;
@@ -324,10 +271,10 @@ function appendOrUpdateCaption(
       timestampMs: Date.now(),
     };
     const nextCaptions = [...current.slice(0, -1), updated];
-    patchLiveSnapshot({
+    patchLiveVoiceSnapshot({
       captions: nextCaptions,
       preview: mergedText.trim(),
-      previewRole: role === "system" ? liveSnapshot.previewRole : role,
+      previewRole: role === "system" ? getLiveVoiceSnapshot().previewRole : role,
     });
     return;
   }
@@ -340,10 +287,10 @@ function appendOrUpdateCaption(
     timestampMs: Date.now(),
   };
   const nextCaptions = [...current, nextEntry].slice(-MAX_CAPTIONS);
-  patchLiveSnapshot({
+  patchLiveVoiceSnapshot({
     captions: nextCaptions,
     preview: trimmed.trim(),
-    previewRole: role === "system" ? liveSnapshot.previewRole : role,
+    previewRole: role === "system" ? getLiveVoiceSnapshot().previewRole : role,
   });
 }
 
@@ -455,12 +402,12 @@ function installLifecycleListeners(): void {
     activeEscapeCleanup?.();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || isImeComposingEvent(event) || escapeOwnedAbove(event.target)) return;
-      if (liveSnapshot.state === "error") {
+      if (getLiveVoiceSnapshot().state === "error") {
         consumeEscape(event);
         dismissLiveVoiceError();
         return;
       }
-      if (isLiveVoiceSessionActive() && liveSnapshot.presentation === "expanded") {
+      if (isLiveVoiceSessionActive() && getLiveVoiceSnapshot().presentation === "expanded") {
         consumeEscape(event);
         setLiveVoicePresentation("docked");
       }
@@ -484,10 +431,10 @@ const heldWorkQueue = new LiveVoiceHeldWorkQueue();
 let activeAnnouncementStartedAtMs = 0;
 
 function flushHeldWorkNoticesIfQuiet(): void {
-  if (!isLiveVoiceSessionActive() || liveSnapshot.state === "speaking" || liveSnapshot.vadActive) {
+  if (!isLiveVoiceSessionActive() || getLiveVoiceSnapshot().state === "speaking" || getLiveVoiceSnapshot().vadActive) {
     return;
   }
-  const levels = sampleLiveVoiceAudioLevels(liveSnapshot.muted);
+  const levels = sampleLiveVoiceAudioLevels(getLiveVoiceSnapshot().muted);
   const next = heldWorkQueue.takeWhenLineIdle(levels.localMicQuietMs, true);
   if (!next) return;
   activeAnnouncementStartedAtMs = Date.now();
@@ -501,14 +448,14 @@ export function enqueueLiveVoiceWorkNotice(id: string, summary: string): void {
 }
 
 export async function approvePendingLiveVoiceTool(): Promise<void> {
-  const pending = liveSnapshot.pendingToolConfirmation;
+  const pending = getLiveVoiceSnapshot().pendingToolConfirmation;
   if (!pending) return;
-  patchLiveSnapshot({ pendingToolConfirmation: null });
+  patchLiveVoiceSnapshot({ pendingToolConfirmation: null });
   const result = workspaceBridge
     ? await workspaceBridge.dispatchConfirmedMessage(pending.threadId, pending.text)
     : { ok: false, error: "Workspace bridge unavailable." };
   if (result.ok) {
-    appendOrUpdateCaption("system", `Sent to ${pending.threadTitle}: ${pending.text}`, liveSnapshot.turnId, true);
+    appendOrUpdateCaption("system", `Sent to ${pending.threadTitle}: ${pending.text}`, getLiveVoiceSnapshot().turnId, true);
     sendByokToolOutput(activeDataChannel, pending.callId, JSON.stringify({ ok: true, sent: true, threadId: pending.threadId }));
   } else {
     sendByokToolOutput(
@@ -520,9 +467,9 @@ export async function approvePendingLiveVoiceTool(): Promise<void> {
 }
 
 export function declinePendingLiveVoiceTool(): void {
-  const pending = liveSnapshot.pendingToolConfirmation;
+  const pending = getLiveVoiceSnapshot().pendingToolConfirmation;
   if (!pending) return;
-  patchLiveSnapshot({ pendingToolConfirmation: null });
+  patchLiveVoiceSnapshot({ pendingToolConfirmation: null });
   sendByokToolOutput(
     activeDataChannel,
     pending.callId,
@@ -534,7 +481,7 @@ export function declinePendingLiveVoiceTool(): void {
 export function pushLiveVoiceContextUpdate(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed || !isLiveVoiceSessionActive()) return false;
-  if (liveSnapshot.transport === "byok_realtime") {
+  if (getLiveVoiceSnapshot().transport === "byok_realtime") {
     return sendByokDataChannelJson(activeDataChannel, {
       type: "conversation.item.create",
       item: {
@@ -565,14 +512,14 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
   switch (event.type) {
     case "ready": {
       turnGuard.sync(event.turnId);
-      patchLiveSnapshot({ state: event.state, turnId: turnGuard.activeTurnId });
+      patchLiveVoiceSnapshot({ state: event.state, turnId: turnGuard.activeTurnId });
       break;
     }
     case "barge_in_ack": {
       turnGuard.sync(event.activeTurnId);
       cutAssistantOutputWithRamp(activeAudioElement);
       cancelBrowserSpeechPlayback();
-      patchLiveSnapshot({
+      patchLiveVoiceSnapshot({
         state: "interrupted",
         turnId: turnGuard.activeTurnId,
         lastBargeInTurnId: event.cancelledTurnId,
@@ -581,39 +528,39 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
     }
     case "turn_started": {
       turnGuard.sync(event.turnId);
-      patchLiveSnapshot({ turnId: turnGuard.activeTurnId });
+      patchLiveVoiceSnapshot({ turnId: turnGuard.activeTurnId });
       break;
     }
     case "state_changed": {
       if (!turnGuard.shouldAccept(event.turnId)) return;
       if (event.state === "speaking") restoreAssistantOutput(activeAudioElement);
-      if (event.state === "listening" && liveSnapshot.transport === "composable_pipeline") {
+      if (event.state === "listening" && getLiveVoiceSnapshot().transport === "composable_pipeline") {
         updateLiveVoiceAudioLevels(0, 0);
       }
-      patchLiveSnapshot({ state: event.state, turnId: event.turnId });
+      patchLiveVoiceSnapshot({ state: event.state, turnId: event.turnId });
       if (event.state === "listening") flushHeldWorkNoticesIfQuiet();
       break;
     }
     case "vad": {
       if (!turnGuard.shouldAccept(event.turnId)) return;
       const speaking = event.event === "speech_start";
-      if (speaking && liveSnapshot.state === "speaking") {
+      if (speaking && getLiveVoiceSnapshot().state === "speaking") {
         duckAssistantOutput(activeAudioElement);
       } else if (!speaking) {
         restoreAssistantOutput(activeAudioElement);
       }
-      if (liveSnapshot.transport === "composable_pipeline") {
-        updateLiveVoiceAudioLevels(speaking ? 0.42 : 0, liveSnapshot.state === "speaking" ? 0.35 : 0);
+      if (getLiveVoiceSnapshot().transport === "composable_pipeline") {
+        updateLiveVoiceAudioLevels(speaking ? 0.42 : 0, getLiveVoiceSnapshot().state === "speaking" ? 0.35 : 0);
       }
-      patchLiveSnapshot({ vadActive: speaking });
+      patchLiveVoiceSnapshot({ vadActive: speaking });
       if (!speaking) flushHeldWorkNoticesIfQuiet();
       break;
     }
     case "transcript_delta": {
       if (!turnGuard.shouldAccept(event.turnId)) return;
       const role = event.role === "assistant" ? "assistant" : "user";
-      if (role === "assistant" && liveSnapshot.state !== "speaking") {
-        patchLiveSnapshot({ state: "speaking" });
+      if (role === "assistant" && getLiveVoiceSnapshot().state !== "speaking") {
+        patchLiveVoiceSnapshot({ state: "speaking" });
       }
       // Strictly keep spoken text in the Live Voice Orb caption stream, never the text composer.
       appendOrUpdateCaption(role, event.delta, event.turnId, false);
@@ -627,14 +574,14 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
         appendOrUpdateCaption(role, text, event.turnId, true);
       }
       if (role === "assistant") {
-        patchLiveSnapshot({ state: "listening" });
+        patchLiveVoiceSnapshot({ state: "listening" });
       }
       break;
     }
     case "error": {
-      const { scopeKey, mode, transport, contextLabel, activeThreadId, activeBotId, botName } = liveSnapshot;
+      const { scopeKey, mode, transport, contextLabel, activeThreadId, activeBotId, botName } = getLiveVoiceSnapshot();
       void stopLiveVoiceSession();
-      setLiveSnapshot({
+      setLiveVoiceSnapshot({
         ...IDLE_SNAPSHOT,
         scopeKey,
         mode,
@@ -661,13 +608,13 @@ function handleServerEvent(event: LiveVoiceServerEvent, gen: number): void {
 export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise<void> {
   // Mutual exclusion with Dictation: cancel any active dictation capture before claiming the mic.
   cancelActiveDictation();
-  if (liveSnapshot.state !== "idle" || activeMicStream !== null || activePeer !== null) {
+  if (getLiveVoiceSnapshot().state !== "idle" || activeMicStream !== null || activePeer !== null) {
     await stopLiveVoiceSession();
   }
   const gen = ++activeGeneration;
   const base = hostHttpBase();
   if (!base) {
-    setLiveSnapshot({
+    setLiveVoiceSnapshot({
       ...IDLE_SNAPSHOT,
       scopeKey: input.scopeKey,
       mode: input.mode,
@@ -693,7 +640,7 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
   const transport = resolvePreferredLiveTransport(prefs.liveTransport, caps);
   turnGuard.reset(1);
 
-  const contextSource = workspaceBridge?.getContextSource({
+  const contextSource = resolveContextSource({
     mode: input.mode,
     threadId: input.threadId ?? null,
     botId: input.botId ?? null,
@@ -701,7 +648,7 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
   });
   const initialItems = contextSource ? buildLiveVoiceInitialItems(contextSource) : [];
 
-  setLiveSnapshot({
+  setLiveVoiceSnapshot({
     ...IDLE_SNAPSHOT,
     scopeKey: input.scopeKey,
     mode: input.mode,
@@ -742,10 +689,10 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
           // Attach DataChannel listeners BEFORE setRemoteDescription so open/events never race.
           wireByokDataChannel(created.dataChannel, input.mode, initialItems, {
             isCurrent: () => gen === activeGeneration,
-            getState: () => liveSnapshot,
+            getState: () => getLiveVoiceSnapshot(),
             getAudioElement: () => activeAudioElement,
-            getContextSource: (ctxInput) => workspaceBridge?.getContextSource(ctxInput) ?? null,
-            patchState: (patch) => patchLiveSnapshot(patch),
+            getContextSource: (ctxInput) => resolveContextSource(ctxInput),
+            patchState: (patch) => patchLiveVoiceSnapshot(patch),
             appendCaption: (role, text, turnId, done, appendDelta) =>
               appendOrUpdateCaption(role, text, turnId, done, appendDelta),
             onEndCallRequested: () => {
@@ -813,7 +760,7 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
       }
     }
 
-    patchLiveSnapshot({
+    patchLiveVoiceSnapshot({
       sessionId: started.sessionId,
       mode: started.mode,
       transport: started.transport,
@@ -844,7 +791,7 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
       }
     };
     socket.onclose = () => {
-      if (gen === activeGeneration && liveSnapshot.sessionId === started.sessionId) {
+      if (gen === activeGeneration && getLiveVoiceSnapshot().sessionId === started.sessionId) {
         void stopLiveVoiceSession();
       }
     };
@@ -859,8 +806,8 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
         onNoInput: () => {},
         onSamples: (samples, sampleRate) => {
           if (gen !== activeGeneration || socket.readyState !== WebSocket.OPEN) return;
-          pushPcmSamplesLevel(samples, liveSnapshot.muted);
-          if (liveSnapshot.muted) return;
+          pushPcmSamplesLevel(samples, getLiveVoiceSnapshot().muted);
+          if (getLiveVoiceSnapshot().muted) return;
           const enc =
             activeEncoder ??
             new StreamingPcmEncoder(
@@ -883,10 +830,10 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
   } catch (err: unknown) {
     abandonStarted();
     if (gen !== activeGeneration) return;
-    const sessionId = liveSnapshot.sessionId;
+    const sessionId = getLiveVoiceSnapshot().sessionId;
     detachMediaAndListeners();
     if (sessionId) postLiveVoiceStop(base, sessionId);
-    setLiveSnapshot({
+    setLiveVoiceSnapshot({
       ...IDLE_SNAPSHOT,
       scopeKey: input.scopeKey,
       mode: input.mode,
@@ -903,7 +850,7 @@ export async function startLiveVoiceSession(input: StartLiveVoiceInput): Promise
 }
 
 export async function triggerLiveVoiceBargeIn(reason = "user_interrupt"): Promise<void> {
-  const current = liveSnapshot;
+  const current = getLiveVoiceSnapshot();
   if (!current.sessionId) return;
   const local = turnGuard.bargeIn();
   if (heldWorkQueue.inFlight !== null) {
@@ -911,7 +858,7 @@ export async function triggerLiveVoiceBargeIn(reason = "user_interrupt"): Promis
     heldWorkQueue.settleInFlight(playedMs);
   }
   cutAssistantOutputWithRamp(activeAudioElement);
-  patchLiveSnapshot({
+  patchLiveVoiceSnapshot({
     state: "interrupted",
     turnId: local.activeTurnId,
     lastBargeInTurnId: local.cancelledTurnId,
@@ -952,7 +899,7 @@ export async function triggerLiveVoiceBargeIn(reason = "user_interrupt"): Promis
     if (resp.ok) {
       const ack = (await resp.json()) as LiveVoiceBargeInResponse;
       turnGuard.sync(ack.activeTurnId);
-      patchLiveSnapshot({
+      patchLiveVoiceSnapshot({
         state: ack.state,
         turnId: turnGuard.activeTurnId,
         lastBargeInTurnId: ack.cancelledTurnId,
@@ -964,13 +911,13 @@ export async function triggerLiveVoiceBargeIn(reason = "user_interrupt"): Promis
 }
 
 export async function stopLiveVoiceSession(): Promise<void> {
-  const sessionId = liveSnapshot.sessionId;
+  const sessionId = getLiveVoiceSnapshot().sessionId;
   activeGeneration += 1;
   detachMediaAndListeners();
   heldWorkQueue.clear();
   updateLiveVoiceAudioLevels(0, 0);
   turnGuard.reset(1);
-  setLiveSnapshot(IDLE_SNAPSHOT);
+  setLiveVoiceSnapshot(IDLE_SNAPSHOT);
   if (!sessionId) return;
   const base = hostHttpBase();
   if (!base) return;

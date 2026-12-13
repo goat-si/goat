@@ -1,6 +1,7 @@
 // Persistent, Draggable Live Voice Orb UI (Expanded Stage <-> Docked Floating Pill).
 // Lazy-loaded by LiveVoiceWorkspaceHost only while a Live Voice session is active or in error.
 import "./liveVoiceOrb.css";
+import "../i18n/groups/liveVoiceOrb.ts";
 import { useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from "react";
 import type { LiveVoiceTransportKind } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
@@ -117,38 +118,38 @@ function EndCallIcon() {
 
 function transportLabelKey(
   transport: LiveVoiceTransportKind | null,
-): "voice.live.transportByos" | "voice.live.transportByok" | "voice.live.transportComposable" {
-  if (transport === "codex_webrtc_v3_byos") return "voice.live.transportByos";
-  if (transport === "byok_realtime") return "voice.live.transportByok";
-  return "voice.live.transportComposable";
+): "liveVoiceOrb.transportByos" | "liveVoiceOrb.transportByok" | "liveVoiceOrb.transportComposable" {
+  if (transport === "codex_webrtc_v3_byos") return "liveVoiceOrb.transportByos";
+  if (transport === "byok_realtime") return "liveVoiceOrb.transportByok";
+  return "liveVoiceOrb.transportComposable";
 }
 
 function orbStateLabelKey(
   state: LiveVoiceOrbVisualState,
 ):
-  | "voice.live.stateConnecting"
-  | "voice.live.stateListening"
-  | "voice.live.stateUserSpeaking"
-  | "voice.live.stateThinking"
-  | "voice.live.stateAssistantSpeaking"
-  | "voice.live.stateMuted"
-  | "voice.live.stateError" {
+  | "liveVoiceOrb.stateConnecting"
+  | "liveVoiceOrb.stateListening"
+  | "liveVoiceOrb.stateUserSpeaking"
+  | "liveVoiceOrb.stateThinking"
+  | "liveVoiceOrb.stateAssistantSpeaking"
+  | "liveVoiceOrb.stateMuted"
+  | "liveVoiceOrb.stateError" {
   switch (state) {
     case "connecting":
-      return "voice.live.stateConnecting";
+      return "liveVoiceOrb.stateConnecting";
     case "user_speaking":
-      return "voice.live.stateUserSpeaking";
+      return "liveVoiceOrb.stateUserSpeaking";
     case "thinking":
-      return "voice.live.stateThinking";
+      return "liveVoiceOrb.stateThinking";
     case "assistant_speaking":
-      return "voice.live.stateAssistantSpeaking";
+      return "liveVoiceOrb.stateAssistantSpeaking";
     case "muted":
-      return "voice.live.stateMuted";
+      return "liveVoiceOrb.stateMuted";
     case "error":
-      return "voice.live.stateError";
+      return "liveVoiceOrb.stateError";
     case "listening":
     default:
-      return "voice.live.stateListening";
+      return "liveVoiceOrb.stateListening";
   }
 }
 
@@ -290,7 +291,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
   const confirmationCard = pendingConfirm ? (
     <div className="goat2-live-orb-confirm" data-live-voice-confirm="">
       <div className="goat2-live-orb-confirm-title">
-        {t("voice.live.confirmSendTitle", {
+        {t("liveVoiceOrb.confirmSendTitle", {
           target: pendingConfirm.machineName
             ? `${pendingConfirm.threadTitle} (${pendingConfirm.machineName})`
             : pendingConfirm.threadTitle,
@@ -304,7 +305,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
           data-live-voice-confirm-decline=""
           onClick={() => declinePendingLiveVoiceTool()}
         >
-          {t("voice.live.confirmDecline")}
+          {t("liveVoiceOrb.confirmDecline")}
         </button>
         <button
           type="button"
@@ -312,7 +313,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
           data-live-voice-confirm-approve=""
           onClick={() => void approvePendingLiveVoiceTool()}
         >
-          {t("voice.live.confirmApprove")}
+          {t("liveVoiceOrb.confirmApprove")}
         </button>
       </div>
     </div>
@@ -427,7 +428,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
             tabIndex={0}
             data-live-voice-drag-handle=""
             data-dragging={dragging ? "true" : undefined}
-            aria-label={t("voice.live.dragDockAria")}
+            aria-label={t("liveVoiceOrb.dragDockAria")}
             className="goat2-live-orb-drag-handle"
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
@@ -453,7 +454,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
             <button
               type="button"
               data-live-voice-mute=""
-              aria-label={snap.muted ? t("voice.live.unmuteAria") : t("voice.live.muteAria")}
+              aria-label={snap.muted ? t("liveVoiceOrb.unmuteAria") : t("liveVoiceOrb.muteAria")}
               aria-pressed={snap.muted}
               className="goat2-live-orb-icon-btn"
               onClick={() => toggleLiveVoiceMute()}
@@ -463,7 +464,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
             <button
               type="button"
               data-live-voice-expand=""
-              aria-label={t("voice.live.expandOrbAria")}
+              aria-label={t("liveVoiceOrb.expandOrbAria")}
               className="goat2-live-orb-icon-btn"
               onClick={() => setLiveVoicePresentation("expanded")}
             >
@@ -472,7 +473,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
             <button
               type="button"
               data-live-voice-stop=""
-              aria-label={t("voice.live.stopAria")}
+              aria-label={t("liveVoiceOrb.stopAria")}
               className="goat2-live-orb-dock-end"
               onClick={() => void stopLiveVoiceSession()}
             >
@@ -527,7 +528,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
               <button
                 type="button"
                 data-live-voice-settings=""
-                aria-label={t("voice.live.settingsAria")}
+                aria-label={t("liveVoiceOrb.settingsAria")}
                 className="goat2-live-orb-icon-btn"
                 onClick={() => {
                   if (isRunning) setLiveVoicePresentation("docked");
@@ -541,7 +542,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
               <button
                 type="button"
                 data-live-voice-dock=""
-                aria-label={t("voice.live.dockOrbAria")}
+                aria-label={t("liveVoiceOrb.dockOrbAria")}
                 className="goat2-live-orb-icon-btn"
                 onClick={() => setLiveVoicePresentation("docked")}
               >
@@ -562,14 +563,14 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
           </div>
           {contextDisplay ? (
             <div className="goat2-live-orb-context-chip" data-live-voice-context="">
-              <span className="min-w-0 truncate">{t("voice.live.contextBadge", { target: contextDisplay })}</span>
+              <span className="min-w-0 truncate">{t("liveVoiceOrb.contextBadge", { target: contextDisplay })}</span>
             </div>
           ) : null}
         </div>
 
         {visualState === "error" ? (
           <div role="alert" data-live-voice-error="" className="goat2-live-orb-error-box">
-            {snap.error || t("voice.live.errorFallback")}
+            {snap.error || t("liveVoiceOrb.errorFallback")}
           </div>
         ) : (
           <div
@@ -580,13 +581,13 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
             aria-live="polite"
           >
             {snap.captions.length === 0 ? (
-              <div className="goat2-live-orb-caption-empty">{t("voice.live.captionEmpty")}</div>
+              <div className="goat2-live-orb-caption-empty">{t("liveVoiceOrb.captionEmpty")}</div>
             ) : (
               snap.captions.map((cap) => (
                 <div key={cap.id} className="goat2-live-orb-caption-item" data-role={cap.role}>
                   {cap.role !== "system" ? (
                     <span className="goat2-live-orb-caption-role">
-                      {cap.role === "user" ? t("voice.live.speakerYou") : snap.botName || t("voice.live.speakerAssistant")}
+                      {cap.role === "user" ? t("liveVoiceOrb.speakerYou") : snap.botName || t("liveVoiceOrb.speakerAssistant")}
                     </span>
                   ) : null}
                   <span>{cap.text}</span>
@@ -607,7 +608,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
                 data-live-voice-stop=""
                 onClick={() => dismissLiveVoiceError()}
               >
-                {t("voice.live.closeError")}
+                {t("liveVoiceOrb.closeError")}
               </button>
               <button
                 type="button"
@@ -615,7 +616,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
                 data-live-voice-retry=""
                 onClick={retryFromError}
               >
-                {t("voice.live.retry")}
+                {t("liveVoiceOrb.retry")}
               </button>
             </>
           ) : (
@@ -623,7 +624,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
               <button
                 type="button"
                 data-live-voice-mute=""
-                aria-label={snap.muted ? t("voice.live.unmuteAria") : t("voice.live.muteAria")}
+                aria-label={snap.muted ? t("liveVoiceOrb.unmuteAria") : t("liveVoiceOrb.muteAria")}
                 aria-pressed={snap.muted}
                 className="goat2-live-orb-control-circle"
                 onClick={() => toggleLiveVoiceMute()}
@@ -633,7 +634,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
               <button
                 type="button"
                 data-live-voice-barge-in=""
-                aria-label={t("voice.live.bargeInAria")}
+                aria-label={t("liveVoiceOrb.bargeInAria")}
                 className="goat2-live-orb-control-circle"
                 onClick={() => void triggerLiveVoiceBargeIn("user_button")}
               >
@@ -642,7 +643,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
               <button
                 type="button"
                 data-live-voice-dock-action=""
-                aria-label={t("voice.live.dockOrbAria")}
+                aria-label={t("liveVoiceOrb.dockOrbAria")}
                 className="goat2-live-orb-control-circle"
                 onClick={() => setLiveVoicePresentation("docked")}
               >
@@ -651,7 +652,7 @@ export function LiveVoiceOrbHost({ onOpenVoiceSettings }: LiveVoiceOrbHostProps)
               <button
                 type="button"
                 data-live-voice-stop=""
-                aria-label={t("voice.live.stopAria")}
+                aria-label={t("liveVoiceOrb.stopAria")}
                 className="goat2-live-orb-control-end"
                 onClick={() => void stopLiveVoiceSession()}
               >

@@ -3,13 +3,10 @@
 import type { LiveVoiceMode } from "@goat2/contracts-rs";
 import { useWebT } from "../i18n/index.ts";
 import {
-  isLiveVoiceSessionActive,
-  refreshLiveVoiceCapabilities,
   setLiveVoicePresentation,
-  startLiveVoiceSession,
-  useLiveVoiceCapabilities,
-  useLiveVoiceSnapshot,
-} from "./liveVoiceSession.ts";
+  useLiveVoiceActive,
+  useLiveVoiceNoTransportAvailable,
+} from "./liveVoiceStore.ts";
 
 export interface ComposerLiveActionInput {
   readonly scopeKey: string;
@@ -40,14 +37,33 @@ function isVoiceToolbarHidden(): boolean {
   return raw.split(/\s+/).includes("voice");
 }
 
+function prepareLiveVoiceCapabilities(): void {
+  void import("./liveVoiceCapabilities.ts").then((m) => {
+    if (m.getLiveVoiceCapabilitiesSnapshot().phase === "idle") {
+      void m.refreshLiveVoiceCapabilities();
+    }
+  });
+}
+
+function launchLiveVoiceSession(input: ComposerLiveActionInput): void {
+  void import("./liveVoiceSession.ts").then((m) =>
+    m.startLiveVoiceSession({
+      scopeKey: input.scopeKey,
+      mode: input.mode,
+      threadId: input.threadId,
+      botId: input.botId,
+      botName: input.botName,
+      contextLabel: input.contextLabel,
+      initialPresentation: "expanded",
+    }),
+  );
+}
+
 export function useComposerLiveAction(input: ComposerLiveActionInput): ComposerLiveActionBinding {
   const t = useWebT();
-  const snap = useLiveVoiceSnapshot();
-  const caps = useLiveVoiceCapabilities();
+  const liveActive = useLiveVoiceActive();
+  const noTransport = useLiveVoiceNoTransportAvailable();
   const voiceHidden = isVoiceToolbarHidden();
-  const noTransport =
-    caps.phase === "loaded" && !caps.capabilities.transports.some((entry) => entry.available);
-  const liveActive = isLiveVoiceSessionActive(snap);
 
   const mode: ComposerLiveActionBinding["mode"] = input.showStop
     ? "stop"
@@ -72,7 +88,7 @@ export function useComposerLiveAction(input: ComposerLiveActionInput): ComposerL
       : t("voice.live.modeThread");
 
   const onLivePrepare = () => {
-    if (caps.phase === "idle") void refreshLiveVoiceCapabilities();
+    prepareLiveVoiceCapabilities();
   };
 
   const onLiveAction = () => {
@@ -80,15 +96,7 @@ export function useComposerLiveAction(input: ComposerLiveActionInput): ComposerL
       setLiveVoicePresentation("expanded");
       return;
     }
-    void startLiveVoiceSession({
-      scopeKey: input.scopeKey,
-      mode: input.mode,
-      threadId: input.threadId,
-      botId: input.botId,
-      botName: input.botName,
-      contextLabel: input.contextLabel,
-      initialPresentation: "expanded",
-    });
+    launchLiveVoiceSession(input);
   };
 
   return {

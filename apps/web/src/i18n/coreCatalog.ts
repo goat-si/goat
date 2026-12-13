@@ -14,6 +14,7 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/passkeys.json",
     "!./translations/en/setupChecklist.json",
     "!./translations/en/settings.slack.json",
+    "!./translations/en/settings.voice.json",
     "!./translations/en/settings.devices.json",
     "!./translations/en/settings.permissions.json",
     "!./translations/en/routines.json",
@@ -38,6 +39,10 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/office.json",
     // groups/proofTimeline.ts
     "!./translations/en/proofTimeline.json",
+    // groups/liveVoiceOrb.ts
+    "!./translations/en/liveVoiceOrb.json",
+    // groups/voiceModels.ts
+    "!./translations/en/voiceModels.json",
   ],
   { eager: true, import: "default" },
 );

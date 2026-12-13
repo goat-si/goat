@@ -1,0 +1,21 @@
+{
+  "voiceModels.cancelDownload": "ダウンロードを中止",
+  "voiceModels.consentLocal": "音声入力はこのデバイスで動きます。Hugging Face から音声モデルを一度ダウンロードすると、以降はオフラインで音声入力でき、録音はこのデバイスの外に出ません。",
+  "voiceModels.consentRemote": "音声入力はこのアプリの接続先のマシンで動きます。そこへ Hugging Face から音声モデルを一度ダウンロードしてください。録音はそのマシンにだけ送られます。",
+  "voiceModels.download": "ダウンロード",
+  "voiceModels.downloadedOnly": "ダウンロード済みのみ",
+  "voiceModels.downloading": "ダウンロード中… {percent}% · {total} MB 中 {done} MB",
+  "voiceModels.failed": "ダウンロードに失敗しました: {error}",
+  "voiceModels.loadFailed": "音声モデルを読み込めませんでした。",
+  "voiceModels.progressLabel": "{name} のダウンロード進行状況",
+  "voiceModels.recommended": "おすすめ",
+  "voiceModels.remove": "削除",
+  "voiceModels.search": "モデルを検索",
+  "voiceModels.select": "選択",
+  "voiceModels.selected": "（選択中）",
+  "voiceModels.size": "{size} GB",
+  "voiceModels.title": "音声モデル",
+  "voiceModels.updateFailed": "音声モデルを更新できませんでした。",
+  "voiceModels.updating": "音声モデルを更新しています…",
+  "voiceModels.verifying": "ダウンロードを確認しています…"
+}

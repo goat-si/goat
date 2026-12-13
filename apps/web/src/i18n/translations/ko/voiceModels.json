@@ -1,0 +1,21 @@
+{
+  "voiceModels.cancelDownload": "내려받기 취소",
+  "voiceModels.consentLocal": "음성 입력은 이 기기에서 처리돼요. Hugging Face에서 음성 모델을 한 번 내려받으면 그다음부터는 오프라인으로 받아쓸 수 있고 녹음은 이 기기 밖으로 나가지 않아요.",
+  "voiceModels.consentRemote": "음성 입력은 이 앱이 연결된 머신에서 처리돼요. 그 머신에 Hugging Face에서 음성 모델을 한 번 내려받으세요. 녹음은 그 머신으로만 가요.",
+  "voiceModels.download": "내려받기",
+  "voiceModels.downloadedOnly": "내려받은 모델만",
+  "voiceModels.downloading": "내려받는 중… {percent}% · {total} MB 중 {done} MB",
+  "voiceModels.failed": "내려받기 실패: {error}",
+  "voiceModels.loadFailed": "음성 모델을 불러오지 못했어요.",
+  "voiceModels.progressLabel": "{name} 내려받기 진행률",
+  "voiceModels.recommended": "추천",
+  "voiceModels.remove": "삭제",
+  "voiceModels.search": "모델 검색",
+  "voiceModels.select": "선택",
+  "voiceModels.selected": "(선택됨)",
+  "voiceModels.size": "{size} GB",
+  "voiceModels.title": "음성 모델",
+  "voiceModels.updateFailed": "음성 모델을 바꾸지 못했어요.",
+  "voiceModels.updating": "음성 모델을 바꾸는 중…",
+  "voiceModels.verifying": "내려받은 파일을 확인하는 중…"
+}

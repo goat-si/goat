@@ -2,7 +2,7 @@
 // lifted v1 contracts): resamples microphone Float32 audio to 16 kHz little-endian PCM16 in one-second frames.
 import { VOICE_STREAM_MAX_AUDIO_BYTES, VOICE_STREAM_SAMPLE_RATE_HZ } from "../../../../packages/contracts/src/voice.ts";
 
-const DEFAULT_FRAME_MS = 100;
+const DEFAULT_FRAME_MS = 1_000;
 const MIN_INPUT_SAMPLE_RATE_HZ = 8_000;
 const MAX_INPUT_SAMPLE_RATE_HZ = 384_000;
 

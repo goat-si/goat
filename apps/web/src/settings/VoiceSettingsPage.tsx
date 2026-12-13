@@ -1,6 +1,7 @@
 // Settings › Voice: live host speech capability & installed model status + local dictation preferences.
 import type { LiveVoiceCapabilitiesSnapshot, LiveVoiceTransportKind } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
+import "../i18n/groups/settings.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { useWebLocale, useWebT, webT as translate, type WebLocale } from "../i18n/index.ts";
 import { FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
@@ -23,7 +24,7 @@ import {
   refreshLiveVoiceCapabilities,
   resetLiveVoiceCapabilitiesForTest,
   useLiveVoiceCapabilities,
-} from "../voice/liveVoiceSession.ts";
+} from "../voice/liveVoiceCapabilities.ts";
 import { canCopyDictationHiddenFromHistory } from "../voice/dictationPasteHandoff.ts";
 import { SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";

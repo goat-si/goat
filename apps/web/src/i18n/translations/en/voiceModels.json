@@ -1,0 +1,21 @@
+{
+  "voiceModels.cancelDownload": "Cancel download",
+  "voiceModels.consentLocal": "Voice input runs on this device. Download a speech model once from Hugging Face; after that, dictation works offline and your recordings stay on this device.",
+  "voiceModels.consentRemote": "Voice input runs on the machine this app is connected to. Download a speech model there once from Hugging Face; your recordings go only to that machine.",
+  "voiceModels.download": "Download",
+  "voiceModels.downloadedOnly": "Downloaded only",
+  "voiceModels.downloading": "Downloading… {percent}% · {done} of {total} MB",
+  "voiceModels.failed": "Download failed: {error}",
+  "voiceModels.loadFailed": "Could not load voice models.",
+  "voiceModels.progressLabel": "Download progress of {name}",
+  "voiceModels.recommended": "Recommended",
+  "voiceModels.remove": "Remove",
+  "voiceModels.search": "Search models",
+  "voiceModels.select": "Select",
+  "voiceModels.selected": "(selected)",
+  "voiceModels.size": "{size} GB",
+  "voiceModels.title": "Voice models",
+  "voiceModels.updateFailed": "Could not update the voice model.",
+  "voiceModels.updating": "Updating voice model…",
+  "voiceModels.verifying": "Checking the download…"
+}

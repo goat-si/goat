@@ -608,7 +608,7 @@ export function V1PullRequestDetailSurface({
                             />
                           ))
                       ) : (
-                        <span className="text-muted-foreground">{webT("settings.voice.statusUnavailable")}</span>
+                        <span className="text-muted-foreground">{webT("providers.state.unavailable")}</span>
                       )}
                       {people.labels &&
                       !people.labels.candidates.some((entry) => people.overlays[entry.name] ?? entry.isApplied) ? (
