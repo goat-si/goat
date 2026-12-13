@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vite-plus/test";
+import { generalWorkCopy, projectGeneralWork, type GeneralActivity } from "./generalWorkTimeline";
+
+const call = (id: string, input: string): GeneralActivity => ({
+  id, runId: "r", type: "command_execution", input, startedAt: 1000, completedAt: 2000,
+});
+const live = (items: GeneralActivity[], kind = "general") =>
+  projectGeneralWork({ kind, runId: "r", state: "working", items, now: 5000 });
+
+describe("general work", () => {
+  it("opts in explicitly and starts before the first message", () => {
+    for (const kind of ["", "coding", "unknown"]) expect(live([], kind)).toBeNull();
+    expect(live([], "chore")?.steps.map(s => [s.key, s.state])).toEqual([["started", "done"], ["preparing", "active"]]);
+  });
+  it("folds only adjacent phases and puts commands in details", () => {
+    const items = ["rg Kyoto", "cat guide", "aside exec 'travel'", "bash -lc 'ls notes'", "grep x guide",
+      "pandoc guide -o guide.pdf", "pdfinfo guide.pdf", "cat report"].map((cmd, i) => call(String(i), cmd));
+    const result = live(items);
+    expect(result).toEqual(live(items));
+    expect(result?.steps.map(s => s.key)).toEqual(["started", "research", "document", "checking", "research"]);
+    expect(result?.steps[1]).toMatchObject({ count: 5, elapsedMs: 1000, state: "done" });
+    expect(result?.steps[1]?.details.join(" ")).toContain("rg Kyoto");
+    expect(result?.steps.at(-1)?.state).toBe("active");
+  });
+  it("updates a structured plan and retains a report milestone and underlying details", () => {
+    const plan = { id: "p", runId: "r", type: "todo_list", steps: [
+      { id: "a", text: "Compare fares", status: "running" },
+      { id: "b", text: "Make the guide", status: "pending" },
+    ] };
+    const steps = live([plan, call("1", "rg fares"), { ...plan, id: "p2" },
+      { id: "m", type: "dynamic_tool", toolName: "goat_call", runId: "r",
+        input: { path: "origin.report", args: { status: "progress", summary: "Fares found" } } }])!.steps;
+    expect(steps.filter(s => s.label === "Compare fares")).toHaveLength(1);
+    expect(steps.find(s => s.label === "Compare fares")?.details.join(" ")).toContain("rg fares");
+    expect(steps.find(s => s.label === "Make the guide")?.state).toBe("upcoming");
+    expect(steps.some(s => s.label === "Fares found")).toBe(true);
+  });
+  it("uses only this run's final answer and attachment on success", () => {
+    const answer = { id: "a", type: "assistant_message", runId: "r", text: "Guide ready", attachments: [{ name: "Guide.pdf" }] };
+    const input = { kind: "general", items: [call("1", "cat guide"), answer], runId: "r", now: 5000 };
+    expect(projectGeneralWork({ ...input, runId: "retry", state: "working" })).toEqual(live([]));
+    for (const state of ["waiting", "failed", "stopped", "unknown", "working"] as const) {
+      const view = projectGeneralWork({ ...input, state });
+      expect(view?.steps.at(-1)?.key).not.toBe("completed");
+      expect(view?.result).toBeNull();
+    }
+    const done = projectGeneralWork({ ...input, state: "completed" });
+    expect(done?.steps.at(-1)?.key).toBe("completed");
+    expect(done?.result).toMatchObject({ text: "Guide ready", files: ["Guide.pdf"] });
+  });
+  it("covers all nine locales with the same keys", () => {
+    const en = generalWorkCopy("en");
+    for (const locale of ["de", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh"]) {
+      const copy = generalWorkCopy(locale);
+      expect(copy.started).not.toBe(en.started);
+      expect(Object.keys(copy).sort()).toEqual(Object.keys(en).sort());
+      expect(Object.values(copy).every(Boolean)).toBe(true);
+    }
+    expect(generalWorkCopy("ko-KR").details).toBe("세부 기록");
+  });
+});

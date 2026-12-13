@@ -557,3 +557,19 @@ describe("WorkerPanel remote tasks and overlapping stops (terra P1/P2)", () => {
   });
 });
 
+
+it("starts a general task immediately and leaves coding and unknown kinds on Work Peek", () => {
+  setWebLocaleForTest("en");
+  const { transport, client, cardsSub } = setup();
+  const card = makeWorkerCard("task", { botWorkKind: "general", activeRunId: "retry", latestAnswerExcerpt: "Old answer" });
+  transport.emit({ type: "card_changed", subId: cardsSub.subId, card });
+  const host = mountPanel(client, "task");
+  expect(host.textContent).toContain("Task started");
+  expect(host.textContent).toContain("Getting ready");
+  expect(host.textContent).not.toContain("Old answer");
+  for (const [index, kind] of ["coding", "future-kind"].entries()) {
+    deliver(() => transport.emit({ type: "card_changed", subId: cardsSub.subId, card: { ...card, botWorkKind: kind, cardSeq: index + 2 } }));
+    expect(host.textContent).toContain("Open in Threads");
+    expect(host.querySelector("[data-general-step]")).toBeNull();
+  }
+});

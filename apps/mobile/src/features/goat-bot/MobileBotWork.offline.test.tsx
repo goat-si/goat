@@ -903,3 +903,19 @@ it("a routine's recent runs show while its computer is connected and are gone wh
   expect(home()?.textContent).toContain("Routines are unavailable while");
   expect(runDots()).toHaveLength(0);
 });
+
+it("opens a GOAT 2 chore in Home before any activity and keeps its scoped thread behind Details", async () => {
+  const id = "remote:mini:guide";
+  state.rows = [
+    task(id, "Prepare a travel guide"),
+    decode({ kind: "coding", taskId: id, environmentId: "env", threadId: id,
+      title: "Prepare a travel guide", state: "bound", workKind: "chore", lastActivityAt: at }),
+  ];
+  await open();
+  await press("Prepare a travel guide");
+  expect(container.textContent).toContain("Task started");
+  expect(container.textContent).toContain("Getting ready");
+  expect(button("Go to thread")).toBeUndefined();
+  await press("Details");
+  expect(state.openThread).toHaveBeenCalledWith({ environmentId: "env", id });
+});
