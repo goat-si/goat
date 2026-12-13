@@ -147,8 +147,12 @@ impl Launch {
 
     /// The host's own agent identity and runtime wiring must not leak into an SDK child.
     pub fn without_host_identity(mut self) -> Self {
-        self.env_remove_prefixes
-            .extend(["GOAT_".to_string(), "T3CODE_".to_string()]);
+        self.env_remove_prefixes.extend([
+            "GOAT_".to_string(),
+            "T3CODE_".to_string(),
+            "T3_ACP_MCP_".to_string(),
+            "GOAT2_GATEWAY_".to_string(),
+        ]);
         self.env_remove.extend(
             [
                 "CODEX_THREAD_ID",
@@ -164,6 +168,15 @@ impl Launch {
                     .copied(),
             )
             .map(OsString::from),
+        );
+        self
+    }
+
+    /// Removes inherited provider authentication variables except `allow_auth_keys` (Part 9 §3.1).
+    pub fn without_unrelated_provider_credentials(mut self, allow_auth_keys: &[&str]) -> Self {
+        self.env_remove.extend(
+            goat2_engine_api::process::unrelated_provider_auth_env_keys(allow_auth_keys)
+                .map(OsString::from),
         );
         self
     }
@@ -339,12 +352,24 @@ impl ChildProcess {
         if let Some(cwd) = &launch.cwd {
             command.current_dir(cwd);
         }
+        let scrub_host_secrets = launch
+            .env_remove_prefixes
+            .iter()
+            .any(|prefix| prefix.eq_ignore_ascii_case("GOAT_"));
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
             let prefix_match = launch
                 .env_remove_prefixes
                 .iter()
-                .any(|prefix| text.starts_with(prefix.as_str()));
+                .any(|prefix| goat2_engine_api::process::env_prefix_matches(&text, prefix));
+            let remove_match = launch.env_remove.iter().any(|removed| {
+                removed
+                    .to_str()
+                    .is_some_and(|key| goat2_engine_api::process::env_name_matches(&text, key))
+            });
+            let host_secret_match = scrub_host_secrets
+                && (goat2_engine_api::process::is_host_secret_env_key(&text)
+                    || goat2_engine_api::process::is_mcp_auth_env_key(&text));
             let host_runtime_ci_match = (goat2_engine_api::process::is_host_runtime_env_key(&text)
                 || text.eq_ignore_ascii_case("ELECTRON_RUN_AS_NODE"))
                 && launch.env_remove.iter().any(|removed| {
@@ -352,7 +377,7 @@ impl ChildProcess {
                         .to_str()
                         .is_some_and(|key| key.eq_ignore_ascii_case(&text))
                 });
-            if prefix_match || host_runtime_ci_match {
+            if prefix_match || remove_match || host_secret_match || host_runtime_ci_match {
                 command.env_remove(&name);
             }
         }

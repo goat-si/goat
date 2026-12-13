@@ -244,7 +244,7 @@ pub fn create_thread_with_workspace_and_capabilities(
 }
 
 /// v1 `DEFAULT_RUNTIME_MODE` (`packages/contracts/src/providerPolicy.ts:32`).
-pub(crate) const DEFAULT_RUNTIME_MODE: RuntimeMode = RuntimeMode::FullAccess;
+pub const DEFAULT_RUNTIME_MODE: RuntimeMode = RuntimeMode::FullAccess;
 
 /// The runtime mode a new thread starts with (owner decision 2026-11-29, docs/DECISIONS.md):
 /// the mode the start names, else the parent's when there is one (a child never starts above a

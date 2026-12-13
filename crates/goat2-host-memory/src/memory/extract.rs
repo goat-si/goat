@@ -13,17 +13,18 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use goat2_contracts::MemoryAccessCeiling;
+use goat2_contracts::{MemoryAccessCeiling, ModelSelection};
 use goat2_memory::MemoryError;
 use goat2_memory::io::sha256_hex;
 use goat2_memory::paths::sanitize_slug;
 use goat2_memory::secrets::scan_for_secrets;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, Semaphore, mpsc};
 use unicode_normalization::UnicodeNormalization;
 
 use super::boilerplate::TurnOriginKind;
@@ -32,9 +33,16 @@ use self::filters::{
     PII_KOREAN_PCCC_RE, PII_KOREAN_RRN_RE, cap_bullets_to_budget, has_luhn_payment_card,
     has_passport_pii, normalize_shingle_tokens, sanitize_tag_value, sanitize_touched_paths,
 };
+use self::llm::STAGE1_MAX_CONCURRENT_EXTRACTIONS;
 use self::shard::{
     CandidateMode, append_entries_to_shard, collect_candidates, load_tombstone_index,
     resolve_shard_target,
+};
+
+pub use self::llm::{
+    BridgedEpisodicLlmExtractor, EpisodicLlmExtractor, STAGE1_WARM_CACHE_MAX_TOKENS,
+    Stage1ExtractContext, Stage1LlmOutput, Stage1Route, extract_digest_with_llm_async,
+    resolve_stage1_extraction_routes, stage1_extraction_output_schema,
 };
 
 /// Maximum prose length (in Unicode scalar values) per extracted episodic entry.
@@ -128,6 +136,10 @@ pub struct TurnDigest {
     pub explicit_decisions: Vec<String>,
     pub touched_paths: Vec<String>,
     pub observed_at: DateTime<Utc>,
+    #[serde(default)]
+    pub session_model: Option<ModelSelection>,
+    #[serde(default)]
+    pub session_context_tokens: Option<u64>,
 }
 
 /// One extracted episodic Markdown entry appended to a shard.
@@ -176,6 +188,8 @@ pub struct EpisodicExtractor {
     tx: mpsc::Sender<TurnDigest>,
     memory_enabled: Arc<AtomicBool>,
     dropped_count: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
     worker: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
@@ -204,44 +218,137 @@ impl EpisodicExtractor {
         capacity: usize,
         on_extracted: Option<OnExtractedCallback>,
     ) -> Self {
+        Self::spawn_with_llm(
+            memory_root,
+            device_id,
+            memory_enabled,
+            capacity,
+            Arc::new(RwLock::new(None)),
+            on_extracted,
+        )
+    }
+
+    /// Spawns the background episodic extraction worker backed by a shared late-bindable Stage 1
+    /// LLM extractor slot, bounded concurrency, and cancellation-aware shutdown.
+    pub fn spawn_with_llm(
+        memory_root: PathBuf,
+        device_id: String,
+        memory_enabled: bool,
+        capacity: usize,
+        llm_slot: Arc<RwLock<Option<Arc<dyn EpisodicLlmExtractor>>>>,
+        on_extracted: Option<OnExtractedCallback>,
+    ) -> Self {
         let cap = capacity.max(1);
         let (tx, mut rx) = mpsc::channel::<TurnDigest>(cap);
         let enabled_flag = Arc::new(AtomicBool::new(memory_enabled));
         let worker_enabled = Arc::clone(&enabled_flag);
         let dropped_count = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_notify = Arc::new(Notify::new());
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_cancel_notify = Arc::clone(&cancel_notify);
 
         let handle = tokio::spawn(async move {
-            while let Some(digest) = rx.recv().await {
-                let enabled = worker_enabled.load(Ordering::Relaxed);
-                let root = memory_root.clone();
-                let dev = device_id.clone();
-                let digest_for_blocking = digest.clone();
-                let outcome = tokio::task::spawn_blocking(move || {
-                    extract_digest_now(&root, &dev, enabled, &digest_for_blocking)
-                })
-                .await;
+            let sem = Arc::new(Semaphore::new(STAGE1_MAX_CONCURRENT_EXTRACTIONS));
+            let shard_write_lock = Arc::new(Mutex::new(()));
+            let mut in_flight = tokio::task::JoinSet::new();
 
-                match outcome {
-                    Ok(Ok(res)) => {
-                        if let Some(cb) = &on_extracted {
-                            cb(&res, &digest);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = worker_cancel_notify.notified() => {
+                        break;
+                    }
+                    Some(_) = in_flight.join_next(), if !in_flight.is_empty() => {}
+                    maybe_digest = rx.recv() => {
+                        let Some(digest) = maybe_digest else {
+                            break;
+                        };
+                        if worker_cancel.load(Ordering::SeqCst) {
+                            break;
                         }
+                        let permit = tokio::select! {
+                            biased;
+                            _ = worker_cancel_notify.notified() => break,
+                            p = Arc::clone(&sem).acquire_owned() => match p {
+                                Ok(p) => p,
+                                Err(_) => break,
+                            },
+                        };
+                        let enabled = worker_enabled.load(Ordering::Relaxed);
+                        let root = memory_root.clone();
+                        let dev = device_id.clone();
+                        let llm = llm_slot.read().unwrap_or_else(|p| p.into_inner()).clone();
+                        let write_lock = Arc::clone(&shard_write_lock);
+                        let task_cancel = Arc::clone(&worker_cancel);
+                        let task_cancel_notify = Arc::clone(&worker_cancel_notify);
+                        let cb = on_extracted.clone();
+                        in_flight.spawn(async move {
+                            let _permit = permit;
+                            let outcome = extract_digest_with_llm_async(
+                                Stage1ExtractContext {
+                                    memory_root: root,
+                                    device_id: dev,
+                                    memory_enabled: enabled,
+                                    llm,
+                                    shard_write_lock: write_lock,
+                                    cancel: task_cancel,
+                                    cancel_notify: task_cancel_notify,
+                                },
+                                digest.clone(),
+                            )
+                            .await;
+                            match outcome {
+                                Ok(res) => {
+                                    if let Some(cb) = &cb {
+                                        cb(&res, &digest);
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        thread_id = %digest.thread_id,
+                                        run_id = %digest.run_id,
+                                        error = %err,
+                                        "post-session episodic extraction failed"
+                                    );
+                                }
+                            }
+                        });
                     }
-                    Ok(Err(err)) => {
-                        tracing::warn!(
-                            thread_id = %digest.thread_id,
-                            run_id = %digest.run_id,
-                            error = %err,
-                            "post-session episodic extraction failed"
-                        );
-                    }
-                    Err(join_err) => {
-                        tracing::warn!(
-                            thread_id = %digest.thread_id,
-                            run_id = %digest.run_id,
-                            error = %join_err,
-                            "post-session episodic extraction task panicked or was cancelled"
-                        );
+                }
+            }
+
+            if worker_cancel.load(Ordering::SeqCst) {
+                let drain = async { while in_flight.join_next().await.is_some() {} };
+                if tokio::time::timeout(Duration::from_millis(500), drain)
+                    .await
+                    .is_err()
+                {
+                    in_flight.abort_all();
+                    while in_flight.join_next().await.is_some() {}
+                }
+            } else {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = worker_cancel_notify.notified() => {
+                            let drain = async {
+                                while in_flight.join_next().await.is_some() {}
+                            };
+                            if tokio::time::timeout(Duration::from_millis(500), drain)
+                                .await
+                                .is_err()
+                            {
+                                in_flight.abort_all();
+                                while in_flight.join_next().await.is_some() {}
+                            }
+                            break;
+                        }
+                        next = in_flight.join_next() => {
+                            if next.is_none() {
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -251,6 +358,8 @@ impl EpisodicExtractor {
             tx,
             memory_enabled: enabled_flag,
             dropped_count,
+            cancel,
+            cancel_notify,
             worker: Arc::new(Mutex::new(Some(handle))),
         }
     }
@@ -283,14 +392,28 @@ impl EpisodicExtractor {
         self.dropped_count.load(Ordering::Relaxed)
     }
 
-    /// Closes the queue and waits for all already-enqueued digests to finish processing.
-    ///
-    /// Note: any cloned handles must also be dropped for the channel to close.
+    /// Closes the queue and waits up to 2 seconds for already-enqueued digests to finish before
+    /// signalling cancellation so host shutdown never stalls on slow LLM calls.
     pub async fn shutdown(self) {
+        self.shutdown_with_grace(Duration::from_secs(2)).await;
+    }
+
+    /// Closes the queue and waits up to `grace` before signalling cancellation and aborting.
+    pub async fn shutdown_with_grace(self, grace: Duration) {
         let handle = self.worker.lock().unwrap_or_else(|p| p.into_inner()).take();
         drop(self.tx);
-        if let Some(handle) = handle {
-            let _ = handle.await;
+        if let Some(mut handle) = handle
+            && tokio::time::timeout(grace, &mut handle).await.is_err()
+        {
+            self.cancel.store(true, Ordering::SeqCst);
+            self.cancel_notify.notify_waiters();
+            if tokio::time::timeout(Duration::from_millis(600), &mut handle)
+                .await
+                .is_err()
+            {
+                handle.abort();
+                let _ = handle.await;
+            }
         }
     }
 }
@@ -579,6 +702,7 @@ pub fn neutralize_episodic_text(text: &str) -> String {
 // ---------------------------------------------------------------------------
 
 mod filters;
+pub mod llm;
 mod shard;
 
 #[cfg(test)]

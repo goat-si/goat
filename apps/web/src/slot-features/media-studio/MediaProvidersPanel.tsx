@@ -7,6 +7,7 @@ import { useWebT } from "../../i18n/index.ts";
 import { CloseSmallIcon } from "../../media-gen/icons.tsx";
 import { MediaProviderMark } from "./MediaStudioOptions.tsx";
 import type { MediaStudioController } from "./useMediaStudioController.ts";
+import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 
 export function MediaProvidersPanel({
   studio,
@@ -15,6 +16,7 @@ export function MediaProvidersPanel({
   readonly studio: MediaStudioController;
   readonly onClose: () => void;
 }) {
+  const imeForm = useImeSafeFormProps();
   const t = useWebT();
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
   const [busyProvider, setBusyProvider] = useState<string | null>(null);
@@ -99,7 +101,7 @@ export function MediaProvidersPanel({
           </button>
         </div>
         {isByok ? (
-          <form
+          <form {...imeForm}
             className="ms-key-row"
             onSubmit={(e) => {
               e.preventDefault();

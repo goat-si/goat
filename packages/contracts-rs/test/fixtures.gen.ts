@@ -1474,6 +1474,14 @@ export const client_frame__edit_queued = {
   "type": "edit_queued"
 } satisfies ClientFrame;
 
+export const client_frame__find_in_thread = {
+  "includeInherited": true,
+  "query": "needle",
+  "reqId": "r1",
+  "threadId": "t1",
+  "type": "find_in_thread"
+} satisfies ClientFrame;
+
 export const client_frame__fleet_routing = {
   "clientRequestId": "c",
   "machine": {
@@ -8443,7 +8451,7 @@ export const host_frame__settings = {
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
     "memorySemanticEnabled": true,
-    "memorySyncEnabled": false,
+    "memorySyncEnabled": true,
     "newWorktreesStartFromOrigin": true,
     "notifications": {
       "awayAfterSecs": 60,
@@ -8728,6 +8736,22 @@ export const host_frame__thread_event_batch = {
   "subId": "example",
   "threadId": "example",
   "type": "thread_event_batch"
+} satisfies HostFrame;
+
+export const host_frame__thread_find_matches = {
+  "matches": [
+    {
+      "entryId": "m-1",
+      "occurrence": 0,
+      "runId": "run-1",
+      "seq": 10
+    }
+  ],
+  "reqId": "r1",
+  "scannedThroughSeq": 10,
+  "threadId": "t1",
+  "total": 1,
+  "type": "thread_find_matches"
 } satisfies HostFrame;
 
 export const host_frame__thread_groups = {
@@ -9206,7 +9230,7 @@ export const host_settings_file__example = {
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
     "memorySemanticEnabled": true,
-    "memorySyncEnabled": false,
+    "memorySyncEnabled": true,
     "newWorktreesStartFromOrigin": false,
     "notifications": {
       "awayAfterSecs": 60,
@@ -9362,7 +9386,7 @@ export const host_settings_file__future_values = {
     "memoryEnabled": true,
     "memoryEpisodicRetention": "90d",
     "memorySemanticEnabled": true,
-    "memorySyncEnabled": false,
+    "memorySyncEnabled": true,
     "newWorktreesStartFromOrigin": false,
     "notifications": {
       "awayAfterSecs": 60,

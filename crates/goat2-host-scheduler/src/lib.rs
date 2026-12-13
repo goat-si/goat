@@ -1,0 +1,84 @@
+//! GOAT 2 host: scheduled task background ticker, dispatch runner, watch settlement, and webhook
+//! consumer, moved up out of `goat2-host-core` (P16-1 C1.4).
+//!
+//! `goat2-host-core` reaches this crate only through [goat2_host_core::scheduled_tasks::SchedulerPort],
+//! which [SchedulerDispatch] implements and `goat2-host` installs on [HostOptions::with_scheduler_runner].
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use goat2_host_core::core::Host;
+use goat2_host_core::scheduled_tasks::{
+    RunNowOutcome, ScheduleError, ScheduledTaskService, SchedulerPort, guards::ScheduleWakes,
+};
+
+pub mod quiet;
+pub mod runner;
+
+// Path aliases so moved files keep resolving `crate::...` paths cleanly.
+pub(crate) use goat2_host_core::{api, bot, core, gateway, util};
+#[cfg(test)]
+pub(crate) use goat2_host_core::{engine, stall, store, test_store};
+#[cfg(test)]
+pub(crate) use goat2_host_ports::scheduled_tasks::*;
+#[cfg(not(test))]
+pub(crate) use goat2_host_ports::scheduled_tasks::{
+    LastRunRecord, RunSettlement, ScheduleClock, ScheduleStore, StoredSchedule, TaskRecord,
+    WebhookDeliveryRecord, time,
+};
+
+/// Installs the scheduled-task background runner on [HostOptions::with_scheduler_runner].
+pub struct SchedulerDispatch;
+
+#[async_trait]
+impl SchedulerPort for SchedulerDispatch {
+    fn start_background(&self, service: &Arc<ScheduledTaskService>, host: &Host) {
+        runner::Runner(Arc::clone(service)).start_background(host);
+    }
+
+    fn start_webhook_consumer(
+        &self,
+        service: &Arc<ScheduledTaskService>,
+        host: &Host,
+        gateway: Arc<crate::gateway::store::GatewayStore>,
+    ) {
+        runner::Runner(Arc::clone(service)).start_webhook_consumer(host, gateway);
+    }
+
+    async fn run_now(
+        &self,
+        service: &Arc<ScheduledTaskService>,
+        host: &Host,
+        task_id: &str,
+        caller_project_id: Option<&str>,
+    ) -> Result<RunNowOutcome, ScheduleError> {
+        runner::Runner(Arc::clone(service))
+            .run_now(host, task_id, caller_project_id)
+            .await
+    }
+
+    async fn purge_wakes(
+        &self,
+        service: &Arc<ScheduledTaskService>,
+        host: &Host,
+        task_id: &str,
+        wakes: ScheduleWakes,
+    ) {
+        runner::Runner(Arc::clone(service))
+            .purge_wakes(host, task_id, wakes)
+            .await;
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod scheduled_tasks {
+    #[allow(unused_imports)] // reason: re-exported for moved test modules
+    pub use goat2_host_ports::scheduled_tasks::*;
+}
+
+#[cfg(test)]
+mod cadence_tests;
+#[cfg(test)]
+mod gateway_webhook_tests;
+#[cfg(test)]
+mod tests;

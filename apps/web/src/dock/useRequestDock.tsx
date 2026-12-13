@@ -82,6 +82,7 @@ import {
 } from "./requests.ts";
 import type { TurnItem } from "../host/wire.ts";
 import { extractSafeHttpsUrl, toDockHandoff, toDockSecretItem } from "./dockItems.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 const noop = () => {};
 
@@ -164,6 +165,7 @@ type Drafts = DockDrafts;
 const NO_HOST_SUBSCRIBE = () => () => {};
 
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
+  const imeForm = useImeSafeFormProps();
   const { threadId, resolve, draft, setDraft } = input;
   const keepKey = input.draftScope ?? threadId;
   const [kept] = useState(() => (keepKey === null ? undefined : keptDocks.get(keepKey)));
@@ -880,7 +882,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   // form, so the dock brings one (display: contents, no box) around the actions.
   const primary =
     !isDeferred && userInput && progress && !isSpecialDrawer ? (
-      <form
+      <form {...imeForm}
         style={{ display: "contents" }}
         onSubmit={(event) => {
           event.preventDefault();

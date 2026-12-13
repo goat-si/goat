@@ -24,6 +24,7 @@ export interface UsageHeaderProps {
   readonly totalTokens: number;
   readonly threadCount: number;
   readonly countUnit?: "thread" | "session";
+  readonly countTruncated?: boolean;
   /** Whether the CLI history totals have arrived ("loading") or the host could not report them. */
   readonly tokenStatus?: "ready" | "loading" | "unavailable";
   readonly tab: UsageTab;
@@ -49,6 +50,7 @@ export function UsageHeader({
   totalTokens,
   threadCount,
   countUnit = "thread",
+  countTruncated = false,
   tokenStatus = "ready",
   tab,
   onTabChange,
@@ -76,9 +78,9 @@ export function UsageHeader({
       ? t("usage.tokens.unavailable")
       : totalTokens > 0
     ? t(countUnit === "session"
-        ? (threadCount === 1 ? "usage.header.sessionOne" : "usage.header.sessionOther")
-        : (threadCount === 1 ? "usage.header.threadOne" : "usage.header.threadOther"),
-      { tokens: formatTokens(totalTokens), count: formatCount(threadCount) })
+        ? (threadCount === 1 && !countTruncated ? "usage.header.sessionOne" : "usage.header.sessionOther")
+        : (threadCount === 1 && !countTruncated ? "usage.header.threadOne" : "usage.header.threadOther"),
+      { tokens: formatTokens(totalTokens), count: countTruncated ? `${formatCount(threadCount)}+` : formatCount(threadCount) })
     : t(countUnit === "session" ? "usage.header.noRangeUsage" : "usage.header.noThreadTokens");
   const visibleProviderCount = presentProviders.filter((kind) => !hiddenProviders.has(kind)).length;
   const hasActiveFilter = visibleProviderCount < presentProviders.length;

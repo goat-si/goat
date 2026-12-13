@@ -508,6 +508,14 @@ mod settings_writer_tests {
     /// The save hook is process-wide: the tests that set it run one at a time.
     static HOOKED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    struct SaveHookGuard;
+
+    impl Drop for SaveHookGuard {
+        fn drop(&mut self) {
+            settings::save_hook::set(None);
+        }
+    }
+
     /// A settings save parked in fsync (lane E follow-up of item 3): the providers state stays
     /// free, so a refresh answers on time with a list; the command answers only after the apply;
     /// and a probe started from the old settings during the save lands as stale after the apply.
@@ -554,10 +562,11 @@ mod settings_writer_tests {
         let ours = path.clone();
         settings::save_hook::set(Some(Arc::new(move |saving: &std::path::Path| {
             if saving.starts_with(&ours) {
-                entered_tx.lock().unwrap().send(()).unwrap();
-                released.lock().unwrap().recv().unwrap();
+                let _ = entered_tx.lock().unwrap().send(());
+                let _ = released.lock().unwrap().recv();
             }
         })));
+        let _hook_guard = SaveHookGuard;
         let writing = host.clone();
         let writer = std::thread::spawn(move || {
             let done = writing.inner.providers.set_instance(
@@ -573,7 +582,9 @@ mod settings_writer_tests {
             );
             (done, Instant::now())
         });
-        entered.recv().unwrap();
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first save never parked");
         settings::save_hook::set(None);
 
         // While the save is parked: the state is free and a refresh answers on time with a list.
@@ -682,6 +693,7 @@ mod settings_writer_tests {
                     let _ = released.lock().unwrap().recv();
                 }
             })));
+            let _hook_guard = SaveHookGuard;
             let writing = host.clone();
             let writer = std::thread::spawn(move || {
                 let providers = &writing.inner.providers;
@@ -696,7 +708,9 @@ mod settings_writer_tests {
                         .map(|_| ()),
                 }
             });
-            entered.recv().unwrap();
+            entered
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|e| panic!("{write}: first save never parked: {e}"));
             let tasks_before = host.tracked_tasks();
             // The refresh's probe starts with the old environment while the save is parked.
             host.command(goat2_contracts::ClientFrame::RefreshProviders {
@@ -717,14 +731,11 @@ mod settings_writer_tests {
                 );
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            // Each write saves two files (values, then instances): release both, then unhook.
-            release.send(()).unwrap();
-            entered
-                .recv_timeout(Duration::from_secs(5))
-                .expect("second save");
+            // Unhook before releasing the parked first save so all remaining WAL/values/instances
+            // saves complete immediately without parking again.
+            settings::save_hook::set(None);
             release.send(()).unwrap();
             writer.join().unwrap().expect("saved");
-            settings::save_hook::set(None);
             // Now the old-environment probe finishes; the refresh's task ends once its result
             // was judged (and published if it had been current).
             hold.release();

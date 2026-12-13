@@ -480,8 +480,15 @@ export function describePeerState(state: MemorySyncPeerState): {
   }
 }
 
+const REMOTE_MEMORY_SYNC_DISABLED_ERROR = "Remote machine has Memory Sync disabled";
+
 function describePeerSyncSummary(peer: MemorySyncPeerStatus): string {
   const pending = Math.max(0, Math.round(peer.pendingOps));
+  if (peer.state === "disabled") {
+    return peer.lastError?.trim() === REMOTE_MEMORY_SYNC_DISABLED_ERROR
+      ? webT("settings.memory.peer.remoteDisabled")
+      : webT("settings.memory.peer.syncDisabled");
+  }
   if (peer.snapshotNeeded || peer.state === "snapshot_required") {
     return pending > 0
       ? webT("settings.memory.peer.fullRefreshPending", { count: pending })
@@ -493,7 +500,6 @@ function describePeerSyncSummary(peer: MemorySyncPeerStatus): string {
   if (peer.state === "caught_up") return webT("settings.memory.peer.allSynced");
   if (peer.state === "connecting") return webT("settings.memory.peer.connectingDevice");
   if (peer.state === "syncing") return webT("settings.memory.peer.syncingChanges");
-  if (peer.state === "disabled") return webT("settings.memory.peer.syncDisabled");
   return webT("settings.memory.peer.noPending");
 }
 
@@ -505,6 +511,8 @@ export function derivePeerRows(
     const stateDesc = describePeerState(peer.state);
     const trimmedError = peer.lastError?.trim() ?? "";
     const trimmedName = peer.name?.trim() ?? "";
+    const hideDuplicateDisabledError =
+      peer.state === "disabled" && trimmedError === REMOTE_MEMORY_SYNC_DISABLED_ERROR;
     return {
       key: peer.nodeId ?? peer.deviceId,
       nodeId: peer.nodeId ?? null,
@@ -515,7 +523,7 @@ export function derivePeerRows(
       tone: stateDesc.tone,
       syncSummary: describePeerSyncSummary(peer),
       lastSyncLabel: formatRelativeMemoryTime(peer.lastSyncedAt ?? peer.lastSeenAt, nowMs),
-      errorText: trimmedError.length > 0 ? trimmedError : null,
+      errorText: !hideDuplicateDisabledError && trimmedError.length > 0 ? trimmedError : null,
     };
   });
 }

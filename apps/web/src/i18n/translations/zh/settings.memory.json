@@ -214,6 +214,7 @@
   "settings.memory.peer.idle": "空闲",
   "settings.memory.peer.needsFullRefresh": "需要完整刷新",
   "settings.memory.peer.noPending": "没有待同步的更改",
+  "settings.memory.peer.remoteDisabled": "远程设备已关闭记忆同步",
   "settings.memory.peer.syncDisabled": "同步已停用",
   "settings.memory.peer.syncing": "同步中",
   "settings.memory.peer.syncingChanges": "正在同步更改",

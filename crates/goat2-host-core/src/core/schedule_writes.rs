@@ -363,9 +363,7 @@ impl Host {
     ) -> SurfaceResult {
         match deleted {
             Ok(Some(wakes)) => {
-                (self.inner.bot.scheduled_tasks())
-                    .purge_wakes(self, id, wakes)
-                    .await;
+                self.purge_scheduled_task_wakes(id, wakes).await;
                 SurfaceResult::ok(json!({ "scheduledTaskId": id, "deleted": true }))
             }
             Ok(None) => err(

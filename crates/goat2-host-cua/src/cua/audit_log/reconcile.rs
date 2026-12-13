@@ -141,6 +141,19 @@ impl AuditLog {
         Ok(appended)
     }
 
+    /// Opens the audit log with status tracking and reconciles any crash-interrupted attempts
+    /// against `store` (#5819).
+    pub fn open_detailed_reconciled(
+        dir: &Path,
+        status: std::sync::Arc<std::sync::Mutex<Option<super::AuditFailure>>>,
+        held: &mut Option<super::AuditDirLock>,
+        store: &dyn ThreadStore,
+    ) -> Result<Self, super::AuditFailure> {
+        let log = Self::open_detailed_with_status(dir, status, held)?;
+        let _ = log.reconcile_interrupted_attempts_from_store(store);
+        Ok(log)
+    }
+
     /// Reconciles dangling `attempted` rows against durable run outcomes in `store` (#5819).
     ///
     /// Only appends `Phase::Unknown` when the owning run is no longer active and durably finished
@@ -151,7 +164,7 @@ impl AuditLog {
         store: &dyn ThreadStore,
     ) -> io::Result<usize> {
         let mut cache: HashMap<String, HashSet<String>> = HashMap::new();
-        self.reconcile_interrupted_attempts(|thread, run| {
+        let res = self.reconcile_interrupted_attempts(|thread, run| {
             let tid = ThreadId::new(thread);
             let Some(fold) = store.fold(&tid) else {
                 return false;
@@ -189,7 +202,14 @@ impl AuditLog {
                 runs
             });
             interrupted.contains(run)
-        })
+        });
+        if let Err(ref err) = res {
+            tracing::warn!(
+                io_kind = ?err.kind(),
+                "computer-use audit restart reconciliation failed"
+            );
+        }
+        res
     }
 }
 

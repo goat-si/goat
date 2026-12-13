@@ -24,6 +24,9 @@ pub mod live;
 pub use live::{
     LiveSecret, MIN_LIVE_SECRET_BYTES, live_secret_count, redact_live_values, register_live_secret,
 };
+/// Child `argv` scrubbing before persisting shell traces, audit records, or spill files.
+pub mod argv;
+pub use argv::{SecretSet, scrub_argv_for_persistence};
 
 /// The ruleset, as committed (workspace-relative path, checked by a test).
 pub const RULES_JSON: &str = include_str!("../../../packages/secret-redaction/rules.json");

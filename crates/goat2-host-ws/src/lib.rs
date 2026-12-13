@@ -22,6 +22,8 @@ pub mod problem_report_zip_http;
 pub mod provider_oauth_relay;
 pub mod remote_mcp_http;
 pub mod ws;
+pub mod ws_remote;
+pub use ws_remote::WsRemoteDispatch;
 
 /// Combined local-UI HTTP router for `/api/account/*`, `/api/fleet/{runtime-status,routing-settings}`,
 /// `/api/fleet/remote-mcp/*` and, when the host has the broker, `/api/mcp/oauth/*` (W4-5).
@@ -107,6 +109,9 @@ pub mod search {
 // Path aliases for the moved bodies: `crate::api::WsHost`, `crate::phones::...`, `crate::screen::...`
 // and the rest name what goat2-host re-exports at those paths.
 pub(crate) use goat2_host_assets::assets;
+#[cfg(test)]
+pub(crate) use goat2_host_core::stall;
+pub(crate) use goat2_host_core::{control, secrets};
 pub(crate) use goat2_host_cua as cua;
 pub(crate) use goat2_host_diagnostics as diagnostics;
 #[cfg(test)]

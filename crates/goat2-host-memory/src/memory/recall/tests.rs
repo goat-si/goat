@@ -462,6 +462,8 @@ async fn bot_bidirectional_isolation_blocks_shared_reads_and_shared_writes() {
         explicit_decisions: Vec::new(),
         touched_paths: vec![],
         observed_at: now,
+        session_model: None,
+        session_context_tokens: None,
     };
     let outcome =
         crate::memory::extract_digest_now(svc.memory_root(), "dev-test", true, &digest).unwrap();

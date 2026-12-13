@@ -13,15 +13,16 @@ export function queuedWorktreeBranchName(commandId: string): string {
 
 /** `byteLength` bytes of lowercase hex from FNV-1a (32-bit) over the seed and a block counter: same seed, same hex. */
 export function stableHex(seed: string, byteLength: number): string {
-  let out = "";
-  for (let block = 0; out.length < byteLength * 2; block++) {
+  const parts: string[] = [];
+  const targetLen = byteLength * 2;
+  for (let block = 0; parts.length * 8 < targetLen; block++) {
     const text = block === 0 ? seed : seed + "#" + block;
     let hash = 0x811c9dc5;
     for (let index = 0; index < text.length; index++) {
       hash ^= text.charCodeAt(index);
       hash = Math.imul(hash, 0x01000193);
     }
-    out += (hash >>> 0).toString(16).padStart(8, "0");
+    parts.push((hash >>> 0).toString(16).padStart(8, "0"));
   }
-  return out.slice(0, byteLength * 2);
+  return parts.join("").slice(0, targetLen);
 }

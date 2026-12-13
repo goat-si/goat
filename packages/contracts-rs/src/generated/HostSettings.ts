@@ -211,7 +211,7 @@ cursorWindowBorder?: boolean,
  */
 memoryEnabled?: boolean,
 /**
- * Whether multi-device memory sync over Pen is enabled on this host (default false).
+ * Whether multi-device memory sync over Pen is enabled on this host (default true).
  */
 memorySyncEnabled?: boolean,
 /**

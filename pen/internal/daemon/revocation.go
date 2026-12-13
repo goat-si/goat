@@ -522,6 +522,10 @@ func (d *Daemon) ApplyRevocation(ev RevocationEvent) int {
 // ApplyRevocationWithErr records ev, kicks matching active sessions, notifies subscribers,
 // and returns the normalized event, kicked count, and any validation or capacity error.
 func (d *Daemon) ApplyRevocationWithErr(ev RevocationEvent) (RevocationEvent, int, error) {
+	return d.applyRevocationWithErr(ev, nil)
+}
+
+func (d *Daemon) applyRevocationWithErr(ev RevocationEvent, onStored func()) (RevocationEvent, int, error) {
 	now := d.revocations.now()
 	norm, err := normalizeRevocationEvent(ev, now, d.revocations.defaultTTL, d.revocations.maxTTL)
 	if err != nil {
@@ -533,6 +537,9 @@ func (d *Daemon) ApplyRevocationWithErr(ev RevocationEvent) (RevocationEvent, in
 	}
 	if storeErr == nil {
 		norm = recorded
+		if onStored != nil {
+			onStored()
+		}
 	}
 
 	// Snapshot and detach matching token sessions + notify subscribers under tokenMu.
@@ -935,7 +942,9 @@ func (d *Daemon) consumeRevocationStreamBody(r io.Reader, onActivity func(), onS
 			RevokedAt: frame.RevokedAt,
 			ExpiresAt: frame.ExpiresAt,
 		}
-		if _, _, err := d.ApplyRevocationWithErr(ev); err != nil {
+		if _, _, err := d.applyRevocationWithErr(ev, func() {
+			d.updateRevStreamCursor(frameEpoch, evID, false)
+		}); err != nil {
 			// If the revocation could not be stored (e.g. cache full with unexpired entries),
 			// do NOT advance the stream cursor and fail closed immediately until space frees up
 			// and the stream resyncs.
@@ -945,6 +954,5 @@ func (d *Daemon) consumeRevocationStreamBody(r io.Reader, onActivity func(), onS
 			}
 			continue
 		}
-		d.updateRevStreamCursor(frameEpoch, evID, false)
 	}
 }

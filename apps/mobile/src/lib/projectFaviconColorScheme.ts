@@ -65,17 +65,18 @@ function replaceBlocks(
   opening: RegExp,
   replace: (match: RegExpExecArray, body: string) => string,
 ) {
-  let result = "";
+  const parts: string[] = [];
   let cursor = 0;
   for (const match of css.matchAll(opening)) {
     if (match.index < cursor) continue;
     const bodyStart = match.index + match[0].length;
     const bodyEnd = matchingBrace(css, bodyStart);
     if (bodyEnd === -1) break;
-    result += css.slice(cursor, match.index) + replace(match, css.slice(bodyStart, bodyEnd));
+    parts.push(css.slice(cursor, match.index), replace(match, css.slice(bodyStart, bodyEnd)));
     cursor = bodyEnd + 1;
   }
-  return result + css.slice(cursor);
+  parts.push(css.slice(cursor));
+  return parts.join("");
 }
 
 function matchingBrace(css: string, from: number) {

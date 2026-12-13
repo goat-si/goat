@@ -25,6 +25,7 @@ import {
   type UsagePriceForm,
 } from "../components/usage/usagePriceForm";
 import { isSafeOverrideKey } from "./usageData";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export interface ModelPricesDialogProps {
   readonly open: boolean;
@@ -55,6 +56,7 @@ function ModelPricesDialogBody({
   onDelete,
   onResetAll,
 }: Omit<ModelPricesDialogProps, "open" | "onOpenChange">) {
+  const imeForm = useImeSafeFormProps();
   const t = useWebT();
   const [form, setForm] = useState<UsagePriceForm>(() =>
     usagePriceForm(initialModel ?? "", lookupOverride(overrides, initialModel)),
@@ -92,7 +94,7 @@ function ModelPricesDialogBody({
   };
 
   return (
-    <form
+    <form {...imeForm}
       onSubmit={handleSubmit}
       data-usage-price-overrides=""
       className="flex min-h-0 flex-1 flex-col"

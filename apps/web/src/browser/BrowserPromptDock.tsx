@@ -12,6 +12,7 @@ import {
   type Goat2PreviewPromptsBridge,
 } from "../components/preview/previewBridge";
 import { useWebT } from "../i18n/index";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 const EMPTY_PENDING: ReadonlyArray<Goat2PreviewPromptRequest> = [];
 
@@ -163,6 +164,7 @@ function BrowserPromptCard(props: {
   readonly busy: boolean;
   readonly onRespond: (response: Goat2PreviewPromptResponse) => void;
 }) {
+  const imeForm = useImeSafeFormProps();
   const t = useWebT();
   const [value, setValue] = useState(props.request.defaultPromptText);
 
@@ -186,7 +188,7 @@ function BrowserPromptCard(props: {
       onKeyDown={handleKeyDown}
       className="fixed bottom-4 left-4 z-[51] w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover/95 p-3 text-popover-foreground shadow-md backdrop-blur-sm"
     >
-      <form onSubmit={handleSubmit} className="space-y-2.5">
+      <form {...imeForm} onSubmit={handleSubmit} className="space-y-2.5">
         <div className="flex items-start gap-2">
           <div className="mt-0.5">
             <MessageSquareIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />

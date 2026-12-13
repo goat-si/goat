@@ -252,8 +252,11 @@ pub async fn collect_command(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child =
-        crate::process::spawn_retrying_text_busy(&mut command).map_err(CliError::Spawn)?;
+    let (mut child, tree) = goat2_engine_api::spawn_guard::ProcessTree::spawn(
+        &mut command,
+        crate::process::spawn_retrying_text_busy,
+    )
+    .map_err(CliError::Spawn)?;
     let mut guard = GroupGuard { pgid: child.id() };
     let stdout = collect(child.stdout.take());
     let stderr = collect(child.stderr.take());
@@ -281,15 +284,16 @@ pub async fn collect_command(
         }
     };
     if let Err(error) = outcome {
-        // The group may outlive its leader (a child writing on), so it is killed either way.
+        // The group / Windows job may outlive its leader (a child writing on), so kill both.
         guard.kill();
+        tree.kill(&mut child);
         if status.is_none() {
-            let _ = child.start_kill();
             let _ = child.wait().await;
         }
         guard.pgid = None;
         return Err(error);
     }
+    tree.close();
     guard.pgid = None;
     let ((stdout, _), (stderr, _), status) = (
         out.unwrap_or_default(),
@@ -787,21 +791,11 @@ pub fn instance_environment<'a>(
     env
 }
 
-/// Host identity and runtime wiring a provider child must not inherit (as
+/// Host identity, runtime wiring, and internal secrets a provider child must not inherit (as
 /// [crate::process::Launch::without_host_identity]).
 pub fn is_host_identity(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    upper.starts_with("GOAT_")
-        || upper.starts_with("T3CODE_")
-        || goat2_engine_api::process::is_host_runtime_env_key(&upper)
-        || matches!(
-            upper.as_str(),
-            "ELECTRON_RUN_AS_NODE"
-                | "CODEX_THREAD_ID"
-                | "CODEX_SESSION_ID"
-                | "CODEX_TOOL_CALL_ID"
-                | "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
-        )
+    goat2_engine_api::process::is_host_identity_env_key(name)
+        || goat2_engine_api::process::is_mcp_auth_env_key(name)
 }
 
 /// The environment a probe child gets: the host's environment without GOAT's own identity, the

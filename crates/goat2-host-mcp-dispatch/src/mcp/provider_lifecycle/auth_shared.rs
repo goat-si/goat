@@ -289,11 +289,10 @@ pub(super) async fn run_aside_repl_stdin(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn aside_repl_pipes_url_over_stdin_never_argv() {
         let dir = tempfile::tempdir().unwrap();

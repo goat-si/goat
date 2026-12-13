@@ -1588,11 +1588,13 @@ dependencies = [
  "goat2-host-peer",
  "goat2-host-ports",
  "goat2-host-projects",
+ "goat2-host-scheduler",
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
  "goat2-host-service",
  "goat2-host-skills",
+ "goat2-host-slack",
  "goat2-host-speech",
  "goat2-host-store",
  "goat2-host-terminal",
@@ -1702,7 +1704,9 @@ dependencies = [
  "goat2-host-peer",
  "goat2-host-ports",
  "goat2-host-projects",
+ "goat2-host-scheduler",
  "goat2-host-secrets",
+ "goat2-host-slack",
  "goat2-host-store",
  "goat2-host-testkit",
  "goat2-memory",
@@ -2376,12 +2380,14 @@ dependencies = [
  "goat2-host-screen",
  "goat2-host-search",
  "goat2-host-secrets",
+ "goat2-host-service",
  "goat2-host-skills",
  "goat2-host-store",
  "goat2-host-terminal",
  "goat2-host-testkit",
  "goat2-host-worktree",
  "goat2-mesh",
+ "goat2-secret-redaction",
  "libc",
  "rand 0.9.5",
  "regex",
@@ -2429,6 +2435,33 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "goat2-host-scheduler"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-core",
+ "goat2-host-gateway",
+ "goat2-host-kit",
+ "goat2-host-ports",
+ "goat2-host-projects",
+ "goat2-host-store",
+ "goat2-host-testkit",
+ "goat2-thread-store",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -2568,6 +2601,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-slack"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-channels",
+ "goat2-host-core",
+ "goat2-host-kit",
+ "goat2-host-ports",
+ "goat2-host-secrets",
+ "goat2-host-store",
+ "goat2-host-testkit",
+ "goat2-thread-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "goat2-host-speech"
 version = "0.0.0"
 dependencies = [
@@ -2680,9 +2738,12 @@ dependencies = [
  "goat2-engine-api",
  "goat2-fleet",
  "goat2-host-assets",
+ "goat2-host-checkpoint",
+ "goat2-host-core",
  "goat2-host-cua",
  "goat2-host-diagnostics",
  "goat2-host-engines",
+ "goat2-host-forge",
  "goat2-host-kit",
  "goat2-host-media-gen",
  "goat2-host-memory",
@@ -2692,6 +2753,7 @@ dependencies = [
  "goat2-host-projects",
  "goat2-host-screen",
  "goat2-host-search",
+ "goat2-host-secrets",
  "goat2-host-speech",
  "goat2-host-store",
  "goat2-host-terminal",

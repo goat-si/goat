@@ -1,24 +1,28 @@
 //! Attaching the desk to its host (audit log, engine signal) and the emergency stop record.
 
+use std::sync::{Arc, atomic::Ordering};
+
 use super::*;
+use crate::cua::audit_log::{AuditErrorCode, AuditFailure, AuditLog};
 
 impl HostDesk {
     pub fn attach(&self, host: &Host) {
-        {
-            let mut audit = self.audit.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(*audit, DeskAuditState::Unattached) {
-                let mut lock = None;
-                *audit = match crate::cua::audit_log::AuditLog::open_detailed_with_status(
-                    &host.inner.opts.data_dir,
-                    self.audit_status.clone(),
-                    &mut lock,
-                ) {
-                    Ok(log) => DeskAuditState::Open(std::sync::Arc::new(log)),
-                    Err(_) => DeskAuditState::Failed(host.inner.opts.data_dir.clone(), lock),
-                };
-            }
+        let mut audit = self.audit.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*audit, DeskAuditState::Unattached) {
+            let mut lock = None;
+            let dir = &host.inner.opts.data_dir;
+            *audit = match AuditLog::open_detailed_reconciled(
+                dir,
+                self.audit_status.clone(),
+                &mut lock,
+                host.store().as_ref(),
+            ) {
+                Ok(log) => DeskAuditState::Open(Arc::new(log)),
+                Err(_) => DeskAuditState::Failed(dir.clone(), lock),
+            };
         }
-        let _ = self.host.set(std::sync::Arc::downgrade(&host.inner));
+        drop(audit);
+        let _ = self.host.set(Arc::downgrade(&host.inner));
     }
 
     #[cfg(all(test, unix))]
@@ -26,9 +30,9 @@ impl HostDesk {
         &self,
         dir: &std::path::Path,
         max_bytes: u64,
-    ) -> std::io::Result<std::sync::Arc<crate::cua::audit_log::AuditLog>> {
-        let log = std::sync::Arc::new(
-            crate::cua::audit_log::AuditLog::open_with_limit_and_status(
+    ) -> std::io::Result<Arc<AuditLog>> {
+        let log = Arc::new(
+            AuditLog::open_with_limit_and_status(
                 dir,
                 max_bytes,
                 self.audit_status.clone(),
@@ -40,31 +44,19 @@ impl HostDesk {
         Ok(log)
     }
 
-    pub fn audit_failure(&self) -> Option<crate::cua::audit_log::AuditFailure> {
+    pub fn audit_failure(&self) -> Option<AuditFailure> {
         self.audit_status
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 
-    pub fn audit_error_code(&self) -> Option<crate::cua::audit_log::AuditErrorCode> {
-        self.audit_failure().map(|failure| failure.code)
+    pub fn audit_error_code(&self) -> Option<AuditErrorCode> {
+        self.audit_failure().map(|f| f.code)
     }
 
     pub fn audit_diagnostic(&self) -> Option<String> {
-        self.audit_failure()
-            .map(|failure| failure.diagnostic_message())
-    }
-
-    pub fn reconcile_interrupted_audit(
-        &self,
-        store: &dyn crate::store::ThreadStore,
-    ) -> std::io::Result<usize> {
-        let log = match &*self.audit.lock().unwrap_or_else(|e| e.into_inner()) {
-            DeskAuditState::Open(log) => std::sync::Arc::clone(log),
-            _ => return Ok(0),
-        };
-        log.reconcile_interrupted_attempts_from_store(store)
+        self.audit_failure().map(|f| f.diagnostic_message())
     }
 
     /// The apps a person always-allowed in `thread` and has not revoked (C5-47
@@ -109,8 +101,7 @@ impl HostDesk {
         let entry_key = (thread.clone(), app_key(app));
         if revoked.len() >= 4096 && !revoked.contains_key(&entry_key) {
             revoked.clear();
-            self.revoke_all
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.revoke_all.store(true, Ordering::SeqCst);
         }
         revoked.insert(entry_key, app.to_owned());
         drop(revoked);
@@ -166,44 +157,16 @@ impl HostDesk {
         };
         let base = revoke_request_base(thread, &named);
         let id = attempt_id(&base, next_attempt);
-        let opened = RequestOpened {
-            response_mode: None,
-            restart_questions: None,
-            resumed_after_restart: None,
-            computer_use_app: Some(ComputerUseApp { app: named.clone() }),
-            opened_at: None,
-            request_id: id.clone(),
-            run_id: None,
-            item_id: None,
-            kind: RequestKind::Approval,
-            summary: clamp_summary(format!("{REVOKED_PREFIX}{named}")),
-            context: Some(format!(
+        let events = withdrawn_approval_pair(
+            id,
+            clamp_summary(format!("{REVOKED_PREFIX}{named}")),
+            Some(format!(
                 "You revoked Always allow for {named} in this conversation. GOAT asks again before it uses {named}."
             )),
-            options: None,
-            recommended: None,
-            item: None,
-            origin: Some(RequestOrigin::Engine),
-            expires_at: None,
-            secret: None,
-            handoff: None,
-            code_cell_approval: None,
-        };
-        let resolved = goat2_contracts::RequestResolved {
-            request_id: id,
-            outcome: RequestOutcome::Withdrawn,
-            option_id: None,
-            text: Some(format!("Always allow revoked for {named}.")),
-            answers: None,
-        };
-        match host.append_if(
-            thread,
-            &cursor,
-            vec![
-                LogEvent::RequestOpened(opened),
-                LogEvent::RequestResolved(resolved),
-            ],
-        ) {
+            Some(ComputerUseApp { app: named.clone() }),
+            format!("Always allow revoked for {named}."),
+        );
+        match host.append_if(thread, &cursor, events) {
             Ok(Some(_)) => {
                 // Queue AFTER the durable log append commits so a concurrent `approved()` cannot
                 // drain this revocation before `append_if` lands and then re-read the pre-revoke
@@ -230,27 +193,26 @@ impl HostDesk {
     }
 }
 
-pub(super) fn record_emergency_stop_on_host(host: &Host, thread: &ThreadId, reason: &str) {
-    let normalized = if reason.trim().is_empty() {
-        crate::cua::leases::EMERGENCY_STOP_ESC_REASON
-    } else {
-        reason.trim()
-    };
-    let summary = clamp_summary(normalized.to_owned());
-    let id = RequestId::new(format!("cua_esc_stop_{}", uuid::Uuid::new_v4().simple()));
+fn withdrawn_approval_pair(
+    request_id: RequestId,
+    summary: String,
+    context: Option<String>,
+    computer_use_app: Option<ComputerUseApp>,
+    text: String,
+) -> Vec<LogEvent> {
     let opened = RequestOpened {
         response_mode: None,
         restart_questions: None,
         resumed_after_restart: None,
         code_cell_approval: None,
-        computer_use_app: None,
+        computer_use_app,
         opened_at: None,
-        request_id: id.clone(),
+        request_id: request_id.clone(),
         run_id: None,
         item_id: None,
         kind: RequestKind::Approval,
         summary,
-        context: None,
+        context,
         options: None,
         recommended: None,
         item: None,
@@ -260,12 +222,32 @@ pub(super) fn record_emergency_stop_on_host(host: &Host, thread: &ThreadId, reas
         handoff: None,
     };
     let resolved = goat2_contracts::RequestResolved {
-        request_id: id,
+        request_id,
         outcome: RequestOutcome::Withdrawn,
         option_id: None,
-        text: Some(normalized.to_owned()),
+        text: Some(text),
         answers: None,
     };
+    vec![
+        LogEvent::RequestOpened(opened),
+        LogEvent::RequestResolved(resolved),
+    ]
+}
+
+pub(super) fn record_emergency_stop_on_host(host: &Host, thread: &ThreadId, reason: &str) {
+    let normalized = if reason.trim().is_empty() {
+        crate::cua::leases::EMERGENCY_STOP_ESC_REASON
+    } else {
+        reason.trim()
+    };
+    let id = RequestId::new(format!("cua_esc_stop_{}", uuid::Uuid::new_v4().simple()));
+    let events = withdrawn_approval_pair(
+        id,
+        clamp_summary(normalized.to_owned()),
+        None,
+        None,
+        normalized.to_owned(),
+    );
     // Retry cursor conflicts briefly like `revoke` so a concurrent run append does not drop the
     // emergency-stop audit record.
     for _ in 0..5 {
@@ -273,14 +255,7 @@ pub(super) fn record_emergency_stop_on_host(host: &Host, thread: &ThreadId, reas
             return;
         };
         let cursor = crate::store::card_cursor(&card);
-        match host.append_if(
-            thread,
-            &cursor,
-            vec![
-                LogEvent::RequestOpened(opened.clone()),
-                LogEvent::RequestResolved(resolved.clone()),
-            ],
-        ) {
+        match host.append_if(thread, &cursor, events.clone()) {
             Ok(Some(_)) => return,
             Ok(None) => continue,
             Err(e) => {

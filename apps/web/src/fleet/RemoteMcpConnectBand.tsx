@@ -29,6 +29,7 @@ import {
   type RemoteMcpStoreSnapshot,
   type RemoteMcpTtlDays,
 } from "./remoteMcpClient.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 export interface RemoteMcpConnectBandProps {
   /** Optional snapshot override for isolated tests / deterministic preview scenes. */
@@ -242,6 +243,7 @@ export function RemoteMcpConnectBand({
   isRemoteSession,
   initialRevealedToken = null,
 }: RemoteMcpConnectBandProps) {
+  const imeForm = useImeSafeFormProps();
   const tr = useWebT();
   const live = useRemoteMcpStatus();
   const hostedActive = useHostedWorkspaceStore((snapshot) => snapshot.active);
@@ -561,7 +563,7 @@ export function RemoteMcpConnectBand({
           </div>
 
           {/* 1-Time PAT Creator Form */}
-          <form
+          <form {...imeForm}
             data-remote-mcp-mint-form=""
             onSubmit={(e) => void handleCreateToken(e)}
             style={{ display: "flex", flexDirection: "column", gap: 8 }}

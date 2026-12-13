@@ -1,0 +1,15 @@
+{
+  "type": "thread_find_matches",
+  "reqId": "r1",
+  "threadId": "t1",
+  "matches": [
+    {
+      "entryId": "m-1",
+      "runId": "run-1",
+      "occurrence": 0,
+      "seq": 10
+    }
+  ],
+  "total": 1,
+  "scannedThroughSeq": 10
+}

@@ -10,6 +10,7 @@ import { useWebT } from "../i18n/index.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { consumeEscape, escapeOwnedAbove, isNonBlockingOverlay, MODAL_SELECTOR } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { ArtifactFrame } from "./ArtifactFrame.tsx";
 import { deleteArtifact, getArtifact, readArtifactText, renameArtifact, restoreArtifactVersion, saveArtifactToWorkspace, setArtifactStarred, setArtifactVersionPinned, updateArtifactText, type ArtifactDetail, type ArtifactRef } from "./api.ts";
 import { ArtifactDiffView } from "./ArtifactDiffView.tsx";
@@ -154,6 +155,17 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDetailsElement | null>(null);
   const workspaceKey = useRef<string | null>(null);
+  const imeRenameForm = useImeSafeFormProps();
+  const imeWorkspaceForm = useImeSafeFormProps({
+    onKeyDown(e) {
+      if (e.key !== "Escape" || e.defaultPrevented || isImeComposingEvent(e)) return;
+      consumeEscape(e);
+      if (busy) return;
+      setWorkspacePath(null);
+      setOverwrite(false);
+      workspaceKey.current = null;
+    },
+  });
   const updateKey = useRef<string | null>(null);
   const deleteKey = useRef<string | null>(null);
   const restoreKey = useRef<{ readonly at: string; readonly key: string } | null>(null);
@@ -506,7 +518,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
         <div className="artifact-viewer-title-row">
           <span className="artifact-viewer-kind"><ArtifactKindIcon kind={kind} /></span>
           {renameDraft === null ? <h2 className="artifact-viewer-title" data-artifact-title="" onDoubleClick={() => { setRenameDraft(current.title); setRenameError(null); }}>{current.title}</h2> : (
-            <form onSubmit={(e) => { e.preventDefault(); void rename(); }}>
+            <form {...imeRenameForm} onSubmit={(e) => { e.preventDefault(); void rename(); }}>
               <input autoFocus data-artifact-rename-input="" aria-label={webT("artifacts.actions.rename")} value={renameDraft} onChange={(e) => setRenameDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Escape" && !isImeComposingEvent(e)) { consumeEscape(e); setRenameDraft(null); setRenameError(null); } }} />
               {renameError ? <span role="alert" data-artifact-rename-error="">{renameError}</span> : null}
             </form>
@@ -625,7 +637,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <button className="artifact-action artifact-ghost" type="button" onClick={() => void openLatest()}>{webT("artifacts.actions.openLatest")}</button>
         </div> : null}
         {notice ? <div className="artifact-viewer-notice" role="status" data-artifact-notice="">{notice}</div> : null}
-        {workspacePath !== null ? <form className="artifact-delete-confirm" onSubmit={(e) => { e.preventDefault(); void saveWorkspace(overwrite); }} onKeyDown={(e) => { if (e.key !== "Escape" || e.defaultPrevented || isImeComposingEvent(e)) return; consumeEscape(e); if (busy) return; setWorkspacePath(null); setOverwrite(false); workspaceKey.current = null; }}>
+        {workspacePath !== null ? <form className="artifact-delete-confirm" {...imeWorkspaceForm} onSubmit={(e) => { e.preventDefault(); void saveWorkspace(overwrite); }}>
           <label>{webT("artifacts.actions.workspacePath")} <input value={workspacePath} onChange={(e) => { setWorkspacePath(e.target.value); setOverwrite(false); workspaceKey.current = null; }} /></label>
           {overwrite ? <p role="alert">{webT("artifacts.actions.overwriteConfirm")}</p> : null}
           <button type="button" onClick={() => { setWorkspacePath(null); setOverwrite(false); workspaceKey.current = null; }}>{webT("artifacts.actions.cancel")}</button>

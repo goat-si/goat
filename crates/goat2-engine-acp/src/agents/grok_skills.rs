@@ -124,7 +124,9 @@ fn probe_timeout(launch_env: &[(String, String)]) -> Duration {
 /// through `spawnAndCollect`, snapshotProbe.ts:159,182-205; the process is killed and reaped at
 /// the cap, final review 6 finding B1) or undecodable output.
 pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<Vec<GrokSkill>> {
-    let identity = Launch::new(program).without_host_identity();
+    let identity = Launch::new(program)
+        .without_host_identity()
+        .without_unrelated_provider_credentials(&["XAI_API_KEY", "GROK_API_KEY"]);
     // Resolved against the child's PATH (the session's, else the host's) so std keeps
     // posix_spawn (crate::process module docs). Not found: no skills, as a spawn failure.
     // On Windows a name matches whatever its case, and an npm shim is followed to what it runs
@@ -152,11 +154,16 @@ pub async fn discover_skills(program: &Path, context: &PromptContext) -> Option<
     goat2_engine_api::process::scrub_host_runtime_env(command.as_std_mut());
     for (name, _) in std::env::vars_os() {
         let text = name.to_string_lossy();
-        if identity.env_remove.contains(&name)
-            || identity
-                .env_remove_prefixes
-                .iter()
-                .any(|prefix| text.starts_with(prefix.as_str()))
+        if identity.env_remove.iter().any(|removed| {
+            removed
+                .to_str()
+                .is_some_and(|key| goat2_engine_api::process::env_name_matches(&text, key))
+        }) || identity
+            .env_remove_prefixes
+            .iter()
+            .any(|prefix| goat2_engine_api::process::env_prefix_matches(&text, prefix))
+            || goat2_engine_api::process::is_host_identity_env_key(&text)
+            || goat2_engine_api::process::is_mcp_auth_env_key(&text)
         {
             command.env_remove(&name);
         }

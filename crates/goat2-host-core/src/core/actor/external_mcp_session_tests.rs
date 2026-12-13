@@ -199,7 +199,7 @@ async fn mcp_server_write_restarts_idle_session_before_next_turn() {
     send_test_input(&host, &thread, "mcp-write-input-2").await;
 
     tokio::time::timeout(Duration::from_secs(10), async {
-        while fake.start_external_mcp_servers().len() < 2 {
+        while fake.start_external_mcp_servers().len() < 2 || fake.active_turn(&thread).is_none() {
             // discipline-allow: test-fixed-sleep bounded poll for the restarted fake engine session
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -385,6 +385,9 @@ async fn mcp_server_write_does_not_cancel_queued_continuation() {
 #[tokio::test]
 async fn fresh_bot_prompt_restarts_even_when_continuation_is_queued() {
     let (_dir, host, fake, bot) = revocation_host().await;
+    // Bot threads upgrade human follow-ups to steer when the engine supports active steering;
+    // disable steering so the second human prompt queues alongside the continuation.
+    fake.without_steering();
     let thread = bot.session_thread_id.clone();
     send_test_input(&host, &thread, "mcp-priority-input-1").await;
     tokio::time::timeout(Duration::from_secs(10), async {

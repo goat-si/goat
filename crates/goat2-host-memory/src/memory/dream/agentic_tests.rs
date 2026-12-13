@@ -838,14 +838,18 @@ async fn cleanup_migration_protects_unapproved_l1_relocations_approves_staged_l1
                 )
                 .await
                 .expect("stage USER.md");
-            req.sandbox
+            let bad_reloc = req
+                .sandbox
                 .propose_edit(
                     "tasks/open.md".to_owned(),
                     "# Open Tasks\n\n## Current\n- [2026-12-10] Ship release v2.\n".to_owned(),
                     Some("Drop rule moved to unapproved L1".to_owned()),
                 )
-                .await
-                .expect("stage tasks/open.md");
+                .await;
+            assert!(
+                bad_reloc.is_err(),
+                "removing a fact relocated only into unapproved L1 must be rejected in-loop"
+            );
             Ok(AgenticDreamOutput {
                 staged_edits: req.sandbox.snapshot_staged_edits(),
                 turns: 2,

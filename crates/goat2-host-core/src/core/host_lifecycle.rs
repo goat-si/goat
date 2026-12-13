@@ -115,7 +115,7 @@ impl Host {
             .usage_ledger
             .set_cold_warmup(self.inner.opts.usage_cold_warmup);
         self.inner.usage_ledger.start_background();
-        self.inner.bot.scheduled_tasks().start_background(self);
+        self.start_scheduler_background();
         if let Some(service) = self.inner.opts.auto_update_service {
             crate::auto_update::start(self, service);
             crate::runtime_locations::start(self);

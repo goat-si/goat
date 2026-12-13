@@ -44,6 +44,7 @@ import {
 
 // The request store and its host live in CustomSnoozeDialogHost.tsx (entry chunk); this dialog is the chunk it loads.
 import { finishCustomSnooze as finish } from "./CustomSnoozeDialogHost.tsx";
+import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 
 function startOfLocalDay(ms: number) {
   const day = new Date(ms);
@@ -63,6 +64,7 @@ const calendarLocales: Record<string, typeof de | undefined> = {
 };
 
 export function CustomSnoozeDialog() {
+  const imeForm = useImeSafeFormProps();
   const gt = useGT();
   const locale = useLocale();
   const id = useId();
@@ -88,7 +90,7 @@ export function CustomSnoozeDialog() {
       }}
     >
       <DialogPopup className="sm:max-w-sm">
-        <form
+        <form {...imeForm}
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
