@@ -91,4 +91,10 @@ Owner bug report (with screenshot of the thread right-panel Usage limits pill & 
   - Web Chromium browser tests (`V1ThreadDetailsPopover.browser.test.tsx` 25/25, `ThreadDetailsTelemetry.browser.test.tsx` 2/2, `ThreadDetailsQuotaPopover.browser.test.tsx` 2/2 Light & Dark screenshots) — PASS (29/29)
 - **Visual Proof:**
   - Captured and visually inspected real Chromium Light & Dark screenshots (`ThreadDetailsQuotaPopover.browser.test.tsx`) verifying secondary account `"Work Google"` renders `90% 7d` and its open Usage limits popover (`Gemini Models · Weekly 94% left`, `Claude and GPT models · Weekly 90% left`) with zero leakage from primary `"Primary Google"` (`76%`).
-- **Dual C-Gate:** Pending commit & dispatch.
+- **Dual C-Gate (commit `134f8dd338c2c001015a5ee458c0f25ce342ad9b`):**
+  - **Reviewer C1 (`codex / anthropic/claude-opus-5-5`, `thr_65f7c733219348579a661f40f60489ea`)**: **APPROVE** (0 P0/P1; independently ran 190 test files / 1,308 web tests — all passing).
+  - **Reviewer C2 (`antigravity / gemini-4-neon`, `thr_276cee6d8cf54ddfaea8a4130beb5fbf`)**: **APPROVE** (0 P0/P1).
+  - **Fix-forward P2/P3 notes tracked for future slices:**
+    - `resolveThreadDetailsQuota` keeps the last online remote `FleetMachineUsage` row across brief host WebSocket reconnects (`fleetUsage.live === false`) for zero-flicker streaming stability, while `useProviderUsage` marks it stale; consider adding an explicit stale cue in the popover when `!fleetUsage.live`.
+    - `V1ThreadComposer`'s internal `useActiveThreadEngineMeta` still indexes `state.cards` by raw `threadId`; harmless for usage today because both live callers (`ThreadColumn`, `BotChat`) pass `providerUsage` and `folderDropRemote` explicitly, and worth keying by `threadKey` in a follow-up.
+    - Mobile `/usage-limits` slash command when `isRemoteMachineThread(selectedThread)` is true remains tracked as a separate Mobile follow-up.
