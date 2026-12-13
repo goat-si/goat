@@ -164,70 +164,91 @@ impl CuaAppEngine {
         let listed = driver_value(&apps.envelope)
             .and_then(|v| v.get("apps"))
             .cloned();
-        // The driver reads an app's windows only once the manifest admits it, so the app is
-        // approved (and admitted) before its own windows are listed. Its bundle id is the cell's
-        // (normalized when it is a Windows executable path), or the one list_apps gives the named
-        // app (deferring when multiple rows match the same name with distinct/unresolved
-        // identities, e.g. two unpacked `electron.exe` instances on Windows).
-        if let Some(raw_b) = bundle_id.as_deref()
-            && crate::cua::windows_identity::looks_like_windows_path(raw_b)
-        {
-            if crate::cua::approvals::is_excluded(raw_b) {
-                return Err(not_sent(
-                    "app_excluded",
-                    "GOAT never controls this app.",
-                    "Do this step another way, or ask the person to do it.",
-                ));
-            }
-            let Some(norm) =
-                crate::cua::windows_identity::normalize_windows_executable_path(raw_b)
-            else {
+        // Validate caller-supplied `bundleId` before any approval or manifest admission:
+        // reject shared UWP container `ApplicationFrameHost.exe` and malformed/excluded Windows
+        // paths up front.
+        if let Some(raw_b) = bundle_id.as_deref() {
+            if crate::cua::windows_identity::is_shared_uwp_host_executable(raw_b) {
                 return Err(not_sent(
                     "invalid_argument",
-                    "bundleId is not a valid Windows executable path.",
-                    "Pass bundleId from screen.discover() or a valid absolute executable path.",
+                    "ApplicationFrameHost cannot be bound as an app identity; pass the UWP app's bundleId or windowId.",
+                    "Pass the app's bundleId or windowId from screen.discover().",
                 ));
-            };
-            bundle_id = Some(norm);
+            }
+            if crate::cua::windows_identity::looks_like_windows_path(raw_b) {
+                if crate::cua::approvals::is_excluded(raw_b) {
+                    return Err(not_sent(
+                        "app_excluded",
+                        "GOAT never controls this app.",
+                        "Do this step another way, or ask the person to do it.",
+                    ));
+                }
+                let Some(norm) =
+                    crate::cua::windows_identity::normalize_windows_executable_path(raw_b)
+                else {
+                    return Err(not_sent(
+                        "invalid_argument",
+                        "bundleId is not a valid Windows executable path.",
+                        "Pass bundleId from screen.discover() or a valid absolute executable path.",
+                    ));
+                };
+                if crate::cua::windows_identity::is_shared_uwp_host_executable(&norm) {
+                    return Err(not_sent(
+                        "invalid_argument",
+                        "ApplicationFrameHost cannot be bound as an app identity; pass the UWP app's bundleId or windowId.",
+                        "Pass the app's bundleId or windowId from screen.discover().",
+                    ));
+                }
+                bundle_id = Some(norm);
+            }
         }
-        let app_bundle = bundle_id.clone().or_else(|| {
-            let rows = listed.as_ref()?.as_array()?;
-            let extract = |app: &Value| {
-                app.as_object()
-                    .and_then(crate::cua::windows_identity::bundle_of_row)
-            };
-            let matches_name = |app: &&Value| {
-                name.is_some() && app.get("name").and_then(Value::as_str) == name.as_deref()
-            };
-            if requested == 0 {
-                let preferred = rows.iter().find(|app| {
-                    matches_name(app)
-                        && app
-                            .get("pid")
-                            .and_then(Value::as_u64)
-                            .is_some_and(|p| p > 0)
-                        && app.get("running") != Some(&Value::Bool(false))
-                });
-                return preferred
-                    .or_else(|| rows.iter().find(matches_name))
-                    .and_then(extract);
-            }
-            let matching: Vec<&Value> = rows.iter().filter(matches_name).collect();
-            if matching.is_empty() {
-                return None;
-            }
-            let mut distinct: BTreeSet<String> = BTreeSet::new();
-            let mut single: Option<String> = None;
-            for row in matching {
-                let id = extract(row)?;
-                if crate::cua::approvals::is_excluded(&id) {
+        // On Windows (`requested > 0` always), defer approval and manifest admission until
+        // `match_bind_window` + `resolve_windows_row_identity_live` have verified host ownership,
+        // live kernel image path, and non-elevated privilege level on the target window's PID
+        // (#5974). This prevents GOAT's own unpacked `electron.exe` or an elevated/mismatched app
+        // from entering approvals or the driver manifest before live verification.
+        let app_bundle = if cfg!(windows) {
+            None
+        } else {
+            bundle_id.clone().or_else(|| {
+                let rows = listed.as_ref()?.as_array()?;
+                let extract = |app: &Value| {
+                    app.as_object()
+                        .and_then(crate::cua::windows_identity::bundle_of_row)
+                };
+                let matches_name = |app: &&Value| {
+                    name.is_some() && app.get("name").and_then(Value::as_str) == name.as_deref()
+                };
+                if requested == 0 {
+                    let preferred = rows.iter().find(|app| {
+                        matches_name(app)
+                            && app
+                                .get("pid")
+                                .and_then(Value::as_u64)
+                                .is_some_and(|p| p > 0)
+                            && app.get("running") != Some(&Value::Bool(false))
+                    });
+                    return preferred
+                        .or_else(|| rows.iter().find(matches_name))
+                        .and_then(extract);
+                }
+                let matching: Vec<&Value> = rows.iter().filter(matches_name).collect();
+                if matching.is_empty() {
                     return None;
                 }
-                distinct.insert(app_key(&id));
-                single.get_or_insert(id);
-            }
-            (distinct.len() == 1).then_some(single).flatten()
-        });
+                let mut distinct: BTreeSet<String> = BTreeSet::new();
+                let mut single: Option<String> = None;
+                for row in matching {
+                    let id = extract(row)?;
+                    if crate::cua::approvals::is_excluded(&id) {
+                        return None;
+                    }
+                    distinct.insert(app_key(&id));
+                    single.get_or_insert(id);
+                }
+                (distinct.len() == 1).then_some(single).flatten()
+            })
+        };
         if let Some(error) = crate::cua::desktop::webapp_shim::refusal(app_bundle.as_deref()) {
             return Err(app_error(&error));
         }
@@ -248,9 +269,12 @@ impl CuaAppEngine {
             .into_iter()
             .flatten()
             .filter(|app| match &bundle_id {
+                // Field-only scan here keeps `0.73.1-goat.13` O(1): live Win32 probing runs only
+                // on the single target window's PID in `match_bind_window` and
+                // `resolve_windows_row_identity_live`.
                 Some(b) => app
                     .as_object()
-                    .is_some_and(|rec| crate::cua::windows_identity::row_matches_app_id(rec, b)),
+                    .is_some_and(|rec| crate::cua::windows_identity::row_matches_app_id_fields(rec, b)),
                 None => {
                     name.is_some() && app.get("name").and_then(Value::as_str) == name.as_deref()
                 }
@@ -410,18 +434,19 @@ impl CuaAppEngine {
         } else {
             None
         };
-        let filter = match (only_pid, &bundle_id) {
-            // #5789 / #5974: the pinned Linux and Windows drivers refuse a pid-filtered listing of
-            // an app its manifest does not admit yet, and an app without a pre-known bundle id is
-            // admitted only after its window names the process: list every window.
-            (Some(_), _) if (cfg!(target_os = "linux") || cfg!(windows)) && app_bundle.is_none() => {
-                None
+        // The driver enforces `resources.apps` on scoped `list_windows({ pid })` / `{ app }`
+        // calls across all OSes, so whenever `app_bundle` was deferred (`None`) we list every
+        // display window unfiltered (#5789 / #5974).
+        let filter = if app_bundle.is_none() {
+            None
+        } else {
+            match (only_pid, &bundle_id) {
+                (Some(pid), _) => Some(json!({"pid": pid})),
+                (None, Some(b)) if !listed.as_ref().is_some_and(Value::is_array) => {
+                    Some(json!({"app": b}))
+                }
+                _ => None,
             }
-            (Some(pid), _) => Some(json!({"pid": pid})),
-            (None, Some(b)) if !listed.as_ref().is_some_and(Value::is_array) => {
-                Some(json!({"app": b}))
-            }
-            _ => None,
         };
         let mut bundle_filtered =
             cfg!(target_os = "macos") && filter.as_ref().is_some_and(|f| f.get("app").is_some());

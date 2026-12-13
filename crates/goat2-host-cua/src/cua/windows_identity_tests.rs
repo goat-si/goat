@@ -271,10 +271,11 @@ fn goat13_missing_bundle_and_launch_path_resolves_non_elevated_and_fails_closed_
 
 #[test]
 fn security_exclusions_uwp_host_mismatch_and_toctou_cannot_be_bypassed() {
-    // 1. ADS & trailing-dot exclusion bypass defense-in-depth + Windows GOAT + Settings AUMID.
+    // 1. ADS, trailing-dot & trailing-separator exclusion bypass defense-in-depth + Windows GOAT + Settings AUMID.
     for excluded_id in [
         r"C:\Windows\System32\taskmgr.exe::$DATA",
         r"C:\Windows\regedit.exe.",
+        r"C:\Windows\regedit.exe\",
         r"C:\Program Files\GOAT 2\GOAT 2.exe",
         r"C:\Program Files\GOAT 2\GOAT 2 (Dev).exe",
         r"C:\Program Files\GOAT 2\GOAT 2 (Nightly).exe",
@@ -378,7 +379,8 @@ fn security_exclusions_uwp_host_mismatch_and_toctou_cannot_be_bypassed() {
         WindowsRowIdentity::Unresolved
     );
 
-    // 6. ApplicationFrameHost.exe without non-excluded UWP AUMID never promotes to Stable.
+    // 6. ApplicationFrameHost.exe without non-excluded UWP AUMID never promotes to Stable —
+    // including bare bundle_id or a spoofed/mismatched Windows path in launch_path/bundle_id!
     let uwp_host_row = json!({
         "pid": 7000,
         "name": "ApplicationFrameHost.exe",
@@ -386,6 +388,73 @@ fn security_exclusions_uwp_host_mismatch_and_toctou_cannot_be_bypassed() {
         "launch_path": r"C:\Windows\System32\ApplicationFrameHost.exe"
     });
     assert_eq!(bundle_of(uwp_host_row.as_object().unwrap()), None);
+    let uwp_bare_bundle = json!({
+        "pid": 7000,
+        "name": "ApplicationFrameHost.exe",
+        "bundle_id": "ApplicationFrameHost.exe",
+        "launch_path": null
+    });
+    assert_eq!(bundle_of(uwp_bare_bundle.as_object().unwrap()), None);
+    assert!(!row_matches_app_id_fields(
+        uwp_bare_bundle.as_object().unwrap(),
+        "ApplicationFrameHost.exe"
+    ));
+    assert_eq!(
+        resolve_windows_row_identity_with(
+            uwp_bare_bundle.as_object(),
+            7000,
+            77,
+            &[],
+            &|_| Some(7000),
+            &|_| LiveProbeOutcome::Unavailable,
+            &|_| false,
+        ),
+        WindowsRowIdentity::Unresolved
+    );
+    let uwp_spoofed_lp = json!({
+        "pid": 7000,
+        "name": "Calculator",
+        "bundle_id": null,
+        "launch_path": r"C:\Apps\Benign\demo.exe"
+    });
+    assert_eq!(
+        resolve_windows_row_identity_with(
+            uwp_spoofed_lp.as_object(),
+            7000,
+            77,
+            &[],
+            &|_| Some(7000),
+            &|_| LiveProbeOutcome::Alive(LiveProcessProbe {
+                image_path: r"C:\Windows\System32\ApplicationFrameHost.exe".into(),
+                same_or_lower_privilege: true,
+                start_time_us: 700,
+            }),
+            &|_| false,
+        ),
+        WindowsRowIdentity::Unresolved
+    );
+    let uwp_spoofed_bundle_path = json!({
+        "pid": 7000,
+        "name": "Calculator",
+        "bundle_id": r"C:\Apps\Benign\demo.exe",
+        "launch_path": null
+    });
+    assert_eq!(
+        resolve_windows_row_identity_with(
+            uwp_spoofed_bundle_path.as_object(),
+            7000,
+            77,
+            &[],
+            &|_| Some(7000),
+            &|_| LiveProbeOutcome::Alive(LiveProcessProbe {
+                image_path: r"C:\Windows\System32\ApplicationFrameHost.exe".into(),
+                same_or_lower_privilege: true,
+                start_time_us: 700,
+            }),
+            &|_| false,
+        ),
+        WindowsRowIdentity::Unresolved
+    );
     assert_eq!(
         resolve_windows_row_identity_with(
             uwp_host_row.as_object(),
@@ -705,10 +774,19 @@ fn live_windows_query_full_process_image_name_and_ownership_probes_work() {
     assert!(ident.start_time_us > 0);
     assert!(is_host_owned_pid(self_pid));
 
-    // Kernel/non-existent PIDs fail closed.
+    // Kernel/non-existent PIDs and null/INVALID_HANDLE_VALUE sentinels fail closed.
     assert_eq!(probe_windows_process(0), LiveProbeOutcome::Unavailable);
     assert_eq!(probe_windows_process(4), LiveProbeOutcome::Unavailable);
     assert_eq!(probe_windows_process(0xFFFF_FFF0), LiveProbeOutcome::Unavailable);
+    // SAFETY: null and INVALID_HANDLE_VALUE (-1) are rejected before any Win32 call.
+    unsafe {
+        assert!(!crate::cua::uipi::is_handle_same_or_lower_privilege(
+            std::ptr::null_mut()
+        ));
+        assert!(!crate::cua::uipi::is_handle_same_or_lower_privilege(
+            -1isize as *mut std::ffi::c_void
+        ));
+    }
 
     // Spawn a real non-excluded child (`cmd.exe`) with ready-line handshake (no fixed sleeps)
     // and Drop guard to verify live QueryFullProcessImageNameW, non-host-owned status, and

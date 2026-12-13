@@ -112,7 +112,7 @@ All P0, P1, and P2 findings from Dual A-Gate Round 1 (`8ffb3343`, `ee7472eb`) ar
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `fix/win-coord-5974-windows-cua-identity` | #5974 (Windows CUA identity) | `goat2-host-cua` Windows identity, `approvals.rs`, `desk_log/*`, `desktop/host.rs`, `pid_ownership.rs`, `uipi.rs`, `bind.rs`, `windows.rs`, `manifest.rs` | `39c89a0694695fc223d06b9a038abf55936528c0` (base, 2026-12-14) |
+| `fix/win-coord-5974-windows-cua-identity` | #5974 (Windows CUA identity) | `goat2-host-cua` Windows identity, `approvals.rs`, `desk_log/*`, `desktop/host.rs`, `pid_ownership.rs`, `uipi.rs`, `bind.rs`, `windows.rs`, `manifest.rs` | `18855aea30` + C-Gate Round 1 fixes (2026-12-14) |
 
 ## Verification Proofs
 - Baseline discipline check (`2026-12-14`, commit `39c89a0694`):
@@ -131,9 +131,17 @@ All P0, P1, and P2 findings from Dual A-Gate Round 1 (`8ffb3343`, `ee7472eb`) ar
   - `cargo clippy -p goat2-host-cua --tests -- -D warnings` -> exit 0 (0 warnings).
   - File size cap: all 13 touched/new Rust files `< 1,000` lines (max `desk_log/log_reads.rs` = 958, `desktop/windows.rs` = 955).
   - `crates/goat2-host-core/src/` net prod lines = `0` (`<= 0`).
-- NOT RUN: Post-commit `node scripts/check-discipline.ts origin/goat2 HEAD` (running next), Dual C-Gate reviews (pending), macOS/Linux host test runs (Windows host only).
+- Dual C-Gate Round 1 (`2026-12-14`, 2x `antigravity / gemini-4-neon`, commit `18855aea30`):
+  - Reviewer #1 (Security & Win32 FFI): `REQUEST_CHANGES` (0 P0, 2 P1, 4 P3) -> fixed `ApplicationFrameHost.exe` waiver & bare-name rejection, made `uipi::is_handle_same_or_lower_privilege` `unsafe fn` with null/`INVALID_HANDLE_VALUE` + `uiAccess` guards, added `GetProcessTimes` exit-timestamp check, `QueryFullProcessImageNameW` `size == 0` guard before `GetLastError()`, and `manifest.rs` trailing-separator trimming.
+  - Reviewer #2 (Integration, Cross-OS & Discipline): `REQUEST_CHANGES` (0 P0, 2 P1, 2 P2, 1 P3) -> deferred Windows pre-approval/admission in `bind.rs` until post-live-verification, rejected `ApplicationFrameHost` caller `bundleId`, suppressed `list_windows` filter whenever `app_bundle.is_none()` across all OSes (macOS fix), made `bind.rs` `pids` scan field-only (`row_matches_app_id_fields`) and `desktop/host.rs` `ListKey::Windows` lazy, and deduplicated `pid_ownership.rs` `SystemProcessInspector::inspect`.
+- Fresh post-fix checks (`2026-12-14`):
+  - `cargo test -p goat2-host-cua --lib -- cua::windows_identity:: cua::approvals:: cua::desktop::host:: cua::desktop::windows:: cua::pid_ownership:: cua::manifest:: cua::uipi:: cua::desk_log:: cua::engine::tests::` -> `ok. 112 passed; 0 failed; 4 ignored` (includes live Windows `QueryFullProcessImageNameW`, null/`INVALID_HANDLE_VALUE` sentinel test, and spawned `cmd.exe` ready-line/kill test).
+  - `cargo clippy -p goat2-host-cua --tests -- -D warnings` -> exit 0 (0 warnings).
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` -> `discipline: 0 finding(s)` (exit 0).
+  - File size cap: all 13 touched/new Rust files `< 1,000` lines.
+  - `crates/goat2-host-core/src/` net prod lines = `0` (`<= 0`).
+- NOT RUN: Dual C-Gate Round 2 (in progress), macOS/Linux host test runs (Windows host only).
 
 ## Open Gaps
-1. Run `node scripts/check-discipline.ts origin/goat2 HEAD` on committed tip.
-2. Dual C-Gate reviews (2x independent `antigravity / gemini-4-neon` reviewers, `APPROVE`, 0 P0/P1).
-3. Push branch, open Ready PR (`Fixes #5974`, 0 `ci:*` labels, `merge=false`), link PR, report via `origin.report`.
+1. Dual C-Gate Round 2 `APPROVE` verdicts from both independent `antigravity / gemini-4-neon` reviewers.
+2. Push branch, open Ready PR (`Fixes #5974`, 0 `ci:*` labels, `merge=false`), link PR, report via `origin.report`.

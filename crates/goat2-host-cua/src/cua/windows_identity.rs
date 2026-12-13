@@ -203,17 +203,20 @@ fn non_empty_field<'a>(row: Option<&'a Map<String, Value>>, key: &str) -> Option
 /// Never falls back to bare `name` and never promotes `ApplicationFrameHost.exe` or malformed
 /// Windows paths.
 pub fn bundle_of_row(row: &Map<String, Value>) -> Option<String> {
-    if let Some(b) = non_empty_field(Some(row), "bundle_id")
-        && !is_ephemeral_pid_key(b)
-    {
-        if looks_like_windows_path(b) {
-            if let Some(norm) = normalize_windows_executable_path(b)
-                && !is_shared_uwp_host_executable(&norm)
-            {
-                return Some(norm);
+    if let Some(b) = non_empty_field(Some(row), "bundle_id") {
+        if is_shared_uwp_host_executable(b) {
+            return None;
+        }
+        if !is_ephemeral_pid_key(b) {
+            if looks_like_windows_path(b) {
+                if let Some(norm) = normalize_windows_executable_path(b)
+                    && !is_shared_uwp_host_executable(&norm)
+                {
+                    return Some(norm);
+                }
+            } else {
+                return Some(b.to_owned());
             }
-        } else {
-            return Some(b.to_owned());
         }
     }
     if let Some(exe) = non_empty_field(Some(row), "executable")
@@ -317,13 +320,24 @@ pub fn resolve_windows_row_identity_with(
         LiveProbeOutcome::Unavailable => None,
     };
 
-    // If the live kernel image path is known, verify any Windows-path row field agrees with it
-    // (excluding UWP AUMIDs hosted inside ApplicationFrameHost.exe).
+    let has_non_path_aumid = bundle_id.is_some_and(|b| {
+        !is_ephemeral_pid_key(b)
+            && !is_shared_uwp_host_executable(b)
+            && !looks_like_windows_path(b)
+    });
+
+    // If the live kernel image path is known, verify any Windows-path row field agrees with it.
+    // For shared UWP host `ApplicationFrameHost.exe`, only allow a valid non-path UWP AUMID;
+    // never promote a Windows-path field or missing AUMID to `Stable`.
     if let Some(ref live_path) = live_norm {
         let live_is_uwp_host = is_shared_uwp_host_executable(live_path);
+        if live_is_uwp_host && !has_non_path_aumid {
+            return WindowsRowIdentity::Unresolved;
+        }
+        let waive_for_uwp_aumid = live_is_uwp_host && has_non_path_aumid;
         for candidate in [executable, launch_path].into_iter().flatten() {
             match normalize_windows_executable_path(candidate) {
-                Some(norm) if live_is_uwp_host || norm == *live_path => {}
+                Some(norm) if waive_for_uwp_aumid || norm == *live_path => {}
                 _ => return WindowsRowIdentity::Unresolved,
             }
         }
@@ -331,14 +345,14 @@ pub fn resolve_windows_row_identity_with(
             && looks_like_windows_path(b)
         {
             match normalize_windows_executable_path(b) {
-                Some(norm) if live_is_uwp_host || norm == *live_path => {}
+                Some(norm) if norm == *live_path => {}
                 _ => return WindowsRowIdentity::Unresolved,
             }
         }
     }
 
     let resolved = if let Some(b) = bundle_id {
-        if is_ephemeral_pid_key(b) {
+        if is_ephemeral_pid_key(b) || is_shared_uwp_host_executable(b) {
             None
         } else if looks_like_windows_path(b) {
             normalize_windows_executable_path(b).filter(|p| !is_shared_uwp_host_executable(p))
@@ -378,13 +392,12 @@ pub fn resolve_windows_row_identity_live(
     )
 }
 
-/// Returns `true` if `row` matches a caller-supplied `wanted` bundle/app id across `bundle_id`,
-/// `executable`, and normalized Windows `launch_path` (with injectable live PID fallback).
-pub fn row_matches_app_id_with(
-    row: &Map<String, Value>,
-    wanted: &str,
-    probe_process: &dyn Fn(u32) -> LiveProbeOutcome,
-) -> bool {
+/// Pure, field-only row matcher (zero Win32 syscalls) checking `bundle_id`, `executable`, and
+/// normalized Windows `launch_path`. Used for O(N) `list_apps` scans before O(1) live PID checks.
+pub fn row_matches_app_id_fields(row: &Map<String, Value>, wanted: &str) -> bool {
+    if is_shared_uwp_host_executable(wanted) || is_ephemeral_pid_key(wanted) {
+        return false;
+    }
     if row.get("bundle_id").and_then(Value::as_str) == Some(wanted)
         || row.get("executable").and_then(Value::as_str) == Some(wanted)
     {
@@ -402,6 +415,28 @@ pub fn row_matches_app_id_with(
         {
             return true;
         }
+    }
+    false
+}
+
+/// Returns `true` if `row` matches a caller-supplied `wanted` bundle/app id across `bundle_id`,
+/// `executable`, and normalized Windows `launch_path` (with injectable live PID fallback).
+pub fn row_matches_app_id_with(
+    row: &Map<String, Value>,
+    wanted: &str,
+    probe_process: &dyn Fn(u32) -> LiveProbeOutcome,
+) -> bool {
+    if row_matches_app_id_fields(row, wanted) {
+        return true;
+    }
+    if is_shared_uwp_host_executable(wanted) || is_ephemeral_pid_key(wanted) {
+        return false;
+    }
+    let Some(wanted_norm) = normalize_windows_executable_path(wanted) else {
+        return false;
+    };
+    if is_shared_uwp_host_executable(&wanted_norm) {
+        return false;
     }
     // On `0.73.1-goat.13` where bundle_id/executable/launch_path are all absent, match a running
     // row against its live non-elevated Windows executable image path.
@@ -576,6 +611,11 @@ mod win {
         {
             return LiveProbeOutcome::Unavailable;
         }
+        // Also reject any process with a non-zero exit timestamp (closes even an exit-code 259
+        // collision with STILL_ACTIVE).
+        if exit.dwLowDateTime != 0 || exit.dwHighDateTime != 0 {
+            return LiveProbeOutcome::Unavailable;
+        }
         let start_time_us = filetime_to_us(creation);
         if start_time_us == 0 {
             return LiveProbeOutcome::Unavailable;
@@ -589,14 +629,17 @@ mod win {
             let ok = unsafe {
                 QueryFullProcessImageNameW(handle.0, 0, buf.as_mut_ptr(), &mut size)
             };
-            if ok != 0 && size > 0 {
+            if ok != 0 {
+                if size == 0 {
+                    return LiveProbeOutcome::Unavailable;
+                }
                 let len = usize::try_from(size).unwrap_or(0).min(buf.len());
                 let Some(path) = String::from_utf16(&buf[..len]).ok() else {
                     return LiveProbeOutcome::Unavailable;
                 };
                 break path;
             }
-            // SAFETY: reads thread-local Win32 last-error code.
+            // SAFETY: reads thread-local Win32 last-error code immediately after failed Win32 call.
             let err = unsafe { GetLastError() };
             if err == ERROR_INSUFFICIENT_BUFFER && cap < MAX_PATH_UNITS {
                 cap = (cap * 2).min(MAX_PATH_UNITS);
@@ -609,8 +652,10 @@ mod win {
             };
         };
 
+        // SAFETY: `handle.0` is a live `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` handle
+        // verified non-null above and kept open by `OwnedHandle` across this call.
         let same_or_lower_privilege =
-            crate::cua::uipi::is_handle_same_or_lower_privilege(handle.0);
+            unsafe { crate::cua::uipi::is_handle_same_or_lower_privilege(handle.0) };
 
         LiveProbeOutcome::Alive(LiveProcessProbe {
             image_path,

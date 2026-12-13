@@ -375,22 +375,7 @@ mod win_inspect {
 #[cfg(windows)]
 impl ProcessInspector for SystemProcessInspector {
     fn inspect(&self, pid: u32) -> Option<PidIdentity> {
-        let crate::cua::windows_identity::LiveProbeOutcome::Alive(info) =
-            crate::cua::windows_identity::probe_windows_process(pid)
-        else {
-            return None;
-        };
-        let uid = u32::from(!info.same_or_lower_privilege);
-        let ppids = win_inspect::snapshot_ppids();
-        Some(PidIdentity {
-            pid,
-            ppid: ppids.get(&pid).copied().unwrap_or(0),
-            uid,
-            ruid: uid,
-            pgid: 0,
-            start_time_us: info.start_time_us,
-            executable_path: Some(info.image_path),
-        })
+        win_inspect::inspect_with_ppids(pid, &win_inspect::snapshot_ppids())
     }
 
     fn current_euid(&self) -> u32 {

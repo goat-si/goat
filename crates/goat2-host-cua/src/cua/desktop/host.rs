@@ -345,21 +345,32 @@ pub fn with_holders_with_resolver(
         }
         ListKey::Windows => {
             let has_app_rows = app_rows.is_some();
-            let by_pid: std::collections::HashMap<u64, Option<String>> = app_rows
+            // Store field-only `bundle_of` + live flag here so we never probe background
+            // windowless processes; `resolve_pid` runs lazily inside `mark_held_rows` only for
+            // window PIDs that need app-name holder matching.
+            let by_pid: std::collections::HashMap<u64, (Option<String>, bool)> = app_rows
                 .unwrap_or(&[])
                 .iter()
                 .filter_map(Value::as_object)
                 .filter_map(|rec| {
-                    Some((
-                        natural(rec.get("pid"))?,
-                        row_app_id_with_resolver(rec, resolve_pid),
-                    ))
+                    let pid = natural(rec.get("pid"))?;
+                    let running = rec.get("running") != Some(&Value::Bool(false));
+                    Some((pid, (bundle_of(rec), running)))
                 })
                 .collect();
             mark_held_rows(rows, holders, |row| {
                 let pid = natural(row.get("pid"))?;
-                if let Some(found) = by_pid.get(&pid) {
-                    found.clone()
+                if let Some((found, running)) = by_pid.get(&pid) {
+                    if found.is_some() {
+                        found.clone()
+                    } else if *running {
+                        u32::try_from(pid)
+                            .ok()
+                            .filter(|&p| p > 0)
+                            .and_then(resolve_pid)
+                    } else {
+                        None
+                    }
                 } else if has_app_rows {
                     u32::try_from(pid)
                         .ok()

@@ -524,7 +524,11 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     if crate::cua::desktop::webapp_shim::is_shim(&lower) {
         return true;
     }
-    let raw_basename = lower.rsplit(['/', '\\']).next().unwrap_or("");
+    let raw_basename = lower
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("");
     // Defense-in-depth on Windows: strip NTFS alternate data stream (`:stream`) and trailing
     // dots/spaces that Win32 resolves to the same executable (`taskmgr.exe::$DATA`, `regedit.exe.`).
     let basename = raw_basename
