@@ -99,7 +99,7 @@ export function FillWindow({ pager, needed, sort }: PagingProps) {
   return null;
 }
 
-const buttonClass = "flex min-h-7 w-full cursor-pointer flex-wrap items-center justify-between gap-x-1 rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 disabled:cursor-progress";
+const buttonClass = "flex min-h-7 w-full cursor-pointer flex-wrap items-center justify-between gap-x-1 rounded-md px-2 text-left text-xs text-sidebar-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 disabled:cursor-not-allowed disabled:opacity-50";
 
 export function PageControls({ pager, needed, sort, project, hidden, expanded, more, less }: PagingProps & {
   project?: string;

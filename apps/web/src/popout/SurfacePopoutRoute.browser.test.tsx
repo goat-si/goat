@@ -55,6 +55,54 @@ function mountPopout(
 }
 
 describe("Standalone File, Diff & Terminal Popout Windows (Chromium)", () => {
+  it.each(["file", "diff", "terminal"])("loads an off-page %s target by machine and retries a failed lookup", async (surface) => {
+    const world = demoWorld();
+    const machine = { nodeId: "peer", name: "Peer" };
+    const card = { ...world.threads["t-billing"]!.card, machine };
+    class PagedHost extends FakeHost {
+      readonly reads: Extract<ClientFrame, { type: "subscribe_cards" }>[] = [];
+      override send(frame: ClientFrame) {
+        if (frame.type === "subscribe_cards" && frame.projectPage?.kind === "lookup") {
+          this.reads.push(frame);
+          return;
+        }
+        super.send(frame);
+      }
+      protected override emit(frame: HostFrame) {
+        if (frame.type === "cards_caught_up") {
+          super.emit({ type: "card_page", subId: frame.subId, pages: [
+            { nodeId: machine.nodeId, projectId: card.projectId, before: "10", totalCount: 11, remaining: 1 },
+          ] });
+        }
+        super.emit(frame);
+      }
+      answer(subId: string, ok: boolean) {
+        if (!ok) return this.emit({ type: "error", subId, code: "busy", message: "Try again" });
+        this.emit({ type: "card_changed", subId, card });
+        this.emit({ type: "card_page", subId, pages: [] });
+      }
+    }
+    const host = new PagedHost(world, {});
+    const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const box = mountPopout({
+      pathname: "/popout/thread/t-billing",
+      search: `?machine=peer&surface=${surface}&env=local&path=README.md&terminalId=term_one`,
+    }, client);
+    const state = () => box.querySelector("[data-surface-popout-state]")?.getAttribute("data-surface-popout-state");
+    await expect.poll(() => host.reads.length > 0 || state() === "not-found").toBe(true);
+    expect(state()).toBe("loading");
+    expect(host.reads[0]?.projectPage).toEqual({ kind: "lookup", nodeId: "peer", threadIds: ["t-billing"] });
+    host.answer(host.reads[0]!.subId, false);
+    await expect.poll(state).toBe("error");
+    box.querySelector<HTMLButtonElement>("[data-surface-popout-retry]")!.click();
+    await expect.poll(() => host.reads.length).toBe(2);
+    expect(state()).toBe("loading");
+    expect(host.reads[1]?.projectPage).toEqual(host.reads[0]?.projectPage);
+    host.answer(host.reads[1]!.subId, true);
+    await expect.poll(() => box.querySelector(`[data-surface-popout-body="${surface}"]`)).not.toBeNull();
+    expect(client.projectPages.getSnapshot()[0]?.before).toBe("10");
+  });
+
   it("renders a standalone File popout with breadcrumb, WCO right-inset floor, live preview, and no nested popout trigger", async () => {
     const world = demoWorld();
     const billing = world.threads["t-billing"];

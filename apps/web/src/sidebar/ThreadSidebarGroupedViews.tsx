@@ -6,7 +6,7 @@
 // - ThreadSidebarArchivedView: real archived threads inline (stabilized archived-only snapshot, windowed, click-to-open & Unarchive)
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
-import type { FleetLiveHeadRow, MachineThreadCounts } from "@goat2/client";
+import type { FleetLiveHeadRow, MachineThreadCounts, ProjectCardPager, ProjectPageState } from "@goat2/client";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/models";
 import type { ThreadPriorityRank } from "@goat2/client-runtime/state/thread-list-priority";
 import { sortPinnedThreadsByOrderKey } from "@goat2/client/thread-sort";
@@ -25,6 +25,7 @@ import { setSidebarArchivedOnly } from "./sidebarOrganizeState.ts";
 import { sortSettledSidebarThreads, type SidebarProjectLookup } from "./sidebarProjects.ts";
 import { SECTION_INITIAL_COUNT, SECTION_PAGE_COUNT, ShowMoreRow, windowRows } from "./ThreadSidebarVirtualList.tsx";
 import { statusSectionCounts } from "./sidebarStatusCounts.ts";
+import { FillWindow, PAGE_STEP, PageControls, pageWindow } from "./sidebarPaging.tsx";
 import { SidebarLiveHeadRow } from "./SidebarLiveHeadRow.tsx";
 
 const NO_HOST_COUNTED: ReadonlyMap<string, MachineThreadCounts> = new Map();
@@ -294,6 +295,8 @@ function SnoozedFooter(props: {
 }
 
 export interface ThreadSidebarGroupedViewProps {
+  readonly pager?: ProjectCardPager | undefined;
+  readonly pages?: readonly ProjectPageState[] | undefined;
   readonly roots: ReadonlyArray<EnvironmentThreadShell>;
   readonly pinnedRows: ReadonlyArray<EnvironmentThreadShell>;
   readonly snoozedRows?: ReadonlyArray<EnvironmentThreadShell> | undefined;
@@ -317,14 +320,63 @@ export interface ThreadSidebarGroupedViewProps {
   readonly activeThreadKey?: string | null | undefined;
 }
 
+const INITIAL_ORDINARY = 10;
+
+function useGroupedWindow(
+  props: ThreadSidebarGroupedViewProps,
+  rows: readonly EnvironmentThreadShell[],
+  id: "status:idle" | "flat",
+) {
+  const [extra, setExtra] = useState(0);
+  const { pager, pages = [], sidebarThreadSortOrder: sort, keyOf, activeRootKey } = props;
+  if (!pager?.supported && !pages.length) {
+    const legacy = windowRows(rows, SECTION_INITIAL_COUNT + extra, SECTION_PAGE_COUNT, keyOf, activeRootKey);
+    return {
+      ...legacy, unseen: 0,
+      controls: legacy.hidden > 0 ? (
+        <ShowMoreRow id={id + ":more"} count={legacy.next} onClick={() => setExtra(n => n + SECTION_PAGE_COUNT)} />
+      ) : null,
+    };
+  }
+
+  // Priority rows arrive outside the host cursor. Keep them in chronological
+  // position even in None, where there is no separate Running or Needs you group.
+  const budget = INITIAL_ORDINARY + extra;
+  const ordinary: EnvironmentThreadShell[] = [];
+  const shown: EnvironmentThreadShell[] = [];
+  for (const thread of rows) {
+    const key = keyOf(thread);
+    const card = props.cardByKey.get(key);
+    const section = props.sectionOf(thread);
+    const priority = section === "priority" || section === "active" || props.rankOf.has(key) ||
+      card?.status === "running" || card?.status === "queued" || card?.status === "needs_you" ||
+      card?.needsYou != null || card?.unread;
+    if (!priority) ordinary.push(thread);
+    if (priority || ordinary.length <= budget || key === activeRootKey) shown.push(thread);
+  }
+  const { unseen, needed } = pageWindow(pages, ordinary, budget, sort);
+  const hidden = rows.length - shown.length + unseen;
+  const more = () => setExtra(n => n + PAGE_STEP);
+  return {
+    shown, hidden, unseen, next: Math.min(hidden, PAGE_STEP),
+    controls: (
+      <>
+        <FillWindow pager={pager} needed={needed} sort={sort} />
+        <PageControls pager={pager} needed={needed} sort={sort} hidden={hidden} expanded={extra > 0}
+          more={more} less={() => setExtra(0)} />
+      </>
+    ),
+  };
+}
+
 export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
   const t = useWebT();
   const [pinnedCount, setPinnedCount] = useState(SECTION_INITIAL_COUNT);
   const [needsYouCount, setNeedsYouCount] = useState(SECTION_INITIAL_COUNT);
   const [runningCount, setRunningCount] = useState(SECTION_INITIAL_COUNT);
-  const [idleCount, setIdleCount] = useState(SECTION_INITIAL_COUNT);
 
   const { pinned, needsYou, running, idle, snoozed } = deriveStatusBuckets(props);
+  const idleWindow = useGroupedWindow(props, idle, "status:idle");
   const liveRows = props.liveHeadRows ?? NO_LIVE_ROWS;
   const counts = statusSectionCounts(
     { needsYou, running, idle },
@@ -338,6 +390,7 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
     needsYou.length === 0 &&
     running.length === 0 &&
     idle.length === 0 &&
+    idleWindow.unseen === 0 &&
     snoozed.length === 0 &&
     liveRows.length === 0 &&
     counts.needsYou === 0 &&
@@ -359,7 +412,6 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
   const pinnedWindow = windowRows(pinned, pinnedCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
   const needsYouWindow = windowRows(needsYou, needsYouCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
   const runningWindow = windowRows(running, runningCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
-  const idleWindow = windowRows(idle, idleCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
   const liveNeedsYou = liveRows.filter((row) => row.status === "needs_you");
   const liveRunning = liveRows.filter((row) => row.status === "running");
   const needsYouLive = windowLiveRows(needsYouWindow, liveNeedsYou, needsYouCount, props.activeThreadKey);
@@ -388,7 +440,7 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
     };
     /** Live head rows shown after the card rows, and the paging of cards and heads together. */
     readonly live: { readonly live: ReadonlyArray<FleetLiveHeadRow>; readonly hidden: number; readonly next: number };
-    readonly onShowMore: () => void;
+    readonly onShowMore: (() => void) | null;
     readonly section: SidebarSection;
   }> = [
     {
@@ -414,11 +466,11 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
     {
       id: "idle",
       label: t("sidebar.status.idle"),
-      total: counts.idle,
-      rows: idle.length,
+      total: counts.idle === null ? null : counts.idle + idleWindow.unseen,
+      rows: idle.length + idleWindow.unseen,
       window: idleWindow,
       live: { live: NO_LIVE_ROWS, hidden: idleWindow.hidden, next: idleWindow.next },
-      onShowMore: () => setIdleCount((n) => n + SECTION_PAGE_COUNT),
+      onShowMore: null,
       section: "settled",
     },
   ];
@@ -457,7 +509,7 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
               {bucket.live.live.map((row) => (
                 <SidebarLiveHeadRow key={row.key} row={row} active={row.key === props.activeThreadKey} onOpen={openLiveHead} />
               ))}
-              {bucket.live.hidden > 0 ? (
+              {bucket.onShowMore === null ? idleWindow.controls : bucket.live.hidden > 0 ? (
                 <ShowMoreRow id={`status:${bucket.id}:more`} count={bucket.live.next} onClick={bucket.onShowMore} />
               ) : null}
             </ul>
@@ -480,10 +532,10 @@ export function ThreadSidebarStatusView(props: ThreadSidebarGroupedViewProps) {
 export function ThreadSidebarFlatView(props: ThreadSidebarGroupedViewProps) {
   const t = useWebT();
   const [pinnedCount, setPinnedCount] = useState(SECTION_INITIAL_COUNT);
-  const [flatCount, setFlatCount] = useState(SECTION_INITIAL_COUNT);
   const { pinned, rest, snoozed } = deriveFlatList(props);
+  const flatWindow = useGroupedWindow(props, rest, "flat");
 
-  if (pinned.length === 0 && rest.length === 0 && snoozed.length === 0) {
+  if (pinned.length === 0 && rest.length === 0 && snoozed.length === 0 && flatWindow.unseen === 0) {
     return (
       <div
         data-goat2-thread-list=""
@@ -498,7 +550,6 @@ export function ThreadSidebarFlatView(props: ThreadSidebarGroupedViewProps) {
   }
 
   const pinnedWindow = windowRows(pinned, pinnedCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
-  const flatWindow = windowRows(rest, flatCount, SECTION_PAGE_COUNT, props.keyOf, props.activeRootKey);
   const visibleSnoozed = props.snoozedOpen
     ? snoozed
     : snoozed.filter((thread) => props.keyOf(thread) === props.activeRootKey);
@@ -527,9 +578,7 @@ export function ThreadSidebarFlatView(props: ThreadSidebarGroupedViewProps) {
       ) : null}
 
       {flatWindow.shown.map((thread) => props.renderRow(thread, props.sectionOf(thread)))}
-      {flatWindow.hidden > 0 ? (
-        <ShowMoreRow id="flat:more" count={flatWindow.next} onClick={() => setFlatCount((n) => n + SECTION_PAGE_COUNT)} />
-      ) : null}
+      {flatWindow.controls}
 
       <SnoozedFooter
         snoozed={snoozed}

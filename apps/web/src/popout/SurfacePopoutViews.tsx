@@ -25,6 +25,7 @@ import { useDesktopAvailableEditors } from "../state/shell.ts";
 import { installTerminalHost, setTerminalsVisible } from "../state/terminal.ts";
 import { terminalLabelsOf, useThreadTerminals } from "../state/threadTerminals.ts";
 import { threadProjectLabel } from "../threads/threadProject.ts";
+import { usePendingProjectCard } from "../threads/usePendingProjectCard.ts";
 import { installTimelineHost, installTimelineThreadScope } from "../timeline/hostItems.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import {
@@ -62,6 +63,28 @@ function buildContextLabel(project: string | null, threadTitle: string | null): 
   return project ?? threadTitle ?? null;
 }
 
+function MissingSurfaceCard({ client, cardKey, popout, onRetry }: {
+  readonly client: HostClient;
+  readonly cardKey: string;
+  readonly popout: DesktopSurfacePopoutRef;
+  readonly onRetry: () => void;
+}) {
+  const t = useWebT();
+  // Mounted only after catch-up. A successful empty lookup confirms absence.
+  const lookup = usePendingProjectCard(client, cardKey, true);
+  if (lookup === "pending") return <SurfacePopoutState kind="loading" surface={popout.surface} />;
+  return (
+    <SurfacePopoutState
+      surface={popout.surface}
+      onReturnToMain={() => void returnPopoutToMain(popout)}
+      onClose={() => window.close()}
+      {...(lookup === "failed"
+        ? { kind: "error", message: t("popout.surface.failed.description"), onRetry }
+        : { kind: "not-found" })}
+    />
+  );
+}
+
 export function SurfacePopoutViews({ popout }: { readonly popout: DesktopSurfacePopoutRef }) {
   const t = useWebT();
   const client = useClient();
@@ -78,6 +101,7 @@ export function SurfacePopoutViews({ popout }: { readonly popout: DesktopSurface
   const [timelineReadyFor, setTimelineReadyFor] = useState<HostClient | null>(null);
   const [activeFilePath, setActiveFilePath] = useState<string | null>(popout.targetPath ?? null);
   const [terminalLabelOverride, setTerminalLabelOverride] = useState<string | null>(null);
+  const [lookupAttempt, setLookupAttempt] = useState(0);
 
   const project = card ? threadProjectLabel(card, projects) : null;
   const threadTitle = card?.title?.trim() || null;
@@ -155,6 +179,16 @@ export function SurfacePopoutViews({ popout }: { readonly popout: DesktopSurface
       );
     } else if (!caughtUp) {
       body = <SurfacePopoutState kind="loading" surface={popout.surface} />;
+    } else if (!card) {
+      body = (
+        <MissingSurfaceCard
+          key={lookupAttempt}
+          client={client}
+          cardKey={cardKey}
+          popout={popout}
+          onRetry={() => setLookupAttempt((n) => n + 1)}
+        />
+      );
     } else {
       body = (
         <SurfacePopoutState

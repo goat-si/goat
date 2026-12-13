@@ -29,7 +29,7 @@ import { snoozeWakeLabel, type SnoozePreset } from "@goat2/client/snooze-presets
 import { nextShownOrder, threadSearchMatchKey, threadSearchSubject, type ShownOrder } from "@goat2/client-runtime/state/thread-search";
 import { foldSearchQuery, rankMessageMatches } from "@goat2/shared/paletteSearch";
 import { useSettledPaging } from "./useSettledPaging.tsx";
-import { FillWindow, useProjectBudgets, useSidebarPages } from "./sidebarPaging.tsx";
+import { FillWindow, pageScope, useProjectBudgets, useSidebarPages } from "./sidebarPaging.tsx";
 import { SidebarSectionHeader } from "../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../components/sidebar/SidebarPriorityHeader.tsx";
 import { searchSidebarThreads, type SidebarSection } from "../components/Sidebar.logic.ts";
@@ -253,8 +253,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const { hostCountedMachines, liveHeadRows } = useStatusFleet(effectiveGroupMode === "status" && scopedKeys === null ? hostClient : null, cards);
   const projectScopeKey = scopedKeys === null ? null : JSON.stringify([...scopedKeys].sort());
   const scopedProjectIds = widensScope ? undefined : scopedProjectIdsOf(projectGroups, search.scopeKeys);
+  const memberPages = scopedKeys === null ? pages : pages.filter(page => scopedKeys.has(pageScope(page)));
   const threadSearch = usePagedThreadSearch(
-    pages.some((page) => page.remaining > 0) ? pager : undefined, search.query, scopedProjectIds,
+    memberPages.some((page) => page.remaining > 0) ? pager : undefined, search.query, scopedProjectIds, memberPages,
   );
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
   // The reveal is spent once the open thread is listed (v1 completes it when the open row mounts), so a scope the person
@@ -851,6 +852,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           />
         ) : effectiveGroupMode === "status" ? (
           <ThreadSidebarStatusView
+            pager={pager} pages={memberPages}
             roots={fold.roots}
             pinnedRows={pinnedRows}
             snoozedRows={snoozedRows}
@@ -869,6 +871,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           />
         ) : effectiveGroupMode === "none" ? (
           <ThreadSidebarFlatView
+            pager={pager} pages={memberPages}
             roots={fold.roots}
             pinnedRows={pinnedRows}
             snoozedRows={snoozedRows}
