@@ -129,6 +129,8 @@ pub(super) struct StoredTab {
     minted: Value,
     tab: ScreenTabRef,
     last_url: Option<String>,
+    /// A call that may have moved the page returned no URL, so last_url may name an earlier page (Part 4-2).
+    url_stale: bool,
     viewport: Option<(f64, f64)>,
     screenshot_viewport: Option<(u64, f64, f64)>,
     element_centers: HashMap<(Option<String>, u64), (f64, f64)>,
@@ -710,10 +712,22 @@ async fn call_impl(
         }
     };
     // Track 6A-2: a URL this call would load, or the page the tab was last seen on, is blocked.
-    let tab_url = target
+    let mut tab_url = target
         .as_ref()
         .and_then(|_| resolve())
         .and_then(|(_, _, url)| url);
+    // Part 4-2: a call that could act on the page, or any call on a tab last seen on a tier A page, first learns the
+    // current page when a navigation left it unknown.
+    if let Some((minted, tab_ref)) = target.as_ref()
+        && auth_wall::needs_current_page(method, tab_url.as_deref())
+    {
+        match auth_wall::current_page_url(port, &thread, ctx.deadline, tabs, minted, tab_ref).await
+        {
+            Ok(Some(current)) => tab_url = Some(current),
+            Ok(None) => {}
+            Err(reply) => return reply,
+        }
+    }
     if let Some(refusal) =
         blocked_host::refusal(&policy.blocked_hosts, &request, tab_url.as_deref())
     {
@@ -724,11 +738,15 @@ async fn call_impl(
     }
     // Part 4-2: a URL out of its plain form, a tier A page (extension store, password vault), or input on a page only
     // the person acts on (sign-in, bot challenge, payment).
-    if let Some(refusal) = agent_url::refusal(&request, tab_url.as_deref())
+    if let Some(refusal) = agent_url::refusal(&request, tab_url.as_deref(), &policy.blocked_hosts)
         .or_else(|| auth_wall::refusal(method, tab_url.as_deref()))
     {
         return (refusal, false);
     }
+    let navigate_target = match &request {
+        ScreenTabRequest::Navigate { url, .. } => Some(agent_url::normalized(url.as_str())),
+        _ => None,
+    };
 
     let minted_id = target
         .as_ref()
@@ -853,10 +871,24 @@ async fn call_impl(
             && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
         {
             stored.last_url = Some(verified_url.clone());
+            stored.url_stale = false;
         }
         if let Some(store) = ctx.site_notes {
             store.record_visit(ctx.thread, &verified_url);
         }
+    } else if auth_wall::may_navigate(method)
+        && let Some(id) = minted_id.as_deref()
+        && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
+    {
+        // The desktop's navigate, history and click replies carry no URL: keep where a navigate was headed, and ask
+        // the browser before the next call that could act on the page.
+        if let Some(target) = navigate_target {
+            stored.last_url = Some(target);
+        }
+        stored.url_stale = true;
+    }
+    if let Some(withheld) = agent_url::withheld_read(method, &ok.value) {
+        return (withheld, false);
     }
 
     let mut pending_site_note: Option<ReservedSiteNote<'_>> = None;
@@ -1159,7 +1191,7 @@ async fn call_impl(
     };
 
     let (verdict, evidence) = classify_browser_action_outcome(method, &mut value);
-    auth_wall::annotate(&mut value);
+    auth_wall::annotate(method, &mut value);
 
     // Host backstop: non-observe replies (or an observe envelope that cannot fit even after
     // truncation) over the cell's return limit are refused; an effect stays possibly landed.

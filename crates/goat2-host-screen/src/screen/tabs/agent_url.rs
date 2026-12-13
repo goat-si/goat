@@ -10,12 +10,19 @@
 //!   scheme (javascript:, data:, file:, blob:, chrome:, chrome-extension:, view-source:, ...) is refused;
 //! - no `user:password@`, no percent-encoded, backslashed or blank host, no leading, trailing or empty dot label, no
 //!   IPv4 address written in octal, hex, one integer or fewer than four parts, no IPv6 zone id, and a host that IDNA
-//!   accepts and leaves as written (an ASCII host must come out of the parser unchanged but for case).
+//!   accepts and leaves as written: an ASCII host comes out of the parser unchanged but for case, and an
+//!   international host reads back as itself (no soft hyphens, zero-width or full-width characters folded away).
+//!
+//! A scheme-less address is also checked against the person's blocked hosts in the form the desktop opens it
+//! (http for loopback, https otherwise): the shared host matcher cannot read `host:port` without a scheme.
 //!
 //! Browser extension stores and password-manager web vaults (origin tier A) are refused as targets, and a tab whose
-//! last reported page is one takes only a close or a navigation elsewhere: an agent never drives them.
+//! last reported page is one takes only a status, a close or a navigation elsewhere: an agent never drives or reads
+//! them, and a read whose reply comes back from one is withheld.
 
 use super::*;
+use goat2_contracts::blocked_browser_hosts::url_is_blocked;
+use unicode_normalization::UnicodeNormalization;
 use url::{Host, Url};
 
 /// Local file previews the desktop serves to its own tabs (apps/desktop/src/preview/localPreviewScheme.ts).
@@ -153,9 +160,16 @@ fn authority_problem(rest: &str) -> Option<&'static str> {
         if parsed.to_string() != host.to_ascii_lowercase() {
             return Some("The URL host is not in its plain form");
         }
-    } else if !matches!(parsed, Host::Domain(_)) || host.chars().any(is_ascii_lookalike) {
-        // Full-width digits, dots or letters that IDNA folds into an address or another ASCII host.
-        return Some("The URL host uses full-width or look-alike characters");
+    } else {
+        // An international name must read back as written: IDNA drops soft hyphens and zero-width characters and
+        // folds full-width, circled or other compatibility forms (and full-width digits into an address).
+        let Host::Domain(ascii) = parsed else {
+            return Some("The URL host uses full-width or look-alike characters");
+        };
+        let written: String = host.nfc().collect::<String>().to_lowercase();
+        if url::quirks::domain_to_unicode(&ascii) != written {
+            return Some("The URL host uses invisible, full-width or look-alike characters");
+        }
     }
     None
 }
@@ -198,9 +212,57 @@ fn is_dotted_quad(host: &str) -> bool {
         })
 }
 
-/// Full-width ASCII forms and the dots IDNA maps to '.'.
-fn is_ascii_lookalike(c: char) -> bool {
-    matches!(c, '\u{FF01}'..='\u{FF5E}' | '\u{3002}' | '\u{FF61}')
+/// The address as the desktop opens it: a scheme-less one gets http for a loopback host and https otherwise
+/// (apps/desktop/src/preview/previewUrl.ts normalizePreviewUrl).
+pub(super) fn normalized(raw: &str) -> String {
+    let has_scheme = raw.eq_ignore_ascii_case("about:blank")
+        || split_scheme(raw).is_some_and(|(scheme, rest)| {
+            rest.starts_with("//") || !(scheme == "localhost" || scheme.contains('.'))
+        });
+    if has_scheme {
+        return raw.to_owned();
+    }
+    let end = raw.find(['/', '?', '#']).unwrap_or(raw.len());
+    let authority = raw[..end].to_ascii_lowercase();
+    let host = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .map(|h| format!("{h}]"))
+            .unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or("").to_owned()
+    };
+    let loopback = host == "localhost"
+        || host.ends_with(".localhost")
+        || host.starts_with("127.")
+        || host == "0.0.0.0"
+        || host == "[::1]"
+        || host == "[::]";
+    format!("{}://{raw}", if loopback { "http" } else { "https" })
+}
+
+/// Decodes %XX escapes so a vault path cannot hide behind an escaped letter.
+fn percent_decoded(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            )
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Whether this page is an extension store or a password-manager vault (tier A). Scheme-less addresses are read
@@ -217,7 +279,7 @@ pub(super) fn is_tier_a(raw: &str) -> bool {
         return false;
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    let path = url.path().to_ascii_lowercase();
+    let path = percent_decoded(url.path()).to_ascii_lowercase();
     TIER_A_ORIGINS.iter().any(|(rule, prefix)| {
         let host_matches = host == *rule
             || host
@@ -243,9 +305,13 @@ fn target_url(request: &ScreenTabRequest) -> Option<&str> {
     }
 }
 
-/// The refusal for a call that would load a URL out of plain form or a tier A page, or act on a tab whose last
-/// reported page is tier A; None otherwise.
-pub(super) fn refusal(request: &ScreenTabRequest, tab_url: Option<&str>) -> Option<Value> {
+/// The refusal for a call that would load a URL out of plain form, a person-blocked host or a tier A page, or act on
+/// a tab whose last reported page is tier A; None otherwise.
+pub(super) fn refusal(
+    request: &ScreenTabRequest,
+    tab_url: Option<&str>,
+    blocked_hosts: &[String],
+) -> Option<Value> {
     if let Some(url) = target_url(request) {
         if let Some(problem) = problem(url) {
             return Some(json!({"error":{
@@ -256,13 +322,19 @@ pub(super) fn refusal(request: &ScreenTabRequest, tab_url: Option<&str>) -> Opti
                 "nothingSent":true
             }}));
         }
-        if is_tier_a(url) {
+        let opened = normalized(url);
+        if url_is_blocked(&opened, blocked_hosts) {
+            return Some(super::blocked_host::blocked());
+        }
+        if is_tier_a(&opened) {
             return Some(tier_a_refusal());
         }
     }
     let stays_allowed = matches!(
         request,
-        ScreenTabRequest::Close { .. } | ScreenTabRequest::Navigate { .. }
+        ScreenTabRequest::Close { .. }
+            | ScreenTabRequest::Navigate { .. }
+            | ScreenTabRequest::Status { .. }
     );
     (!stays_allowed && tab_url.is_some_and(is_tier_a)).then(tier_a_refusal)
 }
@@ -275,6 +347,24 @@ fn tier_a_refusal() -> Value {
         "effectStarted":false,
         "nothingSent":true
     }})
+}
+
+/// A read whose reply came back from a tier A page (the tab moved there since GOAT last saw it): its content is
+/// withheld. The read changed nothing.
+pub(super) fn withheld_read(method: TabMethod, reply: &Value) -> Option<Value> {
+    let reads_content = !method.effecting()
+        && !matches!(
+            method,
+            TabMethod::Status | TabMethod::SelectTab | TabMethod::ListTabs | TabMethod::Fetch
+        );
+    (reads_content && verified_url_of(reply).is_some_and(is_tier_a)).then(|| {
+        json!({"error":{
+            "code":"restricted_url",
+            "message":"The tab is on a browser extension store or password-manager vault; what this read returned was withheld.",
+            "nextStep":"Ask the person to do this step themselves. You may navigate this tab elsewhere or close it.",
+            "effectStarted":false
+        }})
+    })
 }
 
 #[cfg(test)]
@@ -354,9 +444,30 @@ mod tests {
             "https://xn--a/",
             "http://\u{ff11}\u{ff12}\u{ff17}.0.0.1/",
             "https://example\u{3002}com/",
+            "https://exa\u{AD}mple.com/",
+            "https://exa\u{200B}mple.com/",
+            "https://exa\u{2060}mple.com/",
+            "https://\u{FEFF}example.com/",
+            "https://\u{24D4}\u{24E7}\u{24D0}\u{24DC}\u{24DF}\u{24DB}\u{24D4}.com/",
+            "https://\u{FF45}xample.com/",
             "goat2-local-preview://not-a-token/",
         ] {
             assert!(problem(url).is_some(), "{url:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn scheme_less_addresses_are_normalized_like_the_desktop_opens_them() {
+        for (raw, want) in [
+            ("localhost:3000", "http://localhost:3000"),
+            ("app.localhost:5173/x", "http://app.localhost:5173/x"),
+            ("127.0.0.1:8080/api", "http://127.0.0.1:8080/api"),
+            ("example.com/docs", "https://example.com/docs"),
+            ("blocked.example:443/x", "https://blocked.example:443/x"),
+            ("https://example.com/", "https://example.com/"),
+            ("about:blank", "about:blank"),
+        ] {
+            assert_eq!(normalized(raw), want, "{raw}");
         }
     }
 
@@ -373,6 +484,8 @@ mod tests {
             "https://www.lastpass.com/vault/",
             "https://passwords.google.com/",
             "chromewebstore.google.com/detail/x",
+            "https://lastpass.com/%76ault/",
+            "https://chrome.google.com/%77ebstore/detail/x",
         ] {
             assert!(is_tier_a(url), "{url} is tier A");
         }
@@ -390,9 +503,9 @@ mod tests {
     }
 
     #[test]
-    fn refusal_covers_targets_and_fences_tier_a_tabs_except_close_and_navigate() {
+    fn refusal_covers_targets_and_fences_tier_a_tabs_except_status_close_and_navigate() {
         use goat2_contracts::ThreadId;
-        use goat2_contracts::screen_relay::ScreenRelayTabId;
+        use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabHistoryDirection};
         let tab = ScreenTabRef {
             thread_id: ThreadId::new("env:t"),
             tab_id: ScreenRelayTabId::new("tab").unwrap(),
@@ -400,7 +513,7 @@ mod tests {
         };
         let url = |u: &str| ScreenRelayUrl::new(u).unwrap();
         let code = |r: &ScreenTabRequest, page: Option<&str>| {
-            refusal(r, page).map(|v| {
+            refusal(r, page, &[]).map(|v| {
                 (
                     v["error"]["code"].clone(),
                     v["error"]["nothingSent"].clone(),
@@ -408,51 +521,33 @@ mod tests {
             })
         };
         let refused = Some((json!("restricted_url"), json!(true)));
-        assert_eq!(
-            code(
-                &ScreenTabRequest::Open {
-                    url: url("http://0x7f.1/")
-                },
-                None
-            ),
-            refused
-        );
-        assert_eq!(
-            code(
-                &ScreenTabRequest::Navigate {
-                    tab_ref: tab.clone(),
-                    url: url("javascript:alert(1)")
-                },
-                None
-            ),
-            refused
-        );
-        assert_eq!(
-            code(
-                &ScreenTabRequest::Open {
-                    url: url("https://addons.mozilla.org/")
-                },
-                None
-            ),
-            refused
-        );
-        assert_eq!(
-            code(
-                &ScreenTabRequest::Open {
-                    url: url("https://example.com/")
-                },
-                None
-            ),
-            None
-        );
+        let open = |u: &str| ScreenTabRequest::Open { url: url(u) };
+        assert_eq!(code(&open("http://0x7f.1/"), None), refused);
+        let navigate = |u: &str| ScreenTabRequest::Navigate {
+            tab_ref: tab.clone(),
+            url: url(u),
+        };
+        assert_eq!(code(&navigate("javascript:alert(1)"), None), refused);
+        assert_eq!(code(&open("https://addons.mozilla.org/"), None), refused);
+        assert_eq!(code(&open("https://example.com/"), None), None);
+
         let vault = Some("https://vault.bitwarden.com/#/vault");
+        let back = ScreenTabRequest::History {
+            tab_ref: tab.clone(),
+            direction: ScreenTabHistoryDirection::Back,
+        };
+        assert_eq!(
+            code(&back, vault),
+            refused,
+            "a tab on a vault takes no other call"
+        );
         let status = ScreenTabRequest::Status {
             tab_ref: tab.clone(),
         };
         assert_eq!(
             code(&status, vault),
-            refused,
-            "a tab on a vault takes no other call"
+            None,
+            "status (url and title) stays allowed"
         );
         assert_eq!(
             code(
@@ -464,16 +559,36 @@ mod tests {
             None
         );
         assert_eq!(
-            code(
-                &ScreenTabRequest::Navigate {
-                    tab_ref: tab.clone(),
-                    url: url("https://example.com/")
-                },
-                vault
-            ),
+            code(&navigate("https://example.com/"), vault),
             None,
             "navigating away stays allowed"
         );
-        assert_eq!(code(&status, Some("https://example.com/")), None);
+        assert_eq!(code(&back, Some("https://example.com/")), None);
+
+        // The shared host matcher cannot read host:port without a scheme; the normalized form is checked too.
+        let blocked = vec!["blocked.example".to_owned()];
+        let open_blocked = open("blocked.example:443/x");
+        assert_eq!(
+            refusal(&open_blocked, None, &blocked).unwrap()["error"]["code"],
+            "blocked_host"
+        );
+        assert_eq!(refusal(&open_blocked, None, &[]), None);
+
+        let observed_vault =
+            json!({"url": "https://vault.bitwarden.com/#/vault", "text": "secret rows"});
+        assert_eq!(
+            withheld_read(TabMethod::Observe, &observed_vault).unwrap()["error"]["code"],
+            "restricted_url"
+        );
+        assert_eq!(withheld_read(TabMethod::Status, &observed_vault), None);
+        assert_eq!(
+            withheld_read(TabMethod::Click, &observed_vault),
+            None,
+            "an effect that landed is not refused"
+        );
+        assert_eq!(
+            withheld_read(TabMethod::Observe, &json!({"url": "https://example.com/"})),
+            None
+        );
     }
 }

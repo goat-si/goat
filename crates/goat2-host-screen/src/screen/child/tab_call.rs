@@ -516,6 +516,13 @@ mod tests {
                     receipt: None,
                 })
             }
+            // A key press may move the page, so the next one reads the tab's status first (Part 4-2).
+            ScreenTabRequest::Status { tab_ref } => Some(ScreenTabOutcome::Ok {
+                tab_ref: Some(tab_ref.clone()),
+                value: ScreenRelayValue::new(json!({ "url": "https://example.com/" })),
+                truncated: false,
+                receipt: None,
+            }),
             _ => None,
         });
 

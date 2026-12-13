@@ -140,6 +140,7 @@ pub(super) fn mint_tab_binding<'a>(
             StoredTab {
                 minted: reference,
                 tab: tab_ref.clone(),
+                url_stale: tab_url.is_none(),
                 last_url: tab_url,
                 viewport: None,
                 screenshot_viewport: None,
@@ -179,6 +180,7 @@ pub(in crate::screen) fn seed_tab_for_child_test(
             minted: reference.clone(),
             tab: tab_ref,
             last_url: last_url.map(str::to_owned),
+            url_stale: false,
             viewport: None,
             screenshot_viewport: None,
             element_centers: HashMap::new(),

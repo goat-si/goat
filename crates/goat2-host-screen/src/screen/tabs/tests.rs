@@ -413,8 +413,9 @@ async fn unsupported_prelude_options_are_refused_before_sending() {
         result.frame
     );
     // Open + waitFor({value}) + click({checked}) + select_tab({mentionId}) reached desktop;
-    // verify({download: true}) reached the desktop as a zero-timeout wait_for_download.
-    assert_eq!(desktop.requests().len(), 5);
+    // verify({download: true}) reached the desktop as a zero-timeout wait_for_download. The click first read the
+    // tab's status: the desktop's open reply names no URL, so the page under the click was unknown (Part 4-2).
+    assert_eq!(desktop.requests().len(), 6);
     assert!(matches!(
         desktop.requests()[1].2,
         ScreenTabRequest::WaitForDownload { .. }
@@ -507,9 +508,13 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
             "select_tab",
             "observe",
             "click",
+            // Part 4-2: after a call that may have moved the page without naming it, the next call that acts on
+            // the page reads the tab's status first.
+            "status",
             "click",
             "hover",
             "scroll",
+            "status",
             "set_value",
             "drag",
             "select_text",
@@ -520,8 +525,11 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
             "status",
             "read_page",
             "select",
+            "status",
             "evaluate",
+            "status",
             "dialog",
+            "status",
             "upload",
             "screenshot",
         ]
@@ -1726,6 +1734,7 @@ async fn browser_cursor_high_dpi_normalizes_point_by_screenshot_and_ref_by_css_a
             generation: 2,
         },
         last_url: None,
+        url_stale: false,
         viewport: Some((1280.0, 800.0)),
         screenshot_viewport: Some((1, 2560.0, 1600.0)),
         element_centers: std::collections::HashMap::new(),
@@ -5275,6 +5284,83 @@ async fn agent_url_and_auth_wall_refusals_send_nothing_and_observe_notes_the_wal
         *sent.lock().unwrap(),
         vec!["Open".to_owned(), "Observe".to_owned()],
         "only the plain open and the observe reached the desktop"
+    );
+}
+
+/// Part 4-2 (C-Gate round 1): the desktop's navigate and click replies name no URL, so a call that could act on the
+/// page after one first reads the tab's status; typing on a sign-in page reached by goto or by a click is refused.
+#[tokio::test]
+async fn auth_wall_sees_pages_reached_by_goto_or_click_without_a_reply_url() {
+    let relay = relay();
+    let page_now = Arc::new(std::sync::Mutex::new("http://localhost:3000/".to_owned()));
+    let page = page_now.clone();
+    let desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Navigate { url, .. } => {
+            *page.lock().unwrap() = url.as_str().to_owned();
+            Some(ok(None))
+        }
+        ScreenTabRequest::Click { .. } => {
+            *page.lock().unwrap() = "https://accounts.google.com/v3/signin/identifier".to_owned();
+            Some(ok(None))
+        }
+        ScreenTabRequest::Status { .. } => {
+            Some(ok(Some(json!({"url": page.lock().unwrap().clone()}))))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-moved",
+        "c-moved",
+        r#"
+            const t = await screen.openTab({url: 'http://localhost:3000'});
+            const out = [];
+            const typeOnce = async () => {
+                try { await t.type('me@example.com'); out.push('typed'); } catch (e) { out.push(e.code); }
+            };
+            await t.goto('https://accounts.google.com/signin');
+            await typeOnce();
+            await t.goto('http://localhost:3000/app');
+            await t.click('#sign-in');
+            await typeOnce();
+            await t.goto('http://localhost:3000/home');
+            await typeOnce();
+            return out;
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    assert_eq!(
+        res.frame["value"],
+        json!(["auth_wall", "auth_wall", "typed"]),
+        "{}",
+        res.frame
+    );
+    let ops: Vec<String> = desktop
+        .requests()
+        .into_iter()
+        .map(|(_, _, req)| {
+            serde_json::to_value(&req).unwrap()["op"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            "open",
+            "navigate",
+            "status",
+            "navigate",
+            "status",
+            "click",
+            "status",
+            "navigate",
+            "status",
+            "type_text"
+        ]
     );
 }
 
