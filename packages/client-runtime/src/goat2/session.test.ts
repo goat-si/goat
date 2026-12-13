@@ -60,6 +60,32 @@ it("fails a probe after inbound silence", async () => {
   expect(host.socket.readyState).toBe(3);
 });
 
+// ResumeFreeze-L2: after a long sleep the wall clock is past the silence deadline while the watchdog's timer has not
+// run (Android's JS timers run on a clock that stops in deep sleep). The probe failed at once but left the dead socket
+// open, and the lease waited for a close that came only with that timer, up to 90 s later.
+it("a probe past the silence deadline by the wall clock closes the wire at once, before the watchdog timer runs", async () => {
+  const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+  const prepared = { environmentId: target.environmentId, label: target.label, target, httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null };
+  const host = makeHostDouble();
+  const realNow = Date.now;
+  let wallClockSkewMs = 0;
+  Date.now = () => realNow() + wallClockSkewMs;
+  try {
+    const closed = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      // A silence timeout this test never waits for in real time: only the wall clock jumps past it.
+      const session = yield* makeGoat2RpcSession(prepared, host.socket, { silenceTimeoutMs: 600_000 });
+      yield* session.probe;
+      wallClockSkewMs = 600_001;
+      yield* Effect.flip(session.probe);
+      return yield* Effect.flip(session.closed).pipe(Effect.timeout("1 second"));
+    })));
+    expect(closed.message).toContain("host stopped responding");
+    expect(host.socket.readyState).toBe(3);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 it("accepts a GOAT 2 hello and exposes its environment", async () => {
   const target = new Goat2PenConnectionTarget({
     environmentId: EnvironmentId.make("machine"),

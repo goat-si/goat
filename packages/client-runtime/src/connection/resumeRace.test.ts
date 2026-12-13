@@ -183,6 +183,28 @@ describe("Pen resume race", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  // ResumeFreeze-L2 review: a roam while the phone slept. The foreground return starts the race and its replacement
+  // dials the path that went away (it hangs); the network change a moment later used to be dropped, so the lease sat on
+  // the dead socket until that dial's 15 s open timeout.
+  it.effect("a network change during a wake race restarts the race on the new path instead of waiting 15 s", () =>
+    Effect.gen(function* () {
+      const h = yield* connectedPen({
+        probe: (session) => (session === 1 ? Effect.never : Effect.void),
+        // discipline-allow: test-fixed-sleep a delay on Effect's virtual TestClock (the replacement's connect time)
+        replacement: (n) => (n === 1 ? Effect.never : Effect.sleep("300 millis")),
+      });
+      yield* h.wake("application-active-long");
+      yield* TestClock.adjust("1 second");
+      expect(yield* Ref.get(h.replacementCount)).toBe(1);
+      yield* h.wake("network-changed");
+      yield* TestClock.adjust("1 second");
+      expect(yield* Ref.get(h.replacementCount)).toBe(2);
+      expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 2 });
+      expect(yield* openSessions(h)).toBe(1);
+      expect(yield* Ref.get(h.maxOpenSessions)).toBeLessThanOrEqual(2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("a pending unanswered request keeps the route's full probe budget (no wake cutover)", () =>
     Effect.gen(function* () {
       const h = yield* connectedPen({
@@ -193,6 +215,8 @@ describe("Pen resume race", () => {
         inboundFrames: Effect.succeed(0),
       });
       yield* TestClock.adjust("20 seconds");
+      // The unanswered request did start a race (its replacement was refused), and the socket kept its full budget.
+      expect(yield* Ref.get(h.replacementCount)).toBeGreaterThanOrEqual(1);
       expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 1 });
     }).pipe(Effect.provide(TestClock.layer())),
   );

@@ -412,6 +412,8 @@ export function makeConnectedLeaseMonitor<
     let replacement: Fiber.Fiber<boolean> | undefined;
     let replacementFrames: number | undefined;
     let race: Fiber.Fiber<ResumeRaceOutcome> | undefined;
+    /** The race in flight was started by a wake (foreground return, network change), not by an unanswered request. */
+    let raceIsWake = false;
     const openUpgrade = lease.openUpgrade;
     const upgradable = penPath === "relay" && openUpgrade !== undefined && adoptReplacement !== undefined;
     const upgradeDue = yield* Queue.sliding<void>(1);
@@ -558,6 +560,7 @@ export function makeConnectedLeaseMonitor<
             }
             yield* Ref.set(probeUnanswered, true);
             race = yield* Effect.forkChild(resumeRace(lease, unansweredProbeTimeout));
+            raceIsWake = false;
           }
           continue;
         }
@@ -663,6 +666,20 @@ export function makeConnectedLeaseMonitor<
       const timeout =
         active && offlineProbe === undefined ? probeTimeoutFor(next, routeKind) : undefined;
       if (active && startsResumeRace(next) && (yield* currentNetwork) !== "offline") {
+        // A race already dialing may be dialing the path that just went away (a roam while the phone slept: the
+        // foreground return starts the race, the network change lands a moment later), or be a request race without
+        // the wake cutover. Restart it on the current path instead of waiting out its replacement's open timeout.
+        const networkMoved =
+          (next._tag === "NetworkChanged" && next.network === "online") ||
+          (next._tag === "Wakeup" && next.reason === "network-changed");
+        if (race !== undefined && (networkMoved || !raceIsWake)) {
+          const stopped = race;
+          race = undefined;
+          yield* Fiber.interrupt(stopped);
+          const exit = yield* Fiber.await(stopped);
+          // A replacement already handed off is adopted; one not handed off closed with the race's scope.
+          if (Exit.isSuccess(exit) && exit.value === "replaced") return true;
+        }
         if (race === undefined) {
           if (yield* stopUpgrade) return true;
           if (probe) {
@@ -671,6 +688,7 @@ export function makeConnectedLeaseMonitor<
           }
           yield* Ref.set(probeUnanswered, true);
           race = yield* Effect.forkChild(resumeRace(lease, timeout ?? "15 seconds", wakeSilentCutover));
+          raceIsWake = true;
         }
         continue;
       }

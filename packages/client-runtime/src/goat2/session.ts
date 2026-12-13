@@ -1388,6 +1388,9 @@ export const makeGoat2RpcSession = (
         Effect.andThen(
           Effect.suspend(() => {
             if (!wire.responsive || socket.readyState >= 2) {
+              // Past its silence deadline by the wall clock (a wake after a long sleep, before the watchdog's own
+              // timer ran): end the wire now, so the lease sees the close at once instead of when that timer runs.
+              if (socket.readyState < 2) wire.expireIfSilent();
               const retryAfterMillis =
                 socket.readyState >= 2 ? resolveRetryAfterMillis(penSocket, {}) : undefined;
               return Effect.fail(
