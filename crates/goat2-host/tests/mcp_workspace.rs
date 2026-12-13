@@ -197,10 +197,9 @@ async fn workspace_reads_lists_and_authorizes_real_files() {
         failure(host.mcp().workspace_read(&caller, read("missing")).await)["reason"],
         "not_found"
     );
-    assert_eq!(
-        failure(host.mcp().workspace_read(&caller, read("binary")).await)["reason"],
-        "binary_file"
-    );
+    let binary = failure(host.mcp().workspace_read(&caller, read("binary")).await);
+    assert_eq!(binary["reason"], "binary_file");
+    assert_eq!(binary["details"]["non_text_reason"], "binary_file");
     assert_eq!(
         failure(
             host.mcp()

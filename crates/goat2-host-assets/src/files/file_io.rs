@@ -971,3 +971,6 @@ mod device_name_tests {
         assert!(resolve_write_target_on(cwd, "NUL.txt", false).is_ok());
     }
 }
+
+#[cfg(test)]
+mod preview_tests;

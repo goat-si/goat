@@ -417,3 +417,25 @@ pub(super) fn format_provenance(pinned: bool, date: &str) -> String {
         format!("dream_verified@{date}")
     }
 }
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn lane_d_unbound_project_facts_never_become_global() {
+        let mut fact = CandidateFact {
+            fact_id: "one".into(), text: "Use metric units".into(), subject: "units".into(),
+            polarity_negative: false, scope: MemoryScope::Project, project_key: None,
+            thread_id: "local".into(), source_turn_id: "turn".into(), source_seq: 1,
+            is_correction: false, pinned: false, evidence_quotes: Vec::new(),
+            supporting_thread_ids: Vec::new(), kind: CandidateKind::Fact, confidence_milli: 900,
+        };
+        assert_ne!(target_path_for_candidate(&fact), "MEMORY.md");
+        assert_ne!(effective_scope_for_candidate(&fact), MemoryScope::User);
+        fact.project_key = Some("web".into());
+        assert_eq!(target_path_for_candidate(&fact), "projects/web.md");
+        fact.scope = MemoryScope::User;
+        assert_eq!(target_path_for_candidate(&fact), "MEMORY.md");
+    }
+}

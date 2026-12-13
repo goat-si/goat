@@ -339,3 +339,16 @@ pub fn validate_and_normalize_ws_clone_url(
         repo_name: name.to_owned(),
     })
 }
+
+#[test]
+fn lane_d_git_transport_is_explicit_and_credentials_do_not_reach_git() {
+    for scheme in ["git", "https", "http"] {
+        let url = format!("{scheme}://alice:pass@example.com:9418/team/source.git?ref=private#frag");
+        let target = validate_and_normalize_ws_clone_url(&url, None).unwrap();
+        assert_eq!(target.clone_url, format!("{scheme}://example.com:9418/team/source.git"));
+        assert_eq!(target.redacted_url, target.clone_url);
+    }
+    for invalid in ["git://-host/repo","git://example.com/%2e%2e/private", "git:///repo"] {
+        assert!(validate_and_normalize_ws_clone_url(invalid, None).is_err());
+    }
+}

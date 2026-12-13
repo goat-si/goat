@@ -857,3 +857,6 @@ mod parity_2026_12_06_tests;
 mod subagent_trace_tests;
 #[cfg(test)]
 mod tool_redaction_tests;
+
+#[cfg(test)]
+mod cache_miss_tests;

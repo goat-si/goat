@@ -678,3 +678,6 @@ pub use prewarm::{PrewarmedRecallResult, TurnMemoryPrewarm, append_recalled_bloc
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod scope_tests;

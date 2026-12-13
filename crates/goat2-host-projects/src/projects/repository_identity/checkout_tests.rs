@@ -165,3 +165,23 @@ async fn checkout_placement_canonicalizes_symlinked_parent() {
         );
     }
 }
+
+#[tokio::test]
+async fn lane_d_pure_jj_stops_at_nearest_real_marker() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outer = tmp.path();
+    git(outer, &["init", "-q"]);
+    git(outer, &["remote", "add", "origin", "https://example.org/parent/repo"]);
+    let repo = outer.join("nested");
+    let child = repo.join("src");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::create_dir(repo.join(".jj")).unwrap();
+    let client = Git::default();
+    let root = resolve_main_checkout(&client, &child).await.unwrap().unwrap().main_root.unwrap();
+    assert_eq!(std::fs::canonicalize(root).unwrap(), std::fs::canonicalize(&repo).unwrap());
+    assert!(resolve_repository_identity(&client, &child).await.unwrap().is_none());
+    assert!(!repo.join(".git").exists());
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["remote", "add", "origin", "https://example.org/team/project"]);
+    assert!(resolve_repository_identity(&client, &child).await.unwrap().is_some());
+}
