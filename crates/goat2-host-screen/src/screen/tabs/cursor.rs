@@ -343,7 +343,7 @@ pub(super) fn emit_tab_action_cursor(
                         pt,
                         false,
                         CursorPointMeta {
-                            action: action.clone().or(Some(AgentCursorAction::Clicking)),
+                            action: action.clone(),
                             target_bounds: bounds,
                             swipe_trail: None,
                         },
@@ -661,5 +661,29 @@ mod cursor_meta_tests {
         );
         assert_eq!(tab_call_action(TabMethod::Hover), None);
         assert_eq!(tab_call_action(TabMethod::Dialog), None);
+
+        // Hover emits Moving with no Clicking action label.
+        let hover_req = ScreenTabRequest::Hover {
+            tab_ref: sample_tab_ref(),
+            target: ScreenTabTarget::Point {
+                point: goat2_contracts::screen_relay::ScreenTabPoint {
+                    x: 300,
+                    y: 200,
+                    coordinate_space: Some(ScreenTabCoordinateSpace::Css),
+                },
+            },
+            timeout_ms: None,
+        };
+        emit_tab_action_cursor(
+            &phases,
+            &cursor_ref,
+            TabMethod::Hover,
+            &hover_req,
+            &bindings,
+            Some(&id),
+        );
+        let last_hover = events.lock().unwrap().last().unwrap().snapshot.clone();
+        assert_eq!(last_hover.phase, goat2_contracts::AgentCursorPhase::Moving);
+        assert_eq!(last_hover.action, None);
     }
 }

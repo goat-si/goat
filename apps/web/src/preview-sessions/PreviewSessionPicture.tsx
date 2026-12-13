@@ -27,7 +27,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { sanitizeMediaUrl } from "../timeline/assetUrl.ts";
 import { AppPictureAgentCursor } from "./AppPictureAgentCursor.tsx";
 import { BrowserLiveMirrorCursor } from "./BrowserLiveMirrorCursor.tsx";
-import { threadKey } from "../host/threadIdentity.ts";
+import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { RemoteBrowserImeSink } from "../browser/RemoteBrowserImeSink.tsx";
 import { createLiveImeGuard, liveKeyTypesText, resetLiveImeGuard, suppressLiveImeKey } from "../browser/remoteBrowserInput.ts";
 import {
@@ -617,7 +617,11 @@ export function PreviewSessionPicture({
             card.kind === "browser" &&
             card.threadId ? (
               <BrowserLiveMirrorCursor
-                threadId={card.machine ? threadKey(card.threadId, card.machine) : card.threadId}
+                threadId={
+                  card.machine && !threadKeyParts(card.threadId)
+                    ? threadKey(card.threadId, card.machine)
+                    : card.threadId
+                }
                 tabId={liveTabId ?? null}
                 runtimeTabId={card.runtimeTabId ?? null}
                 humanInput={inLiveControl}

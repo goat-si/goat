@@ -364,3 +364,14 @@ it("ripples only on acting phase, never on thinking/moving snapshots even when a
   ).length;
   expect(rippleCountAfterActing).toBe(1);
 });
+
+it("suppresses positionless status pill when surface size is 0x0", () => {
+  const { point: _omitted, ...positionless } = snap("thinking", 1, { action: "looking" });
+  render({
+    snapshot: positionless,
+    size: { width: 0, height: 0 },
+    actionLabel: "Looking",
+    modelLabel: "claude-opus-5-5",
+  });
+  expect(host.querySelector("[data-agent-cursor-status-pill]")).toBeNull();
+});

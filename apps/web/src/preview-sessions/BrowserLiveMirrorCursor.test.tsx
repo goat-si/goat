@@ -245,4 +245,51 @@ describe("BrowserLiveMirrorCursor", () => {
     const badge = container.querySelector("[data-agent-cursor-action-badge]");
     expect(badge?.textContent).toContain("Clicking");
   });
+
+  it("strictly prioritizes exact runtimeTabId, never leaks unrelated tabs when runtimeTabId is set, and matches external-engine IDs", () => {
+    const exactRuntime = JSON.stringify(["env-1", "t-1", "tab-9", 1]);
+    const otherEnvSameTab = JSON.stringify(["env-2", "t-1", "tab-9", 1]);
+    const unrelatedTab = JSON.stringify(["env-1", "t-1", "tab-other", 1]);
+    const chromeExternal = "chrome:ext-tab-42";
+
+    const byThreadId: Record<string, Record<string, AgentCursorSnapshot>> = {
+      "t-1": {
+        [exactRuntime]: {
+          identity: { environmentId: "env-1", runId: "r1", turnId: "turn-1", targetId: exactRuntime, generation: 1, sequence: 1 },
+          phase: "acting",
+          point: { fx: 0.3, fy: 0.4 },
+          action: "clicking",
+        },
+        [otherEnvSameTab]: {
+          identity: { environmentId: "env-2", runId: "r2", turnId: "turn-1", targetId: otherEnvSameTab, generation: 5, sequence: 99 },
+          phase: "acting",
+          point: { fx: 0.8, fy: 0.8 },
+          action: "typing",
+        },
+        [unrelatedTab]: {
+          identity: { environmentId: "env-1", runId: "r3", turnId: "turn-1", targetId: unrelatedTab, generation: 9, sequence: 99 },
+          phase: "acting",
+          point: { fx: 0.1, fy: 0.1 },
+          action: "scrolling",
+        },
+        [chromeExternal]: {
+          identity: { environmentId: "env-1", runId: "r4", turnId: "turn-1", targetId: chromeExternal, generation: 2, sequence: 3 },
+          phase: "acting",
+          point: { fx: 0.5, fy: 0.5 },
+          action: "clicking",
+        },
+      },
+    };
+
+    // Exact runtimeTabId wins over higher-generation loose tabId match from another env.
+    expect(selectBrowserCardAgentCursor(byThreadId, "t-1", "tab-9", exactRuntime).snapshot?.identity.targetId).toBe(
+      exactRuntime,
+    );
+    // When runtimeTabId is set without tabId and misses, do NOT fall back to an unrelated tab.
+    expect(selectBrowserCardAgentCursor(byThreadId, "t-1", null, "missing-runtime-id").snapshot).toBeNull();
+    // External-engine tab IDs match by exact targetId even without a browser:/tab: prefix.
+    expect(selectBrowserCardAgentCursor(byThreadId, "t-1", chromeExternal, null).snapshot?.identity.targetId).toBe(
+      chromeExternal,
+    );
+  });
 });

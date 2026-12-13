@@ -83,7 +83,8 @@ export function AgentCursor(props: AgentCursorProps) {
     return () => animation.cancel();
   }, [shouldRipple, seed, reducedMotion, drawable]);
 
-  if (snapshot === null || look === null || !look.visible) return null;
+  const hasSurfaceSize = size.width > 0 && size.height > 0;
+  if (snapshot === null || look === null || !look.visible || !hasSurfaceSize) return null;
 
   const needsYou = snapshot.needsYou === true;
   const accent = needsYou ? arrow.needsYouFill : arrow.fill;
@@ -142,7 +143,6 @@ export function AgentCursor(props: AgentCursorProps) {
 
   const tag = snapshot.label !== undefined && (showLabel || needsYou) ? snapshot.label : null;
   const rippleBox = ripple.radiusPx * 2 + ripple.strokeWidthPx;
-  const hasSurfaceSize = size.width > 0 && size.height > 0;
   const boundsBox =
     hasSurfaceSize && snapshot.targetBounds
       ? {

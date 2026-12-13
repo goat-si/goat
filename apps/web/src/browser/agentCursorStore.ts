@@ -281,40 +281,53 @@ export function selectBrowserCardAgentCursor(
   if (!targets) return { snapshot: null, activeAgentCount: 0 };
 
   const activeOwners = new Set<string>();
-  let best: AgentCursorSnapshot | null = null;
-  const pickBetter = (candidate: AgentCursorSnapshot) => {
+  let exactBest: AgentCursorSnapshot | null = null;
+  let tabBest: AgentCursorSnapshot | null = null;
+  let unscopedBest: AgentCursorSnapshot | null = null;
+  const pickBetter = (
+    current: AgentCursorSnapshot | null,
+    candidate: AgentCursorSnapshot,
+  ): AgentCursorSnapshot => {
     const waiting = candidate.needsYou === true;
-    const bestWaiting = best?.needsYou === true;
+    const bestWaiting = current?.needsYou === true;
     if (
-      best === null ||
+      current === null ||
       (waiting && !bestWaiting) ||
       (waiting === bestWaiting &&
-        (candidate.identity.generation > best.identity.generation ||
-          (candidate.identity.generation === best.identity.generation &&
-            candidate.identity.sequence > best.identity.sequence)))
+        (candidate.identity.generation > current.identity.generation ||
+          (candidate.identity.generation === current.identity.generation &&
+            candidate.identity.sequence > current.identity.sequence)))
     ) {
-      best = candidate;
+      return candidate;
     }
+    return current;
   };
 
   for (const entry of Object.values(targets)) {
     if (isGone(entry)) continue;
-    activeOwners.add(ownerKey(entry));
     const targetId = entry.identity.targetId;
-    if (!isBrowserTabCursorTargetId(targetId)) continue;
-    if (runtimeTabId !== null && targetId === runtimeTabId) {
-      pickBetter(entry);
+    const isExactRuntime = runtimeTabId !== null && targetId === runtimeTabId;
+    const isExactTab = tabId !== null && targetId === tabId;
+    const isBrowserTarget = isBrowserTabCursorTargetId(targetId);
+    if (!isExactRuntime && !isExactTab && !isBrowserTarget) continue;
+    activeOwners.add(ownerKey(entry));
+    if (isExactRuntime) {
+      exactBest = pickBetter(exactBest, entry);
       continue;
     }
-    if (tabId !== null) {
-      if (targetId === tabId || extractBrowserTabIdFromCursorTargetId(targetId) === tabId) {
-        pickBetter(entry);
-      }
+    if (
+      tabId !== null &&
+      (isExactTab || extractBrowserTabIdFromCursorTargetId(targetId) === tabId)
+    ) {
+      tabBest = pickBetter(tabBest, entry);
       continue;
     }
-    pickBetter(entry);
+    if (runtimeTabId === null && tabId === null && isBrowserTarget) {
+      unscopedBest = pickBetter(unscopedBest, entry);
+    }
   }
 
+  const best = exactBest ?? tabBest ?? unscopedBest;
   return { snapshot: best, activeAgentCount: activeOwners.size };
 }
 
