@@ -35,6 +35,32 @@ const GOAT_PEN_RS_STATS =
 const CONVERSATION_CACHE =
   "goat-pen-rs conversation cache (P12-15): runs on the module's own serial queue, never the JS thread, main or Expo's shared queue";
 
+// Both OS bridges mirror the same synchronous UniFFI surface. Keep the reviewed
+// names explicit so an added export or a move to another queue fails the guard.
+const PEN_TRANSPORT_CALLS = {
+  penTransportAvailable: "Returns a constant without constructing a transport.",
+  penNewIdentity: "Generates one ephemeral key pair locally and encodes fixed-size keys. No storage or network operations.",
+  penOpenSocket: "Validates options, reserves one of 16 slots and starts the lazy worker runtime. DNS, TLS, Noise and WebSocket work run on the worker.",
+  penCancelOpen: "Checks the generation, removes the slot and signals cancellation without joining workers. Terminal event delivery holds no manager locks.",
+  penSendText: "Copies one frame up to 8 MiB and tries a bounded queue. A full queue fails immediately.",
+  penSendBinary: "Decodes one bounded PCM chunk and tries a bounded queue without waiting for a socket write.",
+  penOfferSchemaBinary: "Builds a fixed capability offer with a request id capped at 128 bytes and tries the outbound queue.",
+  penSendSchemaBinary: "Encodes a single bounded uncompressed control frame in memory and tries the outbound queue.",
+  penCloseSocket: "Reserves the terminal queue slot or cancels a pending open. Only the worker flushes and closes the socket.",
+  penSocketPath: "One lookup in the bounded slot table and a read of the winning path.",
+  penForgetRelayWinners: "Clears the in-memory relay winner list capped at 1024 nodes.",
+  penForgetNodeRelayWinner: "Removes one node from the bounded relay winner list.",
+  penForgetDirectAddrs: "Advances a node epoch and drops its in-memory hints without waiting for a refresh.",
+  penClearDirectAddrs: "Advances the global epoch and clears the 32-node cache and bounded refresh bookkeeping.",
+  penTransportStats: "Copies fixed-size counters and runtime state without initializing the manager.",
+};
+
+function reviewedPenTransport(platform: "android" | "ios"): Record<string, string> {
+  return Object.fromEntries(Object.entries(PEN_TRANSPORT_CALLS).map(([name, why]) => [
+    `goat-pen-rs/${platform} sync ${name}`, why,
+  ]));
+}
+
 /** "<module>/<platform> <thread> <name>" for every native entry point, with why it cannot stall that thread. */
 const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-agent-notifications/android sync configure": `${KNOWN_P2}: NotificationManager binder calls and SharedPreferences under AgentNotifications' monitor on the JS thread, on push registration only`,
@@ -101,6 +127,8 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-native-controls/ios sync getQuiesceMarksMs": "returns static [10000, 30000] quiesce mark constants, constant time",
   "goat-native-controls/ios async-own-queue getInstalledWidgetKinds": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
   "goat-native-controls/ios async-own-queue hasInstalledWidget": "queries WidgetCenter.shared.getCurrentConfigurations asynchronously on widgetPresenceQueue",
+  ...reviewedPenTransport("android"),
+  ...reviewedPenTransport("ios"),
   "goat-pen-rs/android sync offerClientWsZstd": Z1_OFFER,
   "goat-pen-rs/android sync decodeClientWsZstd": Z1_DECODE,
   "goat-pen-rs/android sync attachSocket": `${CLIENT_CORE_SOCKETS}: the first call builds the per-socket table (the Rust library loads here, never at launch); builds the socket's engine and starts its bridge worker`,

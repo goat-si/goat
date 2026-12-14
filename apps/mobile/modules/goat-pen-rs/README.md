@@ -114,6 +114,12 @@ apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh android    # NDK 27
 apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh check-host # any Apple silicon Mac: the iOS link steps on the host target
 ```
 
+Run `bash apps/mobile/modules/goat-pen-rs/scripts/check-apple-deps.sh` on any build host to check the
+locked FFI dependencies for the iOS device, simulator and Apple silicon Mac. The Apple WebSocket
+client uses system TLS and the FFI excludes the standalone QUIC feature. This keeps ring assembly
+out of the static library. Use the package-scoped build commands above because a workspace build
+can unify features with other clients. The dependency check complements the Mach-O check on the Mac.
+
 The Rust targets are owner installs (AGENTS.md section 9): `rustup target add --toolchain 1.95 aarch64-apple-ios
 aarch64-apple-ios-sim` on an iOS build Mac, `rustup target add --toolchain 1.95 aarch64-linux-android
 armv7-linux-androideabi i686-linux-android x86_64-linux-android` on the Android build machine.

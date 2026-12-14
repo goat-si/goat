@@ -125,6 +125,10 @@ const SETTINGS_SEARCH_TERMS = {
     "privacy",
     "terms",
     "open source licenses",
+    "experimental",
+    "transport",
+    "rust",
+    "pen",
   ],
 } satisfies Partial<
   Record<SettingsPageTarget | GoatSettingsPageTarget | "account", readonly string[]>

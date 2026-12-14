@@ -238,6 +238,10 @@ public class GoatPenModule: Module {
       self.networkPath.current()
     }.runOnQueue(self.ioQueue)
     // What LAN discovery knows of a node (Local Network permission, browse, resolution) for the Direct connection view.
+    Function("lanCandidates") { (nodeId: String) -> String in
+      self.lanDiscovery.start()
+      return self.lanDiscovery.candidates(for: nodeId)
+    }
     AsyncFunction("lanDiscoveryStatus") { (nodeId: String) -> [String: Any] in
       self.lanDiscovery.status(for: nodeId)
     }.runOnQueue(self.ioQueue)

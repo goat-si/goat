@@ -25,6 +25,7 @@ import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsStatusPill } from "./components/SettingsStatusPill";
+import { ExperimentalTransportSection } from "./ExperimentalTransportSection";
 
 const AndroidApkUpdateRow = lazy(async () => ({
   default: (await import("../updates")).AndroidApkUpdateRow,
@@ -44,6 +45,7 @@ export function SettingsAboutRouteScreen() {
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
         <AppSettingsSection />
+        <ExperimentalTransportSection />
       </ScrollView>
     </SettingsScreen>
   );

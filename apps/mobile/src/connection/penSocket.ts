@@ -12,6 +12,12 @@ import {
 } from "./mobile-socket-governor";
 import { dialPenRelays, loadPenRelays } from "./penRelays";
 import { penFailureOf, penPaths } from "./penPaths";
+import { resolveRustPenAdapter } from "./penTransportBridge";
+import {
+  freezePenTransportFallbackToGo,
+  markPenTransportRustActivated,
+  penTransportLaunch,
+} from "./penTransportSwitch";
 import { CLOSE_UNSUPPORTED_DATA, decodeSchemaBinary, looksLikeSchemaBinary } from "./schemaBinaryCodec";
 import type { SocketClientCoreSession } from "./client-core";
 import {
@@ -509,22 +515,48 @@ export class PenSocket implements Socket.WebSocketLike {
       }
       const noiseKey = await this.options.loadNoiseKey();
       if (this.readyState !== 0) return;
-      const Pen = await import("@goat/mobile-pen-native");
-      if (this.readyState !== 0) return;
-      this.native = Pen;
+      let useRust = false;
+      let Pen: typeof PenModule | undefined;
+      if (
+        this.options.purpose !== "pairing" &&
+        penTransportLaunch().effectiveBackend === "rust"
+      ) {
+        const rustAdapter = await resolveRustPenAdapter();
+        if (this.readyState !== 0) return;
+        if (rustAdapter !== null) {
+          Pen = rustAdapter as unknown as typeof PenModule;
+          useRust = true;
+        } else {
+          freezePenTransportFallbackToGo();
+        }
+      }
       const direct = [...(this.options.direct ?? [])];
-      const relays = dialPenRelays(await loadPenRelays(), this.options.relays, direct);
+      const compiled = await loadPenRelays();
+      const native = await import("@goat/mobile-pen-native");
       if (this.readyState !== 0) return;
+      Pen ??= native;
       if (this.options.preferDirect === true) {
         await forgetRelayWinnerWithin(Pen, this.options.nodeId, FORGET_NODE_RELAY_WINNER_WAIT_MS);
         if (this.readyState !== 0) return;
       }
+      // OS discovery is a live hint. Only Rust decides whether an empty route list
+      // has an authenticated, identity-bound cache entry from an earlier session.
+      const candidates = useRust ? [...native.lanCandidates(this.options.nodeId), ...direct] : direct;
+      let relays = dialPenRelays(compiled, this.options.relays, candidates, useRust);
+      if (useRust && !markPenTransportRustActivated(this.options.isForeground?.() ?? true)) {
+        freezePenTransportFallbackToGo();
+        useRust = false;
+        Pen = native;
+        relays = dialPenRelays(compiled, this.options.relays, direct);
+      }
+      const dialDirect = useRust ? candidates : direct;
+      this.native = Pen;
       this.opening = true;
       const socketId = await Pen.openSocket({
         nodeId: this.options.nodeId,
         noisePub: this.options.noisePub,
         relays,
-        ...(direct.length > 0 ? { direct } : {}),
+        ...(dialDirect.length > 0 ? { direct: dialDirect } : {}),
         noiseKey,
         service: "goat2",
         path: "/ws",

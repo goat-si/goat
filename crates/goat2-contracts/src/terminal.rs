@@ -73,12 +73,61 @@ pub enum TerminalWireStatus {
     Error,
 }
 
+/// Effective activity of a program inside a running terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalProgramKind {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalBlockedKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+/// Sanitized, bounded program metadata. Revisions are optional on older cores and native reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalProgramState {
+    pub state: TerminalProgramKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub blocked_kind: Option<TerminalBlockedKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub progress: Option<u8>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "u64", range(max = 9007199254740991u64))]
+    pub revision: Option<u64>,
+}
+
 /// `terminal_status`: the terminal's lifecycle, including while its output is still readable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalStatusEvent {
     pub terminal_id: String,
     pub status: TerminalWireStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub program_state: Option<TerminalProgramState>,
     pub live: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

@@ -1,0 +1,1643 @@
+//! Stage 4 Mobile Pen Client Transport FFI (`goat2-client-ffi`).
+//!
+//! Single-library invariant: this module joins `goat2-client-ffi` alongside `ClientCoreEngine` and
+//! `ConversationCache` so mobile builds link exactly one Rust library with zero async UniFFI
+//! exports. All network I/O runs on a lazy internal 2-thread Tokio runtime (`"goat-pen-rs"`).
+//!
+//! Invariants:
+//! - Every `#[uniffi::export]` function/method is strictly synchronous (`!swift.contains(" async ")`,
+//!   `!kotlin.contains("suspend fun")`).
+//! - Every FFI entrypoint and callback invocation is wrapped in `catch_unwind` and poison-safe locks.
+//! - Zero locks are ever held across any `PenSocketListener` callback.
+//! - Every accepted `open_socket` delivers `on_close` **at most once** (and guarantees terminal
+//!   delivery on pre-open failure, cancel, callback error/panic `1011`, task panic `1011`, or
+//!   `shutdown()`), retaining `Arc<dyn PenSocketListener>` until `on_close` completes.
+//! - Outbound frames are strictly bounded by BOTH `MAX_OUTBOUND_QUEUE_FRAMES` (64) and
+//!   `MAX_OUTBOUND_QUEUE_BYTES` (8 MiB aggregate).
+//! - Per-socket binary grants (`SchemaBinary` GSB1 and Stage 1 `client_ws.zstd/1`) are observed
+//!   synchronously in the reader loop before reading the next WebSocket frame; ungranted binary
+//!   frames fail closed with `1003`.
+
+use futures_util::StreamExt;
+use goat2_mobile_transport::pen::client::{
+    BoundedOutboundQueue, DEFAULT_WRITE_TIMEOUT, InboundBinaryOutcome, InboundBinaryProcessor,
+    MAX_WS_FRAME_BYTES, OutboundWsFrame, PassThroughBinaryProcessor, PenClientError,
+    PenDialOptions, SocketNegotiationState, WinningPathKind, dial_pen_session,
+    refresh_direct_addrs, send_inner_ws_message, splice_pen_stream,
+    upgrade_inner_websocket_with_cancel,
+};
+use goat2_mobile_transport::pen::identity::{
+    PenIdentity, decode_b64url, encode_b64url, node_id as derive_node_id,
+    x25519_public_from_private,
+};
+use goat2_mobile_transport::pen::noise::PqMode;
+use goat2_mobile_transport::pen::pathrace::{DirectAddrCache, RelayWinnerCache};
+use goat2_mobile_transport::pen::wire::{ChannelTag, close_code};
+use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::runtime::{Builder as RuntimeBuilder, Handle, Runtime};
+use tokio::sync::Notify;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+pub const DEFAULT_MAX_ACTIVE_SOCKETS: u32 = 16;
+pub const DEFAULT_MAX_PENDING_OPENS: u32 = 16;
+pub const MAX_CONFIG_SOCKETS: u32 = 256;
+pub const DEFAULT_OPEN_TIMEOUT_MS: u64 = 15_000;
+const MIN_OPEN_TIMEOUT_MS: u64 = 100;
+const MAX_OPEN_TIMEOUT_MS: u64 = 120_000;
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
+const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_millis(250);
+
+// ---- UniFFI Records, Enums, Errors, Listener ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PenChannel {
+    Release,
+    Dev,
+}
+
+impl From<PenChannel> for ChannelTag {
+    fn from(value: PenChannel) -> Self {
+        match value {
+            PenChannel::Release => ChannelTag::Release,
+            PenChannel::Dev => ChannelTag::Dev,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PenPqMode {
+    Prefer,
+    Require,
+    Off,
+}
+
+impl From<PenPqMode> for PqMode {
+    fn from(value: PenPqMode) -> Self {
+        match value {
+            PenPqMode::Prefer => PqMode::Prefer,
+            PenPqMode::Require => PqMode::Require,
+            PenPqMode::Off => PqMode::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PenPathKind {
+    Direct,
+    Relay,
+    Unknown,
+}
+
+impl From<WinningPathKind> for PenPathKind {
+    fn from(value: WinningPathKind) -> Self {
+        match value {
+            WinningPathKind::Direct => PenPathKind::Direct,
+            WinningPathKind::Relay => PenPathKind::Relay,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PenTransportConfig {
+    pub channel: PenChannel,
+    pub pq_mode: PenPqMode,
+    /// An optional tighter application limit. Pending and active sockets share a hard ceiling of 16.
+    pub enforce_socket_cap: bool,
+    pub max_active_sockets: u32,
+    pub max_pending_opens: u32,
+    /// Test-only escape hatch allowing `127.0.0.1` / `::1` direct candidates. Must be `false` in production.
+    pub allow_loopback_direct: bool,
+    /// When true (production default), enforces `channel`'s compiled relay allowlist and fallback list.
+    pub enforce_relay_allowlist: bool,
+}
+
+impl Default for PenTransportConfig {
+    fn default() -> Self {
+        Self {
+            channel: PenChannel::Release,
+            pq_mode: PenPqMode::Prefer,
+            enforce_socket_cap: true,
+            max_active_sockets: DEFAULT_MAX_ACTIVE_SOCKETS,
+            max_pending_opens: DEFAULT_MAX_PENDING_OPENS,
+            allow_loopback_direct: false,
+            enforce_relay_allowlist: true,
+        }
+    }
+}
+
+impl PenTransportConfig {
+    fn validate(&self) -> Result<(), PenTransportError> {
+        if !(1..=MAX_CONFIG_SOCKETS).contains(&self.max_active_sockets) {
+            return Err(PenTransportError::InvalidArgument {
+                reason: format!("max_active_sockets must be 1..={MAX_CONFIG_SOCKETS}"),
+            });
+        }
+        if !(1..=MAX_CONFIG_SOCKETS).contains(&self.max_pending_opens) {
+            return Err(PenTransportError::InvalidArgument {
+                reason: format!("max_pending_opens must be 1..={MAX_CONFIG_SOCKETS}"),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PenIdentityKeys {
+    pub node_id: String,
+    pub noise_pub_b64: String,
+    pub noise_key_b64: String,
+    pub sign_pub_b64: String,
+    pub sign_key_b64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PenOpenOptions {
+    pub socket_id: String,
+    pub generation: u64,
+    pub node_id: String,
+    pub remote_noise_pub_b64: String,
+    pub local_noise_key_b64: String,
+    pub local_sign_key_b64: String,
+    pub relays: Vec<String>,
+    pub fallback_relays: Vec<String>,
+    pub direct: Vec<String>,
+    pub service: String,
+    pub ws_path: String,
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PenCloseEvent {
+    pub socket_id: String,
+    pub generation: u64,
+    pub code: u16,
+    pub reason: String,
+    pub clean: bool,
+    /// Populated ONLY from an authenticated Noise Message 2 `Refusal` (e.g. `"unlisted"`,
+    /// `"unregistered"`). Never synthesized from unauthenticated WebSocket close reasons.
+    pub refusal_reason: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PenTransportStats {
+    pub active_sockets: u64,
+    pub pending_opens: u64,
+    pub total_opened: u64,
+    pub total_closed: u64,
+    pub total_text_frames_in: u64,
+    pub total_binary_frames_in: u64,
+    pub total_frames_out: u64,
+    pub listener_failures: u64,
+    pub panics_caught: u64,
+    pub runtime_started: bool,
+    pub shutdown: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum PenTransportError {
+    #[error("invalid argument: {reason}")]
+    InvalidArgument { reason: String },
+    #[error("socket already exists: {socket_id}")]
+    SocketAlreadyExists { socket_id: String },
+    #[error("socket not found: {socket_id}")]
+    SocketNotFound { socket_id: String },
+    #[error("socket cap exceeded: {reason}")]
+    CapExceeded { reason: String },
+    #[error("outbound queue full: {reason}")]
+    QueueFull { reason: String },
+    #[error("binary capability not negotiated: {reason}")]
+    NotNegotiated { reason: String },
+    #[error("transport manager state poisoned")]
+    Poisoned,
+    #[error("transport manager has shut down")]
+    ShutDown,
+    #[error("internal transport error: {reason}")]
+    Internal { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum PenListenerError {
+    #[error("pen listener failed: {reason}")]
+    Failed { reason: String },
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for PenListenerError {
+    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed {
+            reason: error.reason,
+        }
+    }
+}
+
+/// Foreign listener implemented by Swift (`GoatPenTransportBridge.swift`) and Kotlin
+/// (`GoatPenTransportBridge.kt`).
+///
+/// Calls arrive from the internal `"goat-pen-rs"` Tokio runtime with ZERO manager locks held.
+/// Keep callbacks short and non-blocking (never block on main/JS thread). Any error or panic
+/// returned by `on_open`, `on_text_frame`, or `on_binary_frame` closes the socket with `1011` and
+/// delivers one terminal `on_close`.
+#[uniffi::export(foreign)]
+pub trait PenSocketListener: Send + Sync {
+    fn on_open(
+        &self,
+        socket_id: String,
+        generation: u64,
+        path: PenPathKind,
+    ) -> Result<(), PenListenerError>;
+
+    fn on_text_frame(
+        &self,
+        socket_id: String,
+        generation: u64,
+        text: String,
+    ) -> Result<(), PenListenerError>;
+
+    fn on_binary_frame(
+        &self,
+        socket_id: String,
+        generation: u64,
+        data: Vec<u8>,
+    ) -> Result<(), PenListenerError>;
+
+    fn on_close(&self, event: PenCloseEvent) -> Result<(), PenListenerError>;
+}
+
+// ---- Exported pure functions ----
+
+#[uniffi::export]
+pub fn default_pen_transport_config() -> PenTransportConfig {
+    PenTransportConfig::default()
+}
+
+#[uniffi::export]
+pub fn pen_new_identity() -> Result<PenIdentityKeys, PenTransportError> {
+    guard_ffi(None, || {
+        let id = PenIdentity::generate().map_err(|e| PenTransportError::Internal {
+            reason: e.to_string(),
+        })?;
+        Ok(PenIdentityKeys {
+            node_id: id.node_id(),
+            noise_pub_b64: encode_b64url(id.noise_pub()),
+            noise_key_b64: encode_b64url(id.noise_priv()),
+            sign_pub_b64: encode_b64url(id.sign_pub()),
+            sign_key_b64: encode_b64url(id.sign_seed()),
+        })
+    })
+}
+
+#[uniffi::export]
+pub fn pen_noise_pub_from_key(noise_key_b64: String) -> Result<String, PenTransportError> {
+    guard_ffi(None, || {
+        let raw =
+            decode_b64url(&noise_key_b64).map_err(|e| PenTransportError::InvalidArgument {
+                reason: format!("invalid noise_key_b64: {e}"),
+            })?;
+        let key: [u8; 32] = raw
+            .try_into()
+            .map_err(|_| PenTransportError::InvalidArgument {
+                reason: "noise_key_b64 must decode to 32 bytes".into(),
+            })?;
+        let pub_key = x25519_public_from_private(&key);
+        Ok(encode_b64url(&pub_key))
+    })
+}
+
+#[uniffi::export]
+pub fn pen_sign_pub_from_key(sign_key_b64: String) -> Result<String, PenTransportError> {
+    guard_ffi(None, || {
+        let raw = decode_b64url(&sign_key_b64).map_err(|e| PenTransportError::InvalidArgument {
+            reason: format!("invalid sign_key_b64: {e}"),
+        })?;
+        let seed: [u8; 32] = raw
+            .try_into()
+            .map_err(|_| PenTransportError::InvalidArgument {
+                reason: "sign_key_b64 must decode to 32 bytes".into(),
+            })?;
+        let id = PenIdentity::from_seeds(seed, [1u8; 32]).map_err(|e| {
+            PenTransportError::InvalidArgument {
+                reason: format!("invalid sign_key_b64: {e}"),
+            }
+        })?;
+        Ok(encode_b64url(id.sign_pub()))
+    })
+}
+
+#[uniffi::export]
+pub fn pen_node_id_from_sign_pub(sign_pub_b64: String) -> Result<String, PenTransportError> {
+    guard_ffi(None, || {
+        let raw = decode_b64url(&sign_pub_b64).map_err(|e| PenTransportError::InvalidArgument {
+            reason: format!("invalid sign_pub_b64: {e}"),
+        })?;
+        let pub_key: [u8; 32] = raw
+            .try_into()
+            .map_err(|_| PenTransportError::InvalidArgument {
+                reason: "sign_pub_b64 must decode to 32 bytes".into(),
+            })?;
+        Ok(derive_node_id(&pub_key))
+    })
+}
+
+// ---- Manager internals ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlotPhase {
+    Pending,
+    Active,
+    Closed,
+}
+
+#[derive(Default)]
+struct CallbackOrderGate {
+    open_in_progress: bool,
+    deferred_close: Option<PenCloseEvent>,
+}
+
+struct SocketSlot {
+    socket_id: String,
+    generation: u64,
+    is_speech: bool,
+    listener: Arc<dyn PenSocketListener>,
+    phase: Mutex<SlotPhase>,
+    path_kind: Mutex<PenPathKind>,
+    callback_gate: Mutex<CallbackOrderGate>,
+    closed: AtomicBool,
+    cancel: Arc<Notify>,
+    canceled_flag: Arc<AtomicBool>,
+    outbound: Arc<BoundedOutboundQueue>,
+    negotiation: Arc<Mutex<SocketNegotiationState>>,
+}
+
+struct ManagerState {
+    slots: HashMap<String, Arc<SocketSlot>>,
+    pending_opens: u64,
+    active_sockets: u64,
+    total_opened: u64,
+    total_closed: u64,
+    shutdown: bool,
+    runtime: Option<Runtime>,
+}
+
+struct ManagerInner {
+    config: PenTransportConfig,
+    state: Mutex<ManagerState>,
+    winners: RelayWinnerCache,
+    direct_cache: Arc<DirectAddrCache>,
+    binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
+    total_text_frames_in: AtomicU64,
+    total_binary_frames_in: AtomicU64,
+    total_frames_out: AtomicU64,
+    listener_failures: AtomicU64,
+    panics_caught: AtomicU64,
+}
+
+impl ManagerInner {
+    // Only terminal cleanup may recover the guard to drain listeners and the runtime.
+    fn checked_state(&self) -> Result<std::sync::MutexGuard<'_, ManagerState>, PenTransportError> {
+        self.state.lock().map_err(|_| PenTransportError::Poisoned)
+    }
+
+    fn ensure_runtime_handle(&self) -> Result<Handle, PenTransportError> {
+        let mut guard = self.checked_state()?;
+        if guard.shutdown {
+            return Err(PenTransportError::ShutDown);
+        }
+        if let Some(ref rt) = guard.runtime {
+            return Ok(rt.handle().clone());
+        }
+        let rt = RuntimeBuilder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("goat-pen-rs")
+            .enable_all()
+            .build()
+            .map_err(|e| PenTransportError::Internal {
+                reason: format!("failed to build tokio runtime: {e}"),
+            })?;
+        let handle = rt.handle().clone();
+        guard.runtime = Some(rt);
+        Ok(handle)
+    }
+
+    fn record_listener_failure(&self, panicked: bool) {
+        self.listener_failures.fetch_add(1, Ordering::Relaxed);
+        if panicked {
+            self.panics_caught.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Sync-only UniFFI manager for mobile Rust Pen sockets.
+#[derive(uniffi::Object)]
+pub struct PenTransportManager {
+    inner: Arc<ManagerInner>,
+}
+
+impl PenTransportManager {
+    /// Rust-only constructor allowing a custom `InboundBinaryProcessor` (e.g. bridging Stage 1's
+    /// `goat2_client_ffi::zstd_bridge::decode_z1` once merged, or test processors).
+    pub fn with_binary_processor(
+        config: PenTransportConfig,
+        processor: Arc<dyn InboundBinaryProcessor>,
+    ) -> Result<Arc<Self>, PenTransportError> {
+        config.validate()?;
+        Ok(Arc::new(Self {
+            inner: Arc::new(ManagerInner {
+                config,
+                state: Mutex::new(ManagerState {
+                    slots: HashMap::new(),
+                    pending_opens: 0,
+                    active_sockets: 0,
+                    total_opened: 0,
+                    total_closed: 0,
+                    shutdown: false,
+                    runtime: None,
+                }),
+                winners: RelayWinnerCache::new(),
+                direct_cache: Arc::new(DirectAddrCache::new()),
+                binary_processor: Some(processor),
+                total_text_frames_in: AtomicU64::new(0),
+                total_binary_frames_in: AtomicU64::new(0),
+                total_frames_out: AtomicU64::new(0),
+                listener_failures: AtomicU64::new(0),
+                panics_caught: AtomicU64::new(0),
+            }),
+        }))
+    }
+
+    /// Rust-only helper to negotiate `client_ws.zstd/1` (plus optional SchemaBinary) on an open
+    /// socket ONLY when an `InboundBinaryProcessor` with `supports_zstd() == true` is installed.
+    pub fn offer_zstd_for_socket(
+        &self,
+        socket_id: &str,
+        req_id: String,
+        include_schema_binary: bool,
+    ) -> Result<(), PenTransportError> {
+        let supports = self
+            .inner
+            .binary_processor
+            .as_ref()
+            .is_some_and(|p| p.supports_zstd());
+        if !supports {
+            return Err(PenTransportError::NotNegotiated {
+                reason: "zstd binary processor is not installed".into(),
+            });
+        }
+        let slot = self.lookup_active_slot(socket_id)?;
+        let frame = {
+            let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+            neg.record_zstd_offer(req_id, include_schema_binary)
+                .map_err(|e| PenTransportError::InvalidArgument {
+                    reason: e.to_string(),
+                })?
+        };
+        slot.outbound
+            .try_push(OutboundWsFrame::Text(frame))
+            .map_err(|e| PenTransportError::QueueFull {
+                reason: e.to_string(),
+            })?;
+        self.inner.total_frames_out.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn lookup_active_slot(&self, socket_id: &str) -> Result<Arc<SocketSlot>, PenTransportError> {
+        let guard = self.inner.checked_state()?;
+        if guard.shutdown {
+            return Err(PenTransportError::ShutDown);
+        }
+        let slot = guard.slots.get(socket_id).cloned().ok_or_else(|| {
+            PenTransportError::SocketNotFound {
+                socket_id: socket_id.to_owned(),
+            }
+        })?;
+        drop(guard);
+        let phase = *slot.phase.lock().unwrap_or_else(|e| e.into_inner());
+        if phase != SlotPhase::Active {
+            return Err(PenTransportError::SocketNotFound {
+                socket_id: socket_id.to_owned(),
+            });
+        }
+        Ok(slot)
+    }
+}
+
+#[uniffi::export]
+impl PenTransportManager {
+    #[uniffi::constructor]
+    pub fn new(config: PenTransportConfig) -> Result<Arc<Self>, PenTransportError> {
+        guard_ffi(None, || {
+            config.validate()?;
+            Ok(Arc::new(Self {
+                inner: Arc::new(ManagerInner {
+                    config,
+                    state: Mutex::new(ManagerState {
+                        slots: HashMap::new(),
+                        pending_opens: 0,
+                        active_sockets: 0,
+                        total_opened: 0,
+                        total_closed: 0,
+                        shutdown: false,
+                        runtime: None,
+                    }),
+                    winners: RelayWinnerCache::new(),
+                    direct_cache: Arc::new(DirectAddrCache::new()),
+                    binary_processor: None,
+                    total_text_frames_in: AtomicU64::new(0),
+                    total_binary_frames_in: AtomicU64::new(0),
+                    total_frames_out: AtomicU64::new(0),
+                    listener_failures: AtomicU64::new(0),
+                    panics_caught: AtomicU64::new(0),
+                }),
+            }))
+        })
+    }
+
+    /// Synchronously validates options, reserves a pending slot, lazily boots the internal Tokio
+    /// runtime, and spawns the Pen dial + inner WebSocket task.
+    pub fn open_socket(
+        &self,
+        options: PenOpenOptions,
+        listener: Arc<dyn PenSocketListener>,
+    ) -> Result<(), PenTransportError> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let epoch = self.inner.direct_cache.current_epoch(&options.node_id);
+            let (dial_opts, identity) =
+                parse_open_options(&options, &self.inner.config, &self.inner.direct_cache)?;
+            let handle = self.inner.ensure_runtime_handle()?;
+
+            let is_speech = options.ws_path.starts_with("/ws/speech/");
+            let slot = Arc::new(SocketSlot {
+                socket_id: options.socket_id.clone(),
+                generation: options.generation,
+                is_speech,
+                listener,
+                phase: Mutex::new(SlotPhase::Pending),
+                path_kind: Mutex::new(PenPathKind::Unknown),
+                callback_gate: Mutex::new(CallbackOrderGate::default()),
+                closed: AtomicBool::new(false),
+                cancel: Arc::new(Notify::new()),
+                canceled_flag: Arc::new(AtomicBool::new(false)),
+                outbound: Arc::new(BoundedOutboundQueue::new()),
+                negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+            });
+
+            {
+                let mut guard = self.inner.checked_state()?;
+                if guard.shutdown {
+                    return Err(PenTransportError::ShutDown);
+                }
+                if guard.slots.contains_key(&options.socket_id) {
+                    return Err(PenTransportError::SocketAlreadyExists {
+                        socket_id: options.socket_id,
+                    });
+                }
+                if guard.slots.len() >= 16 {
+                    return Err(PenTransportError::CapExceeded {
+                        reason: "total socket limit reached".into(),
+                    });
+                }
+                if guard.pending_opens >= self.inner.config.max_pending_opens as u64 {
+                    return Err(PenTransportError::CapExceeded {
+                        reason: format!(
+                            "pending opens cap ({}) reached",
+                            self.inner.config.max_pending_opens
+                        ),
+                    });
+                }
+                if self.inner.config.enforce_socket_cap
+                    && (guard.active_sockets + guard.pending_opens)
+                        >= self.inner.config.max_active_sockets as u64
+                {
+                    return Err(PenTransportError::CapExceeded {
+                        reason: format!(
+                            "active socket cap ({}) reached",
+                            self.inner.config.max_active_sockets
+                        ),
+                    });
+                }
+                guard
+                    .slots
+                    .insert(options.socket_id.clone(), Arc::clone(&slot));
+                guard.pending_opens += 1;
+            }
+
+            let inner = Arc::clone(&self.inner);
+            let slot_for_worker = Arc::clone(&slot);
+            let inner_for_sup = Arc::clone(&self.inner);
+            let slot_for_sup = Arc::clone(&slot);
+
+            let worker_handle = handle.spawn(async move {
+                run_socket_lifecycle(inner, slot_for_worker, dial_opts, identity, epoch).await;
+            });
+
+            // Supervise the worker task so any unexpected panic still settles `on_close(1011)` and
+            // decrements counters instead of leaking a pending/active socket forever.
+            handle.spawn(async move {
+                if let Err(join_err) = worker_handle.await
+                    && join_err.is_panic()
+                {
+                    inner_for_sup.panics_caught.fetch_add(1, Ordering::Relaxed);
+                    finish_socket_once(
+                        &inner_for_sup,
+                        &slot_for_sup,
+                        1011,
+                        "internal transport panic".into(),
+                        false,
+                        None,
+                        Some("internal transport task panicked".into()),
+                    );
+                }
+            });
+
+            Ok(())
+        })
+    }
+
+    /// Cancels an in-flight `open_socket` (or active socket) matching `(socket_id, generation)`.
+    /// When `generation == 0`, matches whichever slot currently occupies `socket_id`.
+    pub fn cancel_open(
+        &self,
+        socket_id: String,
+        generation: u64,
+    ) -> Result<bool, PenTransportError> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let slot = {
+                let guard = self.inner.checked_state()?;
+                guard.slots.get(&socket_id).cloned()
+            };
+            let Some(slot) = slot else {
+                return Ok(false);
+            };
+            if generation != 0 && slot.generation != generation {
+                return Ok(false);
+            }
+            finish_socket_once(
+                &self.inner,
+                &slot,
+                close_code::NORMAL,
+                "canceled".into(),
+                true,
+                None,
+                None,
+            );
+            Ok(true)
+        })
+    }
+
+    /// Enqueues a UTF-8 text frame onto an open socket's bounded FIFO queue (64 frames / 8 MiB).
+    pub fn send_text(&self, socket_id: String, text: String) -> Result<(), PenTransportError> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            if text.len() > MAX_WS_FRAME_BYTES {
+                return Err(PenTransportError::InvalidArgument {
+                    reason: format!("text frame exceeds {MAX_WS_FRAME_BYTES} bytes"),
+                });
+            }
+            let slot = self.lookup_active_slot(&socket_id)?;
+            slot.outbound
+                .try_push(OutboundWsFrame::Text(text))
+                .map_err(|e| PenTransportError::QueueFull {
+                    reason: e.to_string(),
+                })?;
+            self.inner.total_frames_out.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+
+    /// Enqueues a PCM16 chunk on a speech socket. Machine traffic uses negotiated SchemaBinary.
+    pub fn send_binary(&self, socket_id: String, data: Vec<u8>) -> Result<(), PenTransportError> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            // Match GoatPen SendSpeech. Machine frames must use the negotiated schema path.
+            const MAX_PCM_BYTES: usize = 16 * 1024;
+            let slot = self.lookup_active_slot(&socket_id)?;
+            if !slot.is_speech
+                || data.is_empty()
+                || data.len() > MAX_PCM_BYTES
+                || !data.len().is_multiple_of(2)
+            {
+                return Err(PenTransportError::InvalidArgument {
+                    reason: "invalid PCM16 speech frame".into(),
+                });
+            }
+            slot.outbound
+                .try_push(OutboundWsFrame::Binary(data))
+                .map_err(|e| PenTransportError::QueueFull {
+                    reason: e.to_string(),
+                })?;
+            self.inner.total_frames_out.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+
+    /// Offers SchemaBinary (`codec.schema_binary/1` + `flow.credit_window/1`) on an open socket
+    /// and queues the `transport_negotiate` JSON frame.
+    pub fn offer_schema_binary(
+        &self,
+        socket_id: String,
+        req_id: String,
+    ) -> Result<(), PenTransportError> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let slot = self.lookup_active_slot(&socket_id)?;
+            let frame = {
+                let mut neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                neg.record_schema_binary_offer(req_id).map_err(|e| {
+                    PenTransportError::InvalidArgument {
+                        reason: e.to_string(),
+                    }
+                })?
+            };
+            slot.outbound
+                .try_push(OutboundWsFrame::Text(frame))
+                .map_err(|e| PenTransportError::QueueFull {
+                    reason: e.to_string(),
+                })?;
+            self.inner.total_frames_out.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+
+    /// Encodes `text` as a SchemaBinary S0 Control frame (GSB1) after SchemaBinary was granted
+    /// on `socket_id`, and queues it on the bounded outbound FIFO.
+    pub fn send_schema_binary(
+        &self,
+        socket_id: String,
+        text: String,
+    ) -> Result<(), PenTransportError> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let slot = self.lookup_active_slot(&socket_id)?;
+            let encoded = {
+                let neg = slot.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                neg.encode_schema_binary_control(text).map_err(|e| {
+                    PenTransportError::NotNegotiated {
+                        reason: e.to_string(),
+                    }
+                })?
+            };
+            slot.outbound
+                .try_push(OutboundWsFrame::Binary(encoded))
+                .map_err(|e| PenTransportError::QueueFull {
+                    reason: e.to_string(),
+                })?;
+            self.inner.total_frames_out.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+
+    /// Initiates a clean close of `socket_id` with `(code, reason)`.
+    pub fn close_socket(
+        &self,
+        socket_id: String,
+        code: u16,
+        reason: String,
+    ) -> Result<bool, PenTransportError> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let slot = {
+                let guard = self.inner.checked_state()?;
+                guard.slots.get(&socket_id).cloned()
+            };
+            let Some(slot) = slot else {
+                return Ok(false);
+            };
+            let close_code_val = if code == 0 { close_code::NORMAL } else { code };
+            let phase = *slot.phase.lock().unwrap_or_else(|e| e.into_inner());
+            if phase == SlotPhase::Pending {
+                finish_socket_once(
+                    &self.inner,
+                    &slot,
+                    close_code_val,
+                    reason,
+                    close_code_val == close_code::NORMAL,
+                    None,
+                    None,
+                );
+                return Ok(true);
+            }
+            // Active socket: best-effort enqueue Close frame; if queue full, force-close immediately.
+            let push_res = slot.outbound.try_push(OutboundWsFrame::Close {
+                code: close_code_val,
+                reason: reason.clone(),
+            });
+            if push_res.is_err() {
+                finish_socket_once(
+                    &self.inner,
+                    &slot,
+                    close_code_val,
+                    reason,
+                    close_code_val == close_code::NORMAL,
+                    None,
+                    None,
+                );
+            }
+            Ok(true)
+        })
+    }
+
+    /// Returns the winning path (`Direct` / `Relay` / `Unknown`) for `socket_id`.
+    pub fn socket_path(&self, socket_id: String) -> PenPathKind {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let slot = {
+                let guard = self.inner.checked_state()?;
+                guard.slots.get(&socket_id).cloned()
+            };
+            Ok(slot
+                .map(|s| *s.path_kind.lock().unwrap_or_else(|e| e.into_inner()))
+                .unwrap_or(PenPathKind::Unknown))
+        })
+        .unwrap_or(PenPathKind::Unknown)
+    }
+
+    pub fn forget_relay_winners(&self) {
+        let _ = guard_ffi(Some(&self.inner.panics_caught), || {
+            self.inner.winners.forget_all();
+            Ok(())
+        });
+    }
+
+    pub fn forget_node_relay_winner(&self, node_id: String) {
+        let _ = guard_ffi(Some(&self.inner.panics_caught), || {
+            self.inner.winners.forget_node(&node_id);
+            Ok(())
+        });
+    }
+
+    pub fn forget_direct_addrs(&self, node_id: String) {
+        let _ = guard_ffi(Some(&self.inner.panics_caught), || {
+            self.inner.direct_cache.forget_node(&node_id);
+            Ok(())
+        });
+    }
+
+    pub fn clear_direct_addrs(&self) {
+        let _ = guard_ffi(Some(&self.inner.panics_caught), || {
+            self.inner.direct_cache.clear_all();
+            Ok(())
+        });
+    }
+
+    pub fn stats(&self) -> PenTransportStats {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let guard = self.inner.checked_state()?;
+            Ok(PenTransportStats {
+                active_sockets: guard.active_sockets,
+                pending_opens: guard.pending_opens,
+                total_opened: guard.total_opened,
+                total_closed: guard.total_closed,
+                total_text_frames_in: self.inner.total_text_frames_in.load(Ordering::Relaxed),
+                total_binary_frames_in: self.inner.total_binary_frames_in.load(Ordering::Relaxed),
+                total_frames_out: self.inner.total_frames_out.load(Ordering::Relaxed),
+                listener_failures: self.inner.listener_failures.load(Ordering::Relaxed),
+                panics_caught: self.inner.panics_caught.load(Ordering::Relaxed),
+                runtime_started: guard.runtime.is_some(),
+                shutdown: guard.shutdown,
+            })
+        })
+        .unwrap_or(PenTransportStats {
+            active_sockets: 0,
+            pending_opens: 0,
+            total_opened: 0,
+            total_closed: 0,
+            total_text_frames_in: 0,
+            total_binary_frames_in: 0,
+            total_frames_out: 0,
+            listener_failures: 0,
+            panics_caught: 1,
+            runtime_started: false,
+            shutdown: true,
+        })
+    }
+
+    /// Idempotent teardown: delivers `on_close(1001)` to every live/pending socket outside all
+    /// locks and shuts down the internal Tokio runtime with a bounded 500ms timeout (offloading
+    /// off Tokio worker threads if called reentrantly from a listener callback).
+    pub fn shutdown(&self) {
+        let _ = guard_ffi(Some(&self.inner.panics_caught), || {
+            let (drained_slots, runtime) = {
+                let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.shutdown = true;
+                let slots: Vec<Arc<SocketSlot>> = guard.slots.values().cloned().collect();
+                let rt = guard.runtime.take();
+                (slots, rt)
+            };
+
+            for slot in drained_slots {
+                finish_socket_once(
+                    &self.inner,
+                    &slot,
+                    1001,
+                    "transport shutdown".into(),
+                    false,
+                    None,
+                    None,
+                );
+            }
+
+            if let Some(rt) = runtime {
+                shutdown_runtime_safely(rt);
+            }
+            Ok(())
+        });
+    }
+}
+
+impl Drop for PenTransportManager {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn shutdown_runtime_safely(rt: Runtime) {
+    if Handle::try_current().is_ok() {
+        // Never call `Runtime::shutdown_timeout` from inside a Tokio worker thread (Tokio panics).
+        let _ = std::thread::Builder::new()
+            .name("goat-pen-rs-drop".into())
+            .spawn(move || {
+                rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+            });
+    } else {
+        rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    }
+}
+
+fn guard_ffi<T, F>(panics: Option<&AtomicU64>, f: F) -> Result<T, PenTransportError>
+where
+    F: FnOnce() -> Result<T, PenTransportError>,
+{
+    match std::panic::catch_unwind(AssertUnwindSafe(f)) {
+        Ok(res) => res,
+        Err(_) => {
+            if let Some(counter) = panics {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            Err(PenTransportError::Internal {
+                reason: "panic caught at FFI boundary".into(),
+            })
+        }
+    }
+}
+
+fn parse_open_options(
+    options: &PenOpenOptions,
+    config: &PenTransportConfig,
+    direct_cache: &DirectAddrCache,
+) -> Result<(PenDialOptions, PenIdentity), PenTransportError> {
+    if options.socket_id.is_empty() || options.socket_id.len() > 128 {
+        return Err(PenTransportError::InvalidArgument {
+            reason: "socket_id must be 1..=128 bytes".into(),
+        });
+    }
+    if options.node_id.is_empty() || options.node_id.len() > 128 {
+        return Err(PenTransportError::InvalidArgument {
+            reason: "node_id must be 1..=128 bytes".into(),
+        });
+    }
+    if !options.ws_path.starts_with('/') || options.ws_path.starts_with("//") {
+        return Err(PenTransportError::InvalidArgument {
+            reason: "ws_path must start with single '/'".into(),
+        });
+    }
+    let remote_pub_vec = decode_b64url(&options.remote_noise_pub_b64).map_err(|e| {
+        PenTransportError::InvalidArgument {
+            reason: format!("invalid remote_noise_pub_b64: {e}"),
+        }
+    })?;
+    let remote_noise_pub: [u8; 32] =
+        remote_pub_vec
+            .try_into()
+            .map_err(|_| PenTransportError::InvalidArgument {
+                reason: "remote_noise_pub_b64 must decode to 32 bytes".into(),
+            })?;
+    if options.relays.is_empty()
+        && options.direct.is_empty()
+        && direct_cache
+            .hints(&options.node_id, remote_noise_pub)
+            .0
+            .is_empty()
+    {
+        return Err(PenTransportError::InvalidArgument {
+            reason: "at least one relay or direct address is required".into(),
+        });
+    }
+
+    let local_noise_vec = decode_b64url(&options.local_noise_key_b64).map_err(|e| {
+        PenTransportError::InvalidArgument {
+            reason: format!("invalid local_noise_key_b64: {e}"),
+        }
+    })?;
+    let local_noise_priv: [u8; 32] =
+        local_noise_vec
+            .try_into()
+            .map_err(|_| PenTransportError::InvalidArgument {
+                reason: "local_noise_key_b64 must decode to 32 bytes".into(),
+            })?;
+
+    let identity = if options.local_sign_key_b64.is_empty() {
+        PenIdentity::from_phone_noise_key(local_noise_priv).map_err(|e| {
+            PenTransportError::InvalidArgument {
+                reason: format!("invalid local noise key: {e}"),
+            }
+        })?
+    } else {
+        let local_sign_vec = decode_b64url(&options.local_sign_key_b64).map_err(|e| {
+            PenTransportError::InvalidArgument {
+                reason: format!("invalid local_sign_key_b64: {e}"),
+            }
+        })?;
+        let local_sign_seed: [u8; 32] =
+            local_sign_vec
+                .try_into()
+                .map_err(|_| PenTransportError::InvalidArgument {
+                    reason: "local_sign_key_b64 must decode to 32 bytes".into(),
+                })?;
+
+        PenIdentity::from_seeds(local_sign_seed, local_noise_priv).map_err(|e| {
+            PenTransportError::InvalidArgument {
+                reason: format!("invalid local identity keys: {e}"),
+            }
+        })?
+    };
+
+    let timeout_ms = if options.timeout_ms == 0 {
+        DEFAULT_OPEN_TIMEOUT_MS
+    } else {
+        options
+            .timeout_ms
+            .clamp(MIN_OPEN_TIMEOUT_MS, MAX_OPEN_TIMEOUT_MS)
+    };
+
+    let dial_opts = PenDialOptions {
+        channel: config.channel.into(),
+        node_id: options.node_id.clone(),
+        remote_noise_pub,
+        relays: options.relays.clone(),
+        direct: options.direct.clone(),
+        service: options.service.clone(),
+        ws_path: options.ws_path.clone(),
+        pq_mode: config.pq_mode.into(),
+        offer_rekey: true,
+        ask_refusal: true,
+        timeout: Duration::from_millis(timeout_ms),
+        allow_loopback_direct: config.allow_loopback_direct,
+        enforce_relay_allowlist: config.enforce_relay_allowlist,
+        fallback_relays: options.fallback_relays.clone(),
+    };
+    Ok((dial_opts, identity))
+}
+
+fn invoke_listener_fallible<F>(inner: &ManagerInner, f: F) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), PenListenerError>,
+{
+    match std::panic::catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => {
+            inner.record_listener_failure(false);
+            Err(e.to_string())
+        }
+        Err(_) => {
+            inner.record_listener_failure(true);
+            Err("listener callback panicked".into())
+        }
+    }
+}
+
+// discipline-allow: suppression-reason terminal close carries wire code, reason, clean flag, refusal, and error
+#[allow(clippy::too_many_arguments)]
+fn finish_socket_once(
+    inner: &Arc<ManagerInner>,
+    slot: &Arc<SocketSlot>,
+    code: u16,
+    reason: String,
+    clean: bool,
+    refusal_reason: Option<String>,
+    error: Option<String>,
+) {
+    if slot.closed.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    slot.canceled_flag.store(true, Ordering::Release);
+    slot.cancel.notify_waiters();
+    slot.outbound.close_now();
+
+    let prev_phase = {
+        let mut phase_guard = slot.phase.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = *phase_guard;
+        *phase_guard = SlotPhase::Closed;
+        prev
+    };
+
+    {
+        let mut guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = match guard.slots.get(&slot.socket_id) {
+            Some(existing) if Arc::ptr_eq(existing, slot) => {
+                guard.slots.remove(&slot.socket_id);
+                true
+            }
+            _ => false,
+        };
+        if removed {
+            match prev_phase {
+                SlotPhase::Pending => {
+                    guard.pending_opens = guard.pending_opens.saturating_sub(1);
+                }
+                SlotPhase::Active => {
+                    guard.active_sockets = guard.active_sockets.saturating_sub(1);
+                }
+                SlotPhase::Closed => {}
+            }
+            guard.total_closed += 1;
+        }
+    }
+
+    let event = PenCloseEvent {
+        socket_id: slot.socket_id.clone(),
+        generation: slot.generation,
+        code,
+        reason,
+        clean,
+        refusal_reason,
+        error,
+    };
+    // Serialize terminal `on_close` strictly after any in-progress `on_open` without ever holding
+    // a lock across a foreign callback.
+    {
+        let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.open_in_progress {
+            gate.deferred_close = Some(event);
+            return;
+        }
+    }
+    let _ = invoke_listener_fallible(inner, || slot.listener.on_close(event));
+}
+
+async fn run_socket_lifecycle(
+    inner: Arc<ManagerInner>,
+    slot: Arc<SocketSlot>,
+    dial_opts: PenDialOptions,
+    identity: PenIdentity,
+    epoch: (u64, u64),
+) {
+    let deadline_start = std::time::Instant::now();
+    let dial_res = dial_pen_session(
+        &dial_opts,
+        &identity,
+        &inner.winners,
+        Some(&inner.direct_cache),
+        &slot.cancel,
+        &slot.canceled_flag,
+    )
+    .await;
+
+    let (outer_link, session, winning_path) = match dial_res {
+        Ok(ok) => ok,
+        Err(err) => {
+            let (code, refusal_reason, reason) = map_client_error(&err);
+            if code == close_code::NOT_ADMITTED && refusal_reason.as_deref() != Some("unregistered")
+            {
+                inner.direct_cache.forget_node(&dial_opts.node_id);
+            }
+            finish_socket_once(
+                &inner,
+                &slot,
+                code,
+                reason.clone(),
+                false,
+                refusal_reason,
+                Some(reason),
+            );
+            return;
+        }
+    };
+
+    if slot.closed.load(Ordering::Acquire) {
+        return;
+    }
+
+    let (duplex, mut outer_close_rx) = splice_pen_stream(outer_link, session);
+    let upgrade_timeout = dial_opts
+        .timeout
+        .saturating_sub(deadline_start.elapsed())
+        .max(Duration::from_millis(250));
+    let ws = match upgrade_inner_websocket_with_cancel(
+        duplex,
+        &dial_opts.node_id,
+        &dial_opts.ws_path,
+        upgrade_timeout,
+        &slot.cancel,
+        &slot.canceled_flag,
+    )
+    .await
+    {
+        Ok(ws) => ws,
+        Err(err) => {
+            let (code, refusal_reason, reason) = map_client_error(&err);
+            finish_socket_once(
+                &inner,
+                &slot,
+                code,
+                reason.clone(),
+                false,
+                refusal_reason,
+                Some(reason),
+            );
+            return;
+        }
+    };
+
+    if slot.closed.load(Ordering::Acquire) {
+        return;
+    }
+
+    let cache = Arc::clone(&inner.direct_cache);
+    tokio::spawn(async move {
+        refresh_direct_addrs(&cache, epoch, &dial_opts, &identity, winning_path).await;
+    });
+    let path_kind: PenPathKind = winning_path.into();
+    *slot.path_kind.lock().unwrap_or_else(|e| e.into_inner()) = path_kind;
+
+    // Transition Pending -> Active and arm `open_in_progress` BEFORE releasing locks so a
+    // concurrent `cancel_open`/`shutdown` can NEVER deliver `on_close` before `on_open`.
+    {
+        let Ok(mut guard) = inner.checked_state() else {
+            finish_socket_once(
+                &inner,
+                &slot,
+                1011,
+                "transport state poisoned".into(),
+                false,
+                None,
+                None,
+            );
+            return;
+        };
+        if guard.shutdown || slot.closed.load(Ordering::Acquire) {
+            drop(guard);
+            finish_socket_once(
+                &inner,
+                &slot,
+                1001,
+                "transport shutdown".into(),
+                false,
+                None,
+                None,
+            );
+            return;
+        }
+        let mut phase_guard = slot.phase.lock().unwrap_or_else(|e| e.into_inner());
+        if *phase_guard != SlotPhase::Pending {
+            return;
+        }
+        let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.closed.load(Ordering::Acquire) {
+            return;
+        }
+        gate.open_in_progress = true;
+        *phase_guard = SlotPhase::Active;
+        guard.pending_opens = guard.pending_opens.saturating_sub(1);
+        guard.active_sockets += 1;
+        guard.total_opened += 1;
+    }
+
+    // Invoke `on_open` outside all locks.
+    let open_res = invoke_listener_fallible(&inner, || {
+        slot.listener
+            .on_open(slot.socket_id.clone(), slot.generation, path_kind)
+    });
+
+    // Clear `open_in_progress` and check if a concurrent `finish_socket_once` deferred `on_close`.
+    let deferred_close = {
+        let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.open_in_progress = false;
+        gate.deferred_close.take()
+    };
+    if let Some(close_ev) = deferred_close {
+        let (mut sink, _stream) = ws.split();
+        let _ = send_inner_ws_message(
+            &mut sink,
+            WsMessage::Close(Some(CloseFrame {
+                code: CloseCode::from(close_ev.code),
+                reason: close_ev.reason.clone().into(),
+            })),
+            CLOSE_FLUSH_TIMEOUT,
+        )
+        .await;
+        let _ = invoke_listener_fallible(&inner, || slot.listener.on_close(close_ev));
+        return;
+    }
+
+    if let Err(err_msg) = open_res {
+        let (mut sink, _stream) = ws.split();
+        let _ = send_inner_ws_message(
+            &mut sink,
+            WsMessage::Close(Some(CloseFrame {
+                code: CloseCode::Error,
+                reason: "listener failure".into(),
+            })),
+            CLOSE_FLUSH_TIMEOUT,
+        )
+        .await;
+        finish_socket_once(
+            &inner,
+            &slot,
+            1011,
+            "listener failure".into(),
+            false,
+            None,
+            Some(err_msg),
+        );
+        return;
+    }
+
+    let (mut ws_sink, mut ws_stream) = ws.split();
+    let outbound = Arc::clone(&slot.outbound);
+    let close_signal = Arc::new(Notify::new());
+    let close_signal_w = Arc::clone(&close_signal);
+
+    // Writer loop: drains BoundedOutboundQueue with DEFAULT_WRITE_TIMEOUT (15s).
+    let writer_task = async move {
+        loop {
+            let Some(frame) = outbound.pop().await else {
+                return (close_code::NORMAL, String::new(), true, None);
+            };
+            match frame {
+                OutboundWsFrame::Text(t) => {
+                    if let Err(e) = send_inner_ws_message(
+                        &mut ws_sink,
+                        WsMessage::Text(t.into()),
+                        DEFAULT_WRITE_TIMEOUT,
+                    )
+                    .await
+                    {
+                        close_signal_w.notify_waiters();
+                        return (
+                            close_code::ABNORMAL,
+                            e.to_string(),
+                            false,
+                            Some(e.to_string()),
+                        );
+                    }
+                }
+                OutboundWsFrame::Binary(b) => {
+                    if let Err(e) = send_inner_ws_message(
+                        &mut ws_sink,
+                        WsMessage::Binary(b.into()),
+                        DEFAULT_WRITE_TIMEOUT,
+                    )
+                    .await
+                    {
+                        close_signal_w.notify_waiters();
+                        return (
+                            close_code::ABNORMAL,
+                            e.to_string(),
+                            false,
+                            Some(e.to_string()),
+                        );
+                    }
+                }
+                OutboundWsFrame::Close { code, reason } => {
+                    let frame = CloseFrame {
+                        code: CloseCode::from(code),
+                        reason: reason.clone().into(),
+                    };
+                    let _ = send_inner_ws_message(
+                        &mut ws_sink,
+                        WsMessage::Close(Some(frame)),
+                        CLOSE_FLUSH_TIMEOUT,
+                    )
+                    .await;
+                    close_signal_w.notify_waiters();
+                    return (code, reason, code == close_code::NORMAL, None);
+                }
+            }
+        }
+    };
+
+    // Reader loop: observes per-socket binary grants synchronously before reading the next frame.
+    let inner_r = Arc::clone(&inner);
+    let slot_r = Arc::clone(&slot);
+    let reader_task = async move {
+        loop {
+            let next = tokio::select! {
+                msg = ws_stream.next() => msg,
+                _ = close_signal.notified() => return None,
+                _ = slot_r.cancel.notified() => return None,
+            };
+            let Some(item) = next else {
+                return Some((close_code::NORMAL, String::new(), true, None));
+            };
+            let msg = match item {
+                Ok(m) => m,
+                Err(e) => {
+                    return Some((
+                        close_code::ABNORMAL,
+                        e.to_string(),
+                        false,
+                        Some(e.to_string()),
+                    ));
+                }
+            };
+            match msg {
+                WsMessage::Text(text_utf8) => {
+                    let text = text_utf8.to_string();
+                    inner_r.total_text_frames_in.fetch_add(1, Ordering::Relaxed);
+                    // Apply any `transport_negotiated` grant synchronously BEFORE reading the next frame.
+                    {
+                        let mut neg = slot_r.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                        neg.observe_text_grant(&text);
+                    }
+                    if let Err(err_msg) = invoke_listener_fallible(&inner_r, || {
+                        slot_r.listener.on_text_frame(
+                            slot_r.socket_id.clone(),
+                            slot_r.generation,
+                            text,
+                        )
+                    }) {
+                        let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
+                            code: 1011,
+                            reason: "listener failure".into(),
+                        });
+                        return Some((1011, "listener failure".into(), false, Some(err_msg)));
+                    }
+                }
+                WsMessage::Binary(bin) => {
+                    let data = bin.to_vec();
+                    inner_r
+                        .total_binary_frames_in
+                        .fetch_add(1, Ordering::Relaxed);
+                    let default_proc = PassThroughBinaryProcessor;
+                    let proc_ref: &dyn InboundBinaryProcessor =
+                        inner_r.binary_processor.as_deref().unwrap_or(&default_proc);
+                    let (outcome, ack_frame) = {
+                        let mut neg = slot_r.negotiation.lock().unwrap_or_else(|e| e.into_inner());
+                        neg.decode_inbound_binary(
+                            &slot_r.socket_id,
+                            slot_r.is_speech,
+                            &data,
+                            proc_ref,
+                        )
+                    };
+                    if let Some(ack_bytes) = ack_frame
+                        && let Err(e) = slot_r.outbound.try_push(OutboundWsFrame::Binary(ack_bytes))
+                    {
+                        let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
+                            code: 1011,
+                            reason: "s2 ack queue full".into(),
+                        });
+                        return Some((
+                            1011,
+                            "s2 ack queue full".into(),
+                            false,
+                            Some(e.to_string()),
+                        ));
+                    }
+                    match outcome {
+                        InboundBinaryOutcome::DecodedText(text) => {
+                            if let Err(err_msg) = invoke_listener_fallible(&inner_r, || {
+                                slot_r.listener.on_text_frame(
+                                    slot_r.socket_id.clone(),
+                                    slot_r.generation,
+                                    text,
+                                )
+                            }) {
+                                let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
+                                    code: 1011,
+                                    reason: "listener failure".into(),
+                                });
+                                return Some((
+                                    1011,
+                                    "listener failure".into(),
+                                    false,
+                                    Some(err_msg),
+                                ));
+                            }
+                        }
+                        InboundBinaryOutcome::PassThroughBinary(bytes) => {
+                            if let Err(err_msg) = invoke_listener_fallible(&inner_r, || {
+                                slot_r.listener.on_binary_frame(
+                                    slot_r.socket_id.clone(),
+                                    slot_r.generation,
+                                    bytes,
+                                )
+                            }) {
+                                let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
+                                    code: 1011,
+                                    reason: "listener failure".into(),
+                                });
+                                return Some((
+                                    1011,
+                                    "listener failure".into(),
+                                    false,
+                                    Some(err_msg),
+                                ));
+                            }
+                        }
+                        InboundBinaryOutcome::Reject { close_code, reason } => {
+                            let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
+                                code: close_code,
+                                reason: reason.clone(),
+                            });
+                            return Some((close_code, reason.clone(), false, Some(reason)));
+                        }
+                    }
+                }
+                WsMessage::Close(frame) => {
+                    let (code, reason) = match frame {
+                        Some(f) => (u16::from(f.code), f.reason.to_string()),
+                        None => (close_code::NORMAL, String::new()),
+                    };
+                    let clean = code == close_code::NORMAL;
+                    return Some((code, reason, clean, None));
+                }
+                WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Frame(_) => {}
+            }
+        }
+    };
+
+    tokio::pin!(writer_task);
+    let (code, reason, clean, error) = tokio::select! {
+        r = reader_task => {
+            // Drain any terminal Close frame (e.g. 1003 or 1011) queued by reader_task so the
+            // peer receives the protocol/listener error close frame before the socket drops.
+            slot.outbound.close_now();
+            let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, &mut writer_task).await;
+            match r {
+                Some(res) => res,
+                None => (close_code::NORMAL, String::new(), true, None),
+            }
+        }
+        w = &mut writer_task => w,
+    };
+
+    // If outer link closed with a Pen-specific close code (e.g. 4400/4408) while inner WS saw
+    // EOF/1006, surface the outer close code cleanly.
+    let final_code = if code == close_code::ABNORMAL {
+        if let Ok(Some(outer_code)) = outer_close_rx.try_recv() {
+            outer_code
+        } else {
+            code
+        }
+    } else {
+        code
+    };
+
+    finish_socket_once(&inner, &slot, final_code, reason, clean, None, error);
+}
+
+fn map_client_error(err: &PenClientError) -> (u16, Option<String>, String) {
+    match err {
+        PenClientError::Refused {
+            code,
+            authenticated_reason,
+            ..
+        } => {
+            let msg = match authenticated_reason.as_deref() {
+                Some(r) => format!("refused ({code}): {r}"),
+                None => format!("refused ({code})"),
+            };
+            (*code, authenticated_reason.clone(), msg)
+        }
+        // Never forward untrusted relay close reason text into `reason`/`error`.
+        PenClientError::Closed { code, .. } => (*code, None, format!("closed ({code})")),
+        PenClientError::OverCap => (close_code::OVER_CAP, None, "over cap (4430)".into()),
+        PenClientError::Offline => (close_code::OFFLINE, None, "node offline (4404)".into()),
+        PenClientError::RelayAuth(_) => (
+            close_code::RELAY_AUTH,
+            None,
+            "relay auth refused (4403)".into(),
+        ),
+        PenClientError::Timeout => (close_code::TIMEOUT, None, "pen open timed out".into()),
+        PenClientError::Canceled => (close_code::NORMAL, None, "canceled".into()),
+        other => (
+            other.close_code().unwrap_or(close_code::ABNORMAL),
+            None,
+            other.to_string(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_transport_rejects_new_work_but_can_shutdown() {
+        let manager = PenTransportManager::new(PenTransportConfig::default()).expect("manager");
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            let _guard = manager.inner.state.lock().expect("manager lock");
+            panic!("poison the manager");
+        }));
+        assert!(matches!(
+            manager.inner.ensure_runtime_handle(),
+            Err(PenTransportError::Poisoned)
+        ));
+        assert!(matches!(
+            manager.send_text("missing".into(), "test".into()),
+            Err(PenTransportError::Poisoned)
+        ));
+        manager.shutdown();
+        assert!(manager.stats().shutdown);
+    }
+}

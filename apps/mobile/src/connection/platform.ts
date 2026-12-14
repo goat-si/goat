@@ -5,6 +5,8 @@ import { makeMobileCloudSession } from "./cloud-session";
 import { ClientCapabilities, PlatformConnectionSource } from "@goat2/client-runtime/platform";
 import { attachMobileClientCore } from "./client-core";
 import { PenSocket, resetPenSocketBackoffOnNetworkChange } from "./penSocket";
+import { resolveRustPenAdapter } from "./penTransportBridge";
+import { notifyPenTransportAppBackgrounded, notifyPenTransportAppForegrounded, penTransportLaunch } from "./penTransportSwitch";
 import {
   ConnectionBlockedError,
   ConnectionTransientError,
@@ -108,9 +110,8 @@ export function createMobilePenSocket(
     ...(target.direct !== undefined && target.direct.length > 0 ? { direct: [...target.direct] } : {}),
     ...(governor !== undefined ? { governor } : {}),
     ...(options.racing === true ? { racing: true } : {}),
-    ...(options.preferDirect === true
-      ? { preferDirect: true, isForeground: () => AppState.currentState === "active" }
-      : {}),
+    isForeground: () => AppState.currentState === "active",
+    ...(options.preferDirect === true ? { preferDirect: true } : {}),
     loadNoiseKey: () => loadNoiseKey(target.phoneKeyRef),
     environmentId: target.environmentId ?? target.nodeId,
     attachClientCore: attachMobileClientCore,
@@ -364,7 +365,17 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
               addNetworkPathListener: (listener) => Pen.addNetworkPathListener(listener),
               networkPathSummary: () => nativeCall(() => Pen.networkPathSummary(), null),
               localTailnet: () => nativeCall(() => Pen.localTailnet(), null),
-              forgetRelayWinners: () => nativeCall(() => Pen.forgetRelayWinners(), undefined),
+              forgetRelayWinners: async () => {
+                await nativeCall(() => Pen.forgetRelayWinners(), undefined);
+                if (penTransportLaunch().effectiveBackend === "rust") {
+                  await nativeCall(
+                    async () => {
+                      await (await resolveRustPenAdapter())?.forgetRelayWinners();
+                    },
+                    undefined,
+                  );
+                }
+              },
             },
             network: {
               current: () => Network.getNetworkStateAsync().then((state) => ({ type: String(state.type), isConnected: state.isConnected })),
@@ -457,6 +468,7 @@ const wakeupChanges = Stream.mergeAll(
                 mobileSocketGovernor.onAppStateChange(state === "active" ? "active" : "background");
               }
               if (state !== "active") {
+                notifyPenTransportAppBackgrounded();
                 stopWakeWatch();
                 flushGoat2CursorPersistenceSync();
               }
@@ -474,6 +486,7 @@ const wakeupChanges = Stream.mergeAll(
                 return;
               }
               if (state === "active") {
+                notifyPenTransportAppForegrounded();
                 const nowMs = Date.now();
                 notifyResumeListeners(nowMs);
                 syncActiveAccountRoomsNetworkState("foreground");

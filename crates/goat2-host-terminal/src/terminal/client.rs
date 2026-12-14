@@ -16,117 +16,11 @@ use tokio::task::AbortHandle;
 
 use super::frame;
 
-/// The protocol generation this client speaks.
-pub const PROTOCOL_GENERATION: u64 = 1;
+mod hello;
+pub use hello::{
+    Features, HcVersionStatus, PROTOCOL_GENERATION, evaluate_hc_version, parse_hello_version,
+};
 
-/// Result of comparing a running `herdr-core` (`hc`) daemon's `hello` `version` against
-/// [super::HC_PINNED_VERSION].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum HcVersionStatus {
-    /// Running `hc` matches the pinned version.
-    Matched { version: String },
-    /// Running `hc` differs from the pinned version; active PTY sessions are preserved and a
-    /// clean daemon restart is recommended once active sessions finish.
-    Stale { running: String, expected: String },
-    /// `hello` omitted or returned an empty `version` string.
-    Unknown { expected: String },
-}
-
-impl HcVersionStatus {
-    pub fn is_stale(&self) -> bool {
-        matches!(self, Self::Stale { .. })
-    }
-
-    /// The running `hc` is an older release than `expected` (numeric `major.minor.patch`, an
-    /// optional `v` prefix and pre-release or build suffix ignored). A newer, equal or unparsable
-    /// version is not older.
-    pub fn is_older(&self) -> bool {
-        match self {
-            Self::Stale { running, expected } => {
-                matches!((release_triple(running), release_triple(expected)), (Some(r), Some(e)) if r < e)
-            }
-            Self::Matched { .. } | Self::Unknown { .. } => false,
-        }
-    }
-
-    /// The running `hc` is this release or an older one (numeric, as [Self::is_older]); a newer
-    /// or unparsable version, or none, is not.
-    pub fn is_not_newer(&self) -> bool {
-        match self {
-            Self::Matched { .. } => true,
-            Self::Stale { running, expected } => {
-                matches!((release_triple(running), release_triple(expected)), (Some(r), Some(e)) if r <= e)
-            }
-            Self::Unknown { .. } => false,
-        }
-    }
-
-    pub fn running_version(&self) -> Option<&str> {
-        match self {
-            Self::Matched { version } => Some(version.as_str()),
-            Self::Stale { running, .. } => Some(running.as_str()),
-            Self::Unknown { .. } => None,
-        }
-    }
-
-    pub fn warning_message(&self) -> Option<String> {
-        match self {
-            Self::Matched { .. } => None,
-            Self::Stale { running, expected } => Some(format!(
-                "running herdr-core (hc) version {running} differs from pinned {expected}; active terminal sessions are preserved — restart hc once active sessions finish"
-            )),
-            Self::Unknown { expected } => Some(format!(
-                "running herdr-core (hc) did not report a version in hello (expected pinned {expected})"
-            )),
-        }
-    }
-}
-
-/// Extracts a trimmed, non-empty `version` string from a `hello` JSON-RPC result object.
-pub fn parse_hello_version(hello: &Value) -> Option<String> {
-    hello
-        .get("version")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-}
-
-fn normalize_semver_prefix(version: &str) -> &str {
-    match version.strip_prefix('v') {
-        Some(rest) if rest.as_bytes().first().is_some_and(u8::is_ascii_digit) => rest,
-        _ => version,
-    }
-}
-
-/// `0.1.22`, `v0.1.22` or `0.1.22-rc.1+abc` as `(0, 1, 22)`; None when it is not three numbers.
-fn release_triple(version: &str) -> Option<(u64, u64, u64)> {
-    let core = normalize_semver_prefix(version.trim());
-    let core = core.split(['-', '+']).next().unwrap_or(core);
-    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
-    let triple = (parts.next()??, parts.next()??, parts.next()??);
-    parts.next().is_none().then_some(triple)
-}
-
-/// Evaluates a `hello` `version` string against `expected` (normally [super::HC_PINNED_VERSION]).
-pub fn evaluate_hc_version(running: Option<&str>, expected: &str) -> HcVersionStatus {
-    let Some(running) = running.map(str::trim).filter(|v| !v.is_empty()) else {
-        return HcVersionStatus::Unknown {
-            expected: expected.to_owned(),
-        };
-    };
-    if normalize_semver_prefix(running) == normalize_semver_prefix(expected.trim()) {
-        HcVersionStatus::Matched {
-            version: running.to_owned(),
-        }
-    } else {
-        HcVersionStatus::Stale {
-            running: running.to_owned(),
-            expected: expected.to_owned(),
-        }
-    }
-}
 /// Frames waiting for the socket; a sender waits when the core stops reading.
 const WRITE_QUEUE: usize = 256;
 /// Maximum byte length of the newline-delimited JSON-RPC `hello` reply line.
@@ -188,6 +82,12 @@ fn with_brain_deadline(allow: Option<FrameGuard>) -> Option<FrameGuard> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
     Data(Vec<u8>),
+    Facts(Vec<u8>),
+    SizeControl {
+        cols: u16,
+        rows: u16,
+        leads: bool,
+    },
     Resize {
         cols: u16,
         rows: u16,
@@ -236,6 +136,7 @@ struct Inner {
     state: Mutex<State>,
     next_id: AtomicU64,
     closed: AtomicBool,
+    features: Features,
     server_version: Option<String>,
     version_status: HcVersionStatus,
 }
@@ -442,24 +343,17 @@ impl HcClient {
             let reply: Value = serde_json::from_slice(&reply_buf)
                 .map_err(|e| HcError::Protocol(format!("hello: {e}")))?;
             let result = rpc_result(&reply)?;
-            if result.get("framed") != Some(&Value::Bool(true))
-                || result.get("generation").and_then(Value::as_u64) != Some(PROTOCOL_GENERATION)
-            {
-                return Err(HcError::Protocol(format!(
-                    "hello did not switch to framed mode on generation {PROTOCOL_GENERATION}: {result}"
-                )));
-            }
-            Ok((reader, write, result))
+            let features = Features::negotiate(&result)?;
+            Ok((reader, write, result, features))
         };
-        let (mut reader, write, result) =
-            tokio::time::timeout(timeout, handshake)
-                .await
-                .map_err(|_| {
-                    HcError::Unavailable(format!(
-                        "{peer}: hello handshake timed out after {}ms",
-                        reported_timeout.as_millis()
-                    ))
-                })??;
+        let (mut reader, write, result, features) = tokio::time::timeout(timeout, handshake)
+            .await
+            .map_err(|_| {
+                HcError::Unavailable(format!(
+                    "{peer}: hello handshake timed out after {}ms",
+                    reported_timeout.as_millis()
+                ))
+            })??;
 
         let server_version = parse_hello_version(&result);
         let version_status =
@@ -480,6 +374,7 @@ impl HcClient {
             state: Mutex::new(State::default()),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            features,
             server_version,
             version_status,
         });
@@ -502,6 +397,10 @@ impl HcClient {
             },
             result,
         ))
+    }
+
+    pub fn features(&self) -> &Features {
+        &self.inner.features
     }
 
     pub fn is_closed(&self) -> bool {
@@ -558,6 +457,7 @@ impl HcClient {
         params: Value,
         timeout: Option<Duration>,
     ) -> Result<Value, HcError> {
+        self.features().require(method)?;
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         {
@@ -659,6 +559,11 @@ impl HcClient {
         allow: Option<FrameGuard>,
         on_sent: Option<FrameCommit>,
     ) -> Result<(), HcError> {
+        if kind == frame::AUTOMATIC_INPUT && !self.features().automatic_input {
+            return Err(HcError::Protocol(
+                "hc does not advertise automatic_input".into(),
+            ));
+        }
         let allow = with_brain_deadline(allow);
         if self.is_closed() {
             return Err(HcError::Closed);
@@ -856,6 +761,15 @@ fn dispatch(inner: &Inner, f: frame::Frame) {
     }
     let event = match f.kind {
         frame::DATA => StreamEvent::Data(f.payload),
+        frame::FACTS => StreamEvent::Facts(f.payload),
+        frame::SIZE_CONTROL if inner.features.size_control => {
+            let Some((cols, rows, leads)) = frame::parse_size_control(&f.payload) else {
+                return;
+            };
+            StreamEvent::SizeControl { cols, rows, leads }
+        }
+        // AUTOMATIC_INPUT travels toward hc only. It is never terminal output.
+        frame::AUTOMATIC_INPUT => return,
         frame::RESIZE => match frame::parse_resize(&f.payload) {
             Some((cols, rows)) => StreamEvent::Resize { cols, rows },
             None => return,
@@ -892,8 +806,10 @@ fn dispatch(inner: &Inner, f: frame::Frame) {
                 return;
             }
             let event_bytes = match &event {
-                StreamEvent::Data(bytes) => bytes.len(),
-                StreamEvent::Resize { .. } | StreamEvent::Closed(_) => 0,
+                StreamEvent::Data(bytes) | StreamEvent::Facts(bytes) => bytes.len(),
+                StreamEvent::Resize { .. }
+                | StreamEvent::SizeControl { .. }
+                | StreamEvent::Closed(_) => 0,
             };
             let entry = state.early.entry(f.channel).or_default();
             if entry.overflowed {

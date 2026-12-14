@@ -1,0 +1,38 @@
+@keyframes goat-ghostty-blink {
+  0% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
+.goat-ghostty-cursor,
+.goat-ghostty-veil,
+.goat-ghostty-gpu {
+  position: absolute;
+  pointer-events: none;
+  max-width: none;
+}
+
+.goat-ghostty-gpu {
+  inset: 0 auto auto 0;
+}
+
+.goat-ghostty-cursor {
+  animation: goat-ghostty-blink 1s steps(1, end) infinite paused;
+}
+
+.goat-ghostty-cursor[data-blink="true"] {
+  animation-play-state: running;
+}
+
+.goat-ghostty-cursor[data-blink="false"] {
+  animation-name: none;
+}
+
+.goat-ghostty-veil {
+  inset: 0;
+  background: var(--fg-primary);
+  opacity: 0.045;
+}

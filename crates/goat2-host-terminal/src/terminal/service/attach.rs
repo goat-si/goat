@@ -45,22 +45,26 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
     {
         return Ok(found.clone());
     }
-    // resize_notifications: the core tells this viewer the grid others set, so `resize` knows the real size.
-    let reply = match t
-        .client
-        .call(
-            "terminal.attach",
-            json!({"terminal": t.address, "cols": t.cols, "rows": t.rows, "history": ATTACH_HISTORY_LINES,
-                "resize_notifications": true}),
-        )
-        .await
-    {
+    let features = t.client.features();
+    let mut params = json!({"terminal": t.address, "cols": t.cols, "rows": t.rows, "history": ATTACH_HISTORY_LINES});
+    if features.size_control {
+        params["size_control"] = json!(true);
+    } else {
+        params["resize_notifications"] = json!(true);
+    }
+    let reply = match t.client.call("terminal.attach", params).await {
         Ok(reply) => reply,
         // A kept terminal between its lost program and the new shell ("retry after the restarted
         // event"): the ended attach and its last output stand until the core says `restarted`.
         Err(HcError::Rpc { kind, .. })
             if kind == "unavailable"
-                && let Some(ended) = t.registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).attached.get(&t.address).cloned() =>
+                && let Some(ended) = t
+                    .registry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .attached
+                    .get(&t.address)
+                    .cloned() =>
         {
             return Ok(ended);
         }
@@ -94,6 +98,8 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         thread_id: t.thread_id,
         cwd: t.cwd,
         channel,
+        resize_notifications: reply["resize_notifications"] == true,
+        size_control: features.size_control && reply["size_control"] == true,
         client: t.client.clone(),
         revoked: AtomicBool::new(false),
         ready: AtomicBool::new(false),
@@ -104,6 +110,7 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
             exited: None,
             size: (t.cols, t.rows),
             size_seq: 0,
+            leads: None,
             queued: Default::default(),
             next_queued: 0,
             suspend: Default::default(),
@@ -130,20 +137,23 @@ pub(super) async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, Terminal
         Arc::downgrade(&t.registry),
     ));
     // Labels may have changed between the check and the attach; events cover changes from here on.
-    let still_owned = match t
+    let checked = t
         .client
         .call("terminal.get", json!({"terminal": t.address}))
-        .await
+        .await;
+    if !checked
+        .as_ref()
+        .is_ok_and(|record| t.owner.info(record).is_some())
     {
-        Ok(record) => t.owner.info(&record).is_some(),
-        Err(_) => false,
-    };
-    if !still_owned {
         t.registry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .revoke(&t.address);
-        return Err(TerminalError::NotOwned(t.address));
+        // Refuse the unchecked attach, but preserve a connection loss for the WS retry loop.
+        return Err(match checked {
+            Err(error) => error.into(),
+            Ok(_) => TerminalError::NotOwned(t.address),
+        });
     }
     // A revoke that ran meanwhile set `revoked`; `live()` checks it too.
     attached.ready.store(true, Ordering::Release);
@@ -176,25 +186,25 @@ async fn pump(
                     let start = state.history.position();
                     state.history.append(&bytes);
                     let end = state.history.position();
-                    let program_state_change = {
-                        let mut ps = attached
-                            .control
-                            .program_state
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        ps.feed_bytes(&bytes).then(|| ps.effective_status())
-                    };
+                    // Serialize each change and its event with native and hc reports.
+                    let mut ps = attached
+                        .control
+                        .program_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let changed = ps.feed_bytes(&bytes);
                     let _ = attached.events.send(TerminalEvent::Output {
                         epoch: state.epoch,
                         start,
                         end,
                         data: Arc::new(bytes),
                     });
-                    if let Some(effective) = program_state_change {
-                        let _ = attached
-                            .events
-                            .send(TerminalEvent::ProgramStateChanged { state: effective });
+                    if changed {
+                        let _ = attached.events.send(TerminalEvent::ProgramStateChanged {
+                            state: ps.effective_status(),
+                        });
                     }
+                    drop(ps);
                     // Output into a terminal nobody watches restarts its idle time.
                     attached.touch_and_arm(&mut state);
                 }
@@ -211,14 +221,19 @@ async fn pump(
                     credit = 0;
                 }
             }
-            StreamEvent::Resize { cols, rows } => {
-                // Another client of the core set this grid; a repeat of the one we have says nothing.
-                // A resize of ours still queued is written after this one and ends the grid.
+            StreamEvent::Facts(_) => {} // Metadata is not PTY output.
+            StreamEvent::Resize { cols, rows } | StreamEvent::SizeControl { cols, rows, .. } => {
                 let mut state = attached
                     .state
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.applied(&attached.events, (cols, rows));
+                let leads = match event {
+                    StreamEvent::SizeControl { leads, .. } => Some(leads),
+                    _ => state.leads,
+                };
+                if state.exited.is_none() {
+                    state.applied(&attached.events, (cols, rows), leads);
+                }
             }
             StreamEvent::Closed(reason) => {
                 {
@@ -328,19 +343,15 @@ pub(super) async fn watch_labels(
                             .cloned()
                     });
                     if let Some(attached) = attached {
-                        let changed = {
-                            let mut ps = attached
-                                .control
-                                .program_state
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            ps.apply_hc_status_event(&params["data"])
-                                .then(|| ps.effective_status())
-                        };
-                        if let Some(effective) = changed {
-                            let _ = attached
-                                .events
-                                .send(TerminalEvent::ProgramStateChanged { state: effective });
+                        let mut ps = attached
+                            .control
+                            .program_state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if ps.apply_hc_status_event(&params["data"]) {
+                            let _ = attached.events.send(TerminalEvent::ProgramStateChanged {
+                                state: ps.effective_status(),
+                            });
                         }
                     }
                 }

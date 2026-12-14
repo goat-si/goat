@@ -55,6 +55,7 @@ export const OS_SIDE_EFFECT_ALLOWLIST: Readonly<Record<string, { readonly maxMat
   "crates/goat2-host-kit/src/net.rs": { maxMatches: 3, rules: "OS-LISTEN", reason: "bound-only port guards (never listen) beside the 127.0.0.1 listener; Windows probe socket is dropped before the loopback listen" },
   "crates/goat2-host-mesh/src/pen_node.rs": { maxMatches: 1, rules: "OS-BACKGROUND", reason: "finds the Pen LaunchAgent goat2-pen up installed; when the node it runs is behind the bundled goat2-pen, points that existing job at it and restarts it (never adds a job)" },
   "crates/goat2-host-service/src/service/launchd.rs": { maxMatches: 2, rules: "OS-BACKGROUND", reason: "writes the host LaunchAgent only from the explicit service install command" },
+  "crates/goat2-mobile-transport/src/pen/client.rs": { maxMatches: 2, rules: "OS-LISTEN", reason: "After Rust Pen opt-in, a paired MagicDNS hint uses an ephemeral IPv4 or IPv6 UDP client port. The socket connects to Quad100 before sending or receiving and drops after the lookup." },
   "crates/goat2-screen-cell/src/notes.js": { maxMatches: 2, rules: "OS-LAUNCH", reason: "app-name table for computer-use notes, not a call" },
   "pen/internal/cli/browser_darwin.go": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed" },
   "pen/internal/cli/browser_other.go": { maxMatches: 1, rules: "OS-LAUNCH", reason: "goat2-pen dashboard, a command the person typed" },

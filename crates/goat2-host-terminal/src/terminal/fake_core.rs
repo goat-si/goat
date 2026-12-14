@@ -39,6 +39,10 @@ struct FakeState {
     list_result: Option<Value>,
     /// Refuse `terminal.attach` as the real core does while a kept terminal waits for its new shell.
     refuse_attach: bool,
+    refuse_next: usize,
+    modern: bool,
+    decline_notifications: bool,
+    refuse_hellos: usize,
     log: Vec<String>,
     tui_runs: Vec<TuiRun>,
     /// The `env` of every `terminal.run`, in call order.
@@ -194,13 +198,39 @@ impl FakeCore {
             .subscribe()
     }
 
-    /// Program output on every attach of `address`.
-    pub fn emit(&self, address: &str, bytes: &[u8]) {
-        for (a, out, channel) in &self.state.lock().unwrap().streams {
+    fn locked(&self) -> std::sync::MutexGuard<'_, FakeState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn refuse_next_hellos(&self, count: usize) {
+        self.locked().refuse_hellos = count;
+    }
+
+    pub fn decline_resize_notifications(&self) {
+        self.locked().decline_notifications = true;
+    }
+
+    pub fn enable_size_control(&self) {
+        self.locked().modern = true;
+    }
+
+    pub fn refuse_next_attaches(&self, count: usize) {
+        self.locked().refuse_next = count;
+    }
+
+    pub fn emit_frame(&self, address: &str, kind: u8, bytes: &[u8]) {
+        for (a, out, channel) in &self.locked().streams {
             if a == address {
-                let _ = out.send(frame::encode(*channel, frame::DATA, bytes));
+                let _ = out.send(frame::encode(*channel, kind, bytes));
             }
         }
+    }
+
+    /// Program output on every attach of `address`.
+    pub fn emit(&self, address: &str, bytes: &[u8]) {
+        self.emit_frame(address, frame::DATA, bytes);
     }
 
     /// Emits a `herdr-core` `status` event on subscribed event streams for `address`.
@@ -339,7 +369,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
     }
     let hello: Value = serde_json::from_str(&line).unwrap();
     let mut result = json!({"framed": true, "generation": 1,
-        "core": {"id": "x", "name": "fake"}, "methods": [], "features": ["framed"]});
+        "core": {"id": "x", "name": "fake"}, "methods": ["events.subscribe","terminal.get","terminal.list","terminal.attach","terminal.run","terminal.kill","terminal.rm"], "features": ["framed"]});
     {
         let mut st = state.lock().unwrap();
         let from_file = st
@@ -348,7 +378,14 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty());
+        if st.refuse_hellos > 0 {
+            st.refuse_hellos -= 1;
+            return;
+        }
         let version = from_file.or_else(|| st.hello_version.clone());
+        if st.modern {
+            result["features"] = json!(["framed", "size_control", "automatic_input"]);
+        }
         st.hellos.push(version.clone());
         if let Some(version) = version {
             result["version"] = json!(version);
@@ -386,6 +423,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
             let address = channels.get(&f.channel).cloned().unwrap_or_default();
             let mut st = state.lock().unwrap();
             match f.kind {
+                frame::AUTOMATIC_INPUT => st.log.push(format!("automatic input {address}")),
                 frame::DATA => {
                     st.log.push(format!(
                         "input {address} {}",
@@ -521,7 +559,8 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                                     st.terminals.remove(i);
                                     json!({"jsonrpc": "2.0", "id": id, "result": {"removed": a}})
                                 }
-                                "terminal.attach" if st.refuse_attach => {
+                                "terminal.attach" if st.refuse_attach || st.refuse_next > 0 => {
+                                    st.refuse_next = st.refuse_next.saturating_sub(1);
                                     st.log.push(format!("attach refused {a}"));
                                     error(
                                         &id,
@@ -543,6 +582,9 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                                             " (no resize notifications)"
                                         }
                                     ));
+                                    if params["size_control"] == true {
+                                        st.log.push(format!("size_control {a}"));
+                                    }
                                     st.streams.push((a.clone(), out.clone(), channel));
                                     after = Some(frame::encode(
                                         channel,
@@ -550,7 +592,8 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                                         format!("PAINT {a}\r\n").as_bytes(),
                                     ));
                                     json!({"jsonrpc": "2.0", "id": id, "result": {"channel": channel, "terminal": st.terminals[i],
-                                    "resize_notifications": false, "automatic_input": true}})
+                                    "resize_notifications": !st.decline_notifications && params["resize_notifications"] == true,
+                                    "size_control": st.modern && params["size_control"] == true, "automatic_input": st.modern}})
                                 }
                                 _ => {
                                     st.log.push(format!("kill {a}"));
