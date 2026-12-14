@@ -49,3 +49,17 @@ try alternate project roots. Peer media errors use the existing file error trans
   absolute paths on the outbound frame. No matching mobile bug.
 - NOT RUN: physical machines from the report, mobile device UI, full Rust workspace and release CI.
   Final SHA checks and the two independent verdicts belong in the PR to keep the reviewed SHA fixed.
+
+## Review follow-up
+
+The first review of `8b1e924125` found a Pool bot collision. `apps/web/src/app/BotChat.tsx:145-158`
+subscribed with the scoped key but passed a raw id to the timeline at line 668. With a local card of
+the same id, both requests went local. With another peer first, the click went to that peer and the
+inline mint was ambiguous. The original component tests began with a scoped ref and missed this caller.
+
+Regression `47a836419c` mounted BotChat with both collisions. Rerunning the full assertions against
+the previous BotChat gave two failures and one pass. Reusing the subscription key for the timeline,
+find and older pages gave three passes, including the rendered inline image and clicked dialog.
+The five bot suites passed 34/34. A Chromium run in both themes also mounted the real BotChat and
+HostClient with a same-id local card, forwarding its asset frames to the two-host fixture. All three
+requests (inline, link and viewer) named the remote owner. Web typecheck and lint passed.
