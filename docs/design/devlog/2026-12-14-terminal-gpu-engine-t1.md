@@ -95,3 +95,45 @@ verified that the retained row survived recovery (seven of seven engine browser 
 NOT RUN: native hardware GPU throughput comparison against other terminals, packaged Electron with a live
 PTY, a physical Korean IME and OS-level idle CPU sampling. Browser tests cover synthetic composition, render
 calls and timer scheduling. The return benchmark measures history traffic and long tasks, not GPU throughput.
+
+## Independent review and follow-up
+
+The local Claude Opus 5-5 (high) C-gate reviewed the range `deb3338fc8a7..00d2dcccd7d7` read-only.
+Verdict PASS with no P0 or P1. The reviewer verified the input/selection moves against the base and
+found all 49 former surface test titles. The review predated the following changes.
+
+- On `69ddb4a1e8` with the bitmap isolation change, four new unit cases and two browser cases reproduced
+  the cursor going dark during typing, a selection silently changing to replacement text, 2,080,768 queued
+  UTF-16 units during timer throttling, missed hidden grid resend and indefinite synchronized output.
+  `859ea4dae1ff25376b4db8144cba2ed791e2f6d5` resets the running CSS animation on activity, checks
+  selection text around deferred writes with the drawer's 3,000-cell limit, and drains excess hidden
+  work in bursts on incoming writes above 1,048,576 queued UTF-16 units. The 500 ms watchdog drains
+  the tail already received at its deadline before recovery. New arrivals cannot postpone recovery.
+  Minimized sessions can resend their grid without drawing.
+- The intermediate suspension test edit was withdrawn. `apps/web/src/terminal/drawerGrid.ts:22` and
+  `apps/web/e2e/mux-spaces.spec.ts:239-257` expect one public interaction canvas per pane.
+  `bitmapLayer.ts` isolates cursor and GPU bitmaps in private shadow roots. The original suspension
+  tests passed unchanged. The demo-host Playwright tests for OSC title, split inheritance, focus,
+  reconnect, notification and exit in `e2e/mux-spaces.spec.ts` passed, two of two with one worker.
+- The driver rejection list deliberately retains Mesa as requested, including hardware-backed Mesa.
+  Accelerated glyphs on macOS have an extra low-opacity coverage pass. The Canvas fallback retains
+  its original text weight. Korean Ctrl deliberately emits legacy ASCII controls, including in Kitty
+  mode. The host may evict contexts under pressure. Each can recover through the Canvas path.
+  Full-screen styled output still pays the shaped-row rasterization cost. No speedup over a native
+  terminal is claimed from this browser test.
+
+## Delivery checks
+
+On `859ea4dae1`, rerunning the commands above passed 126 Ghostty unit tests, 31 Ghostty browser
+tests, 197 broader terminal unit tests, 45 broader browser tests, the browser-perf return case,
+workspace typecheck, ratchets, scoped oxlint and discipline. The return numbers remained 512 / 0 / 512
+KiB and zero recorded long tasks. Both production bundle reports had the same 1,672 entry modules,
+4,822,878 raw bytes and 1,420,802 gzip bytes. Presentation is a separate 13,959-byte raw lazy chunk.
+The open-drawer route measured 2,957,756 gzip bytes, inside its 2,960,000 budget.
+
+`pnpm --filter @goat2/web exec playwright test e2e/mux-spaces.spec.ts e2e/terminal-panel.spec.ts --grep 'OSC title|terminal states: reconnecting|a terminal tab draws its output' --workers=1`
+passed three of three on the isolated demo host. Vite logged a ResizeObserver notification during
+the right-panel transition. The terminal still occupied the expected area in both layouts.
+The same panel test logged the same notification and passed with the baseline `deb3338fc8a7`
+`surface.ts` restored for that isolated run. The working copy was then verified against the delivery
+commit. Only the log changed after these checks. Merge remains with the coordinator.
