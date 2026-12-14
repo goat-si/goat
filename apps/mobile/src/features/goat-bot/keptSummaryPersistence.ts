@@ -1,3 +1,4 @@
+import { sha256HexUtf8 } from "@goat2/client";
 import {
   connectionRoutes,
   CredentialStore,
@@ -78,6 +79,21 @@ const openStore = () =>
 
 const accountAtom = Atom.map(managedRelaySessionAtom, (session) => session?.accountId ?? null);
 const fingerprint = (value: string) => digestStringAsync(CryptoDigestAlgorithm.SHA256, value);
+
+// Compare a restored scope synchronously on route changes. No credentials enter React state.
+// The asynchronous scopes check still verifies the pairing against secure storage.
+const pairingAtom = Atom.family((id: EnvironmentId) =>
+  Atom.make((get) => {
+    const prepared = Option.getOrNull(get(environmentSession.preparedConnectionValueAtom(id)));
+    if (prepared === null) return null;
+    const auth = prepared.httpAuthorization;
+    if (auth?._tag === "Bearer") return sha256HexUtf8(JSON.stringify([id, "bearer", auth.token]));
+    const account = get(accountAtom);
+    if (auth?._tag === "Dpop" && account !== null)
+      return sha256HexUtf8(JSON.stringify([id, "relay", account]));
+    return "";
+  }),
+);
 
 const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
   label: "mobile.keptBotSummary.pairingScopes",
@@ -205,6 +221,7 @@ export function createMobileKeptSummaryPersistence() {
   return {
     store,
     accountAtom,
+    pairingAtom,
     observeAccount,
     startMaintenance(onChange: () => void, onFailure: () => void) {
       const maintain = async () => {
@@ -221,6 +238,9 @@ export function createMobileKeptSummaryPersistence() {
       });
     },
     async scopes(registry: AtomRegistry.AtomRegistry, id: EnvironmentId, live: boolean) {
+      const prepared = live
+        ? registry.get(environmentSession.preparedConnectionValueAtom(id))
+        : null;
       const observed = accountWork;
       await observed;
       const account = registry.get(accountAtom);
@@ -229,6 +249,8 @@ export function createMobileKeptSummaryPersistence() {
       if (savedAccount !== (await accountFingerprint(account))) return [];
       const result = await resolveScopes.run(registry, { id, live });
       if (accountWork !== observed || registry.get(accountAtom) !== account) return [];
+      if (live && registry.get(environmentSession.preparedConnectionValueAtom(id)) !== prepared)
+        return [];
       if (result._tag === "Success") return result.value;
       throw new Error("Could not read the local pairing for the bot summary.");
     },

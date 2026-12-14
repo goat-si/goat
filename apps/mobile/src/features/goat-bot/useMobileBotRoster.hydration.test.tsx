@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { RegistryContext } from "@effect/atom-react";
-import { BotProfile, EnvironmentId, type ChannelListBotsResult } from "@goat2/contracts";
+import {
+  BotProfile,
+  ChannelListOpenAsksResult,
+  EnvironmentId,
+  type ChannelListBotsResult,
+} from "@goat2/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -10,11 +15,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentPresentations } from "../../state/presentation";
-import {
-  installKeptSummaryPersistence,
-  refuseConnection,
-  startOver,
-} from "./keptPerComputerStore";
+import { installKeptSummaryPersistence, refuseConnection, startOver } from "./keptPerComputerStore";
 import { createKeptSummaryStore, KEPT_SUMMARY_TTL } from "./keptSummaryStore";
 import { followKeptPerComputerCatalog } from "./useKeptPerComputer";
 import { useMobileBotRoster, useMobileGoatBotMember } from "./useMobileBotRoster";
@@ -22,7 +23,9 @@ import { useMobileBotRoster, useMobileGoatBotMember } from "./useMobileBotRoster
 vi.mock("../../lib/appState", () => ({ useAppActive: () => true }));
 vi.mock("../../connection/catalog", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { environmentCatalog: { catalogValueAtom: Atom.make({ entries: new Map(), isReady: true }) } };
+  return {
+    environmentCatalog: { catalogValueAtom: Atom.make({ entries: new Map(), isReady: true }) },
+  };
 });
 vi.mock("../../state/presentation", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -32,47 +35,71 @@ vi.mock("../../state/channels", () => ({ channelEnvironment: { listBots: () => q
 vi.mock("./openAsksRead", () => ({ openAsks: () => idle }));
 vi.mock("../../state/environments", async () => {
   const { useAtomValue } = await import("@effect/atom-react");
-  return { useEnvironments: () => ({
-    presentationById: useAtomValue(environmentPresentations.presentationsAtom),
-  }) };
+  return {
+    useEnvironments: () => ({
+      presentationById: useAtomValue(environmentPresentations.presentationsAtom),
+    }),
+  };
 });
 vi.mock("./useMobileGoatBotHomeMode", async () => {
   const { useAtomValue } = await import("@effect/atom-react");
-  return { useMobileGoatBotHomeMode: () => {
-    const [environmentId, presentation] = [...useAtomValue(environmentPresentations.presentationsAtom)][0]!;
-    return {
-      botRef: null,
-      loaded: true,
-      environments: [{
-        environmentId,
-        connected: presentation.connection.phase === "connected",
-        supportsChannelLedger: presentation.serverConfig !== null,
-        homeTarget: { settingsLoaded: presentation.serverConfig !== null, supportsHome: false },
-      }],
-    };
-  } };
+  return {
+    useMobileGoatBotHomeMode: () => {
+      const [environmentId, presentation] = [
+        ...useAtomValue(environmentPresentations.presentationsAtom),
+      ][0]!;
+      return {
+        botRef: null,
+        loaded: true,
+        environments: [
+          {
+            environmentId,
+            connected: presentation.connection.phase === "connected",
+            supportsChannelLedger: presentation.serverConfig !== null,
+            homeTarget: { settingsLoaded: presentation.serverConfig !== null, supportsHome: false },
+          },
+        ],
+      };
+    },
+  };
 });
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-const query = Atom.make<AsyncResult.AsyncResult<ChannelListBotsResult, unknown>>(AsyncResult.initial(true));
+const query = Atom.make<AsyncResult.AsyncResult<ChannelListBotsResult, unknown>>(
+  AsyncResult.initial(true),
+);
 const idle = Atom.make(AsyncResult.initial());
 const env = EnvironmentId.make("home");
 const now = Date.parse("2026-12-13T10:00:00Z");
 const at = new Date(now).toISOString();
 function bot(id: string, name: string, extra: object = {}) {
   return Schema.decodeUnknownSync(BotProfile)({
-    botId: id, role: "member", name, avatar: null, purpose: "Private instructions",
-    defaultProjectId: null, defaultModelSelection: null, environmentId: env,
-    sessionThreadId: "private-thread", createdAt: at, updatedAt: at, ...extra,
+    botId: id,
+    role: "member",
+    name,
+    avatar: null,
+    purpose: "Private instructions",
+    defaultProjectId: null,
+    defaultModelSelection: null,
+    environmentId: env,
+    sessionThreadId: "private-thread",
+    createdAt: at,
+    updatedAt: at,
+    ...extra,
   });
 }
 const prior = { bots: [bot("one", "One"), bot("two", "Two")] };
-const next = { bots: [
-  bot("one", "Renamed"), bot("three", "New"), bot("four", "Hidden", { hidden: true }),
-  bot("five", "Deleted", { state: "deleted" }),
-] };
+const next = {
+  bots: [
+    bot("one", "Renamed"),
+    bot("three", "New"),
+    bot("four", "Hidden", { hidden: true }),
+    bot("five", "Deleted", { state: "deleted" }),
+  ],
+};
 const catalog = environmentCatalog.catalogValueAtom as unknown as Atom.Writable<unknown>;
-const presentations = environmentPresentations.presentationsAtom as unknown as Atom.Writable<unknown>;
+const presentations =
+  environmentPresentations.presentationsAtom as unknown as Atom.Writable<unknown>;
 afterEach(() => vi.useRealTimers());
 
 async function phone(seed = true) {
@@ -81,48 +108,100 @@ async function phone(seed = true) {
   const accountAtom = Atom.make<string | null>("account");
   const pairing = Atom.make<string | null>(null);
   const disk = new Map<string, string>();
-  const open = () => createKeptSummaryStore({
-    read: async (_id, kind, scope) => disk.get(kind + scope) ?? null,
-    write: async (_id, kind, value, scope) => { disk.set(kind + scope, value); },
-    remove: async (_id, kind, scope) => { disk.delete(kind + scope); },
-    markPurge: async () => disk.clear(),
-    deleteSummaries: async () => disk.clear(),
-    sweep: async () => {},
-  });
+  const open = () =>
+    createKeptSummaryStore({
+      read: async (_id, kind, scope) => disk.get(kind + scope) ?? null,
+      write: async (_id, kind, value, scope) => {
+        disk.set(kind + scope, value);
+      },
+      remove: async (_id, kind, scope) => {
+        disk.delete(kind + scope);
+      },
+      markPurge: async () => disk.clear(),
+      deleteSummaries: async () => disk.clear(),
+      sweep: async () => {},
+    });
   const before = open();
   if (seed) await before.keep(before.lease(env), "bots", "a", now - 1, prior);
+  if (seed)
+    await before.keep(
+      before.lease(env),
+      "asks",
+      "a",
+      now - 1,
+      Schema.decodeUnknownSync(ChannelListOpenAsksResult)({
+        asks: [
+          { botId: "one", taskId: "task", text: "Private question", askedAt: at, kind: "question" },
+        ],
+        total: 1,
+        truncated: false,
+      }),
+    );
   const store = open();
   const persistence = {
-    store, accountAtom, pairingAtom: () => pairing,
+    store,
+    accountAtom,
+    pairingAtom: () => pairing,
     scopes: async (_registry: AtomRegistry.AtomRegistry, _id: EnvironmentId, live: boolean) =>
-      registry.get(accountAtom) === "account" ? [live ? registry.get(pairing) ?? "a" : "a"] : [],
+      registry.get(accountAtom) === "account" ? [live ? (registry.get(pairing) ?? "a") : "a"] : [],
   };
   const uninstall = installKeptSummaryPersistence(registry, persistence);
   const stop = followKeptPerComputerCatalog(registry);
   registry.set(catalog, { isReady: true, entries: new Map([[env, { enabled: true }]]) });
   const link = (phase: string, profiles?: boolean, id = env) => {
-    registry.set(presentations, new Map([[id, {
-      connection: { phase },
-      serverConfig: profiles === undefined ? null : {
-        environment: { capabilities: { goatBotProfiles: profiles, goatBotMembers: profiles } },
-      },
-    }]]));
+    if (phase === "connected" && registry.get(pairing) === null) registry.set(pairing, "a");
+    registry.set(
+      presentations,
+      new Map([
+        [
+          id,
+          {
+            connection: { phase },
+            serverConfig:
+              profiles === undefined
+                ? null
+                : {
+                    environment: {
+                      capabilities: { goatBotProfiles: profiles, goatBotMembers: profiles },
+                    },
+                  },
+          },
+        ],
+      ]),
+    );
   };
   link("disconnected");
   const commits: string[][] = [];
+  const counts: number[] = [];
+  const sizes: number[] = [];
   let member: ReturnType<typeof useMobileGoatBotMember>;
   function Probe() {
     const roster = useMobileBotRoster();
     member = useMobileGoatBotMember("one", env);
     useLayoutEffect(() => {
-      commits.push(roster.bots.flatMap((row) => row.kind === "member" ? [row.profile.name] : []));
+      sizes.push(roster.bots.length);
+      counts.push(roster.summary?.asks?.data.total ?? 0);
+      commits.push(roster.bots.flatMap((row) => (row.kind === "member" ? [row.profile.name] : [])));
     });
     return null;
   }
   const root = createRoot(document.createElement("div"));
-  await act(async () => root.render(<RegistryContext value={registry}><Probe /></RegistryContext>));
+  await act(async () =>
+    root.render(
+      <RegistryContext value={registry}>
+        <Probe />
+      </RegistryContext>,
+    ),
+  );
   return {
-    commits, link, registry, accountAtom, pairing, disk,
+    commits,
+    counts,
+    sizes,
+    link,
+    registry,
+    accountAtom,
+    pairing,
+    disk,
     names: () => commits.at(-1),
     member: () => member,
     async [Symbol.asyncDispose]() {
@@ -139,6 +218,8 @@ it("restores before config, keeps every reconnect commit and replaces the summar
   expect(app.names()).toEqual(["One", "Two"]);
   expect(app.member().missing).toBe(false);
   expect(app.member().member).toBeNull();
+  expect(app.sizes).not.toContain(1);
+  expect(app.disk.get("asksa")).not.toContain("Private question");
   const first = app.commits.length;
   await act(async () => app.link("connecting"));
   await act(async () => {
@@ -147,6 +228,7 @@ it("restores before config, keeps every reconnect commit and replaces the summar
   });
   await act(async () => app.link("connected", true));
   expect(app.commits.slice(first)).toEqual(expect.arrayContaining([["One", "Two"]]));
+  for (const count of app.counts.slice(first)) expect(count).toBe(1);
   for (const names of app.commits.slice(first)) expect(names).toEqual(["One", "Two"]);
   await act(async () => app.registry.set(query, AsyncResult.success(next)));
   expect(app.names()).toEqual(["Renamed", "New"]);
@@ -177,26 +259,52 @@ it("keeps full profiles across a disabled read and a pending read, then honors e
 });
 
 it.each(["refusal", "denial", "restart", "removal", "account", "pairing", "expiry", "unsupported"])(
-  "drops restored names immediately on %s", async (reason) => {
+  "drops restored names immediately on %s",
+  async (reason) => {
     await using app = await phone();
     await act(async () => app.link("connected", true));
     expect(app.names()).toEqual(["One", "Two"]);
     const before = app.commits.length;
     await act(async () => {
       switch (reason) {
-        case "refusal": refuseConnection(app.registry, env); break;
-        case "denial": app.registry.set(query, AsyncResult.failure(Cause.fail({
-          _tag: "EnvironmentAuthorizationError", message: "Not allowed.",
-        }))); break;
-        case "restart": startOver(app.registry, env, "bots"); break;
-        case "removal": app.registry.set(catalog, { isReady: true, entries: new Map() }); break;
-        case "account": app.registry.set(app.accountAtom, "different"); break;
-        case "pairing": app.registry.set(app.pairing, "b"); break;
-        case "expiry": await vi.advanceTimersByTimeAsync(KEPT_SUMMARY_TTL); break;
-        case "unsupported": app.link("connected", false); break;
+        case "refusal":
+          refuseConnection(app.registry, env);
+          break;
+        case "denial":
+          app.registry.set(
+            query,
+            AsyncResult.failure(
+              Cause.fail({
+                _tag: "EnvironmentAuthorizationError",
+                message: "Not allowed.",
+              }),
+            ),
+          );
+          break;
+        case "restart":
+          startOver(app.registry, env, "bots");
+          break;
+        case "removal":
+          app.registry.set(catalog, { isReady: true, entries: new Map() });
+          break;
+        case "account":
+          app.registry.set(app.accountAtom, "different");
+          break;
+        case "pairing":
+          app.registry.set(app.pairing, "b");
+          break;
+        case "expiry":
+          await vi.advanceTimersByTimeAsync(KEPT_SUMMARY_TTL);
+          break;
+        case "unsupported":
+          app.link("connected", false);
+          break;
       }
     });
     expect(app.names()).toEqual([]);
+    expect(app.counts.at(-1)).toBe(0);
+    if (["denial", "removal", "refusal", "expiry", "account"].includes(reason))
+      expect(app.disk.size).toBe(0);
     for (const names of app.commits.slice(before)) expect(names).toEqual([]);
   },
 );
@@ -207,7 +315,33 @@ it("never resolves a restored member against another Home with the same bot id",
   await act(async () => {
     app.registry.set(catalog, { isReady: true, entries: new Map([[other, { enabled: true }]]) });
     app.link("connected", true, other);
-    app.registry.set(query, AsyncResult.success({ bots: [bot("one", "Different", { environmentId: other })] }));
+    app.registry.set(
+      query,
+      AsyncResult.success({ bots: [bot("one", "Different", { environmentId: other })] }),
+    );
   });
   expect(app.member().member).toBeNull();
 });
+
+it.each(["account", "pairing", "expiry"])(
+  "fences an already settled full answer on %s",
+  async (reason) => {
+    await using app = await phone(false);
+    await act(async () => {
+      app.link("connected", true);
+      app.registry.set(query, AsyncResult.success(prior));
+    });
+    expect(app.names()).toEqual(["One", "Two"]);
+    const before = app.commits.length;
+    await act(async () => {
+      if (reason === "account") app.registry.set(app.accountAtom, "different");
+      if (reason === "pairing") app.registry.set(app.pairing, "b");
+      if (reason === "expiry") await vi.advanceTimersByTimeAsync(KEPT_SUMMARY_TTL);
+    });
+    expect(app.names()).toEqual([]);
+    for (const names of app.commits.slice(before)) expect(names).toEqual([]);
+    expect(app.member().member).toBeNull();
+    await act(async () => app.registry.set(query, AsyncResult.success(next)));
+    expect(app.names()).toEqual(["Renamed", "New"]);
+  },
+);

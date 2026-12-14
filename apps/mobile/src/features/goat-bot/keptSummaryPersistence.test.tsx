@@ -456,6 +456,8 @@ function phone() {
       save,
       saveAsk,
       restore,
+      activeScope: () => registry.get(persistence.pairingAtom(env)),
+      liveScopes: () => persistence.scopes(registry, env, true),
       purge: persistence.store.purge,
       async [Symbol.asyncDispose]() {
         uninstall();
@@ -592,6 +594,19 @@ it("keeps independently authorized pairings and refuses a different or missing c
   expect(JSON.stringify(device.inspect())).not.toMatch(
     /token-[abc]|Private instructions|private-thread/,
   );
+});
+
+it("rejects an in-flight live scope when the same computer changes its prepared pairing", async () => {
+  using device = phone();
+  await using app = device.open();
+  app.pair("token-a");
+  await app.save("Scout");
+  expect(app.activeScope()).toBe((await app.restore())?.scope);
+  const pending = app.liveScopes();
+  app.pair("token-b");
+  expect(await pending).toEqual([]);
+  expect(await app.liveScopes()).toEqual([app.activeScope()]);
+  expect(await app.restore()).toBeNull();
 });
 
 it("does not restore the refused pairing on relaunch after SQLite failed to delete its summary", async () => {

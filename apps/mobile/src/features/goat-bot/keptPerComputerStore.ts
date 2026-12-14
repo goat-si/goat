@@ -22,6 +22,7 @@ type Persistence = {
     live: boolean,
   ) => Promise<ReadonlyArray<string>>;
   readonly accountAtom: Atom.Atom<string | null>;
+  readonly pairingAtom?: (id: EnvironmentId) => Atom.Atom<string | null>;
   readonly observeAccount?: (accountId: string | null) => Promise<void>;
   readonly startMaintenance?: (onChange: () => void, onFailure: () => void) => () => void;
 };
@@ -41,11 +42,25 @@ export function installKeptSummaryPersistence(
   persistence: Persistence,
 ): () => void {
   installed.set(registry, persistence);
+  let account = registry.get(persistence.accountAtom);
+  const stopAccount = registry.subscribe(persistence.accountAtom, (next) => {
+    const previous = account;
+    account = next;
+    if (previous === next) return;
+    for (const id of registry.get(environmentCatalog.catalogValueAtom).entries.keys()) {
+      // Initial account discovery must still allow its own disk summary to hydrate.
+      if (previous !== null || registry.get(keptAtom("bots", id)) !== null)
+        startOver(registry, id, "bots");
+    }
+    // A transient detach also sets null. The cloud service owns durable sign-out purges.
+    if (previous !== null && next !== null) purgeKeptSummaries(registry);
+  });
   const stopMaintenance = persistence.startMaintenance?.(
     () => noteSummaryChange(registry),
     reportStorageFailure,
   );
   return () => {
+    stopAccount();
     stopMaintenance?.();
     installed.delete(registry);
   };
@@ -112,6 +127,11 @@ export function purgeKeptSummaries(registry: AtomRegistry.AtomRegistry): void {
 
 let generation = 0;
 const keptFamily = Atom.family((_key: string) => Atom.make<unknown>(null).pipe(Atom.keepAlive));
+export const keptBotStampAtom = Atom.family((_id: EnvironmentId) =>
+  Atom.make<{ readonly expires: number; readonly scope: string | null } | null>(null).pipe(
+    Atom.keepAlive,
+  ),
+);
 const flagFamily = Atom.family((_key: string) => Atom.make(false).pipe(Atom.keepAlive));
 const restartFamily = Atom.family((_key: string) =>
   Atom.make<number | null>(null).pipe(Atom.keepAlive),
@@ -163,6 +183,7 @@ export function startOver(
   registry.set(keptReadEpochAtom(environmentId), restart);
   registry.set(staleAtom(kind, environmentId), restart);
   registry.set(keptAtom(kind, environmentId), null);
+  if (kind === "bots") registry.set(keptBotStampAtom(environmentId), null);
   if (refresh) refreshers.get(registry)?.(environmentId, kind);
 }
 

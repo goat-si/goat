@@ -28,13 +28,17 @@ export default function OfflineBotRoster(props: {
   readonly environmentId: EnvironmentId | null;
   readonly visible: boolean;
   readonly computer: string | null;
+  readonly snapshot?: OfflineBotSummary | null;
+  readonly connected?: boolean;
+  readonly profiles?: NonNullable<OfflineBotSummary["bots"]>["data"] | undefined;
   readonly openBot: (
     botId: string,
     summaryEnvironmentId: EnvironmentId | null,
   ) => (() => void) | undefined;
 }) {
   const gt = useSafeGT();
-  const summary = useOfflineBotSummary(props.environmentId, props.visible);
+  const offline = useOfflineBotSummary(props.environmentId, props.visible && !props.snapshot);
+  const summary = props.snapshot ?? offline;
   const insets = useSafeAreaInsets();
   const bottomClearance =
     Math.max(insets.bottom, useWorkspaceTabs()?.bottomClearance ?? 0) -
@@ -44,7 +48,8 @@ export default function OfflineBotRoster(props: {
   const counts = new Map<string, number>();
   for (const ask of asks?.data.asks ?? []) counts.set(ask.botId, (counts.get(ask.botId) ?? 0) + 1);
   const hasMore = asks !== null && (asks.data.truncated || asks.data.total > asks.data.asks.length);
-  const rows = bots?.data ?? [];
+  const rows = props.profiles ?? bots?.data ?? [];
+  const computer = props.profiles ? props.environmentId : (summary?.environmentId ?? null);
   const main = rows.find((row) => row.role === "main");
   return (
     <ScrollView
@@ -53,27 +58,31 @@ export default function OfflineBotRoster(props: {
       contentContainerStyle={{ paddingBottom: bottomClearance }}
     >
       {props.header}
-      <View className="mx-4 my-2 rounded-2xl bg-goat-bot-message px-4 py-3">
-        {asks === null ? (
-          <Text className="text-foreground-muted">
-            {gt("Needs you · unavailable while {computer} is offline", {
-              computer: props.computer ?? gt("its computer"),
-            })}
-          </Text>
-        ) : (
-          <>
-            <Text className="font-semibold text-foreground">
-              {gt("Needs you · {count}", {
-                count: `${asks.data.total}${asks.data.truncated ? "+" : ""}`,
+      {props.connected && asks === null ? null : (
+        <View className="mx-4 my-2 rounded-2xl bg-goat-bot-message px-4 py-3">
+          {asks === null ? (
+            <Text className="text-foreground-muted">
+              {gt("Needs you · unavailable while {computer} is offline", {
+                computer: props.computer ?? gt("its computer"),
               })}
             </Text>
-            <Text className="text-xs text-foreground-muted">{asOf(asks.readAt, gt)}</Text>
-          </>
-        )}
-      </View>
+          ) : (
+            <>
+              <Text className="font-semibold text-foreground">
+                {gt("Needs you · {count}", {
+                  count: `${asks.data.total}${asks.data.truncated ? "+" : ""}`,
+                })}
+              </Text>
+              <Text className="text-xs text-foreground-muted">{asOf(asks.readAt, gt)}</Text>
+            </>
+          )}
+        </View>
+      )}
       {bots === null ? null : (
         <Text className="mx-4 mt-2 text-xs text-foreground-muted">
-          {gt("Offline · {time}", { time: asOf(bots.readAt, gt) })}
+          {props.connected
+            ? asOf(bots.readAt, gt)
+            : gt("Offline · {time}", { time: asOf(bots.readAt, gt) })}
         </Text>
       )}
       <OfflineBotRow
@@ -81,7 +90,7 @@ export default function OfflineBotRoster(props: {
         row={main}
         count={counts.get(main?.botId ?? MAIN_BOT_ID)}
         hasMore={hasMore}
-        onPress={props.openBot(MAIN_BOT_ID, summary?.environmentId ?? null)}
+        onPress={props.openBot(MAIN_BOT_ID, computer)}
       />
       {rows
         .filter((row) => row.role === "member")
@@ -92,7 +101,7 @@ export default function OfflineBotRoster(props: {
             row={row}
             count={counts.get(row.botId)}
             hasMore={hasMore}
-            onPress={props.openBot(row.botId, summary?.environmentId ?? null)}
+            onPress={props.openBot(row.botId, computer)}
           />
         ))}
     </ScrollView>

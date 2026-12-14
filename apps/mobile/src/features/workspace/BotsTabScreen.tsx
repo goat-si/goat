@@ -1,4 +1,4 @@
-import { goatBotName, type BotRosterEntry } from "@goat2/client-runtime/goatBot";
+import { goatBotName } from "@goat2/client-runtime/goatBot";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import type { DecisionItem } from "@goat2/client-runtime/state/decision-inbox";
@@ -54,6 +54,8 @@ import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
 import { WorkspaceBotGlyph, type WorkspaceBotShape } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 import { resolveWorkspaceTabBottomClearance } from "./workspace-tabs-state";
+
+type BotRosterEntry = ReturnType<typeof useMobileBotRoster>["bots"][number];
 
 const MEMBER_SHAPES: readonly WorkspaceBotShape[] = ["bean", "hex", "squircle", "cloud", "shield"];
 /** Bounded A3 pinned grid cap: 2 rows x 3 bots max. */
@@ -134,7 +136,7 @@ function rosterSessionRef(
   homeRef: ScopedThreadRef | null,
 ): ScopedThreadRef | null {
   const profile = entry.profile;
-  if (profile?.environmentId && profile.sessionThreadId)
+  if (profile && "environmentId" in profile && profile.environmentId && profile.sessionThreadId)
     return scopeThreadRef(profile.environmentId, profile.sessionThreadId);
   if (entry.kind === "main" && homeRef) return homeRef;
   return null;
@@ -196,7 +198,8 @@ function useBotStatus(input: {
       if (excerpt) return excerpt;
     }
     if (input.entry.kind === "main") return gt("Main assistant");
-    return input.entry.profile.purpose.trim() || gt("Member bot");
+    const profile = input.entry.profile;
+    return ("purpose" in profile && profile.purpose.trim()) || gt("Member bot");
   })();
   return { needsYou, working, subtitle };
 }
@@ -423,7 +426,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     gt("Paired machine");
 
   const selectedEnvId = fleetUi.selectedEnvironmentId;
-  const homeRef = home.botRef
+  const homeRef = home.botRef && home.botRef.environmentId === roster.environmentId && roster.readable !== false
     ? scopeThreadRef(home.botRef.environmentId, home.botRef.threadId)
     : null;
   const sessionRefs = roster.bots.map((entry) => rosterSessionRef(entry, homeRef));
@@ -435,13 +438,22 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     : countBotOwnedAsks(inboxState.items, sessionKeys);
   const ownedAsksAt = (index: number): number => {
     const ref = sessionRefs[index];
-    return ref ? (ownedAsks.get(sessionKey(ref)) ?? 0) : 0;
+    if (ref) return ownedAsks.get(sessionKey(ref)) ?? 0;
+    const botId = roster.bots[index]?.profile?.botId;
+    return roster.summary?.asks?.data.asks.filter((ask) => ask.botId === botId).length ?? 0;
   };
 
   const openBotEntry = (entry: BotRosterEntry) => {
     selectDetail({
       name: "GoatBot",
-      params: entry.kind === "member" ? { botId: entry.profile.botId } : {},
+      params: entry.kind === "member"
+        ? {
+            botId: entry.profile.botId,
+            ...(!("sessionThreadId" in entry.profile) && roster.environmentId !== null
+              ? { rosterEnvironmentId: roster.environmentId }
+              : {}),
+          }
+        : {},
     });
   };
 
@@ -796,7 +808,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
           environmentId={newBotOn}
           manage={manage}
           mainName={mainName}
-          takenNames={roster.listedBots ?? roster.bots.flatMap((entry) => entry.profile ?? [])}
+          takenNames={roster.listedBots ?? roster.bots.flatMap((entry) => entry.profile ? [{ name: entry.profile.name }] : [])}
           // A sheet closes only itself: an older sheet's late answer leaves a newer one open.
           onClose={() => setNewBotOn((current) => (current === newBotOn ? null : current))}
           openIfStillHere={() => openIfStillHere(newBotOn)}

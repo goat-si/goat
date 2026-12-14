@@ -313,7 +313,8 @@ export function MobileBotRoster(props: {
           );
         }
       : undefined;
-  if (offline) {
+  if (roster.restoring) return <>{props.header}</>;
+  if (offline || roster.summary) {
     return (
       <Suspense fallback={props.header}>
         <OfflineBotRoster
@@ -321,9 +322,12 @@ export function MobileBotRoster(props: {
           environmentId={environmentId}
           visible={visible}
           computer={roster.computerLabel}
+          snapshot={roster.summary}
+          connected={roster.connected}
+          profiles={roster.offlineRows}
           openBot={(botId, summaryEnvironmentId) => {
             if (botId === "main") return () => onOpenBot({ kind: "main", profile: null });
-            if (summaryEnvironmentId !== environmentId) return undefined;
+            if (summaryEnvironmentId !== environmentId || roster.summary) return undefined;
             const bot = roster.bots.find(
               (row) => row.kind === "member" && row.profile.botId === botId,
             );

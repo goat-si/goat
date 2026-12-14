@@ -45,7 +45,9 @@ import { connectionAtomRuntime } from "../connection/runtime";
 import type { HotShellKvStore } from "../persistence/hot-shell-store";
 import {
   connectionRefusedAtom,
+  getKeptSummaryPersistence,
   keptAtom,
+  keptBotStampAtom,
   staleAtom,
 } from "../features/goat-bot/keptPerComputerStore";
 import { channelEnvironment } from "./channels";
@@ -579,6 +581,13 @@ const appGoatBotReads: GoatBotConversationReads = {
     }
     if (appAtomRegistry.get(connectionRefusedAtom(environmentId))) return null;
     if (appAtomRegistry.get(staleAtom("bots", environmentId)) !== null) return null;
+    const stamp = appAtomRegistry.get(keptBotStampAtom(environmentId));
+    if (stamp !== null) {
+      if (stamp.expires <= Date.now()) return null;
+      const pairing = getKeptSummaryPersistence(appAtomRegistry)?.pairingAtom?.(environmentId);
+      const scope = pairing && appAtomRegistry.get(pairing);
+      if (scope != null && scope !== stamp.scope) return null;
+    }
     const kept = appAtomRegistry.get(keptAtom("bots", environmentId)) as {
       readonly bots?: ReadonlyArray<BotProfile>;
     } | null;
