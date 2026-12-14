@@ -3,7 +3,7 @@
 // and gracefully no-ops in fake/demo/unit-test environments unless a preview fixture or test override is active.
 import { type SnapshotSource, useSelectedSnapshot } from "../lib/selectedSnapshot.ts";
 import { resolveHostHttpConfig, type FleetHostHttpConfig } from "../fleet/fleetControlClient.ts";
-import { invalidateAccount } from "../host/hostIdentity.ts";
+import { confirmHostAccount, invalidateAccount } from "../host/hostIdentity.ts";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { refreshActiveMachineIdentity } from "../identity/machineIdentity.ts";
 import type { AccountSignInFlow } from "../settings/AccountSignInSheet.tsx";
@@ -129,9 +129,11 @@ function configKey(config: FleetHostHttpConfig): string {
 function emit(next: CloudAccountStoreSnapshot): void {
   const previous = state;
   state = next;
-  if (!previous.fakeMode && !next.fakeMode && previous.data &&
-      (previous.data.authenticated !== next.data?.authenticated ||
-       previous.data.account?.accountId !== next.data?.account?.accountId)) invalidateAccount();
+  if (!previous.fakeMode && !next.fakeMode && previous.data !== next.data) {
+    const config = activeConfig();
+    if (next.data && config) confirmHostAccount(config, next.data.authenticated ? next.data.account?.accountId ?? null : null);
+    else if (previous.data) invalidateAccount();
+  }
   for (const listener of listeners) listener();
 }
 
@@ -325,7 +327,8 @@ export async function refreshCloudAccountStatus(opts?: {
   }
   try {
     const data = await fetchCloudAccountStatus(config, activeFetch());
-    if (read !== statusRead || epoch !== accountEpoch) return state.data;
+    const current = activeConfig();
+    if (read !== statusRead || epoch !== accountEpoch || !current || configKey(current) !== key) return state.data;
     penRetryAttempts = 0;
     const authChanged = prevAuth !== data.authenticated || prevAcctId !== (data.account?.accountId ?? null);
     // A new browser flow can start while Pen still reports the last attempt's waiting or
@@ -392,6 +395,7 @@ export async function refreshCloudAccountStatus(opts?: {
     return data;
   } catch (err) {
     if (read !== statusRead || epoch !== accountEpoch) return state.data;
+    if (err instanceof AccountHttpError && (err.status === 401 || err.status === 403)) confirmHostAccount(config, null);
     if (err instanceof AccountHttpError && err.status === 404) {
       // Host does not expose /api/account/status: keep local-only flow unblocked.
       if (!opts?.silent && state.data === null) {

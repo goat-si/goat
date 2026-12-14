@@ -60,27 +60,28 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
   const popout = desktop && parseThreadPopoutLocation(loc.pathname, loc.search);
   const listeners = new Set<() => void>();
   let current: HostContextValue;
-  const replace = (endpoint: DesktopHostEndpoint) => {
+  let bound: DesktopHostEndpoint | null = null;
+  const replace = (endpoint: DesktopHostEndpoint, pending?: Transport | null) => {
     current.client.retire();
-    current = make(endpoint);
+    current = make(endpoint, pending);
     for (const notify of [...listeners]) notify();
   };
-  const make = (endpoint: DesktopHostEndpoint): HostContextValue => {
+  const make = (endpoint: DesktopHostEndpoint, pending?: Transport | null): HostContextValue => {
     const scope = hostStorageScope(desktop, endpoint.wsUrl, endpoint.token);
-    let boundScope = scope;
-    const socket = new WebSocketTransport(null, null, {
+    // In-memory identity is independent of storage permission and account readiness.
+    bound = endpoint.wsUrl ? endpoint : null;
+    const socket = pending ?? new WebSocketTransport(null, null, {
       waiting: endpoint.status === "down" || !injected?.onHostEndpointChanged ? "down" : "pending",
       subscribeEndpoint: (listener) => subscribeDesktopHostEndpoint((next) => {
-        const nextScope = hostStorageScope(desktop, next.wsUrl, next.token);
-        if (next.wsUrl && nextScope !== boundScope && (boundScope || current.client.getSnapshot().outbox.length === 0)) {
+        if (next.wsUrl && bound && (next.wsUrl !== bound.wsUrl || next.token !== bound.token)) {
           replace(next);
           return;
         }
-        boundScope ??= nextScope;
+        if (next.wsUrl) bound = next;
         listener(next);
       }, injected),
     });
-    if (endpoint.wsUrl) socket.setEndpoint(endpoint.wsUrl, endpoint.token, "pending");
+    if (!pending && endpoint.wsUrl && socket instanceof WebSocketTransport) socket.setEndpoint(endpoint.wsUrl, endpoint.token, "pending");
     const transport = new SwitchableTransport(socket);
     const client = new HostClient(transport, {
       outbox: scope ? localStorageOutbox(popout ? threadPopoutOutboxKey(popout, scope) : `goat2.outbox.v2.${scope}`) : memoryStorage(),
@@ -97,7 +98,20 @@ function createLocalSession(injected: Goat2HostConfig | undefined, url: string |
     getSnapshot: () => current,
     subscribe(notify) {
       listeners.add(notify);
-      const stop = onAccountBoundary(() => replace(endpoint()));
+      const sync = () => {
+        const next = endpoint();
+        const previous = current.client.storageScope;
+        const scope = hostStorageScope(desktop, next.wsUrl, next.token);
+        if (scope === previous) return;
+        const initial = scope && previous?.startsWith("volatile:") && !current.client.getSnapshot().everConnected &&
+          next.wsUrl === bound?.wsUrl && next.token === bound.token;
+        const pending = initial && current.transport instanceof SwitchableTransport ? current.transport.takePendingSocket() : null;
+        replace(next, pending);
+      };
+      const stop = onAccountBoundary(sync);
+      // The account can settle before React commits the route.
+      const latest = endpoint();
+      if (hostStorageScope(desktop, latest.wsUrl, latest.token) && current.client.storageScope?.startsWith("volatile:")) sync();
       return () => { listeners.delete(notify); stop(); };
     },
   } };

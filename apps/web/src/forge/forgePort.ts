@@ -801,12 +801,8 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       const key = scopedPrCacheKey(pullRequestKey(input.pullRequest), machineNodeId);
       const now = Date.now();
       const cached = prCache.get(key);
-      if (
-        !input.refresh &&
-        cached &&
-        cached.expiresAt > now &&
-        (!input.includeDetail || cached.value.detail !== undefined)
-      ) {
+      if (!input.refresh && cached && cached.expiresAt > now &&
+          (!input.includeDetail || cached.value.detail !== undefined)) {
         return cached.value;
       }
       const generation = timelineGeneration.get(key) ?? 0;
@@ -815,6 +811,10 @@ export function createHostForgePort(client: HostClient): ForgePort & Required<Pi
       return coalesced(flightKey, async () => {
         const result = await client.pullRequestGet(refresh ? { ...input, refresh: true } : input);
         if (!result.ok) {
+          if (epoch === refreshEpoch && (timelineGeneration.get(key) ?? 0) === generation) {
+            timelineGeneration.set(key, generation + 1);
+            prCache.delete(key); threadCache.clear(); timelineCache.delete(key); labelCache.delete(key);
+          }
           throw Object.assign(new Error(result.error?.message ?? webT("forge.prLoadFailed")), result.error);
         }
         const detail = result.value?.pullRequestDetail;

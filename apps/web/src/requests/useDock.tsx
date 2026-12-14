@@ -70,7 +70,7 @@ export function useComposerDock(input: {
     threadId,
     ...(input.machine ? { machine: input.machine } : {}),
     // A remote thread's id can repeat on another machine: its typed answers are kept under both (node id, stable).
-    draftScope: input.draftScope ?? (threadId !== null && input.machine ? `${input.machine.nodeId}:${threadId}` : threadId),
+    draftScope: threadId === null ? null : JSON.stringify([client.rendererSession, input.machine?.nodeId, input.draftScope ?? threadId]),
     openRequests: live ? input.openRequests : [],
     requestItems: live ? input.requestItems : {},
     draft: input.draft,

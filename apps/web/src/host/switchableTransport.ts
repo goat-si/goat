@@ -72,6 +72,16 @@ export class SwitchableTransport implements Transport {
     return this.held.size;
   }
 
+  /** Only before the first open. Move the pending dial, never a queue, live
+   * subscription or a frame callback from the unverified shell. */
+  takePendingSocket(): Transport | null {
+    if (this.closed || this.state !== "connecting" || this.held.size || this.inFlight.size) return null;
+    const socket = this.inner;
+    this.inner = null;
+    this.retire();
+    return socket;
+  }
+
   /** Replace the inner transport (an endpoint switch). The old one is closed and its late callbacks are ignored; frames
    * that never left are written once the new one opens. A connection that was open reports closed first, so HostClient
    * ends that connection's subscriptions and marks what was in flight unconfirmed. */

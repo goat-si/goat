@@ -1,4 +1,4 @@
-import { SessionHostClient } from "@goat2/client-runtime/goat2/session-host-client";
+import { SessionHostClient } from "@goat2/client-runtime/goat2/shell-live";
 import type { CacheStorage } from "@goat2/client";
 import type { OutboxStorage } from "../outbox.ts";
 import type { Transport } from "../transport.ts";

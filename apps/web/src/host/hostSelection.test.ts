@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createHostFromLocation, loadHostFromLocation } from "./HostProvider.tsx";
 import { hostAuthToken, hostHttpBase } from "./hostHttpBase.ts";
+import { confirmHostAccount } from "./hostIdentity.ts";
 import { SwitchableTransport } from "./switchableTransport.ts";
 import { WebSocketTransport } from "./transport.ts";
 
@@ -118,6 +119,7 @@ it.each(["", "?host=ws://localhost:1/ws&token=fixture"])("never hydrates unscope
 
 it("scopes persisted shell snapshots to the same endpoint and credential only", () => {
   const create = (port: number, token: string) => createHostFromLocation(loc(`?host=ws://localhost:${port}/ws&token=${token}`))!;
+  confirmHostAccount({ baseUrl: "http://localhost:1", token: "first-fixture" }, "owner");
   const prior = create(1, "first-fixture");
   const cache = (prior.client as unknown as { cache: import("./client.ts").CacheStorage }).cache;
   cache.save({ cards: {}, bots: {} });
@@ -167,6 +169,7 @@ it("never adopts a queued desktop send from an unbound legacy identity", () => {
 });
 
 it("does not persist raw question text inside scoped cache storage", () => {
+  confirmHostAccount({ baseUrl: "http://localhost:1", token: "fixture" }, "owner");
   const host = createHostFromLocation(loc("?host=ws://localhost:1/ws&token=fixture"))!;
   const cache = (host.client as unknown as { cache: import("./client.ts").CacheStorage }).cache;
   try {
@@ -183,6 +186,7 @@ it("does not persist raw question text inside scoped cache storage", () => {
 
 it("isolates account changes on the same endpoint, including queued work", async () => {
   const { invalidateAccount } = await import("./hostIdentity.ts");
+  confirmHostAccount({ baseUrl: "http://localhost:1", token: "account-fixture" }, "owner");
   const host = createHostFromLocation(loc("?host=ws://localhost:1/ws&token=account-fixture"))!;
   const session = host.localSession!;
   const stop = session.subscribe(() => {});
@@ -227,5 +231,57 @@ it("retires a different desktop credential even with storage blocked", () => {
     blocked.mockRestore();
     host.localSession?.getSnapshot().client.close();
     delete window.goat2Host;
+  }
+});
+
+it("reuses the pending ticket on the first account confirmation without reusing another account's queue", () => {
+  const request = vi.fn(() => new Promise<Response>(() => {}));
+  vi.stubGlobal("fetch", request);
+  const host = createHostFromLocation(loc("?host=ws://localhost:1/ws&token=parallel-fixture"))!;
+  const session = host.localSession!;
+  const stop = session.subscribe(() => {});
+  try {
+    expect(host.client.storageScope).toMatch(/^volatile:/);
+    confirmHostAccount({ baseUrl: "http://localhost:1", token: "parallel-fixture" }, "a");
+    const a = session.getSnapshot().client;
+    expect(a.storageScope).not.toMatch(/^volatile:/);
+    expect(request).toHaveBeenCalledTimes(1);
+    confirmHostAccount({ baseUrl: "http://localhost:1", token: "parallel-fixture" }, "b");
+    expect(session.getSnapshot().client.storageScope).not.toBe(a.storageScope);
+    expect(a.getSnapshot().intentionallyClosed).toBe(true);
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally {
+    session.getSnapshot().client.close();
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("uses the first authoritative account answer and fences a signed-out renderer", async () => {
+  const account = await import("../auth/cloudAccountClient.ts");
+  const config = { baseUrl: "http://localhost:1", token: "status-fixture" };
+  account.__resetCloudAccountStoreForTests({
+    config,
+    fetchImpl: async () => new Response(JSON.stringify({ authenticated: true, account: { accountId: "first" } })),
+  });
+  const host = createHostFromLocation(loc("?host=ws://localhost:1/ws&token=status-fixture"))!;
+  const session = host.localSession!;
+  const stop = session.subscribe(() => {});
+  try {
+    expect(session.getSnapshot().client.storageScope).toMatch(/^volatile:/);
+    await account.refreshCloudAccountStatus();
+    const first = session.getSnapshot().client;
+    expect(first.storageScope).not.toMatch(/^volatile:/);
+    account.applyCloudAccountStatusUpdate(account.parseCloudAccountStatus({ authenticated: true, account: { accountId: "second" } })!);
+    const second = session.getSnapshot().client;
+    expect(second.storageScope).not.toBe(first.storageScope);
+    expect(first.getSnapshot().intentionallyClosed).toBe(true);
+    account.applyCloudAccountStatusUpdate(account.parseCloudAccountStatus({ authenticated: false })!);
+    expect(second.getSnapshot().intentionallyClosed).toBe(true);
+    expect(session.getSnapshot().client.storageScope).toMatch(/^volatile:/);
+  } finally {
+    stop();
+    session.getSnapshot().client.close();
+    account.__resetCloudAccountStoreForTests();
   }
 });

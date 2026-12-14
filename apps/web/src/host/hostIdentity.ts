@@ -1,30 +1,54 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
-// The preload and direct Web connections have no stable public host id. A port alone
-// can be reused. Never put the credential, endpoint or account name into storage.
+// No local marker can establish who owns a previously visited server on a cold load.
+// Only the current account response for this HTTP origin and credential may do so.
 const generationKey = "goat2.session-generation.v1";
+const digest = (parts: readonly unknown[]) => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(parts))));
+let verified: { endpoint: string; account: string } | null = null;
 let blocked = false;
-function generation(): string | null {
-  if (blocked) return null;
-  try { return localStorage.getItem(generationKey) ?? ""; } catch { return null; }
+const listeners = new Set<() => void>();
+
+function notify() {
+  for (const listener of [...listeners]) listener();
+}
+
+export function confirmHostAccount(config: { baseUrl: string; token: string }, accountId: string | null) {
+  const next = accountId && config.token ? { endpoint: digest([config.baseUrl, config.token]), account: digest([accountId]) } : null;
+  if (verified?.endpoint === next?.endpoint && verified?.account === next?.account) return;
+  const changed = verified !== null;
+  verified = next;
+  if (changed) rotate();
+  notify();
 }
 
 export function hostStorageScope(desktop: boolean, url: string | null, credential: string | null): string | null {
-  const owner = generation();
-  if (!url || !credential || owner === null) return null;
-  return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(["goat2-shell-v2", location.origin, owner, desktop, url, credential]))));
+  if (!verified || blocked || !url || !credential) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "wss:") parsed.protocol = "https:";
+    if (parsed.protocol === "ws:") parsed.protocol = "http:";
+    if (verified.endpoint !== digest([parsed.origin, credential])) return null;
+    const generation = localStorage.getItem(generationKey) ?? "";
+    return digest(["goat2-shell-v2", location.origin, generation, verified.account, desktop, url, credential]);
+  } catch { return null; }
 }
 
-const listeners = new Set<() => void>();
 export function onAccountBoundary(listener: () => void) {
   listeners.add(listener);
-  const changed = (event: StorageEvent) => { if (event.key === generationKey) listener(); };
+  const changed = (event: StorageEvent) => {
+    if (event.key === generationKey) { verified = null; listener(); }
+  };
   window.addEventListener("storage", changed);
   return () => { listeners.delete(listener); window.removeEventListener("storage", changed); };
 }
 
-export function invalidateAccount() {
+function rotate() {
   try { localStorage.setItem(generationKey, crypto.randomUUID()); } catch { blocked = true; }
-  for (const listener of [...listeners]) listener();
+}
+
+export function invalidateAccount() {
+  verified = null;
+  rotate();
+  notify();
 }
