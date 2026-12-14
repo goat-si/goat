@@ -184,7 +184,12 @@ async fn local_version_retries_failures_and_reuses_success() {
         binary: Some(program),
         ..Default::default()
     };
-    let probe = || local(Some(&spec), Some(dir.path()));
+    // Count actual process launches on a cacheable native image. The test probe
+    // controls the answer without requiring a particular OpenCode installation.
+    let mut command =
+        goat2_engine_sdk::process::Launch::new(std::env::current_exe().unwrap()).arg("--version");
+    command.cwd = Some(dir.path().to_owned());
+    let probe = || cached_local(&command, local(Some(&spec), Some(dir.path())));
     assert!(probe().await.is_err());
     std::fs::write(dir.path().join("ready"), "").unwrap();
     for _ in 0..2 {
@@ -194,4 +199,28 @@ async fn local_version_retries_failures_and_reuses_success() {
         std::fs::read_to_string(dir.path().join("calls")).unwrap(),
         "call\ncall\n"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn scripted_selector_rechecks_the_downstream_cli_generation() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("opencode");
+    std::fs::write(&path, "#!/bin/sh\ncat current-version\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let spec = goat2_engine_api::LaunchSpec {
+        binary: Some(path),
+        ..Default::default()
+    };
+    for (version, expected) in [("1.2.3", Generation::V1), ("2.0.0", Generation::V2)] {
+        std::fs::write(dir.path().join("current-version"), version).unwrap();
+        assert_eq!(
+            local(Some(&spec), Some(dir.path()))
+                .await
+                .unwrap()
+                .generation,
+            expected
+        );
+    }
 }

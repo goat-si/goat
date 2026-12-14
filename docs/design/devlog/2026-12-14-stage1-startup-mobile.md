@@ -18,3 +18,17 @@ The release freeze leaves merging, opt-in labels and simulator evidence outside 
 - `node --test scripts/mobile-testflight.test.ts` passed 41 tests. `pnpm typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets` and touched-crate Clippy with `--all-targets -- -D warnings` passed. Final aggregate results and review belong to the exact-head handoff.
 - NOT RUN: Release Hermes simulator and screenshot on Linux. The assigned simulator lane must provide this evidence before merge.
 - NOT RUN: native distribution builds and a live Pen Z1 session. The current Pen transport cannot carry that session.
+
+## Review correction
+
+Astra flagged launcher indirection at `2a8674ef85`. A new Claude test reproduced an unchanged
+script launching a downgraded CLI with Agent still enabled. Executable detection now excludes
+scripts and unknown formats. The new downgrade test passes, including the explicit Agent denial.
+The OpenCode scripted-selector test also observes a downstream generation change. Native launch
+caching and mid-probe rejection still pass. A native executable that delegates internally cannot
+be distinguished from the CLI by file metadata alone.
+
+The first aggregate run passed 2,333 Rust tests with 10 existing live or environment-specific
+ignores. The Codex expiry and adoption tests each passed 50 runs under CPU load. A second run
+of the eight-crate Windows GNU all-target check passed with the wrapper change. The Expo Xcode
+template retained one leading check after two generations and the extracted shell parsed.

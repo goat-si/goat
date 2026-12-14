@@ -2697,3 +2697,46 @@ async fn capped_session_reuses_version_until_binary_mtime_changes() {
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn unchanged_wrapper_cannot_hide_a_downgrade_from_a_capped_session() {
+    use goat2_engine_api::EngineFactory;
+    use std::os::unix::fs::PermissionsExt;
+    let run = Run::new("wire/result_before_start_ack.ndjson");
+    let mut factory = run.factory();
+    let wrapper = run.dir.join("launcher");
+    let downstream = run.dir.join("downstream");
+    std::fs::write(&wrapper, "#!/bin/sh\nexec \"$VERSION_TARGET\" \"$@\"\n").unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    factory.options.launch.env.extend([
+        ("VERSION_TARGET".into(), downstream.display().to_string()),
+        (
+            "SESSION_BINARY".into(),
+            factory.options.launch.binary.display().to_string(),
+        ),
+    ]);
+    factory.options.launch.binary = wrapper;
+    for version in ["2.1.217", "2.1.216"] {
+        std::fs::write(&downstream, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo {version}; exit; fi\nexec \"$SESSION_BINARY\" \"$@\"\n")).unwrap();
+        std::fs::set_permissions(&downstream, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut spec = run.spec(MODEL, RuntimeMode::FullAccess, None);
+        spec.native_subagent_limit = Some(3);
+        let handle = factory.start(spec).await.unwrap();
+        handle.session.shutdown().await;
+    }
+    let starts = run.starts();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(
+        starts[0]["env"]["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"],
+        "3"
+    );
+    assert!(starts[1]["env"]["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"].is_null());
+    assert!(
+        starts[1]["args"]
+            .as_array()
+            .unwrap()
+            .windows(2)
+            .any(|pair| pair[0] == "--disallowedTools" && pair[1] == "Agent,Task")
+    );
+}

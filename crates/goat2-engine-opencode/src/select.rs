@@ -155,6 +155,13 @@ pub(crate) async fn local(
     }
     command.args.push("--version".into());
     command.cwd = cwd.map(std::path::Path::to_path_buf);
+    cached_local(&command, probe_local(&command)).await
+}
+
+async fn cached_local(
+    command: &goat2_engine_sdk::process::Launch,
+    probe: impl Future<Output = Result<Probed, &'static str>>,
+) -> Result<Probed, &'static str> {
     use goat2_engine_api::version_cache::VersionCache;
     static VERSIONS: VersionCache<Probed> = VersionCache::empty();
     let resolve = || {
@@ -169,7 +176,7 @@ pub(crate) async fn local(
             resolve,
             (&command.program, &command.env_set, &command.cwd),
             FAILED,
-            probe_local(&command),
+            probe,
         )
         .await
 }

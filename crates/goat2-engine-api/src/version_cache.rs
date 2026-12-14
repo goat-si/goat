@@ -1,6 +1,7 @@
 //! Short, successful CLI version answers only. Never memoize auth, server state or a failed probe.
 use std::collections::{VecDeque, hash_map::RandomState};
 use std::hash::{BuildHasher, Hash};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -24,6 +25,30 @@ impl Executable {
         let path = path.canonicalize().ok()?;
         let meta = path.metadata().ok()?;
         if !meta.is_file() {
+            return None;
+        }
+        // A script can delegate to an independently upgraded CLI. Neither its mtime
+        // nor its environment tells us which version will run. Only cache native images.
+        let mut magic = [0; 4];
+        std::fs::File::open(&path)
+            .ok()?
+            .read_exact(&mut magic)
+            .ok()?;
+        if magic != *b"\x7fELF"
+            && !magic.starts_with(b"MZ")
+            && !matches!(
+                u32::from_be_bytes(magic),
+                // Thin and universal Mach-O images, including swapped byte order.
+                0xfeed_face
+                    | 0xcefa_edfe
+                    | 0xfeed_facf
+                    | 0xcffa_edfe
+                    | 0xcafe_babe
+                    | 0xbeba_feca
+                    | 0xcafe_babf
+                    | 0xbfba_feca
+            )
+        {
             return None;
         }
         Some(Self {
@@ -115,12 +140,12 @@ mod tests {
     async fn replacement_during_probe_fails_closed_and_does_not_poison_the_retry() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("binary");
-        std::fs::write(&path, "old").unwrap();
+        std::fs::write(&path, b"\x7fELFold").unwrap();
         let resolve = || Some(path.clone());
         let cache = VersionCache::empty();
         let changed = cache
             .probe(resolve, (), (), async {
-                std::fs::write(&path, "new version").unwrap();
+                std::fs::write(&path, b"\x7fELFnew version").unwrap();
                 Ok(1)
             })
             .await;
