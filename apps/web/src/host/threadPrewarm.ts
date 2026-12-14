@@ -12,6 +12,9 @@ interface ActiveSpeculativeWatch {
   readonly cancel: () => void;
 }
 
+let nextClientId = 0;
+const clientIds = new WeakMap<HostClient, number>();
+
 let activeWatch: ActiveSpeculativeWatch | null = null;
 let reclaimerRegistered = false;
 
@@ -42,10 +45,13 @@ export function prewarmSidebarThread(client: HostClient | null | undefined, thre
   if (snap.connection !== "open") return;
   if (snap.state.threads[threadKey]?.caughtUp === true) return;
   ensureReclaimer();
-  void runRegistryPrewarm("sidebar-thread", threadKey, () => {
+  let id = clientIds.get(client);
+  if (id === undefined) clientIds.set(client, id = ++nextClientId);
+  const key = `${id}:${threadKey}`;
+  void runRegistryPrewarm("sidebar-thread", key, () => {
     const latest = client.getSnapshot();
     if (latest.connection !== "open" || latest.state.threads[threadKey]?.caughtUp === true) return;
-    if (activeWatch?.key === threadKey) return;
+    if (activeWatch?.key === key) return;
     cancelActiveSpeculativeWatch();
     return new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -64,12 +70,12 @@ export function prewarmSidebarThread(client: HostClient | null | undefined, thre
         unsubClient = null;
         stopWatch?.();
         stopWatch = null;
-        if (activeWatch?.key === threadKey) activeWatch = null;
+        if (activeWatch?.key === key) activeWatch = null;
         if (completed) resolve();
         else reject(new Error("thread_prewarm_cancelled"));
       };
 
-      activeWatch = { key: threadKey, cancel: () => finish(false) };
+      activeWatch = { key, cancel: () => finish(false) };
       stopWatch = client.watchThread(threadKey);
       unsubClient = client.subscribe(() => {
         if (client.getSnapshot().state.threads[threadKey]?.caughtUp === true) {

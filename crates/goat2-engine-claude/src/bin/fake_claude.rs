@@ -583,6 +583,17 @@ fn main() {
     // `--version` answers before any replay (the driver reads it before a capped process opens);
     // GOAT2_FAKE_CLAUDE_VERSION plays an older CLI.
     if args.first().map(String::as_str) == Some("--version") {
+        if let Some(file) = std::env::var_os("GOAT2_FAKE_VERSION_COUNT")
+            && OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+                .and_then(|mut out| out.write_all(b"1"))
+                .is_err()
+        {
+            eprintln!("could not record version probe");
+            exit(2);
+        }
         if let Ok(stderr_version) = std::env::var("GOAT2_FAKE_CLAUDE_VERSION_STDERR") {
             eprintln!("{stderr_version} (Claude Code)");
         } else if std::env::var("GOAT2_FAKE_CLAUDE_VERSION_EMPTY").is_ok() {

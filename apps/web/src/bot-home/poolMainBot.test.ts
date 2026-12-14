@@ -239,3 +239,29 @@ describe("createPoolMainReader", () => {
     stop();
   });
 });
+
+it("drops a profile and its outstanding refresh when the same pool main loses remoteBots", async () => {
+  vi.useFakeTimers();
+  const { transport, client } = connected();
+  const reader = createPoolMainReader(client);
+  const stop = reader.subscribe(() => {});
+  const poolMain = { botId: "goat", nodeId: HOME.nodeId };
+  try {
+    emitStatus(transport, { remoteBots: true, poolMain });
+    answer(transport, 0, { ok: true, bots: [profile()] });
+    await settle();
+    expect(reader.get()?.profile.name).toBe("GOAT");
+    vi.advanceTimersByTime(POOL_MAIN_REFRESH_MS);
+    emitStatus(transport, { remoteBots: false, poolMain });
+    expect(reader.get()).toBeNull();
+    answer(transport, 1, { ok: true, bots: [profile()] });
+    await settle();
+    expect(reader.get()).toBeNull();
+    emitStatus(transport, { remoteBots: true, poolMain });
+    expect(listBotsFrames(transport)).toHaveLength(3);
+  } finally {
+    stop();
+    client.close();
+    vi.useRealTimers();
+  }
+});

@@ -4,7 +4,7 @@
 //! pinned dictionary `dict:09b78446ef28d6cc`) that a UniFFI binding can expose as is: values in,
 //! values out, one error type that carries the WebSocket close code the caller must close with.
 
-mod zstd_wire;
+use goat2_client_ffi::zstd_bridge as zstd_wire;
 
 use goat2_contracts::{CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP};
 use goat2_mobile_transport::capability::{self, Capabilities};
@@ -18,12 +18,7 @@ pub use zstd_wire::{
     is_compressible_frame, looks_like_z1,
 };
 
-/// A refusal, with the WebSocket close code that ends the session.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum BridgeError {
-    #[error("{reason} (close {close_code})")]
-    Refused { close_code: u16, reason: String },
-}
+pub use zstd_wire::BridgeError;
 
 pub(crate) fn refused(close_code: u16, reason: impl Into<String>) -> BridgeError {
     BridgeError::Refused {

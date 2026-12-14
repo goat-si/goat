@@ -9,6 +9,7 @@ import { access, readdir, realpath, stat } from "node:fs/promises";
 import * as nodePath from "node:path";
 import { stripInspectOptions } from "../inspectorGuard.ts";
 import { stripPasskeyBridgeEnv } from "../passkeys/passkeyBridgeEnv.ts";
+import { editorScanFs } from "./editorScanFs.ts";
 import { readEnvInsensitive } from "./shellPath.ts";
 
 export type EditorLaunchStyle = "direct-path" | "goto" | "line-column";
@@ -758,7 +759,8 @@ export async function resolveAvailableEditors(options: {
   readonly fs?: LauncherFs;
   readonly probeZed?: (command: string, env: NodeJS.ProcessEnv) => Promise<boolean>;
 }): Promise<AvailableEditorsSnapshot> {
-  const fs = options.fs ?? defaultLauncherFs;
+  const source = options.fs ?? defaultLauncherFs;
+  const fs = options.platform === "darwin" ? editorScanFs(source) : source;
   const probeZed = options.probeZed ?? defaultProbeZed;
   const { platform, env, homeDirectory } = options;
   const revealKind = resolveFileManagerRevealKind(platform, env);

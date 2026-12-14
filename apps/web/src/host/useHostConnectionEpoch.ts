@@ -21,6 +21,7 @@ export function useHostConnectionEpoch(client: HostClient | null): number {
     if (client === null) return -1;
     if (typeof client.getSnapshot !== "function") return 0;
     const snap = client.getSnapshot();
+    if (snap.accessRefused || snap.intentionallyClosed) return -1;
     if (snap.connection !== undefined && snap.connection !== "open") return -1;
     return snap.disconnectCount ?? 0;
   };

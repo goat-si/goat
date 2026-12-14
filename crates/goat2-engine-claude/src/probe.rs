@@ -107,6 +107,39 @@ pub(crate) fn cli_env(options: &LaunchOptions) -> (Vec<std::ffi::OsString>, Vec<
     (removed, options.env.clone())
 }
 
+/// A task list changes with each thread but does not select the Claude binary.
+pub(crate) async fn session_version(options: &LaunchOptions) -> Option<String> {
+    use goat2_engine_api::version_cache::VersionCache;
+    static VERSIONS: VersionCache<String> = VersionCache::empty();
+    let context: Vec<_> = options
+        .env
+        .iter()
+        .filter(|(key, _)| key != crate::launch::CLAUDE_TASK_LIST_ID_ENV)
+        .collect();
+    let resolve = || {
+        let path = options
+            .env
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "PATH")
+            .map(|(_, v)| std::ffi::OsString::from(v))
+            .or_else(|| std::env::var_os("PATH"));
+        crate::process::resolve_program(&options.binary, path.as_deref(), None).ok()
+    };
+    VERSIONS
+        .probe(resolve, (&options.binary, &context), (), async {
+            let (ok, stdout, stderr) = run_output(options, &["--version"]).await.map_err(|_| ())?;
+            if !ok {
+                return Err(());
+            }
+            parse_version(&stdout)
+                .or_else(|| parse_version(&stderr))
+                .ok_or(())
+        })
+        .await
+        .ok()
+}
+
 fn env_value(options: &LaunchOptions, key: &str) -> Option<String> {
     let (removed, set) = cli_env(options);
     if let Some((_, val)) = set.iter().rev().find(|(k, _)| {

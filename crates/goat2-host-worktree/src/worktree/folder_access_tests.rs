@@ -189,10 +189,41 @@ async fn a_folder_that_does_not_answer_is_an_io_error() {
     let e = check_worktree_base(&Git::new(&fake), &launch(&root))
         .await
         .unwrap_err();
+    // A second workspace check can occupy the spare slot. Further retries must fail fast.
+    let again = super::folder_access::probe_folder(&root).await.unwrap_err();
+    let cached = super::folder_access::probe_folder(&root).await.unwrap_err();
+    assert_eq!(
+        stuck.entered(),
+        goat2_engine_api::fs_gate::PROBES_PER_FOLDER
+    );
     stuck.release();
+    assert!(again.detail.contains("ms elapsed"), "{again:?}");
+    assert!(cached.detail.contains("No new read"), "{cached:?}");
+    assert!(!cached.detail.contains("5 seconds"), "{cached:?}");
     assert_eq!(unavailable(&e), FolderProblem::Io, "{e}");
     assert!(e.to_string().contains("did not answer"), "{e}");
     assert!(!ran.exists(), "git ran on a folder that did not answer");
+}
+
+/// The first read stays in the kernel even after a remount. Retry can read through the link.
+#[tokio::test]
+async fn retry_can_read_a_symlink_while_one_old_probe_is_still_parked() {
+    use goat2_engine_api::fs_gate;
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("checkout");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    let (release, parked) = std::sync::mpsc::channel::<()>();
+    let timeout = fs_gate::probe(&link, move || parked.recv()).await;
+    assert!(matches!(
+        timeout,
+        Err(fs_gate::FsGateError::NotResponding { .. })
+    ));
+    assert!(fs_gate::is_not_responding(&link));
+    let retry = super::folder_access::probe_folder(&link).await;
+    let marked = fs_gate::is_not_responding(&link);
+    drop(release);
+    assert_eq!(retry, Ok(()));
+    assert!(!marked);
 }
 
 /// A readable folder git calls no repository stays "not a Git repository", not retryable.

@@ -166,7 +166,7 @@ export function V1PullRequestDetailSurface({
   const webT = useWebT();
   const client = useOptionalHostClient();
   const mainComposer = useMainComposer(threadId);
-  const { port, enabled, version } = useForgePort(client);
+  const { port, enabled, reconnecting, version } = useForgePort(client);
   const [detail, setDetail] = useState<{ scope: string; value: PullRequestDetail } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -201,6 +201,7 @@ export function V1PullRequestDetailSurface({
   const prActions = usePrActions({ port, enabled, visible, version, refreshTick, cwd, threadId, reference, machineNodeId, machine, externalPending: discussion.pending });
   const confirmScopeKey = `${actionScopeKey}:${version}`;
   const lastRefKeyRef = useRef(refKey);
+  const blockedScope = useRef<string | null>(null);
   const lastForcedRefreshRef = useRef(0);
   const onDetailLoadedRef = useLatestRef(onDetailLoaded);
 
@@ -244,11 +245,15 @@ export function V1PullRequestDetailSurface({
         if (cancelled) return;
         const resolvedDetail: PullRequestDetail = loaded.detail ?? { summary: loaded.summary };
         if (pullRequestKey(summaryToRef(resolvedDetail.summary)) !== refKey) return;
+        blockedScope.current = null;
         setDetail({ scope: actionScopeKey, value: resolvedDetail });
         onDetailLoadedRef.current?.(resolvedDetail);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
+        blockedScope.current = actionScopeKey;
+        setDetail(null);
+        setSelectedCommit(null);
         setError(err instanceof Error ? err.message : translate("pullRequest.detailLoadFailed"));
       })
       .finally(() => {
@@ -282,7 +287,7 @@ export function V1PullRequestDetailSurface({
         ...(threadId ? { threadId } : {}),
       },
       (nextDetail) => {
-        if (pullRequestKey(summaryToRef(nextDetail.summary)) !== refKey) return;
+        if (blockedScope.current === actionScopeKey || pullRequestKey(summaryToRef(nextDetail.summary)) !== refKey) return;
         setDetail({ scope: actionScopeKey, value: nextDetail });
         onDetailLoadedRef.current?.(nextDetail);
       },
@@ -290,7 +295,7 @@ export function V1PullRequestDetailSurface({
   }, [enabled, visible, cwd, threadId, refKey, actionScopeKey, reference.host, reference.repository, reference.number, port]);
 
   const activeDetail =
-    detail?.scope === actionScopeKey ? detail.value : null;
+    (enabled || reconnecting) && detail?.scope === actionScopeKey ? detail.value : null;
   const summary = activeDetail?.summary ?? null;
   const canWriteSource = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthSourceControlWriteScope);
   const canOperate = useEnvironmentScope(GOAT2_ENVIRONMENT_ID, AuthOrchestrationOperateScope);
@@ -358,6 +363,7 @@ export function V1PullRequestDetailSurface({
     <PullRequestPeopleContext value={peopleControls}>
     <div
       data-right-panel="pull-request"
+      inert={reconnecting || undefined}
       data-pr-number={reference.number}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-foreground"
     >

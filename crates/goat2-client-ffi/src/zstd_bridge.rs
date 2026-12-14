@@ -19,7 +19,19 @@ use goat2_contracts::{
 };
 use serde::Deserialize;
 
-use crate::{BridgeError, refused};
+/// A refusal, with the WebSocket close code that ends the session.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum BridgeError {
+    #[error("{reason} (close {close_code})")]
+    Refused { close_code: u16, reason: String },
+}
+
+fn refused(close_code: u16, reason: impl Into<String>) -> BridgeError {
+    BridgeError::Refused {
+        close_code,
+        reason: reason.into(),
+    }
+}
 
 /// 2-byte frame magic distinguishing `client_ws.zstd/1` (`Z1`) from SchemaBinary (`GSB1`) and JSON (`{`).
 pub const Z1_MAGIC: [u8; 2] = *b"Z1";
@@ -40,7 +52,7 @@ pub const Z1_MIN_COMPRESS_BYTES_RAW: usize = 512;
 /// Minimum payload bytes before dictionary-backed zstd is attempted.
 pub const Z1_MIN_COMPRESS_BYTES_DICT: usize = 64;
 /// Maximum zstd window log during both encoding and decoding (2^23 = 8 MiB).
-pub const Z1_WINDOW_LOG_MAX: u32 = goat2_mobile_transport::frame::ZSTD_WINDOW_LOG_MAX;
+pub const Z1_WINDOW_LOG_MAX: u32 = 23;
 
 /// Negotiated `client_ws.zstd/1` mode for one mobile WebSocket connection.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -70,15 +82,13 @@ impl ClientWsZstdMode {
 
 /// Parsed `client_ws.zstd/1` tokens from a client offer.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct OfferedZstd {
-    pub(crate) enabled: bool,
-    pub(crate) dict_token: Option<String>,
+pub struct OfferedZstd {
+    enabled: bool,
+    dict_token: Option<String>,
 }
 
 impl OfferedZstd {
-    pub(crate) fn from_tokens<'a>(
-        tokens: impl IntoIterator<Item = &'a str>,
-    ) -> Result<Self, BridgeError> {
+    pub fn from_tokens<'a>(tokens: impl IntoIterator<Item = &'a str>) -> Result<Self, BridgeError> {
         let mut out = Self::default();
         for token in tokens {
             if token == CLIENT_WS_ZSTD_CAP {
@@ -110,7 +120,7 @@ impl OfferedZstd {
     /// - Granting `client_ws.zstd/1` or `dict:...` without offering them is refused with 1002.
     /// - Granting an unrecognized/mismatched `dict:` hash fails closed to `ClientWsZstdMode::Off`.
     /// - An empty grant (host lacks zstd) gracefully falls back to `ClientWsZstdMode::Off`.
-    pub(crate) fn accept_grant<'a>(
+    pub fn accept_grant<'a>(
         &self,
         granted: impl IntoIterator<Item = &'a str>,
     ) -> Result<ClientWsZstdMode, BridgeError> {
@@ -437,6 +447,12 @@ pub fn decode_z1(bytes: &[u8], mode: ClientWsZstdMode) -> Result<String, BridgeE
         return Err(refused(1009, "client_ws.zstd frame exceeds the 8 MiB cap"));
     }
     let payload = &bytes[Z1_HEADER_LEN..];
+    if payload.len() > limits::HOST_FRAME_MAX_BYTES {
+        return Err(refused(
+            1009,
+            "client_ws.zstd wire payload exceeds the 8 MiB cap",
+        ));
+    }
     let raw = match tag {
         Z1_TAG_IDENTITY => {
             if payload.len() != decoded_len {
@@ -449,4 +465,61 @@ pub fn decode_z1(bytes: &[u8], mode: ClientWsZstdMode) -> Result<String, BridgeE
         _ => return Err(refused(1002, "unknown client_ws.zstd frame tag")),
     };
     String::from_utf8(raw).map_err(|_| refused(1007, "client_ws.zstd payload is not valid UTF-8"))
+}
+
+/// Direct WebSocket clients send this text only after the peer advertises support.
+#[uniffi::export]
+pub fn client_ws_zstd_offer(req_id: String) -> String {
+    serde_json::json!({
+        "type": "transport_negotiate",
+        "reqId": req_id,
+        "offer": [CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP],
+    })
+    .to_string()
+}
+
+/// Synchronous binary ingress. The socket owns the negotiated mode and clears it on close.
+/// Rust transports can call [decode_z1] directly without copying the wire frame.
+#[uniffi::export]
+pub fn decode_client_ws_zstd(bytes: Vec<u8>, mode: String) -> Result<String, BridgeError> {
+    let mode = match mode.as_str() {
+        "dict" => ClientWsZstdMode::Dict,
+        "raw" => ClientWsZstdMode::Raw,
+        _ => ClientWsZstdMode::Off,
+    };
+    decode_z1(&bytes, mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_offer_and_ingress_enforce_the_grant() {
+        let offer: serde_json::Value =
+            serde_json::from_str(&client_ws_zstd_offer("req".into())).unwrap();
+        assert_eq!(offer["reqId"], "req");
+        assert_eq!(offer["type"], "transport_negotiate");
+        let tokens: Vec<String> = serde_json::from_value(offer["offer"].clone()).unwrap();
+        let offered = OfferedZstd::from_tokens(tokens.iter().map(String::as_str)).unwrap();
+        let json =
+            serde_json::json!({"type": "page", "lines": vec!["mobile thread"; 200]}).to_string();
+        for (grant, mode, tag) in [
+            (&tokens[..1], "raw", Z1_TAG_ZSTD_RAW),
+            (&tokens[..], "dict", Z1_TAG_ZSTD_DICT),
+        ] {
+            let accepted = offered
+                .accept_grant(grant.iter().map(String::as_str))
+                .unwrap();
+            let frame = encode_z1_outbound(&json, accepted).unwrap().unwrap();
+            assert_eq!(frame[2], tag);
+            assert_eq!(
+                decode_client_ws_zstd(frame.clone(), mode.into()).unwrap(),
+                json
+            );
+            assert!(decode_client_ws_zstd(frame, "off".into()).is_err());
+        }
+        assert_eq!(offered.accept_grant([]).unwrap(), ClientWsZstdMode::Off);
+        assert!(decode_client_ws_zstd(b"Z1".to_vec(), "dict".into()).is_err());
+    }
 }

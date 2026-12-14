@@ -78,7 +78,7 @@ export function useScopedUsageLedger(
   const sequence = useRef(0);
   const newest = useRef(new Map<string, number>());
   const latestClientRef = useRef(client);
-  const prevEpochRef = useRef(connectionEpoch);
+
   // The one pending re-read after an answer with warming machines; cleared by a manual refresh and when the target,
   // client or connection changes, so it never repeats or outlives the page.
   const warmingRetry = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -114,7 +114,7 @@ export function useScopedUsageLedger(
   };
 
   const refresh = async () => {
-    if (client === null || target === null || key === null || supported !== true) return;
+    if (!connected || client === null || target === null || key === null || supported !== true) return;
     cancelWarmingRetry();
     const forClient = client;
     const request = begin(forClient, key);
@@ -132,17 +132,15 @@ export function useScopedUsageLedger(
   // ratchet-allow react-effect-hooks -- reads the selected machine's or the fleet's ledger once per target, on host swap, and on reconnect recovery
   useEffect(() => {
     const clientChanged = latestClientRef.current !== client;
-    if (clientChanged) {
+    if (clientChanged || supported === false) {
       latestClientRef.current = client;
       newest.current.clear();
       setCache({ client, answers: EMPTY_ANSWERS, pending: EMPTY_PENDING });
     }
-    const reconnected = connected && prevEpochRef.current !== connectionEpoch;
-    prevEpochRef.current = connectionEpoch;
+
     if (client === null || target === null || key === null || supported !== true) return;
     if (!connected) return;
-    const cachedAnswer = clientChanged ? undefined : activeAnswers.has(key) ? (activeAnswers.get(key) ?? null) : undefined;
-    if (!clientChanged && reconnected && cachedAnswer !== null && cachedAnswer !== undefined) return;
+
     const forClient = client;
     const forTarget = target;
     const request = begin(forClient, key);

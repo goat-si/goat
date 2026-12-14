@@ -29,6 +29,7 @@ pub(super) async fn start_codex_session(
     rejected: Arc<crate::auth::Rejections>,
     strict_mcp_only_tools: Option<Vec<String>>,
     hooks_generations: Arc<crate::hooks::HooksGenerations>,
+    warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<
     (
         CodexSession,
@@ -50,6 +51,7 @@ pub(super) async fn start_codex_session(
         strict_mcp_only_tools,
         hooks_gen,
         spawn_hooks_gen,
+        warm,
     )
     .await
     .map_err(|e| redact_error(&redact, e))
@@ -61,6 +63,7 @@ pub(super) async fn start_session(
     rejected: Arc<crate::auth::Rejections>,
     strict_mcp_only_tools: Option<Vec<String>>,
     hooks_generations: Arc<crate::hooks::HooksGenerations>,
+    warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<EngineHandle, EngineError> {
     let (session, events, engine_ref) = start_codex_session(
         options,
@@ -68,6 +71,7 @@ pub(super) async fn start_session(
         rejected,
         strict_mcp_only_tools,
         hooks_generations,
+        warm,
     )
     .await?;
     Ok(EngineHandle {
@@ -87,6 +91,7 @@ pub(super) async fn start_launched_codex(
     strict_mcp_only_tools: Option<Vec<String>>,
     hooks_gen: Arc<std::sync::atomic::AtomicU64>,
     spawn_hooks_gen: u64,
+    warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<
     (
         CodexSession,
@@ -101,13 +106,19 @@ pub(super) async fn start_launched_codex(
     // (instance environment included), not the factory's options.
     let codex_zone = crate::reset_text::codex_time_zone(&launch.env_set);
     let route_env = launch_openai_base_url(&launch);
-    let mut child = ChildProcess::spawn(&launch).map_err(|error| {
-        EngineError::StartFailed(format!(
-            "spawn {}: {}",
-            launch.program.display(),
-            launch.spawn_error_detail(&error)
-        ))
-    })?;
+    let mut child = if let Some(warm) = warm
+        && let Some(child) = warm.take(&spec, &launch, spawn_hooks_gen).await
+    {
+        child
+    } else {
+        ChildProcess::spawn(&launch).map_err(|error| {
+            EngineError::StartFailed(format!(
+                "spawn {}: {}",
+                launch.program.display(),
+                launch.spawn_error_detail(&error)
+            ))
+        })?
+    };
     let (Some(stdin), Some(stdout)) = (child.take_stdin(), child.take_stdout()) else {
         child.kill_group();
         return Err(EngineError::StartFailed("codex stdio unavailable".into()));

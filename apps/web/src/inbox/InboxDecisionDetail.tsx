@@ -76,7 +76,7 @@ function useLiveHostThread(hostClient: HostClient | null, threadId: string | nul
         : null,
     () => null,
   );
-  const derived = deriveThreadCached(threadView);
+  const derived = deriveThreadCached(threadView?.caughtUp ? threadView : undefined);
   const hasOlder = threadView?.hasOlder === true;
   const itemCount = threadView?.lines.length ?? 0;
   const openDock =
@@ -197,7 +197,8 @@ function SelectedItemDetail({
     onResolved(item.id);
   };
 
-  const disabled = !source.connected && hostClient?.getSnapshot().connection !== "open";
+  const disabled = !source.connected;
+  if (!source.connected) return null;
 
   return (
     <div data-inbox-detail={item.id} data-goat-view-enter="" className="goat2-inbox-detail">

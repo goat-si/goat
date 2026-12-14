@@ -44,6 +44,23 @@ const setup = (ports?: {
 };
 
 describe("preview ipc", () => {
+  it("withholds guest config until the default session finishes installing its handlers", async () => {
+    const started = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<object>();
+    const { invoke } = setup({
+      sessions: {
+        getSession: () => { started.resolve(); return ready.promise; },
+        clearCookies: async () => undefined,
+        clearCache: async () => undefined,
+      },
+    });
+    const config = invoke("desktop:preview-get-config", { environmentId: "local" });
+    await started.promise;
+    const unavailable = new Error("session initialization failed");
+    ready.reject(unavailable);
+    await assert.rejects(config, (error) => error === unavailable);
+  });
+
   it("answers only the manager window's top frame on the app origin", async () => {
     const { invoke, appContents, mainFrame } = setup();
     await invoke("desktop:preview-create-tab", { tabId: "tab_ok" });

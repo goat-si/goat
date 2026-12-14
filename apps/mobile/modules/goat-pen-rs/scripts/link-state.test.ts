@@ -201,3 +201,24 @@ describe("goat-pen-rs link state", () => {
     expect(() => linkState.writeStamp("ios", { moduleDir, fingerprint: "sources-1" })).toThrow(/cannot stamp: missing ios\/Vendor\/GoatClientCore\.swift/);
   });
 });
+
+describe("required mobile client core", () => {
+  const strict = { GOAT_MOBILE_REQUIRE_CLIENT_CORE: "1" };
+  it("rejects conflicting or invalid flags and preserves optional dev builds", () => {
+    expect(linkState.linkMode(strict)).toBe("required");
+    expect(linkState.linkMode({ GOAT_MOBILE_REQUIRE_CLIENT_CORE: "0" })).toBe("auto");
+    expect(() => linkState.linkMode({ ...strict, GOAT_MOBILE_LINK_PEN_RS: "0" })).toThrow(/contradict/);
+    expect(() => linkState.linkMode({ GOAT_MOBILE_REQUIRE_CLIENT_CORE: "true" })).toThrow(/CLIENT_CORE/);
+    expect(linkState.fingerprintInputs()).toContain("packages/contracts-rs/dict/goat2-hostframe-v1.dict");
+  });
+  it.each(["ios", "android"] as const)("checks %s libraries and source fingerprint", (platform) => {
+    const moduleDir = builtModule(platform);
+    const options = { moduleDir, env: strict, abis: ["arm64-v8a", "x86_64"], fingerprint: "sources-1" };
+    expect(linkState.decideLink(platform, options).link).toBe(true);
+    expect(() => linkState.decideLink(platform, { ...options, fingerprint: "sources-2" })).toThrow(/fingerprint/);
+    const file = platform === "ios" ? XCFRAMEWORK + "Info.plist" : "android/src/main/jniLibs/arm64-v8a/libgoat2_client_ffi.so";
+    NodeFS.unlinkSync(NodePath.join(moduleDir, file));
+    expect(() => linkState.decideLink(platform, options)).toThrow(file);
+    expect(linkState.decideLink(platform, { ...options, env: {} }).link).toBe(false);
+  });
+});

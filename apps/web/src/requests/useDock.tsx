@@ -2,13 +2,14 @@
 // The drawer and v1's primary actions render inside a V1Boundary (display: contents), so v1's CSS applies only to them.
 import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { V1Boundary, useV1RequestDock, type ThreadComputerUseDockState } from "../surfaces.ts";
-import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
 import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { newId } from "../host/client.ts";
-import { threadKeyParts } from "../host/threadIdentity.ts";
+import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
+import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 
 export interface ComposerDock {
   readonly active: "approval" | "question" | null;
@@ -55,7 +56,10 @@ export function useComposerDock(input: {
 }): ComposerDock {
   const client = useClient();
   const uncertainAnswer = useRef<{ body: string; key: string; requestId: string } | null>(null);
-  const connection = useHostSelector((s) => s.connection, Object.is);
+  const epoch = useHostConnectionEpoch(client);
+  const key = input.threadId ? threadKey(input.threadId, input.machine) : null;
+  const ready = useHostSelector((s) => key !== null && s.state.threads[key]?.caughtUp === true, Object.is);
+  const live = epoch >= 0 && ready;
   const { threadId, hasOlder, onImplementPlanInNewThread } = input;
   // The host takes a typed answer to a durable decision (host_status decisionFreeText); read again on each status.
   const decisionFreeText = useSyncExternalStore(
@@ -66,12 +70,12 @@ export function useComposerDock(input: {
     threadId,
     ...(input.machine ? { machine: input.machine } : {}),
     // A remote thread's id can repeat on another machine: its typed answers are kept under both (node id, stable).
-    draftScope: input.draftScope ?? (threadId !== null && input.machine ? `${input.machine.nodeId}:${threadId}` : threadId),
-    openRequests: input.openRequests,
-    requestItems: input.requestItems,
+    draftScope: threadId === null ? null : JSON.stringify([client.rendererSession, input.machine?.nodeId, input.draftScope ?? threadId]),
+    openRequests: live ? input.openRequests : [],
+    requestItems: live ? input.requestItems : {},
     draft: input.draft,
     setDraft: input.setDraft,
-    disabled: connection !== "open",
+    disabled: !live,
     suspended: input.suspended === true,
     decisionFreeText,
     ...(input.botName !== undefined ? { botName: input.botName } : {}),
@@ -83,6 +87,10 @@ export function useComposerDock(input: {
     renderCodeCellApproval: (meta) => <CodeCellApprovalContext threadId={input.threadId} meta={meta} />,
     resolve: async (body) => {
       if (!threadId) return webT("dock.error.noHostThread");
+      const snapshot = client.getSnapshot();
+      if (!live || snapshot.accessRefused || snapshot.connection !== "open" || snapshot.disconnectCount !== epoch ||
+          !snapshot.state.threads[threadKey(threadId, input.machine)]?.caughtUp ||
+          !deriveThreadCached(snapshot.state.threads[threadKey(threadId, input.machine)]).openRequests.some((r) => r.requestId === body.requestId)) return webT("inbox.error.notConnected");
       const command = { type: "resolve_request" as const, threadId, ...body, ...(input.machine ? { machine: input.machine } : {}) };
       // An uncertain answer whose request is no longer open has settled one way or the other: forget its key.
       if (uncertainAnswer.current && !input.openRequests.some((request) => request.requestId === uncertainAnswer.current?.requestId)) uncertainAnswer.current = null;

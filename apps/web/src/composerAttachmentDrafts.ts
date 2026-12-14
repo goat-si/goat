@@ -8,7 +8,7 @@
 import type { DesktopSnapShotContext } from "./env.d.ts";
 import type { HostClient } from "./host/client.ts";
 import type { ComposerFileAttachment, ComposerImageAttachment } from "./composerDraftStore";
-import { releaseDraftAttachment } from "./lib/attachmentUploadQueue";
+import { forgetOwnerUpload, releaseDraftAttachment } from "./lib/attachmentUploadQueue";
 import {
   clearDraftPersistence,
   flushDraftPersistence,
@@ -55,8 +55,8 @@ function notify(): void {
 
 /** One draft per composer draft key and thread (with the machine a remote thread runs on): a bot's draft (`bot:<id>`)
  * keeps its uploads apart per thread, as the uploads are minted for that thread. */
-export function composerAttachmentDraftKey(draftKey: string | null, threadId: string | null, machineNodeId: string | null = null): string {
-  return JSON.stringify([draftKey, threadId, machineNodeId]);
+export function composerAttachmentDraftKey(draftKey: string | null, threadId: string | null, machineNodeId: string | null = null, scope?: string | null): string {
+  return JSON.stringify(scope ? [draftKey, threadId, machineNodeId, scope] : [draftKey, threadId, machineNodeId]);
 }
 
 const persistenceHost = {
@@ -74,7 +74,22 @@ function persistDraft(client: HostClient, key: string, entries: ReadonlyArray<Co
 function ensureHeld(client: HostClient): { readonly drafts: Map<string, ReadonlyArray<ComposerAttachmentDraftEntry>>; readonly uninstallHost: () => void } {
   let held = draftsByClient.get(client);
   if (!held) {
-    held = { drafts: new Map(), uninstallHost: installTimelineHost(client) };
+    const uninstall = installTimelineHost(client);
+    const stop = client.subscribeConnection?.(() => {
+      if (!client.getSnapshot().accessRefused && !client.getSnapshot().intentionallyClosed) return;
+      const old = draftsByClient.get(client);
+      if (!old) return;
+      draftsByClient.delete(client);
+      knownClients.delete(client);
+      old.uninstallHost();
+      for (const entries of old.drafts.values()) for (const { attachment, previewUrl } of entries) {
+        forgetOwnerUpload(attachment.id);
+        const url = attachment.type === "image" ? attachment.previewUrl : previewUrl;
+        if (url) URL.revokeObjectURL(url);
+      }
+      notify();
+    });
+    held = { drafts: new Map(), uninstallHost: () => { stop?.(); uninstall(); } };
     draftsByClient.set(client, held);
   }
   return held;
@@ -108,6 +123,7 @@ function hydrate(client: HostClient, key: string): void {
 }
 
 export function readComposerAttachmentDraft(client: HostClient, key: string): ReadonlyArray<ComposerAttachmentDraftEntry> {
+  if (client.getSnapshot?.().accessRefused || client.getSnapshot?.().intentionallyClosed) return EMPTY;
   knownClients.add(client);
   const entries = draftsByClient.get(client)?.drafts.get(key);
   if (entries === undefined) hydrate(client, key);
@@ -119,6 +135,7 @@ export function writeComposerAttachmentDraft(
   key: string,
   entries: ReadonlyArray<ComposerAttachmentDraftEntry>,
 ): void {
+  if (client.getSnapshot?.().accessRefused || client.getSnapshot?.().intentionallyClosed) return;
   knownClients.add(client);
   let removed = false;
   if (entries.length === 0) {

@@ -3,6 +3,8 @@ package expo.modules.goatpenrs
 import android.util.Base64
 import expo.modules.goatpenrs.core.PenChannel
 import expo.modules.goatpenrs.core.PenOpenOptions
+import expo.modules.goatpenrs.core.clientWsZstdOffer
+import expo.modules.goatpenrs.core.decodeClientWsZstd
 import expo.modules.goatpenrs.core.defaultPenTransportConfig
 import expo.modules.goatpenrs.core.penNewIdentity
 import expo.modules.kotlin.modules.Module
@@ -96,6 +98,12 @@ class GoatPenRsModule : Module() {
       val (s, t) = takeForDestroy()
       t?.destroy()
       s?.detachAll()
+    }
+
+    // Direct WebSocket codec only. The Go Pen reader cannot deliver raw Z1 messages.
+    Function("offerClientWsZstd") { reqId: String -> clientWsZstdOffer(reqId) }
+    Function("decodeClientWsZstd") { bytes: ByteArray, mode: String ->
+      decodeClientWsZstd(bytes, mode)
     }
 
     // Each call takes one map lookup and one short engine call; none waits on I/O or another thread.
