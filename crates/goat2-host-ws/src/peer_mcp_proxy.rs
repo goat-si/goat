@@ -43,6 +43,8 @@ struct PeerMcpProxyState {
 #[serde(rename_all = "camelCase")]
 struct PeerMcpProxyEnvelope {
     #[serde(default)]
+    bot_id: Option<String>,
+    #[serde(default)]
     account_id: Option<String>,
     #[serde(default)]
     bot_bindings: Option<BotConnectorBindings>,
@@ -50,6 +52,8 @@ struct PeerMcpProxyEnvelope {
     scope_fingerprint: Option<String>,
     #[serde(default)]
     approval_receipt_id: Option<String>,
+    #[serde(default)]
+    approval_receipt_ids: Vec<String>,
     payload: Value,
 }
 
@@ -116,16 +120,30 @@ async fn handle_peer_mcp_proxy(
         );
     };
 
-    // Executing-peer authoritative policy check: NEVER treat omitted `botBindings` as full access.
-    // Fail closed (`ConnectorAccessLevel::Off`) whenever `botBindings` is absent from a remote peer!
-    let effective_bindings = envelope
-        .bot_bindings
-        .clone()
+    // Executing-peer authoritative policy check (A1-P1-5): resolve the executing host's OWN bot
+    // bindings for `envelope.bot_id` (fail closed to `Off` if `bot_id` is absent or unknown on
+    // this host!) and intersect with any STRICTER caller-supplied `bot_bindings`. A remote peer
+    // can NEVER widen access, accounts, tools, or `policy_version` beyond the executing host's policy!
+    let authoritative_bindings = envelope
+        .bot_id
+        .as_deref()
+        .and_then(|bid| {
+            state
+                .host
+                .bots()
+                .into_iter()
+                .find(|b| b.bot_id.as_str() == bid)
+        })
+        .and_then(|bot| bot.connectors)
         .unwrap_or(BotConnectorBindings {
             default_access: ConnectorAccessLevel::Off,
             policy_version: 0,
             connectors: std::collections::BTreeMap::new(),
         });
+    let effective_bindings = BotScopeEvaluator::intersect_peer_bindings(
+        &authoritative_bindings,
+        envelope.bot_bindings.as_ref(),
+    );
     let active_account = envelope.account_id.clone().or_else(|| {
         rec.accounts
             .iter()
@@ -186,8 +204,13 @@ async fn handle_peer_mcp_proxy(
         );
     };
 
-    // D5 enforcement on executing peer (permanent deletion, Gmail Draft->Send with peer-resolved
-    // live draft + real attachment bytes, and StandingGrant/receipt checks for all external sends).
+    // D5 enforcement on executing peer (A1-P1-7):
+    // - Permanent email deletion -> hard 403
+    // - Gmail Draft->Send -> refuse mixed batches, resolve live drafts on peer, verify and consume
+    //   ALL batch receipts atomically under canonical action `"draft_send"`, and rewrite `send_draft`
+    //   forwarded payload strictly to canonical `{ draftId }` (stripping spoofed overrides).
+    // - High-risk one-shot & other external sends -> StandingGrant or single-use receipt.
+    let is_batch_array = envelope.payload.is_array();
     let items: Vec<&Value> = match &envelope.payload {
         Value::Array(arr) if !arr.is_empty() => arr.iter().collect(),
         Value::Object(_) => vec![&envelope.payload],
@@ -201,7 +224,10 @@ async fn handle_peer_mcp_proxy(
     let now = ConnectorService::now_ms();
     let acct_str = active_account.as_deref().unwrap_or("default");
     let pv = effective_bindings.policy_version;
+    let mut gmail_send_hashes: Vec<String> = Vec::new();
+    let mut canonical_items: Vec<Value> = Vec::with_capacity(items.len());
     for item in &items {
+        let mut forwarded_item = (*item).clone();
         if item.get("method").and_then(Value::as_str) == Some("tools/call")
             && let Some(tool_name) = item
                 .get("params")
@@ -263,26 +289,17 @@ async fn handle_peer_mcp_proxy(
                             );
                         }
                     };
-                    let hash = verified.effective_payload_hash();
-                    let receipt_ok = envelope.approval_receipt_id.as_deref().is_some_and(|rid| {
-                        svc.standing_grants.consume_receipt_atomic(
-                            rid,
-                            acct_str,
-                            &connector_id,
-                            tool_name,
-                            &hash,
-                            pv,
-                            now,
-                        )
-                    });
-                    if !receipt_ok {
-                        return no_store_json(
-                            StatusCode::FORBIDDEN,
-                            json!({
-                                "code": "draft_to_send_approval_required",
-                                "message": format!("Human Draft-to-Send approval is required for '{tool_name}' even at Full Access.")
-                            }),
-                        );
+                    gmail_send_hashes.push(verified.effective_payload_hash());
+                    if let Some(did) = draft_id {
+                        forwarded_item = json!({
+                            "jsonrpc": "2.0",
+                            "id": item.get("id").cloned().unwrap_or(Value::Null),
+                            "method": "tools/call",
+                            "params": {
+                                "name": tool_name,
+                                "arguments": { "draftId": did }
+                            }
+                        });
                     }
                 }
                 ExternalSendClassification::HighRiskOneShot
@@ -330,7 +347,75 @@ async fn handle_peer_mcp_proxy(
                 ExternalSendClassification::None => {}
             }
         }
+        canonical_items.push(forwarded_item);
     }
+    if !gmail_send_hashes.is_empty() {
+        if is_batch_array && gmail_send_hashes.len() != items.len() {
+            return no_store_json(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "code": "draft_to_send_mixed_batch_forbidden",
+                    "message": "Email sends requiring Draft-to-Send approval cannot be mixed with other calls in a JSON-RPC batch."
+                }),
+            );
+        }
+        let receipt_ids: Vec<&str> = if !envelope.approval_receipt_ids.is_empty() {
+            envelope
+                .approval_receipt_ids
+                .iter()
+                .map(String::as_str)
+                .collect()
+        } else {
+            envelope
+                .approval_receipt_id
+                .as_deref()
+                .into_iter()
+                .collect()
+        };
+        if receipt_ids.len() != gmail_send_hashes.len() {
+            return no_store_json(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "code": "draft_to_send_approval_required",
+                    "message": "Human Draft-to-Send approval receipt is required for every email send even at Full Access."
+                }),
+            );
+        }
+        let batch_items: Vec<(&str, &str, &str, &str, &str, u64)> = receipt_ids
+            .iter()
+            .zip(gmail_send_hashes.iter())
+            .map(|(rid, hash)| {
+                (
+                    *rid,
+                    acct_str,
+                    connector_id.as_str(),
+                    "draft_send",
+                    hash.as_str(),
+                    pv,
+                )
+            })
+            .collect();
+        if !svc
+            .standing_grants
+            .consume_batch_receipts_atomic(&batch_items, now)
+        {
+            return no_store_json(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "code": "draft_to_send_approval_required",
+                    "message": "Human Draft-to-Send approval receipt missing, expired, or mismatched."
+                }),
+            );
+        }
+    }
+    let forwarded_payload = if is_batch_array {
+        Value::Array(canonical_items)
+    } else {
+        canonical_items
+            .into_iter()
+            .next()
+            .unwrap_or(envelope.payload)
+    };
 
     // Acquire an isolated pool slot keyed by (connector_id, account_id, scope_fingerprint).
     let slot_key = ProxySlotKey {
@@ -347,8 +432,8 @@ async fn handle_peer_mcp_proxy(
         );
     }
 
-    // Forward JSON-RPC strictly through executing peer's OAuth broker + NetGuard + UTF-8-safe
-    // streaming redaction (zero raw tokens ever leave this peer).
+    // Forward canonical JSON-RPC strictly through executing peer's OAuth broker + NetGuard +
+    // UTF-8-safe streaming redaction (zero raw tokens ever leave this peer).
     match oauth_api
         .forward_peer_mcp_call(
             &connector_id,
@@ -356,7 +441,7 @@ async fn handle_peer_mcp_proxy(
             allow_legacy_fallback,
             is_non_oauth_managed,
             &upstream_url,
-            &envelope.payload,
+            &forwarded_payload,
         )
         .await
     {

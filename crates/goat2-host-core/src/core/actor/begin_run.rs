@@ -121,18 +121,6 @@ impl Actor {
         self.host.runtime_update(&self.id, |rt| {
             rt.latest_run_background_wake = is_background_wake;
         });
-        if let Some(svc) = self.host.inner.mcp.connectors() {
-            use goat2_host_ports::connectors::provenance::TurnProvenanceSource;
-            let source = if is_background_wake || card.kind == ThreadKind::Bot {
-                TurnProvenanceSource::RoutineTrigger
-            } else if card.parent.is_some() {
-                TurnProvenanceSource::SubagentRelay
-            } else {
-                TurnProvenanceSource::DirectUser
-            };
-            svc.provenance
-                .record_source(self.id.as_str(), run_id.as_str(), source);
-        }
         // The run before this one by the durable log, read before this run's run.started: only its
         // own checkpoint may be this run's start (lane P3-D, final review r5).
         let previous_run = match self.host.inner.store.latest_run_started(&self.id) {
@@ -415,13 +403,19 @@ impl Actor {
                 &start_stop_notify,
             )
             .await;
-        if pending_recall_receipt.is_some()
-            && let Some(svc) = self.host.inner.mcp.connectors()
-        {
-            svc.provenance.record_source(
+        if let Some(svc) = self.host.inner.mcp.connectors() {
+            let direct = !batch.is_empty()
+                && batch
+                    .iter()
+                    .all(|q| matches!(q.source, goat2_contracts::InputSource::User));
+            svc.provenance.record_run_start(
                 self.id.as_str(),
                 run_id.as_str(),
-                goat2_host_ports::connectors::provenance::TurnProvenanceSource::RecalledMemory,
+                direct,
+                is_background_wake,
+                card.kind == ThreadKind::Bot,
+                card.parent.is_some(),
+                pending_recall_receipt.is_some(),
             );
         }
         #[cfg(any(test, feature = "test-support"))]

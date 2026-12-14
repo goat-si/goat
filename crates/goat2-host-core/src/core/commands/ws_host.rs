@@ -60,27 +60,10 @@ impl WsHost for Host {
         self.inner.mcp.connectors().cloned()
     }
     fn connector_channel_summaries(&self) -> Vec<goat2_contracts::ConnectorChannelSummary> {
-        let Some(mgr) = self.bot_channels() else {
-            return goat2_host_ports::connectors::catalog::default_channel_summaries(
-                false, false, false,
-            );
-        };
-        let slack = mgr
-            .slack()
-            .list_connections(0)
-            .map(|list| list.iter().any(|c| c.enabled))
-            .unwrap_or(false);
-        let discord = mgr
-            .discord()
-            .list_connections()
-            .map(|list| list.iter().any(|c| c.enabled))
-            .unwrap_or(false);
-        let telegram = mgr
-            .telegram()
-            .list_connections()
-            .map(|list| list.iter().any(|c| c.enabled))
-            .unwrap_or(false);
-        goat2_host_ports::connectors::catalog::default_channel_summaries(slack, discord, telegram)
+        let (s, d, t) = self
+            .bot_channels()
+            .map_or((false, false, false), |m| m.enabled_channel_flags());
+        goat2_host_ports::connectors::catalog::default_channel_summaries(s, d, t)
     }
     async fn thread_media_context(&self, id: &ThreadId) -> Option<crate::api::MediaCallerContext> {
         let card = self.inner.store.card(id)?;

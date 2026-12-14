@@ -296,33 +296,41 @@ impl McpOAuthBroker {
             goat2_contracts::oauth_storage_key(&req.server, req.account_id.as_deref());
         let previous = self.store.load(&storage_key).ok().flatten();
         // P1-6 / P1-11: Read BYO OAuth client ID (and optional client secret) from the sealed
-        // keychain-backed connector vault first (falling back read-only to legacy FileSecretStore
-        // entries if any), and register 3-form live redaction for loaded client secrets.
+        // keychain-backed connector vault first. Fail closed on decrypt/lock errors (NEVER fall
+        // back to plaintext FileSecretStore when sealed vault read errors); only check legacy
+        // FileSecretStore when the sealed slot is absent (`Ok(None)`).
         let cid_key = format!("connector-vault-{}-oauth_client_id", req.server);
         let csec_key = format!("connector-vault-{}-oauth_client_secret", req.server);
-        let read_vault_str = |key: &str| -> Option<String> {
-            if let Ok(Some(bytes)) = self.store.load_sealed_connector_secret(key)
-                && let Ok(s) = std::str::from_utf8(&bytes)
-            {
-                let t = s.trim().to_owned();
-                if !t.is_empty() {
-                    return Some(t);
+        let read_vault_str = |key: &str| -> Result<Option<String>, McpOAuthErrorCode> {
+            match self.store.load_sealed_connector_secret(key) {
+                Ok(Some(bytes)) => {
+                    let s = std::str::from_utf8(&bytes)
+                        .map_err(|_| McpOAuthErrorCode::Store)?
+                        .trim()
+                        .to_owned();
+                    return Ok((!s.is_empty()).then_some(s));
                 }
+                Ok(None) => {}
+                Err(err) => return Err(map_store_error(err)),
             }
-            let svc = self.connectors_service()?;
-            let secrets =
+            let Some(svc) = self.connectors_service() else {
+                return Ok(None);
+            };
+            let Ok(secrets) =
                 goat2_host_secrets::store::FileSecretStore::open(svc.data_dir().join("secrets"))
-                    .ok()?;
-            secrets
+            else {
+                return Ok(None);
+            };
+            Ok(secrets
                 .get(key)
                 .ok()
                 .flatten()
                 .and_then(|b| String::from_utf8(b).ok())
                 .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty()))
         };
-        let vault_client_id = read_vault_str(&cid_key);
-        let vault_client_secret = read_vault_str(&csec_key);
+        let vault_client_id = read_vault_str(&cid_key)?;
+        let vault_client_secret = read_vault_str(&csec_key)?;
         if let Some(ref csec) = vault_client_secret {
             self.register_live_secret(&format!("byo:{}:client_secret", req.server), csec);
         }
@@ -594,8 +602,9 @@ impl McpOAuthBroker {
                     p.account_id.is_none(),
                 )
                 .await
+                && let Err(persist_err) = svc.mark_verification_degraded(&p.server, &err)
             {
-                let _ = svc.mark_verification_degraded(&p.server, &err);
+                tracing::warn!(server = %p.server, %persist_err, "could not persist degraded connector status after failed tools/list");
             }
         }
         tracing::info!(server = %p.server, "MCP OAuth sign-in completed");
@@ -867,7 +876,7 @@ impl McpOAuthBroker {
                 }
             }
         }
-        self.clear_live_secrets_prefix(&format!("oauth:{server}"));
+        self.clear_live_secrets_for_server_all(server);
         if let Some(svc) = self.connectors_service() {
             svc.mark_oauth_signed_out(server, None)
                 .map_err(|_| McpOAuthErrorCode::Store)?;
@@ -905,7 +914,7 @@ impl McpOAuthBroker {
                 self.attempt_pending_revocation(&mut pending).await;
             }
         }
-        self.clear_live_secrets_prefix(&format!("oauth:{storage_key}"));
+        self.clear_live_secrets_for_storage_key(&storage_key);
         if let Some(svc) = self.connectors_service() {
             svc.mark_oauth_signed_out(server, Some(acct))
                 .map_err(|_| McpOAuthErrorCode::Store)?;

@@ -193,6 +193,7 @@ export interface MobileConnectorsController {
   readonly actionError: string | null;
   readonly refresh: () => void;
   readonly toggleConnector: (connectorId: string, enabled: boolean) => Promise<void>;
+  readonly reconsentConnector: (connectorId: string) => Promise<void>;
   readonly setBotScope: (
     botId: string,
     connectorId: string,
@@ -350,6 +351,12 @@ export function useMobileConnectors(
     refresh,
     toggleConnector: async (connectorId, enabled) => {
       await runPost(`toggle:${connectorId}`, "/api/connectors/update", { connectorId, enabled });
+    },
+    reconsentConnector: async (connectorId) => {
+      await runPost(`reconsent:${connectorId}`, "/api/connectors/update", {
+        connectorId,
+        reconsent: true,
+      });
     },
     setBotScope: async (botId, connectorId, access) => {
       await runPost(`scope:${botId}:${connectorId}`, "/api/connectors/bot-scope", {

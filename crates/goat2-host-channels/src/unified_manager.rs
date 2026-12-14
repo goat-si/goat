@@ -246,6 +246,19 @@ impl UnifiedBotChannelsManager {
     pub fn has_managed_connections(&self) -> bool {
         self.supervisor.has_managed_connections()
     }
+    pub fn enabled_channel_flags(&self) -> (bool, bool, bool) {
+        (
+            self.slack
+                .list_connections(0)
+                .is_ok_and(|v| v.iter().any(|c| c.enabled)),
+            self.discord
+                .list_connections()
+                .is_ok_and(|v| v.iter().any(|c| c.enabled)),
+            self.telegram
+                .list_connections()
+                .is_ok_and(|v| v.iter().any(|c| c.enabled)),
+        )
+    }
     pub fn start(&self, sink: Arc<dyn UnifiedChannelInboundSink>) {
         self.supervisor.start(sink);
     }

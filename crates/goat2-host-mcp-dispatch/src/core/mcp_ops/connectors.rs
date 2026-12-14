@@ -2,8 +2,10 @@
 //! `TurnProvenanceGuard` and `ApprovalOrigin` attribution.
 
 use goat2_contracts::{
-    ApprovalOrigin, ConnectorOnboardingState, ConnectorPlacement, is_valid_connector_account_id,
+    ApprovalOrigin, ConnectorOnboardingState, ConnectorPlacement, DecisionOption,
+    is_valid_connector_account_id,
 };
+use goat2_host_core::api::WsHost as _;
 use goat2_host_ports::connectors::ConnectorService;
 use goat2_host_ports::connectors::catalog::starter_catalog;
 use serde_json::{Value, json};
@@ -243,22 +245,42 @@ impl McpSurface {
                     );
                 }
                 let origin = self.build_approval_origin(caller);
-                let pending = svc.approvals.register_share_request(
-                    id,
-                    scope,
-                    reason,
-                    Some(origin.clone()),
-                    ConnectorService::now_ms(),
-                );
-                SurfaceResult::ok(json!({
-                    "approvalId": pending.approval_id,
-                    "status": "pending_owner_decision",
-                    "connectorId": pending.connector_id,
-                    "scope": pending.scope,
-                    "reason": pending.reason,
-                    "approvalOrigin": origin,
-                    "expiresAtMs": pending.expires_at_ms,
-                }))
+                // A2-P1-1: Open a real durable host `decision.request` persisted to the thread log
+                // and surfaced in Web/Desktop/Mobile decision inbox so the owner can approve/deny!
+                let dec_args = DecisionRequestArgs {
+                    title: format!("Share connector '{id}' ({scope})?"),
+                    context: format!(
+                        "Connector: {id}\nRequested scope: {scope}\nReason: {reason}\nOrigin thread: {}",
+                        origin.thread_id
+                    ),
+                    options: vec![
+                        DecisionOption {
+                            id: "once".to_owned(),
+                            label: "Allow once".to_owned(),
+                            consequence: format!("Share '{id}' for this task only."),
+                        },
+                        DecisionOption {
+                            id: "this_bot".to_owned(),
+                            label: "Allow for this bot".to_owned(),
+                            consequence: format!("Grant this bot access to '{id}'."),
+                        },
+                        DecisionOption {
+                            id: "all_team_bots".to_owned(),
+                            label: "Allow for all team bots".to_owned(),
+                            consequence: format!("Share '{id}' across team bots."),
+                        },
+                        DecisionOption {
+                            id: "deny".to_owned(),
+                            label: "Deny".to_owned(),
+                            consequence: "Keep connector private.".to_owned(),
+                        },
+                    ],
+                    recommended: Some(scope),
+                    required_profile: Some("owner".to_owned()),
+                    expires_at: None,
+                    client_request_id: str_arg("clientRequestId"),
+                };
+                self.mcp_decision_request(caller, dec_args).await
             }
             "connector.draft_manifest" => {
                 let (Some(id), Some(display_name)) =
@@ -374,7 +396,9 @@ impl McpSurface {
                     .provenance(caller.thread_id.as_str(), caller.run_id.as_str());
                 let receipt_hash = str_arg("decisionReceiptHash");
                 let now = ConnectorService::now_ms();
-                if let Err(err_val) = svc.approvals.check_install_provenance(
+                // A1-P1-2: Uninstall uses its OWN dedicated uninstall receipt store (NEVER reusing
+                // completed install receipts!).
+                if let Err(err_val) = svc.approvals.check_and_consume_uninstall_provenance(
                     &provenance,
                     &id,
                     receipt_hash.as_deref(),
@@ -386,20 +410,7 @@ impl McpSurface {
                         err_val.to_string(),
                     );
                 }
-                // Never trust an agent-supplied `confirmedByUser` flag on an untrusted turn;
-                // if a human decision receipt was used, consume it atomically.
-                if provenance.has_untrusted_or_unknown() {
-                    let consumed = receipt_hash
-                        .as_deref()
-                        .is_some_and(|h| svc.approvals.consume_install_receipt_atomic(&id, h, now));
-                    if !consumed {
-                        return err(
-                            ErrorCode::PermissionDenied,
-                            "install_requires_user_decision",
-                            "Uninstalling a connector from an untrusted turn requires a valid single-use owner decision receipt.",
-                        );
-                    }
-                } else {
+                if !provenance.has_untrusted_or_unknown() {
                     let confirmed = args
                         .get("confirmedByUser")
                         .and_then(Value::as_bool)
@@ -412,7 +423,7 @@ impl McpSurface {
                         );
                     }
                 }
-                // P1-2: Propagate OAuth revoke errors fail-closed BEFORE removing registry metadata!
+                // P1-2: Propagate OAuth revoke errors fail-closed BEFORE removing settings/registry!
                 if let Some(oauth) = self.mcp_state().oauth()
                     && let Err(e) = oauth.revoke(&id).await
                 {
@@ -422,6 +433,28 @@ impl McpSurface {
                         format!(
                             "Could not revoke OAuth credentials for '{id}': {}",
                             e.message()
+                        ),
+                    );
+                }
+                // Also remove the server from host `settings.mcp_servers` so uninstalled connectors
+                // never linger in MCP settings (A1-P1-2).
+                let rid = new_id("mcp-uninst");
+                if let Err(e) = self
+                    .command(goat2_contracts::ClientFrame::RemoveMcpServer {
+                        req_id: rid.clone(),
+                        client_request_id: rid,
+                        name: id.clone(),
+                        machine: None,
+                    })
+                    .await
+                    && e.code != ErrorCode::NotFound
+                {
+                    return err(
+                        ErrorCode::Conflict,
+                        "mcp_remove_failed",
+                        format!(
+                            "Could not remove MCP server '{id}' from settings: {}",
+                            e.message
                         ),
                     );
                 }
@@ -452,14 +485,11 @@ impl McpSurface {
             .and_then(|c| c.bot_id.as_ref())
             .and_then(|bid| self.bot(bid))
             .map(|b| b.name);
-        let depth = if parent_thread_id.is_some() { 1 } else { 0 };
-        ApprovalOrigin {
-            thread_id: caller.thread_id.clone(),
+        goat2_host_ports::connectors::provenance::build_approval_origin(
+            caller.thread_id.clone(),
             parent_thread_id,
             bot_name,
-            role: Some(format!("{:?}", caller.kind).to_ascii_lowercase()),
-            depth,
-        }
+        )
     }
 }
 

@@ -467,19 +467,15 @@ pub(crate) async fn update_bot_with_memory_isolation(
             tools_narrowed |= goat2_contracts::BotTools::narrowed(b.tools.as_ref(), Some(&tools));
             b.tools = Some(tools);
         }
-        if let Some(mut connectors) = change.connectors {
-            let next_pv = b
+        if let Some(mut c) = change.connectors {
+            c.policy_version = b
                 .connectors
                 .as_ref()
-                .map(|c| c.policy_version)
-                .unwrap_or(0)
+                .map_or(0, |x| x.policy_version)
                 .saturating_add(1);
-            connectors.policy_version = next_pv;
-            tools_narrowed |= goat2_contracts::BotConnectorBindings::narrowed(
-                b.connectors.as_ref(),
-                Some(&connectors),
-            );
-            b.connectors = Some(connectors);
+            tools_narrowed |=
+                goat2_contracts::BotConnectorBindings::narrowed(b.connectors.as_ref(), Some(&c));
+            b.connectors = Some(c);
         }
         if let Some(list) = change.approved_fallbacks {
             b.approved_fallbacks = list;

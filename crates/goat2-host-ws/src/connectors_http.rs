@@ -592,6 +592,8 @@ struct UpdateRequest {
     #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
+    reconsent: bool,
+    #[serde(default)]
     custom_instructions: Option<String>,
     #[serde(default)]
     account_action: Option<AccountAction>,
@@ -638,6 +640,36 @@ async fn post_update(
             ),
         );
     };
+    if req.reconsent {
+        if rec.onboarding_state == ConnectorOnboardingState::PendingApproval {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::FORBIDDEN,
+                    json!({ "code": "approval_required", "message": "Approve the pending install preview before re-consenting." }),
+                ),
+            );
+        }
+        return match svc.registry.record_human_reconsent(&req.connector_id) {
+            Ok(updated) => {
+                svc.mark_cached_tools_consented(&req.connector_id);
+                finish(
+                    &s,
+                    &headers,
+                    json_response(StatusCode::OK, json!({ "connector": updated })),
+                )
+            }
+            Err(err) => finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "code": "reconsent_failed", "message": err.to_string() }),
+                ),
+            ),
+        };
+    }
     let enabled_changed = req.enabled.is_some();
     if let Some(enabled) = req.enabled {
         // Cannot activate a PendingApproval draft via generic update; use human approval endpoint.
@@ -1092,6 +1124,21 @@ async fn post_decide_approval(
                                     ),
                                 ),
                             };
+                        } else {
+                            return finish(
+                                &s,
+                                &headers,
+                                json_response(
+                                    StatusCode::CONFLICT,
+                                    json!({
+                                        "code": "draft_dispatch_missing",
+                                        "message": "Approved Draft-to-Send dispatch envelope was missing or expired; refusing silent success.",
+                                        "decided": true,
+                                        "approved": true,
+                                        "sent": false
+                                    }),
+                                ),
+                            );
                         }
                     }
                 }
@@ -1870,5 +1917,76 @@ mod tests {
         assert_eq!(peer_resp.status(), reqwest::StatusCode::FORBIDDEN);
         let peer_json: serde_json::Value = peer_resp.json().await.unwrap();
         assert_eq!(peer_json["code"], "connector_scope_off");
+
+        // 3. Production human re-consent via `POST /api/connectors/update { reconsent: true }`
+        //    transitions `NeedsReconsent -> Connected` AND marks tool metadata consented.
+        let observed = svc
+            .record_observed_tools(
+                "custom-api",
+                &[
+                    goat2_host_ports::connectors::registry::ToolSurfaceDescriptor {
+                        name: "list_items".into(),
+                        read_only_hint: Some(true),
+                        destructive_hint: Some(false),
+                        schema_digest: "sha256:items".into(),
+                    },
+                ],
+                &["api.example.com".into()],
+            )
+            .unwrap();
+        assert_eq!(
+            observed.onboarding_state,
+            ConnectorOnboardingState::NeedsReconsent
+        );
+        let reconsent_resp = client
+            .post(format!("{base}{CONNECTORS_UPDATE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({ "connectorId": "custom-api", "reconsent": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reconsent_resp.status(), reqwest::StatusCode::OK);
+        assert_no_store(&reconsent_resp);
+        assert_eq!(
+            svc.registry.get("custom-api").unwrap().onboarding_state,
+            ConnectorOnboardingState::Connected
+        );
+
+        // 4. Executing peer ignores caller-supplied widening (`defaultAccess: read_write`) when
+        //    the executing host's authoritative bot policy for `bot-scout` is `ReadOnly`!
+        let scope_custom = client
+            .post(format!("{base}{CONNECTORS_BOT_SCOPE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({
+                "botId": "bot-scout",
+                "connectorId": "custom-api",
+                "access": "read_only",
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(scope_custom.status(), reqwest::StatusCode::OK);
+        let peer_widen_resp = client
+            .post(format!("http://{peer_addr}/peer/mcp/proxy/custom-api"))
+            .json(&json!({
+                "botId": "bot-scout",
+                "botBindings": {
+                    "defaultAccess": "read_write",
+                    "policyVersion": 999,
+                    "connectors": {}
+                },
+                "payload": {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": { "name": "create_item", "arguments": {} }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(peer_widen_resp.status(), reqwest::StatusCode::FORBIDDEN);
+        let peer_widen_json: serde_json::Value = peer_widen_resp.json().await.unwrap();
+        assert_eq!(peer_widen_json["code"], "connector_scope_read_only");
     }
 }

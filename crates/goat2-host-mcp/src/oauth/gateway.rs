@@ -367,6 +367,24 @@ impl McpOAuthBroker {
         upstream_url: &str,
         payload: &Value,
     ) -> Result<(u16, Vec<u8>), String> {
+        // P1-6: Bind execution URL strictly to the authoritative `settings.mcp_servers` HTTP URL
+        // matching the OAuth token resource, refusing any registry/settings URL mismatch fail-closed.
+        let settings = self.settings.get();
+        let settings_url = match settings.mcp_servers.get(server) {
+            Some(goat2_contracts::McpServerConfig::Http {
+                enabled: true, url, ..
+            }) => url.clone(),
+            _ => {
+                return Err(format!(
+                    "MCP server '{server}' is disabled or not configured as HTTP in settings."
+                ));
+            }
+        };
+        if settings_url != upstream_url {
+            return Err(format!(
+                "connector_url_mismatch: registry URL for '{server}' does not match configured MCP settings URL."
+            ));
+        }
         let (token_opt, policy) = match self
             .access_token_for_account(server, account_id, allow_legacy_fallback)
             .await
@@ -388,7 +406,7 @@ impl McpOAuthBroker {
         };
         let checked = self
             .guard
-            .check(upstream_url, policy)
+            .check(&settings_url, policy)
             .await
             .map_err(|_| format!("Upstream address for '{server}' refused by net guard."))?;
         let client = self
@@ -827,6 +845,28 @@ async fn handle_gateway(
         requested_account.clone()
     };
     let allow_legacy_fallback = active_account.is_none();
+    // P1-4: Fail closed if ConnectorService failed to initialize at startup.
+    if broker.connectors_service().is_none() && broker.connectors_init_failed() {
+        return refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "connectors_unavailable",
+            "Connector policy runtime failed to initialize; refusing external MCP call fail-closed."
+                .to_owned(),
+        );
+    }
+    // P1-9: Pre-check connector enabled/consent state, Off scope, AND allowed_accounts BEFORE any
+    // lazy upstream `tools/list` call AND on bodyless GET/DELETE requests too!
+    if let Some(svc) = broker.connectors_service()
+        && let Some(rec) = svc.registry.get(&server)
+        && let goat2_host_ports::connectors::scope::ScopeDecision::Deny { code, message } =
+            goat2_host_ports::connectors::scope::BotScopeEvaluator::precheck_connector_and_account(
+                &rec,
+                active_account.as_deref(),
+                bot_bindings.as_ref(),
+            )
+    {
+        return refusal(StatusCode::FORBIDDEN, code, message);
+    }
     let catalog_preset_id: Option<String> = broker
         .connectors_service()
         .and_then(|svc| svc.registry.get(&server))
@@ -916,80 +956,86 @@ async fn handle_gateway(
             .and_then(|v| v.to_str().ok())
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        if let Some(svc) = broker.connectors_service() {
-            let now = goat2_host_ports::connectors::ConnectorService::now_ms();
-            let acct_str = active_account.as_deref().unwrap_or("default");
-            for item in &items {
-                if item.get("method").and_then(Value::as_str) != Some("tools/call") {
-                    continue;
-                }
-                let Some(tool_name) = item
-                    .get("params")
-                    .and_then(|p| p.get("name"))
-                    .and_then(Value::as_str)
-                else {
-                    continue;
+        for item in &items {
+            if item.get("method").and_then(Value::as_str) != Some("tools/call") {
+                continue;
+            }
+            let Some(tool_name) = item
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+            else {
+                continue;
+            };
+            let class =
+                goat2_host_ports::connectors::policy::ExternalSendLabeler::classify_with_context(
+                    &server,
+                    Some(&grant.upstream_url),
+                    catalog_preset_id.as_deref(),
+                    tool_name,
+                );
+            if matches!(
+                class,
+                goat2_host_ports::connectors::policy::ExternalSendClassification::HighRiskOneShot
+                    | goat2_host_ports::connectors::policy::ExternalSendClassification::ExternalMessageOrInvite
+            ) {
+                let Some(svc) = broker.connectors_service() else {
+                    return refusal(
+                        StatusCode::FORBIDDEN,
+                        "connectors_unavailable",
+                        "Connector policy service unavailable; refusing unverified external send fail-closed."
+                            .to_owned(),
+                    );
                 };
-                let class =
-                    goat2_host_ports::connectors::policy::ExternalSendLabeler::classify_with_context(
-                        &server,
-                        Some(&grant.upstream_url),
-                        catalog_preset_id.as_deref(),
-                        tool_name,
-                    );
-                if matches!(
-                    class,
-                    goat2_host_ports::connectors::policy::ExternalSendClassification::HighRiskOneShot
-                        | goat2_host_ports::connectors::policy::ExternalSendClassification::ExternalMessageOrInvite
-                ) {
-                    let args = item
-                        .get("params")
-                        .and_then(|p| p.get("arguments"))
-                        .unwrap_or(&Value::Null);
-                    let target = args
-                        .get("channel")
-                        .or_else(|| args.get("channelId"))
-                        .or_else(|| args.get("recipient"))
-                        .or_else(|| args.get("to"))
-                        .or_else(|| args.get("fileId"))
-                        .or_else(|| args.get("calendarId"))
-                        .and_then(Value::as_str);
-                    let payload_bytes = serde_json::to_vec(item).unwrap_or_default();
-                    let payload_digest: String = Sha256::digest(&payload_bytes)
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect();
-                    let decision = svc.standing_grants.evaluate_d5_call(
-                        &server,
-                        acct_str,
-                        tool_name,
-                        target,
-                        &format!("sha256:{payload_digest}"),
-                        false,
-                        false,
-                        caller_receipt_id,
-                        policy_version,
-                        now,
-                    );
-                    match decision {
-                        goat2_host_ports::connectors::policy::D5PolicyDecision::Allow => {}
-                        goat2_host_ports::connectors::policy::D5PolicyDecision::HardBlock {
-                            code,
-                            message,
-                        }
-                        | goat2_host_ports::connectors::policy::D5PolicyDecision::RequireConsent {
-                            code,
-                            message,
-                        } => {
-                            return refusal(StatusCode::FORBIDDEN, code, message);
-                        }
-                        goat2_host_ports::connectors::policy::D5PolicyDecision::RequireDraftToSendApproval {
-                            code,
-                            message,
-                            ..
-                        } => {
-                            return refusal(StatusCode::FORBIDDEN, code, message);
-                        }
+                let now = goat2_host_ports::connectors::ConnectorService::now_ms();
+                let acct_str = active_account.as_deref().unwrap_or("default");
+                let args = item
+                    .get("params")
+                    .and_then(|p| p.get("arguments"))
+                    .unwrap_or(&Value::Null);
+                let target = args
+                    .get("channel")
+                    .or_else(|| args.get("channelId"))
+                    .or_else(|| args.get("recipient"))
+                    .or_else(|| args.get("to"))
+                    .or_else(|| args.get("fileId"))
+                    .or_else(|| args.get("calendarId"))
+                    .and_then(Value::as_str);
+                let payload_bytes = serde_json::to_vec(item).unwrap_or_default();
+                let payload_digest: String = Sha256::digest(&payload_bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let decision = svc.standing_grants.evaluate_d5_call(
+                    &server,
+                    acct_str,
+                    tool_name,
+                    target,
+                    &format!("sha256:{payload_digest}"),
+                    false,
+                    false,
+                    caller_receipt_id,
+                    policy_version,
+                    now,
+                );
+                match decision {
+                    goat2_host_ports::connectors::policy::D5PolicyDecision::Allow => {}
+                    goat2_host_ports::connectors::policy::D5PolicyDecision::HardBlock {
+                        code,
+                        message,
+                    }
+                    | goat2_host_ports::connectors::policy::D5PolicyDecision::RequireConsent {
+                        code,
+                        message,
+                    } => {
+                        return refusal(StatusCode::FORBIDDEN, code, message);
+                    }
+                    goat2_host_ports::connectors::policy::D5PolicyDecision::RequireDraftToSendApproval {
+                        code,
+                        message,
+                        ..
+                    } => {
+                        return refusal(StatusCode::FORBIDDEN, code, message);
                     }
                 }
             }
@@ -1134,24 +1180,13 @@ async fn handle_gateway(
                 for (idx, ((email_payload, tool_name, single_bytes), hash)) in
                     draft_send_entries.iter().zip(hashes.iter()).enumerate()
                 {
-                    let preview = svc.register_or_get_draft_to_send_approval(
+                    // P1-8: Store immutable dispatch BEFORE publishing approval preview so a
+                    // concurrent Approve click can NEVER observe the card before dispatch exists.
+                    let preview = svc.register_draft_to_send_with_dispatch(
                         email_payload,
                         origin.clone(),
                         now,
-                    );
-                    let (approval_id, approval_hash, expires_at_ms) = match &preview {
-                        goat2_contracts::ConnectorApprovalPreview::DraftToSend {
-                            approval_id,
-                            approval_hash,
-                            expires_at_ms,
-                            ..
-                        } => (approval_id.clone(), approval_hash.clone(), *expires_at_ms),
-                        _ => (String::new(), String::new(), now),
-                    };
-                    if !approval_id.is_empty() {
-                        // Store ONLY this individual email's single-item JSON-RPC request!
-                        svc.store_pending_draft_dispatch(
-                            &approval_id,
+                        |_aid, eff_hash, expires_at_ms| {
                             goat2_host_ports::connectors::PendingDraftSendDispatch {
                                 server: server.clone(),
                                 thread_id: grant.thread_id.clone(),
@@ -1160,11 +1195,21 @@ async fn handle_gateway(
                                 tool_name: tool_name.clone(),
                                 draft_id: email_payload.draft_id.clone(),
                                 body_bytes: single_bytes.clone(),
-                                effective_payload_hash: hash.clone(),
+                                effective_payload_hash: eff_hash.to_owned(),
                                 policy_version: email_payload.policy_version,
                                 expires_at_ms,
-                            },
-                        );
+                            }
+                        },
+                    );
+                    let (approval_id, approval_hash) = match &preview {
+                        goat2_contracts::ConnectorApprovalPreview::DraftToSend {
+                            approval_id,
+                            approval_hash,
+                            ..
+                        } => (approval_id.clone(), approval_hash.clone()),
+                        _ => (String::new(), String::new()),
+                    };
+                    if !approval_id.is_empty() {
                         pending_cards.push(json!({
                             "approvalId": approval_id,
                             "approvalHash": approval_hash,
@@ -1225,6 +1270,21 @@ async fn handle_gateway(
         ),
         Err(_) => return sign_in_required(&server, &body),
     };
+    // P1-1: Any external MCP tool call taints active runs on this thread with ExternalToolOutput
+    // so untrusted MCP responses cannot trigger same-turn `connector.install` / `connector.uninstall`.
+    if parsed_json.as_ref().is_some_and(|p| match p {
+        Value::Object(o) => o.get("method").and_then(Value::as_str) == Some("tools/call"),
+        Value::Array(arr) => arr
+            .iter()
+            .any(|i| i.get("method").and_then(Value::as_str) == Some("tools/call")),
+        _ => false,
+    }) && let Some(svc) = broker.connectors_service()
+    {
+        svc.provenance.record_thread_source(
+            &grant.thread_id,
+            goat2_host_ports::connectors::provenance::TurnProvenanceSource::ExternalToolOutput,
+        );
+    }
     let up = Upstream {
         broker: &broker,
         grant: &grant,

@@ -193,7 +193,8 @@
         "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "url": { "type": "string", "minLength": 1, "maxLength": 512 },
-        "actions": { "type": "array", "items": { "type": "object" } }
+        "actions": { "type": "array", "items": { "type": "object" } },
+        "decisionReceiptHash": { "type": "string", "minLength": 1, "maxLength": 128 }
       },
       "required": ["connectorId", "displayName"]
     },
@@ -252,6 +253,7 @@
       "properties": {
         "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
         "confirmedByUser": { "type": "boolean" },
+        "decisionReceiptHash": { "type": "string", "minLength": 1, "maxLength": 128 },
         "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 200 }
       },
       "required": ["connectorId", "confirmedByUser", "clientRequestId"]

@@ -56,25 +56,23 @@ pub(crate) fn owner(host: &Host, card: &ThreadCard) -> Option<BotProfile> {
     super::registry::bot_of_thread(host, &parent)
 }
 
-/// Refuses a run only when `skills` are narrowed (not yet engine-enforced) or when a narrowed
-/// MCP/connector policy cannot be enforced by the host gateway (e.g. gateway broker closed).
 pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
     let bot = owner(host, card)?;
     let skills_narrowed = bot
         .tools
         .as_ref()
         .is_some_and(|t| !matches!(t.skills, BotToolAllowlist::All(_)));
-    let mcp_narrowed = bot
-        .tools
-        .as_ref()
-        .is_some_and(|t| !matches!(t.mcp_servers, BotToolAllowlist::All(_)))
-        || bot.connectors.is_some();
+    let mcp_narrowed = bot.connectors.is_some()
+        || bot
+            .tools
+            .as_ref()
+            .is_some_and(|t| !matches!(t.mcp_servers, BotToolAllowlist::All(_)));
     let mcp_mediated = host.inner.mcp.oauth().is_some()
         && host
             .inner
             .mcp
             .connectors()
-            .is_some_and(|svc| !svc.registry.has_corrupt_manifests());
+            .is_some_and(|s| !s.registry.has_corrupt_manifests());
     if !skills_narrowed && (!mcp_narrowed || mcp_mediated) {
         return None;
     }

@@ -784,6 +784,55 @@ impl ConnectorService {
     /// complete effective email payload hash. Always allocates a unique `approval_id` per send
     /// request so identical sends across a batch or across distinct threads never collide or
     /// overwrite each other's dispatch envelope (P1-1).
+    /// Registers a Draft->Send human approval AND stores its immutable `PendingDraftSendDispatch`
+    /// atomically BEFORE publishing the approval preview so no concurrent decision can ever observe
+    /// the approval before its dispatch envelope is registered.
+    pub fn register_draft_to_send_with_dispatch(
+        &self,
+        payload: &EffectiveEmailPayload,
+        origin: Option<ApprovalOrigin>,
+        now_ms: i64,
+        make_dispatch: impl FnOnce(&str, &str, i64) -> PendingDraftSendDispatch,
+    ) -> ConnectorApprovalPreview {
+        let effective_hash = payload.effective_payload_hash();
+        let preview_src = if !payload.body_text_full.is_empty() {
+            payload.body_text_full.as_str()
+        } else {
+            payload.body_html_full.as_str()
+        };
+        let body_preview: String = preview_src.chars().take(600).collect();
+        let approval_id = format!("cap_{}", uuid::Uuid::new_v4().simple());
+        let expires_at_ms = now_ms.saturating_add(APPROVAL_TTL_MS);
+        let dispatch = make_dispatch(&approval_id, &effective_hash, expires_at_ms);
+        self.store_pending_draft_dispatch(&approval_id, dispatch);
+        let preview = ConnectorApprovalPreview::DraftToSend {
+            approval_id,
+            approval_hash: effective_hash.clone(),
+            connector_id: payload.connector_id.clone(),
+            account_id: payload.account_id.clone(),
+            from_label: payload.from_label.clone(),
+            to: payload.to.clone(),
+            cc: payload.cc.clone(),
+            bcc: payload.bcc.clone(),
+            subject: payload.subject.clone(),
+            body_preview,
+            attachment_names: payload
+                .attachments
+                .iter()
+                .map(|(n, _, _)| n.clone())
+                .collect(),
+            draft_id: payload.draft_id.clone(),
+            effective_payload_hash: effective_hash,
+            policy_version: payload.policy_version,
+            enforced_even_at_full_access: true,
+            origin,
+            expires_at_ms,
+        };
+        self.approvals.register_pending(preview.clone());
+        preview
+    }
+
+    /// Registers a Draft->Send human approval without a stored gateway dispatch envelope.
     pub fn register_or_get_draft_to_send_approval(
         &self,
         payload: &EffectiveEmailPayload,
@@ -869,20 +918,28 @@ impl ConnectorService {
             claimed_ids.insert(rid.clone());
             chosen.push((key, rid.clone()));
         }
-        for (idx, (key, rid)) in chosen.into_iter().enumerate() {
-            let (account_id, connector_id, effective_payload_hash, policy_version) = items[idx];
-            let ok = self.standing_grants.consume_receipt_atomic(
-                &rid,
-                account_id,
-                connector_id,
-                "draft_send",
-                effective_payload_hash,
-                policy_version,
-                now_ms,
-            );
-            if !ok {
-                return Err(idx);
-            }
+        let batch_items: Vec<(&str, &str, &str, &str, &str, u64)> = chosen
+            .iter()
+            .enumerate()
+            .map(|(idx, (_, rid))| {
+                let (account_id, connector_id, effective_payload_hash, policy_version) = items[idx];
+                (
+                    rid.as_str(),
+                    account_id,
+                    connector_id,
+                    "draft_send",
+                    effective_payload_hash,
+                    policy_version,
+                )
+            })
+            .collect();
+        if !self
+            .standing_grants
+            .consume_batch_receipts_atomic(&batch_items, now_ms)
+        {
+            return Err(0);
+        }
+        for (key, rid) in chosen {
             if let Some(ids) = queue.get_mut(&key) {
                 ids.retain(|id| id != &rid);
                 if ids.is_empty() {

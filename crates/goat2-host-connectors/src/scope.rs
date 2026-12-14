@@ -107,6 +107,121 @@ impl BotScopeEvaluator {
         out
     }
 
+    /// Pre-checks connector enabled/consent status, `Off` access, and `allowed_accounts` BEFORE any
+    /// lazy upstream `tools/list` or bodyless `GET`/`DELETE` request reaches the upstream server.
+    pub fn precheck_connector_and_account(
+        connector: &ConnectorManifestRecord,
+        account_id: Option<&str>,
+        bindings: Option<&BotConnectorBindings>,
+    ) -> ScopeDecision {
+        if !connector.enabled {
+            return ScopeDecision::Deny {
+                code: "connector_disabled",
+                message: format!("Connector '{}' is disabled.", connector.id),
+            };
+        }
+        if connector.onboarding_state == ConnectorOnboardingState::NeedsReconsent
+            || connector.health == ConnectorHealthStatus::NeedsReconsent
+        {
+            return ScopeDecision::Deny {
+                code: "connector_needs_reconsent",
+                message: format!(
+                    "Connector '{}' changed its declared surface and requires human re-consent.",
+                    connector.id
+                ),
+            };
+        }
+        if let Some(b) = bindings {
+            let grant = b.connectors.get(&connector.id);
+            let access = grant.map(|g| g.access).unwrap_or(b.default_access);
+            if access == ConnectorAccessLevel::Off {
+                return ScopeDecision::Deny {
+                    code: "connector_scope_off",
+                    message: format!("Bot does not have access to connector '{}'.", connector.id),
+                };
+            }
+            if let Some(allowed_accounts) = grant.and_then(|g| g.allowed_accounts.as_ref()) {
+                let effective_acct = account_id.unwrap_or("default");
+                if !allowed_accounts.iter().any(|a| a == effective_acct) {
+                    return ScopeDecision::Deny {
+                        code: "connector_account_denied",
+                        message: format!(
+                            "Account '{effective_acct}' is not allowed for connector '{}'.",
+                            connector.id
+                        ),
+                    };
+                }
+            }
+        }
+        ScopeDecision::Allow
+    }
+
+    /// Computes the most-restrictive intersection of the executing peer's authoritative bot
+    /// bindings and an optional caller-supplied narrowing binding. Caller can NEVER widen access,
+    /// accounts, tools, or `policy_version` beyond `authoritative`.
+    pub fn intersect_peer_bindings(
+        authoritative: &BotConnectorBindings,
+        caller: Option<&BotConnectorBindings>,
+    ) -> BotConnectorBindings {
+        let Some(caller) = caller else {
+            return authoritative.clone();
+        };
+        let min_access = |a: ConnectorAccessLevel, b: ConnectorAccessLevel| match (a, b) {
+            (ConnectorAccessLevel::Off, _) | (_, ConnectorAccessLevel::Off) => {
+                ConnectorAccessLevel::Off
+            }
+            (ConnectorAccessLevel::ReadOnly, _) | (_, ConnectorAccessLevel::ReadOnly) => {
+                ConnectorAccessLevel::ReadOnly
+            }
+            (ConnectorAccessLevel::ReadWrite, ConnectorAccessLevel::ReadWrite) => {
+                ConnectorAccessLevel::ReadWrite
+            }
+        };
+        let mut keys: BTreeSet<String> = authoritative.connectors.keys().cloned().collect();
+        keys.extend(caller.connectors.keys().cloned());
+        let mut merged = BTreeMap::new();
+        for cid in keys {
+            let a_grant = authoritative.connectors.get(&cid);
+            let c_grant = caller.connectors.get(&cid);
+            let a_acc = a_grant
+                .map(|g| g.access)
+                .unwrap_or(authoritative.default_access);
+            let c_acc = c_grant.map(|g| g.access).unwrap_or(caller.default_access);
+            let allowed_accounts = match (
+                a_grant.and_then(|g| g.allowed_accounts.as_ref()),
+                c_grant.and_then(|g| g.allowed_accounts.as_ref()),
+            ) {
+                (Some(a), Some(c)) => Some(a.iter().filter(|x| c.contains(x)).cloned().collect()),
+                (Some(a), None) => Some(a.clone()),
+                (None, Some(c)) => Some(c.clone()),
+                (None, None) => None,
+            };
+            let allowed_tools = match (
+                a_grant.and_then(|g| g.allowed_tools.as_ref()),
+                c_grant.and_then(|g| g.allowed_tools.as_ref()),
+            ) {
+                (Some(a), Some(c)) => Some(a.iter().filter(|x| c.contains(x)).cloned().collect()),
+                (Some(a), None) => Some(a.clone()),
+                (None, Some(c)) => Some(c.clone()),
+                (None, None) => None,
+            };
+            merged.insert(
+                cid,
+                goat2_contracts::BotConnectorGrant {
+                    access: min_access(a_acc, c_acc),
+                    allowed_accounts,
+                    allowed_tools,
+                    approval_override: a_grant.and_then(|g| g.approval_override),
+                },
+            );
+        }
+        BotConnectorBindings {
+            default_access: min_access(authoritative.default_access, caller.default_access),
+            policy_version: authoritative.policy_version,
+            connectors: merged,
+        }
+    }
+
     /// Evaluates a JSON-RPC request body (single object OR batch array `[...]`) with **fail-whole
     /// batch refusal**: if even one item in a batch is denied, the entire batch is denied and zero
     /// items may be forwarded upstream.

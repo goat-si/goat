@@ -251,6 +251,19 @@ function InstalledConnectorCard({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {connector.onboardingState === "needs_reconsent" ? (
+            <Button
+              size="sm"
+              variant="default"
+              disabled={locked}
+              data-connector-reconsent={connector.id}
+              onClick={() =>
+                void updateConnector(remoteMachineId, { connectorId: connector.id, reconsent: true })
+              }
+            >
+              {t("settings.connectors.approval.approveInstall")}
+            </Button>
+          ) : null}
           {oauthSupported ? (
             <Button
               size="sm"

@@ -85,6 +85,8 @@ pub struct McpOAuthBroker {
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
     /// Optional Layer-3 connector service for gateway scope, D5 policy, and replay-safety checks.
     connectors: RwLock<Option<Arc<goat2_host_ports::connectors::ConnectorService>>>,
+    /// Set to `true` when host startup failed to open `ConnectorService`; triggers fail-closed omission.
+    connectors_init_failed: std::sync::atomic::AtomicBool,
     /// Registered mobile build schemes keyed by OAuth `state` when `return_to_mobile_app == true`.
     mobile_return_schemes: Mutex<HashMap<String, String>>,
     /// Live 3-form redaction guards for active OAuth bearer/refresh tokens and BYO client secrets,
@@ -117,6 +119,7 @@ impl McpOAuthBroker {
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
             connectors: RwLock::new(None),
+            connectors_init_failed: std::sync::atomic::AtomicBool::new(false),
             mobile_return_schemes: Mutex::new(HashMap::new()),
             live_redaction_guards: Mutex::new(HashMap::new()),
             changes: tokio::sync::watch::channel(0).0,
@@ -167,6 +170,16 @@ impl McpOAuthBroker {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    pub fn set_connectors_init_failed(&self, failed: bool) {
+        self.connectors_init_failed
+            .store(failed, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn connectors_init_failed(&self) -> bool {
+        self.connectors_init_failed
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Returns `true` when `(server, account_id)` has no valid connection or is marked `needs_sign_in`.
@@ -233,12 +246,26 @@ impl McpOAuthBroker {
         }
     }
 
-    /// Drops and zeroizes all live redaction guards matching `prefix`.
-    pub(crate) fn clear_live_secrets_prefix(&self, prefix: &str) {
+    /// Drops and zeroizes exact live redaction guards for one `storage_key` without touching any
+    /// other server or account whose name shares a prefix.
+    pub(crate) fn clear_live_secrets_for_storage_key(&self, storage_key: &str) {
+        let mut guards = self
+            .live_redaction_guards
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guards.remove(&format!("oauth:{storage_key}:access"));
+        guards.remove(&format!("oauth:{storage_key}:refresh"));
+    }
+
+    /// Drops and zeroizes live redaction guards for `server` and all of its `#account-*` slots
+    /// using strict delimiter matching (`:` or `#account-`) so sibling servers like `gmail2` are untouched.
+    pub(crate) fn clear_live_secrets_for_server_all(&self, server: &str) {
+        let bare_prefix = format!("oauth:{server}:");
+        let acct_prefix = format!("oauth:{server}#account-");
         self.live_redaction_guards
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|k, _| !k.starts_with(prefix));
+            .retain(|k, _| !k.starts_with(&bare_prefix) && !k.starts_with(&acct_prefix));
     }
 
     /// The configured URL of HTTP server `name`.

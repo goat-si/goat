@@ -248,6 +248,7 @@ export function updateConnector(
   payload: {
     readonly connectorId: string;
     readonly enabled?: boolean;
+    readonly reconsent?: boolean;
     readonly customInstructions?: string;
     readonly accountAction?:
       | { readonly action: "add_or_rename"; readonly accountId: string; readonly label: string }

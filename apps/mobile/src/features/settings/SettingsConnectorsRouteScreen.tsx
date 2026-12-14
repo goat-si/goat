@@ -252,6 +252,15 @@ function ConnectorItemCard(props: {
       </View>
 
       <View className="flex-row flex-wrap gap-2">
+        {connector.onboardingState === "needs_reconsent" ? (
+          <ActionButton
+            primary
+            label={gt("Approve")}
+            disabled={busy}
+            testID={`mobile-connector-reconsent-${connector.id}`}
+            onPress={() => void controller.reconsentConnector(connector.id)}
+          />
+        ) : null}
         {oauthSupported ? (
           <ActionButton
             primary={connector.onboardingState === "needs_auth"}

@@ -119,7 +119,11 @@ impl McpOAuthBroker {
                             || svc.registry.has_corrupt_manifests()
                             || is_catalog
                     }
-                    None => is_catalog || self.bot_bindings_for(session.thread_id).is_some(),
+                    None => {
+                        self.connectors_init_failed()
+                            || is_catalog
+                            || self.bot_bindings_for(session.thread_id).is_some()
+                    }
                 };
                 if managed_or_corrupt {
                     tracing::debug!(

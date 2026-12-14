@@ -1,41 +1,45 @@
-//! The host side of the MCP OAuth gateway (W4-5): resolving a session's external MCP servers
-//! through the broker, and the scope check. A thread may use an OAuth-connected
-//! server only while its capability ceiling includes personal vaults (as for every external MCP
-//! server) and, for a bot's thread, only when the bot's `tools.mcpServers` allowlist names the
-//! server. An orphaned bot's thread is refused. The broker asks at session start and on every
-//! gateway call.
+//! Host-side MCP OAuth gateway scope and session resolution (W4-5).
 
 use std::sync::{Arc, Weak};
 
-use goat2_contracts::ThreadId;
+use goat2_contracts::{ApprovalOrigin, BotConnectorBindings, ThreadCard, ThreadId};
 use goat2_host_mcp::oauth::McpOAuthScope;
+use goat2_host_ports::connectors::provenance::build_approval_origin;
+use goat2_host_ports::connectors::scope::BotScopeEvaluator;
 
 use super::actor::{OwningBotResolution, resolve_owning_bot_status};
 use super::{Host, Inner};
 
 struct HostOAuthScope(Weak<Inner>);
 
+impl HostOAuthScope {
+    fn resolve(&self, thread_id: &str) -> Option<(Host, ThreadCard, OwningBotResolution)> {
+        let host = Host {
+            inner: self.0.upgrade()?,
+        };
+        let card = host.inner.store.card(&ThreadId::from(thread_id))?;
+        let owning = resolve_owning_bot_status(&host, &card);
+        Some((host, card, owning))
+    }
+}
+
 impl McpOAuthScope for HostOAuthScope {
     fn allows(&self, thread_id: &str, server: &str) -> bool {
-        let Some(inner) = self.0.upgrade() else {
+        let Some((host, card, owning)) = self.resolve(thread_id) else {
             return false;
         };
-        let host = Host { inner };
-        let id = ThreadId::from(thread_id);
-        let Some(card) = host.inner.store.card(&id) else {
-            return false;
-        };
-        if !crate::bot::capabilities::effective_thread_capabilities(&host, &id).personal_vaults {
+        if !crate::bot::capabilities::effective_thread_capabilities(&host, &card.id).personal_vaults
+        {
             return false;
         }
-        match resolve_owning_bot_status(&host, &card) {
+        match owning {
             OwningBotResolution::NotABot => true,
             OwningBotResolution::OrphanedBot => false,
             OwningBotResolution::Found(bot) => {
-                let provider = crate::mcp_servers::goat_mcp_provider_name(server);
-                goat2_host_ports::connectors::scope::BotScopeEvaluator::allows_mount(
+                let p = crate::mcp_servers::goat_mcp_provider_name(server);
+                BotScopeEvaluator::allows_mount(
                     server,
-                    &provider,
+                    &p,
                     bot.tools.as_ref(),
                     bot.connectors.as_ref(),
                 )
@@ -43,52 +47,30 @@ impl McpOAuthScope for HostOAuthScope {
         }
     }
 
-    fn bot_bindings(&self, thread_id: &str) -> Option<goat2_contracts::BotConnectorBindings> {
-        let host = Host {
-            inner: self.0.upgrade()?,
-        };
-        let card = host.inner.store.card(&ThreadId::from(thread_id))?;
-        match resolve_owning_bot_status(&host, &card) {
+    fn bot_bindings(&self, thread_id: &str) -> Option<BotConnectorBindings> {
+        match self.resolve(thread_id)?.2 {
             OwningBotResolution::Found(bot) => bot.connectors,
             _ => None,
         }
     }
 
-    fn approval_origin(&self, thread_id: &str) -> Option<goat2_contracts::ApprovalOrigin> {
-        let host = Host {
-            inner: self.0.upgrade()?,
-        };
-        let id = ThreadId::from(thread_id);
-        let card = host.inner.store.card(&id)?;
-        let parent_thread_id = card.parent.as_ref().map(|p| p.thread_id.clone());
-        let bot_name = match resolve_owning_bot_status(&host, &card) {
-            OwningBotResolution::Found(bot) => Some(bot.name),
+    fn approval_origin(&self, thread_id: &str) -> Option<ApprovalOrigin> {
+        let (_, card, owning) = self.resolve(thread_id)?;
+        let bot = match owning {
+            OwningBotResolution::Found(b) => Some(b.name),
             _ => None,
         };
-        let depth = if parent_thread_id.is_some() { 1 } else { 0 };
-        let role = if parent_thread_id.is_some() {
-            "subagent"
-        } else if bot_name.is_some() {
-            "bot"
-        } else {
-            "agent"
-        };
-        Some(goat2_contracts::ApprovalOrigin {
-            thread_id: id,
-            parent_thread_id,
-            bot_name,
-            role: Some(role.to_owned()),
-            depth,
-        })
+        let parent = card.parent.as_ref().map(|p| p.thread_id.clone());
+        Some(build_approval_origin(card.id, parent, bot))
     }
 }
 
-/// Installs the scope check and connector service on the host's broker.
 pub(super) fn install(host: &Host) {
     if let Some(broker) = host.inner.mcp.oauth() {
         broker.set_scope(Arc::new(HostOAuthScope(Arc::downgrade(&host.inner))));
-        if let Some(svc) = host.inner.mcp.connectors() {
-            broker.set_connectors_service(svc.clone());
+        match host.inner.mcp.connectors() {
+            Some(svc) => broker.set_connectors_service(svc.clone()),
+            None => broker.set_connectors_init_failed(true),
         }
     }
 }

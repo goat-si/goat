@@ -62,6 +62,47 @@ impl TurnProvenance {
     }
 }
 
+/// Classifies the initial turn provenance for a run batch from host-authoritative input metadata.
+/// Only returns `DirectUser` when EVERY input in the batch is a direct interactive `InputSource::User`
+/// AND the run is not a background wake, bot channel/routine thread, or child subagent thread.
+pub fn classify_batch_provenance(
+    all_direct_user_inputs: bool,
+    is_background_wake: bool,
+    is_bot_thread: bool,
+    has_parent_thread: bool,
+) -> TurnProvenanceSource {
+    if has_parent_thread {
+        TurnProvenanceSource::SubagentRelay
+    } else if !all_direct_user_inputs || is_background_wake || is_bot_thread {
+        TurnProvenanceSource::RoutineTrigger
+    } else {
+        TurnProvenanceSource::DirectUser
+    }
+}
+
+/// Builds a consistent `ApprovalOrigin` across host decisions, OAuth gateway, and MCP connector ops.
+pub fn build_approval_origin(
+    thread_id: goat2_contracts::ThreadId,
+    parent_thread_id: Option<goat2_contracts::ThreadId>,
+    bot_name: Option<String>,
+) -> ApprovalOrigin {
+    let depth = u32::from(parent_thread_id.is_some());
+    let role = if parent_thread_id.is_some() {
+        "subagent"
+    } else if bot_name.is_some() {
+        "bot"
+    } else {
+        "agent"
+    };
+    ApprovalOrigin {
+        thread_id,
+        parent_thread_id,
+        bot_name,
+        role: Some(role.to_owned()),
+        depth,
+    }
+}
+
 /// Thread-safe host tracker accumulating provenance per `(thread_id, run_id)`.
 #[derive(Default)]
 pub struct RunProvenanceTracker {
@@ -76,6 +117,41 @@ impl RunProvenanceTracker {
             .or_default();
         if !entry.sources.contains(&source) {
             entry.sources.push(source);
+        }
+    }
+
+    /// Records an untrusted provenance source across all active runs of `thread_id` (used when
+    /// an external MCP gateway call or external tool returns untrusted output during a turn).
+    pub fn record_thread_source(&self, thread_id: &str, source: TurnProvenanceSource) {
+        let mut guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        for ((tid, _), entry) in guard.iter_mut() {
+            if tid == thread_id && !entry.sources.contains(&source) {
+                entry.sources.push(source);
+            }
+        }
+    }
+
+    /// Records initial run provenance plus optional memory-recall taint in one host call.
+    #[allow(clippy::too_many_arguments)] // -- bundles host turn provenance signals for a single call site
+    pub fn record_run_start(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        all_direct_user_inputs: bool,
+        is_background_wake: bool,
+        is_bot_thread: bool,
+        has_parent_thread: bool,
+        has_recalled_memory: bool,
+    ) {
+        let base = classify_batch_provenance(
+            all_direct_user_inputs,
+            is_background_wake,
+            is_bot_thread,
+            has_parent_thread,
+        );
+        self.record_source(thread_id, run_id, base);
+        if has_recalled_memory {
+            self.record_source(thread_id, run_id, TurnProvenanceSource::RecalledMemory);
         }
     }
 
@@ -177,18 +253,6 @@ pub enum ProvenanceApprovalError {
     PersistenceFailed(String),
 }
 
-/// Real host-persisted pending owner share request created by `connector.ask_owner_share`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingShareRequest {
-    pub approval_id: String,
-    pub connector_id: String,
-    pub scope: String,
-    pub reason: String,
-    pub origin: Option<ApprovalOrigin>,
-    pub expires_at_ms: i64,
-}
-
 #[derive(Debug, Clone)]
 struct PendingEntry {
     preview: ConnectorApprovalPreview,
@@ -205,7 +269,7 @@ struct PendingEntry {
 pub struct HumanConnectorApprovalStore {
     pending: Mutex<BTreeMap<String, PendingEntry>>,
     completed_install_receipts: Mutex<BTreeMap<String, (String, i64)>>,
-    pending_shares: Mutex<BTreeMap<String, PendingShareRequest>>,
+    completed_uninstall_receipts: Mutex<BTreeMap<String, (String, i64)>>,
 }
 
 impl HumanConnectorApprovalStore {
@@ -289,66 +353,54 @@ impl HumanConnectorApprovalStore {
         id
     }
 
-    /// Registers a real pending owner share request (for `connector.ask_owner_share`).
-    pub fn register_share_request(
+    /// Verifies D4 provenance specifically for `connector.uninstall`: NEVER accepts an install
+    /// receipt; on an untrusted or unknown turn requires a dedicated single-use uninstall receipt!
+    pub fn check_and_consume_uninstall_provenance(
         &self,
-        connector_id: String,
-        scope: String,
-        reason: String,
-        origin: Option<ApprovalOrigin>,
+        provenance: &TurnProvenance,
+        connector_id: &str,
+        receipt_hash: Option<&str>,
         now_ms: i64,
-    ) -> PendingShareRequest {
-        let req = PendingShareRequest {
-            approval_id: format!("cshr_{}", uuid::Uuid::new_v4().simple()),
-            connector_id,
-            scope,
-            reason,
-            origin,
-            expires_at_ms: now_ms.saturating_add(APPROVAL_TTL_MS),
-        };
+    ) -> Result<(), ProvenanceApprovalError> {
+        if !provenance.has_untrusted_or_unknown() {
+            return Ok(());
+        }
         let mut guard = self
-            .pending_shares
+            .completed_uninstall_receipts
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        guard.retain(|_, v| v.expires_at_ms >= now_ms);
-        guard.insert(req.approval_id.clone(), req.clone());
-        req
+        let ok = receipt_hash.is_some_and(|h| {
+            guard
+                .get(connector_id)
+                .is_some_and(|(stored, exp)| stored == h && *exp >= now_ms)
+        });
+        if ok {
+            guard.remove(connector_id);
+            Ok(())
+        } else {
+            Err(ProvenanceApprovalError::InstallRequiresUserDecision)
+        }
     }
 
-    /// Lists non-expired pending owner share requests.
-    pub fn list_pending_share_requests(&self, now_ms: i64) -> Vec<PendingShareRequest> {
-        let mut guard = self
-            .pending_shares
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        guard.retain(|_, v| v.expires_at_ms >= now_ms);
-        guard.values().cloned().collect()
-    }
-
-    /// Atomically decides a pending owner share request (human-only).
-    pub fn decide_share_request(
+    /// Records a human-only single-use uninstall approval receipt (distinct from install receipts).
+    pub fn record_human_uninstall_receipt(
         &self,
         actor: ApprovalActor,
-        approval_id: &str,
+        connector_id: &str,
+        receipt_hash: String,
         now_ms: i64,
-    ) -> Result<PendingShareRequest, ProvenanceApprovalError> {
+    ) -> Result<(), ProvenanceApprovalError> {
         if actor != ApprovalActor::AuthenticatedHuman {
             return Err(ProvenanceApprovalError::HumanApprovalRequired);
         }
-        let mut guard = self
-            .pending_shares
+        self.completed_uninstall_receipts
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let Some(entry) = guard.get(approval_id) else {
-            return Err(ProvenanceApprovalError::ApprovalNotFound);
-        };
-        if entry.expires_at_ms < now_ms {
-            guard.remove(approval_id);
-            return Err(ProvenanceApprovalError::ApprovalExpired);
-        }
-        guard
-            .remove(approval_id)
-            .ok_or(ProvenanceApprovalError::ApprovalNotFound)
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                connector_id.to_owned(),
+                (receipt_hash, now_ms.saturating_add(APPROVAL_TTL_MS)),
+            );
+        Ok(())
     }
 
     /// Lists non-expired pending approvals for UI / owner-phone display.

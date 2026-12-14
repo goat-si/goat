@@ -347,7 +347,7 @@ pub struct McpOAuthLoginResponse {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpOAuthRevokeRequest {
     pub server: String,
-    /// Optional multi-account identifier (`None` revokes the default account).
+    /// Optional multi-account identifier (`Some(id)` revokes that account; `None` revokes all accounts for the server).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub account_id: Option<String>,
