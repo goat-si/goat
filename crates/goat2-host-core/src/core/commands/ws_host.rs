@@ -56,6 +56,9 @@ impl WsHost for Host {
     fn asset_service(&self) -> Option<Arc<crate::assets::AssetService>> {
         Some(self.inner.files.assets().clone())
     }
+    fn connectors_service(&self) -> Option<Arc<goat2_host_ports::connectors::ConnectorService>> {
+        self.inner.mcp.connectors().cloned()
+    }
     async fn thread_media_context(&self, id: &ThreadId) -> Option<crate::api::MediaCallerContext> {
         let card = self.inner.store.card(id)?;
         let ws = crate::worktree::wiring::resolve_thread_cwd(&card)

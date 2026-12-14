@@ -809,6 +809,72 @@
         }
       ]
     },
+    "BotConnectorBindings": {
+      "description": "Per-bot connector bindings (`BotProfile.connectors`).",
+      "properties": {
+        "connectors": {
+          "additionalProperties": {
+            "$ref": "#/$defs/BotConnectorGrant"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "defaultAccess": {
+          "$ref": "#/$defs/ConnectorAccessLevel",
+          "default": "off",
+          "description": "Fallback access level for connectors not explicitly listed in `connectors`."
+        },
+        "policyVersion": {
+          "default": 0,
+          "description": "Monotonically incremented by the host whenever bindings change.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "BotConnectorGrant": {
+      "description": "Per-connector grant attached to a bot profile.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/ConnectorAccessLevel"
+        },
+        "allowedAccounts": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "allowedTools": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "approvalOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectorApprovalMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "access"
+      ],
+      "type": "object"
+    },
     "BotFace": {
       "description": "A bot's face, drawn by `packages/bot-face` or a host-stored custom avatar image.",
       "properties": {
@@ -1627,6 +1693,24 @@
           "type": "object"
         }
       ]
+    },
+    "ConnectorAccessLevel": {
+      "description": "Bot-level connector access level (`Off | ReadOnly | ReadWrite`).",
+      "enum": [
+        "off",
+        "read_only",
+        "read_write"
+      ],
+      "type": "string"
+    },
+    "ConnectorApprovalMode": {
+      "description": "Per-connector approval override on a bot binding.",
+      "enum": [
+        "inherit",
+        "always_ask",
+        "standing_grants_allowed"
+      ],
+      "type": "string"
     },
     "ConsentScope": {
       "anyOf": [
@@ -10576,6 +10660,17 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "connectors": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotConnectorBindings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replaces `BotProfile.connectors` when present; absent leaves it unchanged.\nNarrowing ends active runs (`stoppedBy: \"tools_changed\"`) and bumps policy_version."
         },
         "defaultModelSelection": {
           "anyOf": [

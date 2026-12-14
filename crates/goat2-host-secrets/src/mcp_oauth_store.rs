@@ -63,6 +63,12 @@ pub enum TokenEndpointAuth {
 #[serde(rename_all = "camelCase")]
 pub struct McpOAuthRecord {
     pub server: String,
+    /// Optional multi-account identifier (`None` = default account for backward compatibility).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// Optional human-readable account label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
     /// The configured MCP server URL at sign-in. A record whose URL differs from the server's
     /// current URL is never used, so editing the URL can never send tokens somewhere new.
     pub server_url: String,
@@ -92,6 +98,9 @@ pub struct McpOAuthRecord {
     /// Set when the server refused the tokens and refresh failed.
     #[serde(default)]
     pub needs_sign_in: bool,
+    /// Preserved marker indicating a refresh token was already spent/rotated or rejected.
+    #[serde(default)]
+    pub spent_refresh: bool,
     #[serde(default)]
     pub last_error: Option<McpOAuthErrorCode>,
     /// The address classes the server's OAuth endpoints and the server itself may use, fixed at
@@ -127,10 +136,18 @@ impl std::fmt::Debug for McpOAuthRecord {
 }
 
 impl McpOAuthRecord {
+    /// Canonical storage key separating server identity from optional multi-account ID.
+    /// Default account uses `server` verbatim for 100% backward compatibility.
+    pub fn storage_key(&self) -> String {
+        goat2_contracts::oauth_storage_key(&self.server, self.account_id.as_deref())
+    }
+
     /// The metadata-only view sent to the UI and agents.
     pub fn connection(&self) -> McpOAuthConnection {
         McpOAuthConnection {
             server: self.server.clone(),
+            account_id: self.account_id.clone(),
+            account_label: self.account_label.clone(),
             state: if self.needs_sign_in {
                 McpOAuthState::NeedsSignIn
             } else {
@@ -251,10 +268,15 @@ impl PendingMcpRevocation {
     }
 }
 
-/// Sealed per-server OAuth records in the host secret store.
+/// Sealed per-server (and per-account) OAuth records in the host secret store.
 pub struct McpOAuthTokenStore {
     secrets: Arc<dyn SecretStore>,
     key: OnceLock<LessSafeKey>,
+    /// Optional 32-byte master key injected from OS keychain bridge (`GOAT2_KEYCHAIN_MASTER_KEY_HEX`
+    /// or desktop keychain provider). Falls back to owner-only `0600` file key when absent.
+    keychain_master_key: Option<Zeroizing<[u8; 32]>>,
+    /// Fail-closed lock flag set if an existing `mcp-oauth.sealed` fails decryption/AAD verification.
+    locked: std::sync::atomic::AtomicBool,
     rng: SystemRandom,
     /// Held across each record write or removal together with its index update, and across the sweep of unindexed
     /// records, so the sweep never sees a record whose index entry is still to come.
@@ -313,22 +335,72 @@ struct IndexBody {
 }
 
 impl McpOAuthTokenStore {
-    /// Opens `<data_dir>/secrets`.
+    /// Opens `<data_dir>/secrets` and checks for an injected OS keychain master key env var
+    /// (`GOAT2_KEYCHAIN_MASTER_KEY_HEX`, read once and scrubbed immediately).
     pub fn open(data_dir: &std::path::Path) -> Result<Self, StoreError> {
         let store = FileSecretStore::open(data_dir.join("secrets"))?;
-        Ok(Self::with_secret_store(Arc::new(store)))
+        let keychain_key = take_keychain_master_key_from_env();
+        Ok(Self::with_secret_store_and_keychain(
+            Arc::new(store),
+            keychain_key,
+        ))
     }
 
     pub fn with_secret_store(secrets: Arc<dyn SecretStore>) -> Self {
+        Self::with_secret_store_and_keychain(secrets, None)
+    }
+
+    /// Creates a store backed by `secrets` and an optional explicit 32-byte OS keychain master key.
+    pub fn with_secret_store_and_keychain(
+        secrets: Arc<dyn SecretStore>,
+        keychain_master_key: Option<[u8; 32]>,
+    ) -> Self {
         Self {
             secrets,
             key: OnceLock::new(),
+            keychain_master_key: keychain_master_key.map(Zeroizing::new),
+            locked: std::sync::atomic::AtomicBool::new(false),
             rng: SystemRandom::new(),
             index_lock: Mutex::new(()),
         }
     }
 
+    /// Returns `true` when the store detected an undecryptable/tampered `mcp-oauth.sealed` bundle
+    /// and transitioned to fail-closed locked mode.
+    pub fn is_locked(&self) -> bool {
+        self.locked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Authoritative fail-closed lock gate: verifies that an existing `mcp-oauth.sealed` bundle
+    /// decrypts cleanly with the active master key BEFORE allowing any write/delete/index mutation.
+    /// Never overwrites or truncates a locked bundle.
+    pub fn ensure_unlocked(&self) -> Result<(), StoreError> {
+        if self.is_locked() {
+            return Err(StoreError::Locked(
+                "MCP OAuth token store is locked; refusing mutation to preserve sealed bundle."
+                    .to_owned(),
+            ));
+        }
+        if let Some(bundle) = self.sealed_store()
+            && bundle.path().exists()
+        {
+            let master_key = self.master_key_bytes()?;
+            if bundle.load_all(&master_key).is_err() {
+                self.locked
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                return Err(StoreError::Locked(
+                    "Existing mcp-oauth.sealed failed decryption/AAD verification; store locked fail-closed."
+                        .to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn master_key_bytes(&self) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+        if let Some(key) = &self.keychain_master_key {
+            return Ok(Zeroizing::new(key.as_ref().to_vec()));
+        }
         let bytes = Zeroizing::new(self.secrets.get_or_create_random(MCP_OAUTH_KEY_NAME, 32)?);
         if bytes.len() != 32 {
             return Err(corrupt());
@@ -389,16 +461,16 @@ impl McpOAuthTokenStore {
         Ok(Zeroizing::new(plain.to_vec()))
     }
 
-    /// Seals `record` for its server name.
+    /// Seals `record` under its canonical storage key (`server` or `server#account-<id>`).
     fn seal(&self, record: &McpOAuthRecord) -> Result<Vec<u8>, StoreError> {
         let body = serde_json::to_vec(record).map_err(|_| corrupt())?;
-        self.seal_with(aad_for(&record.server), body)
+        self.seal_with(aad_for(&record.storage_key()), body)
     }
 
-    fn unseal(&self, server: &str, sealed: &[u8]) -> Result<McpOAuthRecord, StoreError> {
-        let plain = self.open_with(aad_for(server), sealed)?;
+    fn unseal(&self, storage_key: &str, sealed: &[u8]) -> Result<McpOAuthRecord, StoreError> {
+        let plain = self.open_with(aad_for(storage_key), sealed)?;
         let record: McpOAuthRecord = serde_json::from_slice(&plain).map_err(|_| corrupt())?;
-        if record.server != server {
+        if record.storage_key() != storage_key {
             return Err(corrupt());
         }
         Ok(record)
@@ -450,15 +522,27 @@ impl McpOAuthTokenStore {
         Ok(Some(record))
     }
 
-    /// Replaces the server's record (atomically: on an error the old record stays), naming the server in the index
-    /// first, so a crash between the two leaves at most an index entry without a record. An unreadable index is left
-    /// as it is and the record still saves (the sign-in works); nothing is swept while the index cannot be read.
+    /// Loads a specific account record (`None` = default account for backward compatibility).
+    pub fn load_account(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+    ) -> Result<Option<McpOAuthRecord>, StoreError> {
+        let key = goat2_contracts::oauth_storage_key(server, account_id);
+        self.load(&key)
+    }
+
+    /// Replaces the record under its canonical storage key (`server` or `server#account-<id>`).
+    /// Fails closed with `StoreError::Locked` BEFORE touching any file if `mcp-oauth.sealed`
+    /// cannot be decrypted with the active master key.
     pub fn save(&self, record: &McpOAuthRecord) -> Result<(), StoreError> {
-        let sealed = self.seal(record)?;
         let _index = self.lock_index();
+        self.ensure_unlocked()?;
+        let storage_key = record.storage_key();
+        let sealed = self.seal(record)?;
         match self.read_index() {
             Ok(mut servers) => {
-                if servers.insert(record.server.clone()) {
+                if servers.insert(storage_key.clone()) {
                     self.write_index(servers)?;
                 }
             }
@@ -469,36 +553,27 @@ impl McpOAuthTokenStore {
                 );
             }
         }
-        self.secrets.set(&record_name(&record.server), &sealed)?;
-        if let Some(bundle) = self.sealed_store()
-            && let Ok(master_key) = self.master_key_bytes()
-            && let Err(error) = bundle.upsert(&master_key, record)
-        {
-            tracing::warn!(
-                kind = error.kind(),
-                "mcp-oauth.sealed bundle not updated on save"
-            );
+        self.secrets.set(&record_name(&storage_key), &sealed)?;
+        if let Some(bundle) = self.sealed_store() {
+            let master_key = self.master_key_bytes()?;
+            bundle.upsert(&master_key, record)?;
         }
         Ok(())
     }
 
-    /// Deletes the server's record and its index entry; true when a record was there. An index entry that could not
-    /// be dropped names a server without a record, which [Self::unindex_if_absent] drops later.
-    pub fn remove(&self, server: &str) -> Result<bool, StoreError> {
+    /// Deletes one storage key's record and its index entry; fails closed if store is locked.
+    pub fn remove(&self, storage_key: &str) -> Result<bool, StoreError> {
         let _index = self.lock_index();
-        let removed = self.secrets.remove_present(&record_name(server))?;
+        self.ensure_unlocked()?;
+        let removed = self.secrets.remove_present(&record_name(storage_key))?;
         if let Some(bundle) = self.sealed_store()
             && bundle.path().exists()
-            && let Ok(master_key) = self.master_key_bytes()
-            && let Err(error) = bundle.remove(&master_key, server)
         {
-            tracing::warn!(
-                kind = error.kind(),
-                "mcp-oauth.sealed bundle not updated after removal"
-            );
+            let master_key = self.master_key_bytes()?;
+            let _ = bundle.remove(&master_key, storage_key)?;
         }
         if let Ok(mut servers) = self.read_index()
-            && servers.remove(server)
+            && servers.remove(storage_key)
             && let Err(error) = self.write_index(servers)
         {
             tracing::warn!(
@@ -507,6 +582,16 @@ impl McpOAuthTokenStore {
             );
         }
         Ok(removed)
+    }
+
+    /// Deletes one account record (`None` = default account).
+    pub fn remove_account(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let key = goat2_contracts::oauth_storage_key(server, account_id);
+        self.remove(&key)
     }
 
     /// The servers the index names; an error while it cannot be read.
@@ -624,6 +709,25 @@ impl McpOAuthTokenStore {
     }
 }
 
+/// Reads an optional 64-hex-char (32-byte) OS keychain master key from
+/// `GOAT2_KEYCHAIN_MASTER_KEY_HEX` once at host startup and scrubs the variable immediately.
+fn take_keychain_master_key_from_env() -> Option<[u8; 32]> {
+    let raw = std::env::var("GOAT2_KEYCHAIN_MASTER_KEY_HEX").ok()?;
+    // SAFETY: called during host bootstrap before spawning child processes; env_scrub also strips it.
+    unsafe {
+        std::env::remove_var("GOAT2_KEYCHAIN_MASTER_KEY_HEX");
+    }
+    let hex = raw.trim();
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,6 +735,8 @@ mod tests {
     fn record(server: &str) -> McpOAuthRecord {
         McpOAuthRecord {
             server: server.into(),
+            account_id: None,
+            account_label: None,
             server_url: "https://mcp.example.com/mcp".into(),
             resource: "https://mcp.example.com/mcp".into(),
             issuer: "https://auth.example.com".into(),
@@ -648,10 +754,68 @@ mod tests {
             expires_at_ms: Some(1),
             updated_at_ms: 1,
             needs_sign_in: false,
+            spent_refresh: false,
             last_error: None,
             allow_private_endpoints: false,
             allow_loopback_endpoints: false,
         }
+    }
+
+    #[test]
+    fn locked_sealed_bundle_refuses_writes_without_overwriting_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets_dir = dir.path().join("secrets");
+        let fs_store = Arc::new(FileSecretStore::open(&secrets_dir).unwrap());
+        let store_a = McpOAuthTokenStore::with_secret_store_and_keychain(
+            fs_store.clone(),
+            Some([0x11u8; 32]),
+        );
+        let rec = record("linear");
+        store_a.save(&rec).unwrap();
+
+        let sealed_path = secrets_dir.join(crate::mcp_oauth_sealed::MCP_OAUTH_SEALED_FILENAME);
+        let original_bytes = std::fs::read(&sealed_path).unwrap();
+
+        // Opening with a mismatched keychain master key locks fail-closed and NEVER overwrites!
+        let store_wrong = McpOAuthTokenStore::with_secret_store_and_keychain(
+            fs_store,
+            Some([0x22u8; 32]),
+        );
+        let err = store_wrong.save(&record("notion")).unwrap_err();
+        assert_eq!(err.kind(), "locked");
+        assert!(store_wrong.is_locked());
+        assert_eq!(std::fs::read(&sealed_path).unwrap(), original_bytes);
+
+        let rm_err = store_wrong.remove("linear").unwrap_err();
+        assert_eq!(rm_err.kind(), "locked");
+        assert_eq!(std::fs::read(&sealed_path).unwrap(), original_bytes);
+    }
+
+    #[test]
+    fn multi_account_storage_keys_stay_isolated_while_preserving_server_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = McpOAuthTokenStore::open(dir.path()).unwrap();
+        let default_rec = record("gmail");
+        let mut work_rec = record("gmail");
+        work_rec.account_id = Some("work".into());
+        work_rec.account_label = Some("Work Gmail".into());
+        work_rec.access_token = "CANARY-work-token".into();
+
+        store.save(&default_rec).unwrap();
+        store.save(&work_rec).unwrap();
+
+        let loaded_default = store.load_account("gmail", None).unwrap().unwrap();
+        let loaded_work = store.load_account("gmail", Some("work")).unwrap().unwrap();
+        assert_eq!(loaded_default.server, "gmail");
+        assert_eq!(loaded_default.account_id, None);
+        assert_eq!(loaded_work.server, "gmail");
+        assert_eq!(loaded_work.account_id.as_deref(), Some("work"));
+        assert_eq!(loaded_work.access_token, "CANARY-work-token");
+
+        // Removing work account leaves default account intact.
+        assert!(store.remove_account("gmail", Some("work")).unwrap());
+        assert!(store.load_account("gmail", Some("work")).unwrap().is_none());
+        assert!(store.load_account("gmail", None).unwrap().is_some());
     }
 
     #[test]

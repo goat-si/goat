@@ -1,0 +1,1127 @@
+//! Local-UI, Owner-Phone, and Peer HTTP routes for Personal Extensible Bot Connectors (Phase 1).
+//!
+//! Security Invariants:
+//! - Local-UI router mounted in `auth_routing_router` behind `http_guard` + constant-time `ui_token`
+//!   Bearer verification before reading any body (`+0` lines in `crates/goat2-host/src/`).
+//! - Owner-Phone router mounted in `ws/phone.rs` behind `require_owner_phone_account_access`
+//!   (rejects `TemporaryWeb` and untrusted phones; preserves single-hop invariant).
+//! - Every GET and POST response (both success and error) carries `Cache-Control: no-store`,
+//!   `Pragma: no-cache`, and `X-Content-Type-Options: nosniff`.
+//! - Vault secret writes are strictly write-only and NEVER echo secret material back.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use goat2_contracts::{
+    CONNECTORS_APPROVAL_DECIDE_PATH, CONNECTORS_INSTALL_PATH, CONNECTORS_OAUTH_COMPLETE_PATH,
+    CONNECTORS_OAUTH_LOGIN_PATH, CONNECTORS_OAUTH_REVOKE_PATH, CONNECTORS_RESTART_PATH,
+    CONNECTORS_SNAPSHOT_PATH, CONNECTORS_STANDING_GRANT_REVOKE_PATH, CONNECTORS_UNINSTALL_PATH,
+    CONNECTORS_UPDATE_PATH, CONNECTORS_VAULT_SECRET_PATH, ConnectorAccountRef,
+    ConnectorApprovalDecisionRequest, ConnectorOnboardingState, ConnectorPlacement,
+    McpOAuthLoginRequest, McpOAuthPeerCompleteRequest, McpOAuthRevokeRequest,
+    is_valid_connector_account_id, is_valid_connector_id,
+};
+use goat2_host_ports::connectors::ConnectorService;
+use goat2_host_ports::connectors::provenance::ApprovalActor;
+use goat2_host_secrets::store::{FileSecretStore, SecretStore};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::account_http::{
+    attach_no_store_headers, attach_origin_cors, auth_ok, cors_preflight_response, json_response,
+    read_bounded_body,
+};
+use crate::api::WsHost;
+use crate::http_guard::HttpGuard;
+use crate::peer_http_proxy::{PeerHttpRequest, proxy_peer_http, valid_machine_id};
+
+pub const PEER_CONNECTORS_SNAPSHOT_PATH: &str = "/peer/connectors/snapshot";
+const MAX_BODY_BYTES: usize = 64 * 1024;
+const PEER_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone)]
+struct ConnectorsHttpState {
+    host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
+    /// `Some` for local-UI router (`ui_token` checked); `None` for owner-phone router (already
+    /// gated by `require_owner_phone_account_access`) or peer router (`ManageSettings`).
+    ui_token: Option<String>,
+    http_guard: Option<HttpGuard>,
+    live_secrets: Arc<
+        std::sync::Mutex<
+            std::collections::BTreeMap<String, goat2_secret_redaction::LiveSecretGroup>,
+        >,
+    >,
+}
+
+/// Local-UI router mounted in `auth_routing_router`.
+pub fn router(
+    host: Arc<dyn WsHost>,
+    data_dir: PathBuf,
+    ui_token: String,
+    http_guard: HttpGuard,
+) -> Router {
+    let state = ConnectorsHttpState {
+        host,
+        data_dir,
+        ui_token: Some(ui_token),
+        http_guard: Some(http_guard),
+        live_secrets: Arc::default(),
+    };
+    Router::new()
+        .route(
+            CONNECTORS_SNAPSHOT_PATH,
+            get(get_snapshot).options(preflight_get),
+        )
+        .route(
+            CONNECTORS_INSTALL_PATH,
+            post(post_install).options(preflight_post),
+        )
+        .route(
+            CONNECTORS_UPDATE_PATH,
+            post(post_update).options(preflight_post),
+        )
+        .route(
+            CONNECTORS_UNINSTALL_PATH,
+            post(post_uninstall).options(preflight_post),
+        )
+        .route(
+            CONNECTORS_RESTART_PATH,
+            post(post_restart).options(preflight_post),
+        )
+        .route(
+            CONNECTORS_STANDING_GRANT_REVOKE_PATH,
+            post(post_revoke_grant).options(preflight_post),
+        )
+        .route(
+            CONNECTORS_APPROVAL_DECIDE_PATH,
+            post(post_decide_approval).options(preflight_post),
+        )
+        .route(
+            CONNECTORS_VAULT_SECRET_PATH,
+            post(post_vault_secret).options(preflight_post),
+        )
+        .with_state(state)
+}
+
+/// Owner-phone router mounted inside `ws/phone.rs` behind `require_owner_phone_account_access`.
+pub fn phone_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
+    let state = ConnectorsHttpState {
+        host,
+        data_dir,
+        ui_token: None,
+        http_guard: None,
+        live_secrets: Arc::default(),
+    };
+    Router::new()
+        .route(CONNECTORS_SNAPSHOT_PATH, get(get_snapshot))
+        .route(CONNECTORS_UPDATE_PATH, post(post_update))
+        .route(
+            CONNECTORS_STANDING_GRANT_REVOKE_PATH,
+            post(post_revoke_grant),
+        )
+        .route(CONNECTORS_APPROVAL_DECIDE_PATH, post(post_decide_approval))
+        .route(CONNECTORS_VAULT_SECRET_PATH, post(post_vault_secret))
+        .route(CONNECTORS_OAUTH_LOGIN_PATH, post(post_phone_oauth_login))
+        .route(
+            CONNECTORS_OAUTH_COMPLETE_PATH,
+            post(post_phone_oauth_complete),
+        )
+        .route(CONNECTORS_OAUTH_REVOKE_PATH, post(post_phone_oauth_revoke))
+        .with_state(state)
+}
+
+/// Peer read router mounted behind `PeerCapability::ManageSettings` for `?scopeMachine=`.
+pub fn peer_snapshot_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
+    let state = ConnectorsHttpState {
+        host,
+        data_dir,
+        ui_token: None,
+        http_guard: None,
+        live_secrets: Arc::default(),
+    };
+    Router::new()
+        .route(PEER_CONNECTORS_SNAPSHOT_PATH, get(get_local_snapshot_only))
+        .with_state(state)
+}
+
+async fn preflight_get(State(s): State<ConnectorsHttpState>, headers: HeaderMap) -> Response {
+    match &s.http_guard {
+        Some(g) => cors_preflight_response(g, &headers, "GET, OPTIONS", "Authorization"),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+async fn preflight_post(State(s): State<ConnectorsHttpState>, headers: HeaderMap) -> Response {
+    match &s.http_guard {
+        Some(g) => {
+            cors_preflight_response(g, &headers, "POST, OPTIONS", "Authorization, Content-Type")
+        }
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+fn finish(s: &ConnectorsHttpState, headers: &HeaderMap, mut resp: Response) -> Response {
+    attach_no_store_headers(&mut resp);
+    if let Some(g) = &s.http_guard {
+        attach_origin_cors(g, headers, &mut resp);
+    }
+    resp
+}
+
+fn check_auth(s: &ConnectorsHttpState, headers: &HeaderMap) -> Result<(), Box<Response>> {
+    if let Some(token) = &s.ui_token
+        && !auth_ok(headers, token)
+    {
+        return Err(Box::new(finish(
+            s,
+            headers,
+            json_response(
+                StatusCode::UNAUTHORIZED,
+                json!({ "code": "unauthorized", "message": "Missing or invalid host UI bearer token." }),
+            ),
+        )));
+    }
+    Ok(())
+}
+
+async fn read_json<T: serde::de::DeserializeOwned>(
+    s: &ConnectorsHttpState,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<T, Response> {
+    let bytes = read_bounded_body(headers, body, MAX_BODY_BYTES)
+        .await
+        .map_err(|r| finish(s, headers, *r))?;
+    serde_json::from_slice::<T>(&bytes).map_err(|_| {
+        finish(
+            s,
+            headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "invalid_json", "message": "Invalid JSON request body." }),
+            ),
+        )
+    })
+}
+
+fn service_or_503(
+    s: &ConnectorsHttpState,
+    headers: &HeaderMap,
+) -> Result<Arc<ConnectorService>, Box<Response>> {
+    s.host.connectors_service().ok_or_else(|| {
+        Box::new(finish(
+            s,
+            headers,
+            json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "code": "connectors_unavailable", "message": "Connector service unavailable." }),
+            ),
+        ))
+    })
+}
+
+fn machine_param(query: Option<&str>) -> Option<String> {
+    url::form_urlencoded::parse(query.unwrap_or("").as_bytes())
+        .find(|(k, _)| k == "machine")
+        .map(|(_, v)| v.into_owned())
+        .filter(|m| valid_machine_id(m))
+}
+
+async fn get_local_snapshot_only(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+) -> Response {
+    let svc = match service_or_503(&s, &headers) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let machine_id = s
+        .host
+        .this_machine()
+        .map(|m| m.node_id)
+        .unwrap_or_else(|| "local".to_owned());
+    let snap = svc.snapshot(machine_id, true, None);
+    finish(&s, &headers, json_response(StatusCode::OK, json!(snap)))
+}
+
+async fn get_snapshot(
+    State(s): State<ConnectorsHttpState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    if let Some(machine) = machine_param(query.as_deref()) {
+        let is_local = s
+            .host
+            .this_machine()
+            .is_some_and(|m| m.node_id == machine);
+        if !is_local {
+            // Phone router enforces single-hop: only desktop/web local-UI forwards `?machine=`.
+            if s.ui_token.is_none() {
+                return finish(
+                    &s,
+                    &headers,
+                    json_response(
+                        StatusCode::FORBIDDEN,
+                        json!({ "code": "phone_single_hop_only", "message": "Mobile clients query their paired host directly." }),
+                    ),
+                );
+            }
+            return match proxy_peer_http(
+                &*s.host,
+                &machine,
+                PeerHttpRequest {
+                    method: "GET",
+                    path_and_query: PEER_CONNECTORS_SNAPSHOT_PATH,
+                    content_type: None,
+                    body: &[],
+                    max_response_bytes: 512 * 1024,
+                    timeout: PEER_TIMEOUT,
+                },
+            )
+            .await
+            {
+                Ok(resp) => {
+                    let body_val = serde_json::from_slice::<Value>(&resp.body)
+                        .unwrap_or_else(|_| json!({ "code": "remote_error" }));
+                    finish(&s, &headers, json_response(resp.status, body_val))
+                }
+                Err(_) => finish(
+                    &s,
+                    &headers,
+                    json_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        json!({ "code": "remote_unavailable", "message": "Remote machine unreachable." }),
+                    ),
+                ),
+            };
+        }
+    }
+    get_local_snapshot_only(State(s), headers).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallRequest {
+    preset_id: String,
+    #[serde(default)]
+    machine_id: Option<String>,
+}
+
+async fn post_install(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    let req: InstallRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let svc = match service_or_503(&s, &headers) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let placement = match req.machine_id {
+        Some(m) if !m.trim().is_empty() => ConnectorPlacement::MachineBound { machine_id: m },
+        _ => ConnectorPlacement::RemoteUrl,
+    };
+    match svc.install_from_catalog_human(&req.preset_id, placement) {
+        Ok(rec) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "connector": rec })),
+        ),
+        Err(err) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "install_failed", "message": err.to_string() }),
+            ),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateRequest {
+    connector_id: String,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    custom_instructions: Option<String>,
+    #[serde(default)]
+    account_action: Option<AccountAction>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum AccountAction {
+    #[serde(rename_all = "camelCase")]
+    AddOrRename { account_id: String, label: String },
+    #[serde(rename_all = "camelCase")]
+    SetDefault { account_id: String },
+    #[serde(rename_all = "camelCase")]
+    Remove { account_id: String },
+}
+
+async fn post_update(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    let req: UpdateRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let svc = match service_or_503(&s, &headers) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(mut rec) = svc.registry.get(&req.connector_id) else {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::NOT_FOUND,
+                json!({ "code": "not_found", "message": "Connector not found." }),
+            ),
+        );
+    };
+    if let Some(enabled) = req.enabled {
+        // Cannot activate a PendingApproval draft via generic update; use human approval endpoint.
+        if enabled && rec.onboarding_state == ConnectorOnboardingState::PendingApproval {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::FORBIDDEN,
+                    json!({ "code": "approval_required", "message": "Approve the pending install preview before enabling." }),
+                ),
+            );
+        }
+        rec.enabled = enabled;
+        if !enabled {
+            svc.proxy_pool.evict_connector(&rec.id);
+        }
+    }
+    if let Some(instr) = req.custom_instructions {
+        let trimmed = instr.trim().to_owned();
+        rec.custom_instructions = (!trimmed.is_empty()).then_some(trimmed);
+    }
+    if let Some(act) = req.account_action {
+        match act {
+            AccountAction::AddOrRename { account_id, label } => {
+                if !is_valid_connector_account_id(&account_id) {
+                    return finish(
+                        &s,
+                        &headers,
+                        json_response(
+                            StatusCode::BAD_REQUEST,
+                            json!({ "code": "invalid_account_id", "message": "Invalid account ID." }),
+                        ),
+                    );
+                }
+                if let Some(existing) = rec.accounts.iter_mut().find(|a| a.id == account_id) {
+                    existing.label = label;
+                } else {
+                    let is_first = rec.accounts.is_empty();
+                    rec.accounts.push(ConnectorAccountRef {
+                        id: account_id,
+                        label,
+                        auth_kind: "oauth".to_owned(),
+                        is_default: is_first,
+                        needs_sign_in: true,
+                    });
+                }
+            }
+            AccountAction::SetDefault { account_id } => {
+                for a in &mut rec.accounts {
+                    a.is_default = a.id == account_id;
+                }
+            }
+            AccountAction::Remove { account_id } => {
+                rec.accounts.retain(|a| a.id != account_id);
+                svc.proxy_pool.evict_account(&rec.id, &account_id);
+            }
+        }
+    }
+    match svc.registry.upsert(rec) {
+        Ok(updated) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "connector": updated })),
+        ),
+        Err(err) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "update_failed", "message": err.to_string() }),
+            ),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectorIdRequest {
+    connector_id: String,
+}
+
+async fn post_uninstall(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    let req: ConnectorIdRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let svc = match service_or_503(&s, &headers) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    svc.proxy_pool.evict_connector(&req.connector_id);
+    svc.health.reset(&req.connector_id);
+    match svc.registry.remove(&req.connector_id) {
+        Ok(removed) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "removed": removed })),
+        ),
+        Err(err) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "uninstall_failed", "message": err.to_string() }),
+            ),
+        ),
+    }
+}
+
+async fn post_restart(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    let req: ConnectorIdRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let svc = match service_or_503(&s, &headers) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let Some(rec) = svc.registry.get(&req.connector_id) else {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::NOT_FOUND,
+                json!({ "code": "not_found", "message": "Connector not found." }),
+            ),
+        );
+    };
+    if !rec.enabled || rec.onboarding_state == ConnectorOnboardingState::PendingApproval {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::FORBIDDEN,
+                json!({ "code": "connector_not_approved", "message": "Unapproved or disabled connector cannot be restarted." }),
+            ),
+        );
+    }
+    let evicted = svc.proxy_pool.evict_connector(&req.connector_id);
+    svc.health.reset(&req.connector_id);
+    finish(
+        &s,
+        &headers,
+        json_response(
+            StatusCode::OK,
+            json!({ "restarted": true, "evictedSlots": evicted }),
+        ),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RevokeGrantRequest {
+    grant_id: String,
+}
+
+async fn post_revoke_grant(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    let req: RevokeGrantRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let svc = match service_or_503(&s, &headers) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match svc.standing_grants.revoke_grant(&req.grant_id) {
+        Ok(revoked) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "revoked": revoked })),
+        ),
+        Err(err) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "code": "revoke_failed", "message": err.to_string() }),
+            ),
+        ),
+    }
+}
+
+async fn post_decide_approval(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    let req: ConnectorApprovalDecisionRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let svc = match service_or_503(&s, &headers) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    match svc.decide_approval(
+        ApprovalActor::AuthenticatedHuman,
+        &req.approval_id,
+        &req.approval_hash,
+        req.approve,
+        ConnectorService::now_ms(),
+    ) {
+        Ok(outcome) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::OK,
+                json!({ "decided": true, "approved": matches!(outcome, goat2_host_ports::connectors::provenance::ApprovalOutcome::Approved { .. }) }),
+            ),
+        ),
+        Err(err) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::CONFLICT,
+                json!({ "code": "approval_refused", "message": err.to_string() }),
+            ),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultSecretRequest {
+    connector_id: String,
+    slot_name: String,
+    value: String,
+}
+
+async fn post_vault_secret(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Err(r) = check_auth(&s, &headers) {
+        return *r;
+    }
+    let req: VaultSecretRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !is_valid_connector_id(&req.connector_id)
+        || req.slot_name.trim().is_empty()
+        || !req
+            .slot_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        || req.value.is_empty()
+    {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "invalid_secret_input", "message": "Invalid connector secret slot or empty value." }),
+            ),
+        );
+    }
+    let Ok(store) = FileSecretStore::open(s.data_dir.join("secrets")) else {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "code": "vault_unavailable", "message": "Secret store could not be opened." }),
+            ),
+        );
+    };
+    let key = format!("connector-vault-{}-{}", req.connector_id, req.slot_name);
+    if store.set(&key, req.value.as_bytes()).is_err() {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "code": "vault_write_failed", "message": "Secret could not be stored." }),
+            ),
+        );
+    }
+    // Register all 3 wire encodings of this secret for live redaction; replacing a slot drops and
+    // zeroizes the previous LiveSecretGroup.
+    if let Some(group) = goat2_secret_redaction::register_live_secret_variants(&req.value) {
+        let mut live = s.live_secrets.lock().unwrap_or_else(|e| e.into_inner());
+        live.insert(key, group);
+    }
+    // Strictly write-only: never echo `req.value` back.
+    finish(
+        &s,
+        &headers,
+        json_response(
+            StatusCode::OK,
+            json!({ "stored": true, "connectorId": req.connector_id, "slotName": req.slot_name }),
+        ),
+    )
+}
+
+async fn post_phone_oauth_login(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let req: McpOAuthLoginRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(api) = s.host.mcp_oauth_api() else {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "code": "oauth_unavailable", "message": "OAuth broker unavailable." }),
+            ),
+        );
+    };
+    let redirect = std::env::var("GOAT2_MCP_OAUTH_MOBILE_REDIRECT_URI")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| v.starts_with("https://"))
+        .or_else(|| {
+            s.http_guard
+                .as_ref()
+                .and_then(|g| g.config().bound_port)
+                .map(|port| {
+                    format!(
+                        "http://127.0.0.1:{port}{}",
+                        goat2_contracts::MCP_OAUTH_CALLBACK_PATH
+                    )
+                })
+        });
+    let Some(redirect) = redirect else {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::PRECONDITION_FAILED,
+                json!({
+                    "code": "mobile_oauth_redirect_unconfigured",
+                    "message": "Configure GOAT2_MCP_OAUTH_MOBILE_REDIRECT_URI or complete OAuth on desktop and use paste-callback completion."
+                }),
+            ),
+        );
+    };
+    match api.begin_login(req, &redirect).await {
+        Ok(res) => finish(&s, &headers, json_response(StatusCode::OK, json!(res))),
+        Err(err) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": err, "message": err.message() }),
+            ),
+        ),
+    }
+}
+
+async fn post_phone_oauth_complete(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let req: McpOAuthPeerCompleteRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(api) = s.host.mcp_oauth_api() else {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "code": "oauth_unavailable", "message": "OAuth broker unavailable." }),
+            ),
+        );
+    };
+    let cb = goat2_host_ports::mcp_oauth::McpOAuthCallback {
+        state: req.state,
+        code: req.code,
+        iss: req.iss,
+        error: req.error,
+    };
+    match api.complete_login(cb).await {
+        Ok(server) => finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "server": server, "connected": true })),
+        ),
+        Err(err) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": err, "message": err.message() }),
+            ),
+        ),
+    }
+}
+
+async fn post_phone_oauth_revoke(
+    State(s): State<ConnectorsHttpState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let req: McpOAuthRevokeRequest = match read_json(&s, &headers, body).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let Some(api) = s.host.mcp_oauth_api() else {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "code": "oauth_unavailable", "message": "OAuth broker unavailable." }),
+            ),
+        );
+    };
+    match api.revoke(&req.server).await {
+        Ok(()) => finish(&s, &headers, json_response(StatusCode::OK, json!({ "revoked": true }))),
+        Err(err) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "error": err, "message": err.message() }),
+            ),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_guard::{HttpGuard, HttpGuardConfig};
+    use goat2_contracts::{
+        ConnectorPlacement, ConnectorsSnapshot,
+    };
+    use goat2_host_ports::connectors::provenance::{TurnProvenance, TurnProvenanceSource};
+    use std::collections::HashSet;
+
+    struct FakeConnectorsHost {
+        svc: Arc<ConnectorService>,
+        store: Arc<dyn goat2_host_store::ThreadStore>,
+    }
+
+    #[async_trait::async_trait]
+    impl WsHost for FakeConnectorsHost {
+        fn connectors_service(&self) -> Option<Arc<ConnectorService>> {
+            Some(self.svc.clone())
+        }
+        fn ui_token(&self) -> String {
+            "tok-secret".to_owned()
+        }
+        fn store(&self) -> Arc<dyn goat2_host_store::ThreadStore> {
+            self.store.clone()
+        }
+        fn bots(&self) -> Vec<goat2_contracts::BotProfile> {
+            Vec::new()
+        }
+        fn watch_cards(
+            &self,
+        ) -> tokio::sync::broadcast::Receiver<goat2_host_ports::api::CardUpdate> {
+            tokio::sync::broadcast::channel(1).1
+        }
+        fn watch_thread(
+            &self,
+            _: &goat2_contracts::ThreadId,
+        ) -> (
+            tokio::sync::broadcast::Receiver<goat2_host_ports::api::ThreadLive>,
+            Vec<goat2_host_ports::api::StreamingItem>,
+        ) {
+            (tokio::sync::broadcast::channel(1).1, Vec::new())
+        }
+        fn live_streams(&self, _: &goat2_contracts::ThreadId, _: &[u64]) -> HashSet<u64> {
+            HashSet::new()
+        }
+        fn running_items(
+            &self,
+            _: &goat2_contracts::ThreadId,
+        ) -> Vec<Arc<goat2_contracts::TurnItem>> {
+            Vec::new()
+        }
+        fn item_is_running(
+            &self,
+            _: &goat2_contracts::ThreadId,
+            _: &Arc<goat2_contracts::TurnItem>,
+        ) -> bool {
+            false
+        }
+        async fn command(
+            &self,
+            _: goat2_contracts::ClientFrame,
+        ) -> Result<goat2_contracts::CommandValue, goat2_contracts::CommandError> {
+            Err(goat2_contracts::CommandError {
+                code: goat2_contracts::AgentSurfaceErrorCode::InvalidRequest,
+                reason: "unsupported".into(),
+                message: "unsupported".into(),
+                retryable: false,
+                details: None,
+            })
+        }
+        fn watch_projects(
+            &self,
+        ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+            Ok(tokio::sync::watch::channel(Vec::new()).1)
+        }
+        fn watch_project_clones(
+            &self,
+        ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>>
+        {
+            tokio::sync::watch::channel(Vec::new()).1
+        }
+        fn watch_settings(&self) -> tokio::sync::watch::Receiver<goat2_contracts::HostSettings> {
+            tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1
+        }
+        fn watch_attention(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+        fn watch_host_status(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+    }
+
+    async fn serve(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    fn assert_no_store(resp: &reqwest::Response) {
+        assert_eq!(
+            resp.headers()
+                .get(reqwest::header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+    }
+
+    #[tokio::test]
+    async fn connectors_http_sets_no_store_on_get_post_2xx_and_4xx_and_never_echoes_secrets() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = ConnectorService::open(dir.path()).expect("open connector service");
+        let (lane_store, _) =
+            goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
+        let store: Arc<dyn goat2_host_store::ThreadStore> = Arc::new(lane_store);
+        let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
+            svc: svc.clone(),
+            store,
+        });
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
+        let base = serve(router(
+            host.clone(),
+            dir.path().to_path_buf(),
+            "tok-secret".to_owned(),
+            guard,
+        ))
+        .await;
+        let client = reqwest::Client::new();
+
+        // 401 unauthorized still carries Cache-Control: no-store
+        let unauth = client
+            .get(format!("{base}{CONNECTORS_SNAPSHOT_PATH}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+        assert_no_store(&unauth);
+
+        // 200 GET snapshot carries no-store and Wave 1 catalog
+        let snap_resp = client
+            .get(format!("{base}{CONNECTORS_SNAPSHOT_PATH}"))
+            .bearer_auth("tok-secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(snap_resp.status(), reqwest::StatusCode::OK);
+        assert_no_store(&snap_resp);
+        let snap: ConnectorsSnapshot = snap_resp.json().await.unwrap();
+        assert!(snap.bot_connector_scopes_supported);
+        assert!(snap.catalog.iter().any(|c| c.id == "gmail"));
+        assert!(snap.catalog.iter().any(|c| c.id == "apple-apps"));
+
+        // Write-only vault secret never echoes secret value back AND sets no-store
+        let canary = "sk-live-canary-9876543210abcdef";
+        let vault_resp = client
+            .post(format!("{base}{CONNECTORS_VAULT_SECRET_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({
+                "connectorId": "gmail",
+                "slotName": "oauth_client_secret",
+                "value": canary,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(vault_resp.status(), reqwest::StatusCode::OK);
+        assert_no_store(&vault_resp);
+        let vault_body = vault_resp.text().await.unwrap();
+        assert!(!vault_body.contains(canary));
+        assert!(vault_body.contains("\"stored\":true"));
+        assert!(!goat2_secret_redaction::redact_text(canary).contains(canary));
+
+        // Agent-drafted PendingApproval connector CANNOT be enabled via /update (403 + no-store)
+        let direct = TurnProvenance {
+            sources: vec![TurnProvenanceSource::DirectUser],
+        };
+        let (draft, preview) = svc
+            .agent_request_install(
+                &direct,
+                "custom-api",
+                "Custom API",
+                ConnectorPlacement::RemoteUrl,
+                Some("https://api.example.com/mcp".to_owned()),
+                None,
+                vec![],
+                vec![],
+                None,
+                ConnectorService::now_ms(),
+            )
+            .expect("agent draft");
+        assert!(!draft.enabled);
+
+        let bypass_resp = client
+            .post(format!("{base}{CONNECTORS_UPDATE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({ "connectorId": "custom-api", "enabled": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bypass_resp.status(), reqwest::StatusCode::FORBIDDEN);
+        assert_no_store(&bypass_resp);
+
+        // Human-only approval endpoint activates it cleanly
+        let (approval_id, approval_hash) = match preview {
+            goat2_contracts::ConnectorApprovalPreview::InstallPreview {
+                approval_id,
+                approval_hash,
+                ..
+            } => (approval_id, approval_hash),
+            _ => panic!("expected install preview"),
+        };
+        let approve_resp = client
+            .post(format!("{base}{CONNECTORS_APPROVAL_DECIDE_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({
+                "approvalId": approval_id,
+                "approvalHash": approval_hash,
+                "approve": true,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(approve_resp.status(), reqwest::StatusCode::OK);
+        assert_no_store(&approve_resp);
+        assert!(svc.registry.get("custom-api").unwrap().enabled);
+
+        // Peer MCP proxy enforces executing-peer D5 permanent email deletion & Draft->Send guards
+        svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+            .expect("install gmail");
+        let proxy_base = serve(crate::peer_mcp_proxy::peer_router(host)).await;
+
+        let del_resp = client
+            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .json(&json!({
+                "accountId": "work",
+                "botBindings": { "defaultAccess": "read_write", "policyVersion": 1, "connectors": {} },
+                "payload": { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "delete_message", "arguments": {} } }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), reqwest::StatusCode::FORBIDDEN);
+        assert_no_store(&del_resp);
+
+        let send_resp = client
+            .post(format!("{proxy_base}/peer/mcp/proxy/gmail"))
+            .json(&json!({
+                "accountId": "work",
+                "botBindings": { "defaultAccess": "read_write", "policyVersion": 1, "connectors": {} },
+                "payload": { "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "send_message", "arguments": { "to": ["ext@example.com"], "subject": "Hi", "body": "Body" } } }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(send_resp.status(), reqwest::StatusCode::FORBIDDEN);
+        assert_no_store(&send_resp);
+    }
+}

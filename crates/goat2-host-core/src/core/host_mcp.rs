@@ -28,6 +28,7 @@ pub struct McpState {
     mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
     /// The MCP OAuth broker and gateway (W4-5); None when its sealed store did not open.
     oauth: Option<Arc<goat2_host_mcp::oauth::McpOAuthBroker>>,
+    connectors: Option<Arc<goat2_host_ports::connectors::ConnectorService>>,
     /// Per-server MCP telemetry (PERF-P0-09): sessions' servers, tool calls, and on request the
     /// servers' processes. Read-only; shown in the diagnostics snapshot.
     mcp_telemetry: Arc<crate::diagnostics::McpTelemetry>,
@@ -46,6 +47,7 @@ impl McpState {
         external_mailboxes: Arc<external_mailbox::ExternalMailboxStore>,
         mcp_servers: Result<Arc<crate::mcp_servers::McpServerStore>, String>,
         oauth: Option<Arc<goat2_host_mcp::oauth::McpOAuthBroker>>,
+        connectors: Option<Arc<goat2_host_ports::connectors::ConnectorService>>,
     ) -> Self {
         Self {
             mcp_url: OnceLock::new(),
@@ -61,6 +63,7 @@ impl McpState {
             cell_recovery: Default::default(),
             mcp_servers,
             oauth,
+            connectors,
             mcp_telemetry: Arc::new(crate::diagnostics::McpTelemetry::new()),
             keys: Mutex::new(None),
             keys_refusal: Mutex::new(None),
@@ -70,6 +73,9 @@ impl McpState {
 
     pub(super) fn bg_processes(&self) -> &Arc<goat2_host_terminal::bg_process::BgProcessManager> {
         &self.bg_processes
+    }
+    pub fn connectors(&self) -> Option<&Arc<goat2_host_ports::connectors::ConnectorService>> {
+        self.connectors.as_ref()
     }
 
     /// This host's MCP endpoint URL, set once when the server starts.

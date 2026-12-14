@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Weak};
 
-use goat2_contracts::{BotToolAllowlist, ThreadId};
+use goat2_contracts::ThreadId;
 use goat2_host_mcp::oauth::McpOAuthScope;
 
 use super::actor::{OwningBotResolution, resolve_owning_bot_status};
@@ -31,21 +31,26 @@ impl McpOAuthScope for HostOAuthScope {
         match resolve_owning_bot_status(&host, &card) {
             OwningBotResolution::NotABot => true,
             OwningBotResolution::OrphanedBot => false,
-            OwningBotResolution::Found(bot) => match bot.tools.as_ref().map(|t| &t.mcp_servers) {
-                None | Some(BotToolAllowlist::All(_)) => true,
-                Some(BotToolAllowlist::Only(names)) => {
-                    let provider = crate::mcp_servers::goat_mcp_provider_name(server);
-                    names.iter().any(|n| n == server || *n == provider)
-                }
-            },
+            OwningBotResolution::Found(bot) => {
+                let provider = crate::mcp_servers::goat_mcp_provider_name(server);
+                goat2_host_ports::connectors::scope::BotScopeEvaluator::allows_mount(
+                    server,
+                    &provider,
+                    bot.tools.as_ref(),
+                    bot.connectors.as_ref(),
+                )
+            }
         }
     }
 }
 
-/// Installs the scope check on the host's broker (no-op when the broker did not open).
+/// Installs the scope check and connector service on the host's broker.
 pub(super) fn install(host: &Host) {
     if let Some(broker) = host.inner.mcp.oauth() {
         broker.set_scope(Arc::new(HostOAuthScope(Arc::downgrade(&host.inner))));
+        if let Some(svc) = host.inner.mcp.connectors() {
+            broker.set_connectors_service(svc.clone());
+        }
     }
 }
 

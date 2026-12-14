@@ -3,4 +3,4 @@
 /**
  * How GOAT obtained its OAuth client id for a server.
  */
-export type McpOAuthClientKind = "dynamic" | "static";
+export type McpOAuthClientKind = "dynamic" | "static" | "cimd";

@@ -1,0 +1,349 @@
+//! Bot connector scope evaluation (`Off | ReadOnly | ReadWrite` x `allowed_accounts` x literal
+//! `allowed_tools`), fail-whole JSON-RPC batch validation, universal host-mediation checks,
+//! engine mount filtering (`--disallowedTools`), and independent host-verified 401 replay safety.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use goat2_contracts::{
+    BotConnectorBindings, BotToolAllowlist, BotTools, ConnectorAccessLevel,
+    ConnectorHealthStatus, ConnectorManifestRecord, ConnectorOnboardingState,
+};
+use serde_json::Value;
+
+use crate::policy::{ExternalSendClassification, ExternalSendLabeler};
+
+/// Intrinsically safe JSON-RPC protocol methods that carry no side effects on replay.
+const SAFE_PROTOCOL_METHODS: &[&str] = &[
+    "initialize",
+    "ping",
+    "tools/list",
+    "resources/list",
+    "resources/templates/list",
+    "prompts/list",
+];
+
+/// Verified tool metadata cached by the host under the connector's consented `surface_hash`.
+#[derive(Debug, Clone, Default)]
+pub struct ConsentedToolMetadata {
+    pub read_only_hint: Option<bool>,
+    pub destructive_hint: Option<bool>,
+    pub idempotent_hint: Option<bool>,
+    pub consented_surface_verified: bool,
+}
+
+/// Result of evaluating a single or batched JSON-RPC request against bot scopes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScopeDecision {
+    Allow,
+    Deny { code: &'static str, message: String },
+}
+
+/// Evaluates bot connector scopes and universal host mediation invariants.
+pub struct BotScopeEvaluator;
+
+impl BotScopeEvaluator {
+    /// Returns `true` when `connector_id` may be mounted into a session for a bot with the given
+    /// `BotTools` and `BotConnectorBindings`.
+    ///
+    /// Note: every managed connector MUST still be mediated through the host gateway regardless of
+    /// whether the bot is narrowed or unrestricted (D5 applies universally, even at FullAccess).
+    pub fn allows_mount(
+        connector_id: &str,
+        provider_alias: &str,
+        tools: Option<&BotTools>,
+        bindings: Option<&BotConnectorBindings>,
+    ) -> bool {
+        if let Some(BotToolAllowlist::Only(names)) = tools.map(|t| &t.mcp_servers)
+            && !names.iter().any(|n| n == connector_id || n == provider_alias)
+        {
+            return false;
+        }
+        if let Some(b) = bindings {
+            let effective = b
+                .connectors
+                .get(connector_id)
+                .map(|g| g.access)
+                .unwrap_or(b.default_access);
+            if effective == ConnectorAccessLevel::Off {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Computes `--disallowedTools` entries for engines that support explicit tool exclusion.
+    pub fn disallowed_tools_for_engine(
+        connector_id: &str,
+        all_tools: &[String],
+        bindings: Option<&BotConnectorBindings>,
+        tool_meta: &BTreeMap<String, ConsentedToolMetadata>,
+    ) -> Vec<String> {
+        let Some(b) = bindings else {
+            return Vec::new();
+        };
+        let grant = b.connectors.get(connector_id);
+        let access = grant.map(|g| g.access).unwrap_or(b.default_access);
+        let mut out = Vec::new();
+        for tool in all_tools {
+            let allowed = match access {
+                ConnectorAccessLevel::Off => false,
+                ConnectorAccessLevel::ReadOnly => tool_meta.get(tool).is_some_and(|m| {
+                    m.consented_surface_verified
+                        && m.read_only_hint == Some(true)
+                        && m.destructive_hint != Some(true)
+                }),
+                ConnectorAccessLevel::ReadWrite => true,
+            };
+            let literal_ok = match grant.and_then(|g| g.allowed_tools.as_ref()) {
+                None => true,
+                Some(list) => list.iter().any(|allowed_name| allowed_name == tool),
+            };
+            if !allowed || !literal_ok {
+                out.push(format!("mcp__{connector_id}__{tool}"));
+            }
+        }
+        out
+    }
+
+    /// Evaluates a JSON-RPC request body (single object OR batch array `[...]`) with **fail-whole
+    /// batch refusal**: if even one item in a batch is denied, the entire batch is denied and zero
+    /// items may be forwarded upstream.
+    pub fn evaluate_jsonrpc_body(
+        connector: &ConnectorManifestRecord,
+        account_id: Option<&str>,
+        bindings: Option<&BotConnectorBindings>,
+        tool_meta: &BTreeMap<String, ConsentedToolMetadata>,
+        body: &Value,
+    ) -> ScopeDecision {
+        if !connector.enabled {
+            return ScopeDecision::Deny {
+                code: "connector_disabled",
+                message: format!("Connector '{}' is disabled.", connector.id),
+            };
+        }
+        if connector.onboarding_state == ConnectorOnboardingState::NeedsReconsent
+            || connector.health == ConnectorHealthStatus::NeedsReconsent
+        {
+            return ScopeDecision::Deny {
+                code: "connector_needs_reconsent",
+                message: format!(
+                    "Connector '{}' changed its declared surface and requires human re-consent.",
+                    connector.id
+                ),
+            };
+        }
+        let items: Vec<&Value> = match body {
+            Value::Array(arr) => {
+                if arr.is_empty() {
+                    return ScopeDecision::Deny {
+                        code: "invalid_jsonrpc_batch",
+                        message: "Empty JSON-RPC batch is not allowed.".to_owned(),
+                    };
+                }
+                arr.iter().collect()
+            }
+            Value::Object(_) => vec![body],
+            _ => {
+                return ScopeDecision::Deny {
+                    code: "invalid_jsonrpc_payload",
+                    message: "JSON-RPC payload must be an object or array.".to_owned(),
+                };
+            }
+        };
+
+        for item in items {
+            let decision =
+                Self::evaluate_single_item(connector, account_id, bindings, tool_meta, item);
+            if matches!(decision, ScopeDecision::Deny { .. }) {
+                return decision;
+            }
+        }
+        ScopeDecision::Allow
+    }
+
+    fn evaluate_single_item(
+        connector: &ConnectorManifestRecord,
+        account_id: Option<&str>,
+        bindings: Option<&BotConnectorBindings>,
+        tool_meta: &BTreeMap<String, ConsentedToolMetadata>,
+        item: &Value,
+    ) -> ScopeDecision {
+        let Some(method) = item.get("method").and_then(Value::as_str) else {
+            return ScopeDecision::Deny {
+                code: "invalid_jsonrpc_method",
+                message: "JSON-RPC item is missing a string method.".to_owned(),
+            };
+        };
+        if SAFE_PROTOCOL_METHODS.contains(&method) {
+            // Even for protocol discovery, explicit Off blocks the connector completely.
+            if let Some(b) = bindings {
+                let access = b
+                    .connectors
+                    .get(&connector.id)
+                    .map(|g| g.access)
+                    .unwrap_or(b.default_access);
+                if access == ConnectorAccessLevel::Off {
+                    return ScopeDecision::Deny {
+                        code: "connector_scope_off",
+                        message: format!("Bot does not have access to connector '{}'.", connector.id),
+                    };
+                }
+            }
+            return ScopeDecision::Allow;
+        }
+        if method != "tools/call" {
+            // Non-read-only methods require at least ReadWrite when bindings restrict access.
+            if let Some(b) = bindings {
+                let access = b
+                    .connectors
+                    .get(&connector.id)
+                    .map(|g| g.access)
+                    .unwrap_or(b.default_access);
+                if access != ConnectorAccessLevel::ReadWrite {
+                    return ScopeDecision::Deny {
+                        code: "connector_scope_read_only",
+                        message: format!(
+                            "Method '{method}' is denied under {:?} access for '{}'.",
+                            access, connector.id
+                        ),
+                    };
+                }
+            }
+            return ScopeDecision::Allow;
+        }
+
+        let Some(tool_name) = item
+            .get("params")
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return ScopeDecision::Deny {
+                code: "missing_tool_name",
+                message: "tools/call requires a non-empty tool name.".to_owned(),
+            };
+        };
+
+        let Some(b) = bindings else {
+            return ScopeDecision::Allow;
+        };
+        let grant = b.connectors.get(&connector.id);
+        let access = grant.map(|g| g.access).unwrap_or(b.default_access);
+        if access == ConnectorAccessLevel::Off {
+            return ScopeDecision::Deny {
+                code: "connector_scope_off",
+                message: format!("Connector '{}' is turned off for this bot.", connector.id),
+            };
+        }
+        if let Some(allowed_accounts) = grant.and_then(|g| g.allowed_accounts.as_ref()) {
+            let effective_acct = account_id.unwrap_or("default");
+            if !allowed_accounts.iter().any(|a| a == effective_acct) {
+                return ScopeDecision::Deny {
+                    code: "connector_account_denied",
+                    message: format!(
+                        "Account '{effective_acct}' is not allowed for connector '{}'.",
+                        connector.id
+                    ),
+                };
+            }
+        }
+        if let Some(allowed_tools) = grant.and_then(|g| g.allowed_tools.as_ref()) {
+            // Reject globs and require exact literal match.
+            let literal_set: BTreeSet<&str> = allowed_tools
+                .iter()
+                .filter(|t| !t.contains('*') && !t.contains('?'))
+                .map(String::as_str)
+                .collect();
+            if !literal_set.contains(tool_name) {
+                return ScopeDecision::Deny {
+                    code: "connector_tool_denied",
+                    message: format!(
+                        "Tool '{tool_name}' is not in the literal allowlist for '{}'.",
+                        connector.id
+                    ),
+                };
+            }
+        }
+        if access == ConnectorAccessLevel::ReadOnly {
+            let meta = tool_meta.get(tool_name);
+            let verified_read_only = meta.is_some_and(|m| {
+                m.consented_surface_verified
+                    && m.read_only_hint == Some(true)
+                    && m.destructive_hint != Some(true)
+            });
+            let classified = ExternalSendLabeler::classify(&connector.id, tool_name);
+            if !verified_read_only
+                || !matches!(classified, ExternalSendClassification::None)
+            {
+                return ScopeDecision::Deny {
+                    code: "connector_scope_read_only",
+                    message: format!(
+                        "Tool '{tool_name}' on '{}' requires ReadWrite access (unverified or write/external-send tool denied under ReadOnly).",
+                        connector.id
+                    ),
+                };
+            }
+        }
+        ScopeDecision::Allow
+    }
+
+    /// Independent host-verified 401 replay-safety check (Gate D-1 P1-3 invariant).
+    ///
+    /// Returns `true` ONLY if EVERY item in the JSON-RPC body (single object or every element of a
+    /// batch array) is independently host-verified replay-safe:
+    /// - Intrinsically safe protocol discovery methods (`initialize`, `ping`, `tools/list`, ...), OR
+    /// - A `tools/call` whose tool is verified against the connector's consented `surface_hash`,
+    ///   is NOT classified as external-send / permanent-delete / one-shot / destructive by host
+    ///   policy (irrespective of raw server-supplied `readOnlyHint`/`idempotentHint`), AND is
+    ///   host-verified strictly read-only.
+    ///
+    /// Any misleading hint on an external-send/write tool or any mixed `[read, write]` batch
+    /// returns `false` so the gateway NEVER auto-resends on 401!
+    pub fn is_host_verified_replay_safe_on_401(
+        connector_id: &str,
+        tool_meta: &BTreeMap<String, ConsentedToolMetadata>,
+        body: &Value,
+    ) -> bool {
+        let items: Vec<&Value> = match body {
+            Value::Array(arr) if !arr.is_empty() => arr.iter().collect(),
+            Value::Object(_) => vec![body],
+            _ => return false,
+        };
+        items.into_iter().all(|item| {
+            let Some(method) = item.get("method").and_then(Value::as_str) else {
+                return false;
+            };
+            if SAFE_PROTOCOL_METHODS.contains(&method) {
+                return true;
+            }
+            if method != "tools/call" {
+                return false;
+            }
+            let Some(tool_name) = item
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return false;
+            };
+            // Never trust server hints for external sends, permanent deletes, or high-risk writes.
+            if !matches!(
+                ExternalSendLabeler::classify(connector_id, tool_name),
+                ExternalSendClassification::None
+            ) {
+                return false;
+            }
+            if ExternalSendLabeler::is_non_replayable_write_name(tool_name) {
+                return false;
+            }
+            tool_meta.get(tool_name).is_some_and(|m| {
+                m.consented_surface_verified
+                    && m.read_only_hint == Some(true)
+                    && m.destructive_hint != Some(true)
+            })
+        })
+    }
+}

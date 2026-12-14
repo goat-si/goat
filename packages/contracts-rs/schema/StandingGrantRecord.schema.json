@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "4-tuple standing grant record (`[account_id, connector_id, action, recipient_or_target]`).",
+  "properties": {
+    "accountId": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string"
+    },
+    "connectorId": {
+      "type": "string"
+    },
+    "createdAtMs": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    },
+    "grantId": {
+      "type": "string"
+    },
+    "label": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "recipientOrTarget": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "grantId",
+    "accountId",
+    "connectorId",
+    "action",
+    "recipientOrTarget",
+    "createdAtMs"
+  ],
+  "title": "StandingGrantRecord",
+  "type": "object"
+}

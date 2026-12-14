@@ -40,6 +40,24 @@ pub enum DecisionRoute {
     Person,
 }
 
+/// Subagent / child-thread attribution attached to connector and external-send approval cards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalOrigin {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub parent_thread_id: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub depth: u32,
+}
+
 /// v1 `DecisionItem.from` (local fields).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +168,14 @@ pub struct DecisionItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pending: Option<DecisionPending>,
+    /// Subagent / child-thread lineage when a delegated run opens a connector approval card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval_origin: Option<ApprovalOrigin>,
+    /// Optional external-send safety warning badge displayed on approval cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub external_send_warning: Option<String>,
     /// `true` when the host shortened this item to the wire bounds (C5-21,
     /// [DecisionItem::clamp_for_wire]): some text was cut, or options or questions were left out.
     /// Absent otherwise, never `false` or null. The full request or decision stays with the host:
@@ -213,6 +239,17 @@ impl DecisionItem {
         if let Some(escalation) = &mut self.escalation {
             text(&mut escalation.by, DECISION_NAME_MAX_CHARS);
             text(&mut escalation.reason, DECISION_REASON_MAX_UTF16);
+        }
+        if let Some(origin) = &mut self.approval_origin {
+            if let Some(bot_name) = &mut origin.bot_name {
+                text(bot_name, DECISION_NAME_MAX_CHARS);
+            }
+            if let Some(role) = &mut origin.role {
+                text(role, DECISION_LABEL_MAX_CHARS);
+            }
+        }
+        if let Some(warning) = &mut self.external_send_warning {
+            text(warning, DECISION_DETAIL_MAX_CHARS);
         }
         for option in &mut self.options {
             text(&mut option.label, DECISION_LABEL_MAX_CHARS);

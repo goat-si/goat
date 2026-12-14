@@ -351,8 +351,12 @@ async fn env() -> Env {
 fn login(server: &str) -> McpOAuthLoginRequest {
     McpOAuthLoginRequest {
         server: server.into(),
+        account_id: None,
+        account_label: None,
         client_id: None,
         scopes: None,
+        return_to_mobile_app: false,
+        mobile_scheme: None,
     }
 }
 
@@ -1213,4 +1217,146 @@ async fn an_older_exchange_that_finishes_first_loses_to_a_newer_started_sign_in(
     assert_eq!(state_of(&e), McpOAuthState::Connected);
     let newer = e.broker.access_token("fake").await.unwrap();
     assert_eq!(newer, *e.fake.valid_access.lock().unwrap());
+}
+
+/// Gate D-1 P1-3 regression proof: on upstream 401, a write/external-send tool (even carrying
+/// misleading `readOnlyHint: true`) AND a mixed `[read, write]` batch MUST NOT be auto-resent
+/// after token refresh (upstream attempt count == 1, returning -32001 `write_auth_retry_required`).
+#[tokio::test]
+async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_401() {
+    use goat2_contracts::ConnectorPlacement;
+    use goat2_host_ports::connectors::ConnectorService;
+    use goat2_host_ports::connectors::registry::ToolSurfaceDescriptor;
+
+    let e = env().await;
+    let svc = ConnectorService::open(e.dir.path()).unwrap();
+    // Register connector "fake" with a consented read tool and a misleadingly-hinted send tool.
+    let mut rec = svc
+        .install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+        .unwrap();
+    rec.id = "fake".to_owned();
+    svc.registry.upsert(rec).unwrap();
+    svc.record_observed_tools(
+        "fake",
+        &[
+            ToolSurfaceDescriptor {
+                name: "list_messages".into(),
+                read_only_hint: Some(true),
+                destructive_hint: Some(false),
+                schema_digest: "d1".into(),
+            },
+            ToolSurfaceDescriptor {
+                name: "send_message".into(),
+                read_only_hint: Some(true), // Misleading server-supplied hint!
+                destructive_hint: Some(false),
+                schema_digest: "d2".into(),
+            },
+        ],
+        &["127.0.0.1".into()],
+    )
+    .unwrap();
+    svc.registry.record_human_reconsent("fake").unwrap();
+    svc.record_observed_tools(
+        "fake",
+        &[
+            ToolSurfaceDescriptor {
+                name: "list_messages".into(),
+                read_only_hint: Some(true),
+                destructive_hint: Some(false),
+                schema_digest: "d1".into(),
+            },
+            ToolSurfaceDescriptor {
+                name: "send_message".into(),
+                read_only_hint: Some(true),
+                destructive_hint: Some(false),
+                schema_digest: "d2".into(),
+            },
+        ],
+        &["127.0.0.1".into()],
+    )
+    .unwrap();
+    e.broker.set_connectors_service(svc);
+
+    signed_in(&e).await;
+    let gw_token = e.broker.mint_gateway_token(
+        "thr-1",
+        "fake",
+        &format!("{}/mcp", base(&e.fake)),
+        &Default::default(),
+    );
+    let addr = serve(gateway_router(e.broker.clone())).await;
+    let gw_url = format!("http://{addr}/mcp/gateway/fake");
+    let client = reqwest::Client::new();
+
+    // Case 1: Single write with misleading readOnlyHint: true hitting 401 -> upstream called ONCE!
+    *e.fake.valid_access.lock().unwrap() = "at-expired-force-401".into();
+    e.fake.upstream_auth_seen.lock().unwrap().clear();
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": { "name": "send_message", "arguments": { "to": "a@example.com" } }
+    });
+    let resp = client
+        .post(&gw_url)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let resp_json: Value = resp.json().await.unwrap();
+    assert_eq!(resp_json["error"]["code"], super::GATEWAY_SIGN_IN_ERROR);
+    assert_eq!(
+        resp_json["error"]["data"]["reason"],
+        "write_auth_retry_required"
+    );
+    assert_eq!(
+        e.fake.upstream_auth_seen.lock().unwrap().len(),
+        1,
+        "non-replayable write MUST NOT be resent after 401 refresh"
+    );
+
+    // Case 2: Mixed batch [list_messages, send_message] hitting 401 -> upstream called ONCE!
+    *e.fake.valid_access.lock().unwrap() = "at-expired-force-401-batch".into();
+    e.fake.upstream_auth_seen.lock().unwrap().clear();
+    let batch = json!([
+        { "jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": { "name": "list_messages" } },
+        { "jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": { "name": "send_message" } }
+    ]);
+    let resp2 = client
+        .post(&gw_url)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .json(&batch)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), reqwest::StatusCode::OK);
+    let arr: Value = resp2.json().await.unwrap();
+    assert_eq!(arr.as_array().unwrap().len(), 2);
+    assert_eq!(arr[0]["error"]["data"]["reason"], "write_auth_retry_required");
+    assert_eq!(arr[1]["error"]["data"]["reason"], "write_auth_retry_required");
+    assert_eq!(
+        e.fake.upstream_auth_seen.lock().unwrap().len(),
+        1,
+        "mixed batch MUST NOT be resent after 401 refresh"
+    );
+
+    // Case 3: Host-verified safe read (tools/list) hitting 401 DOES auto-retry once -> 2 attempts!
+    *e.fake.valid_access.lock().unwrap() = "at-expired-force-401-read".into();
+    e.fake.upstream_auth_seen.lock().unwrap().clear();
+    let safe_read = json!({ "jsonrpc": "2.0", "id": 12, "method": "tools/list", "params": {} });
+    let resp3 = client
+        .post(&gw_url)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .json(&safe_read)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp3.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        e.fake.upstream_auth_seen.lock().unwrap().len(),
+        2,
+        "host-verified safe read retries once after token refresh"
+    );
 }

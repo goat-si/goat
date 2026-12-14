@@ -1,0 +1,17 @@
+{
+  "authMode": "oauth_byo_client_id",
+  "availability": "ready",
+  "byoClientIdSupported": true,
+  "category": "google_workspace",
+  "defaultUrl": "https://gmailmcp.googleapis.com/mcp/v1",
+  "description": "Official Google Workspace Gmail MCP connector with Draft-to-Send human approval.",
+  "displayName": "Gmail",
+  "guidanceNote": "Bring your own Google OAuth Client ID or use IMAP/SMTP while public verification is pending.",
+  "id": "gmail",
+  "macosOnly": false,
+  "oauthSupported": true,
+  "requiresAppRegistration": true,
+  "requiresDraftToSendApproval": true,
+  "tier": "tier1_mcp",
+  "transport": "streamable_http"
+}

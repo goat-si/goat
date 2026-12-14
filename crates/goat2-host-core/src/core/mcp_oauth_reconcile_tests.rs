@@ -14,6 +14,8 @@ use crate::store::LaneAStore;
 fn record(server: &str) -> McpOAuthRecord {
     McpOAuthRecord {
         server: server.into(),
+        account_id: None,
+        account_label: None,
         server_url: "https://mcp.example.invalid/mcp".into(),
         resource: "https://mcp.example.invalid/mcp".into(),
         issuer: "https://auth.example.invalid".into(),
@@ -32,6 +34,7 @@ fn record(server: &str) -> McpOAuthRecord {
         expires_at_ms: None,
         updated_at_ms: 1,
         needs_sign_in: false,
+        spent_refresh: false,
         last_error: None,
         allow_private_endpoints: false,
         allow_loopback_endpoints: false,

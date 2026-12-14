@@ -127,6 +127,8 @@ pub enum McpOAuthClientKind {
     Dynamic,
     /// A client id the person entered.
     Static,
+    /// SEP-991 Client ID Metadata Document (only when host CIMD metadata URL is configured).
+    Cimd,
 }
 
 /// Fixed, secret-free reason a sign-in or refresh failed.
@@ -147,6 +149,8 @@ pub enum McpOAuthErrorCode {
     RegistrationUnavailable,
     /// Dynamic Client Registration failed.
     Registration,
+    /// Dynamic Client Registration was refused with HTTP 401/403; enter a pre-registered client ID.
+    DcrForbidden,
     /// The authorization code exchange failed.
     TokenExchange,
     /// Refreshing the access token failed.
@@ -159,6 +163,8 @@ pub enum McpOAuthErrorCode {
     AccessDenied,
     /// The encrypted token store could not be read or written.
     Store,
+    /// The encrypted token store is locked (keychain master key mismatch or sealed bundle tamper).
+    StoreLocked,
     /// The request was malformed.
     InvalidRequest,
     /// Too many sign-ins for other machines are waiting for the browser on this machine (the
@@ -181,12 +187,18 @@ impl McpOAuthErrorCode {
                 "The authorization server has no client registration; enter a client ID."
             }
             Self::Registration => "Client registration with the authorization server failed.",
+            Self::DcrForbidden => {
+                "The authorization server refused dynamic client registration (401/403); enter a client ID."
+            }
             Self::TokenExchange => "The authorization server did not issue tokens.",
             Self::Refresh => "The session expired and could not be renewed; sign in again.",
             Self::InvalidState => "This sign-in link is unknown, used or expired.",
             Self::IssuerMismatch => "The sign-in answer came from an unexpected server.",
             Self::AccessDenied => "Sign-in was declined.",
             Self::Store => "The token store could not be read or written.",
+            Self::StoreLocked => {
+                "The encrypted token store is locked; unlock or restore the sealing key before modifying sign-ins."
+            }
             Self::InvalidRequest => "The sign-in request was malformed.",
             Self::TooManySignIns => {
                 "Too many sign-ins are waiting for the browser. Finish one or wait a few minutes, then try again."
@@ -200,6 +212,14 @@ impl McpOAuthErrorCode {
 #[serde(rename_all = "camelCase")]
 pub struct McpOAuthConnection {
     pub server: String,
+    /// Optional multi-account identifier (`None` = default account for backward compatibility).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_id: Option<String>,
+    /// Optional human-readable label for this account slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_label: Option<String>,
     pub state: McpOAuthState,
     /// Authorization server issuer, once discovered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -234,6 +254,14 @@ pub struct McpOAuthStatusResponse {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpOAuthLoginRequest {
     pub server: String,
+    /// Optional multi-account identifier (`None` = default account).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_id: Option<String>,
+    /// Optional human-readable label for this account slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_label: Option<String>,
     /// A pre-registered public client id, used when the server has no Dynamic Client Registration
     /// (or instead of it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,6 +271,15 @@ pub struct McpOAuthLoginRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub scopes: Option<Vec<String>>,
+    /// When true, callback completion redirects back to the registered mobile app scheme with
+    /// state + result only (never raw tokens or codes).
+    #[serde(default, skip_serializing_if = "crate::serde_util::is_false")]
+    #[ts(optional, as = "Option<bool>")]
+    pub return_to_mobile_app: bool,
+    /// Registered mobile build scheme (`goat2`, `goat2-dev`, `goat2-preview`) when returning to mobile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mobile_scheme: Option<String>,
 }
 
 impl McpOAuthLoginRequest {
@@ -254,6 +291,31 @@ impl McpOAuthLoginRequest {
                 && s.chars().all(|c| c.is_ascii_graphic())
         };
         if !crate::is_valid_mcp_server_name(&self.server) {
+            return Err(McpOAuthErrorCode::InvalidRequest);
+        }
+        if let Some(account_id) = &self.account_id
+            && !crate::connector::is_valid_connector_account_id(account_id)
+        {
+            return Err(McpOAuthErrorCode::InvalidRequest);
+        }
+        if let Some(label) = &self.account_label
+            && (label.trim().is_empty()
+                || label.chars().count() > MAX_MCP_OAUTH_FIELD_CHARS
+                || label.chars().any(char::is_control))
+        {
+            return Err(McpOAuthErrorCode::InvalidRequest);
+        }
+        if let Some(scheme) = &self.mobile_scheme
+            && !crate::connector::is_valid_mobile_oauth_scheme(scheme)
+        {
+            return Err(McpOAuthErrorCode::InvalidRequest);
+        }
+        if self.return_to_mobile_app
+            && self
+                .mobile_scheme
+                .as_deref()
+                .is_some_and(|s| !crate::connector::is_valid_mobile_oauth_scheme(s))
+        {
             return Err(McpOAuthErrorCode::InvalidRequest);
         }
         if let Some(id) = &self.client_id
@@ -285,6 +347,10 @@ pub struct McpOAuthLoginResponse {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct McpOAuthRevokeRequest {
     pub server: String,
+    /// Optional multi-account identifier (`None` revokes the default account).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_id: Option<String>,
 }
 
 /// [MCP_OAUTH_PEER_LOGIN_PATH]: a sign-in another machine starts for this one; the answer returns
@@ -376,15 +442,23 @@ mod tests {
         );
         let bad_scope = McpOAuthLoginRequest {
             server: "linear".into(),
+            account_id: None,
+            account_label: None,
             client_id: None,
             scopes: Some(vec!["a b".into()]),
+            return_to_mobile_app: false,
+            mobile_scheme: None,
         };
         assert_eq!(bad_scope.validate(), Err(McpOAuthErrorCode::InvalidRequest));
         for bad in ["a\"b", "a\\b", ""] {
             let req = McpOAuthLoginRequest {
                 server: "linear".into(),
+                account_id: None,
+                account_label: None,
                 client_id: None,
                 scopes: Some(vec![bad.into()]),
+                return_to_mobile_app: false,
+                mobile_scheme: None,
             };
             assert_eq!(
                 req.validate(),
@@ -394,8 +468,12 @@ mod tests {
         }
         let bad_name = McpOAuthLoginRequest {
             server: "../x".into(),
+            account_id: None,
+            account_label: None,
             client_id: None,
             scopes: None,
+            return_to_mobile_app: false,
+            mobile_scheme: None,
         };
         assert_eq!(bad_name.validate(), Err(McpOAuthErrorCode::InvalidRequest));
     }
@@ -404,6 +482,8 @@ mod tests {
     fn connection_wire_shape_is_camel_case_and_sparse() {
         let conn = McpOAuthConnection {
             server: "linear".into(),
+            account_id: None,
+            account_label: None,
             state: McpOAuthState::NeedsSignIn,
             issuer: None,
             scopes: vec![],

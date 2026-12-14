@@ -815,6 +815,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         runtime_mode: None,
         machine: None,
         tools: None,
+        connectors: None,
         req_id: "r".into(),
         client_request_id: "drop-ub-1".into(),
         bot_id: main.bot_id.clone(),

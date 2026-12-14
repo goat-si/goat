@@ -1,0 +1,34 @@
+{
+  "$defs": {
+    "ConnectorHintKind": {
+      "description": "Failure-only structured agent hint class (never emitted on successful responses).",
+      "enum": [
+        "insufficient_scope",
+        "account_required_or_invalid",
+        "auth_config_missing",
+        "sign_in_expired"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One structured failure hint attached to an error response.",
+  "properties": {
+    "actionLabel": {
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/ConnectorHintKind"
+    },
+    "summary": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "summary",
+    "actionLabel"
+  ],
+  "title": "ConnectorFailureHint",
+  "type": "object"
+}

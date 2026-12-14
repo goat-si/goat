@@ -43,6 +43,9 @@ pub const REFRESH_SKEW_MS: i64 = 60 * 1000;
 pub(crate) struct PendingLogin {
     state: String,
     server: String,
+    account_id: Option<String>,
+    account_label: Option<String>,
+    storage_key: String,
     server_url: String,
     verifier: String,
     discovered: Discovered,
@@ -53,9 +56,32 @@ pub(crate) struct PendingLogin {
     redirect_uri: String,
     scopes: Vec<String>,
     expires_at_ms: i64,
-    /// The server's sign-in epoch this login started under; it may only store its tokens while
+    /// The storage key's sign-in epoch this login started under; it may only store its tokens while
     /// the epoch is unchanged (no sign-out and no newer sign-in started since).
     epoch: u64,
+}
+
+/// Returns the host-configured verified HTTPS SEP-991 CIMD metadata URL (`GOAT2_MCP_CIMD_URL`),
+/// disabled (`None`) by default until the hosted client metadata JSON endpoint is live.
+fn configured_cimd_client_id_url() -> Option<String> {
+    let raw = std::env::var("GOAT2_MCP_CIMD_URL").ok()?;
+    let trimmed = raw.trim();
+    let parsed = url::Url::parse(trimmed).ok()?;
+    (parsed.scheme() == "https" && parsed.host_str().is_some()).then(|| trimmed.to_owned())
+}
+
+fn cimd_eligible(d: &Discovered) -> bool {
+    d.client_id_metadata_document_supported
+        && (d.token_auth_methods.is_empty()
+            || d.token_auth_methods.iter().any(|m| m == "none"))
+}
+
+fn map_store_error(err: goat2_host_secrets::store::StoreError) -> McpOAuthErrorCode {
+    if err.kind() == "locked" {
+        McpOAuthErrorCode::StoreLocked
+    } else {
+        McpOAuthErrorCode::Store
+    }
 }
 
 /// RFC 7636 S256 challenge for `verifier`.
@@ -191,7 +217,7 @@ impl McpOAuthBroker {
         if !scopes.is_empty() {
             body["scope"] = Value::String(scopes.join(" "));
         }
-        let resp = fetch::send(
+        let resp = fetch::send_with_limit(
             &self.guard,
             d.policy,
             reqwest::Method::POST,
@@ -199,9 +225,13 @@ impl McpOAuthBroker {
             Body::Json(&body),
             None,
             HeaderMap::new(),
+            fetch::MAX_DCR_RESPONSE_BYTES,
         )
         .await
         .map_err(|_| McpOAuthErrorCode::Registration)?;
+        if matches!(resp.status, 401 | 403) {
+            return Err(McpOAuthErrorCode::DcrForbidden);
+        }
         let reg = resp
             .ok()
             .then(|| resp.json())
@@ -247,7 +277,10 @@ impl McpOAuthBroker {
         let d = discovery::discover(&self.guard, &server_url).await?;
         let scopes = req.scopes.clone().unwrap_or_else(|| d.scopes.clone());
 
-        let previous = self.store.load(&req.server).ok().flatten();
+        let storage_key =
+            goat2_contracts::oauth_storage_key(&req.server, req.account_id.as_deref());
+        let previous = self.store.load(&storage_key).ok().flatten();
+        let cimd_url = configured_cimd_client_id_url();
         let (client_id, client_secret, auth, client_kind) = match (&req.client_id, &previous) {
             (Some(id), _) => (
                 id.clone(),
@@ -255,7 +288,14 @@ impl McpOAuthBroker {
                 TokenEndpointAuth::None,
                 McpOAuthClientKind::Static,
             ),
-            // Reuse this server's earlier dynamic registration when nothing it depends on moved.
+            // MCP Auth Spec order: pre-registered/BYO -> verified CIMD -> DCR.
+            (None, _) if cimd_eligible(&d) && cimd_url.is_some() => (
+                cimd_url.unwrap_or_default(),
+                None,
+                TokenEndpointAuth::None,
+                McpOAuthClientKind::Cimd,
+            ),
+            // Reuse this account's earlier dynamic registration when nothing it depends on moved.
             (None, Some(prev))
                 if prev.client_kind == McpOAuthClientKind::Dynamic
                     && prev.issuer == d.issuer
@@ -294,16 +334,19 @@ impl McpOAuthBroker {
         let expires_at_ms = now_ms() + LOGIN_TTL_MS;
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let now = now_ms();
-        pending.retain(|p| p.expires_at_ms > now && p.server != req.server);
+        pending.retain(|p| p.expires_at_ms > now && p.storage_key != storage_key);
         while pending.len() >= MAX_PENDING {
             pending.remove(0);
         }
         // Taken under the pending lock, like the sign-out's bump, so the newest started sign-in
         // (or a later sign-out) always wins over an older exchange still in flight.
-        let epoch = self.bump_sign_in_epoch(&req.server);
+        let epoch = self.bump_sign_in_epoch(&storage_key);
         pending.push(PendingLogin {
             state,
             server: req.server.clone(),
+            account_id: req.account_id.clone(),
+            account_label: req.account_label.clone(),
+            storage_key,
             server_url,
             verifier,
             discovered: d,
@@ -395,6 +438,8 @@ impl McpOAuthBroker {
         let tokens = parse_token_response(&resp).ok_or(McpOAuthErrorCode::TokenExchange)?;
         let record = McpOAuthRecord {
             server: p.server.clone(),
+            account_id: p.account_id.clone(),
+            account_label: p.account_label.clone(),
             server_url: p.server_url.clone(),
             resource: p.discovered.resource.clone(),
             issuer: p.discovered.issuer.clone(),
@@ -412,16 +457,17 @@ impl McpOAuthBroker {
             expires_at_ms: tokens.expires_at_ms,
             updated_at_ms: now_ms(),
             needs_sign_in: false,
+            spent_refresh: false,
             last_error: None,
             allow_private_endpoints: p.discovered.policy.allow_private,
             allow_loopback_endpoints: p.discovered.policy.allow_loopback,
         };
         {
-            let lock = self.refresh_lock(&p.server);
+            let lock = self.refresh_lock(&p.storage_key);
             let _flight = lock.lock().await;
             // A sign-out happened or a newer sign-in started while this code was being exchanged:
             // the person's latest choice wins, so these tokens are dropped.
-            if self.sign_in_epoch(&p.server) != p.epoch {
+            if self.sign_in_epoch(&p.storage_key) != p.epoch {
                 tracing::info!(server = %p.server, "MCP OAuth sign-in superseded during the code exchange");
                 return Err(McpOAuthErrorCode::InvalidState);
             }
@@ -544,6 +590,7 @@ impl McpOAuthBroker {
         .map_err(|_| McpOAuthErrorCode::Refresh)?;
         let Some(tokens) = parse_token_response(&resp) else {
             if is_grant_refused(&resp) {
+                rec.spent_refresh = true;
                 self.mark_needs_sign_in(&mut rec);
             }
             return Err(McpOAuthErrorCode::Refresh);
@@ -551,6 +598,7 @@ impl McpOAuthBroker {
         rec.access_token = tokens.access_token;
         if tokens.refresh_token.is_some() {
             rec.refresh_token = tokens.refresh_token;
+            rec.spent_refresh = false;
         }
         rec.expires_at_ms = tokens.expires_at_ms;
         if let Some(scopes) = tokens.scopes {
@@ -558,9 +606,7 @@ impl McpOAuthBroker {
         }
         rec.updated_at_ms = now_ms();
         rec.last_error = None;
-        self.store
-            .save(&rec)
-            .map_err(|_| McpOAuthErrorCode::Store)?;
+        self.store.save(&rec).map_err(map_store_error)?;
         // The server was removed or its URL changed while the token call ran (#5560): the refreshed tokens are signed
         // out now rather than at the next reconcile.
         if self.retire_stale_locked(server).await? {

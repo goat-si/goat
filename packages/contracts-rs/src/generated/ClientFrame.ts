@@ -10,6 +10,7 @@ import type { ArtifactRenderShell } from "./ArtifactRenderShell.ts";
 import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BotChannelOp } from "./BotChannelOp.ts";
 import type { BotChatTabAction } from "./BotChatTabAction.ts";
+import type { BotConnectorBindings } from "./BotConnectorBindings.ts";
 import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
@@ -647,6 +648,11 @@ capabilities?: BotSessionCapabilities,
  * "tools_changed"`) and replaces its session.
  */
 tools?: BotTools,
+/**
+ * Replaces `BotProfile.connectors` when present; absent leaves it unchanged.
+ * Narrowing ends active runs (`stoppedBy: "tools_changed"`) and bumps policy_version.
+ */
+connectors?: BotConnectorBindings,
 /**
  * Replaces `BotProfile.approvedFallbacks` (an empty list clears it); absent keeps it.
  * Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):

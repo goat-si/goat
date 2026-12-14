@@ -76,6 +76,11 @@ pub fn hello_for_host(host: &dyn WsHost) -> goat2_contracts::MeshHello {
             .capabilities
             .push(goat2_contracts::REMOTE_APP_CAPABILITY.to_owned());
     }
+    if host.connectors_service().is_some() {
+        hello
+            .capabilities
+            .push(MESH_CAP_REMOTE_MCP_PROXY.to_owned());
+    }
     hello
 }
 
@@ -203,6 +208,14 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
             ),
         ));
     }
+    if host.connectors_service().is_some() {
+        router = router.merge(crate::peer_mcp_proxy::peer_router(host.clone()).layer(
+            middleware::from_fn_with_state(
+                (access.clone(), PeerCapability::ExecuteRemoteMcp),
+                require_peer_capability,
+            ),
+        ));
+    }
     if let Some(data_dir) = host.files_internal_dir() {
         let avatar_reads = crate::bot_avatar_http::peer_read_router(data_dir.clone()).layer(
             middleware::from_fn_with_state(
@@ -212,6 +225,10 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
         );
         let avatar_writes = crate::bot_avatar_http::peer_write_router(data_dir.clone())
             .merge(crate::media_gen_http::peer_bot_avatar_router(
+                host.clone(),
+                data_dir.clone(),
+            ))
+            .merge(crate::connectors_http::peer_snapshot_router(
                 host.clone(),
                 data_dir.clone(),
             ))

@@ -11,6 +11,7 @@ pub mod account_http;
 pub mod bot_avatar_http;
 pub mod channel_oauth_http;
 pub mod chrome_bridge_http;
+pub mod connectors_http;
 pub mod fleet_routing_http;
 pub mod http_wire;
 pub mod mcp_oauth_http;
@@ -18,6 +19,7 @@ pub(crate) mod mcp_oauth_loopback;
 pub mod mcp_oauth_relay;
 pub mod media_gen_http;
 pub(crate) mod peer_http_proxy;
+pub mod peer_mcp_proxy;
 pub mod phone_pairing;
 pub mod problem_report_zip_http;
 pub mod provider_oauth_relay;
@@ -85,6 +87,12 @@ pub fn auth_routing_router(
         auth.2.clone(),
     ))
     .merge(chrome_bridge_http::router(
+        host.0.clone(),
+        auth.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(connectors_http::router(
         host.0.clone(),
         auth.0,
         auth.1.clone(),

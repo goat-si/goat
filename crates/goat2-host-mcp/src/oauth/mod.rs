@@ -73,6 +73,8 @@ pub struct McpOAuthBroker {
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     grants: Mutex<gateway::GatewayGrants>,
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
+    /// Optional Layer-3 connector service for gateway scope, D5 policy, and replay-safety checks.
+    connectors: RwLock<Option<Arc<goat2_host_ports::connectors::ConnectorService>>>,
     /// Bumped on every sign-in state change ([McpOAuthBroker::watch_changes]).
     changes: tokio::sync::watch::Sender<u64>,
     /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
@@ -99,6 +101,7 @@ impl McpOAuthBroker {
             refresh_locks: Mutex::new(HashMap::new()),
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
+            connectors: RwLock::new(None),
             changes: tokio::sync::watch::channel(0).0,
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
         }
@@ -132,6 +135,35 @@ impl McpOAuthBroker {
         *self.scope.write().unwrap_or_else(|e| e.into_inner()) = Some(scope);
     }
 
+    /// Attaches the host's `ConnectorService` for D5 policy, bot scopes, and 401 replay-safety checks.
+    pub fn set_connectors_service(
+        &self,
+        service: Arc<goat2_host_ports::connectors::ConnectorService>,
+    ) {
+        *self.connectors.write().unwrap_or_else(|e| e.into_inner()) = Some(service);
+    }
+
+    pub fn connectors_service(
+        &self,
+    ) -> Option<Arc<goat2_host_ports::connectors::ConnectorService>> {
+        self.connectors
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Returns `true` when `(server, account_id)` has no valid connection or is marked `needs_sign_in`.
+    pub fn needs_sign_in(&self, server: &str, account_id: Option<&str>) -> bool {
+        let settings = self.settings.get();
+        let Some(url) = Self::http_url(&settings, server) else {
+            return false;
+        };
+        match self.store.load_account(server, account_id) {
+            Ok(Some(rec)) if rec.resource_for(&url) => rec.needs_sign_in,
+            _ => true,
+        }
+    }
+
     pub(crate) fn scope_allows(&self, thread_id: &str, server: &str) -> bool {
         self.scope
             .read()
@@ -152,6 +184,8 @@ impl McpOAuthBroker {
     pub fn connection(&self, settings: &HostSettings, name: &str) -> McpOAuthConnection {
         let signed_out = |error| McpOAuthConnection {
             server: name.to_owned(),
+            account_id: None,
+            account_label: None,
             state: McpOAuthState::SignedOut,
             issuer: None,
             scopes: Vec::new(),

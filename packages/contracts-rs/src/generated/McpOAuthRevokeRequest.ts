@@ -3,4 +3,8 @@
 /**
  * `POST /api/mcp/oauth/revoke`.
  */
-export type McpOAuthRevokeRequest = { server: string, };
+export type McpOAuthRevokeRequest = { server: string,
+/**
+ * Optional multi-account identifier (`None` revokes the default account).
+ */
+accountId?: string, };

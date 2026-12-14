@@ -1,16 +1,5 @@
-//! A bot's tools (`BotProfile.tools`, v1 `botProfile.ts:30-46` @ 916b5ccc1b2).
-//!
-//! GOAT 2 cannot apply a narrower tool list to an engine yet, and neither could GOAT 1: a bot
-//! whose tools are narrower than all does not run (v1 `botToolsRefusal`,
-//! `apps/server/src/channels/channelBotTools.ts:16-22`, checked at every start by
-//! `channelSessionProfileFence.ts:37-48`). Narrowing a bot's tools ends its running work at
-//! once, each run with `run.finished` `stoppedBy: "tools_changed"` and v1's reason
-//! "Stopped: <name>'s tools changed" (`channelBotToolRevocation.ts:7-41`), and replaces its
-//! session (`channelBotToolRevocation.ts:43-47`; here [super::brief::SessionRecord::tools]).
-//!
-//! Ported: the narrowing rule ([BotTools::narrowed]), the refusal and stop copy, the work it
-//! stops (v1 lists the bot's tasks that are dispatching, running or waiting for input; here
-//! every thread of the bot with an active run: its own thread and the workers it started).
+//! A bot's tools (`BotProfile.tools` and `BotProfile.connectors`): host-enforced MCP/connector
+//! scoping via the gateway, preserving refusal for narrowed skills or unmediated direct transports.
 
 use std::collections::HashSet;
 
@@ -67,12 +56,20 @@ pub(crate) fn owner(host: &Host, card: &ThreadCard) -> Option<BotProfile> {
     super::registry::bot_of_thread(host, &parent)
 }
 
-/// v1 `botToolsRefusal` (`channelBotTools.ts:16-22`): why a run of `card` may not start, when
-/// its bot's tools are narrower than all. The destination is where it would run (v1: the
-/// provider's name).
+/// Refuses a run only when `skills` are narrowed (not yet engine-enforced) or when a narrowed
+/// MCP/connector policy cannot be enforced by the host gateway (e.g. gateway broker closed).
 pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
     let bot = owner(host, card)?;
-    if !BotTools::narrowed(None, bot.tools.as_ref()) {
+    let skills_narrowed = bot
+        .tools
+        .as_ref()
+        .is_some_and(|t| !matches!(t.skills, BotToolAllowlist::All(_)));
+    let mcp_narrowed = bot
+        .tools
+        .as_ref()
+        .is_some_and(|t| !matches!(t.mcp_servers, BotToolAllowlist::All(_)))
+        || bot.connectors.is_some();
+    if !skills_narrowed && (!mcp_narrowed || host.inner.mcp.oauth().is_some()) {
         return None;
     }
     let id = card.engine.provider_instance_id.as_str();
@@ -82,10 +79,7 @@ pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
         .instance(id)
         .and_then(|i| i.display_name.clone())
         .unwrap_or_else(|| id.to_owned());
-    Some(format!(
-        "{}'s tool limits can't be applied on {destination}.",
-        bot.name
-    ))
+    Some(format!("{}'s tool limits can't be applied on {destination}.", bot.name))
 }
 
 /// The stop reason for work launched from `thread` when that thread's bot has narrowed tools

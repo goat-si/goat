@@ -383,6 +383,13 @@ async fn every_canonical_example_reaches_a_handler() {
                     );
                     assert!(recorded[before..].is_empty(), "{path}: {recorded:?}");
                 }
+                p if p.starts_with("connector.") => {
+                    assert_eq!(result["status"], "error", "{path}: {result}");
+                    assert_eq!(
+                        result["error"]["reason"], "connectors_unavailable",
+                        "{path}: {result}"
+                    );
+                }
                 _ => panic!("no dispatch expectation for {path}"),
             }
         }

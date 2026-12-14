@@ -145,7 +145,7 @@ pub fn open_oauth_bundle(
         return Err(corrupt());
     }
     for (name, rec) in &decoded.records {
-        if &rec.server != name {
+        if rec.storage_key() != *name {
             return Err(corrupt());
         }
     }
@@ -205,14 +205,14 @@ impl SealedMcpOAuthStore {
     /// Upsert one record atomically inside `mcp-oauth.sealed`.
     pub fn upsert(&self, master_key: &[u8], record: &McpOAuthRecord) -> Result<(), StoreError> {
         let mut map = self.load_all(master_key)?;
-        map.insert(record.server.clone(), record.clone());
+        map.insert(record.storage_key(), record.clone());
         self.save_all(master_key, &map)
     }
 
-    /// Remove one server's record from `mcp-oauth.sealed` (no-op if absent).
-    pub fn remove(&self, master_key: &[u8], server: &str) -> Result<bool, StoreError> {
+    /// Remove one storage key's record from `mcp-oauth.sealed` (no-op if absent).
+    pub fn remove(&self, master_key: &[u8], storage_key: &str) -> Result<bool, StoreError> {
         let mut map = self.load_all(master_key)?;
-        let existed = map.remove(server).is_some();
+        let existed = map.remove(storage_key).is_some();
         if existed {
             self.save_all(master_key, &map)?;
         }
@@ -229,6 +229,8 @@ mod tests {
     fn sample_record(server: &str) -> McpOAuthRecord {
         McpOAuthRecord {
             server: server.into(),
+            account_id: None,
+            account_label: None,
             server_url: "https://mcp.example.com/mcp".into(),
             resource: "https://mcp.example.com/mcp".into(),
             issuer: "https://auth.example.com".into(),
@@ -246,6 +248,7 @@ mod tests {
             expires_at_ms: Some(123456),
             updated_at_ms: 123450,
             needs_sign_in: false,
+            spent_refresh: false,
             last_error: None,
             allow_private_endpoints: false,
             allow_loopback_endpoints: false,

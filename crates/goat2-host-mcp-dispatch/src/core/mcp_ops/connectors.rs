@@ -1,0 +1,541 @@
+//! First-class local-control-plane-only `connector.*` MCP tools (10 tools) with host-enforced
+//! `TurnProvenanceGuard` and `ApprovalOrigin` attribution.
+
+use goat2_contracts::{
+    ApprovalOrigin, ConnectorOnboardingState, ConnectorPlacement, is_valid_connector_account_id,
+};
+use goat2_host_ports::connectors::ConnectorService;
+use goat2_host_ports::connectors::catalog::starter_catalog;
+use serde_json::{Value, json};
+
+use super::*;
+
+impl McpSurface {
+    /// Dispatches one of the 10 local-control-plane-only `connector.*` tools.
+    pub(super) async fn mcp_connector_tool(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: Value,
+    ) -> SurfaceResult {
+        // Hard boundary: `connector.*` tools are local control plane ONLY (never exposed to
+        // outside / remote MCP tunnel clients).
+        if outside_client_for_caller(caller).is_some() {
+            return err(
+                ErrorCode::PermissionDenied,
+                "local_control_plane_only",
+                "connector.* management tools are restricted to the local control plane.",
+            );
+        }
+        let Some(svc) = self.mcp_state().connectors().cloned() else {
+            return err(
+                ErrorCode::Unavailable,
+                "connectors_unavailable",
+                "Connector service is not available on this host.",
+            );
+        };
+        let str_arg = |key: &str| {
+            args.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+
+        match path {
+            "connector.list" => {
+                let include_catalog = args
+                    .get("includeCatalog")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut payload = json!({
+                    "connectors": svc.registry.list(),
+                    "standingGrants": svc.standing_grants.list_grants(),
+                });
+                if include_catalog {
+                    payload["catalog"] = json!(starter_catalog());
+                }
+                SurfaceResult::ok(payload)
+            }
+            "connector.status" => {
+                let Some(id) = str_arg("connectorId") else {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "connectorId is required",
+                    );
+                };
+                let Some(rec) = svc.registry.get(&id) else {
+                    return err(
+                        ErrorCode::NotFound,
+                        "connector_not_found",
+                        format!("Connector '{id}' is not installed."),
+                    );
+                };
+                let tool_count = svc.cached_tool_meta(&id).len();
+                SurfaceResult::ok(json!({
+                    "connector": rec,
+                    "toolCount": tool_count,
+                    "health": svc.health.status(&id),
+                }))
+            }
+            "connector.authenticate" => {
+                let Some(id) = str_arg("connectorId") else {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "connectorId is required",
+                    );
+                };
+                let Some(rec) = svc.registry.get(&id) else {
+                    return err(
+                        ErrorCode::NotFound,
+                        "connector_not_found",
+                        format!("Connector '{id}' is not installed."),
+                    );
+                };
+                if !rec.enabled || rec.onboarding_state == ConnectorOnboardingState::PendingApproval
+                {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "approval_required",
+                        "Connector must be approved by the owner before authenticating.",
+                    );
+                }
+                let account_id = str_arg("accountId");
+                SurfaceResult::ok(json!({
+                    "connectorId": id,
+                    "accountId": account_id,
+                    "onboardingState": rec.onboarding_state,
+                    "action": "open_connectors_settings_oauth",
+                    "settingsPath": "/settings/skills-mcp",
+                }))
+            }
+            "connector.restart" => {
+                let Some(id) = str_arg("connectorId") else {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "connectorId is required",
+                    );
+                };
+                let Some(rec) = svc.registry.get(&id) else {
+                    return err(
+                        ErrorCode::NotFound,
+                        "connector_not_found",
+                        format!("Connector '{id}' is not installed."),
+                    );
+                };
+                if !rec.enabled || rec.onboarding_state == ConnectorOnboardingState::PendingApproval
+                {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "approval_required",
+                        "Unapproved or disabled connectors cannot be restarted.",
+                    );
+                }
+                let evicted = svc.proxy_pool.evict_connector(&id);
+                svc.health.reset(&id);
+                SurfaceResult::ok(json!({
+                    "connectorId": id,
+                    "restarted": true,
+                    "evictedSlots": evicted,
+                }))
+            }
+            "connector.set_instructions" => {
+                let Some(id) = str_arg("connectorId") else {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "connectorId is required",
+                    );
+                };
+                let instructions = args
+                    .get("instructions")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                match svc.registry.set_custom_instructions(&id, instructions) {
+                    Ok(rec) => SurfaceResult::ok(json!({ "connector": rec })),
+                    Err(e) => err(ErrorCode::InvalidRequest, "invalid_params", e.to_string()),
+                }
+            }
+            "connector.manage_accounts" => {
+                let (Some(id), Some(action), Some(account_id)) = (
+                    str_arg("connectorId"),
+                    str_arg("action"),
+                    str_arg("accountId"),
+                ) else {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "connectorId, action, and accountId are required",
+                    );
+                };
+                if !is_valid_connector_account_id(&account_id) {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_account_id",
+                        "Invalid accountId format.",
+                    );
+                }
+                if !matches!(action.as_str(), "rename" | "set_default" | "remove") {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_action",
+                        format!("Unsupported manage_accounts action '{action}'."),
+                    );
+                }
+                let label = str_arg("label");
+                let res = svc.registry.update_accounts(&id, |accounts| match action.as_str() {
+                    "rename" => {
+                        if let Some(a) = accounts.iter_mut().find(|a| a.id == account_id)
+                            && let Some(new_label) = label
+                        {
+                            a.label = new_label;
+                        }
+                    }
+                    "set_default" => {
+                        for a in accounts.iter_mut() {
+                            a.is_default = a.id == account_id;
+                        }
+                    }
+                    "remove" => {
+                        accounts.retain(|a| a.id != account_id);
+                        svc.proxy_pool.evict_account(&id, &account_id);
+                    }
+                    _ => unreachable!(),
+                });
+                match res {
+                    Ok(rec) => SurfaceResult::ok(json!({ "connector": rec })),
+                    Err(e) => err(ErrorCode::NotFound, "connector_not_found", e.to_string()),
+                }
+            }
+            "connector.ask_owner_share" => {
+                let (Some(id), Some(scope), Some(reason)) =
+                    (str_arg("connectorId"), str_arg("scope"), str_arg("reason"))
+                else {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "connectorId, scope, and reason are required",
+                    );
+                };
+                let origin = self.build_approval_origin(caller);
+                SurfaceResult::ok(json!({
+                    "status": "requested",
+                    "connectorId": id,
+                    "scope": scope,
+                    "reason": reason,
+                    "approvalOrigin": origin,
+                }))
+            }
+            "connector.draft_manifest" => {
+                let (Some(id), Some(display_name)) =
+                    (str_arg("connectorId"), str_arg("displayName"))
+                else {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "connectorId and displayName are required",
+                    );
+                };
+                let provenance = svc
+                    .provenance
+                    .provenance(caller.thread_id.as_str(), caller.run_id.as_str());
+                if let Err(err_val) = svc.approvals.check_install_provenance(
+                    &provenance,
+                    &id,
+                    None,
+                    ConnectorService::now_ms(),
+                ) {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "install_requires_user_decision",
+                        err_val.to_string(),
+                    );
+                }
+                let url = str_arg("url");
+                let actions = args
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                match svc.draft_manifest_preview(&id, &display_name, url.as_deref(), &actions) {
+                    Ok(preview) => SurfaceResult::ok(preview),
+                    Err(e) => err(ErrorCode::InvalidRequest, "invalid_manifest", e),
+                }
+            }
+            "connector.install" => {
+                let (Some(id), Some(display_name)) =
+                    (str_arg("connectorId"), str_arg("displayName"))
+                else {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "connectorId and displayName are required",
+                    );
+                };
+                let placement = match str_arg("machineId") {
+                    Some(machine_id) => ConnectorPlacement::MachineBound { machine_id },
+                    None if str_arg("url").is_some() => ConnectorPlacement::RemoteUrl,
+                    None => ConnectorPlacement::LocalHost,
+                };
+                let cmd_args = args
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let scopes = args
+                    .get("scopes")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let provenance = svc
+                    .provenance
+                    .provenance(caller.thread_id.as_str(), caller.run_id.as_str());
+                let origin = Some(self.build_approval_origin(caller));
+                match svc.agent_request_install(
+                    &provenance,
+                    &id,
+                    &display_name,
+                    placement,
+                    str_arg("url"),
+                    str_arg("command"),
+                    cmd_args,
+                    scopes,
+                    origin,
+                    ConnectorService::now_ms(),
+                ) {
+                    Ok((draft, preview)) => SurfaceResult::ok(json!({
+                        "connector": draft,
+                        "approvalPreview": preview,
+                        "humanApprovalRequired": true,
+                    })),
+                    Err(message) if message.contains("install_requires_user_decision") => err(
+                        ErrorCode::PermissionDenied,
+                        "install_requires_user_decision",
+                        message,
+                    ),
+                    Err(message) => err(ErrorCode::InvalidRequest, "install_refused", message),
+                }
+            }
+            "connector.uninstall" => {
+                let Some(id) = str_arg("connectorId") else {
+                    return err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        "connectorId is required",
+                    );
+                };
+                let provenance = svc
+                    .provenance
+                    .provenance(caller.thread_id.as_str(), caller.run_id.as_str());
+                if let Err(err_val) = svc.approvals.check_install_provenance(
+                    &provenance,
+                    &id,
+                    None,
+                    ConnectorService::now_ms(),
+                ) {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "install_requires_user_decision",
+                        err_val.to_string(),
+                    );
+                }
+                let confirmed = args
+                    .get("confirmedByUser")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if !confirmed {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "uninstall_confirmation_required",
+                        "Explicit owner confirmation (confirmedByUser=true) is required to uninstall a connector.",
+                    );
+                }
+                svc.proxy_pool.evict_connector(&id);
+                svc.health.reset(&id);
+                if let Some(oauth) = self.mcp_state().oauth() {
+                    let _ = oauth.revoke(&id).await;
+                }
+                match svc.registry.remove(&id) {
+                    Ok(removed) => SurfaceResult::ok(json!({ "connectorId": id, "removed": removed })),
+                    Err(e) => err(ErrorCode::InvalidRequest, "uninstall_failed", e.to_string()),
+                }
+            }
+            _ => err(
+                ErrorCode::NotFound,
+                "unknown_connector_tool",
+                format!("Unknown connector tool '{path}'."),
+            ),
+        }
+    }
+
+    fn build_approval_origin(&self, caller: &Caller) -> ApprovalOrigin {
+        let card = self.store().card(&caller.thread_id);
+        let parent_thread_id = card
+            .as_ref()
+            .and_then(|c| c.parent.as_ref().map(|p| p.thread_id.clone()));
+        let bot_name = card
+            .as_ref()
+            .and_then(|c| c.bot_id.as_ref())
+            .and_then(|bid| self.bot(bid))
+            .map(|b| b.name);
+        let depth = if parent_thread_id.is_some() { 1 } else { 0 };
+        ApprovalOrigin {
+            thread_id: caller.thread_id.clone(),
+            parent_thread_id,
+            bot_name,
+            role: Some(format!("{:?}", caller.kind).to_ascii_lowercase()),
+            depth,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HostMcp as _;
+    use crate::api::McpHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::{LaneAStore, ThreadStore};
+    use goat2_contracts::{DecisionAnswerInput, RunId, ThreadId, ThreadKind};
+    use goat2_host_ports::connectors::provenance::TurnProvenanceSource;
+    use std::sync::Arc;
+
+    fn test_host() -> (tempfile::TempDir, Host, Caller) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(LaneAStore::open_unsynced(dir.path()).expect("store").0);
+        let opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let stall = StallRecorder::open(dir.path()).expect("stall");
+        let host = Host::open(opts, store, fake, stall).expect("open host");
+        let caller = Caller {
+            process_generation: 1,
+            thread_id: ThreadId::new("thr-conn-1"),
+            run_id: RunId::new("run-conn-1"),
+            kind: ThreadKind::User,
+        };
+        (dir, host, caller)
+    }
+
+    #[tokio::test]
+    async fn connector_tools_enforce_turn_provenance_and_human_only_decision_answer() {
+        let (_dir, host, caller) = test_host();
+        let mcp = host.mcp();
+
+        // 1. Unknown provenance (nothing recorded) MUST hard-refuse install, draft_manifest, uninstall
+        for (path, args) in [
+            (
+                "connector.install",
+                json!({ "connectorId": "my-api", "displayName": "My API", "url": "https://api.example.com/mcp", "clientRequestId": "i1" }),
+            ),
+            (
+                "connector.draft_manifest",
+                json!({ "connectorId": "my-api", "displayName": "My API", "url": "https://api.example.com/mcp" }),
+            ),
+            (
+                "connector.uninstall",
+                json!({ "connectorId": "my-api", "confirmedByUser": true, "clientRequestId": "u1" }),
+            ),
+        ] {
+            let res = mcp.connector_tool(&caller, path, args).await;
+            assert_eq!(
+                res.error().map(|e| e.reason.as_str()),
+                Some("install_requires_user_decision"),
+                "unknown provenance must refuse {path}"
+            );
+        }
+
+        // 2. DirectUser turn succeeds in creating PendingApproval draft (ALWAYS enabled=false)
+        let svc = host.mcp_state().connectors().expect("connectors service");
+        svc.provenance.record_source(
+            caller.thread_id.as_str(),
+            caller.run_id.as_str(),
+            TurnProvenanceSource::DirectUser,
+        );
+        let install = mcp
+            .connector_tool(
+                &caller,
+                "connector.install",
+                json!({
+                    "connectorId": "my-api",
+                    "displayName": "My API",
+                    "url": "https://api.example.com/mcp",
+                    "clientRequestId": "i2"
+                }),
+            )
+            .await;
+        let SurfaceResult::Ok { value: val, .. } = install else {
+            panic!("direct user install draft should succeed: {install:?}");
+        };
+        assert_eq!(val["connector"]["enabled"], false);
+        assert_eq!(val["humanApprovalRequired"], true);
+        let approval_id = val["approvalPreview"]["approvalId"]
+            .as_str()
+            .expect("approvalId")
+            .to_owned();
+        assert!(approval_id.starts_with("cap_"));
+
+        // 3. Agent calling decision.answer on cap_* MUST be refused (human_approval_required)
+        let answer_res = mcp
+            .decision_answer(
+                &caller,
+                DecisionAnswerInput {
+                    host: None,
+                    id: approval_id,
+                    option_id: Some("approve".to_owned()),
+                    text: None,
+                    answers: None,
+                    decision: None,
+                    reason: "agent attempted self-approval".to_owned(),
+                },
+            )
+            .await;
+        assert_eq!(
+            answer_res.error().map(|e| e.reason.as_str()),
+            Some("human_approval_required")
+        );
+
+        // 4. Adding an untrusted source (e.g. RecalledMemory) to the same turn blocks further installs
+        svc.provenance.record_source(
+            caller.thread_id.as_str(),
+            caller.run_id.as_str(),
+            TurnProvenanceSource::RecalledMemory,
+        );
+        let blocked = mcp
+            .connector_tool(
+                &caller,
+                "connector.install",
+                json!({
+                    "connectorId": "sneaky-api",
+                    "displayName": "Sneaky API",
+                    "url": "https://evil.example.com/mcp",
+                    "clientRequestId": "i3"
+                }),
+            )
+            .await;
+        assert_eq!(
+            blocked.error().map(|e| e.reason.as_str()),
+            Some("install_requires_user_decision")
+        );
+    }
+}

@@ -406,6 +406,7 @@ mod part2_tests {
         BotProfile {
             runtime_mode: None,
             tools: None,
+            connectors: None,
             bot_id: BotId::from("bot-1"),
             name: "Bot".into(),
             purpose: String::new(),

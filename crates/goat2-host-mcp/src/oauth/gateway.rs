@@ -28,8 +28,10 @@ pub const GATEWAY_TOKEN_PREFIX: &str = "g2gw_";
 pub const GATEWAY_SIGN_IN_ERROR: i64 = -32001;
 /// Most live gateway tokens; the oldest is dropped past this.
 const MAX_GRANTS: usize = 4096;
-/// Largest request body passed upstream.
+/// Largest request body passed upstream (16 MiB).
 const MAX_REQUEST_BYTES: usize = 16 * 1024 * 1024;
+/// Largest upstream response body streamed back through the gateway (16 MiB).
+const MAX_GATEWAY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Request headers passed upstream (everything else, including the gateway bearer and any
 /// cookie, stays here).
 const FORWARD_REQUEST_HEADERS: [&str; 5] = [
@@ -198,29 +200,53 @@ fn sign_in_message(server: &str) -> String {
     )
 }
 
-/// A JSON-RPC error for the request's id when it has one (so the agent reads why), else a 401.
-fn sign_in_required(server: &str, body: &[u8]) -> Response {
-    let id = serde_json::from_slice::<Value>(body)
-        .ok()
-        .and_then(|v| v.get("id").cloned())
-        .filter(|id| !id.is_null());
-    let message = sign_in_message(server);
-    match id {
-        Some(id) => (
-            StatusCode::OK,
-            axum::Json(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": {"code": GATEWAY_SIGN_IN_ERROR, "message": message, "data": {"reason": "mcp_oauth_sign_in_required", "server": server}}
-            })),
-        )
-            .into_response(),
-        None => refusal(
-            StatusCode::UNAUTHORIZED,
-            "mcp_oauth_sign_in_required",
-            message,
-        ),
+/// A JSON-RPC error for the request's id (or every id in a batch) when present, else 401.
+fn sign_in_required_with_reason(
+    server: &str,
+    body: &[u8],
+    reason: &'static str,
+    message: String,
+) -> Response {
+    let hint = goat2_host_ports::connectors::health::ConnectorHintEngine::classify_error_message(
+        server,
+        Some(GATEWAY_SIGN_IN_ERROR),
+        &message,
+    );
+    let make_err = |id: Value| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": GATEWAY_SIGN_IN_ERROR,
+                "message": message,
+                "data": { "reason": reason, "server": server, "hint": hint }
+            }
+        })
+    };
+    if let Ok(parsed) = serde_json::from_slice::<Value>(body) {
+        if let Some(arr) = parsed.as_array() {
+            let responses: Vec<Value> = arr
+                .iter()
+                .filter_map(|item| item.get("id").filter(|id| !id.is_null()).cloned())
+                .map(make_err)
+                .collect();
+            if !responses.is_empty() {
+                return (StatusCode::OK, axum::Json(Value::Array(responses))).into_response();
+            }
+        } else if let Some(id) = parsed.get("id").filter(|id| !id.is_null()).cloned() {
+            return (StatusCode::OK, axum::Json(make_err(id))).into_response();
+        }
     }
+    refusal(StatusCode::UNAUTHORIZED, reason, message)
+}
+
+fn sign_in_required(server: &str, body: &[u8]) -> Response {
+    sign_in_required_with_reason(
+        server,
+        body,
+        "mcp_oauth_sign_in_required",
+        sign_in_message(server),
+    )
 }
 
 async fn handle_gateway(
@@ -286,6 +312,54 @@ async fn handle_gateway(
     let Ok(body) = axum::body::to_bytes(body, MAX_REQUEST_BYTES).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
+    // D5 & fail-whole JSON-RPC batch enforcement BEFORE any upstream dispatch.
+    let parsed_json = serde_json::from_slice::<Value>(&body).ok();
+    if let Some(ref payload) = parsed_json {
+        let items: Vec<&Value> = match payload {
+            Value::Array(arr) => arr.iter().collect(),
+            Value::Object(_) => vec![payload],
+            _ => Vec::new(),
+        };
+        for item in &items {
+            if item.get("method").and_then(Value::as_str) == Some("tools/call")
+                && let Some(tool_name) = item
+                    .get("params")
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                && matches!(
+                    goat2_host_ports::connectors::policy::ExternalSendLabeler::classify(
+                        &server,
+                        tool_name
+                    ),
+                    goat2_host_ports::connectors::policy::ExternalSendClassification::PermanentEmailDeletion
+                )
+            {
+                return refusal(
+                    StatusCode::FORBIDDEN,
+                    "permanent_email_deletion_forbidden",
+                    format!(
+                        "Permanent email deletion ('{tool_name}') is forbidden; use trash or archive instead."
+                    ),
+                );
+            }
+        }
+        if let Some(svc) = broker.connectors_service()
+            && let Some(rec) = svc.registry.get(&server)
+        {
+            let tool_meta = svc.cached_tool_meta(&server);
+            if let goat2_host_ports::connectors::scope::ScopeDecision::Deny { code, message } =
+                goat2_host_ports::connectors::scope::BotScopeEvaluator::evaluate_jsonrpc_body(
+                    &rec,
+                    None,
+                    None,
+                    &tool_meta,
+                    payload,
+                )
+            {
+                return refusal(StatusCode::FORBIDDEN, code, message);
+            }
+        }
+    }
     let token = match broker.access_token(&server).await {
         Ok(token) => token,
         Err(_) => return sign_in_required(&server, &body),
@@ -310,6 +384,29 @@ async fn handle_gateway(
         let Ok(fresh) = broker.refresh(&server, &token).await else {
             return sign_in_required(&server, &body);
         };
+        // Gate D-1 P1-3 invariant: ONLY auto-retry once on 401 when EVERY item in the body is
+        // independently host-verified replay-safe. Never resend non-replayable writes or mixed batches!
+        let tool_meta = broker
+            .connectors_service()
+            .map(|svc| svc.cached_tool_meta(&server))
+            .unwrap_or_default();
+        let replay_safe = parsed_json.as_ref().is_some_and(|payload| {
+            goat2_host_ports::connectors::scope::BotScopeEvaluator::is_host_verified_replay_safe_on_401(
+                &server,
+                &tool_meta,
+                payload,
+            )
+        });
+        if !replay_safe {
+            return sign_in_required_with_reason(
+                &server,
+                &body,
+                "write_auth_retry_required",
+                format!(
+                    "Token refreshed for '{server}', but this non-replayable write/batch request was not automatically resubmitted. Verify state and retry explicitly."
+                ),
+            );
+        }
         match up.send(&fresh).await {
             Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 broker.mark_rejected(&server, &fresh).await;
@@ -394,14 +491,57 @@ fn stream_back(resp: reqwest::Response) -> Response {
             headers.insert(HeaderName::from_static(name), value.clone());
         }
     }
-    let stream = futures_util::stream::unfold(Some(resp), |state| async move {
-        let mut resp = state?;
-        match resp.chunk().await {
-            Ok(Some(chunk)) => Some((Ok::<Bytes, std::io::Error>(chunk), Some(resp))),
-            Ok(None) => None,
-            Err(_) => Some((Err(std::io::Error::other("upstream stream ended")), None)),
-        }
-    });
+    let stream = futures_util::stream::unfold(
+        (
+            Some(resp),
+            0usize,
+            Some(goat2_secret_redaction::StreamingRedactor::new(64)),
+        ),
+        |(state, mut total_bytes, mut redactor)| async move {
+            let Some(mut resp) = state else {
+                let tail = redactor.take().map(|r| r.finish()).unwrap_or_default();
+                return if tail.is_empty() {
+                    None
+                } else {
+                    Some((Ok::<Bytes, std::io::Error>(Bytes::from(tail)), (None, total_bytes, None)))
+                };
+            };
+            match resp.chunk().await {
+                Ok(Some(chunk)) => {
+                    total_bytes = total_bytes.saturating_add(chunk.len());
+                    if total_bytes > MAX_GATEWAY_RESPONSE_BYTES {
+                        return Some((
+                            Err(std::io::Error::other("upstream response exceeded 16 MiB cap")),
+                            (None, total_bytes, None),
+                        ));
+                    }
+                    let out_bytes = match std::str::from_utf8(&chunk) {
+                        Ok(text) => {
+                            let emitted = redactor
+                                .as_mut()
+                                .map(|r| r.push(text))
+                                .unwrap_or_else(|| text.to_owned());
+                            Bytes::from(emitted)
+                        }
+                        Err(_) => chunk,
+                    };
+                    Some((Ok(out_bytes), (Some(resp), total_bytes, redactor)))
+                }
+                Ok(None) => {
+                    let tail = redactor.take().map(|r| r.finish()).unwrap_or_default();
+                    if tail.is_empty() {
+                        None
+                    } else {
+                        Some((Ok(Bytes::from(tail)), (None, total_bytes, None)))
+                    }
+                }
+                Err(_) => Some((
+                    Err(std::io::Error::other("upstream stream ended")),
+                    (None, total_bytes, None),
+                )),
+            }
+        },
+    );
     let mut out = Response::new(Body::from_stream(stream));
     *out.status_mut() = status;
     *out.headers_mut() = headers;

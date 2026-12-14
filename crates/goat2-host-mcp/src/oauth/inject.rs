@@ -80,16 +80,18 @@ impl McpOAuthBroker {
             .await;
         let mut guards = Vec::new();
         bundle.servers.retain_mut(|server| {
+            // Universal host scope enforcement: any server excluded by BotTools or BotConnectorBindings
+            // is omitted from the session mount regardless of transport.
+            if !self.scope_allows(session.thread_id, &server.name) {
+                tracing::debug!(server = %server.name, "external MCP server outside this thread's scope");
+                return false;
+            }
             if !gateway.contains(&server.name) {
                 return true;
             }
             let ExternalMcpTransport::Http { url, headers } = &server.transport else {
                 return true;
             };
-            if !self.scope_allows(session.thread_id, &server.name) {
-                tracing::debug!(server = %server.name, "MCP OAuth server outside this thread's scope");
-                return false;
-            }
             let Some(gateway_url) = gateway_url(session.mcp_url, &server.name) else {
                 tracing::warn!(server = %server.name, "no host MCP endpoint for the OAuth gateway; leaving the server out");
                 return false;

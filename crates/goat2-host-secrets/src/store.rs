@@ -39,6 +39,8 @@ pub enum StoreError {
     Remove(#[source] io::Error),
     #[error("Failed to secure the secrets directory.")]
     Secure(#[source] io::Error),
+    #[error("Encrypted secret store is locked (keychain master key mismatch or sealed file tamper).")]
+    Locked(String),
 }
 
 impl StoreError {
@@ -55,6 +57,7 @@ impl StoreError {
             Self::Persist(_) => "persist",
             Self::Remove(_) => "remove",
             Self::Secure(_) => "secure",
+            Self::Locked(_) => "locked",
         }
     }
 }

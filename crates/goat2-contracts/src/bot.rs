@@ -384,6 +384,11 @@ pub struct BotProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tools: Option<BotTools>,
+    /// Per-connector access, account and tool bindings (`Off | ReadOnly | ReadWrite`). Absent
+    /// inherits the default owner policy (D5 external-send and email guards still enforced).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub connectors: Option<crate::connector::BotConnectorBindings>,
     /// Pre-approved backup models (PRD v3 B1), tried in order when the bot's own model cannot
     /// run, on a host with the bot model policy on ([crate::BOT_MODEL_POLICY_CAPABILITY]). Empty
     /// (the default) = the bot never switches model by itself. An entry on another provider
@@ -724,6 +729,7 @@ mod tests {
             capabilities: None,
             trust_origin: Default::default(),
             tools: None,
+            connectors: None,
             approved_fallbacks: Vec::new(),
             final_confirm: true,
             chat_tabs: Vec::new(),

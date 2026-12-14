@@ -20,6 +20,7 @@ pub mod grants;
 pub mod mcp;
 pub mod mcp_oauth;
 pub mod phone_policy;
+pub use goat2_host_connectors as connectors;
 pub use goat2_host_kit::process_bg;
 pub mod push;
 pub mod remote_phone;

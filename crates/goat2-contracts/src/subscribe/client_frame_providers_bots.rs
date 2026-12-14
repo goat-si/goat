@@ -374,6 +374,11 @@ macro_rules! client_frame_providers_bots {
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]
                 tools: Option<crate::bot::BotTools>,
+                /// Replaces `BotProfile.connectors` when present; absent leaves it unchanged.
+                /// Narrowing ends active runs (`stoppedBy: "tools_changed"`) and bumps policy_version.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                connectors: Option<crate::connector::BotConnectorBindings>,
                 /// Replaces `BotProfile.approvedFallbacks` (an empty list clears it); absent keeps it.
                 /// Checked against the bot's model after this change ([crate::validate_approved_fallbacks]):
                 /// `invalid_request` names the entry that fails.

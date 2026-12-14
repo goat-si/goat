@@ -391,6 +391,17 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "genui_intent" => roundtrip::<GenUiIntent>(value),
         "codex_hooks_request" => roundtrip::<CodexHooksRequest>(value),
         "codex_hooks_result" => roundtrip::<CodexHooksResult>(value),
+        "connector_manifest_record" => roundtrip::<ConnectorManifestRecord>(value),
+        "bot_connector_bindings" => roundtrip::<BotConnectorBindings>(value),
+        "standing_grant_record" => roundtrip::<StandingGrantRecord>(value),
+        "starter_catalog_entry" => roundtrip::<StarterCatalogEntry>(value),
+        "connector_failure_hint" => roundtrip::<ConnectorFailureHint>(value),
+        "connector_approval_preview" => roundtrip::<ConnectorApprovalPreview>(value),
+        "connectors_snapshot" => roundtrip::<ConnectorsSnapshot>(value),
+        "connector_approval_decision_request" => {
+            roundtrip::<ConnectorApprovalDecisionRequest>(value)
+        }
+        "approval_origin" => roundtrip::<ApprovalOrigin>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -751,6 +762,15 @@ fn schema(root: &str) -> Value {
         "genui_intent" => s!(GenUiIntent),
         "codex_hooks_request" => s!(CodexHooksRequest),
         "codex_hooks_result" => s!(CodexHooksResult),
+        "connector_manifest_record" => s!(ConnectorManifestRecord),
+        "bot_connector_bindings" => s!(BotConnectorBindings),
+        "standing_grant_record" => s!(StandingGrantRecord),
+        "starter_catalog_entry" => s!(StarterCatalogEntry),
+        "connector_failure_hint" => s!(ConnectorFailureHint),
+        "connector_approval_preview" => s!(ConnectorApprovalPreview),
+        "connectors_snapshot" => s!(ConnectorsSnapshot),
+        "connector_approval_decision_request" => s!(ConnectorApprovalDecisionRequest),
+        "approval_origin" => s!(ApprovalOrigin),
         _ => panic!("unknown root {root}"),
     }
 }
