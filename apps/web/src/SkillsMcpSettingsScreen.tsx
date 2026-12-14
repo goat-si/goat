@@ -52,6 +52,7 @@ import { Textarea } from "./components/ui/textarea";
 import { randomUUID } from "./lib/utils";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { McpOAuthRow } from "./McpOAuthRow";
+import { ConnectorsHubSection } from "./settings/connectors/ConnectorsHubSection.tsx";
 import { useHostSkillsMcpSettings, type HostSkillsMcpState } from "./skillsMcpHost";
 import {
   AGENT_TOOL_LISTING_LABEL_KEYS,
@@ -111,6 +112,11 @@ export function SkillsMcpSettingsScreen() {
   return (
     <FallbackToastProviders>
       <SettingsPageContainer>
+        <ConnectorsHubSection
+          remoteMachineId={host.remoteTarget?.nodeId ?? null}
+          targetLabel={host.targetLabel}
+          isLive={host.status === "live"}
+        />
         <AgentToolsSection host={host} />
         <McpServersSection host={host} />
         <GlobalSkillsSection host={host} />

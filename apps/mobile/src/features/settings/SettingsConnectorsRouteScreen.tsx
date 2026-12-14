@@ -1,0 +1,492 @@
+// Settings › Connectors on Mobile (iOS & Android, Priority UX).
+// Uses Uniwind semantic tokens only (zero raw color classes, 44pt touch targets, safeGT i18n,
+// React Compiler clean). Communicates single-hop with the paired host's owner-phone router.
+import { useState } from "react";
+import { Pressable, TextInput, View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
+import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { useSafeGT } from "../../i18n/safeGT";
+import { useEnvironments } from "../../state/environments";
+import { SettingsScreen } from "./components/SettingsScreen";
+import {
+  useMobileConnectors,
+  type MobileConnectorAccessLevel,
+  type MobileConnectorApprovalPreview,
+  type MobileConnectorManifestRecord,
+  type MobileConnectorsController,
+} from "./useMobileConnectors";
+
+function ActionButton(props: {
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly primary?: boolean;
+  readonly disabled?: boolean;
+  readonly testID?: string;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      accessibilityState={{ disabled: props.disabled === true }}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      testID={props.testID}
+      className={
+        props.primary
+          ? "min-h-11 min-w-11 items-center justify-center rounded-full bg-foreground px-4 py-2 active:opacity-80 disabled:opacity-50"
+          : "min-h-11 min-w-11 items-center justify-center rounded-full border border-border bg-card px-4 py-2 active:opacity-75 disabled:opacity-50"
+      }
+    >
+      <Text
+        className={
+          props.primary
+            ? "text-sm font-medium text-screen"
+            : "text-sm font-medium text-foreground"
+        }
+      >
+        {props.label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function StatusPill(props: { readonly label: string; readonly testID?: string }) {
+  return (
+    <View
+      testID={props.testID}
+      className="rounded-full border border-border bg-screen px-2.5 py-0.5"
+    >
+      <Text className="text-xs font-medium text-foreground-muted">{props.label}</Text>
+    </View>
+  );
+}
+
+function ApprovalCard(props: {
+  readonly preview: MobileConnectorApprovalPreview;
+  readonly busy: boolean;
+  readonly onDecide: (approvalId: string, approvalHash: string, approve: boolean) => void;
+}) {
+  const gt = useSafeGT();
+  const { preview, busy, onDecide } = props;
+  if (preview.kind === "draft_to_send") {
+    return (
+      <View
+        testID={`mobile-connector-approval-${preview.approvalId}`}
+        className="gap-2.5 rounded-2xl border border-border bg-card p-4"
+      >
+        <View className="flex-row flex-wrap items-center justify-between gap-2">
+          <Text className="text-base font-semibold text-foreground">
+            {gt("Email Draft-to-Send approval")}
+          </Text>
+          <StatusPill label={gt("Enforced even at Full Access")} />
+        </View>
+        <Text className="text-xs text-foreground-muted">
+          {gt("From")}: {preview.fromLabel}
+        </Text>
+        <Text className="text-xs text-foreground">
+          {gt("To")}: {preview.to.join(", ")}
+        </Text>
+        {preview.cc.length > 0 ? (
+          <Text className="text-xs text-foreground">
+            {gt("Cc")}: {preview.cc.join(", ")}
+          </Text>
+        ) : null}
+        {preview.bcc.length > 0 ? (
+          <Text testID="mobile-draft-send-bcc" className="text-xs font-medium text-foreground">
+            {gt("Bcc")}: {preview.bcc.join(", ")}
+          </Text>
+        ) : null}
+        <Text className="text-sm font-medium text-foreground">{preview.subject}</Text>
+        <Text className="rounded-xl border border-border bg-screen p-3 text-xs text-foreground">
+          {preview.bodyPreview}
+        </Text>
+        <View className="flex-row justify-end gap-2 pt-1">
+          <ActionButton
+            label={gt("Deny")}
+            disabled={busy}
+            onPress={() => onDecide(preview.approvalId, preview.approvalHash, false)}
+          />
+          <ActionButton
+            primary
+            label={gt("Approve & send")}
+            disabled={busy}
+            testID={`mobile-connector-approve-${preview.approvalId}`}
+            onPress={() => onDecide(preview.approvalId, preview.approvalHash, true)}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View
+      testID={`mobile-connector-approval-${preview.approvalId}`}
+      className="gap-2.5 rounded-2xl border border-border bg-card p-4"
+    >
+      <View className="flex-row flex-wrap items-center justify-between gap-2">
+        <Text className="text-base font-semibold text-foreground">
+          {gt("Approve install: {name}", { name: preview.displayName })}
+        </Text>
+        <StatusPill label={gt("Human approval required")} />
+      </View>
+      {preview.serverUrl ? (
+        <Text className="text-xs text-foreground-muted">{preview.serverUrl}</Text>
+      ) : null}
+      <Text className="text-xs text-foreground-muted">
+        {gt("Domains")}: {preview.allowedDomains.join(", ") || gt("None")}
+      </Text>
+      <View className="flex-row justify-end gap-2 pt-1">
+        <ActionButton
+          label={gt("Deny")}
+          disabled={busy}
+          onPress={() => onDecide(preview.approvalId, preview.approvalHash, false)}
+        />
+        <ActionButton
+          primary
+          label={gt("Approve & install")}
+          disabled={busy}
+          testID={`mobile-connector-approve-${preview.approvalId}`}
+          onPress={() => onDecide(preview.approvalId, preview.approvalHash, true)}
+        />
+      </View>
+    </View>
+  );
+}
+
+function ConnectorItemCard(props: {
+  readonly connector: MobileConnectorManifestRecord;
+  readonly controller: MobileConnectorsController;
+}) {
+  const gt = useSafeGT();
+  const { connector, controller } = props;
+  const [vaultExpanded, setVaultExpanded] = useState(false);
+  const [slotName, setSlotName] = useState("oauth_client_id");
+  const [secretValue, setSecretValue] = useState("");
+  const [secretSaved, setSecretSaved] = useState(false);
+  const [scopePreview, setScopePreview] = useState<MobileConnectorAccessLevel>("read_only");
+  const busy = controller.busyKey !== null;
+  const isPending = connector.onboardingState === "pending_approval";
+  const oauthSupported = connector.spec.tierKind === "mcp" && connector.spec.oauth_supported === true;
+
+  const statusText =
+    connector.onboardingState === "pending_approval"
+      ? gt("Pending approval")
+      : connector.onboardingState === "needs_auth" || connector.health === "needs_auth"
+        ? gt("Needs sign-in")
+        : connector.onboardingState === "needs_reconsent"
+          ? gt("Needs re-consent")
+          : connector.onboardingState === "connected"
+            ? gt("Connected")
+            : connector.enabled
+              ? gt("Active")
+              : gt("Disabled");
+
+  return (
+    <View
+      testID={`mobile-connector-card-${connector.id}`}
+      className="gap-3 rounded-2xl border border-border bg-card p-4"
+    >
+      <View className="flex-row flex-wrap items-center justify-between gap-2">
+        <View className="flex-1 gap-1">
+          <Text className="text-base font-semibold text-foreground">{connector.displayName}</Text>
+          {connector.healthDetail ? (
+            <Text className="text-xs text-foreground-muted">{connector.healthDetail}</Text>
+          ) : null}
+        </View>
+        <StatusPill label={statusText} testID={`mobile-connector-status-${connector.id}`} />
+      </View>
+
+      <View className="flex-row flex-wrap gap-2">
+        {oauthSupported ? (
+          <ActionButton
+            primary={connector.onboardingState === "needs_auth"}
+            label={
+              connector.onboardingState === "connected" ? gt("Re-authenticate") : gt("Sign in")
+            }
+            disabled={busy || isPending}
+            testID={`mobile-connector-oauth-${connector.id}`}
+            onPress={() => void controller.startOAuthLogin(connector.id)}
+          />
+        ) : null}
+        <ActionButton
+          label={connector.enabled ? gt("Disable") : gt("Enable")}
+          disabled={busy || isPending}
+          testID={`mobile-connector-toggle-${connector.id}`}
+          onPress={() => void controller.toggleConnector(connector.id, !connector.enabled)}
+        />
+        <ActionButton
+          label={vaultExpanded ? gt("Hide secret") : gt("Set secret")}
+          disabled={busy}
+          onPress={() => setVaultExpanded((v) => !v)}
+        />
+      </View>
+
+      <View className="flex-row items-center gap-1.5">
+        <Text className="text-xs text-foreground-muted">{gt("Bot default")}:</Text>
+        {(["off", "read_only", "read_write"] as const).map((level) => {
+          const active = scopePreview === level;
+          const label =
+            level === "off" ? gt("Off") : level === "read_only" ? gt("Read") : gt("Read & Write");
+          return (
+            <Pressable
+              key={level}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: active }}
+              onPress={() => setScopePreview(level)}
+              className={
+                active
+                  ? "min-h-9 items-center justify-center rounded-full bg-foreground px-3 py-1"
+                  : "min-h-9 items-center justify-center rounded-full border border-border bg-screen px-3 py-1"
+              }
+            >
+              <Text
+                className={
+                  active ? "text-xs font-medium text-screen" : "text-xs font-medium text-foreground"
+                }
+              >
+                {label}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {vaultExpanded ? (
+        <View className="gap-2 rounded-xl border border-border bg-screen p-3">
+          <Text className="text-xs font-medium text-foreground">
+            {gt("Write-only vault secret (never shown again)")}
+          </Text>
+          <TextInput
+            value={slotName}
+            onChangeText={setSlotName}
+            autoCapitalize="none"
+            placeholder={gt("Secret slot name")}
+            className="min-h-11 rounded-xl border border-border bg-card px-3 text-sm text-foreground"
+          />
+          <TextInput
+            value={secretValue}
+            onChangeText={(val) => {
+              setSecretValue(val);
+              setSecretSaved(false);
+            }}
+            secureTextEntry
+            autoCapitalize="none"
+            placeholder={gt("Enter secret value")}
+            testID={`mobile-connector-secret-input-${connector.id}`}
+            className="min-h-11 rounded-xl border border-border bg-card px-3 text-sm text-foreground"
+          />
+          <View className="flex-row items-center justify-between gap-2">
+            {secretSaved ? (
+              <Text className="text-xs text-foreground-muted">{gt("Stored securely.")}</Text>
+            ) : (
+              <View />
+            )}
+            <ActionButton
+              primary
+              label={gt("Save secret")}
+              disabled={busy || secretValue.trim().length === 0}
+              onPress={() => {
+                void controller
+                  .saveVaultSecret(connector.id, slotName.trim(), secretValue.trim())
+                  .then((ok) => {
+                    if (ok) {
+                      setSecretValue("");
+                      setSecretSaved(true);
+                    }
+                  });
+              }}
+            />
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function MobileConnectorsBody(props: { readonly controller: MobileConnectorsController }) {
+  const gt = useSafeGT();
+  const { controller } = props;
+  const { state, busyKey, actionError, refresh } = controller;
+  const [pasteState, setPasteState] = useState("");
+  const [pasteCode, setPasteCode] = useState("");
+  const [showPasteFallback, setShowPasteFallback] = useState(false);
+
+  if (state.kind === "no_computer") {
+    return (
+      <Text testID="connectors-notice-no_computer" className="text-sm text-foreground-muted">
+        {gt(
+          "Pair a computer to manage personal connectors, OAuth sign-in, and standing grants.",
+        )}
+      </Text>
+    );
+  }
+  if (state.kind === "loading") {
+    return (
+      <Text testID="connectors-loading" className="text-sm text-foreground-muted">
+        {gt("Loading connectors...")}
+      </Text>
+    );
+  }
+  if (state.kind === "error") {
+    return (
+      <View className="gap-3">
+        <Text testID="connectors-notice-error" className="text-sm text-foreground-muted">
+          {state.message}
+        </Text>
+        <View className="flex-row">
+          <ActionButton label={gt("Try again")} testID="connectors-retry" onPress={refresh} />
+        </View>
+      </View>
+    );
+  }
+
+  const { snapshot } = state;
+
+  return (
+    <View className="gap-4">
+      {actionError ? (
+        <View className="rounded-xl border border-border bg-card p-3">
+          <Text testID="connectors-action-error" className="text-xs text-foreground">
+            {actionError}
+          </Text>
+        </View>
+      ) : null}
+
+      {snapshot.pendingApprovals.length > 0 ? (
+        <View className="gap-2.5" testID="mobile-connectors-approvals">
+          <Text className="text-xs font-semibold uppercase tracking-wide text-foreground-muted">
+            {gt("Pending owner approvals")}
+          </Text>
+          {snapshot.pendingApprovals.map((preview) => (
+            <ApprovalCard
+              key={preview.approvalId}
+              preview={preview}
+              busy={busyKey !== null}
+              onDecide={(approvalId, approvalHash, approve) =>
+                void controller.decideApproval({ approvalId, approvalHash, approve })
+              }
+            />
+          ))}
+        </View>
+      ) : null}
+
+      <View className="gap-2.5" testID="mobile-connectors-list">
+        <View className="flex-row items-center justify-between">
+          <Text className="text-xs font-semibold uppercase tracking-wide text-foreground-muted">
+            {gt("Installed connectors")} ({snapshot.connectors.length})
+          </Text>
+          <ActionButton label={gt("Refresh")} disabled={busyKey !== null} onPress={refresh} />
+        </View>
+        {snapshot.connectors.length === 0 ? (
+          <View className="rounded-2xl border border-border bg-card p-4">
+            <Text className="text-sm text-foreground-muted">
+              {gt(
+                "No connectors installed on this computer yet. Add official MCP or Google Workspace connectors from GOAT Desktop.",
+              )}
+            </Text>
+          </View>
+        ) : (
+          snapshot.connectors.map((connector) => (
+            <ConnectorItemCard
+              key={connector.id}
+              connector={connector}
+              controller={controller}
+            />
+          ))
+        )}
+      </View>
+
+      {snapshot.standingGrants.length > 0 ? (
+        <View className="gap-2.5" testID="mobile-connectors-standing-grants">
+          <Text className="text-xs font-semibold uppercase tracking-wide text-foreground-muted">
+            {gt("Standing grants")}
+          </Text>
+          {snapshot.standingGrants.map((grant) => (
+            <View
+              key={grant.grantId}
+              className="flex-row flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-card p-3"
+            >
+              <View className="flex-1 gap-0.5">
+                <Text className="text-sm font-medium text-foreground">
+                  {grant.connectorId} · {grant.action}
+                </Text>
+                <Text className="text-xs text-foreground-muted">
+                  {grant.accountId} → {grant.recipientOrTarget}
+                </Text>
+              </View>
+              <ActionButton
+                label={gt("Revoke")}
+                disabled={busyKey !== null}
+                testID={`mobile-revoke-grant-${grant.grantId}`}
+                onPress={() => void controller.revokeGrant(grant.grantId)}
+              />
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      <View className="gap-2 rounded-2xl border border-border bg-card p-4">
+        <View className="flex-row items-center justify-between gap-2">
+          <Text className="text-sm font-medium text-foreground">
+            {gt("Manual OAuth callback fallback")}
+          </Text>
+          <ActionButton
+            label={showPasteFallback ? gt("Hide") : gt("Open")}
+            onPress={() => setShowPasteFallback((v) => !v)}
+          />
+        </View>
+        {showPasteFallback ? (
+          <View className="gap-2 pt-1">
+            <TextInput
+              value={pasteState}
+              onChangeText={setPasteState}
+              autoCapitalize="none"
+              placeholder={gt("OAuth state")}
+              className="min-h-11 rounded-xl border border-border bg-screen px-3 text-sm text-foreground"
+            />
+            <TextInput
+              value={pasteCode}
+              onChangeText={setPasteCode}
+              autoCapitalize="none"
+              placeholder={gt("Authorization code")}
+              className="min-h-11 rounded-xl border border-border bg-screen px-3 text-sm text-foreground"
+            />
+            <ActionButton
+              primary
+              label={gt("Complete sign-in")}
+              disabled={busyKey !== null || !pasteState.trim() || !pasteCode.trim()}
+              onPress={() => {
+                void controller.completeOAuthPaste(pasteState, pasteCode).then((ok) => {
+                  if (ok) {
+                    setPasteState("");
+                    setPasteCode("");
+                    setShowPasteFallback(false);
+                  }
+                });
+              }}
+            />
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+export function SettingsConnectorsRouteScreen() {
+  const gt = useSafeGT();
+  const { environments } = useEnvironments();
+  const selected =
+    environments.find((env) => env.connection.phase === "connected") ?? environments[0] ?? null;
+  const controller = useMobileConnectors(selected?.environmentId ?? null);
+  return (
+    <SettingsScreen title={gt("Connectors")}>
+      <ScreenScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerClassName="gap-4 px-5 pt-4 pb-8"
+      >
+        <MobileConnectorsBody controller={controller} />
+      </ScreenScrollView>
+    </SettingsScreen>
+  );
+}

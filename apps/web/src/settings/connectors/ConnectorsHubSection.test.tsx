@@ -1,0 +1,152 @@
+// @vitest-environment jsdom
+import type { ConnectorsSnapshot } from "@goat2/contracts-rs";
+import { act, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { V1I18n } from "../../i18n.tsx";
+import { SETTINGS_CONNECTORS_PATH, SETTINGS_SKILLS_MCP_PATH, resolveSettingsRoute } from "../SettingsMode.tsx";
+import { ConnectorApprovalCard } from "./ConnectorApprovalCard.tsx";
+import { ConnectorsHubSection } from "./ConnectorsHubSection.tsx";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let cleanup: (() => void) | null = null;
+
+function mount(node: ReactElement) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(<V1I18n>{node}</V1I18n>);
+  });
+  cleanup = () => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  };
+  return container;
+}
+
+const MOCK_SNAPSHOT: ConnectorsSnapshot = {
+  machineId: "local",
+  isLocal: true,
+  botConnectorScopesSupported: true,
+  connectors: [
+    {
+      id: "gmail",
+      displayName: "Gmail",
+      tier: "tier1_mcp",
+      origin: "catalog",
+      placement: { kind: "remote_url" },
+      enabled: true,
+      onboardingState: "connected",
+      accounts: [
+        { id: "work", label: "Work", authKind: "oauth", isDefault: true, needsSignIn: false },
+      ],
+      customInstructions: "Keep replies brief.",
+      surfaceHash: "sha256:aaa",
+      consentedSurfaceHash: "sha256:aaa",
+      health: "healthy",
+      spec: {
+        tierKind: "mcp",
+        transport: "streamable_http",
+        url: "https://gmailmcp.googleapis.com/mcp/v1",
+        args: [],
+        oauth_supported: true,
+        byo_client_id_supported: true,
+        requires_macos_automation: false,
+        requires_draft_to_send_approval: true,
+      },
+      catalogPresetId: "gmail",
+    },
+  ],
+  catalog: [],
+  channels: [
+    { platform: "slack", displayName: "Slack", connected: true, settingsPath: "/settings/bots-channels?channel=slack" },
+    { platform: "discord", displayName: "Discord", connected: false, settingsPath: "/settings/bots-channels?channel=discord" },
+    { platform: "telegram", displayName: "Telegram", connected: false, settingsPath: "/settings/bots-channels?channel=telegram" },
+  ],
+  standingGrants: [
+    {
+      grantId: "sg_1",
+      accountId: "work",
+      connectorId: "slack",
+      action: "post_message",
+      recipientOrTarget: "#ops-alerts",
+      createdAtMs: 1765670400000,
+    },
+  ],
+  pendingApprovals: [
+    {
+      kind: "draft_to_send",
+      approvalId: "cap_send_1",
+      approvalHash: "sha256:111",
+      connectorId: "gmail",
+      accountId: "work",
+      fromLabel: "Work <work@example.com>",
+      to: ["lead@example.com"],
+      cc: ["pm@example.com"],
+      bcc: ["audit@example.com"],
+      subject: "Q4 Ops Summary",
+      bodyPreview: "Please review the attached summary.",
+      attachmentNames: ["q4.pdf"],
+      effectivePayloadHash: "sha256:222",
+      policyVersion: 1,
+      enforcedEvenAtFullAccess: true,
+      expiresAtMs: 1765679000000,
+    },
+  ],
+};
+
+describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () => {
+  afterEach(() => {
+    cleanup?.();
+    cleanup = null;
+    vi.restoreAllMocks();
+  });
+
+  it("redirects /settings/connectors permanently to /settings/skills-mcp preserving scopeMachine", () => {
+    const resolved = resolveSettingsRoute(SETTINGS_CONNECTORS_PATH, { scopeMachine: "mac-studio" });
+    expect(resolved.kind).toBe("settings");
+    if (resolved.kind === "settings") {
+      expect(resolved.canonicalPath).toBe(SETTINGS_SKILLS_MCP_PATH);
+      expect(resolved.redirected).toBe(true);
+      expect(resolved.search.scopeMachine).toBe("mac-studio");
+    }
+  });
+
+  it("renders Draft-to-Send approval card with Bcc, attachments, and Full Access warning", () => {
+    const preview = MOCK_SNAPSHOT.pendingApprovals[0];
+    expect(preview).toBeDefined();
+    if (!preview) return;
+    const decisions: Array<{ id: string; hash: string; approve: boolean }> = [];
+    const el = mount(
+      <ConnectorApprovalCard
+        preview={preview}
+        busy={false}
+        onDecide={(id, hash, approve) => decisions.push({ id, hash, approve })}
+      />,
+    );
+    expect(el.textContent).toContain("audit@example.com");
+    expect(el.textContent).toContain("q4.pdf");
+    expect(el.textContent).toContain("Enforced even at Full Access");
+    const approveBtn = el.querySelector<HTMLButtonElement>("[data-connector-approve-btn=\"cap_send_1\"]");
+    expect(approveBtn).not.toBeNull();
+    act(() => {
+      approveBtn?.click();
+    });
+    expect(decisions).toEqual([{ id: "cap_send_1", hash: "sha256:111", approve: true }]);
+  });
+
+  it("renders ConnectorsHubSection shell cleanly with machine scope badge and filter tabs", () => {
+    const el = mount(
+      <ConnectorsHubSection remoteMachineId={null} targetLabel="This Mac" isLive={false} />,
+    );
+    expect(el.textContent).toContain("This Mac");
+    expect(el.querySelector("[data-connectors-add-btn]")).not.toBeNull();
+    expect(el.querySelector("[data-connectors-filter=\"all\"]")).not.toBeNull();
+    expect(el.querySelector("[data-connectors-filter=\"mcp\"]")).not.toBeNull();
+    expect(el.querySelector("[data-connectors-filter=\"channels\"]")).not.toBeNull();
+  });
+});

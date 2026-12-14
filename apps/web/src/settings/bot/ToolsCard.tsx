@@ -6,11 +6,19 @@
 // update_bot.tools and answer ok. Narrowing stops the bot's running work and, as in GOAT 1 (channelBotTools.ts:16-22), a
 // bot with limits does not start work, so the card says both before the save.
 import { useId, useState, type ReactNode } from "react";
-import type { BotProfile, BotToolAllowlist, BotTools } from "@goat2/contracts-rs";
+import type {
+  BotConnectorBindings,
+  BotConnectorGrant,
+  BotProfile,
+  BotToolAllowlist,
+  BotTools,
+  ConnectorAccessLevel,
+} from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
 import { useBotToolsSupported } from "../../host/botToolsCapability.ts";
 import { useWebT } from "../../i18n/index.ts";
-import { Button, INK, Toggle, text } from "../../providers/ui.tsx";
+import { Button, INK, MUTED, Toggle, text } from "../../providers/ui.tsx";
+import { useConnectorsSnapshot } from "../connectors/connectorsStore.ts";
 import { BotCard, FieldLabel, InlineError, Note, fieldStyle, useCardCommand } from "./ui.tsx";
 
 /** v1 BotToolNameList (botProfile.ts:27-29); the host checks the same (goat2-host-core bot/tools.rs MAX_NAMES). */
@@ -67,24 +75,80 @@ export function toolsProblem(t: BotTools): ToolsProblem | null {
   return null;
 }
 
+const ACCESS_LEVELS: readonly ConnectorAccessLevel[] = ["off", "read_only", "read_write"];
+
+function accessRank(level: ConnectorAccessLevel): number {
+  return level === "off" ? 0 : level === "read_only" ? 1 : 2;
+}
+
+function sameConnectorBindings(
+  a: BotConnectorBindings | undefined,
+  b: BotConnectorBindings | undefined,
+): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+function connectorsNarrowed(
+  saved: BotConnectorBindings | undefined,
+  next: BotConnectorBindings | undefined,
+): boolean {
+  if (!next) return false;
+  if (!saved) {
+    return (
+      next.defaultAccess !== "read_write" ||
+      Object.values(next.connectors).some(
+        (g) => g !== undefined && (g.access !== "read_write" || (g.allowedAccounts?.length ?? 0) > 0),
+      )
+    );
+  }
+  if (accessRank(next.defaultAccess) < accessRank(saved.defaultAccess)) return true;
+  const ids = new Set([...Object.keys(saved.connectors), ...Object.keys(next.connectors)]);
+  for (const id of ids) {
+    const prev = saved.connectors[id];
+    const curr = next.connectors[id];
+    const prevAccess = prev?.access ?? saved.defaultAccess;
+    const currAccess = curr?.access ?? next.defaultAccess;
+    if (accessRank(currAccess) < accessRank(prevAccess)) return true;
+    if (curr?.allowedAccounts) {
+      if (!prev?.allowedAccounts) return true;
+      if (prev.allowedAccounts.some((a) => !curr.allowedAccounts?.includes(a))) return true;
+    }
+  }
+  return false;
+}
+
 export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolean }): ReactNode {
   const tr = useWebT();
   const ids = useId();
   const client = useClient();
   const supported = useBotToolsSupported(client);
   const cmd = useCardCommand(bot.botId + ":tools");
+  const connectorsSnap = useConnectorsSnapshot(null, supported === true);
+  const installedConnectors = connectorsSnap.data?.connectors ?? [];
   const saved = bot.tools ?? ALL_TOOLS;
+  const savedConnectors = bot.connectors;
   const [draft, setDraft] = useState<Draft>({});
+  const [connectorsDraft, setConnectorsDraft] = useState<BotConnectorBindings | null>(null);
   const live: Draft = { mcpServers: liveKind(draft.mcpServers, saved.mcpServers), skills: liveKind(draft.skills, saved.skills) };
   const shown: Readonly<Record<Kind, KindDraft>> = {
     mcpServers: live.mcpServers ?? kindDraftOf(saved.mcpServers),
     skills: live.skills ?? kindDraftOf(saved.skills),
   };
   const next: BotTools = { mcpServers: listOf(shown.mcpServers), skills: listOf(shown.skills) };
-  const edited = KINDS.some((k) => live[k] !== undefined);
-  const dirty = edited && !sameTools(next, saved);
+  const activeConnectors: BotConnectorBindings = connectorsDraft ?? savedConnectors ?? {
+    defaultAccess: "off",
+    policyVersion: 0,
+    connectors: {},
+  };
+  const toolsDirty = KINDS.some((k) => live[k] !== undefined) && !sameTools(next, saved);
+  const connectorsDirty =
+    connectorsDraft !== null && !sameConnectorBindings(connectorsDraft, savedConnectors);
+  const edited = KINDS.some((k) => live[k] !== undefined) || connectorsDraft !== null;
+  const dirty = toolsDirty || connectorsDirty;
   const problem = toolsProblem(next);
-  const stops = dirty && narrows(saved, next);
+  const stops =
+    (toolsDirty && narrows(saved, next)) ||
+    (connectorsDirty && connectorsNarrowed(savedConnectors, connectorsDraft ?? undefined));
   const title = tr("settings.bot.tools.title");
 
   if (supported !== true) {
@@ -101,14 +165,60 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
     setDraft({ ...live, [kind]: { ...shown[kind], ...patch } });
     cmd.setError(null);
   };
+  const updateConnectorGrant = (
+    connectorId: string,
+    patch: { readonly access?: ConnectorAccessLevel; readonly allowedAccounts?: string[] | null },
+  ) => {
+    const existing = activeConnectors.connectors[connectorId];
+    const resolvedAccounts =
+      patch.allowedAccounts === undefined ? existing?.allowedAccounts : (patch.allowedAccounts ?? undefined);
+    const nextGrant: BotConnectorGrant = {
+      access: patch.access ?? existing?.access ?? activeConnectors.defaultAccess,
+      ...(resolvedAccounts !== undefined ? { allowedAccounts: resolvedAccounts } : {}),
+      ...(existing?.allowedTools !== undefined ? { allowedTools: existing.allowedTools } : {}),
+      ...(existing?.approvalOverride !== undefined
+        ? { approvalOverride: existing.approvalOverride }
+        : {}),
+    };
+    setConnectorsDraft({
+      ...activeConnectors,
+      connectors: { ...activeConnectors.connectors, [connectorId]: nextGrant },
+    });
+    cmd.setError(null);
+  };
+  const toggleAllowedAccount = (connectorId: string, accountId: string) => {
+    const existing = activeConnectors.connectors[connectorId];
+    const current = existing?.allowedAccounts ?? [];
+    const nextList = current.includes(accountId)
+      ? current.filter((a) => a !== accountId)
+      : [...current, accountId];
+    updateConnectorGrant(connectorId, {
+      allowedAccounts: nextList.length > 0 ? nextList : null,
+    });
+  };
   const save = async () => {
     if (!dirty || problem || !editable || cmd.busy) return;
-    const r = await cmd.run({ type: "update_bot", botId: bot.botId, tools: next });
-    if (r?.ok) setDraft({});
+    const r = await cmd.run({
+      type: "update_bot",
+      botId: bot.botId,
+      ...(toolsDirty ? { tools: next } : {}),
+      ...(connectorsDirty && connectorsDraft ? { connectors: connectorsDraft } : {}),
+    });
+    if (r?.ok) {
+      setDraft({});
+      setConnectorsDraft(null);
+    }
   };
   const label = (kind: Kind) => kind === "mcpServers"
     ? { all: tr("settings.bot.tools.allowAllMcpServers"), list: tr("settings.bot.tools.allowedMcpServers") }
     : { all: tr("settings.bot.tools.allowAllSkills"), list: tr("settings.bot.tools.allowedSkills") };
+
+  const accessLabel = (level: ConnectorAccessLevel) =>
+    level === "off"
+      ? tr("settings.connectors.access.off")
+      : level === "read_only"
+        ? tr("settings.connectors.access.read")
+        : tr("settings.connectors.access.readWrite");
 
   return (
     <BotCard title={title} data="tools" busy={cmd.busy} description={tr("settings.bot.tools.description")}
@@ -117,10 +227,95 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
           ? tr("settings.bot.tools.tooMany", { max: TOOL_NAMES_MAX })
           : tr("settings.bot.tools.tooLong", { max: TOOL_NAME_CHARS_MAX })}</InlineError>
           : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}
-        <Button onClick={() => { setDraft({}); cmd.setError(null); }} disabled={!edited || cmd.busy}>{tr("settings.bot.discard")}</Button>
+        <Button onClick={() => { setDraft({}); setConnectorsDraft(null); cmd.setError(null); }} disabled={!edited || cmd.busy}>{tr("settings.bot.discard")}</Button>
         <Button primary onClick={() => void save()} disabled={!dirty || Boolean(problem) || !editable || cmd.busy}>{cmd.busy ? tr("settings.bot.saving") : tr("settings.bot.save")}</Button>
       </>}>
       {!dirty && limited(saved) ? <div data-tools-limited="" style={text(13, INK, 500)}>{tr("settings.bot.tools.limitedNote", { name: bot.name })}</div> : null}
+      {installedConnectors.length > 0 ? (
+        <div data-bot-connector-scopes="" style={{ display: "flex", flexDirection: "column", gap: 10, paddingBottom: 6 }}>
+          <div style={text(12, MUTED, 600)}>{tr("settings.connectors.botScopesTitle")}</div>
+          {installedConnectors.map((conn) => {
+            const grant = activeConnectors.connectors[conn.id];
+            const level = grant?.access ?? activeConnectors.defaultAccess;
+            return (
+              <div
+                key={conn.id}
+                data-bot-connector-row={conn.id}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 6,
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  border: "1px solid var(--border)",
+                }}
+              >
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span style={text(13, INK, 500)}>{conn.displayName}</span>
+                  <div role="radiogroup" aria-label={conn.displayName} style={{ display: "flex", gap: 4 }}>
+                    {ACCESS_LEVELS.map((opt) => {
+                      const active = level === opt;
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          disabled={!editable || cmd.busy}
+                          data-bot-connector-access={`${conn.id}:${opt}`}
+                          onClick={() => updateConnectorGrant(conn.id, { access: opt })}
+                          style={{
+                            padding: "4px 8px",
+                            borderRadius: 6,
+                            fontSize: 12,
+                            fontWeight: active ? 600 : 500,
+                            border: "1px solid var(--border)",
+                            background: active ? "var(--foreground)" : "transparent",
+                            color: active ? "var(--background)" : "var(--muted-foreground)",
+                            cursor: !editable || cmd.busy ? "default" : "pointer",
+                          }}
+                        >
+                          {accessLabel(opt)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {level !== "off" && conn.accounts.length > 0 ? (
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                    <span style={text(12, MUTED)}>{tr("settings.connectors.allowedAccountsLabel")}</span>
+                    {conn.accounts.map((acct) => {
+                      const selected =
+                        !grant?.allowedAccounts || grant.allowedAccounts.includes(acct.id);
+                      return (
+                        <button
+                          key={acct.id}
+                          type="button"
+                          disabled={!editable || cmd.busy}
+                          data-bot-connector-account={`${conn.id}:${acct.id}`}
+                          aria-pressed={selected}
+                          onClick={() => toggleAllowedAccount(conn.id, acct.id)}
+                          style={{
+                            padding: "2px 8px",
+                            borderRadius: 999,
+                            fontSize: 12,
+                            border: "1px solid var(--border)",
+                            background: selected ? "var(--muted)" : "transparent",
+                            color: selected ? "var(--foreground)" : "var(--muted-foreground)",
+                            cursor: !editable || cmd.busy ? "default" : "pointer",
+                          }}
+                        >
+                          {acct.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
       {KINDS.map((kind) => {
         const l = label(kind);
         return (
