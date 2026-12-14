@@ -180,6 +180,20 @@ describe("projectTurnItem", () => {
     });
   });
 
+  it("omits blank workspace logs while preserving useful output and retryability", () => {
+    const project = (log: string) => projectTurnItem({
+      ...baseItem("wp-log"), type: "workspace_preparation", status: "failed",
+      error: "Folder unavailable", reason: "folder_io_error", canRetry: true, log,
+    });
+    for (const blank of ["", "  \t\n", "```\n \n```"]) {
+      const item = project(blank);
+      expect(item).toMatchObject({ type: "error", failure: { retryable: true, code: "folder_io_error" } });
+      expect(item).not.toHaveProperty("failure.log");
+    }
+    const log = "  git fetch\n    network unavailable";
+    expect(project(log)).toMatchObject({ failure: { log } });
+  });
+
   it("projects screen_cell and workspace_preparation and returns null for unknown or invalid-date items", () => {
     expect(projectTurnItem({
       ...baseItem("sc-1"),

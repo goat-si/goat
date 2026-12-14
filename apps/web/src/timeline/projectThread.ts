@@ -13,6 +13,7 @@
 // item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
+import { workspacePreparationLog } from "@goat2/client-runtime/state/turn-item-presentation";
 import type { ChatAttachment } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../host/firstSeen.ts";
@@ -188,7 +189,8 @@ function fromTurnItem(item: TurnItemKnown, lineRunId: string | null = null): Enc
   // The host files it under its own preparation run (no run.started / run.finished); an item without a runId takes the
   // line's, as v1's row reads failureItem.runId for Retry.
   if (item.type === "workspace_preparation") {
-    const { error, canRetry, log, reason: _reason, ...rest } = item;
+    const { error, canRetry, log: rawLog, reason: _reason, ...rest } = item;
+    const log = workspacePreparationLog(rawLog);
     return {
       ...rest, runId: item.runId ?? lineRunId, nodeId: null, type: "error", status: "failed",
       failure: { class: "unknown", code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, message: error, retryable: canRetry, ...(log ? { log } : {}) },
