@@ -55,6 +55,8 @@ const mocks = vi.hoisted(() => ({
     membersUnknown: false,
     groups: { main: null },
     listedBots: [] as Array<{ readonly name: string }>,
+    connected: true,
+    error: null as string | null,
     retryBots: vi.fn(),
     bots: [{ kind: "main" as const, profile: null }] as Array<
       | {
@@ -447,11 +449,37 @@ describe("BotsTabScreen live production data", () => {
     mocks.roster.membersUnknown = false;
     mocks.roster.listedBots = [];
     mocks.roster.retryBots = vi.fn();
+    mocks.roster.connected = true;
+    mocks.roster.error = null;
     mocks.workspace.environments = [];
     mocks.roster.bots = [{ kind: "main", profile: null }];
     mocks.inboxItems = [];
     mocks.threads = [];
     mocks.homeBotRef = null;
+  });
+
+  it.each([false, true])("offers Home recovery with 8/10 online after a tab return (connected %s)", (connected) => {
+    mocks.workspace.environments = Array.from({ length: 10 }, (_, i) => ({
+      environmentId: i === 0 ? "env-uuid-mac" : "peer-" + i,
+      environmentLabel: i === 0 ? "Mac Studio" : "Peer " + i,
+      connectionState: (connected ? i < 8 : i > 1) ? "connected" : "disconnected",
+    }));
+    mocks.roster.connected = connected;
+    mocks.roster.error = connected ? "Connection reset" : null;
+    mocks.roster.bots.push({ kind: "member", profile: { botId: "one", name: "Scout" } });
+    renderBots().unmount();
+    const screen = renderBots();
+    try {
+      expect(screen.host.querySelector('[data-testid="bots-machine-pill"]')?.textContent).toContain("8/10");
+      expect(screen.host.textContent).toContain("Scout");
+      const strip = screen.host.querySelector('[data-testid="bots-connection-status-strip"]');
+      expect(strip?.textContent).toContain(connected ? "Connection reset" : "Mac Studio");
+      act(() => strip?.querySelector("button")?.click());
+      if (connected) expect(mocks.roster.retryBots).toHaveBeenCalledOnce();
+      else expect(mocks.openSettings).toHaveBeenCalledOnce();
+    } finally {
+      screen.unmount();
+    }
   });
 
   it("shows a selected remote machine from fleet presence even before it has cards", () => {
