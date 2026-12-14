@@ -63,4 +63,10 @@ describe("web entry chunk isolation", () => {
       .map((file) => chain(graph, file));
     expect(leaks).toEqual([]);
   });
+
+  it("keeps voice model management out of the composer until it is requested", () => {
+    const composer = staticGraph(join(src, "components/chat/ComposerVoiceButton.tsx"));
+    expect(composer.has(join(src, "deferredDialog.ts"))).toBe(true);
+    expect(composer.has(join(src, "speech/VoiceModelDialog.tsx"))).toBe(false);
+  });
 });

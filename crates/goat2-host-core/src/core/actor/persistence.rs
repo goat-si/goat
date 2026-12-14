@@ -3,14 +3,11 @@
 
 use super::*;
 use goat2_contracts::PersistenceControlAction;
-use goat2_host_ports::core::persistence::{CONTINUE_TEXT, ResumeGuard, goal_busy, session_matches};
+use goat2_host_ports::core::persistence::{
+    CONTINUE_TEXT, ResumeGuard, goal_busy, session_matches, supports_resume,
+};
 
-pub(super) fn stale() -> Refusal {
-    Refusal::new(
-        Reason::NotAllowed,
-        "The persistent turn or session changed. Refresh the thread.",
-    )
-}
+pub(super) use goat2_host_ports::core::persistence::stale;
 
 impl Actor {
     pub(super) async fn persistence_control(
@@ -38,7 +35,7 @@ impl Actor {
                 };
                 let session = self.session.as_ref().ok_or_else(stale)?;
                 if card.engine.model_selection.persistence_mode() != Some(true)
-                    || !self.supports_resume(&card)
+                    || !supports_resume(&self.host.inner.providers, &card)
                     || session.provider_instance_id != card.engine.provider_instance_id.as_str()
                     || self.memory_reset_pending
                     || session.memory_forced_withdrawn
@@ -158,21 +155,7 @@ impl Actor {
                     && s.provider_instance_id == card.engine.provider_instance_id.as_str()
                     && Some(&s.engine_ref) == card.engine_ref.as_ref()
             })
-            && self.supports_resume(card)
-    }
-
-    fn supports_resume(&self, card: &ThreadCard) -> bool {
-        let providers = &self.host.inner.providers;
-        let provider = card.engine.provider_instance_id.as_str();
-        !providers.is_auth_transition_active(provider)
-            && providers
-                .validate_instance_enabled_and_allowed(provider)
-                .is_ok()
-            && crate::bot::models::validate_persistence(
-                providers.current().as_deref(),
-                &card.engine.model_selection,
-            )
-            .is_ok()
+            && supports_resume(&self.host.inner.providers, card)
     }
 
     pub(super) fn valid_resume_batch(
@@ -189,7 +172,7 @@ impl Actor {
                         s.provider_instance_id == card.engine.provider_instance_id.as_str()
                     })
                     && session_matches(card, &input.input_id, session)
-                    && self.supports_resume(card))
+                    && supports_resume(&self.host.inner.providers, card))
         })
     }
 }

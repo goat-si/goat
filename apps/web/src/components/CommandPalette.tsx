@@ -15,7 +15,7 @@ import {
   type SearchOverlayMode,
 } from "./CommandPalette.logic";
 import { childSearchEscape, useChildSearchEscape } from "./CommandPalette.escape";
-import { CommandPaletteDialog } from "./CommandPaletteDialog";
+import { CommandPaletteDialogFrame } from "./CommandPaletteDialogFrame";
 import { useCommandPaletteOpenRequests, usePaletteReducer } from "./useCommandPaletteOpenRequests";
 import { APPEARANCE_OPTIONS, notifyThemeSaveFailure } from "../commandPaletteAppearance";
 import { toggleThemeEditorForTheme } from "./settings/themeEditorStore";
@@ -162,8 +162,9 @@ export function CommandPalette({ children }: { children: ReactNode }) {
         <div className="contents" inert={state.open}>
           {children}
         </div>
-        <CommandPaletteDialog mode={state.mode} setOpen={setOpen}>
+        <CommandPaletteDialogFrame mode={state.mode} setOpen={setOpen}>
           <OpenCommandPaletteDialog
+            mode={state.mode}
             open={state.open}
             openIntent={state.openIntent}
             setOpen={setOpen}
@@ -172,7 +173,7 @@ export function CommandPalette({ children }: { children: ReactNode }) {
             clearOpenIntent={clearOpenIntent}
             openTemplates={setTemplateHost}
           />
-        </CommandPaletteDialog>
+        </CommandPaletteDialogFrame>
       </CommandDialog>
     </ComposerHandleContext>
   );

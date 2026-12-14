@@ -11,6 +11,7 @@ import { useId } from "react";
 import { BotTaskSearchStatus } from "../../components/goatBot/useGoatBotTaskSearch";
 import { browseInputEndPaddingClass } from "../../components/CommandPalette.logic";
 import { CommandPaletteContent } from "../../components/CommandPaletteContent";
+import { CommandPaletteDialog } from "../../components/CommandPaletteDialog";
 import { CommandPaletteSubmitButton } from "../../components/CommandPaletteAddProject";
 import { CommandPaletteProjectSummaries } from "../../components/CommandPaletteProjectSummaries";
 import { CommandPaletteThreadQueryContext } from "../../components/CommandPaletteThreadItems";
@@ -34,6 +35,14 @@ import { useWebT } from "~/i18n/index";
 import { createPaletteFolderPicker } from "./paletteFolderPicker";
 
 export function OpenCommandPaletteDialog(props: OpenCommandPaletteDialogProps) {
+  return (
+    <CommandPaletteDialog mode={props.mode} setOpen={props.setOpen}>
+      <CommandPaletteActions {...props} />
+    </CommandPaletteDialog>
+  );
+}
+
+function CommandPaletteActions(props: OpenCommandPaletteDialogProps) {
   const t = useWebT();
   const ctx1 = usePaletteSession(props);
   const ctx2 = { ...ctx1, ...usePaletteAddProjectState(ctx1) };

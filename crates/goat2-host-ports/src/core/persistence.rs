@@ -1,13 +1,35 @@
 //! Admission and durable session binding for a single persistence continuation.
 
+use crate::api::{Refusal, commands::Reason};
 use goat2_contracts::{
     EngineDriver, EngineRef, InputId, ProviderGoalStatus, RunId, ThreadCard, ThreadCursor,
     ThreadStatus,
 };
 use goat2_engine_api::{PERSISTENCE_RESUME_INPUT_PREFIX as PREFIX, persistence_resume_id};
+use goat2_host_engines::providers::Providers;
 use sha2::{Digest, Sha256};
 
 pub const CONTINUE_TEXT: &str = "Continue the paused task.";
+
+pub fn stale() -> Refusal {
+    Refusal::new(
+        Reason::NotAllowed,
+        "The persistent turn or session changed. Refresh the thread.",
+    )
+}
+
+pub fn supports_resume(providers: &Providers, card: &ThreadCard) -> bool {
+    let provider = card.engine.provider_instance_id.as_str();
+    !providers.is_auth_transition_active(provider)
+        && providers
+            .validate_instance_enabled_and_allowed(provider)
+            .is_ok()
+        && crate::bot::models::validate_persistence(
+            providers.current().as_deref(),
+            &card.engine.model_selection,
+        )
+        .is_ok()
+}
 
 pub fn goal_busy(card: &ThreadCard) -> bool {
     card.goal.as_ref().is_some_and(|goal| {

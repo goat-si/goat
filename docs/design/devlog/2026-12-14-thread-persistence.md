@@ -73,3 +73,27 @@ The focused engine integration run passed 21 tests including delayed and invalid
 The host run passed 16 including goal and queue regressions. In `fb3bfff1704`, Stop
 remains available during a pending pause request. The web label distinguishes an explicit
 stop, and the keyboard and both theme scenarios passed in Chromium.
+
+## First-frame regression and base integration
+
+The CI merge of `73d0ce4f4a0a` with `935f1d0038f5` exceeded the compressed split
+thread and terminal drawer caps by 1,840 and 4,207 bytes. The same sizes reproduced
+after integrating `76835563cc73` in `53b32cda932`. The shared renderer now includes
+the persistence indicator, control and thread state. The command palette action was
+already deferred. Two closed search views were still reached through static imports
+from the palette frame, and every composer loaded the voice model manager.
+
+Keep the palette frame, shortcut handler, microphone and persistence controls available
+at startup. Move the two search views into the existing preloaded palette body and
+fetch voice management on demand through the retryable dialog loader. The graph
+check caught both eager search imports before the split. The unchanged entry check
+then measured 2,912,383 and 2,955,810 bytes gzip. Chromium passed all eight persistence,
+search and add-project cases, including keyboard focus and Escape in both searches.
+
+The base also added 22 host core lines, putting the combined change 11 over the cap.
+Move provider eligibility and the shared stale-session refusal to the existing
+persistence policy in host ports. Preserve both the single-use warmup regression
+and the persistence test module in the engine suite. Focused runs passed 22 engine,
+16 host and 5 policy tests, 237 web tests and 2,297 mobile tests.
+
+NOT RUN: packaged desktop, paid provider session and Release simulator on this revision.
