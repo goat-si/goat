@@ -19,3 +19,9 @@ Reproduce IMG_3393 with bold Korean prose surrounding an inline code span and a 
 - Observed `cargo test --locked -p goat2-client-markdown` 48 passed and crate Clippy clean. The Swift Foundation core ran testMarkdown with 24 checks. Kotlin core passed 1,565 checks and Android compiled 14 sources. Swift source parsing and Babel to Hermes bytecode compilation passed.
 - Observed local Node medians over 19 warmed samples on base and changed source. A 12,164-character reply went from 0.776 to 0.573 ms, 512 repetitions with nested code from 6.182 to 3.382 ms. The initial extended parser on every candidate cost more. Ordinary emphasis now skips GFM and long prose skips directly to syntax characters. These are text transform samples only.
 - NOT RUN: UIKit build, paired Release Hermes simulator screenshot and on-device frame timing. This host lacks the iOS Simulator SDK. Coordinator to verify the populated case on the PR head before merge.
+
+## Review follow-up
+
+The first review of `f90aabb815` found that the Notes preview passes through raw Markdown. Its task matcher could strip delimiters still visible beside a link. The linked task reproduced a refused tap. Two more regressions reproduced on nested strike around strong inline code and on a literal backslash before the closing code marker. The second review provider returned HTTP 429 without a verdict on that revision.
+
+`af3b61930e` gives the preview and tap matcher the same display copy, uses the original checkbox slot for writes and tests the resulting outbox body. Propagating boundary eligibility into adjacent nested runs keeps the inner code bold. Both native token indexes now include backticks after backslashes. Observed 200 focused tests passing via `pnpm -C apps/mobile test NoteRouteScreen.test.tsx note-markdown.test.ts markdownDocument.test.ts`, Swift 25 and Kotlin 1,566 core checks, and four successful Hermes module compilations.
