@@ -1008,6 +1008,8 @@ export function HomeScreen(props: HomeScreenProps) {
                       alwaysBounceVertical: true,
                     }
                   : {})}
+                accessibilityElementsHidden={selectedFilter !== threadsFilter}
+                importantForAccessibility={selectedFilter === threadsFilter ? "auto" : "no-hide-descendants"}
                 data={threadListV2Items}
                 renderItem={renderV2Item}
                 keyExtractor={v2KeyExtractor}

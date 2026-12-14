@@ -142,7 +142,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
     }
   });
   const [override, setOverride] = useState<{
-    shared: EnvironmentId | null;
+    revision: number;
     id: EnvironmentId;
   } | null>(null);
 
@@ -151,7 +151,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const fleetMachines = useFleetMachines();
   const sharedId = fleetUi.selectedEnvironmentId;
   // A new shared selection takes precedence over an earlier Library-only choice.
-  if (override !== null && override.shared !== sharedId) setOverride(null);
+  const localChoice = override?.revision === fleetUi.selectionRevision ? override : null;
   const latestActivity = new Map<string, number>();
   for (const machine of hotShell?.machines ?? []) {
     latestActivity.set(machine.id, machine.lastActivityMs);
@@ -173,7 +173,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
       a.label.localeCompare(b.label) ||
       String(a.environmentId).localeCompare(String(b.environmentId)),
   );
-  const candidate = override?.shared === sharedId ? override.id : sharedId;
+  const candidate = localChoice?.id ?? sharedId;
   // A remote machine is reached through the paired host; the phone cannot browse its files or memory,
   // so Library names it and says so instead of showing another machine's data.
   const remoteMachine =
@@ -195,7 +195,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const chosenMachineLabel = remoteMachine?.label ?? activeEnvironment?.environmentLabel ?? null;
 
   const chooseMachine = (id: EnvironmentId) => {
-    setOverride({ shared: sharedId, id });
+    setOverride({ revision: fleetUi.selectionRevision, id });
     recordRecentFleetMachine(id);
     // Only a browsable machine counts as Library's last-used one; a remote pick must not erase it.
     if (parseRemoteMachineKey(id) !== null) return;

@@ -967,6 +967,15 @@ describe("LibraryTabScreen live production data", () => {
       render("hidden");
       render("visible");
       expect(pill().textContent).toContain("Mac B");
+      render("hidden");
+      act(() => {
+        selectFleetMachine(EnvironmentId.make("C"));
+        selectFleetMachine(EnvironmentId.make("A"));
+      });
+      render("visible");
+      expect(pill().textContent).toContain("Mac A");
+      act(() => pill().click());
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="fleet-machine-B"]')!.click());
       act(() => selectFleetMachine(EnvironmentId.make("C")));
       expect(pill().textContent).toContain("Mac C");
       act(() => selectFleetMachine(EnvironmentId.make("A")));

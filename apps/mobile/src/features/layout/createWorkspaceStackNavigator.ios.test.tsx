@@ -446,3 +446,24 @@ it("does not let a previous paint close the next NAV-01", () => {
     setPerfTracingEnabled(false);
   }
 });
+
+it("times the final tap even when a burst ends back at the same committed tab", () => {
+  using screen = setup();
+  harness.compactTabs = true;
+  setPerfTracingEnabled(true);
+  try {
+    screen.render();
+    act(() => {
+      screen.tapUnreadyTab("second");
+      screen.tapUnreadyTab("third");
+      screen.tapUnreadyTab("fourth");
+      screen.tapUnreadyTab("first");
+    });
+    expect(screen.request?.selectedScreenKey).toBe("first");
+    screen.commitNativeFrame();
+    screen.commitNativeFrame();
+    expect(exportPerfReport().metrics["NAV-01"]).toMatchObject({ count: 1, abandoned: 3 });
+  } finally {
+    setPerfTracingEnabled(false);
+  }
+});

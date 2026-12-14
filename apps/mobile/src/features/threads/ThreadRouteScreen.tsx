@@ -151,7 +151,6 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
 
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   useAndroidWorkspaceBack();
-  const bodyReady = useDeferredValue(true, false);
   const connectionsReady = useConnectionsReady();
   const { selectedThread, selectedThreadRef, selectedThreadCreation } = useThreadSelection();
   const params = props.route.params ?? {};
@@ -302,11 +301,6 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
         selectedThreadKey ===
           scopedThreadKey(selectedThreadRef.environmentId, resolvedCreationThreadId)))
   ) {
-    if (!bodyReady) {
-      return withInspectorHeader(
-        <ThreadHydratingShell title={selectedThread.title} environmentId={environmentId} threadId={threadIdRaw} />,
-      );
-    }
     const resolvedFromThreadId =
       activeResolvedHandoff !== null &&
       activeResolvedHandoff.environmentId === selectedThread.environmentId &&
@@ -427,7 +421,10 @@ function ThreadRouteContent(
   );
   const selectedThreadDetailMeta = props.selectedThreadDetailMeta;
   const selectedThreadDetail = useSelectedThreadProjection()?.projection ?? null;
-  const auxiliaryQueriesEnabled = shouldLoadThreadAuxiliaryQueries({
+  // A resolved creation can still have the local id in route.params. Publish
+  // the resolved binding immediately so the draft editor survives the handoff.
+  const auxiliaryReady = useDeferredValue(true, false);
+  const auxiliaryQueriesEnabled = auxiliaryReady && shouldLoadThreadAuxiliaryQueries({
     hasDetail: selectedThreadDetailMeta.hasDetail,
     hasPendingCreation: selectedThreadCreation !== null,
   });
