@@ -17,7 +17,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
-import { act, createContext, type ReactNode } from "react";
+import { act, createContext, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -658,6 +658,52 @@ it("persists a Pen roster without HTTP auth and fences key rotation, refusal and
   expect(await app.restore()).toBeNull();
   await records.remove(machine.nodeId);
   expect(await app.restore()).toBeNull();
+});
+
+it("keeps a verified account Pen alternative across a direct-address refresh and hides a changed peer", async () => {
+  using device = phone();
+  await using app = device.open();
+  const machine = {
+    nodeId: "a".repeat(26), noisePub: "fixture-public", phoneKeyRef: MOBILE_CLOUD_NOISE_KEY,
+    environmentId: env, label: "Studio", relays: [], pairedAt: now,
+  };
+  await penMachineRecords(secureStore).set(machine.nodeId, JSON.stringify(machine));
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  const primary = app.registry.get(environmentCatalog.catalogValueAtom).entries.get(env);
+  const update = (peer: typeof machine & { direct?: string[] }) => {
+    const target = penMachineTarget(peer, env, peer.label);
+    const entry = { ...primary, alternateRoutes: [{ target, profile: Option.none() }] };
+    app.registry.set(environmentCatalog.catalogValueAtom as never, {
+      isReady: true, entries: new Map([[env, entry]]),
+    } as never);
+    app.registry.set(environmentSession.preparedConnectionValueAtom(env) as never,
+      Option.some({ target, httpAuthorization: null }) as never);
+  };
+  update(machine);
+  await app.save("Cloud Scout");
+  const root = createRoot(document.createElement("div"));
+  const commits: Array<string | undefined> = [];
+  const painted = Promise.withResolvers<void>();
+  function Probe() {
+    const name = useKeptBotSummary(env, true, true)?.bots?.data[0]?.name;
+    useLayoutEffect(() => {
+      commits.push(name);
+      if (name) painted.resolve();
+    });
+    return null;
+  }
+  try {
+    await act(async () => root.render(<RegistryContext value={app.registry}><Probe /></RegistryContext>));
+    await painted.promise;
+    const first = commits.length;
+    await act(async () => update({ ...machine, label: "Office", direct: ["192.0.2.5:3773"] }));
+    expect(commits.slice(first)).toContain("Cloud Scout");
+    expect(commits.slice(first)).not.toContain(undefined);
+    await act(async () => update({ ...machine, noisePub: "changed" }));
+    expect(commits.at(-1)).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 it.each(["sign-out", "revoked", "switched", "alternate", "rotation", "deletion", "refusal", "removed"])("clears account-approved Pen rows before catalog removal on %s", async (change) => {

@@ -1,13 +1,16 @@
-import { accessDenied, botRoster, botRosterGroups } from "@goat2/client-runtime/goatBot";
+import { botRoster, botRosterGroups } from "@goat2/client-runtime/goatBot";
 import type { BotProfile } from "@goat2/contracts";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { queryDenied } from "../../persistence/queryDenied";
+import { useAppActive } from "../../lib/appState";
+import { summarize } from "./keptSummaryStore";
 import { channelEnvironment } from "../../state/channels";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { syncMobileGoatBotMembers } from "./mobileGoatBotMembers";
-import { useComputerReadable, useKeptPerComputer } from "./useKeptPerComputer";
+import { useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
 import { useKeptBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
 
 type SummaryRow = NonNullable<OfflineBotSummary["bots"]>["data"][number];
@@ -58,7 +61,7 @@ function useMobileBotProfiles(botId?: string) {
         })
       : null,
   );
-  const listed = useKeptPerComputer("bots", environmentId, profiles, !connected);
+  const { data: listed, display: kept } = useKeptRead("bots", environmentId, profiles, !connected);
   const bots = supportsProfiles === false ? undefined : listed?.bots;
   return {
     selected,
@@ -67,6 +70,7 @@ function useMobileBotProfiles(botId?: string) {
     connected,
     supportsMembers,
     profiles,
+    kept,
     bots,
     loadingHome: home.prefsLoading,
   };
@@ -81,23 +85,59 @@ export function useMobileBotRoster() {
     connected,
     supportsMembers,
     profiles,
+    kept,
     bots,
     loadingHome,
   } = useMobileBotProfiles();
-  const summary = useKeptBotSummary(
+  const denied = queryDenied(profiles.cause);
+  const restored = useKeptBotSummary(
     environmentId,
     environmentId !== null &&
       bots === undefined &&
       capabilities?.goatBotProfiles !== false &&
-      !accessDenied(profiles.cause) &&
-      (profiles.isPending || profiles.error === null),
+      kept === null &&
+      !denied,
     true,
   );
+  const summary: OfflineBotSummary | null | undefined =
+    kept && environmentId && capabilities?.goatBotProfiles !== false
+      ? {
+          environmentId,
+          bots: {
+            kind: "bots",
+            scope: kept.scope,
+            readAt: kept.readAt,
+            data: summarize.bots(kept.value),
+          },
+          asks: null,
+        }
+      : restored;
   const full = botRoster({ supportsProfiles: capabilities?.goatBotProfiles !== false, bots });
   const display = summary?.bots
     ? { summary, bots: summaryEntries(summary.bots.data) }
     : { summary: null, bots: summary === undefined || loadingHome ? [] : full };
   const readable = useComputerReadable(environmentId);
+  const restarting = useComputerStartingOver(profiles.error != null ? environmentId : null);
+  const active = useAppActive();
+  const retried = useRef<string | null>(null);
+  const retry =
+    (readable || restarting) && !denied && profiles.error !== null && !profiles.isPending
+      ? profiles.refresh
+      : null;
+  const settled = profiles.successResult !== null;
+  // oxlint-disable-next-line goat/react-effect-budget -- One retry per active Home after a transport failure. Cancel on background, unmount or refusal.
+  useEffect(() => {
+    if (!active || !connected || settled) {
+      retried.current = null;
+      return;
+    }
+    if (!retry || !environmentId || retried.current === environmentId) return;
+    const timer = setTimeout(() => {
+      retried.current = environmentId;
+      retry();
+    }, 2_000);
+    return () => clearTimeout(timer);
+  }, [active, connected, environmentId, retry, settled]);
   // oxlint-disable-next-line goat/react-effect-budget -- Keep the environment's send queue to the members the roster lists as active.
   useEffect(() => {
     if (environmentId !== null && supportsMembers && bots !== undefined)
@@ -111,9 +151,8 @@ export function useMobileBotRoster() {
   return {
     ...display,
     // The read-only panel can paint warm profiles before its separate ask summary arrives.
-    offlineRows: !connected && bots !== undefined
-      ? full.flatMap((row) => row.profile ?? [])
-      : undefined,
+    offlineRows:
+      !connected && bots !== undefined ? full.flatMap((row) => row.profile ?? []) : undefined,
     restoring: summary === undefined || loadingHome,
     readable,
     groups: botRosterGroups(bots ?? []),
@@ -123,10 +162,12 @@ export function useMobileBotRoster() {
     /** No computer, or none of its capabilities read yet: not taken as an older server. */
     membersUnknown: capabilities === undefined,
     connected,
+    connecting: selected?.connecting === true,
     computerLabel: selected?.label ?? null,
     environmentId,
     slackEnabled: readable && slack.data?.some((connection) => connection.enabled) === true,
-    error: profiles.error,
+    error: profiles.isPending ? null : profiles.error,
+    canRetryBots: retry !== null,
     /** Every bot the list holds, hidden and deleted included; null before it has answered. */
     listedBots: bots ?? null,
     /** Reads the bot list again; null while a read is under way or none has answered yet. */

@@ -51,6 +51,14 @@ const APPLY_TIMEOUT_MS = 5_000;
 /** The strip of RN rows under the list never takes more than this share of the feed. */
 const DOCK_MAX_HEIGHT = "45%";
 
+function isTerminalBackendUnavailableError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const code = "code" in error ? (error as { code?: unknown }).code : undefined;
+  if (code === "ERR_FEED_BACKEND_UNAVAILABLE") return true;
+  const message = "message" in error ? (error as { message?: unknown }).message : undefined;
+  return typeof message === "string" && message.includes("ERR_FEED_BACKEND_UNAVAILABLE");
+}
+
 export interface GoatBotNativeFeedProps {
   /** The RN feed (GoatBotScreen's LegendList), drawn whenever this chat cannot use the native one. */
   readonly fallback: (landing?: { index: number; viewOffset: number }) => ReactNode;
@@ -207,10 +215,14 @@ class GoatBotFeedSender {
               timer = setTimeout(() => reject(new Error("GoatThreadFeed did not answer")), APPLY_TIMEOUT_MS);
             }),
           ]);
-        } catch {
+        } catch (error) {
+          if (timer !== null) clearTimeout(timer);
+          if (isTerminalBackendUnavailableError(error)) {
+            this.onGiveUp();
+            return;
+          }
           // The view may or may not have applied it; the window resent on top of fromRevision is refused with the
           // revision the view holds if it did, and the window after that lands.
-          if (timer !== null) clearTimeout(timer);
           this.#notDelivered(batch.fromRevision);
           return;
         }

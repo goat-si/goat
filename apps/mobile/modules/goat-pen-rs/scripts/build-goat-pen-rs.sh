@@ -385,7 +385,10 @@ CALLER
     "$generated/GoatClientCore.swift" "$module_dir/ios/GoatClientCoreBridge.swift"
     "$module_dir/../goat-pen/ios/NativeFrameIngress.swift" "$module_dir/ios/GoatClientCoreSockets.swift"
     "$module_dir/../goat-native-controls/ios/NativeSuspension.swift" "$module_dir/ios/GoatConversationCacheHost.swift"
+    "$module_dir/../goat-thread-feed/ios/FeedModel.swift" "$module_dir/../goat-thread-feed/ios/FeedPolicies.swift"
+    "$module_dir/ios/GoatFeedReducerBridge.swift"
     "$module_dir/ios/tests/SmokeMain.swift" "$module_dir/ios/tests/ConversationCacheSmoke.swift"
+    "$module_dir/ios/tests/FeedReducerConformanceSmoke.swift"
   )
   # Control: the staticlib as cargo builds it, next to expo-sqlite. It must fail, or this check proves nothing.
   if swiftc -swift-version 6 -parse-as-library -Xcc -fmodule-map-file="$generated/GoatClientCoreFFI.modulemap" -I "$generated" \

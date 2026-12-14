@@ -37,6 +37,8 @@ fn kinds(approved: bool, tool_status: WorkStatus) -> Vec<FeedEntry> {
             RowBody::User {
                 pending: Some(false),
                 timestamp: s("09:00"),
+                meta: None,
+                actions: None,
             },
         )
         .with_text("Build it 🚀")
@@ -141,7 +143,7 @@ fn kinds(approved: bool, tool_status: WorkStatus) -> Vec<FeedEntry> {
             RowBody::HtmlRender {
                 uri: "https://host.local/render/chart".into(),
                 title: "Chart".into(),
-                height: 240,
+                height: 240.0,
                 preload_script: None,
                 theme_script: None,
                 restore_label: s("Show again"),
@@ -155,7 +157,7 @@ fn kinds(approved: bool, tool_status: WorkStatus) -> Vec<FeedEntry> {
                 app_uri: "https://app.example/pr".into(),
                 document: "<html></html>".into(),
                 frame_domains: vec!["https://cdn.example".into()],
-                height: 320,
+                height: 320.0,
                 restore_label: None,
             },
         )
@@ -165,6 +167,8 @@ fn kinds(approved: bool, tool_status: WorkStatus) -> Vec<FeedEntry> {
             RowBody::Assistant {
                 streaming: Some(true),
                 model: s("gpt"),
+                meta: None,
+                actions: None,
             },
         )
         .with_live("t1", "a1", Some("run1"))
@@ -243,6 +247,8 @@ fn bot_scenario() -> World {
                 RowBody::User {
                     pending: Some(!answered),
                     timestamp: None,
+                    meta: None,
+                    actions: None,
                 },
             )
             .with_text("How is CI?")
@@ -252,6 +258,8 @@ fn bot_scenario() -> World {
                 RowBody::Assistant {
                     streaming: None,
                     model: None,
+                    meta: None,
+                    actions: None,
                 },
             )
             .with_live("t1", "m1", None)

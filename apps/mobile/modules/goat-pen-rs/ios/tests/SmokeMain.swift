@@ -149,6 +149,7 @@ struct SmokeMain {
     expect(collected.errorCount == 0, "no bridge errors")
     try socketIngress()
     try conversationCache()
+    try feedReducerConformance()
     print("smoke: ok")
   }
 

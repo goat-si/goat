@@ -3,6 +3,9 @@ import Foundation
 #if canImport(GoatPenNative)
 import GoatPenNative
 #endif
+#if canImport(GoatThreadFeedNative)
+import GoatThreadFeedNative
+#endif
 
 /// Forwards bridge callbacks (any thread) to the module's JS events.
 private final class EventSink: @unchecked Sendable {
@@ -97,6 +100,7 @@ public final class GoatPenRsModule: Module {
 
     OnCreate {
       self.events.module = self
+      FeedReducerRegistry.shared.register(GoatFeedReducerBridge.make)
     }
 
     OnDestroy {

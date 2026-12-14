@@ -3,7 +3,11 @@ import ExpoModulesCore
 public class GoatThreadFeedModule: Module {
   public func definition() -> ModuleDefinition {
     Name("GoatThreadFeed")
-    Constants(["historyRevision": 1])
+    Constants(["historyRevision": 1, "structuredBatch": true])
+
+    Function("isBackendAvailable") { () -> Bool in
+      FeedReducerRegistry.shared.isAvailable
+    }
 
     View(GoatThreadFeedView.self) {
       Prop("themeJson") { (view: GoatThreadFeedView, json: String) in
@@ -61,10 +65,24 @@ public class GoatThreadFeedModule: Module {
         "onRowAction"
       )
 
-      // Batches are JSON strings through an async call: a Fabric prop would be compared on the main
-      // thread, and parsing happens on the view's decode queue.
-      AsyncFunction("applyRowBatch") { (view: GoatThreadFeedView, batchJson: String, promise: Promise) in
-        view.applyRowBatch(batchJson) { result in promise.resolve(result) }
+      // Batches arrive as structured objects directly (no JSON.stringify on the hot path) or legacy
+      // JSON strings from pre-refactor OTA bundles; reduction runs off the main thread in Rust.
+      AsyncFunction("applyRowBatch") { (view: GoatThreadFeedView, payload: Either<String, [String: Any]>, promise: Promise) in
+        if let batchJson: String = payload.get() {
+          view.applyRowBatch(
+            batchJson,
+            resolve: { result in promise.resolve(result) },
+            reject: { code, message in promise.reject(code, message) }
+          )
+        } else if let batchDict: [String: Any] = payload.get() {
+          view.applyRowBatch(
+            batchDict,
+            resolve: { result in promise.resolve(result) },
+            reject: { code, message in promise.reject(code, message) }
+          )
+        } else {
+          promise.reject("ERR_FEED_INVALID_PAYLOAD", "GoatThreadFeed expected structured batch object or JSON string")
+        }
       }
 
       AsyncFunction("scrollToBottom") { (view: GoatThreadFeedView, animated: Bool) in

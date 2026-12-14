@@ -40,6 +40,7 @@ mod ids;
 mod json;
 mod projector;
 mod queue;
+mod reducer;
 mod row;
 
 pub use ids::{child_row_id, follow_row_id, live_row_id, named_row_id};
@@ -48,9 +49,12 @@ pub use projector::{
     ProjectorStats, RowProjector, card_work_status, child_card_body, follow_work_status,
     followed_thread_body,
 };
-pub use queue::{OP_OVERHEAD_BYTES, op_cost};
+pub use queue::{OP_OVERHEAD_BYTES, op_cost, row_payload_metrics};
+pub use reducer::FeedReducer;
 pub use row::{
-    ApprovalDecision, FeedRow, FeedRowKind, InvalidRow, InvalidRowReason, MAX_SAFE_INTEGER,
-    MediaItem, MediaItemKind, PlanItem, PlanItemState, RowBatch, RowBody, RowOp, StatusTone,
-    TextLane, TextLaneName, WorkStatus, is_http_url,
+    ApprovalDecision, DrainBoundsError, DrainLimits, FeedAppliedBatch, FeedApplyOutcome, FeedRow,
+    FeedRowKind, FeedViewCommands, InvalidRow, InvalidRowReason, MAX_SAFE_INTEGER, MediaItem,
+    MediaItemKind, MessageAction, PlanItem, PlanItemState, RowBatch, RowBatchDiff, RowBatchInput,
+    RowBatchRejection, RowBody, RowOp, RowOpInput, RowPosition, StatusTone, TextLane,
+    TextLaneDelta, TextLaneName, TextLaneUpdate, WorkStatus, is_http_url,
 };

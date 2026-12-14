@@ -174,14 +174,17 @@ const REVIEWED_NATIVE_ENTRIES: Readonly<Record<string, string>> = {
   "goat-thread-feed/ios view-async-main scrollToRow": VIEW_MAIN,
   "goat-terminal/android view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
   "goat-terminal/ios view-async-main writeOutput": `${KNOWN_P2}: feeds output to the terminal and redraws on main; a large burst is one pass`,
+  "goat-thread-feed/android sync isBackendAvailable": "reads AtomicReference in FeedReducerRegistry, non-blocking constant time",
+  "goat-thread-feed/ios sync isBackendAvailable": "reads registered factory pointer under NSLock in FeedReducerRegistry, non-blocking constant time",
   "goat-thread-feed/android view-async-main applyRowBatch":
-    "parses the batch JSON on the view's single-thread decoder executor, applies the decoded diff to the adapter on main (a reset batch runs DiffUtil over the row ids without move detection)",
+    "reduces structured batch or legacy JSON off-main in Rust on the single-thread decoder executor, applies precomputed Rust view commands on main with zero DiffUtil",
   "goat-thread-feed/android view-async-main prepareForHistory":
     "reads the first visible RecyclerView holder's row ID and top in dp, disarms paging and unpins with at most one scroll event",
   "goat-thread-feed/android view-async-main scrollToBottom": "reads the list's scroll range and calls scrollToPositionWithOffset once, constant time",
   "goat-thread-feed/android view-async-main evaluateInWebView":
     "looks up the row's pooled WebView and hands the script to WebView.evaluateJavascript, which runs it asynchronously and answers through its callback",
-  "goat-thread-feed/ios view-async-main applyRowBatch": "parses the batch JSON on the view's decodeQueue, applies the decoded diff to the diffable snapshot on main",
+  "goat-thread-feed/ios view-async-main applyRowBatch":
+    "reduces structured batch or legacy JSON off-main in Rust on decodeQueue, applies precomputed Rust view commands to the diffable snapshot on main",
   "goat-thread-feed/ios view-async-main prepareForHistory":
     "sorts only visible collection view index paths to find the anchor ID and top, disarms paging and unpins with at most one scroll event",
   "goat-thread-feed/ios view-async-main scrollToBottom": "one layoutIfNeeded of the collection view (visible cells only) and one setContentOffset",

@@ -17,7 +17,7 @@ import {
   type TextLaneName,
   type WorkStatus,
 } from "../../../modules/goat-thread-feed/src/contract.ts";
-import { validateRow } from "../../../modules/goat-thread-feed/src/reducer.ts";
+import { validateRow } from "../../../modules/goat-thread-feed/src/validate.ts";
 import {
   feedTypographyFromMarkdownSizes,
   threadFeedThemeFromVariables,

@@ -21,6 +21,8 @@ fn user(key: &str, text: &str) -> FeedEntry {
         RowBody::User {
             pending: None,
             timestamp: None,
+            meta: None,
+            actions: None,
         },
     )
     .with_text(text)
@@ -31,6 +33,8 @@ fn assistant(streaming: Option<bool>) -> RowBody {
     RowBody::Assistant {
         streaming,
         model: None,
+        meta: None,
+        actions: None,
     }
 }
 
@@ -718,7 +722,7 @@ fn bad_entries_change_nothing() {
         RowBody::HtmlRender {
             uri: "file:///etc/passwd".into(),
             title: "x".into(),
-            height: 10,
+            height: 10.0,
             preload_script: None,
             theme_script: None,
             restore_label: None,
@@ -1166,6 +1170,8 @@ fn numbers_past_the_largest_safe_integer_are_refused() {
         RowBody::User {
             pending: None,
             timestamp: None,
+            meta: None,
+            actions: None,
         },
     )
     .with_output(TextLane::new(0, ""));

@@ -15,13 +15,22 @@ sealed class JsonValue {
   val array: List<JsonValue>? get() = (this as? Arr)?.items
   val obj: Map<String, JsonValue>? get() = (this as? Obj)?.fields
 
-  /** A non-negative integer that a JS number represents exactly. */
-  val count: Int?
+  /** A non-negative integer that a JS number represents exactly (0..=MAX_SAFE_INTEGER). */
+  val count: Long?
     get() {
       val value = number ?: return null
-      if (value < 0 || value > Int.MAX_VALUE || value != Math.floor(value)) return null
-      return value.toInt()
+      if (!value.isFinite() || value < 0.0 || value > 9_007_199_254_740_991.0 || value != Math.floor(value)) return null
+      return value.toLong()
     }
+
+  fun toBridgeValue(): Any? = when (this) {
+    is Null -> null
+    is Bool -> value
+    is Num -> value
+    is Str -> value
+    is Arr -> items.map { it.toBridgeValue() }
+    is Obj -> fields.mapValues { (_, v) -> v.toBridgeValue() }
+  }
 
   operator fun get(key: String): JsonValue? = obj?.get(key)
 

@@ -129,7 +129,7 @@ const pairingAtom = Atom.family((id: EnvironmentId) =>
     if (auth?._tag === "Bearer") return sha256HexUtf8(JSON.stringify([id, "bearer", auth.token]));
     const account = get(accountAtom);
     if (auth?._tag === "Dpop")
-      return account === null ? null : sha256HexUtf8(JSON.stringify([id, "relay", account]));
+      return account === null ? "" : sha256HexUtf8(JSON.stringify([id, "relay", account]));
     return "";
   }),
 );
@@ -316,6 +316,7 @@ export function createMobileKeptSummaryPersistence() {
     store,
     accountAtom,
     pairingAtom,
+    preparationAtom: environmentSession.preparedConnectionValueAtom,
     followPairings,
     observeAccount,
     startMaintenance(onChange: () => void, onFailure: () => void) {

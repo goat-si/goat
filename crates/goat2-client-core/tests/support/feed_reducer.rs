@@ -1,541 +1,426 @@
-//! A Rust port of the native feed's reference reducer (`apps/mobile/modules/goat-thread-feed/src/reducer.ts`:
-//! `applyRowBatch`, `validateRow`, `summarizeRows`), over JSON values, so projector tests apply every batch exactly as
-//! the TS, Swift and Kotlin feeds do. `tests/projection_contract.rs` proves it against the feed's shared fixture.
+//! Thin JSON test adapter over the production Rust SSOT (`goat2_client_core::FeedReducer`).
 //!
-//! Its domain is narrower than JavaScript's, and the Rust projector never leaves it: numbers must be JSON integers
-//! (`1.0` is refused where `Number.isSafeInteger` takes it) and strings are well-formed UTF-16 (no lone surrogates).
+//! All row validation, ordering, UTF-16 lane splicing, diffing, and atomic rollback live in
+//! `crates/goat2-client-core/src/projection/reducer.rs`; this helper only decodes JSON fixture
+//! inputs into `RowBatchInput` and formats outcomes back into fixture-shaped JSON values.
 
 #![allow(dead_code)] // discipline-allow: suppression-reason each test binary uses a different subset of these helpers
 
+use goat2_client_core::projection::{
+    ApprovalDecision, FeedApplyOutcome, FeedReducer, FeedRow, MAX_SAFE_INTEGER, MediaItem,
+    MediaItemKind, MessageAction, PlanItem, PlanItemState, RowBatchInput, RowBody, RowOp,
+    RowOpInput, StatusTone, TextLane, TextLaneName, WorkStatus, is_http_url as core_is_http_url,
+};
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct FeedState {
+    pub reducer: FeedReducer,
     pub revision: u64,
     pub rows: Vec<Map<String, Value>>,
 }
 
-const KINDS: [&str; 15] = [
-    "user",
-    "assistant",
-    "reasoning",
-    "tool",
-    "diff",
-    "plan",
-    "approval",
-    "subagent",
-    "artifact",
-    "media",
-    "status",
-    "separator",
-    "botActivity",
-    "htmlRender",
-    "mcpApp",
-];
-
-fn lanes_of(kind: &str) -> &'static [&'static str] {
-    match kind {
-        "user" | "assistant" | "reasoning" | "status" => &["text"],
-        "tool" => &["output"],
-        _ => &[],
-    }
-}
-
-type Fields = Vec<(&'static str, &'static str)>;
-
-/// (required, optional) fields per kind, with their `FieldType`.
-fn schema(kind: &str) -> (Fields, Fields) {
-    match kind {
-        "user" => (
-            vec![],
-            vec![
-                ("pending", "boolean"),
-                ("timestamp", "string"),
-                ("meta", "string"),
-                ("actions", "actions"),
-            ],
-        ),
-        "assistant" => (
-            vec![],
-            vec![
-                ("streaming", "boolean"),
-                ("model", "string"),
-                ("meta", "string"),
-                ("actions", "actions"),
-            ],
-        ),
-        "reasoning" => (vec![], vec![("collapsed", "boolean"), ("label", "string")]),
-        "tool" => (
-            vec![("title", "string"), ("status", "status")],
-            vec![
-                ("summary", "string"),
-                ("collapsed", "boolean"),
-                ("finished", "boolean"),
-            ],
-        ),
-        "diff" => (
-            vec![
-                ("path", "string"),
-                ("additions", "count"),
-                ("deletions", "count"),
-            ],
-            vec![("turnId", "string")],
-        ),
-        "plan" => (vec![("title", "string"), ("items", "planItems")], vec![]),
-        "approval" => (
-            vec![
-                ("requestId", "string"),
-                ("title", "string"),
-                ("decisions", "decisions"),
-                ("labels", "strings"),
-            ],
-            vec![
-                ("detail", "string"),
-                ("command", "string"),
-                ("resolved", "boolean"),
-            ],
-        ),
-        "subagent" => (
-            vec![
-                ("threadId", "string"),
-                ("title", "string"),
-                ("status", "status"),
-            ],
-            vec![
-                ("detail", "string"),
-                ("canSteer", "boolean"),
-                ("steerLabel", "string"),
-            ],
-        ),
-        "artifact" => (
-            vec![("artifactId", "string"), ("title", "string")],
-            vec![
-                ("subtitle", "string"),
-                ("templateId", "string"),
-                ("templateLabel", "string"),
-            ],
-        ),
-        "media" => (vec![("items", "mediaItems")], vec![]),
-        "status" => (vec![("tone", "tone")], vec![]),
-        "separator" => (vec![("label", "string")], vec![]),
-        "botActivity" => (
-            vec![
-                ("threadId", "string"),
-                ("title", "string"),
-                ("status", "status"),
-            ],
-            vec![("machine", "string"), ("detail", "string")],
-        ),
-        "htmlRender" => (
-            vec![("uri", "url"), ("title", "string"), ("height", "height")],
-            vec![
-                ("preloadScript", "string"),
-                ("themeScript", "string"),
-                ("restoreLabel", "string"),
-            ],
-        ),
-        "mcpApp" => (
-            vec![
-                ("title", "string"),
-                ("appUri", "url"),
-                ("document", "string"),
-                ("frameDomains", "strings"),
-                ("height", "height"),
-            ],
-            vec![("restoreLabel", "string")],
-        ),
-        _ => unreachable!("unknown kind {kind}"),
-    }
-}
-
-fn is_count(value: &Value) -> bool {
-    value.as_u64().is_some_and(|n| n < (1u64 << 53))
-}
-
-/// `isHttpUrl`, on UTF-16 units like the TS.
-pub fn is_http_url(value: &str) -> bool {
-    let lower = value.to_lowercase();
-    let rest = if lower.starts_with("https://") {
-        &value[8..]
-    } else if lower.starts_with("http://") {
-        &value[7..]
-    } else {
-        return false;
-    };
-    if value.encode_utf16().any(|u| u <= 0x20 || u == 0x7f) {
-        return false;
-    }
-    let end = ["/", "?", "#"]
-        .iter()
-        .filter_map(|stop| rest.find(stop))
-        .min()
-        .unwrap_or(rest.len());
-    let authority = &rest[..end];
-    !authority.is_empty() && !authority.contains('@')
-}
-
-fn field_valid(ty: &str, value: &Value) -> bool {
-    match ty {
-        "string" => value.is_string(),
-        "boolean" => value.is_boolean(),
-        "count" => is_count(value),
-        "height" => value.as_f64().is_some_and(|h| h.is_finite() && h > 0.0),
-        "status" => matches!(
-            value.as_str(),
-            Some("running" | "waiting" | "done" | "failed")
-        ),
-        "tone" => matches!(value.as_str(), Some("info" | "warning" | "danger")),
-        "url" => value.as_str().is_some_and(is_http_url),
-        "strings" => value
-            .as_array()
-            .is_some_and(|a| a.iter().all(Value::is_string)),
-        "decisions" => value.as_array().is_some_and(|a| {
-            let set: HashSet<String> = a.iter().map(|v| v.to_string()).collect();
-            !a.is_empty()
-                && set.len() == a.len()
-                && a.iter().all(|v| {
-                    matches!(
-                        v.as_str(),
-                        Some("accept" | "acceptForSession" | "decline" | "cancel")
-                    )
-                })
-        }),
-        "planItems" => value.as_array().is_some_and(|a| {
-            a.iter().all(|item| {
-                item.is_object()
-                    && item["text"].is_string()
-                    && matches!(item["state"].as_str(), Some("pending" | "active" | "done"))
+impl FeedState {
+    fn sync_from_reducer(&mut self) {
+        self.revision = self.reducer.revision();
+        self.rows = self
+            .reducer
+            .rows()
+            .into_iter()
+            .map(|row| {
+                serde_json::from_str::<Value>(&row.to_json())
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .clone()
             })
-        }),
-        "mediaItems" => value.as_array().is_some_and(|a| {
-            a.iter().all(|item| {
-                item.is_object()
-                    && item["id"].is_string()
-                    && item["label"].is_string()
-                    && matches!(item["kind"].as_str(), Some("image" | "video" | "file"))
-            })
-        }),
-        // A missing `symbol` is fine; a present one (null included) must be a string, as `=== undefined` in the TS.
-        "actions" => value.as_array().is_some_and(|a| {
-            a.iter().all(|item| {
-                item.as_object().is_some_and(|o| {
-                    o.get("id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| !id.is_empty())
-                        && o.get("label").is_some_and(Value::is_string)
-                        && o.get("symbol").is_none_or(Value::is_string)
-                })
-            })
-        }),
-        other => unreachable!("field type {other}"),
-    }
-}
-
-fn lane_valid(value: &Value) -> bool {
-    value.is_object() && is_count(&value["base"]) && value["value"].is_string()
-}
-
-/// `validateRow`: the row if it satisfies its kind's schema.
-pub fn validate_row(value: &Value) -> Option<Map<String, Value>> {
-    let obj = value.as_object()?;
-    let id = obj.get("id")?.as_str()?;
-    if id.is_empty() {
-        return None;
-    }
-    let kind = obj.get("kind")?.as_str()?;
-    if !KINDS.contains(&kind) {
-        return None;
-    }
-    for lane in ["text", "output"] {
-        let Some(v) = obj.get(lane) else { continue };
-        if !lanes_of(kind).contains(&lane) || !lane_valid(v) {
-            return None;
-        }
-    }
-    let (required, optional) = schema(kind);
-    for (field, ty) in required {
-        if !obj.get(field).is_some_and(|v| field_valid(ty, v)) {
-            return None;
-        }
-    }
-    for (field, ty) in optional {
-        if let Some(v) = obj.get(field)
-            && !field_valid(ty, v)
-        {
-            return None;
-        }
-    }
-    if kind == "approval" && obj["labels"].as_array()?.len() != obj["decisions"].as_array()?.len() {
-        return None;
-    }
-    Some(obj.clone())
-}
-
-fn lane_of(row: &Map<String, Value>, lane: &str) -> (u64, Vec<u16>) {
-    match row.get(lane) {
-        Some(v) => (
-            v["base"].as_u64().unwrap(),
-            v["value"].as_str().unwrap().encode_utf16().collect(),
-        ),
-        None => (0, Vec::new()),
-    }
-}
-
-fn set_lane(row: &mut Map<String, Value>, lane: &str, base: u64, units: &[u16]) {
-    let value = String::from_utf16(units).expect("lanes never hold a split pair");
-    row.insert(lane.to_owned(), json!({ "base": base, "value": value }));
-}
-
-fn is_high(u: u16) -> bool {
-    (0xd800..=0xdbff).contains(&u)
-}
-fn is_low(u: u16) -> bool {
-    (0xdc00..=0xdfff).contains(&u)
-}
-
-struct Reject(&'static str);
-
-/// `applyRowBatch`: the next state and the result (`{ accepted, revision, diff }` or `{ accepted, revision, reason,
-/// opIndex }`); a refused batch leaves the state as it was.
-pub fn apply_row_batch(state: &FeedState, batch: &Value) -> (FeedState, Value) {
-    let refuse = |reason: &str, op_index: i64| {
-        (
-            state.clone(),
-            json!({ "accepted": false, "revision": state.revision, "reason": reason, "opIndex": op_index }),
-        )
-    };
-    if !batch.is_object()
-        || !is_count(&batch["fromRevision"])
-        || !is_count(&batch["revision"])
-        || !batch["ops"].is_array()
-    {
-        return refuse("invalid", -1);
-    }
-    let from = batch["fromRevision"].as_u64().unwrap();
-    let revision = batch["revision"].as_u64().unwrap();
-    if from != state.revision {
-        return refuse("revision_gap", -1);
-    }
-    if revision <= from {
-        return refuse("invalid", -1);
-    }
-    let mut rows: Vec<Map<String, Value>> = state.rows.clone();
-    let mut removed_during: HashSet<String> = HashSet::new();
-    let mut updated: HashSet<String> = HashSet::new();
-    let mut text_keys: HashSet<String> = HashSet::new();
-    let mut reset = false;
-    let id_of = |row: &Map<String, Value>| row["id"].as_str().unwrap().to_owned();
-    for (index, op) in batch["ops"].as_array().unwrap().iter().enumerate() {
-        let result: Result<(), Reject> = (|| {
-            let o = op.as_object().ok_or(Reject("invalid"))?;
-            let position =
-                |rows: &Vec<Map<String, Value>>, id: &str| rows.iter().position(|r| r["id"] == id);
-            match o.get("op").and_then(Value::as_str) {
-                Some("insert") => {
-                    let after = o.get("afterId").ok_or(Reject("invalid"))?;
-                    if !(after.is_null() || after.is_string())
-                        || !o.get("rows").is_some_and(Value::is_array)
-                    {
-                        return Err(Reject("invalid"));
-                    }
-                    let incoming: Vec<Map<String, Value>> = o["rows"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|raw| validate_row(raw).ok_or(Reject("invalid")))
-                        .collect::<Result<_, _>>()?;
-                    let mut seen = HashSet::new();
-                    for row in &incoming {
-                        let id = id_of(row);
-                        if !seen.insert(id.clone()) || position(&rows, &id).is_some() {
-                            return Err(Reject("duplicate_id"));
-                        }
-                    }
-                    let at = match after.as_str() {
-                        None => 0,
-                        Some(after) => position(&rows, after).ok_or(Reject("unknown_id"))? + 1,
-                    };
-                    rows.splice(at..at, incoming);
-                }
-                Some("appendText") => {
-                    let (Some(id), Some(lane), Some(text)) = (
-                        o.get("id").and_then(Value::as_str),
-                        o.get("lane").and_then(Value::as_str),
-                        o.get("text").and_then(Value::as_str),
-                    ) else {
-                        return Err(Reject("invalid"));
-                    };
-                    if !(lane == "text" || lane == "output")
-                        || !o.get("offset").is_some_and(is_count)
-                        || !o.get("base").is_some_and(is_count)
-                    {
-                        return Err(Reject("invalid"));
-                    }
-                    let at = position(&rows, id).ok_or(Reject("unknown_id"))?;
-                    let kind = rows[at]["kind"].as_str().unwrap().to_owned();
-                    if !lanes_of(&kind).contains(&lane) {
-                        return Err(Reject("invalid"));
-                    }
-                    let (held_base, held) = lane_of(&rows[at], lane);
-                    if o["offset"].as_u64().unwrap() != held_base + held.len() as u64 {
-                        return Err(Reject("offset_mismatch"));
-                    }
-                    let base = o["base"].as_u64().unwrap();
-                    if base < held_base {
-                        return Err(Reject("invalid"));
-                    }
-                    let mut joined = held;
-                    joined.extend(text.encode_utf16());
-                    let drop = (base - held_base) as usize;
-                    if drop > joined.len() {
-                        return Err(Reject("invalid"));
-                    }
-                    if drop > 0
-                        && drop < joined.len()
-                        && is_high(joined[drop - 1])
-                        && is_low(joined[drop])
-                    {
-                        return Err(Reject("invalid"));
-                    }
-                    set_lane(&mut rows[at], lane, base, &joined[drop..]);
-                    text_keys.insert(format!("{id}:{lane}"));
-                }
-                Some("replaceText") => {
-                    let (Some(id), Some(lane), Some(text)) = (
-                        o.get("id").and_then(Value::as_str),
-                        o.get("lane").and_then(Value::as_str),
-                        o.get("text").and_then(Value::as_str),
-                    ) else {
-                        return Err(Reject("invalid"));
-                    };
-                    if !(lane == "text" || lane == "output") || !o.get("base").is_some_and(is_count)
-                    {
-                        return Err(Reject("invalid"));
-                    }
-                    let at = position(&rows, id).ok_or(Reject("unknown_id"))?;
-                    let kind = rows[at]["kind"].as_str().unwrap().to_owned();
-                    if !lanes_of(&kind).contains(&lane) {
-                        return Err(Reject("invalid"));
-                    }
-                    let units: Vec<u16> = text.encode_utf16().collect();
-                    set_lane(&mut rows[at], lane, o["base"].as_u64().unwrap(), &units);
-                    text_keys.insert(format!("{id}:{lane}"));
-                }
-                Some("updateItem") => {
-                    let incoming = o
-                        .get("row")
-                        .and_then(validate_row)
-                        .ok_or(Reject("invalid"))?;
-                    let id = id_of(&incoming);
-                    let at = position(&rows, &id).ok_or(Reject("unknown_id"))?;
-                    if rows[at]["kind"] != incoming["kind"] {
-                        return Err(Reject("invalid"));
-                    }
-                    let mut next = incoming;
-                    for lane in ["text", "output"] {
-                        if !next.contains_key(lane)
-                            && let Some(held) = rows[at].get(lane)
-                        {
-                            next.insert(lane.to_owned(), held.clone());
-                        }
-                    }
-                    rows[at] = next;
-                    updated.insert(id);
-                }
-                Some("remove") => {
-                    let ids = o
-                        .get("ids")
-                        .and_then(Value::as_array)
-                        .ok_or(Reject("invalid"))?;
-                    if !ids.iter().all(Value::is_string) {
-                        return Err(Reject("invalid"));
-                    }
-                    let ids: Vec<String> =
-                        ids.iter().map(|v| v.as_str().unwrap().to_owned()).collect();
-                    if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
-                        return Err(Reject("invalid"));
-                    }
-                    for id in &ids {
-                        position(&rows, id).ok_or(Reject("unknown_id"))?;
-                    }
-                    let gone: HashSet<&String> = ids.iter().collect();
-                    rows.retain(|row| !gone.contains(&id_of(row)));
-                    removed_during.extend(ids);
-                }
-                Some("resetWindow") => {
-                    let raw = o
-                        .get("rows")
-                        .and_then(Value::as_array)
-                        .ok_or(Reject("invalid"))?;
-                    let incoming: Vec<Map<String, Value>> = raw
-                        .iter()
-                        .map(|r| validate_row(r).ok_or(Reject("invalid")))
-                        .collect::<Result<_, _>>()?;
-                    if incoming.iter().map(id_of).collect::<HashSet<_>>().len() != incoming.len() {
-                        return Err(Reject("duplicate_id"));
-                    }
-                    rows = incoming;
-                    reset = true;
-                }
-                _ => return Err(Reject("invalid")),
-            }
-            Ok(())
-        })();
-        if let Err(Reject(reason)) = result {
-            return refuse(reason, index as i64);
-        }
-    }
-    let diff = if reset {
-        json!({ "reset": true, "inserted": [], "removed": [], "reloaded": [], "updated": [], "text": [] })
-    } else {
-        let old_ids: HashSet<String> = state.rows.iter().map(id_of).collect();
-        let new_ids: HashSet<String> = rows.iter().map(id_of).collect();
-        let (mut inserted, mut reloaded, mut upd, mut text) = (vec![], vec![], vec![], vec![]);
-        for row in &rows {
-            let id = id_of(row);
-            if !old_ids.contains(&id) {
-                inserted.push(id);
-            } else if removed_during.contains(&id) {
-                reloaded.push(id);
-            } else if updated.contains(&id) {
-                upd.push(id);
-            } else {
-                for lane in ["text", "output"] {
-                    let key = format!("{id}:{lane}");
-                    if text_keys.contains(&key) {
-                        text.push(key);
-                    }
-                }
-            }
-        }
-        let removed: Vec<String> = state
-            .rows
-            .iter()
-            .map(id_of)
-            .filter(|id| !new_ids.contains(id))
             .collect();
-        json!({ "reset": false, "inserted": inserted, "removed": removed, "reloaded": reloaded, "updated": upd, "text": text })
+    }
+}
+
+pub fn is_http_url(value: &str) -> bool {
+    core_is_http_url(value)
+}
+
+fn is_count(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|&n| n <= MAX_SAFE_INTEGER)
+}
+
+fn parse_lane_name(value: &Value) -> Option<TextLaneName> {
+    match value.as_str()? {
+        "text" => Some(TextLaneName::Text),
+        "output" => Some(TextLaneName::Output),
+        _ => None,
+    }
+}
+
+fn parse_lane(value: &Value) -> Option<TextLane> {
+    let obj = value.as_object()?;
+    let base = is_count(obj.get("base")?)?;
+    let text = obj.get("value")?.as_str()?.to_owned();
+    Some(TextLane { base, value: text })
+}
+
+fn parse_status(value: &Value) -> Option<WorkStatus> {
+    match value.as_str()? {
+        "running" => Some(WorkStatus::Running),
+        "waiting" => Some(WorkStatus::Waiting),
+        "done" => Some(WorkStatus::Done),
+        "failed" => Some(WorkStatus::Failed),
+        _ => None,
+    }
+}
+
+fn parse_tone(value: &Value) -> Option<StatusTone> {
+    match value.as_str()? {
+        "info" => Some(StatusTone::Info),
+        "warning" => Some(StatusTone::Warning),
+        "danger" => Some(StatusTone::Danger),
+        _ => None,
+    }
+}
+
+fn opt_str(obj: &Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or(()),
+    }
+}
+
+fn opt_bool(obj: &Map<String, Value>, key: &str) -> Result<Option<bool>, ()> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(v) => v.as_bool().map(Some).ok_or(()),
+    }
+}
+
+fn opt_actions(obj: &Map<String, Value>) -> Result<Option<Vec<MessageAction>>, ()> {
+    let Some(raw) = obj.get("actions") else {
+        return Ok(None);
     };
-    (
-        FeedState { revision, rows },
-        json!({ "accepted": true, "revision": revision, "diff": diff }),
-    )
+    let arr = raw.as_array().ok_or(())?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let o = item.as_object().ok_or(())?;
+        let id = o.get("id").and_then(Value::as_str).ok_or(())?.to_owned();
+        let label = o.get("label").and_then(Value::as_str).ok_or(())?.to_owned();
+        let symbol = match o.get("symbol") {
+            None => None,
+            Some(v) => Some(v.as_str().ok_or(())?.to_owned()),
+        };
+        out.push(MessageAction { id, label, symbol });
+    }
+    Ok(Some(out))
+}
+
+fn parse_strings(value: &Value) -> Option<Vec<String>> {
+    let arr = value.as_array()?;
+    arr.iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+}
+
+pub fn decode_row(value: &Value) -> Option<FeedRow> {
+    let obj = value.as_object()?;
+    let id = obj.get("id")?.as_str()?.to_owned();
+    let kind = obj.get("kind")?.as_str()?;
+    let text = match obj.get("text") {
+        None => None,
+        Some(v) => Some(parse_lane(v)?),
+    };
+    let output = match obj.get("output") {
+        None => None,
+        Some(v) => Some(parse_lane(v)?),
+    };
+    let body = match kind {
+        "user" => RowBody::User {
+            pending: opt_bool(obj, "pending").ok()?,
+            timestamp: opt_str(obj, "timestamp").ok()?,
+            meta: opt_str(obj, "meta").ok()?,
+            actions: opt_actions(obj).ok()?,
+        },
+        "assistant" => RowBody::Assistant {
+            streaming: opt_bool(obj, "streaming").ok()?,
+            model: opt_str(obj, "model").ok()?,
+            meta: opt_str(obj, "meta").ok()?,
+            actions: opt_actions(obj).ok()?,
+        },
+        "reasoning" => RowBody::Reasoning {
+            collapsed: opt_bool(obj, "collapsed").ok()?,
+            label: opt_str(obj, "label").ok()?,
+        },
+        "tool" => RowBody::Tool {
+            title: obj.get("title")?.as_str()?.to_owned(),
+            status: parse_status(obj.get("status")?)?,
+            summary: opt_str(obj, "summary").ok()?,
+            collapsed: opt_bool(obj, "collapsed").ok()?,
+            finished: opt_bool(obj, "finished").ok()?,
+        },
+        "diff" => RowBody::Diff {
+            path: obj.get("path")?.as_str()?.to_owned(),
+            additions: is_count(obj.get("additions")?)?,
+            deletions: is_count(obj.get("deletions")?)?,
+            turn_id: opt_str(obj, "turnId").ok()?,
+        },
+        "plan" => {
+            let title = obj.get("title")?.as_str()?.to_owned();
+            let raw_items = obj.get("items")?.as_array()?;
+            let mut items = Vec::with_capacity(raw_items.len());
+            for item in raw_items {
+                let o = item.as_object()?;
+                let text = o.get("text")?.as_str()?.to_owned();
+                let state = match o.get("state")?.as_str()? {
+                    "pending" => PlanItemState::Pending,
+                    "active" => PlanItemState::Active,
+                    "done" => PlanItemState::Done,
+                    _ => return None,
+                };
+                items.push(PlanItem { text, state });
+            }
+            RowBody::Plan { title, items }
+        }
+        "approval" => {
+            let request_id = obj.get("requestId")?.as_str()?.to_owned();
+            let title = obj.get("title")?.as_str()?.to_owned();
+            let raw_decisions = obj.get("decisions")?.as_array()?;
+            let mut decisions = Vec::with_capacity(raw_decisions.len());
+            for d in raw_decisions {
+                let parsed = match d.as_str()? {
+                    "accept" => ApprovalDecision::Accept,
+                    "acceptForSession" => ApprovalDecision::AcceptForSession,
+                    "decline" => ApprovalDecision::Decline,
+                    "cancel" => ApprovalDecision::Cancel,
+                    _ => return None,
+                };
+                decisions.push(parsed);
+            }
+            let labels = parse_strings(obj.get("labels")?)?;
+            RowBody::Approval {
+                request_id,
+                title,
+                detail: opt_str(obj, "detail").ok()?,
+                command: opt_str(obj, "command").ok()?,
+                decisions,
+                labels,
+                resolved: opt_bool(obj, "resolved").ok()?,
+            }
+        }
+        "subagent" => RowBody::Subagent {
+            thread_id: obj.get("threadId")?.as_str()?.to_owned(),
+            title: obj.get("title")?.as_str()?.to_owned(),
+            status: parse_status(obj.get("status")?)?,
+            detail: opt_str(obj, "detail").ok()?,
+            can_steer: opt_bool(obj, "canSteer").ok()?,
+            steer_label: opt_str(obj, "steerLabel").ok()?,
+        },
+        "artifact" => RowBody::Artifact {
+            artifact_id: obj.get("artifactId")?.as_str()?.to_owned(),
+            title: obj.get("title")?.as_str()?.to_owned(),
+            subtitle: opt_str(obj, "subtitle").ok()?,
+            template_id: opt_str(obj, "templateId").ok()?,
+            template_label: opt_str(obj, "templateLabel").ok()?,
+        },
+        "media" => {
+            let raw_items = obj.get("items")?.as_array()?;
+            let mut items = Vec::with_capacity(raw_items.len());
+            for item in raw_items {
+                let o = item.as_object()?;
+                let id = o.get("id")?.as_str()?.to_owned();
+                let label = o.get("label")?.as_str()?.to_owned();
+                let kind = match o.get("kind")?.as_str()? {
+                    "image" => MediaItemKind::Image,
+                    "video" => MediaItemKind::Video,
+                    "file" => MediaItemKind::File,
+                    _ => return None,
+                };
+                items.push(MediaItem { id, kind, label });
+            }
+            RowBody::Media { items }
+        }
+        "status" => RowBody::Status {
+            tone: parse_tone(obj.get("tone")?)?,
+        },
+        "separator" => RowBody::Separator {
+            label: obj.get("label")?.as_str()?.to_owned(),
+        },
+        "botActivity" => RowBody::BotActivity {
+            thread_id: obj.get("threadId")?.as_str()?.to_owned(),
+            title: obj.get("title")?.as_str()?.to_owned(),
+            status: parse_status(obj.get("status")?)?,
+            machine: opt_str(obj, "machine").ok()?,
+            detail: opt_str(obj, "detail").ok()?,
+        },
+        "htmlRender" => RowBody::HtmlRender {
+            uri: obj.get("uri")?.as_str()?.to_owned(),
+            title: obj.get("title")?.as_str()?.to_owned(),
+            height: obj.get("height")?.as_f64()?,
+            preload_script: opt_str(obj, "preloadScript").ok()?,
+            theme_script: opt_str(obj, "themeScript").ok()?,
+            restore_label: opt_str(obj, "restoreLabel").ok()?,
+        },
+        "mcpApp" => RowBody::McpApp {
+            title: obj.get("title")?.as_str()?.to_owned(),
+            app_uri: obj.get("appUri")?.as_str()?.to_owned(),
+            document: obj.get("document")?.as_str()?.to_owned(),
+            frame_domains: parse_strings(obj.get("frameDomains")?)?,
+            height: obj.get("height")?.as_f64()?,
+            restore_label: opt_str(obj, "restoreLabel").ok()?,
+        },
+        _ => return None,
+    };
+    Some(FeedRow {
+        id,
+        body,
+        text,
+        output,
+    })
+}
+
+/// Validates one JSON row through production `FeedRow::validate_for_ingress`.
+pub fn validate_row(value: &Value) -> Option<Map<String, Value>> {
+    let row = decode_row(value)?;
+    row.validate_for_ingress().ok()?;
+    Some(value.as_object()?.clone())
+}
+
+fn decode_op(op: &Value) -> RowOpInput {
+    let Some(o) = op.as_object() else {
+        return RowOpInput::Invalid;
+    };
+    let parsed = match o.get("op").and_then(Value::as_str) {
+        Some("insert") => (|| {
+            let after = o.get("afterId")?;
+            let after_id = if after.is_null() {
+                None
+            } else {
+                Some(after.as_str()?.to_owned())
+            };
+            let rows = o
+                .get("rows")?
+                .as_array()?
+                .iter()
+                .map(decode_row)
+                .collect::<Option<Vec<_>>>()?;
+            Some(RowOp::Insert { after_id, rows })
+        })(),
+        Some("appendText") => (|| {
+            Some(RowOp::AppendText {
+                id: o.get("id")?.as_str()?.to_owned(),
+                lane: parse_lane_name(o.get("lane")?)?,
+                offset: is_count(o.get("offset")?)?,
+                text: o.get("text")?.as_str()?.to_owned(),
+                base: is_count(o.get("base")?)?,
+            })
+        })(),
+        Some("replaceText") => (|| {
+            Some(RowOp::ReplaceText {
+                id: o.get("id")?.as_str()?.to_owned(),
+                lane: parse_lane_name(o.get("lane")?)?,
+                base: is_count(o.get("base")?)?,
+                text: o.get("text")?.as_str()?.to_owned(),
+            })
+        })(),
+        Some("updateItem") => {
+            decode_row(o.get("row").unwrap_or(&Value::Null)).map(|row| RowOp::UpdateItem { row })
+        }
+        Some("remove") => o
+            .get("ids")
+            .and_then(parse_strings)
+            .map(|ids| RowOp::Remove { ids }),
+        Some("resetWindow") => o
+            .get("rows")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.iter().map(decode_row).collect::<Option<Vec<_>>>())
+            .map(|rows| RowOp::ResetWindow { rows }),
+        _ => None,
+    };
+    parsed.map_or(RowOpInput::Invalid, RowOpInput::Valid)
+}
+
+pub fn decode_batch_input(batch: &Value) -> RowBatchInput {
+    let invalid_header = RowBatchInput {
+        header_valid: false,
+        from_revision: 0,
+        revision: 0,
+        ops: Vec::new(),
+        has_more: false,
+    };
+    let Some(obj) = batch.as_object() else {
+        return invalid_header;
+    };
+    let (Some(from_revision), Some(revision), Some(raw_ops)) = (
+        obj.get("fromRevision").and_then(is_count),
+        obj.get("revision").and_then(is_count),
+        obj.get("ops").and_then(Value::as_array),
+    ) else {
+        return invalid_header;
+    };
+    let ops = raw_ops.iter().map(decode_op).collect();
+    RowBatchInput {
+        header_valid: true,
+        from_revision,
+        revision,
+        ops,
+        has_more: obj.get("hasMore").and_then(Value::as_bool).unwrap_or(false),
+    }
+}
+
+/// Applies one JSON batch via production `FeedReducer`.
+pub fn apply_row_batch(state: &FeedState, batch: &Value) -> (FeedState, Value) {
+    let mut next = state.clone();
+    let input = decode_batch_input(batch);
+    match next.reducer.apply_batch_input(input) {
+        FeedApplyOutcome::Rejected {
+            revision,
+            reason,
+            op_index,
+        } => (
+            state.clone(),
+            json!({
+                "accepted": false,
+                "revision": revision,
+                "reason": reason.as_wire(),
+                "opIndex": op_index,
+            }),
+        ),
+        FeedApplyOutcome::Applied { batch: applied } => {
+            next.sync_from_reducer();
+            let diff = json!({
+                "reset": applied.diff.reset,
+                "inserted": applied.diff.inserted,
+                "removed": applied.diff.removed,
+                "reloaded": applied.diff.reloaded,
+                "updated": applied.diff.updated,
+                "text": applied.diff.text,
+            });
+            (
+                next,
+                json!({
+                    "accepted": true,
+                    "revision": applied.revision,
+                    "diff": diff,
+                }),
+            )
+        }
+    }
 }
 
 /// `summarizeRows`: id, kind and held lanes as `[base, value]`.
 pub fn summarize_rows(state: &FeedState) -> Vec<Value> {
     state
-        .rows
-        .iter()
+        .reducer
+        .rows()
+        .into_iter()
         .map(|row| {
             let mut out = Map::new();
-            out.insert("id".into(), row["id"].clone());
-            out.insert("kind".into(), row["kind"].clone());
-            for lane in ["text", "output"] {
-                if let Some(l) = row.get(lane) {
-                    out.insert(lane.into(), json!([l["base"], l["value"]]));
-                }
+            out.insert("id".into(), Value::String(row.id.clone()));
+            out.insert("kind".into(), Value::String(row.kind().as_wire().into()));
+            if let Some(l) = row.text {
+                out.insert("text".into(), json!([l.base, l.value]));
+            }
+            if let Some(l) = row.output {
+                out.insert("output".into(), json!([l.base, l.value]));
             }
             Value::Object(out)
         })
