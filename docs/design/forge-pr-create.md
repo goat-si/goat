@@ -93,3 +93,13 @@ format, layers, typecheck, lint, i18n, ratchets and discipline. Require independ
 design approval before implementation and both exact-head reviews before PR
 delivery. Roll back by removing the additive entry and routing together. Existing
 PRs, links and receipts survive and no rollback closes a PR.
+
+### Receipt and SHA edge cases
+
+A lost reply after durable completion replays success. A failed release can leave
+a running row and must fail closed as unknown on replay. Only confirmed pre-write
+refusals are eligible for release. Pass the observed SHA to the driver even when
+the caller omitted the guard. Before returning success the GitHub adapter must
+match the POST response head SHA to that observation as well as checking the
+repository pair, branch names and URL. Missing or changed SHA after POST is
+non-retryable unknown with reconciliation guidance.
