@@ -59,6 +59,7 @@ vi.mock("../../connection/runtime", async () => {
     ),
   };
 });
+vi.mock("expo-constants", () => ({ default: { expoConfig: { extra: { androidSelfUpdateEnabled: false } } } }));
 vi.mock("expo-crypto", () => ({
   CryptoDigestAlgorithm: { SHA256: "sha256" },
   digestStringAsync: async (algorithm: string, value: string) =>

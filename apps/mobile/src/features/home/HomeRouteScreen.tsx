@@ -3,7 +3,7 @@ import { uuidv4 } from "../../lib/uuid";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
 import { homeListFilterEnvironments } from "./home-list-filter-menu";
 import { Toolbar } from "../../components/ui/Toolbar";
-import { use } from "react";
+import { lazy, Suspense, use } from "react";
 import {
   NativePrimaryColumnContext,
   NativeWorkspaceTabActivityContext,
@@ -28,6 +28,7 @@ import { WorkspaceEmptyDetail } from "../layout/WorkspaceEmptyDetail";
 import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
 import { useSafeGT } from "../../i18n/safeGT";
 import { checkForAppUpdateOnLaunch, startAppUpdateForegroundRecheck } from "../updates/app-updates";
+import { isAndroidSelfUpdateBuildEnabled } from "../updates/androidUpdaterNative";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab";
 import { HomeScreen } from "./HomeScreen";
 import { HomeHeader } from "./HomeHeader";
@@ -51,6 +52,10 @@ import { useStoredHubEnvironment } from "../connection/useStoredHubEnvironment";
 import { OfflineHubRecoveryBanner } from "../connection/OfflineHubRecoveryBanner";
 import { useSelectWorkspaceTab } from "../workspace/useSelectWorkspaceTab";
 import { useSelectWorkspaceDetail } from "../workspace/useSelectWorkspaceDetail";
+
+const AndroidApkUpdateBanner = lazy(async () => ({
+  default: (await import("../updates/AndroidApkUpdateCard")).AndroidApkUpdateBanner,
+}));
 
 export function HomeRouteScreen() {
   const { width: windowWidth } = useWindowDimensions();
@@ -212,6 +217,12 @@ export function HomeRouteScreen() {
     ? resolvedProjectKey
     : null;
 
+  const apkBanner = visible && isAndroidSelfUpdateBuildEnabled() ? (
+    <Suspense fallback={null}>
+      <AndroidApkUpdateBanner className="mx-4 mb-2" />
+    </Suspense>
+  ) : null;
+
   if (layout.usesSplitView && !nativePrimaryColumn) {
     const legacyBotSplit = workspace === null && botHome.mode === "bot";
     return (
@@ -272,6 +283,7 @@ export function HomeRouteScreen() {
             }
           />
         ) : null}
+        {apkBanner}
         <WorkspaceEmptyDetail
           onAddConnection={
             Platform.OS === "android" && !catalogState.hasConnections
@@ -322,6 +334,7 @@ export function HomeRouteScreen() {
           />
         )}
         {homeHeader}
+        {apkBanner}
         {/* On screen, tab included: the roster's refreshes and a New bot's chat follow real visibility. */}
         <MobileBotList showSegments={Platform.OS !== "android"} visible={visible} />
       </>
@@ -368,6 +381,7 @@ export function HomeRouteScreen() {
           onManageMachines={() => openSettings(navigation, "SettingsEnvironments")}
         />
 
+        {apkBanner}
         <HomeScreen
           catalogState={catalogState}
           environments={environments}

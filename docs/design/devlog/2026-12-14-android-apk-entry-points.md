@@ -29,3 +29,14 @@ where a completed launch check produced no banner, the absent dismiss button and
 About cases with no APK controls. The iOS, flag-off and missing-module cases passed.
 The same run with `src/startupModuleGraph.test.ts` added had 6 failures and 51 passes.
 The tests use real compiled routes, controller and views with native and release doubles.
+
+## GREEN
+
+At test commit `b34331e78c`, wiring the controls alone fixed visibility but the React
+Profiler still counted three extra commits during a current-to-current check. The Home
+banner now selects a stable null snapshot for hidden states and delegates actions to the
+same controller. About keeps the full snapshot for its manual Check button. Local null
+Suspense boundaries keep the card and native progress view out of initial imports.
+The focused route, existing About and startup checks passed 66/66. The broader run
+exposed a missing Expo Constants double in the bot persistence harness. Supplying the
+flag-off config there preserved every assertion and the two focused files passed 20/20.

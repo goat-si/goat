@@ -5,7 +5,7 @@ import Constants from "expo-constants";
 import { BRAND_CHANNEL_LABEL } from "@goat2/client/brand-channels";
 import { MOBILE_APP_IDENTITY } from "@goat2/client/mobile-app-identity";
 import { settlePromise } from "@goat2/client-runtime/state/runtime";
-import { useRef, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { Linking, Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -20,10 +20,15 @@ import {
   isAppUpdatePending,
   runAppUpdateCheck,
 } from "../updates/app-updates";
+import { isAndroidSelfUpdateBuildEnabled } from "../updates/androidUpdaterNative";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsStatusPill } from "./components/SettingsStatusPill";
+
+const AndroidApkUpdateRow = lazy(async () => ({
+  default: (await import("../updates/AndroidApkUpdateCard")).AndroidApkUpdateRow,
+}));
 
 export function SettingsAboutRouteScreen() {
   const gt = useGT();
@@ -153,6 +158,11 @@ function AppSettingsSection() {
       />
       <SettingsRow icon="doc.text" label={gt("Legal")} fullScreenTarget="SettingsLegal" />
       {versionRow}
+      {isAndroidSelfUpdateBuildEnabled() ? (
+        <Suspense fallback={null}>
+          <AndroidApkUpdateRow />
+        </Suspense>
+      ) : null}
       {updateCheckAvailable ? (
         <SettingsRow
           icon="arrow.clockwise"

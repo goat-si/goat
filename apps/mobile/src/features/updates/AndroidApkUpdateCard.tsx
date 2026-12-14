@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -76,14 +77,9 @@ export interface AndroidApkUpdateViewProps {
   readonly className?: string;
 }
 
-/**
- * Subtle, non-intrusive sideload APK update banner following GOAT 2's neutral layered card system.
- * Hidden automatically on iOS, Google Play AAB builds, and whenever no action is needed.
- */
-export function AndroidApkUpdateBanner(props: AndroidApkUpdateViewProps) {
-  const gt = useSafeGT();
-  const update = useAndroidApkUpdate(props.controller ?? androidApkUpdater);
-
+// A check may publish several snapshots without producing a notice. Return the same
+// null snapshot throughout so hidden banners never commit those changes.
+function bannerSnapshot(update: AndroidApkUpdateState): AndroidApkUpdateState | null {
   if (!update.enabled) return null;
   if (
     update.status === "unavailable" ||
@@ -100,6 +96,19 @@ export function AndroidApkUpdateBanner(props: AndroidApkUpdateViewProps) {
   ) {
     return null;
   }
+  return update;
+}
+
+/**
+ * Subtle, non-intrusive sideload APK update banner following GOAT 2's neutral layered card system.
+ * Hidden automatically on iOS, Google Play AAB builds, and whenever no action is needed.
+ */
+export function AndroidApkUpdateBanner(props: AndroidApkUpdateViewProps) {
+  const gt = useSafeGT();
+  const controller = props.controller ?? androidApkUpdater;
+  const getSnapshot = () => bannerSnapshot(controller.getSnapshot());
+  const update = useSyncExternalStore(controller.subscribe, getSnapshot, getSnapshot);
+  if (update === null) return null;
 
   const { icon, title, isError } = bannerHeading(gt, update);
   const versionSummary = formatVersionSummary(gt, update);
@@ -169,7 +178,7 @@ export function AndroidApkUpdateBanner(props: AndroidApkUpdateViewProps) {
             accessibilityRole="button"
             accessibilityLabel={gt("Dismiss update notice")}
             hitSlop={10}
-            onPress={update.dismissBanner}
+            onPress={controller.dismissBanner}
             className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
           >
             <SymbolView name="xmark" size={14} tintColorClassName="accent-icon-muted" />
@@ -188,7 +197,7 @@ export function AndroidApkUpdateBanner(props: AndroidApkUpdateViewProps) {
               label={gt("Cancel")}
               tone="secondary"
               compact
-              onPress={update.cancelDownload}
+              onPress={controller.cancelDownload}
             />
           </View>
         </View>
@@ -201,7 +210,7 @@ export function AndroidApkUpdateBanner(props: AndroidApkUpdateViewProps) {
             tone="contrast"
             compact
             icon="arrow.down.circle"
-            onPress={() => void update.downloadAndInstall()}
+            onPress={() => void controller.downloadAndInstall()}
           />
         </View>
       ) : null}
@@ -213,7 +222,7 @@ export function AndroidApkUpdateBanner(props: AndroidApkUpdateViewProps) {
             tone="contrast"
             compact
             icon="gearshape"
-            onPress={() => void update.openInstallPermissionSettings()}
+            onPress={() => void controller.openInstallPermissionSettings()}
           />
         </View>
       ) : null}
@@ -226,7 +235,7 @@ export function AndroidApkUpdateBanner(props: AndroidApkUpdateViewProps) {
             compact
             loading={isBusy}
             icon="checkmark.shield"
-            onPress={() => void update.installVerifiedDownload()}
+            onPress={() => void controller.installVerifiedDownload()}
           />
         </View>
       ) : null}
@@ -238,7 +247,7 @@ export function AndroidApkUpdateBanner(props: AndroidApkUpdateViewProps) {
             tone="secondary"
             compact
             icon="arrow.clockwise"
-            onPress={() => void update.retry()}
+            onPress={() => void controller.retry()}
           />
         </View>
       ) : null}
