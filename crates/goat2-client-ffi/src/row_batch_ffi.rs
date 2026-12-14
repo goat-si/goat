@@ -2273,11 +2273,21 @@ fn check_change_batch_bounds(batch: &ChangeBatch) -> Result<(), RowProjectorErro
     for change in &batch.changes {
         check_scope_bytes(change.scope(), &mut total_bytes)?;
         let extra = match change {
-            Change::TextAppended { item, text, .. } | Change::TextReplaced { item, text, .. } => {
+            Change::TextAppended {
+                item, kind, text, ..
+            }
+            | Change::TextReplaced {
+                item, kind, text, ..
+            } => {
+                let kind_bytes = match kind {
+                    goat2_client_core::StreamKind::Other { name } => name.len(),
+                    _ => 0,
+                };
                 item.source_thread
                     .len()
                     .saturating_add(item.run_id.as_ref().map_or(0, String::len))
                     .saturating_add(item.item_id.len())
+                    .saturating_add(kind_bytes)
                     .saturating_add(text.len())
             }
             Change::ResyncNeeded { item, .. } | Change::ItemCleared { item, .. } => item

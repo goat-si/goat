@@ -512,4 +512,57 @@ fn projector_rejects_unsafe_live_offsets_and_enforces_prelock_bounds() {
         Err(RowProjectorError::BatchTooLarge { .. })
     ));
     assert_eq!(projector.stats().unwrap(), stats_before);
+
+    // 4. Pre-lock byte bounds include StreamKind::Other.name on both TextReplaced and TextAppended.
+    let huge_kind = StreamKind::Other {
+        name: "k".repeat(MAX_ROW_BATCH_BYTES + 1),
+    };
+    let oversized_replaced_kind = ChangeBatch {
+        from_revision: 1,
+        revision: 2,
+        has_more: false,
+        changes: vec![Change::TextReplaced {
+            scope: scope.clone(),
+            item: ItemKey {
+                source_thread: "t-bounds".into(),
+                run_id: None,
+                item_id: "k1".into(),
+            },
+            lane: StreamLane::Text,
+            kind: huge_kind.clone(),
+            base: 0,
+            text: "x".into(),
+            rev: 1,
+        }],
+    };
+    assert!(matches!(
+        projector.apply_change_batch(oversized_replaced_kind),
+        Err(RowProjectorError::BatchTooLarge { .. })
+    ));
+    assert_eq!(projector.stats().unwrap(), stats_before);
+
+    let oversized_appended_kind = ChangeBatch {
+        from_revision: 1,
+        revision: 2,
+        has_more: false,
+        changes: vec![Change::TextAppended {
+            scope: scope.clone(),
+            item: ItemKey {
+                source_thread: "t-bounds".into(),
+                run_id: None,
+                item_id: "k1".into(),
+            },
+            lane: StreamLane::Text,
+            kind: huge_kind,
+            offset: 0,
+            text: "x".into(),
+            base: 0,
+            rev: 1,
+        }],
+    };
+    assert!(matches!(
+        projector.apply_change_batch(oversized_appended_kind),
+        Err(RowProjectorError::BatchTooLarge { .. })
+    ));
+    assert_eq!(projector.stats().unwrap(), stats_before);
 }

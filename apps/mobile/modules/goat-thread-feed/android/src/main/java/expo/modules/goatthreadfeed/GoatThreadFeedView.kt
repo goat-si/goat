@@ -72,6 +72,7 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private val main = Handler(Looper.getMainLooper())
   /** Latched terminal pipeline failure: never recreate a fresh revision-0 backend while UI holds earlier rows. */
   private val pipelineFailureCode = AtomicReference<String?>(null)
+  private val backendLock = Any()
   private var backend: FeedReducerBackend? = null
   private val anchor = PinnedTailAnchor()
   override var theme: FeedTheme = FeedTheme.FALLBACK
@@ -229,17 +230,22 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 
   // Batches
 
-  private fun acquireBackend(): FeedReducerBackend {
+  private fun acquireBackend(): FeedReducerBackend = synchronized(backendLock) {
+    pipelineFailureCode.get()?.let { code ->
+      throw FeedBackendException(code, "GoatThreadFeed pipeline previously failed ($code)")
+    }
     backend?.let { return it }
     val created = FeedReducerRegistry.makeBackend()
       ?: throw FeedBackendException("ERR_FEED_BACKEND_UNAVAILABLE", "GoatThreadFeed Rust reducer backend is unavailable")
     backend = created
-    return created
+    created
   }
 
   private fun latchPipelineFailure(code: String) {
-    pipelineFailureCode.compareAndSet(null, code)
-    backend = null
+    synchronized(backendLock) {
+      pipelineFailureCode.compareAndSet(null, code)
+      backend = null
+    }
   }
 
   /** Reduces a legacy JSON batch off the main thread in Rust, then commits precomputed commands on main. */
@@ -611,13 +617,15 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 }
 
 private const val MAX_BRIDGE_BYTES = 32L * 1024L * 1024L
+private const val MAX_BRIDGE_KEY_BYTES = 16L * 1024L * 1024L
 private const val MAX_BRIDGE_ARRAY_LEN = 65_536
 private const val MAX_BRIDGE_NODES = 1_048_576
 private const val MAX_BRIDGE_DEPTH = 16
 
 private class ReadableBudget {
   var nodes = 0
-  var bytes = 0L
+  var keyBytes = 0L
+  var valueBytes = 0L
 
   fun visitNode() {
     nodes += 1
@@ -626,8 +634,7 @@ private class ReadableBudget {
     }
   }
 
-  fun addUtf8(s: String?) {
-    if (s == null) return
+  private fun utf8Length(s: String): Long {
     var i = 0
     val len = s.length
     var count = 0L
@@ -645,8 +652,20 @@ private class ReadableBudget {
       }
       i++
     }
-    bytes += count
-    if (bytes > MAX_BRIDGE_BYTES) {
+    return count
+  }
+
+  fun addKeyUtf8(s: String) {
+    keyBytes += utf8Length(s)
+    if (keyBytes > MAX_BRIDGE_KEY_BYTES) {
+      throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch keys exceed $MAX_BRIDGE_KEY_BYTES bytes")
+    }
+  }
+
+  fun addValueUtf8(s: String?) {
+    if (s == null) return
+    valueBytes += utf8Length(s)
+    if (valueBytes > MAX_BRIDGE_BYTES) {
       throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch exceeds $MAX_BRIDGE_BYTES bytes")
     }
   }
@@ -657,10 +676,13 @@ private class ReadableBudget {
  * executor (never the main thread), enforcing hard node/depth/array/byte bounds before allocation
  * while preserving explicit nested `null` values (such as `afterId: null`) and missing keys.
  */
-internal fun readableMapToBridgeMapBounded(
+internal fun readableMapToBridgeMapBounded(map: ReadableMap): Map<String, Any?> =
+  readableMapToBridgeMapBounded(map, ReadableBudget(), 0)
+
+private fun readableMapToBridgeMapBounded(
   map: ReadableMap,
-  budget: ReadableBudget = ReadableBudget(),
-  depth: Int = 0,
+  budget: ReadableBudget,
+  depth: Int,
 ): Map<String, Any?> {
   if (depth > MAX_BRIDGE_DEPTH) {
     throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch exceeds max depth $MAX_BRIDGE_DEPTH")
@@ -671,12 +693,12 @@ internal fun readableMapToBridgeMapBounded(
   while (iter.hasNextKey()) {
     val key = iter.nextKey()
     budget.visitNode()
-    budget.addUtf8(key)
+    budget.addKeyUtf8(key)
     out[key] = when (map.getType(key)) {
       ReadableType.Null -> null
       ReadableType.Boolean -> map.getBoolean(key)
       ReadableType.Number -> map.getDouble(key)
-      ReadableType.String -> map.getString(key).also(budget::addUtf8)
+      ReadableType.String -> map.getString(key).also(budget::addValueUtf8)
       ReadableType.Map -> map.getMap(key)?.let { readableMapToBridgeMapBounded(it, budget, depth + 1) }
       ReadableType.Array -> map.getArray(key)?.let { readableArrayToBridgeListBounded(it, budget, depth + 1) }
     }
@@ -684,10 +706,10 @@ internal fun readableMapToBridgeMapBounded(
   return out
 }
 
-internal fun readableArrayToBridgeListBounded(
+private fun readableArrayToBridgeListBounded(
   array: ReadableArray,
-  budget: ReadableBudget = ReadableBudget(),
-  depth: Int = 0,
+  budget: ReadableBudget,
+  depth: Int,
 ): List<Any?> {
   if (depth > MAX_BRIDGE_DEPTH) {
     throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch exceeds max depth $MAX_BRIDGE_DEPTH")
@@ -705,7 +727,7 @@ internal fun readableArrayToBridgeListBounded(
         ReadableType.Null -> null
         ReadableType.Boolean -> array.getBoolean(i)
         ReadableType.Number -> array.getDouble(i)
-        ReadableType.String -> array.getString(i).also(budget::addUtf8)
+        ReadableType.String -> array.getString(i).also(budget::addValueUtf8)
         ReadableType.Map -> array.getMap(i)?.let { readableMapToBridgeMapBounded(it, budget, depth + 1) }
         ReadableType.Array -> array.getArray(i)?.let { readableArrayToBridgeListBounded(it, budget, depth + 1) }
       },

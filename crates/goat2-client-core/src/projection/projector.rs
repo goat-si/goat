@@ -1068,8 +1068,6 @@ impl RowProjector {
         if pending > 0 {
             return Err(ProjectionError::PendingChanges { pending });
         }
-        self.tick += 1;
-        let tick = self.tick;
         let mut held: Vec<(StreamKey, StreamKind, Utf16Text, bool)> = Vec::new();
         for source in core.source_threads(&self.scope) {
             for text in core.texts(&self.scope, &source) {
@@ -1109,6 +1107,8 @@ impl RowProjector {
                 ));
             }
         }
+        self.tick += 1;
+        let tick = self.tick;
         // Streams the core no longer holds ended (completed, pruned or reset): keep their text as settled, as
         // ItemCleared and SourceReset do, so a row still showing it (an unlisted reply waiting for its row, a reply
         // waiting for its committed text) does not lose it.

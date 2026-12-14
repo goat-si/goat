@@ -308,28 +308,35 @@ Observed duplication and hot-path bottlenecks (verified against `f9f9aaaad9`):
 | 2026-12-14 | Enforce `MAX_SAFE_INTEGER` on live projector `TextReplaced`/`TextAppended`/`seed_streams` + pre-lock FFI bounds on `Change` & `IndexNotification` batches | Eliminates repeated `RejectedAndReset` loops at 2^53 and prevents unbounded pre-lock allocations in `row_batch_ffi.rs` (Code Audit #1 P1-1, P1-2). |
 | 2026-12-14 | Bounded off-main Android `ReadableMap` copy, pre-allocation row-budget checks in Swift/Kotlin bridges, and latched terminal pipeline failure | Prevents main-thread traversal / OOM before budget checks and stops empty rev-0 backend resurrection after commit/poison failure (Code Audit #1 P1-3, P1-4). |
 | 2026-12-14 | Zero-copy `StagedAppend` in Rust `FeedReducer` + in-place Swift `TextLane.value.append` + two-pass `ResetWindow` validation + exact UTF-8 byte counting + relative `keep_tail` | Eliminates O(M^2) streaming string clones on both Rust and Swift, matches `reducer.ts` first-error precedence on malformed `ResetWindow`, and fixes saturated `Utf16Text::keep_tail` (Code Audit #1 P1-5, P2-6..P2-11). |
+| 2026-12-14 | Private `ReadableBudget` traversal helpers behind 1-arg `internal` entry, `backendLock` sync, separate key/value budgets, `StreamKind::Other.name` pre-lock bounds, atomic `seed_streams` tick | Resolves Kotlin visibility compile error, closes custom `StreamKind::Other` pre-lock bypass, removes main/decoder backend race, preserves full 32 MiB value budget, and makes `seed_streams` error path atomic (Code Audit #1 R2 P1-1..P1-2, P2-1..P2-2; Code Audit #2 P2-1). |
 
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip SHA |
 |---|---|---|---|
-| `goat/0f17207d` | Stage 2 lane | Mobile feed reducer Rust SSOT & zero-JSON RowBatch bridge | `6e95f74899` (Slice B1–B3) → Audit R1 fixes pending commit |
+| `goat/0f17207d` | Stage 2 lane | Mobile feed reducer Rust SSOT & zero-JSON RowBatch bridge | `6e95f74899` → `b6da259b15` → Audit R2 fixes |
 
 ## Verification Proofs
 
 ### Gate D-1 Design Audit (`codex / gpt-6.3-astra`, `high`/`default`, `role: "review"`)
 - Thread `thr_c8946ba36c23a67881be2aa4ad072923`: Round 4 **PASS (0 P0/P1)** on Revision 4 design (`34cb47ba6538`).
 
-### Code Auditor #1 Round 1 (`codex / gpt-6.3-astra`, `high`/`default`, `role: "review"`)
-- Thread `thr_a4c5c8fbc0516c3847a33a91bd9d6711`: **BLOCK (0 P0, 5 P1, 6 P2)** on `6e95f74899`. All 5 P1 and 6 P2 findings resolved and re-verified below.
+### Code Auditor #1 (`codex / gpt-6.3-astra`, `high`/`default`, `role: "review"`)
+- Thread `thr_a4c5c8fbc0516c3847a33a91bd9d6711`:
+  - Round 1 on `6e95f74899`: **BLOCK (0 P0, 5 P1, 6 P2)** — all resolved in `b6da259b15`.
+  - Round 2 on `b6da259b15`: **BLOCK (0 P0, 2 P1, 2 P2)** — Kotlin `ReadableBudget` visibility, `StreamKind::Other.name` pre-lock byte accounting, `backendLock` sync, separate key/value budgets — all resolved in current commit.
 
-### Local Verification (Post-Audit-R1 Fixes)
-- `cargo test --locked -p goat2-client-core -p goat2-client-ffi`: **PASS** (0 failures; all 10 `projection_contract` tests including 60-step fixture & `large_prefix_streaming_appends_avoid_quadratic_copy_and_rollback_atomically`, 33 `projection_projector` tests, 4 `row_batch_ffi` tests including `projector_rejects_unsafe_live_offsets_and_enforces_prelock_bounds`, `bindgen`, `projection_golden`, `projection_stress`).
+### Code Auditor #2 (`codex / xai/grok-4.7`, `high`, `role: "review"`)
+- Thread `thr_a5f375b4d33ad0feb60d4f95eb145d69`:
+  - Round 1 on `b6da259b15`: **PASS (0 P0, 0 P1, 2 P2)**. Also fixed Grok P2-1 (`seed_streams` atomic tick increment) in current commit; fresh re-audit scheduled on final HEAD.
+
+### Local Verification (Post-Audit-R2 Fixes)
+- `cargo test --locked -p goat2-client-core -p goat2-client-ffi`: **PASS** (0 failures; all 10 `projection_contract` tests including 60-step fixture & `large_prefix_streaming_appends_avoid_quadratic_copy_and_rollback_atomically`, 33 `projection_projector` tests, 4 `row_batch_ffi` tests including `projector_rejects_unsafe_live_offsets_and_enforces_prelock_bounds` with `StreamKind::Other` on both `TextReplaced` and `TextAppended`, `bindgen`, `projection_golden`, `projection_stress`).
 - `cargo clippy --locked -p goat2-client-core -p goat2-client-ffi --all-targets -- -D warnings`: **PASS** (0 warnings).
 - `apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh --check`: **PASS** (`check: deterministic`, `smoke: ok`, `check: Swift 6 smoke test passed` — 60 fixture steps, `ExactRowID`, 3,000-row catch-up).
 - `apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh check-host`: **PASS** (`verified: 253 global UniFFI functions`, panic probe status 2, `expo-sqlite` `-all_load` link + Swift 6 smoke passed).
 - `swiftc -frontend -parse` on all 13 touched `.swift` files: **PASS** (`13/13 OK`).
-- Mobile Vitest (9 suites: `contract.test.ts`, `GoatThreadFeedView.test.tsx`, `linking.test.ts`, `link-state.test.ts`, `freezeGuard.test.ts`, `goatThreadFeedLinked.test.ts`, `GoatBotNativeFeed.test.tsx`, `goatBotNativeRowMapper.test.ts`, `ThreadFeedNativeAdapter.test.tsx`): **PASS** (`108/108`).
+- Mobile Vitest (8 targeted suites: `contract.test.ts`, `GoatThreadFeedView.test.tsx`, `linking.test.ts`, `freezeGuard.test.ts`, `goatThreadFeedLinked.test.ts`, `GoatBotNativeFeed.test.tsx`, `goatBotNativeRowMapper.test.ts`, `ThreadFeedNativeAdapter.test.tsx`): **PASS** (`101/101`), plus `link-state.test.ts` (`7/7`).
 - `pnpm --filter @goat/mobile typecheck`: **PASS** (0 errors).
 - `pnpm lint:oxlint` on all 15 touched `.ts`/`.tsx` files: **PASS** (0 warnings, 0 errors).
 - `node scripts/react-compiler-bailouts.ts` on all 6 touched production mobile `.ts`/`.tsx` files: **PASS** (`CLEAN`, 0 bailouts).
@@ -343,5 +350,5 @@ Observed duplication and hot-path bottlenecks (verified against `f9f9aaaad9`):
 
 ## Open Gaps
 
-1. Phase C dual independent Code Auditors on exact final HEAD (`gpt-6.3-astra` Round 2 + fresh `xai/grok-4.7`).
+1. Final Dual Independent Code Auditor PASS sign-off on exact final HEAD (`gpt-6.3-astra` + `xai/grok-4.7`).
 2. Release Hermes iOS Simulator verification + screenshot upload (`SIM_STACK_OK`) via `thr_9e715430` after PR handoff.
