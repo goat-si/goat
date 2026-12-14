@@ -96,6 +96,12 @@ public final class GoatFeedReducerBridge: FeedReducerBackend, @unchecked Sendabl
       }
     }
 
+    func checkRemainingRows(_ incomingCount: Int) throws {
+      if incomingCount > GoatFeedReducerBridge.maxRows - rows {
+        throw FeedBackendError.batchTooLarge("structured batch exceeds \(GoatFeedReducerBridge.maxRows) rows")
+      }
+    }
+
     func checkNested(_ count: Int) throws {
       if count > GoatFeedReducerBridge.maxNestedItems {
         throw FeedBackendError.batchTooLarge("nested row items \(count) exceeds \(GoatFeedReducerBridge.maxNestedItems)")
@@ -186,6 +192,7 @@ public final class GoatFeedReducerBridge: FeedReducerBackend, @unchecked Sendabl
         return .invalid
       }
       guard let rawRows = dict["rows"] as? [Any] else { return .invalid }
+      try budget.checkRemainingRows(rawRows.count)
       var rows: [FfiFeedRow] = []
       rows.reserveCapacity(rawRows.count)
       for rawRow in rawRows {
@@ -234,6 +241,7 @@ public final class GoatFeedReducerBridge: FeedReducerBackend, @unchecked Sendabl
 
     case "resetWindow":
       guard let rawRows = dict["rows"] as? [Any] else { return .invalid }
+      try budget.checkRemainingRows(rawRows.count)
       var rows: [FfiFeedRow] = []
       rows.reserveCapacity(rawRows.count)
       for rawRow in rawRows {

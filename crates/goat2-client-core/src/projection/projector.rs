@@ -10,8 +10,8 @@
 use super::ids::{child_row_id, follow_row_id, live_row_id, named_row_id};
 use super::queue::OpQueue;
 use super::row::{
-    DrainBoundsError, DrainLimits, FeedRow, FeedRowKind, InvalidRowReason, RowBatch, RowBody,
-    RowOp, TextLane, TextLaneName, WorkStatus,
+    DrainBoundsError, DrainLimits, FeedRow, FeedRowKind, InvalidRowReason, MAX_SAFE_INTEGER,
+    RowBatch, RowBody, RowOp, TextLane, TextLaneName, WorkStatus,
 };
 use crate::ClientCore;
 use crate::changes::{Change, ChangeBatch};
@@ -1073,10 +1073,32 @@ impl RowProjector {
         let mut held: Vec<(StreamKey, StreamKind, Utf16Text, bool)> = Vec::new();
         for source in core.source_threads(&self.scope) {
             for text in core.texts(&self.scope, &source) {
+                let text_len = utf16_len(&text.text);
+                if text.base_utf16 > MAX_SAFE_INTEGER
+                    || text
+                        .base_utf16
+                        .checked_add(text_len)
+                        .is_none_or(|end| end > MAX_SAFE_INTEGER)
+                {
+                    return Err(ProjectionError::TextMismatch {
+                        item_id: text.item.item_id,
+                    });
+                }
                 let lane = Utf16Text::new(text.base_utf16, &text.text);
                 held.push(((text.item, StreamLane::Text), text.kind, lane, false));
             }
             for output in core.tool_outputs(&self.scope, &source) {
+                let out_len = utf16_len(&output.text);
+                if output.base > MAX_SAFE_INTEGER
+                    || output
+                        .base
+                        .checked_add(out_len)
+                        .is_none_or(|end| end > MAX_SAFE_INTEGER)
+                {
+                    return Err(ProjectionError::TextMismatch {
+                        item_id: output.item.item_id,
+                    });
+                }
                 let lane = Utf16Text::new(output.base, &output.text);
                 let finished = output.finished_run_id.is_some();
                 held.push((
@@ -1322,7 +1344,11 @@ impl RowProjector {
             } => {
                 let key = (item.clone(), *lane);
                 let text_len = utf16_len(text);
-                if base.checked_add(text_len).is_none() {
+                if *base > MAX_SAFE_INTEGER
+                    || base
+                        .checked_add(text_len)
+                        .is_none_or(|end| end > MAX_SAFE_INTEGER)
+                {
                     self.drop_stream(&key);
                     return Err(ProjectionError::TextMismatch {
                         item_id: item.item_id.clone(),
@@ -1363,13 +1389,16 @@ impl RowProjector {
             } => {
                 let key = (item.clone(), *lane);
                 let next_end = offset.checked_add(utf16_len(text));
-                let continues = next_end.is_some_and(|end| {
-                    self.streams.get(&key).is_some_and(|stream| {
-                        stream.text.checked_end() == Some(*offset)
-                            && *base >= stream.text.base()
-                            && *base <= end
-                    })
-                });
+                let continues = *offset <= MAX_SAFE_INTEGER
+                    && *base <= MAX_SAFE_INTEGER
+                    && next_end.is_some_and(|end| {
+                        end <= MAX_SAFE_INTEGER
+                            && self.streams.get(&key).is_some_and(|stream| {
+                                stream.text.checked_end() == Some(*offset)
+                                    && *base >= stream.text.base()
+                                    && *base <= end
+                            })
+                    });
                 if !continues {
                     self.drop_stream(&key);
                     return Err(ProjectionError::TextMismatch {

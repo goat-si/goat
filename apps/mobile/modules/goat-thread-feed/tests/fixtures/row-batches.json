@@ -2437,6 +2437,38 @@
         "op": "resetWindow",
         "rows": [
          {
+          "id": "x",
+          "kind": "user"
+         },
+         {
+          "id": "x",
+          "kind": "user"
+         },
+         {
+          "id": "",
+          "kind": "user"
+         }
+        ]
+       }
+      ]
+     },
+     "expect": {
+      "accepted": false,
+      "reason": "invalid",
+      "opIndex": 0,
+      "revision": 1
+     }
+    },
+    {
+     "batch": {
+      "fromRevision": 1,
+      "revision": 2,
+      "hasMore": false,
+      "ops": [
+       {
+        "op": "resetWindow",
+        "rows": [
+         {
           "id": "cafe\u0301",
           "kind": "user",
           "text": {

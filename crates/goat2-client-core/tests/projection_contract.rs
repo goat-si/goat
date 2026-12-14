@@ -660,7 +660,107 @@ fn utf16_text_checked_end_handles_u64_max_without_wrapping() {
 
     let mut text = Utf16Text::new(u64::MAX, "");
     assert_eq!(text.checked_end(), Some(u64::MAX));
-    text.push_str("ab");
+    text.push_str("hello");
     assert_eq!(text.checked_end(), None);
     assert_eq!(text.end(), u64::MAX);
+    // Relative tail trimming still works cleanly even when base + len saturated u64::MAX.
+    assert!(text.keep_tail(2));
+    assert_eq!(text.as_str(), "lo");
+    assert_eq!(text.len_utf16(), 2);
+}
+
+#[test]
+fn large_prefix_streaming_appends_avoid_quadratic_copy_and_rollback_atomically() {
+    use goat2_client_core::projection::{FeedApplyOutcome, FeedReducer, RowBatchRejection, TextLaneDelta};
+
+    let mut reducer = FeedReducer::new();
+    let prefix = "a".repeat(1024 * 1024); // 1 MiB held prefix
+    let init = RowBatch {
+        from_revision: 0,
+        revision: 1,
+        has_more: false,
+        ops: vec![RowOp::ResetWindow {
+            rows: vec![FeedRow {
+                id: "big".into(),
+                text: Some(TextLane::new(0, prefix)),
+                output: None,
+                body: RowBody::Assistant {
+                    streaming: Some(true),
+                    model: Some("gpt".into()),
+                    meta: None,
+                    actions: None,
+                },
+            }],
+        }],
+    };
+    assert!(matches!(reducer.apply_batch(init), FeedApplyOutcome::Applied { .. }));
+
+    // 1. Atomic rollback: append on 1 MiB row followed by unknown_id leaves row completely untouched.
+    let bad = RowBatch {
+        from_revision: 1,
+        revision: 2,
+        has_more: false,
+        ops: vec![
+            RowOp::AppendText {
+                id: "big".into(),
+                lane: TextLaneName::Text,
+                offset: 1024 * 1024,
+                text: "NEVER".into(),
+                base: 0,
+            },
+            RowOp::Remove {
+                ids: vec!["absent".into()],
+            },
+        ],
+    };
+    assert_eq!(
+        reducer.apply_batch(bad),
+        FeedApplyOutcome::Rejected {
+            reason: RowBatchRejection::UnknownId,
+            op_index: 1,
+            revision: 1,
+        }
+    );
+    assert_eq!(reducer.row_by_id("big").unwrap().text.as_ref().unwrap().value.len(), 1024 * 1024);
+
+    // 2. 100 single-char appends on the 1 MiB row stay fast and emit exact incremental TextLaneDelta::Append.
+    let start = std::time::Instant::now();
+    for step in 0..100u64 {
+        let batch = RowBatch {
+            from_revision: 1 + step,
+            revision: 2 + step,
+            has_more: false,
+            ops: vec![RowOp::AppendText {
+                id: "big".into(),
+                lane: TextLaneName::Text,
+                offset: (1024 * 1024) + step,
+                text: "x".into(),
+                base: 0,
+            }],
+        };
+        let FeedApplyOutcome::Applied { batch } = reducer.apply_batch(batch) else {
+            panic!("append {step} failed");
+        };
+        assert_eq!(
+            batch.text_deltas,
+            vec![TextLaneDelta::Append {
+                id: "big".into(),
+                lane: TextLaneName::Text,
+                position: 0,
+                text: "x".into(),
+                base: 0,
+            }]
+        );
+    }
+    let elapsed = start.elapsed();
+    // Without zero-copy staging, 100 x 1 MiB clones would copy 100 MiB; in-place staging takes < 50 ms even in debug.
+    assert!(
+        elapsed.as_millis() < 200,
+        "100 appends on 1 MiB prefix took {} ms (expected O(1) zero-copy staging)",
+        elapsed.as_millis()
+    );
+    assert_eq!(
+        reducer.row_by_id("big").unwrap().text.as_ref().unwrap().value.len(),
+        (1024 * 1024) + 100
+    );
 }

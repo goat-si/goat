@@ -8,7 +8,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   private var historyMode = "none"
   private var earlierArmed = true
   private var draggingHistory = false
-  private var reportedHistory: (String, CGFloat, Bool)?
+  private var reportedHistory: (ExactRowID, CGFloat, Bool)?
   let onApprovalDecision = EventDispatcher()
   let onSteer = EventDispatcher()
   let onOpenThread = EventDispatcher()
@@ -31,9 +31,10 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   private var dataSource: UICollectionViewDiffableDataSource<Int, ExactRowID>!
   private let decodeQueue = DispatchQueue(label: "si.goat.thread-feed.decode", qos: .userInitiated)
   private let pipelineLock = NSLock()
-  private var pipelineGeneration: UInt64 = 0
+  /// Latched terminal pipeline failure: once tripped by a poison, unexpected bridge throw, or commit
+  /// divergence, never silently spawn a fresh revision-0 backend while the view holds earlier rows.
+  private var pipelineFailureCode: String?
   private var backend: (any FeedReducerBackend)?
-  private var backendGeneration: UInt64 = 0
   private(set) var anchor = PinnedTailAnchor()
   let webViews = FeedWebViewPool()
   private(set) var theme = FeedTheme.fallback
@@ -45,7 +46,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   private var insetBottom: CGFloat = 0
   /// Side padding of the content column; each cell keeps its own gutter inside it.
   private let sideInsets = FeedSideInsets()
-  private var lastVisibleRange: (String?, String?)?
+  private var lastVisibleRange: (ExactRowID?, ExactRowID?)?
   private var lastThemeJson: String?
   private var observers: [NSObjectProtocol] = []
 
@@ -154,28 +155,28 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
 
   // MARK: Batches
 
-  private func currentGeneration() -> UInt64 {
+  private func latchedFailureCode() -> String? {
     pipelineLock.lock()
     defer { pipelineLock.unlock() }
-    return pipelineGeneration
+    return pipelineFailureCode
   }
 
-  private func invalidatePipeline() {
+  private func latchPipelineFailure(code: String = "ERR_FEED_APPLY") {
     pipelineLock.lock()
-    pipelineGeneration &+= 1
+    if pipelineFailureCode == nil {
+      pipelineFailureCode = code
+    }
     pipelineLock.unlock()
   }
 
-  /// Lazily creates or replaces the per-view Rust reducer backend on `decodeQueue` (never at init).
-  private func acquireBackend(for generation: UInt64) throws -> any FeedReducerBackend {
-    if backend == nil || backendGeneration != generation {
-      guard let created = FeedReducerRegistry.shared.makeBackend() else {
-        throw FeedBackendError.unavailable
-      }
-      backend = created
-      backendGeneration = generation
+  /// Lazily creates the per-view Rust reducer backend on `decodeQueue` (never at init, never recreated after terminal failure).
+  private func acquireBackend() throws -> any FeedReducerBackend {
+    if let existing = backend { return existing }
+    guard let created = FeedReducerRegistry.shared.makeBackend() else {
+      throw FeedBackendError.unavailable
     }
-    return backend!
+    backend = created
+    return created
   }
 
   /// Reduces a legacy JSON batch off the main thread in Rust, then commits precomputed commands on main.
@@ -234,23 +235,36 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
       if shouldRun { reject(code, message) }
     }
 
+    if let failedCode = latchedFailureCode() {
+      finishReject(failedCode, "GoatThreadFeed pipeline failed; remount required")
+      return
+    }
+
     decodeQueue.async { [weak self] in
       guard let self else {
         finishReject("ERR_FEED_GONE", "GoatThreadFeed view was released")
         return
       }
-      let generation = self.currentGeneration()
+      if let failedCode = self.latchedFailureCode() {
+        self.backend = nil
+        finishReject(failedCode, "GoatThreadFeed pipeline failed; remount required")
+        return
+      }
       let outcome: FeedBackendOutcome
       do {
-        let reducer = try self.acquireBackend(for: generation)
+        let reducer = try self.acquireBackend()
         outcome = try reduce(reducer)
       } catch let error as FeedBackendError {
-        if case .poisoned = error { self.invalidatePipeline() }
+        if case .poisoned = error {
+          self.backend = nil
+          self.latchPipelineFailure(code: error.code)
+        }
         finishReject(error.code, "GoatThreadFeed reduce failed: \(error)")
         return
       } catch {
-        self.invalidatePipeline()
-        finishReject("ERR_FEED_DECODE", "GoatThreadFeed reduce failed: \(error)")
+        self.backend = nil
+        self.latchPipelineFailure(code: "ERR_FEED_APPLY")
+        finishReject("ERR_FEED_APPLY", "GoatThreadFeed reduce failed: \(error)")
         return
       }
 
@@ -259,8 +273,8 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
           finishReject("ERR_FEED_GONE", "GoatThreadFeed view was released")
           return
         }
-        guard self.currentGeneration() == generation else {
-          finishReject("ERR_FEED_SYNC", "GoatThreadFeed pipeline invalidated before commit")
+        if let failedCode = self.latchedFailureCode() {
+          finishReject(failedCode, "GoatThreadFeed pipeline failed before commit")
           return
         }
         switch outcome {
@@ -268,9 +282,8 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
           finishResolve(["accepted": false, "revision": revision, "reason": reason.rawValue, "opIndex": opIndex])
         case .applied(let delta):
           guard self.commitAndUpdate(delta) else {
-            self.invalidatePipeline()
-            self.resetViewState()
-            finishReject("ERR_FEED_SYNC", "GoatThreadFeed view mirror diverged from reducer")
+            self.latchPipelineFailure(code: "ERR_FEED_APPLY")
+            finishReject("ERR_FEED_APPLY", "GoatThreadFeed view mirror diverged from reducer")
             return
           }
           finishResolve(["accepted": true, "revision": delta.revision])
@@ -282,12 +295,12 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
   /// Synchronous main-thread helper for isolated UI tests (`ViewTests.swift`).
   @discardableResult
   func apply(_ decoded: JSONValue?) -> [String: Any] {
-    guard let decoded else {
+    guard let decoded, latchedFailureCode() == nil else {
       return ["accepted": false, "revision": model.revision, "reason": FeedRejection.invalid.rawValue, "opIndex": -1]
     }
     let outcome: FeedBackendOutcome
     do {
-      let reducer = try acquireBackend(for: currentGeneration())
+      let reducer = try acquireBackend()
       guard let jsonData = try? JSONSerialization.data(withJSONObject: decoded.toFoundation(), options: [.fragmentsAllowed]),
             let rawJson = String(data: jsonData, encoding: .utf8) else {
         return ["accepted": false, "revision": model.revision, "reason": FeedRejection.invalid.rawValue, "opIndex": -1]
@@ -301,20 +314,11 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
       return ["accepted": false, "revision": revision, "reason": reason.rawValue, "opIndex": opIndex]
     case .applied(let delta):
       guard commitAndUpdate(delta) else {
-        invalidatePipeline()
-        resetViewState()
+        latchPipelineFailure(code: "ERR_FEED_APPLY")
         return ["accepted": false, "revision": model.revision, "reason": FeedRejection.revisionGap.rawValue, "opIndex": -1]
       }
       return ["accepted": true, "revision": delta.revision]
     }
-  }
-
-  private func resetViewState() {
-    for row in model.rows { forgetRow(row.id) }
-    model.reset()
-    var snapshot = NSDiffableDataSourceSnapshot<Int, ExactRowID>()
-    snapshot.appendSections([0])
-    dataSource.apply(snapshot, animatingDifferences: false)
   }
 
   private func commitAndUpdate(_ delta: FeedAppliedDelta) -> Bool {
@@ -502,8 +506,9 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     let distance = collectionView.contentOffset.y + insetTop
     if distance > 160 { earlierArmed = true }
     let atStart = distance <= 1
-    if action == "position", let last = reportedHistory, last == (held.id, held.top, atStart) { return }
-    reportedHistory = (held.id, held.top, atStart)
+    let exactId = ExactRowID(held.id)
+    if action == "position", let last = reportedHistory, last == (exactId, held.top, atStart) { return }
+    reportedHistory = (exactId, held.top, atStart)
     onHistoryEdge(["rowId": held.id, "top": held.top, "atStart": atStart, "action": action])
   }
 
@@ -568,11 +573,11 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
         return min(frame.maxY, bottom) - max(frame.minY, top) > 1
       }
       .sorted()
-      .compactMap { dataSource.itemIdentifier(for: $0)?.raw }
+      .compactMap { dataSource.itemIdentifier(for: $0) }
     let range = (ids.first, ids.last)
     if let last = lastVisibleRange, last.0 == range.0, last.1 == range.1 { return }
     lastVisibleRange = range
-    onVisibleRangeChange(["firstRowId": ids.first ?? NSNull(), "lastRowId": ids.last ?? NSNull()])
+    onVisibleRangeChange(["firstRowId": ids.first?.raw ?? NSNull(), "lastRowId": ids.last?.raw ?? NSNull()])
   }
 
   @objc private func backgroundTapped(_ recognizer: UITapGestureRecognizer) {

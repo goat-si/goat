@@ -145,27 +145,27 @@ class GoatThreadFeedViewTest {
   fun runRowBatchRejectsEveryFailureExactlyOnce() {
     val direct: (Runnable) -> Unit = { it.run() }
     val post: (Runnable) -> Boolean = { it.run(); true }
-    val okReduce: (Long, String) -> FeedBackendOutcome = { _, _ ->
+    val okReduce: (String) -> FeedBackendOutcome = { _ ->
       FeedBackendOutcome.Rejected(0L, FeedRejection.INVALID, -1)
     }
-    val okCommit: (Long, FeedBackendOutcome) -> Map<String, Any> = { _, _ ->
+    val okCommit: (FeedBackendOutcome) -> Map<String, Any> = { _ ->
       mapOf("accepted" to true, "revision" to 1L)
     }
     fun outcome(
       decoder: (Runnable) -> Unit = direct,
       main: (Runnable) -> Boolean = post,
-      reduce: (Long, String) -> FeedBackendOutcome = okReduce,
-      commitOnMain: (Long, FeedBackendOutcome) -> Map<String, Any> = okCommit,
+      reduce: (String) -> FeedBackendOutcome = okReduce,
+      commitOnMain: (FeedBackendOutcome) -> Map<String, Any> = okCommit,
     ): List<String> {
       val answers = mutableListOf<String>()
       val logs = mutableListOf<String>()
-      var gen = 0L
+      var latched: String? = null
       runRowBatch(
         payload = "{}",
         decoder = decoder,
         main = main,
-        currentGeneration = { gen },
-        invalidate = { gen++ },
+        latchedFailureCode = { latched },
+        latchFailure = { if (latched == null) latched = it },
         reduce = reduce,
         commitOnMain = commitOnMain,
         settlement = BatchSettlement({ answers += "resolve" }, { code, _ -> answers += code }),
@@ -176,21 +176,21 @@ class GoatThreadFeedViewTest {
     }
     assertEquals(listOf("resolve"), outcome())
     assertEquals(listOf("ERR_FEED_GONE"), outcome(decoder = { throw java.util.concurrent.RejectedExecutionException() }))
-    assertEquals(listOf("ERR_FEED_DECODE"), outcome(reduce = { _, _ -> throw IllegalStateException("bad") }))
+    assertEquals(listOf("ERR_FEED_DECODE"), outcome(reduce = { throw IllegalStateException("bad") }))
     assertEquals(
       listOf("ERR_FEED_BACKEND_UNAVAILABLE"),
-      outcome(reduce = { _, _ -> throw FeedBackendException("ERR_FEED_BACKEND_UNAVAILABLE", "missing") }),
+      outcome(reduce = { throw FeedBackendException("ERR_FEED_BACKEND_UNAVAILABLE", "missing") }),
     )
     assertEquals(listOf("ERR_FEED_MAIN"), outcome(main = { false }))
-    assertEquals(listOf("ERR_FEED_APPLY"), outcome(commitOnMain = { _, _ -> throw IndexOutOfBoundsException() }))
+    assertEquals(listOf("ERR_FEED_APPLY"), outcome(commitOnMain = { throw IndexOutOfBoundsException() }))
     // A throw after the answer (a listener of the resolve) does not answer twice.
     val answers = mutableListOf<String>()
     runRowBatch(
       payload = "{}",
       decoder = direct,
       main = post,
-      currentGeneration = { 0L },
-      invalidate = {},
+      latchedFailureCode = { null },
+      latchFailure = {},
       reduce = okReduce,
       commitOnMain = okCommit,
       settlement = BatchSettlement({ answers += "resolve"; throw IllegalStateException() }, { code, _ -> answers += code }),

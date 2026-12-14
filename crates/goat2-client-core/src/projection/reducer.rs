@@ -268,10 +268,20 @@ impl FeedReducer {
     }
 }
 
+/// Zero-copy staged pure-suffix append for an uncloned row on the `Overlay` fast path.
+struct StagedAppend {
+    base: u64,
+    units: u64,
+    suffix: String,
+}
+
 /// Owned backing extracted from `BatchWork` so the immutable borrow on `FeedReducer`
 /// ends before `FeedReducer` is mutated in `OwnedBatchCommit::apply`.
 enum OwnedBacking {
-    Overlay(HashMap<usize, HeldRow>),
+    Overlay {
+        overrides: HashMap<usize, HeldRow>,
+        staged_appends: HashMap<(usize, TextLaneName), StagedAppend>,
+    },
     Linked(LinkedRows),
     ResetFlat {
         rows: Vec<HeldRow>,
@@ -290,11 +300,13 @@ struct OwnedBatchCommit {
 
 /// Transactional working state for a single batch. Mutates `FeedReducer` only on `commit`.
 enum WorkingBacking<'a> {
-    /// Non-structural fast path: reads base `FeedReducer` rows, stores only touched overrides.
+    /// Non-structural fast path: reads base `FeedReducer` rows, stores only touched overrides and
+    /// zero-copy pure-suffix staged appends (committed in place without cloning the existing prefix).
     Overlay {
         base_rows: &'a [HeldRow],
         base_positions: &'a HashMap<String, usize>,
         overrides: HashMap<usize, HeldRow>,
+        staged_appends: HashMap<(usize, TextLaneName), StagedAppend>,
     },
     /// Structural path: lazy index-arena doubly-linked list.
     Linked(LinkedRows),
@@ -303,6 +315,29 @@ enum WorkingBacking<'a> {
         rows: Vec<HeldRow>,
         positions: HashMap<String, usize>,
     },
+}
+
+fn apply_staged_to_row(held: &mut HeldRow, lane: TextLaneName, staged: StagedAppend) {
+    match lane {
+        TextLaneName::Text => {
+            let target = held
+                .row
+                .text
+                .get_or_insert_with(|| TextLane::new(staged.base, String::new()));
+            target.base = staged.base;
+            target.value.push_str(&staged.suffix);
+            held.text_units = staged.units;
+        }
+        TextLaneName::Output => {
+            let target = held
+                .row
+                .output
+                .get_or_insert_with(|| TextLane::new(staged.base, String::new()));
+            target.base = staged.base;
+            target.value.push_str(&staged.suffix);
+            held.output_units = staged.units;
+        }
+    }
 }
 
 struct BatchWork<'a> {
@@ -321,6 +356,7 @@ impl<'a> BatchWork<'a> {
                 base_rows,
                 base_positions,
                 overrides: HashMap::new(),
+                staged_appends: HashMap::new(),
             },
             structural: false,
             reset: false,
@@ -344,9 +380,17 @@ impl<'a> BatchWork<'a> {
                 base_rows,
                 base_positions,
                 overrides,
+                staged_appends,
             } => {
                 let &idx = base_positions.get(id)?;
-                Some(overrides.entry(idx).or_insert_with(|| base_rows[idx].clone()))
+                let held = overrides.entry(idx).or_insert_with(|| base_rows[idx].clone());
+                if let Some(staged) = staged_appends.remove(&(idx, TextLaneName::Text)) {
+                    apply_staged_to_row(held, TextLaneName::Text, staged);
+                }
+                if let Some(staged) = staged_appends.remove(&(idx, TextLaneName::Output)) {
+                    apply_staged_to_row(held, TextLaneName::Output, staged);
+                }
+                Some(held)
             }
             WorkingBacking::Linked(linked) => linked.get_mut(id),
             WorkingBacking::ResetFlat { rows, positions } => {
@@ -368,12 +412,21 @@ impl<'a> BatchWork<'a> {
                 WorkingBacking::Overlay {
                     base_rows,
                     mut overrides,
+                    mut staged_appends,
                     ..
-                } => base_rows
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| overrides.remove(&i).unwrap_or_else(|| r.clone()))
-                    .collect(),
+                } => {
+                    let mut out: Vec<HeldRow> = base_rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| overrides.remove(&i).unwrap_or_else(|| r.clone()))
+                        .collect();
+                    for ((idx, lane), staged) in staged_appends.drain() {
+                        if let Some(held) = out.get_mut(idx) {
+                            apply_staged_to_row(held, lane, staged);
+                        }
+                    }
+                    out
+                }
                 WorkingBacking::ResetFlat { rows, .. } => rows,
                 WorkingBacking::Linked(_) => unreachable!(),
             };
@@ -428,6 +481,81 @@ impl<'a> BatchWork<'a> {
             } => {
                 if offset > MAX_SAFE_INTEGER || base > MAX_SAFE_INTEGER {
                     return Err(RowBatchRejection::Invalid);
+                }
+                // Zero-copy fast path on Overlay: stage pure suffix appends without cloning the held prefix.
+                if let WorkingBacking::Overlay {
+                    base_rows,
+                    base_positions,
+                    overrides,
+                    staged_appends,
+                } = &mut self.backing
+                    && let Some(&idx) = base_positions.get(&id)
+                    && !overrides.contains_key(&idx)
+                {
+                    let base_held = &base_rows[idx];
+                    if !base_held.row.kind().has_lane(lane) {
+                        return Err(RowBatchRejection::Invalid);
+                    }
+                    let (held_base, held_units) = match staged_appends.get(&(idx, lane)) {
+                        Some(staged) => (staged.base, staged.units),
+                        None => match base_held.row.lane(lane) {
+                            Some(existing) => (existing.base, base_held.lane_units(lane)),
+                            None => (0, 0),
+                        },
+                    };
+                    if held_base.checked_add(held_units) != Some(offset) {
+                        return Err(RowBatchRejection::OffsetMismatch);
+                    }
+                    if base < held_base {
+                        return Err(RowBatchRejection::Invalid);
+                    }
+                    let text_units = utf16_len(&text);
+                    let joined_units = held_units
+                        .checked_add(text_units)
+                        .ok_or(RowBatchRejection::Invalid)?;
+                    let drop = base - held_base;
+                    if drop > joined_units {
+                        return Err(RowBatchRejection::Invalid);
+                    }
+                    let next_units = joined_units - drop;
+                    if base.checked_add(next_units).is_none() {
+                        return Err(RowBatchRejection::Invalid);
+                    }
+                    if drop == 0 {
+                        match staged_appends.get_mut(&(idx, lane)) {
+                            Some(staged) => {
+                                staged.base = base;
+                                staged.units = next_units;
+                                staged.suffix.push_str(&text);
+                            }
+                            None => {
+                                staged_appends.insert(
+                                    (idx, lane),
+                                    StagedAppend {
+                                        base,
+                                        units: next_units,
+                                        suffix: text.clone(),
+                                    },
+                                );
+                            }
+                        }
+                        let key = (id, lane);
+                        match self.text_touches.get_mut(&key) {
+                            Some(LaneTouch::Appended {
+                                text: acc,
+                                base: touch_base,
+                            }) => {
+                                acc.push_str(&text);
+                                *touch_base = base;
+                            }
+                            Some(LaneTouch::Replaced) => {}
+                            None => {
+                                self.text_touches
+                                    .insert(key, LaneTouch::Appended { text, base });
+                            }
+                        }
+                        return Ok(());
+                    }
                 }
                 let held = self.row_mut(&id).ok_or(RowBatchRejection::UnknownId)?;
                 if !held.row.kind().has_lane(lane) {
@@ -578,11 +706,16 @@ impl<'a> BatchWork<'a> {
                 Ok(())
             }
             RowOp::ResetWindow { rows } => {
-                let mut incoming = Vec::with_capacity(rows.len());
-                let mut positions = HashMap::with_capacity(rows.len().saturating_mul(2));
-                for (idx, row) in rows.into_iter().enumerate() {
+                // Validate every incoming row before duplicate-ID detection (exact parity with reducer.ts).
+                let mut validated = Vec::with_capacity(rows.len());
+                for row in rows {
                     row.validate_for_ingress()
                         .map_err(|_| RowBatchRejection::Invalid)?;
+                    validated.push(row);
+                }
+                let mut incoming = Vec::with_capacity(validated.len());
+                let mut positions = HashMap::with_capacity(validated.len().saturating_mul(2));
+                for (idx, row) in validated.into_iter().enumerate() {
                     if positions.insert(row.id.clone(), idx).is_some() {
                         return Err(RowBatchRejection::DuplicateId);
                     }
@@ -604,7 +737,14 @@ impl<'a> BatchWork<'a> {
 
     fn into_owned_commit(self) -> OwnedBatchCommit {
         let backing = match self.backing {
-            WorkingBacking::Overlay { overrides, .. } => OwnedBacking::Overlay(overrides),
+            WorkingBacking::Overlay {
+                overrides,
+                staged_appends,
+                ..
+            } => OwnedBacking::Overlay {
+                overrides,
+                staged_appends,
+            },
             WorkingBacking::Linked(linked) => OwnedBacking::Linked(linked),
             WorkingBacking::ResetFlat { rows, positions } => {
                 OwnedBacking::ResetFlat { rows, positions }
@@ -630,12 +770,18 @@ impl OwnedBatchCommit {
     ) -> FeedAppliedBatch {
         // Non-structural fast path: mutate only touched slots in place, O(touched log touched).
         if !self.reset && !self.structural {
-            let overrides = match self.backing {
-                OwnedBacking::Overlay(overrides) => overrides,
+            let (overrides, staged_appends) = match self.backing {
+                OwnedBacking::Overlay {
+                    overrides,
+                    staged_appends,
+                } => (overrides, staged_appends),
                 _ => unreachable!("non-reset non-structural work always stays in Overlay"),
             };
             for (idx, held) in overrides {
                 reducer.rows[idx] = held;
+            }
+            for ((idx, lane), staged) in staged_appends {
+                apply_staged_to_row(&mut reducer.rows[idx], lane, staged);
             }
             reducer.revision = to_revision;
 
@@ -751,7 +897,7 @@ impl OwnedBatchCommit {
                 (ordered, pos)
             }
             OwnedBacking::ResetFlat { rows, positions } => (rows, positions),
-            OwnedBacking::Overlay(_) => unreachable!("reset/structural never stays Overlay"),
+            OwnedBacking::Overlay { .. } => unreachable!("reset/structural never stays Overlay"),
         };
 
         let old_rows = std::mem::replace(&mut reducer.rows, new_rows);

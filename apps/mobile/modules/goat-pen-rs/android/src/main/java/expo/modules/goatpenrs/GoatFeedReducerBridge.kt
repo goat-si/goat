@@ -80,7 +80,7 @@ class GoatFeedReducerBridge : FeedReducerBackend {
     private const val MAX_SAFE_INTEGER = 9_007_199_254_740_991.0
     private const val MAX_OPS = 65_536
     private const val MAX_ROWS = 65_536
-    private const val MAX_BYTES = 32 * 1024 * 1024
+    private const val MAX_BYTES = 32L * 1024L * 1024L
     private const val MAX_REMOVE_IDS = 65_536
     private const val MAX_NESTED_ITEMS = 4_096
 
@@ -106,9 +106,26 @@ class GoatFeedReducerBridge : FeedReducerBackend {
 
     private class Budget {
       var rows = 0
-      var bytes = 0
+      var bytes = 0L
 
-      fun addBytes(count: Int) {
+      fun addUtf8Bytes(s: String) {
+        var i = 0
+        val len = s.length
+        var count = 0L
+        while (i < len) {
+          val ch = s[i]
+          if (ch.code < 0x80) {
+            count += 1L
+          } else if (ch.code < 0x800) {
+            count += 2L
+          } else if (Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(s[i + 1])) {
+            count += 4L
+            i++
+          } else {
+            count += 3L
+          }
+          i++
+        }
         bytes += count
         if (bytes > MAX_BYTES) {
           throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch exceeds $MAX_BYTES bytes")
@@ -118,6 +135,12 @@ class GoatFeedReducerBridge : FeedReducerBackend {
       fun addRow() {
         rows += 1
         if (rows > MAX_ROWS) {
+          throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch exceeds $MAX_ROWS rows")
+        }
+      }
+
+      fun checkRemainingRows(incomingCount: Int) {
+        if (incomingCount > MAX_ROWS - rows) {
           throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch exceeds $MAX_ROWS rows")
         }
       }
@@ -148,7 +171,7 @@ class GoatFeedReducerBridge : FeedReducerBackend {
 
     private fun exactString(value: Any?, budget: Budget): String? {
       val s = value as? String ?: return null
-      budget.addBytes(s.length * 3)
+      budget.addUtf8Bytes(s)
       return s
     }
 
@@ -201,6 +224,7 @@ class GoatFeedReducerBridge : FeedReducerBackend {
             exactString(rawAfter, budget) ?: return FfiRowOpInput.Invalid
           }
           val rawRows = asList(map["rows"]) ?: return FfiRowOpInput.Invalid
+          budget.checkRemainingRows(rawRows.size)
           val rows = ArrayList<FfiFeedRow>(rawRows.size)
           for (rawRow in rawRows) {
             rows.add(decodeRow(rawRow, budget) ?: return FfiRowOpInput.Invalid)
@@ -239,6 +263,7 @@ class GoatFeedReducerBridge : FeedReducerBackend {
         }
         "resetWindow" -> {
           val rawRows = asList(map["rows"]) ?: return FfiRowOpInput.Invalid
+          budget.checkRemainingRows(rawRows.size)
           val rows = ArrayList<FfiFeedRow>(rawRows.size)
           for (rawRow in rawRows) {
             rows.add(decodeRow(rawRow, budget) ?: return FfiRowOpInput.Invalid)

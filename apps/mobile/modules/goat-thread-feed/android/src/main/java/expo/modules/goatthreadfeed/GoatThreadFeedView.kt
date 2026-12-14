@@ -20,7 +20,7 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /** Payload for an in-place streaming rebind: the holder keeps its views and takes the new text. */
 private data class TailPayload(val lane: FeedLane)
@@ -70,9 +70,9 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   private val model = FeedModel()
   private val decoder = Executors.newSingleThreadExecutor()
   private val main = Handler(Looper.getMainLooper())
-  private val pipelineGeneration = AtomicLong(0L)
+  /** Latched terminal pipeline failure: never recreate a fresh revision-0 backend while UI holds earlier rows. */
+  private val pipelineFailureCode = AtomicReference<String?>(null)
   private var backend: FeedReducerBackend? = null
-  private var backendGeneration = -1L
   private val anchor = PinnedTailAnchor()
   override var theme: FeedTheme = FeedTheme.FALLBACK
     private set
@@ -229,18 +229,17 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 
   // Batches
 
-  private fun acquireBackend(generation: Long): FeedReducerBackend {
-    val existing = backend
-    if (existing != null && backendGeneration == generation) return existing
+  private fun acquireBackend(): FeedReducerBackend {
+    backend?.let { return it }
     val created = FeedReducerRegistry.makeBackend()
       ?: throw FeedBackendException("ERR_FEED_BACKEND_UNAVAILABLE", "GoatThreadFeed Rust reducer backend is unavailable")
     backend = created
-    backendGeneration = generation
     return created
   }
 
-  private fun invalidatePipeline() {
-    pipelineGeneration.incrementAndGet()
+  private fun latchPipelineFailure(code: String) {
+    pipelineFailureCode.compareAndSet(null, code)
+    backend = null
   }
 
   /** Reduces a legacy JSON batch off the main thread in Rust, then commits precomputed commands on main. */
@@ -249,26 +248,27 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
       payload = json,
       decoder = decoder::execute,
       main = main::post,
-      currentGeneration = pipelineGeneration::get,
-      invalidate = ::invalidatePipeline,
-      reduce = { generation, raw -> acquireBackend(generation).applyBatchJson(raw) },
+      latchedFailureCode = pipelineFailureCode::get,
+      latchFailure = ::latchPipelineFailure,
+      reduce = { raw -> acquireBackend().applyBatchJson(raw) },
       commitOnMain = ::commitOutcomeOnMain,
       settlement = BatchSettlement(resolve, reject),
       log = { message -> Log.w(LOG_TAG, message) },
     )
   }
 
-  /** Reduces a structured ReadableMap batch off the main thread in Rust (zero JSON.stringify), then commits on main. */
+  /** Reduces a structured ReadableMap batch off the main thread in Rust (zero JSON.stringify, zero main-thread copy). */
   fun applyRowBatch(batch: ReadableMap, resolve: (Map<String, Any>) -> Unit, reject: (code: String, message: String) -> Unit) {
-    // Snapshot ReadableMap on the calling JSI/Expo module thread before handing off to the decoder executor.
-    val structured = readableMapToBridgeMap(batch)
     runRowBatch(
-      payload = structured,
+      payload = batch,
       decoder = decoder::execute,
       main = main::post,
-      currentGeneration = pipelineGeneration::get,
-      invalidate = ::invalidatePipeline,
-      reduce = { generation, map -> acquireBackend(generation).applyBatchStructured(map) },
+      latchedFailureCode = pipelineFailureCode::get,
+      latchFailure = ::latchPipelineFailure,
+      reduce = { readable ->
+        val structured = readableMapToBridgeMapBounded(readable)
+        acquireBackend().applyBatchStructured(structured)
+      },
       commitOnMain = ::commitOutcomeOnMain,
       settlement = BatchSettlement(resolve, reject),
       log = { message -> Log.w(LOG_TAG, message) },
@@ -277,23 +277,22 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
 
   /** Synchronous helper for isolated Robolectric UI tests (`GoatThreadFeedViewTest.kt`). */
   fun apply(decoded: JsonValue?): Map<String, Any> {
-    if (decoded == null) {
+    if (decoded == null || pipelineFailureCode.get() != null) {
       return mapOf("accepted" to false, "revision" to model.revision, "reason" to FeedRejection.INVALID.wire, "opIndex" to -1)
     }
-    val generation = pipelineGeneration.get()
     val outcome = try {
       val map = decoded.toBridgeValue() as? Map<String, Any?>
         ?: return mapOf("accepted" to false, "revision" to model.revision, "reason" to FeedRejection.INVALID.wire, "opIndex" to -1)
-      acquireBackend(generation).applyBatchStructured(map)
+      acquireBackend().applyBatchStructured(map)
     } catch (_: Throwable) {
       return mapOf("accepted" to false, "revision" to model.revision, "reason" to FeedRejection.INVALID.wire, "opIndex" to -1)
     }
-    return commitOutcomeOnMain(generation, outcome)
+    return commitOutcomeOnMain(outcome)
   }
 
-  private fun commitOutcomeOnMain(generation: Long, outcome: FeedBackendOutcome): Map<String, Any> {
-    if (pipelineGeneration.get() != generation) {
-      throw FeedBackendException("ERR_FEED_SYNC", "GoatThreadFeed pipeline invalidated before commit")
+  private fun commitOutcomeOnMain(outcome: FeedBackendOutcome): Map<String, Any> {
+    pipelineFailureCode.get()?.let { code ->
+      throw FeedBackendException(code, "GoatThreadFeed pipeline failed before commit")
     }
     return when (outcome) {
       is FeedBackendOutcome.Rejected ->
@@ -303,9 +302,8 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
         val beforeCount = model.rows.size
         val held = if (anchor.pinned || !delta.commands.prepended) null else visibleAnchor()
         if (!model.commit(delta)) {
-          invalidatePipeline()
-          resetViewState()
-          throw FeedBackendException("ERR_FEED_SYNC", "GoatThreadFeed view mirror diverged from reducer")
+          latchPipelineFailure("ERR_FEED_APPLY")
+          throw FeedBackendException("ERR_FEED_APPLY", "GoatThreadFeed view mirror diverged from reducer")
         }
         update(beforeCount, delta)
         if (held != null) {
@@ -316,18 +314,16 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
     }
   }
 
-  private fun resetViewState() {
-    val previousCount = model.rows.size
-    for (row in model.rows) forget(row.id)
-    model.reset()
-    if (previousCount > 0) adapter.notifyItemRangeRemoved(0, previousCount)
-  }
-
   private fun update(beforeCount: Int, delta: FeedAppliedDelta) {
     val diff = delta.diff
     val commands = delta.commands
     if (commands.reset) {
       for (id in commands.resetForgottenIds) forget(id)
+      val clearedOverrides = if (commands.resetKeptSameKindCount > 0 && collapsedOverrides.isNotEmpty()) {
+        HashSet(collapsedOverrides.keys)
+      } else {
+        emptySet()
+      }
       markdownCaches.clear()
       collapsedOverrides.clear()
       if (commands.resetKeptSameKindCount == 0) {
@@ -335,15 +331,26 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
         if (beforeCount > 0) adapter.notifyItemRangeRemoved(0, beforeCount)
         if (model.rows.isNotEmpty()) adapter.notifyItemRangeInserted(0, model.rows.size)
       } else {
-        // Overlapping reset: apply Rust precomputed O(N log N) LIS edit script with zero main-thread DiffUtil.
+        // Overlapping reset: apply Rust precomputed O(N log N) LIS edit script without main-thread diffing.
         if (commands.resetRemovedPositionsDesc.isNotEmpty()) {
           notifyDescendingRemovals(commands.resetRemovedPositionsDesc)
         }
         if (commands.resetInsertedPositionsAsc.isNotEmpty()) {
           notifyAscendingInsertions(commands.resetInsertedPositionsAsc)
         }
+        val alreadyRebound = HashSet<Int>(commands.resetReboundPositionsAsc.size * 2)
         for (pos in commands.resetReboundPositionsAsc) {
+          alreadyRebound.add(pos)
           adapter.notifyItemChanged(pos)
+        }
+        if (clearedOverrides.isNotEmpty()) {
+          val insertedSet = commands.resetInsertedPositionsAsc.mapTo(HashSet()) { it.position }
+          for (id in clearedOverrides) {
+            val pos = model.position(id) ?: continue
+            if (pos !in insertedSet && pos !in alreadyRebound) {
+              adapter.notifyItemChanged(pos)
+            }
+          }
         }
       }
       followTailIfPinned()
@@ -603,40 +610,104 @@ class GoatThreadFeedView(context: Context, appContext: AppContext) : ExpoView(co
   }
 }
 
+private const val MAX_BRIDGE_BYTES = 32L * 1024L * 1024L
+private const val MAX_BRIDGE_ARRAY_LEN = 65_536
+private const val MAX_BRIDGE_NODES = 1_048_576
+private const val MAX_BRIDGE_DEPTH = 16
+
+private class ReadableBudget {
+  var nodes = 0
+  var bytes = 0L
+
+  fun visitNode() {
+    nodes += 1
+    if (nodes > MAX_BRIDGE_NODES) {
+      throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch exceeds $MAX_BRIDGE_NODES nodes")
+    }
+  }
+
+  fun addUtf8(s: String?) {
+    if (s == null) return
+    var i = 0
+    val len = s.length
+    var count = 0L
+    while (i < len) {
+      val ch = s[i]
+      if (ch.code < 0x80) {
+        count += 1L
+      } else if (ch.code < 0x800) {
+        count += 2L
+      } else if (Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(s[i + 1])) {
+        count += 4L
+        i++
+      } else {
+        count += 3L
+      }
+      i++
+    }
+    bytes += count
+    if (bytes > MAX_BRIDGE_BYTES) {
+      throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch exceeds $MAX_BRIDGE_BYTES bytes")
+    }
+  }
+}
+
 /**
- * Converts a React Native `ReadableMap` into a plain Kotlin `Map<String, Any?>` preserving explicit
- * nested `null` values (such as `afterId: null`) as well as missing keys, without tripping Expo's
- * `Map<String, Any?>` JSI converter crash on nested nulls.
+ * Converts a React Native `ReadableMap` into a plain Kotlin `Map<String, Any?>` on the decoder
+ * executor (never the main thread), enforcing hard node/depth/array/byte bounds before allocation
+ * while preserving explicit nested `null` values (such as `afterId: null`) and missing keys.
  */
-internal fun readableMapToBridgeMap(map: ReadableMap): Map<String, Any?> {
+internal fun readableMapToBridgeMapBounded(
+  map: ReadableMap,
+  budget: ReadableBudget = ReadableBudget(),
+  depth: Int = 0,
+): Map<String, Any?> {
+  if (depth > MAX_BRIDGE_DEPTH) {
+    throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch exceeds max depth $MAX_BRIDGE_DEPTH")
+  }
+  budget.visitNode()
   val out = LinkedHashMap<String, Any?>()
   val iter = map.keySetIterator()
   while (iter.hasNextKey()) {
     val key = iter.nextKey()
+    budget.visitNode()
+    budget.addUtf8(key)
     out[key] = when (map.getType(key)) {
       ReadableType.Null -> null
       ReadableType.Boolean -> map.getBoolean(key)
       ReadableType.Number -> map.getDouble(key)
-      ReadableType.String -> map.getString(key)
-      ReadableType.Map -> map.getMap(key)?.let(::readableMapToBridgeMap)
-      ReadableType.Array -> map.getArray(key)?.let(::readableArrayToBridgeList)
+      ReadableType.String -> map.getString(key).also(budget::addUtf8)
+      ReadableType.Map -> map.getMap(key)?.let { readableMapToBridgeMapBounded(it, budget, depth + 1) }
+      ReadableType.Array -> map.getArray(key)?.let { readableArrayToBridgeListBounded(it, budget, depth + 1) }
     }
   }
   return out
 }
 
-internal fun readableArrayToBridgeList(array: ReadableArray): List<Any?> {
+internal fun readableArrayToBridgeListBounded(
+  array: ReadableArray,
+  budget: ReadableBudget = ReadableBudget(),
+  depth: Int = 0,
+): List<Any?> {
+  if (depth > MAX_BRIDGE_DEPTH) {
+    throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured batch exceeds max depth $MAX_BRIDGE_DEPTH")
+  }
   val size = array.size()
+  if (size > MAX_BRIDGE_ARRAY_LEN) {
+    throw FeedBackendException("ERR_FEED_BATCH_TOO_LARGE", "structured array length $size exceeds max $MAX_BRIDGE_ARRAY_LEN")
+  }
+  budget.visitNode()
   val out = ArrayList<Any?>(size)
   for (i in 0 until size) {
+    budget.visitNode()
     out.add(
       when (array.getType(i)) {
         ReadableType.Null -> null
         ReadableType.Boolean -> array.getBoolean(i)
         ReadableType.Number -> array.getDouble(i)
-        ReadableType.String -> array.getString(i)
-        ReadableType.Map -> array.getMap(i)?.let(::readableMapToBridgeMap)
-        ReadableType.Array -> array.getArray(i)?.let(::readableArrayToBridgeList)
+        ReadableType.String -> array.getString(i).also(budget::addUtf8)
+        ReadableType.Map -> array.getMap(i)?.let { readableMapToBridgeMapBounded(it, budget, depth + 1) }
+        ReadableType.Array -> array.getArray(i)?.let { readableArrayToBridgeListBounded(it, budget, depth + 1) }
       },
     )
   }

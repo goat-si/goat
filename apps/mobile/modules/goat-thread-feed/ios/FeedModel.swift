@@ -443,10 +443,22 @@ public struct FeedModel: Sendable {
       guard position >= 0, position < target.count, ExactRowID(target[position].id) == ExactRowID(id) else {
         return false
       }
-      var current = target[position].lane(lane) ?? TextLane(base: base, value: "")
-      current.base = base
-      current.value += text
-      target[position].setLane(lane, current)
+      // Mutate stored lane in place (avoid copying TextLane out to a local var, which triggers Swift String COW copies).
+      if lane == .text {
+        if target[position].text != nil {
+          target[position].text!.base = base
+          target[position].text!.value.append(text)
+        } else {
+          target[position].text = TextLane(base: base, value: text)
+        }
+      } else {
+        if target[position].output != nil {
+          target[position].output!.base = base
+          target[position].output!.value.append(text)
+        } else {
+          target[position].output = TextLane(base: base, value: text)
+        }
+      }
       return true
     case let .replace(id, lane, position, base, value):
       guard position >= 0, position < target.count, ExactRowID(target[position].id) == ExactRowID(id) else {

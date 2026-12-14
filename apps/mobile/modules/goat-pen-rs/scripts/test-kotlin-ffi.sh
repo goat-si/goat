@@ -10,7 +10,8 @@ kotlinc_bin="${KOTLINC:-kotlinc}"
 
 if ! command -v "$kotlinc_bin" >/dev/null 2>&1; then
   echo "NOT RUN: Kotlin UniFFI conformance (kotlinc not found on PATH)" >&2
-  exit 0
+  # Exit 77 (autotools/CI skip sentinel) so a skipped run is never mistaken for a passing gate.
+  exit 77
 fi
 
 scratch="$HOME/.cache/goat2/scratch/goat-pen-rs-kotlin-ffi"

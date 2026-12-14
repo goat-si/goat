@@ -428,3 +428,88 @@ fn projector_handle_streams_drains_recovers_and_is_thread_safe() {
     assert!(batch.revision > issued);
     assert_eq!(store.row_count().unwrap(), 0);
 }
+
+#[test]
+fn projector_rejects_unsafe_live_offsets_and_enforces_prelock_bounds() {
+    use goat2_client_core::{Change, ChangeBatch, IndexNotifications, ItemKey, StreamLane};
+
+    let scope = StreamScope::Thread {
+        key: ThreadKey {
+            account_generation: 1,
+            environment_id: "env-local".into(),
+            machine_id: None,
+            thread_id: "t-bounds".into(),
+        },
+    };
+    let indexes = CardIndexes::new(None);
+    let store = FeedReducerHandle::new();
+    let projector = RowProjectorHandle::new(
+        scope.clone(),
+        FfiProjectorOptions {
+            markdown: false,
+            show_unlisted_replies: true,
+        },
+    );
+
+    // 1. Unsafe live stream offset (base = 2^53 = MAX_SAFE_INTEGER + 1) must be refused cleanly
+    //    and never poison projector recovery into repeated RejectedAndReset(invalid).
+    let unsafe_change = ChangeBatch {
+        from_revision: 0,
+        revision: 1,
+        has_more: false,
+        changes: vec![Change::TextReplaced {
+            scope: scope.clone(),
+            item: ItemKey {
+                source_thread: "t-bounds".into(),
+                run_id: None,
+                item_id: "a1".into(),
+            },
+            lane: StreamLane::Text,
+            kind: StreamKind::AssistantText,
+            base: (1u64 << 53),
+            text: "x".into(),
+            rev: 1,
+        }],
+    };
+    assert!(matches!(
+        projector.apply_change_batch(unsafe_change),
+        Err(RowProjectorError::TextMismatch { .. })
+    ));
+    // Subsequent valid drain_into_store must never get stuck in RejectedAndReset(invalid).
+    assert_eq!(
+        projector.drain_into_store(Arc::clone(&store), 65_536).unwrap(),
+        FfiDrainOutcome::Empty
+    );
+
+    // 2. Pre-lock hard bounds on apply_change_batch (65,537 changes -> BatchTooLarge, state untouched).
+    let oversized_changes = ChangeBatch {
+        from_revision: 1,
+        revision: 2,
+        has_more: false,
+        changes: vec![
+            Change::SourceReset {
+                scope: scope.clone(),
+                source_thread: "t-bounds".into(),
+            };
+            MAX_ROW_BATCH_OPS + 1
+        ],
+    };
+    let stats_before = projector.stats().unwrap();
+    assert!(matches!(
+        projector.apply_change_batch(oversized_changes),
+        Err(RowProjectorError::BatchTooLarge { .. })
+    ));
+    assert_eq!(projector.stats().unwrap(), stats_before);
+
+    // 3. Pre-lock hard bounds on apply_index_notifications (65,537 entries -> BatchTooLarge, state untouched).
+    let oversized_notifs = IndexNotifications {
+        child_lists: vec!["p".into(); MAX_ROW_BATCH_OPS + 1],
+        bots: Vec::new(),
+        followed_threads: Vec::new(),
+    };
+    assert!(matches!(
+        projector.apply_index_notifications(Arc::clone(&indexes), oversized_notifs),
+        Err(RowProjectorError::BatchTooLarge { .. })
+    ));
+    assert_eq!(projector.stats().unwrap(), stats_before);
+}

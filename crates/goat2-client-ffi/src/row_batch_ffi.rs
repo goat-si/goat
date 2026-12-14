@@ -25,7 +25,7 @@ use goat2_client_core::projection::{
     TextLane, TextLaneDelta, TextLaneName, TextLaneUpdate, WorkStatus, is_http_url,
     row_payload_metrics,
 };
-use goat2_client_core::{ChangeBatch, IndexNotifications, StreamScope};
+use goat2_client_core::{Change, ChangeBatch, IndexNotifications, StreamScope};
 use serde_json::{Map, Value};
 use std::sync::{Arc, Mutex};
 
@@ -2230,6 +2230,126 @@ impl RowProjectorHandle {
     }
 }
 
+fn check_scope_bytes(scope: &StreamScope, total_bytes: &mut usize) -> Result<(), RowProjectorError> {
+    let added = match scope {
+        StreamScope::Thread { key } => key
+            .environment_id
+            .len()
+            .saturating_add(key.machine_id.as_ref().map_or(0, String::len))
+            .saturating_add(key.thread_id.len()),
+        StreamScope::GoatBot {
+            environment_id,
+            machine_id,
+            bot_id,
+            ..
+        } => environment_id
+            .len()
+            .saturating_add(machine_id.as_ref().map_or(0, String::len))
+            .saturating_add(bot_id.len()),
+    };
+    *total_bytes = total_bytes.saturating_add(added);
+    if *total_bytes > MAX_ROW_BATCH_BYTES {
+        return Err(RowProjectorError::BatchTooLarge {
+            reason: format!(
+                "projector input bytes {} exceeds max {}",
+                *total_bytes, MAX_ROW_BATCH_BYTES
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn check_change_batch_bounds(batch: &ChangeBatch) -> Result<(), RowProjectorError> {
+    if batch.changes.len() > MAX_ROW_BATCH_OPS {
+        return Err(RowProjectorError::BatchTooLarge {
+            reason: format!(
+                "change batch len {} exceeds max {}",
+                batch.changes.len(),
+                MAX_ROW_BATCH_OPS
+            ),
+        });
+    }
+    let mut total_bytes = 0usize;
+    for change in &batch.changes {
+        check_scope_bytes(change.scope(), &mut total_bytes)?;
+        let extra = match change {
+            Change::TextAppended { item, text, .. } | Change::TextReplaced { item, text, .. } => {
+                item.source_thread
+                    .len()
+                    .saturating_add(item.run_id.as_ref().map_or(0, String::len))
+                    .saturating_add(item.item_id.len())
+                    .saturating_add(text.len())
+            }
+            Change::ResyncNeeded { item, .. } | Change::ItemCleared { item, .. } => item
+                .source_thread
+                .len()
+                .saturating_add(item.run_id.as_ref().map_or(0, String::len))
+                .saturating_add(item.item_id.len()),
+            Change::ToolOutputFinished {
+                item,
+                finished_run_id,
+                ..
+            } => item
+                .source_thread
+                .len()
+                .saturating_add(item.run_id.as_ref().map_or(0, String::len))
+                .saturating_add(item.item_id.len())
+                .saturating_add(finished_run_id.len()),
+            Change::SourceReset { source_thread, .. } => source_thread.len(),
+            Change::ScopeRemoved { .. } => 0,
+        };
+        total_bytes = total_bytes.saturating_add(extra);
+        if total_bytes > MAX_ROW_BATCH_BYTES {
+            return Err(RowProjectorError::BatchTooLarge {
+                reason: format!(
+                    "change batch bytes {} exceeds max {}",
+                    total_bytes, MAX_ROW_BATCH_BYTES
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn check_index_notifications_bounds(
+    notifications: &IndexNotifications,
+) -> Result<(), RowProjectorError> {
+    let total_items = notifications
+        .child_lists
+        .len()
+        .saturating_add(notifications.bots.len())
+        .saturating_add(notifications.followed_threads.len());
+    if total_items > MAX_ROW_BATCH_OPS {
+        return Err(RowProjectorError::BatchTooLarge {
+            reason: format!(
+                "index notifications count {} exceeds max {}",
+                total_items, MAX_ROW_BATCH_OPS
+            ),
+        });
+    }
+    let mut total_bytes = 0usize;
+    for s in &notifications.child_lists {
+        total_bytes = total_bytes.saturating_add(s.len());
+    }
+    for s in &notifications.bots {
+        total_bytes = total_bytes.saturating_add(s.len());
+    }
+    for key in &notifications.followed_threads {
+        total_bytes = total_bytes
+            .saturating_add(key.environment_id.len())
+            .saturating_add(key.thread_id.len());
+    }
+    if total_bytes > MAX_ROW_BATCH_BYTES {
+        return Err(RowProjectorError::BatchTooLarge {
+            reason: format!(
+                "index notifications bytes {} exceeds max {}",
+                total_bytes, MAX_ROW_BATCH_BYTES
+            ),
+        });
+    }
+    Ok(())
+}
+
 #[uniffi::export]
 impl RowProjectorHandle {
     #[uniffi::constructor]
@@ -2291,16 +2411,18 @@ impl RowProjectorHandle {
     }
 
     pub fn apply_change_batch(&self, batch: ChangeBatch) -> Result<(), RowProjectorError> {
+        check_change_batch_bounds(&batch)?;
         let mut projector = self.lock_projector()?;
         projector.apply_change_batch(&batch).map_err(Into::into)
     }
 
-    /// Applies card/follower index notifications (lock order: Level 1 -> Level 3).
+    /// Applies card/follower index notifications (validates bounds before locking; lock order: Level 1 -> Level 3).
     pub fn apply_index_notifications(
         &self,
         indexes: Arc<CardIndexes>,
         notifications: IndexNotifications,
     ) -> Result<(), RowProjectorError> {
+        check_index_notifications_bounds(&notifications)?;
         let mut projector = self.lock_projector()?;
         indexes.with_core(|idx| projector.apply_index_notifications(idx, &notifications))?;
         Ok(())
