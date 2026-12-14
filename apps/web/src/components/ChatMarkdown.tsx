@@ -467,7 +467,8 @@ function useChatMarkdownState({
     const requestId = ++mediaRequestId.current;
     // BD-217: When clicking a local image/media link whose absolute path belongs to another registered
     // local project on the same environment, validate containment safely (never raw startsWith).
-    const effectiveMediaCwd = resolveCrossProjectLocalMediaCwd({
+    const remoteThread = isRemoteThreadKey(threadRef?.threadId);
+    const effectiveMediaCwd = remoteThread ? cwd : resolveCrossProjectLocalMediaCwd({
       resolvedFilePath,
       cwd,
       mode: remoteOpen.state.mode,
@@ -540,7 +541,7 @@ function useChatMarkdownState({
           error instanceof Error
             ? error.message
             : "The file could not be loaded. It may have been moved or deleted.";
-        if (outsideWorkspace && localFallbackPath) {
+        if (!remoteThread && outsideWorkspace && localFallbackPath) {
           description = `This file (${localFallbackPath}) is outside the current workspace${effectiveMediaCwd ? ` (${effectiveMediaCwd})` : ""} and cannot be previewed inline.`;
         } else if (
           isAssetNotFoundError(error) &&

@@ -320,7 +320,7 @@ class MarkdownHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHol
     }
     if (kind == FeedKind.USER) {
       bubble.background = rounded(theme.color("userBubble"), context.dp(18f).toFloat())
-      bubble.alpha = if (row.bool("pending")) 0.6f else 1f
+      bubble.alpha = if (row.bool("pending") == true) 0.6f else 1f
     }
     body.onLink = linkHandler()
     body.onCopyCode = { code -> emit("onCopyCode", mapOf("code" to code)) }
@@ -455,8 +455,8 @@ class CardHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHolder(
             setPadding(context.dp(10f), context.dp(8f), context.dp(10f), context.dp(8f))
           })
         }
-        card.alpha = if (row.bool("resolved")) 0.6f else 1f
-        if (!row.bool("resolved")) {
+        card.alpha = if (row.bool("resolved") == true) 0.6f else 1f
+        if (row.bool("resolved") != true) {
           val decisions = row.fields["decisions"]?.array?.mapNotNull { it.string } ?: emptyList()
           val labels = row.fields["labels"]?.array?.mapNotNull { it.string } ?: emptyList()
           val requestId = row.string("requestId") ?: ""
@@ -483,7 +483,7 @@ class CardHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHolder(
           })
         }
         val steer = row.string("steerLabel")
-        if (kind == FeedKind.SUBAGENT && row.bool("canSteer") && steer != null) {
+        if (kind == FeedKind.SUBAGENT && row.bool("canSteer") == true && steer != null) {
           val threadId = row.string("threadId") ?: ""
           line.addView(button(steer, false) { emit("onSteer", mapOf("threadId" to threadId)) })
         }

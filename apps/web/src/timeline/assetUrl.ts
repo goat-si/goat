@@ -11,7 +11,8 @@ import {
 import type { HostClient, WorkspaceFileScope } from "../host/client.ts";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
 import { fetchHostedAssetBlobUrl, isHostedWeb } from "../hosted/hostedHttp.ts";
-import { findThreadCard, threadKeyParts } from "../host/threadIdentity.ts";
+import { findThreadCard, resolveThreadOpenKey, threadKey } from "../host/threadIdentity.ts";
+import { formatWorkspaceFileReadError } from "../files/fileReadError.ts";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { resolveToolOutputImageSource } from "./hostItems.ts";
 import { mintProjectLogoUrl } from "../assets/projectLogo.ts";
@@ -296,9 +297,16 @@ export async function mintAssetResourceUrl(
   }
   if (resource._tag === "workspace-file" || resource._tag === "media-file") {
     const cards = client.getSnapshot().state.cards;
-    const contextualCard = findThreadCard(cards, ctx.threadId ?? resource.threadId);
-    if (ctx.threadId && threadKeyParts(ctx.threadId) && !contextualCard) return null;
-    const card = contextualCard?.id === resource.threadId ? contextualCard : findThreadCard(cards, resource.threadId);
+    // Resolve the owner once. A raw resource id inherits the context's machine, while a
+    // scoped id must match both parts. Never switch cards based on a resource's id.
+    const owner = ctx.threadId ?? resource.threadId;
+    if (!owner.trim()) return null;
+    const { key, ambiguous } = resolveThreadOpenKey(cards, owner, null);
+    if (ambiguous) return null;
+    const card = cards[key] ?? (key !== owner ? findThreadCard(cards, owner) : null);
+    // Local store ids cannot contain a colon. Missing or malformed remote keys must never route locally.
+    if (card ? threadKey(card.id, card.machine) !== key : key.includes(":")) return null;
+    if (resource.threadId !== key && resource.threadId !== card?.id) return null;
     const cwd = ctx.cwd ?? (resource._tag === "media-file" ? effectiveThreadCwd(card) : null) ?? null;
     if (!cwd) return null;
     const scope = {
@@ -308,7 +316,6 @@ export async function mintAssetResourceUrl(
     if (resource._tag === "workspace-file" || resolveSafeWorkspaceRelativePath(resource.path, cwd)) {
       return mintWorkspaceAssetUrl(client, cwd, resource.path, scope);
     }
-    if (ctx.threadId && contextualCard && contextualCard.id !== resource.threadId) return null;
     if (resource.hostOnly || !scope.threadId?.trim()) return null;
     const absPath = resolveSafeAbsoluteMediaPath(resource.path);
     if (!absPath) return null;
@@ -330,7 +337,10 @@ export async function mintAssetResourceUrl(
       }
     }
     const result = await client.workspaceAssetUrl(cwd, absPath, scope);
-    if (!result.ok) return null;
+    if (!result.ok) {
+      if (card?.machine && result.error) throw new Error(formatWorkspaceFileReadError(result.error));
+      return null;
+    }
     const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
     if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
     const url = await resolveMintedUrlAsync(minted.relativeUrl, false);
