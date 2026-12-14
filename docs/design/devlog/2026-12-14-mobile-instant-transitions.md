@@ -28,3 +28,13 @@ Paths below are relative to `apps/mobile/src`, with `features/` omitted for feat
 Before coding, require independent D-1 approval. Prove the prior lag with a suspended body, deterministic frame/idle queues, rapid presses including a same-batch return, effect ownership, retained state, detail loader and filter/sheet probes. Run full mobile tests including Metro, typecheck, compiler, lint, ratchets, i18n and discipline. Require two independent reviews on the pushed SHA.
 
 NOT RUN: Release Hermes iPhone verification is assigned to the coordinator. Check all four tabs, sub-200 ms reversal, pushes, filters, scroll, keyboard, no blank frames and zero JS errors before release.
+
+## Integration baseline
+
+While the design was under review, #6028 landed at `ebc1d984a5`. Merged as `0bd6be9270` before the red run. The focused baseline passed 67 tests across seven files. `goat-bot/useMobileBotRoster.ts:121–140` cancels its retry on effect cleanup. Hiding must disconnect that effect. Keep the catalog and refusal invalidation in `goat-bot/useKeptPerComputer.ts:132–174` outside the pane. No cached row may supply an actionable session. Exercise the existing rejection and replacement matrix in `goat-bot/useMobileBotRoster.hydration.test.tsx:292,598` alongside pane cleanup.
+
+## D-1 amendments, superseding the broad gates above
+
+1. Library stores the shared id at the time of its local pick. Remove the mount/reset effect at `workspace/LibraryTabScreen.tsx:154`. Discard an override only when its saved shared id actually differs from the current id, before rendering rows. Test shared A, pick B, hide/reveal B, then shared C and back to A without reviving B.
+2. Keep Thread route registration, ThreadScreenHost and the draft branch urgent. Only the live branch at `threads/ThreadRouteScreen.tsx:145–146` gets a body gate. Keep Android Back ownership synchronous. No change to checkout or incoming-share controllers (`threads/NewTaskDraftRouteScreen.tsx:111`, `threads/NewTaskDraftScreen.tsx:366`), context pickers or scheduled-task editors. Exercise draft/guard suites and a separate live push.
+3. Keep both fit-to-contents traits routes, sessions, NativeStackScreenOptions height and ScrollView measurement synchronous (`threads/ThreadSettingsSheet.tsx:43–82`, `Stack.tsx:162–169`). Only defer full-height model catalog work. Limit pre-require gates to explicitly chosen full-size routes. Verify model and traits routing separately.
