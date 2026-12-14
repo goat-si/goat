@@ -12,30 +12,31 @@ use goat2_contracts::{
 /// Returns the complete Wave 1 builtin starter catalog.
 pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
     vec![
-        // --- Official Remote MCP ---
+        // --- Built-In 1st-Party Integrations ---
         StarterCatalogEntry {
             id: "github".to_owned(),
             display_name: "GitHub".to_owned(),
-            category: ConnectorCatalogCategory::OfficialRemoteMcp,
+            category: ConnectorCatalogCategory::FirstPartyChannel,
             tier: ConnectorTier::Tier1Mcp,
             availability: StarterCatalogAvailability::Ready,
-            auth_mode: ConnectorAuthMode::OauthByoClientId,
-            requires_app_registration: true,
-            description: "Repositories, pull requests, issues, and code search via GitHub MCP."
+            auth_mode: ConnectorAuthMode::FirstPartyChannel,
+            requires_app_registration: false,
+            description: "Built-in GitHub App and Source Control integration for repositories, pull requests, and reviews."
                 .to_owned(),
-            default_url: Some("https://api.githubcopilot.com/mcp/".to_owned()),
-            transport: "http".to_owned(),
-            oauth_supported: true,
-            byo_client_id_supported: true,
+            default_url: None,
+            transport: "builtin".to_owned(),
+            oauth_supported: false,
+            byo_client_id_supported: false,
             requires_draft_to_send_approval: false,
             macos_only: false,
             guidance_note: Some(
-                "GitHub remote MCP requires a pre-registered OAuth client ID or personal access token header."
+                "Manage GitHub sign-in in Settings > Source Control. Add external GitHub MCP servers via Custom MCP if needed."
                     .to_owned(),
             ),
-            channel_platform: None,
+            channel_platform: Some("github".to_owned()),
             phase2_recipe_kind: None,
         },
+        // --- Official Remote MCP ---
         StarterCatalogEntry {
             id: "notion".to_owned(),
             display_name: "Notion".to_owned(),
@@ -427,6 +428,16 @@ pub fn starter_catalog() -> Vec<StarterCatalogEntry> {
 /// Finds a starter catalog entry by hyphenated ID.
 pub fn find_catalog_entry(id: &str) -> Option<StarterCatalogEntry> {
     starter_catalog().into_iter().find(|e| e.id == id)
+}
+
+/// Built-in GitHub App / Source Control summary surfaced in the unified Connectors Hub.
+pub fn builtin_github_summary(connected: bool) -> ConnectorChannelSummary {
+    ConnectorChannelSummary {
+        platform: "github".to_owned(),
+        display_name: "GitHub".to_owned(),
+        connected,
+        settings_path: "/settings/source-control".to_owned(),
+    }
 }
 
 /// Default channel summaries surfaced in the unified Connectors Hub.

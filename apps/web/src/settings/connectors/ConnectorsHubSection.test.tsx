@@ -63,6 +63,7 @@ const MOCK_SNAPSHOT: ConnectorsSnapshot = {
   ],
   catalog: [],
   channels: [
+    { platform: "github", displayName: "GitHub", connected: true, settingsPath: "/settings/source-control" },
     { platform: "slack", displayName: "Slack", connected: true, settingsPath: "/settings/bots-channels?channel=slack" },
     { platform: "discord", displayName: "Discord", connected: false, settingsPath: "/settings/bots-channels?channel=discord" },
     { platform: "telegram", displayName: "Telegram", connected: false, settingsPath: "/settings/bots-channels?channel=telegram" },
@@ -157,5 +158,37 @@ describe("ConnectorsHubSection & SettingsMode /settings/connectors alias", () =>
     expect(el.querySelector("[data-connectors-remote-readonly]")).not.toBeNull();
     const addBtn = el.querySelector<HTMLButtonElement>("[data-connectors-add-btn]");
     expect(addBtn?.disabled).toBe(true);
+  });
+
+  it("surfaces built-in GitHub with brand SVG chip and jumps straight to Source Control", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(MOCK_SNAPSHOT), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const opened: string[] = [];
+    const el = mount(
+      <ConnectorsHubSection
+        remoteMachineId={null}
+        targetLabel="This Mac"
+        isLive={true}
+        onOpenChannel={(platform) => opened.push(platform)}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const ghRow = el.querySelector("[data-connector-channel=\"github\"]");
+    expect(ghRow).not.toBeNull();
+    expect(ghRow?.querySelector("[data-connector-brand-chip=\"github\"] svg")).not.toBeNull();
+    const openBtn = el.querySelector<HTMLButtonElement>("[data-connector-channel-open=\"github\"]");
+    expect(openBtn).not.toBeNull();
+    expect(openBtn?.textContent).toContain("Open Source Control");
+    act(() => {
+      openBtn?.click();
+    });
+    expect(opened).toEqual(["github"]);
   });
 });

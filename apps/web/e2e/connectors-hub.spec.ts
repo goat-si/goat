@@ -73,19 +73,19 @@ const MOCK_SNAPSHOT = {
     {
       id: "github",
       displayName: "GitHub",
-      category: "official_remote_mcp",
+      category: "first_party_channel",
       tier: "tier1_mcp",
       availability: "ready",
-      authMode: "oauth_byo_client_id",
-      requiresAppRegistration: true,
-      description: "Issues, pull requests, repositories, and code search via GitHub MCP.",
-      defaultUrl: "https://api.githubcopilot.com/mcp/",
-      transport: "streamable_http",
-      oauthSupported: true,
-      byoClientIdSupported: true,
+      authMode: "first_party_channel",
+      requiresAppRegistration: false,
+      description: "Built-in GitHub App and Source Control integration for repositories, pull requests, and reviews.",
+      transport: "builtin",
+      oauthSupported: false,
+      byoClientIdSupported: false,
       requiresDraftToSendApproval: false,
       macosOnly: false,
-      guidanceNote: "Requires a configured OAuth client ID or personal access token.",
+      guidanceNote: "Manage GitHub sign-in in Settings > Source Control.",
+      channelPlatform: "github",
     },
     {
       id: "notion",
@@ -202,6 +202,7 @@ const MOCK_SNAPSHOT = {
     },
   ],
   channels: [
+    { platform: "github", displayName: "GitHub", connected: true, settingsPath: "/settings/source-control" },
     { platform: "slack", displayName: "Slack", connected: true, settingsPath: "/settings/bots-channels?channel=slack" },
     { platform: "discord", displayName: "Discord", connected: false, settingsPath: "/settings/bots-channels?channel=discord" },
     { platform: "telegram", displayName: "Telegram", connected: false, settingsPath: "/settings/bots-channels?channel=telegram" },
@@ -280,6 +281,8 @@ for (const theme of ["light", "dark"] as const) {
     await expect(hub.locator("[data-connector-oauth-login=\"gmail\"]")).toBeVisible();
     await expect(hub.locator("[data-connector-approval-card=\"draft_to_send\"]")).toBeVisible();
     await expect(hub.locator("[data-draft-send-bcc]")).toContainText("audit@example.com");
+    await expect(hub.locator("[data-connector-channel=\"github\"]")).toBeVisible();
+    await expect(hub.locator("[data-connector-channel-open=\"github\"]")).toContainText("Open Source Control");
     await expect(hub.locator("[data-connectors-standing-grants]")).toContainText("#ops-alerts");
 
     // Verify brand SVG chips render with strict bounded dimensions and zero multi-line badge overflow.
@@ -314,6 +317,7 @@ for (const theme of ["light", "dark"] as const) {
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveCSS("opacity", "1");
     await expect(dialog.locator("[data-catalog-entry=\"gmail\"]")).toBeVisible();
+    await expect(dialog.locator("[data-catalog-entry=\"github\"]")).toHaveCount(0);
     await expect(dialog.locator("[data-catalog-entry=\"apple-apps\"]")).toBeVisible();
     await expect(dialog.locator("[data-catalog-entry=\"generic-rest-api-key\"]")).toBeVisible();
     const catalogChipStats = await dialog.evaluate((root) => {

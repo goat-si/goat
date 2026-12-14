@@ -351,11 +351,19 @@ export function SettingsRouteContent({
         >
           <SkillsMcpSettingsScreen
             onOpenChannel={(channel) =>
-              setUi((s) => ({
-                settingsPath: SETTINGS_BOTS_CHANNELS_PATH,
-                settingsHash: undefined,
-                settingsSearch: withPreservedScope(s.settingsSearch, { channel }),
-              }))
+              setUi((s) =>
+                channel === "github"
+                  ? {
+                      settingsPath: SETTINGS_PROJECTS_GIT_PATH,
+                      settingsHash: "source-control",
+                      settingsSearch: withPreservedScope(s.settingsSearch, {}),
+                    }
+                  : {
+                      settingsPath: SETTINGS_BOTS_CHANNELS_PATH,
+                      settingsHash: undefined,
+                      settingsSearch: withPreservedScope(s.settingsSearch, { channel }),
+                    },
+              )
             }
           />
         </V1Boundary>

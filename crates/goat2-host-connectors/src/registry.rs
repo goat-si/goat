@@ -46,6 +46,8 @@ pub enum RegistryError {
     InvalidId(String),
     #[error("connector not found: {0}")]
     NotFound(String),
+    #[error("connector preset is not installable as an external MCP server: {0}")]
+    NotInstallable(String),
     #[error("custom instructions exceed {CONNECTOR_INSTRUCTIONS_MAX_CHARS} characters")]
     InstructionsTooLong,
     #[error("connector onboarding state cannot transition to connected without host verifier")]

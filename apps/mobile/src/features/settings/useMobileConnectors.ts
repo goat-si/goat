@@ -126,10 +126,18 @@ export type MobileConnectorApprovalPreview =
       readonly origin?: MobileApprovalOrigin;
     };
 
+export interface MobileConnectorChannelSummary {
+  readonly platform: string;
+  readonly displayName: string;
+  readonly connected: boolean;
+  readonly settingsPath: string;
+}
+
 export interface MobileConnectorsSnapshot {
   readonly machineId: string;
   readonly isLocal: boolean;
   readonly connectors: readonly MobileConnectorManifestRecord[];
+  readonly channels?: readonly MobileConnectorChannelSummary[];
   readonly standingGrants: readonly MobileStandingGrantRecord[];
   readonly pendingApprovals: readonly MobileConnectorApprovalPreview[];
 }

@@ -1,6 +1,7 @@
 // Settings › Connectors on Mobile (iOS & Android, Priority UX).
 // Uses Uniwind semantic tokens only (zero raw color classes, 44pt touch targets, safeGT i18n,
 // React Compiler clean). Communicates single-hop with the paired host's owner-phone router.
+import { CommonActions, useNavigation } from "@react-navigation/native";
 import { useState } from "react";
 import { Pressable, TextInput, View } from "react-native";
 
@@ -16,6 +17,7 @@ import {
   type MobileConnectorAccessLevel,
   type MobileConnectorApprovalPreview,
   type MobileConnectorBotSummary,
+  type MobileConnectorChannelSummary,
   type MobileConnectorManifestRecord,
   type MobileConnectorsController,
 } from "./useMobileConnectors";
@@ -444,7 +446,56 @@ function ConnectorItemCard(props: {
   );
 }
 
-export function MobileConnectorsBody(props: { readonly controller: MobileConnectorsController }) {
+export function BuiltInIntegrationsSection(props: {
+  readonly channels: readonly MobileConnectorChannelSummary[];
+}) {
+  const gt = useSafeGT();
+  const navigation = useNavigation();
+  if (props.channels.length === 0) return null;
+
+  return (
+    <View className="gap-2.5" testID="mobile-connectors-builtins">
+      <Text className="text-xs font-semibold uppercase tracking-wide text-foreground-muted">
+        {gt("Built-in integrations")}
+      </Text>
+      {props.channels.map((ch) => {
+        const isGithub = ch.platform === "github";
+        const target = isGithub ? "SettingsEnvironmentSourceControl" : "SettingsChannels";
+        return (
+          <View
+            key={ch.platform}
+            testID={`mobile-connector-builtin-${ch.platform}`}
+            className="gap-2.5 rounded-2xl border border-border bg-card p-4"
+          >
+            <View className="flex-row items-center justify-between gap-2.5">
+              <View className="min-w-0 flex-1 flex-row items-center gap-2.5">
+                <MobileConnectorBrandChip connectorId={ch.platform} size="md" />
+                <Text
+                  numberOfLines={1}
+                  ellipsizeMode="tail"
+                  className="min-w-0 flex-1 text-base font-semibold text-foreground"
+                >
+                  {ch.displayName}
+                </Text>
+              </View>
+              <StatusPill label={gt("Built-in")} />
+            </View>
+            <View className="flex-row items-center justify-between gap-2.5">
+              <StatusPill label={ch.connected ? gt("Connected") : gt("Not connected")} />
+              <ActionButton
+                label={isGithub ? gt("Open Source Control") : gt("Open Channels")}
+                testID={`mobile-connector-builtin-open-${ch.platform}`}
+                onPress={() => navigation.dispatch(CommonActions.navigate(target))}
+              />
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function MobileConnectorsBody(props: { readonly controller: MobileConnectorsController }) {
   const gt = useSafeGT();
   const { controller } = props;
   const { state, busyKey, actionError, refresh } = controller;
@@ -560,6 +611,10 @@ export function MobileConnectorsBody(props: { readonly controller: MobileConnect
           ))
         )}
       </View>
+
+      {snapshot.channels && snapshot.channels.length > 0 ? (
+        <BuiltInIntegrationsSection channels={snapshot.channels} />
+      ) : null}
 
       {snapshot.standingGrants.length > 0 ? (
         <View className="gap-2.5" testID="mobile-connectors-standing-grants">

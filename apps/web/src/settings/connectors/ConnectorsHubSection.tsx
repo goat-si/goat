@@ -517,6 +517,7 @@ function StarterCatalogDialog({
   installedIds,
   remoteMachineId,
   busyKey,
+  onOpenChannel,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -524,6 +525,7 @@ function StarterCatalogDialog({
   readonly installedIds: ReadonlySet<string>;
   readonly remoteMachineId: string | null;
   readonly busyKey: string | null;
+  readonly onOpenChannel?: ((platform: string) => void) | undefined;
 }) {
   const t = useWebT();
   const [search, setSearch] = useState("");
@@ -531,7 +533,7 @@ function StarterCatalogDialog({
 
   const visible = catalog.filter(
     (entry) =>
-      entry.category !== "first_party_channel" &&
+      (needle.length > 0 || entry.category !== "first_party_channel") &&
       (needle.length === 0 ||
         entry.displayName.toLowerCase().includes(needle) ||
         entry.description.toLowerCase().includes(needle) ||
@@ -540,6 +542,11 @@ function StarterCatalogDialog({
 
   const groups = (
     [
+      {
+        id: "first_party_channel",
+        titleKey: "settings.connectors.catalog.groupBuiltIn" as const,
+        items: visible.filter((e) => e.category === "first_party_channel"),
+      },
       {
         id: "official_remote_mcp",
         titleKey: "settings.connectors.catalog.groupOfficialRemote" as const,
@@ -640,7 +647,30 @@ function StarterCatalogDialog({
                         ) : null}
                       </div>
                       <div className="flex items-center justify-end gap-2 pt-1">
-                        {isPhase2 ? (
+                        {entry.category === "first_party_channel" ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            data-catalog-open-builtin={entry.id}
+                            onClick={() => {
+                              const platform = entry.channelPlatform ?? entry.id;
+                              onOpenChange(false);
+                              if (onOpenChannel) {
+                                onOpenChannel(platform);
+                              } else if (typeof window !== "undefined") {
+                                window.location.assign(
+                                  platform === "github"
+                                    ? "/settings/source-control"
+                                    : `/settings/bots-channels?channel=${platform}`,
+                                );
+                              }
+                            }}
+                          >
+                            {entry.id === "github"
+                              ? t("settings.connectors.openSourceControl")
+                              : t("settings.connectors.openChannels")}
+                          </Button>
+                        ) : isPhase2 ? (
                           <Badge
                             variant="outline"
                             className="h-5 max-w-[136px] shrink-0 overflow-hidden whitespace-nowrap"
@@ -854,40 +884,73 @@ export function ConnectorsHubSection({
               {t("settings.connectors.channelsGroupTitle")}
             </span>
           </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {channels.map((ch) => (
-              <button
-                key={ch.platform}
-                type="button"
-                data-connector-channel={ch.platform}
-                aria-label={t("settings.connectors.openChannelSettings", { name: ch.displayName })}
-                onClick={() => {
-                  if (onOpenChannel) {
-                    onOpenChannel(ch.platform);
-                  } else if (typeof window !== "undefined") {
-                    window.location.assign(ch.settingsPath);
-                  }
-                }}
-                className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border/70 bg-muted/30 px-2.5 py-2 text-left text-xs transition-colors hover:bg-muted/60"
-              >
-                <ConnectorBrandChip connectorId={ch.platform} size="md" />
-                <span className="flex min-w-0 flex-1 flex-col gap-1">
-                  <span className="min-w-0 truncate font-medium text-foreground">
-                    {ch.displayName}
-                  </span>
-                  <Badge
-                    variant={ch.connected ? "default" : "outline"}
-                    className="h-5 max-w-full self-start overflow-hidden px-1.5 whitespace-nowrap"
-                  >
-                    <span className="truncate">
-                      {ch.connected
-                        ? t("settings.connectors.channelConnected")
-                        : t("settings.connectors.channelNotConnected")}
-                    </span>
-                  </Badge>
-                </span>
-              </button>
-            ))}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {channels.map((ch) => {
+              const isGithub = ch.platform === "github";
+              const openTarget = () => {
+                if (onOpenChannel) {
+                  onOpenChannel(ch.platform);
+                } else if (typeof window !== "undefined") {
+                  window.location.assign(ch.settingsPath);
+                }
+              };
+              return (
+                <div
+                  key={ch.platform}
+                  data-connector-channel={ch.platform}
+                  className="flex min-w-0 flex-col justify-between gap-2.5 rounded-lg border border-border/70 bg-muted/30 px-3 py-2.5 text-xs"
+                >
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <ConnectorBrandChip connectorId={ch.platform} size="md" />
+                      <span className="min-w-0 truncate text-sm font-medium text-foreground">
+                        {ch.displayName}
+                      </span>
+                    </div>
+                    <Badge
+                      variant="outline"
+                      className="h-5 max-w-[88px] shrink-0 overflow-hidden px-1.5 whitespace-nowrap"
+                    >
+                      <span className="truncate">
+                        {t("settings.connectors.builtinBadge")}
+                      </span>
+                    </Badge>
+                  </div>
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <Badge
+                      variant={ch.connected ? "default" : "outline"}
+                      className="h-5 max-w-[116px] shrink-0 overflow-hidden px-1.5 whitespace-nowrap"
+                    >
+                      <span className="truncate">
+                        {ch.connected
+                          ? t("settings.connectors.channelConnected")
+                          : t("settings.connectors.channelNotConnected")}
+                      </span>
+                    </Badge>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 max-w-[176px] shrink-0 overflow-hidden px-2.5 text-xs whitespace-nowrap"
+                      data-connector-channel-open={ch.platform}
+                      aria-label={
+                        isGithub
+                          ? t("settings.connectors.openSourceControlSettings", {
+                              name: ch.displayName,
+                            })
+                          : t("settings.connectors.openChannelSettings", { name: ch.displayName })
+                      }
+                      onClick={openTarget}
+                    >
+                      <span className="truncate">
+                        {isGithub
+                          ? t("settings.connectors.openSourceControl")
+                          : t("settings.connectors.openChannels")}
+                      </span>
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       ) : null}
@@ -937,6 +1000,7 @@ export function ConnectorsHubSection({
         installedIds={installedIds}
         remoteMachineId={remoteMachineId}
         busyKey={snap.busyKey}
+        onOpenChannel={onOpenChannel}
       />
     </SettingsSection>
   );

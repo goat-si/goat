@@ -16,14 +16,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use goat2_contracts::{
-    ApprovalOrigin, ConnectorAccessLevel, ConnectorApprovalPreview, ConnectorChannelSummary,
-    ConnectorHealthStatus, ConnectorManifestRecord, ConnectorOnboardingState, ConnectorOrigin,
-    ConnectorPlacement, ConnectorTier, ConnectorTierSpec, ConnectorsSnapshot,
-    is_valid_connector_id,
+    ApprovalOrigin, ConnectorAccessLevel, ConnectorApprovalPreview, ConnectorCatalogCategory,
+    ConnectorChannelSummary, ConnectorHealthStatus, ConnectorManifestRecord,
+    ConnectorOnboardingState, ConnectorOrigin, ConnectorPlacement, ConnectorTier,
+    ConnectorTierSpec, ConnectorsSnapshot, StarterCatalogAvailability, is_valid_connector_id,
 };
 use serde_json::Value;
 
-use crate::catalog::{default_channel_summaries, find_catalog_entry, starter_catalog};
+use crate::catalog::{
+    builtin_github_summary, default_channel_summaries, find_catalog_entry, starter_catalog,
+};
 use crate::health::ConnectorHealthMonitor;
 use crate::peer_proxy::PeerMcpProxyPool;
 use crate::policy::{EffectiveEmailPayload, StandingGrantStore};
@@ -145,7 +147,11 @@ impl ConnectorService {
             is_local,
             connectors: self.registry.list(),
             catalog: starter_catalog(),
-            channels: channels.unwrap_or_else(|| default_channel_summaries(false, false, false)),
+            channels: channels.unwrap_or_else(|| {
+                let mut list = vec![builtin_github_summary(false)];
+                list.extend(default_channel_summaries(false, false, false));
+                list
+            }),
             standing_grants: self.standing_grants.list_grants(),
             pending_approvals: self.approvals.list_pending(now),
             bot_connector_scopes_supported: true,
@@ -161,6 +167,11 @@ impl ConnectorService {
         let Some(entry) = find_catalog_entry(preset_id) else {
             return Err(RegistryError::NotFound(preset_id.to_owned()));
         };
+        if entry.category == ConnectorCatalogCategory::FirstPartyChannel
+            || entry.availability == StarterCatalogAvailability::Phase2Declarative
+        {
+            return Err(RegistryError::NotInstallable(entry.id));
+        }
         if !is_valid_connector_id(&entry.id) {
             return Err(RegistryError::InvalidId(entry.id));
         }
@@ -2135,5 +2146,44 @@ mod tests {
         let reopened = ConnectorService::open(dir.path()).unwrap();
         assert!(reopened.registry.has_corrupt_manifests());
         assert!(reopened.registry.is_corrupt("broken"));
+    }
+
+    #[test]
+    fn github_is_builtin_source_control_not_duplicate_external_mcp() {
+        let catalog = starter_catalog();
+        let gh = catalog
+            .iter()
+            .find(|e| e.id == "github")
+            .expect("github entry must exist in starter catalog as built-in");
+        assert_eq!(gh.category, ConnectorCatalogCategory::FirstPartyChannel);
+        assert_eq!(
+            gh.auth_mode,
+            goat2_contracts::ConnectorAuthMode::FirstPartyChannel
+        );
+        assert!(!gh.oauth_supported);
+        assert!(!gh.requires_app_registration);
+        assert!(gh.default_url.is_none());
+        assert!(
+            catalog.iter().all(|e| !e
+                .default_url
+                .as_deref()
+                .unwrap_or("")
+                .contains("githubcopilot.com")),
+            "starter catalog must never advertise duplicate external GitHub Copilot MCP"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let svc = ConnectorService::open(dir.path()).unwrap();
+        assert!(matches!(
+            svc.install_from_catalog_human("github", ConnectorPlacement::RemoteUrl),
+            Err(RegistryError::NotInstallable(id)) if id == "github"
+        ));
+        let snap = svc.snapshot("local".to_owned(), true, None);
+        let gh_summary = snap
+            .channels
+            .iter()
+            .find(|c| c.platform == "github")
+            .expect("snapshot channels must include built-in github summary");
+        assert_eq!(gh_summary.settings_path, "/settings/source-control");
     }
 }

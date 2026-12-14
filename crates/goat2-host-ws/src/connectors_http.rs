@@ -25,11 +25,12 @@ use goat2_contracts::{
     CONNECTORS_SNAPSHOT_PATH, CONNECTORS_STANDING_GRANT_REVOKE_PATH, CONNECTORS_UNINSTALL_PATH,
     CONNECTORS_UPDATE_PATH, CONNECTORS_VAULT_SECRET_PATH, ConnectorAccountRef,
     ConnectorApprovalDecisionRequest, ConnectorOnboardingState, ConnectorPlacement,
-    McpOAuthLoginRequest, McpOAuthPeerCompleteRequest, McpOAuthRevokeRequest,
-    is_valid_connector_account_id, is_valid_connector_id,
+    ForgeAuthStatus, ForgeGithubAppState, McpOAuthLoginRequest, McpOAuthPeerCompleteRequest,
+    McpOAuthRevokeRequest, is_valid_connector_account_id, is_valid_connector_id,
 };
 use goat2_host_ports::connectors::ConnectorService;
 use goat2_host_ports::connectors::provenance::ApprovalActor;
+use goat2_host_ports::connectors::registry::RegistryError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -289,6 +290,36 @@ fn reject_remote_mutation(
     Ok(())
 }
 
+async fn resolve_builtin_github_connected(
+    forge: Option<&goat2_host_ports::forge::host::ForgeHost>,
+) -> bool {
+    let Some(forge) = forge else {
+        return false;
+    };
+    if let Some(app) = forge.github_app()
+        && app
+            .status()
+            .hosts
+            .iter()
+            .any(|h| h.state == ForgeGithubAppState::SignedIn)
+    {
+        return true;
+    }
+    if !forge.serves_forge() {
+        return false;
+    }
+    match tokio::time::timeout(Duration::from_millis(1500), forge.forge_providers(None)).await {
+        Ok(Ok(providers)) => providers.iter().any(|p| {
+            p.kind.eq_ignore_ascii_case("github")
+                && (p.auth.status == ForgeAuthStatus::Authenticated
+                    || p.publish_auth
+                        .as_ref()
+                        .is_some_and(|a| a.status == ForgeAuthStatus::Authenticated))
+        }),
+        _ => false,
+    }
+}
+
 async fn get_local_snapshot_only(
     State(s): State<ConnectorsHttpState>,
     headers: HeaderMap,
@@ -302,7 +333,14 @@ async fn get_local_snapshot_only(
         .this_machine()
         .map(|m| m.node_id)
         .unwrap_or_else(|| "local".to_owned());
-    let channels = s.host.connector_channel_summaries();
+    let mut channels = s.host.connector_channel_summaries();
+    let github_connected = resolve_builtin_github_connected(s.host.forge().as_deref()).await;
+    if !channels.iter().any(|c| c.platform == "github") {
+        channels.insert(
+            0,
+            goat2_host_ports::connectors::catalog::builtin_github_summary(github_connected),
+        );
+    }
     let snap = svc.snapshot(machine_id, true, Some(channels));
     finish(&s, &headers, json_response(StatusCode::OK, json!(snap)))
 }
@@ -643,6 +681,17 @@ async fn post_install(
                 json_response(StatusCode::OK, json!({ "connector": rec })),
             )
         }
+        Err(RegistryError::NotInstallable(id)) => finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "code": "builtin_integration_not_installable",
+                    "message": format!("'{id}' is a built-in GOAT integration; configure it from Settings instead of installing a duplicate external MCP server."),
+                }),
+            ),
+        ),
         Err(err) => finish(
             &s,
             &headers,
@@ -1773,6 +1822,19 @@ mod tests {
         assert!(snap.bot_connector_scopes_supported);
         assert!(snap.catalog.iter().any(|c| c.id == "gmail"));
         assert!(snap.catalog.iter().any(|c| c.id == "apple-apps"));
+        assert!(snap.catalog.iter().all(|c| {
+            !c.default_url
+                .as_deref()
+                .unwrap_or("")
+                .contains("githubcopilot.com")
+        }));
+        let gh_builtin = snap
+            .channels
+            .iter()
+            .find(|c| c.platform == "github")
+            .expect("snapshot channels must include built-in github");
+        assert_eq!(gh_builtin.settings_path, "/settings/source-control");
+        assert!(!gh_builtin.connected);
 
         // Write-only vault secret never echoes secret value back AND sets no-store
         let canary = "sk-live-canary-9876543210abcdef";
@@ -2006,11 +2068,25 @@ mod tests {
         let rv_json: serde_json::Value = remote_vault.json().await.unwrap();
         assert_eq!(rv_json["code"], "remote_mutation_unsupported");
 
+        // Built-in GitHub integration is surfaced in snapshot channels (Settings > Source Control)
+        // and cannot be installed as a duplicate external MCP server from the starter catalog.
+        let gh_install = client
+            .post(format!("{base}{CONNECTORS_INSTALL_PATH}"))
+            .bearer_auth("tok-secret")
+            .json(&json!({ "presetId": "github" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(gh_install.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_no_store(&gh_install);
+        let gh_err: serde_json::Value = gh_install.json().await.unwrap();
+        assert_eq!(gh_err["code"], "builtin_integration_not_installable");
+
         // P1-5: Human catalog install ALSO registers the HTTP MCP server in settings.mcp_servers
         let install_resp = client
             .post(format!("{base}{CONNECTORS_INSTALL_PATH}"))
             .bearer_auth("tok-secret")
-            .json(&json!({ "presetId": "github" }))
+            .json(&json!({ "presetId": "notion" }))
             .send()
             .await
             .unwrap();
@@ -2022,7 +2098,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(n, en)| n == "github" && *en),
+                .any(|(n, en)| n == "notion" && *en),
             "catalog install must upsert settings.mcp_servers enabled=true for OAuth & gateway"
         );
 
@@ -2031,7 +2107,7 @@ mod tests {
         let disable_resp = client
             .post(format!("{base}{CONNECTORS_UPDATE_PATH}"))
             .bearer_auth("tok-secret")
-            .json(&json!({ "connectorId": "github", "enabled": false }))
+            .json(&json!({ "connectorId": "notion", "enabled": false }))
             .send()
             .await
             .unwrap();
@@ -2042,14 +2118,14 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(n, en)| n == "github" && *en == Some(false)),
+                .any(|(n, en)| n == "notion" && *en == Some(false)),
             "disabling connector must use PatchMcpServer (never wiping headers/env)"
         );
 
         let uninstall_resp = client
             .post(format!("{base}{CONNECTORS_UNINSTALL_PATH}"))
             .bearer_auth("tok-secret")
-            .json(&json!({ "connectorId": "github" }))
+            .json(&json!({ "connectorId": "notion" }))
             .send()
             .await
             .unwrap();
@@ -2060,7 +2136,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|n| n == "github"),
+                .any(|n| n == "notion"),
             "uninstalling connector must remove it from settings.mcp_servers"
         );
 
