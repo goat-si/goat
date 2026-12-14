@@ -1185,13 +1185,17 @@ async fn auto_hub_rolling_upgrade_chooses_real_history_and_preserves_stale_main(
         Duration::from_millis(crate::bot::pool_brain::BRAIN_TTL_MS)
             + 4 * crate::bot::pool_brain::BRAIN_RENEW_EVERY,
         async {
+            let mut updates = secondary.watch_host_status();
             while !(secondary
                 .host_status()
                 .and_then(|status| status.pool_owner)
                 .is_some_and(|owner| owner.phase == goat2_contracts::PoolOwnerPhase::Ready)
                 && crate::bot::pool_brain::held(&secondary).is_some())
             {
-                tokio::time::sleep(Duration::from_millis(40)).await;
+                updates
+                    .changed()
+                    .await
+                    .expect("status stream closed during handover");
             }
         },
     )
