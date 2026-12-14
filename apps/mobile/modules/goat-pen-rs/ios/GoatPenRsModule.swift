@@ -19,7 +19,7 @@ private final class EventSink: @unchecked Sendable {
 public final class GoatPenRsModule: Module {
   private let events = EventSink()
   private let lock = NSLock()
-  /// Built on the first attachSocket: a launch that never attaches (mobile.clientCore = "rn") runs no Rust code.
+  /// Built on the first attachSocket: a launch that never attaches runs no Rust code.
   /// Guarded by lock.
   private var sockets: GoatClientCoreSockets?
   private var destroyed = false

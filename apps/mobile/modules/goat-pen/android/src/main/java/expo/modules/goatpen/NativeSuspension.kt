@@ -34,7 +34,7 @@ enum class AppLifecycleState { ACTIVE, INACTIVE, BACKGROUND }
 /**
  * Drives every [SuspensionParticipant] from the app lifecycle: GoatPenModule feeds it ProcessLifecycleOwner's
  * ON_START, ON_RESUME, ON_PAUSE and ON_STOP from the main thread, and the calls run on one lifecycle thread. With no
- * participant, which is every build where mobile.conversationCache is "off", the hooks only record the state.
+ * participant, the hooks only record the state.
  *
  * A process starts in [AppLifecycleState.BACKGROUND] (it may be started for a push or a job) until ON_START arrives;
  * a participant that registers is brought to the current state before [register] returns, so a cache never opens in

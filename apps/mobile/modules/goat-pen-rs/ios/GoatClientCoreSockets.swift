@@ -7,8 +7,8 @@ import GoatPenNative
 /// `NativeFrameIngress` (modules/goat-pen). Sockets never share an engine, a heartbeat or a route: every heartbeat
 /// carries the socket id it counts, so a streaming socket never keeps another socket's silence watchdog alive.
 ///
-/// Nothing attaches unless the Rust client core is on (`mobile.clientCore = "rust"`); a socket that is not attached
-/// delivers every frame to JavaScript as before. No Expo import: the smoke test compiles it with the generated bindings.
+/// An unattached socket delivers every frame to JavaScript.
+/// The smoke test compiles this with the generated bindings and no Expo import.
 public final class GoatClientCoreSockets: NativeFrameSink, @unchecked Sendable {
   public typealias ActivityHandler = @Sendable (_ socketId: String, _ activity: TransportActivity) -> Void
   public typealias ErrorHandler = @Sendable (_ socketId: String, _ error: Error) -> Void

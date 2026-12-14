@@ -12,8 +12,8 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 
 /**
- * Expo entrypoint of the conversation cache (PRD Part 12 P12-15). JS calls start only with
- * mobile.conversationCache = "on"; start builds the host (no file is opened yet) and registers it with goat-pen's
+ * Expo entrypoint of the conversation cache (PRD Part 12 P12-15). On first use, JS calls
+ * start, which builds the host (no file is opened yet) and registers it with goat-pen's
  * NativeSuspension. Every call runs on the module's own single thread: never the JS thread, the main thread or Expo's
  * shared queue. Linked only into builds whose Rust artifacts match the sources (plugins/withGoatPenRs.cjs). iOS twin:
  * ios/GoatConversationCacheModule.swift.
@@ -88,7 +88,7 @@ class GoatConversationCacheModule : Module() {
       startedHost().scopes()
     }.runOnQueue(moduleScope)
 
-    // Started this launch: one transaction per 512 scopes. Not started ("off" this launch): nothing in this process
+    // Started this launch: one transaction per 512 scopes. Not started: nothing in this process
     // holds the files, so an earlier launch's files are deleted without opening SQLite.
     AsyncFunction("clear") {
       val started = host

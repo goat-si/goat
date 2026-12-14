@@ -10,6 +10,7 @@ import {
   Wakeups,
   type ConnectionCatalogEntry,
   type ConnectionRoute,
+  type Goat2ThreadCursorPersistence,
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "@goat2/client-runtime/connection";
@@ -27,6 +28,29 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
+
+const installed = vi.hoisted(() => ({ thread: null as Goat2ThreadCursorPersistence | null }));
+vi.mock("@goat2/client-runtime/connection", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@goat2/client-runtime/connection")>();
+  return {
+    ...actual,
+    setDefaultGoat2ThreadCursorPersistence(persistence: Goat2ThreadCursorPersistence | null) {
+      installed.thread = persistence;
+      actual.setDefaultGoat2ThreadCursorPersistence(persistence);
+    },
+  };
+});
+const cache = vi.hoisted(() => ({
+  start: vi.fn(async () => {}),
+  loadBaseline: vi.fn(async () => null),
+  saveBaseline: vi.fn(),
+  listScopes: vi.fn(),
+  removeScopes: vi.fn(),
+  clear: vi.fn(),
+}));
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: (name: string) => name === "GoatConversationCache" ? cache : null,
+}));
 
 vi.mock("@goat/mobile-pen-native", () => ({
   openSocket: vi.fn(async () => "sock"),
@@ -533,6 +557,18 @@ describe("mobile connection runtime governor + registry coordination", () => {
         );
       }),
   );
+});
+
+it("uses one linked conversation cache for concurrent runtime baseline reads", async () => {
+  const persistence = installed.thread;
+  if (!persistence?.loadBaseline) throw new Error("Runtime did not register baseline persistence");
+  await Promise.all([
+    persistence.loadBaseline("env", "one"),
+    persistence.loadBaseline("env", "two"),
+  ]);
+  expect(cache.start).toHaveBeenCalledTimes(1);
+  expect(cache.loadBaseline).toHaveBeenCalledWith(JSON.stringify(["env", "one"]));
+  expect(cache.loadBaseline).toHaveBeenCalledWith(JSON.stringify(["env", "two"]));
 });
 
 describe("mobile GOAT 2 cursor + baseline KV persistence", () => {

@@ -252,7 +252,7 @@ const readerTest = vi.hoisted(() => ({
   preview: vi.fn(),
   stale: null as (() => void) | null,
 }));
-vi.mock("./threadFeedNativeGate", () => ({ nativeThreadFeedEnabled: () => readerTest.mode === "native" }));
+vi.mock("../../native/goatThreadFeedLinked", () => ({ goatThreadFeedLinked: () => readerTest.mode === "native" }));
 vi.mock("./AssistantForkButton", () => ({
   AssistantForkButton: () => null,
   useAssistantFork: () => ({ available: false, fork: null }),

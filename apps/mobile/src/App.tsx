@@ -96,7 +96,7 @@ if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 void hydrateWorkspaceSelections();
 void recoverPendingComposerCameraPhoto();
-// Before the navigation container mounts: resolves this launch's Part 12 flags and attaches the perf tracer.
+// Attach the session tracer before the navigation container mounts.
 installMobilePerfHarness();
 
 // Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).

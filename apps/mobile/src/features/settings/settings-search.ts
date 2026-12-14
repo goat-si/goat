@@ -116,17 +116,6 @@ const SETTINGS_SEARCH_TERMS = {
     "socket mode",
   ],
   SettingsDecisionInbox: ["decisions", "questions", "approvals"],
-  SettingsLabs: [
-    "labs",
-    "experimental",
-    "beta",
-    "native feed",
-    "thread feed",
-    "goat bot feed",
-    "rust",
-    "conversation cache",
-    "reset",
-  ],
   SettingsAbout: [
     "version",
     "diagnostics",

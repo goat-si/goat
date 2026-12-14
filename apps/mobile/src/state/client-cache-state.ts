@@ -106,7 +106,7 @@ export const clearClientCaches = (scope: ClientCacheClearScope) =>
           )
         : Effect.void,
     ),
-    // The conversation cache (mobile.conversationCache, P12-15) holds thread baselines too.
+    // The conversation cache holds thread baselines too.
     Effect.andThen(() =>
       Effect.tryPromise(() => clearConversationCache(scope)).pipe(
         Effect.catch((cause) =>

@@ -70,9 +70,9 @@ describe("route inventory", () => {
     expect([...names].sort()).toEqual([...MOBILE_ROUTE_INVENTORY.keys()].sort());
   });
 
-  it("registers 102 routes in release builds plus the dev-only ones in the dev group", () => {
+  it("registers 101 routes in release builds plus the dev-only ones in the dev group", () => {
     const release = ROUTES.filter((route) => !route.devOnly);
-    expect(release).toHaveLength(102);
+    expect(release).toHaveLength(101);
     expect(release.every((route) => routeGroupOf(route.name) !== "dev")).toBe(true);
     expect(ROUTES.filter((route) => route.devOnly).map((route) => route.name)).toEqual(
       [...MOBILE_ROUTE_INVENTORY].filter(([, group]) => group === "dev").map(([name]) => name),

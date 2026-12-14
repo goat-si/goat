@@ -63,7 +63,6 @@ import {
   ThreadMediaVisibleContext,
 } from "../../components/markdown/markdownMediaContext";
 import type { GoatThreadFeedHandle } from "../../../modules/goat-thread-feed/src/GoatThreadFeedView.tsx";
-import { part12Flags } from "../../perf/part12Flags";
 import { goatThreadFeedHistoryAvailable } from "../../native/goatThreadFeedView";
 import { goatBotNativeFeedViewAvailable } from "./goatBotNativeFeedView";
 
@@ -72,7 +71,6 @@ const LazyGoatBotMediaPreviewModal = lazy(() =>
     default: module.GoatBotMediaPreviewModal,
   })),
 );
-// PRD Part 12 mobile.feedBot = native: the chat on the native thread feed, loaded only when the flag asks for it.
 const LazyGoatBotNativeFeed = lazy(() =>
   import("./GoatBotNativeFeed").then((module) => ({ default: module.GoatBotNativeFeed })),
 );
@@ -450,18 +448,17 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // The chat is a conversation only (owner 2026-12-10): no tool steps above replies, in the main chat or a task's.
   // What the bot is doing shows in the live progress line and the Active Work pill; a task's steps open in its Peek.
   const listRef = useRef<LegendListRef>(null);
-  // mobile.feedBot = native only: the native feed's handle, whether this chat shows it, and whether the screen sent
+  // The native feed's handle, whether this chat shows it, and whether the screen sent
   // the chat back to the RN list for something only it does (with that action waiting for the list).
   const nativeFeedRef = useRef<GoatThreadFeedHandle>(null);
   const [nativeFeedShown, setNativeFeedShown] = useState(false);
   // The conversation (sweepStatusKey) sent back to the RN list; another chat on this screen chooses afresh.
   const [nativeFeedReleasedFor, setNativeFeedReleasedFor] = useState<string | null>(null);
   const afterNativeFeed = useRef<(() => void) | null>(null);
-  const feedBotNative = part12Flags()["mobile.feedBot"] === "native";
   // A chat an alert opened stays on the RN list for the visit: useMobileAttentionScroll scrolls it to the alert's
   // row, which the native feed cannot, and must find the list mounted when the row first loads.
   const [alertOpened, setAlertOpened] = useState(false);
-  if (feedBotNative && props.attentionRequest !== undefined && !alertOpened) setAlertOpened(true);
+  if (props.attentionRequest !== undefined && !alertOpened) setAlertOpened(true);
   // Scrolling to a row and Find need the RN list: with the native feed showing, go back to
   // the list (for good) and act once it has mounted; otherwise act now.
   const withRnList = (action: () => void) => {
@@ -505,11 +502,11 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   // conversation's start is loaded.
   const effectivePullRefresh = conversationStartLoaded(historyControls) ? pullRefresh : null;
   // Older binaries cannot anchor a prepend or signal a top-edge gesture.
-  const [canPage] = useState(() => feedBotNative && goatThreadFeedHistoryAvailable());
+  const [canPage] = useState(goatThreadFeedHistoryAvailable);
   const needsRnHistory =
     !canPage && historyControls !== undefined &&
     (historyControls.hasMoreHistory || historyControls.loading || historyControls.error !== null);
-  if (feedBotNative && needsRnHistory && nativeFeedReleasedFor !== sweepStatusKey) {
+  if (needsRnHistory && nativeFeedReleasedFor !== sweepStatusKey) {
     setNativeFeedReleasedFor(sweepStatusKey);
   }
   // Find in chat: the header button, Cmd+F while the chat is on screen, and the bar over the feed.
@@ -807,11 +804,8 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const renderEarlier = (load: () => void) => historyControls ? (
     <ThreadFeedLoadEarlierControl {...historyControls} onLoadEarlier={load} />
   ) : null;
-  // PRD Part 12 mobile.feedBot (read once per launch): rn keeps this list exactly as it is. native hands it to the
-  // native feed, which shows it instead whenever the chat cannot use the native one (module not linked, rows only
-  // the RN list draws).
+  // Keep the full RN list available for unsupported rows and handoffs from the native feed.
   const nativeBotFeed = (rnFeed: (landing?: { index: number; viewOffset: number }) => ReactElement) =>
-    !feedBotNative ||
     !goatBotNativeFeedViewAvailable() ||
     alertOpened ||
     props.attentionRequest !== undefined ||

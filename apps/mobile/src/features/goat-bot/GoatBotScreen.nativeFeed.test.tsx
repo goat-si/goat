@@ -10,8 +10,7 @@ vi.mock("./useGoatBotSettingsSheet", () => ({ useGoatBotSettingsSheet: () => und
 vi.mock("./GoatBotHeroFace", () => ({ GoatBotHeroFace: () => null }));
 // The chat switcher (#4246) reads chat titles from the thread store.
 vi.mock("../../state/entities", () => ({ useThreadShell: () => null }));
-// PRD Part 12: this launch runs the GOAT Bot chat on the native thread feed.
-vi.mock("../../perf/part12Flags", () => ({ part12Flags: () => ({ "mobile.feedBot": "native" }) }));
+
 vi.mock("../../native/native-glass", () => ({ NATIVE_LIQUID_GLASS_SUPPORTED: true }));
 vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ environments: [] }) }));
 const nativeFeed = vi.hoisted(() => ({ mounted: 0, top: undefined as number | undefined }));

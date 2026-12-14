@@ -30,8 +30,7 @@ vi.mock("../native/lazyNativeModules", () => ({
 }));
 
 import {
-  attachMobileClientCoreIfEnabled,
-  clientCoreInBuild,
+  attachMobileClientCore,
   createSocketClientCoreSession,
   parseRoutableOutboundFrame,
   type ClientCoreErrorEvent,
@@ -85,15 +84,12 @@ function makeNativeMock() {
 }
 
 describe("mobile client-core routing (P16-3)", () => {
-  it("reports clientCoreInBuild accurately for linked, unlinked, and partial builds", async () => {
+  it("keeps JS routing for unlinked and partial builds", async () => {
     expoMock.module = null;
-    expect(await clientCoreInBuild()).toBe(false);
+    expect(await attachMobileClientCore("sock-1", "env-1")).toBeNull();
 
     expoMock.module = { attachSocket: () => true };
-    expect(await clientCoreInBuild()).toBe(false);
-
-    expoMock.module = makeNativeMock().native;
-    expect(await clientCoreInBuild()).toBe(true);
+    expect(await attachMobileClientCore("sock-1", "env-1")).toBeNull();
   });
 
   it("parses thread, remote-machine, GOAT Bot, and unsubscribe frames while ignoring non-subscription frames", () => {
@@ -145,22 +141,10 @@ describe("mobile client-core routing (P16-3)", () => {
     });
   });
 
-  it("never touches native when mobile.clientCore is 'rn', and attaches only when 'rust' and linked", async () => {
-    const resolveNative = vi.fn(async () => makeNativeMock().native);
-    expect(await attachMobileClientCoreIfEnabled("sock-1", "env-1", { flagValue: "rn", resolveNative })).toBeNull();
-    expect(resolveNative).not.toHaveBeenCalled();
-
-    const unlinked = await attachMobileClientCoreIfEnabled("sock-1", "env-1", {
-      flagValue: "rust",
-      resolveNative: async () => null,
-    });
-    expect(unlinked).toBeNull();
-
+  it("attaches the linked core without a launch preference", async () => {
     const mock = makeNativeMock();
-    const session = await attachMobileClientCoreIfEnabled("sock-1", "env-1", {
-      flagValue: "rust",
-      resolveNative: async () => mock.native,
-    });
+    expoMock.module = mock.native;
+    const session = await attachMobileClientCore("sock-1", "env-1");
     expect(session?.isActive()).toBe(true);
     expect(session?.stats()?.rawConsumed).toBe(12);
     session?.detach();
@@ -218,8 +202,7 @@ describe("mobile client-core routing (P16-3)", () => {
       relays: ["wss://relay.example"],
       loadNoiseKey: async () => "key",
       attachClientCore: (socketId, envId) =>
-        attachMobileClientCoreIfEnabled(socketId, envId, {
-          flagValue: "rust",
+        attachMobileClientCore(socketId, envId, {
           resolveNative: async () => mock.native,
         }),
     });

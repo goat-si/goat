@@ -1,19 +1,14 @@
 import { isGoatBotConversationThreadId } from "@goat2/contracts";
 
 import { loadExpo } from "../native/lazyNativeModules";
-import { part12Flags } from "../perf/part12Flags";
 
 /**
  * Mobile Rust client core (PRD Part 12 P12-8 / P12-9 / P16-3):
  *
- * When `part12Flags()["mobile.clientCore"] === "rust"` AND the `GoatPenRs` Expo module is linked
- * into this build, each open machine `PenSocket` attaches a `ClientCoreEngine`, routes outgoing
+ * When this build links `GoatPenRs`, each open machine `PenSocket` attaches a `ClientCoreEngine`, routes outgoing
  * `subscribe_thread` subscriptions before the subscribe frame is written to the socket, unroutes on
  * `unsubscribe`, and detaches on close. Any native error or unlinked build falls open cleanly to
  * the standard JavaScript path.
- *
- * When `mobile.clientCore === "rn"` (the safe default, and the automatic fallback after a launch
- * crash-loop), none of this touches `GoatPenRs` or runs any Rust code.
  */
 
 const NATIVE_MODULE = "GoatPenRs";
@@ -84,11 +79,6 @@ export async function resolveClientCoreNative(): Promise<ClientCoreNative | null
   const { requireOptionalNativeModule } = await loadExpo();
   const mod = requireOptionalNativeModule<unknown>(NATIVE_MODULE);
   return isClientCoreNative(mod) ? mod : null;
-}
-
-/** True when this build links `GoatPenRs` with the client core socket-routing methods. */
-export async function clientCoreInBuild(): Promise<boolean> {
-  return (await resolveClientCoreNative()) !== null;
 }
 
 /**
@@ -218,22 +208,16 @@ export function createSocketClientCoreSession(
   };
 }
 
-/**
- * Attaches the Rust client core to `socketId` only when this launch runs with
- * `part12Flags()["mobile.clientCore"] === "rust"` and `GoatPenRs` is linked.
- */
-export async function attachMobileClientCoreIfEnabled(
+/** Attach the Rust client core when this build supports socket routing. */
+export async function attachMobileClientCore(
   socketId: string,
   environmentId: string,
   options?: {
-    readonly flagValue?: "rn" | "rust";
     readonly resolveNative?: () => Promise<ClientCoreNative | null>;
     readonly accountGeneration?: number;
     readonly onError?: (cause: unknown) => void;
   },
 ): Promise<SocketClientCoreSession | null> {
-  const mode = options?.flagValue ?? part12Flags()["mobile.clientCore"];
-  if (mode !== "rust") return null;
   let native: ClientCoreNative | null;
   try {
     native = await (options?.resolveNative ?? resolveClientCoreNative)();

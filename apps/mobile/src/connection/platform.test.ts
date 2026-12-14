@@ -21,6 +21,14 @@ const native = vi.hoisted(() => ({
   addBackgroundQuiesceListener: vi.fn(),
 }));
 
+const core = vi.hoisted(() => ({
+  attachSocket: vi.fn(() => true),
+  detachSocket: vi.fn(() => true),
+  routeSubscription: vi.fn(() => true),
+  unrouteSubscription: vi.fn(() => true),
+}));
+vi.mock("expo", () => ({ requireOptionalNativeModule: (name: string) => name === "GoatPenRs" ? core : null }));
+
 const platformHooks = vi.hoisted(() => ({
   networkListeners: new Set<(state: { isConnected?: boolean; type?: string }) => void>(),
   appStateListeners: new Set<(state: string) => void>(),
@@ -153,6 +161,24 @@ describe("mobile connection platform PenSocket governor gating", () => {
     native.closeSocket.mockReset().mockResolvedValue(undefined);
     native.onSocketMessage.mockReset().mockImplementation(() => ({ remove() {} }));
     native.onSocketClose.mockReset().mockImplementation(() => ({ remove() {} }));
+  });
+
+  it("attaches the linked core when a machine socket opens and detaches on close", async () => {
+    const socket = createMobilePenSocket(
+      { nodeId: "node", noisePub: "pub", relays: ["wss://relay.example"], phoneKeyRef: "key" },
+      { capEnabled: false, loadNoiseKey: async () => "key" },
+    );
+    try {
+      await waitForOpen(socket);
+      expect(socket.clientCoreAttached()).toBe(true);
+      expect(core.attachSocket).toHaveBeenCalledWith("native-sock-1");
+    } finally {
+      socket.close();
+    }
+    // The native close event completes the asynchronous close request.
+    const [, onClose] = native.onSocketClose.mock.calls[0] ?? [];
+    onClose({ code: 1000, reason: "done", clean: true });
+    expect(core.detachSocket).toHaveBeenCalledWith("native-sock-1");
   });
 
   it("gates the governor and maxConcurrentConnections from the exact same hybrid cap switch", () => {
