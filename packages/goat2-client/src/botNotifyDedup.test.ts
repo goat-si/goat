@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   BOT_NO_REPLY_HOLD_MAX_BYTES,
   couldBeBotNoReplyPlaceholderPrefix,
@@ -88,5 +88,78 @@ describe("couldBeBotNoReplyPlaceholderPrefix (Rust/TS parity vectors)", () => {
     const padded = `${" ".repeat(80)}NO_REPLY`;
     expect(isBotNoReplyPlaceholder(padded)).toBe(true);
     expect(couldBeBotNoReplyPlaceholderPrefix(padded)).toBe(true);
+  });
+});
+
+// Long whole placeholders: arbitrary wrapping, separators and whitespace runs, Korean, and `[SILENT] ...`.
+const LONG_PLACEHOLDERS = [
+  `no${" ".repeat(5000)}response`,
+  `no${"_-".repeat(2500)}reply`,
+  `${"*(".repeat(2500)}No final message${".".repeat(5000)}`,
+  `${"\u3000".repeat(3000)}응답${"\u00a0".repeat(3000)}없음${"。".repeat(3000)}`,
+  `[SILENT] ${"quiet day, nothing to say. ".repeat(400)}`,
+];
+
+const LONG_ANSWERS = [
+  "Here is what I found in the logs: the deploy finished at 10:42 and every check passed. ".repeat(600),
+  "응답이 늦어서 미안해요. 요청하신 내용을 정리하면 다음과 같아요. ".repeat(600),
+  `**No response yet from the staging server**, so I retried. ${"Details follow. ".repeat(3000)}`,
+  `${"😀".repeat(40)} answer ${"🎉".repeat(20000)}`,
+  `\`NO_REPLY\` ${"code line();\n".repeat(4000)}`,
+];
+
+// The hot callers (client-runtime threadDetail.ts / threadMethod.ts, web BotChat.tsx) run the hold on every streamed
+// delta, so an ordinary answer must be rejected after bounded work on its start. Counts per-character steps and
+// whole-text string operations through spies restored after each measurement; no timing.
+function measureHoldWork(text: string): { held: boolean; steps: number; wholeTextOps: number } {
+  const LONG = 256;
+  const spies = {
+    charCodeAt: vi.spyOn(String.prototype, "charCodeAt"),
+    regexTest: vi.spyOn(RegExp.prototype, "test"),
+    toLowerCase: vi.spyOn(String.prototype, "toLowerCase"),
+    split: vi.spyOn(String.prototype, "split"),
+    replace: vi.spyOn(String.prototype, "replace"),
+  };
+  try {
+    const held = couldBeBotNoReplyPlaceholderPrefix(text);
+    const longThis = (contexts: unknown[]) => contexts.filter((self) => String(self).length > LONG).length;
+    return {
+      held,
+      steps: spies.charCodeAt.mock.calls.length + spies.regexTest.mock.calls.length,
+      wholeTextOps:
+        longThis(spies.toLowerCase.mock.contexts) + longThis(spies.split.mock.contexts) + longThis(spies.replace.mock.contexts),
+    };
+  } finally {
+    for (const spy of Object.values(spies)) spy.mockRestore();
+  }
+}
+
+describe("couldBeBotNoReplyPlaceholderPrefix on long text", () => {
+  it("holds long whole placeholders and releases long answers", () => {
+    for (const text of LONG_PLACEHOLDERS) {
+      expect(isBotNoReplyPlaceholder(text), JSON.stringify(text.slice(0, 40))).toBe(true);
+      expect(couldBeBotNoReplyPlaceholderPrefix(text), JSON.stringify(text.slice(0, 40))).toBe(true);
+    }
+    for (const text of LONG_ANSWERS) {
+      expect(isBotNoReplyPlaceholder(text), JSON.stringify(text.slice(0, 40))).toBe(false);
+      expect(couldBeBotNoReplyPlaceholderPrefix(text), JSON.stringify(text.slice(0, 40))).toBe(false);
+    }
+  });
+
+  it("rejects a long answer after bounded work on its start", () => {
+    for (const text of LONG_ANSWERS) {
+      const work = measureHoldWork(text);
+      expect(work.held).toBe(false);
+      expect(work.wholeTextOps, JSON.stringify(text.slice(0, 40))).toBe(0);
+      expect(work.steps, JSON.stringify(text.slice(0, 40))).toBeLessThanOrEqual(256);
+    }
+  });
+
+  it("does the same work however long the answer grows", () => {
+    const delta = "Streaming answer text that keeps growing with every delta. ";
+    const short = measureHoldWork(delta.repeat(10));
+    const long = measureHoldWork(delta.repeat(10000));
+    expect(long.steps).toBe(short.steps);
+    expect(long.wholeTextOps).toBe(0);
   });
 });
