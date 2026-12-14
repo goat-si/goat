@@ -688,7 +688,8 @@ impl Actor {
                     run_id,
                     turn_id,
                     permit,
-                    persistent: settings.model_selection.persistence_mode() == Some(true),
+                    persistent: (settings.model_selection.persistence_mode() == Some(true))
+                        .then(|| Box::new(settings.model_selection.clone())),
                     pause_requested: false,
                     runtime_mode: Box::new(settings.runtime_mode.clone()),
                     engine_requests: Vec::new(),
@@ -898,7 +899,8 @@ impl Actor {
                     run_id,
                     turn_id: String::new(),
                     permit,
-                    persistent: settings.model_selection.persistence_mode() == Some(true),
+                    persistent: (settings.model_selection.persistence_mode() == Some(true))
+                        .then(|| Box::new(settings.model_selection.clone())),
                     pause_requested: false,
                     runtime_mode: Box::new(settings.runtime_mode.clone()),
                     engine_requests: Vec::new(),

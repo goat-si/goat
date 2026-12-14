@@ -487,7 +487,7 @@ impl Actor {
                                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
                                 let wait = self.new_wait(&run_id);
                                 self.phase = Phase::Running(ActiveRun {
-                                    persistent: false,
+                                    persistent: None,
                                     pause_requested: false,
                                     wait,
                                     run_id,

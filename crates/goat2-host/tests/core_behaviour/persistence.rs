@@ -578,3 +578,77 @@ async fn a_person_stop_supersedes_pending_pause_without_a_second_interrupt() {
             .any(|e| matches!(e,LogEvent::RunFinished(f) if f.stopped_by==Some(StoppedBy::Person)))
     );
 }
+
+#[tokio::test]
+async fn a_model_change_while_interrupting_cannot_transfer_the_pause() {
+    let t = setup(manual()).await;
+    let (id, run) = start(&t).await;
+    t.fake.hold_interrupts(true);
+    t.host
+        .command(control(&id, &run, Pause, "pause"))
+        .await
+        .unwrap();
+    let mut other = t.host.store().card(&id).unwrap().engine.model_selection;
+    other.model = "different".into();
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    model_selection: Some(other),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    assert_eq!(t.fake.release_interrupts(&id), 1);
+    eventually("interrupted", || count(&t, &id, "run.finished") == 1).await;
+    assert_eq!(paused(&t, &id), None);
+    assert!(
+        events(&t, &id)
+            .iter()
+            .any(|e| matches!(e,LogEvent::RunFinished(f)
+        if f.outcome == RunOutcome::Interrupted && f.stopped_by.is_none()))
+    );
+}
+
+#[tokio::test]
+async fn transport_retry_cannot_replay_a_continuation_as_plain_input() {
+    let t = setup(manual()).await;
+    let (id, run) = start(&t).await;
+    pause(&t, &id, &run).await;
+    t.host
+        .command(control(&id, &run, Resume, "resume"))
+        .await
+        .unwrap();
+    eventually("continuation", || running(&t, &id)).await;
+    let resumed = t.host.store().card(&id).unwrap().active_run_id.unwrap();
+    assert!(t.fake.finish_turn(&id, "settled"));
+    eventually("settled", || count(&t, &id, "run.finished") == 2).await;
+    t.host.runtime_update(&id, |rt| {
+        rt.provider_wait = Some(goat2_contracts::ProviderWait {
+            run_id: resumed.clone(),
+            state: goat2_contracts::ProviderWaitState::Exhausted,
+            failure: None,
+            retry: None,
+            since: goat2_contracts::IsoDateTime("2026-12-01T00:00:00Z".into()),
+            next_retry_at: None,
+            gives_up_at: None,
+        });
+    });
+    let refusal = t
+        .host
+        .command(ClientFrame::RetryThread {
+            req_id: "retry".into(),
+            client_request_id: "retry".into(),
+            thread_id: id.clone(),
+            expected_run_id: Some(resumed),
+            machine: None,
+            skip_setup: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.reason, "not_allowed");
+    assert_eq!(count(&t, &id, "input.accepted"), 2);
+}

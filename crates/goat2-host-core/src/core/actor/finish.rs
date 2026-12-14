@@ -413,6 +413,9 @@ impl Actor {
         } else {
             events.extend(self.withdraw_usage_limit_events("the run ended"));
         }
+        let pause_selection = (stopped_by == Some(goat2_contracts::StoppedBy::PersistencePause))
+            .then_some(run.persistent.as_deref())
+            .flatten();
         events.push(LogEvent::RunFinished(RunFinished {
             stopped_by,
             run_id: run.run_id.clone(),
@@ -496,7 +499,11 @@ impl Actor {
                 usage,
             );
         }
-        let appended = self.append(events);
+        let appended = self
+            .host
+            .append_with(&self.id, events, pause_selection, true)
+            .map_err(|err| self.write_failed(&err, OnRefused::Fence))
+            .ok();
         self.host.inner.secrets.memory().end_turn_receipt(&self.id);
         if self
             .host

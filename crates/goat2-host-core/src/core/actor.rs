@@ -292,7 +292,7 @@ struct ActiveRun {
     /// (v1 Orchestrator.ts:5563-5571, no steer into a run a Stop reached).
     stopping: bool,
     /// Actual turn settings, independent of later changes to the card.
-    persistent: bool,
+    persistent: Option<Box<goat2_contracts::ModelSelection>>,
     pause_requested: bool,
     /// Interrupted on its own ([Host::interrupt_thread]): its wait-mode children are not stopped
     /// when it ends, only released from their waits.
