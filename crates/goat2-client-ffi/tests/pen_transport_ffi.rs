@@ -67,6 +67,12 @@ impl GoResponder {
         let bin = build_go_harness_once();
         let mut child = Command::new(&bin)
             .args(["-channel", "release", "-pq", "prefer"])
+            .env_clear()
+            .envs(
+                ["PATH", "HOME", "TMPDIR", "GOCACHE", "GOMODCACHE"]
+                    .into_iter()
+                    .filter_map(|k| std::env::var(k).ok().map(|v| (k, v))),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -281,6 +287,13 @@ fn identity_helpers_and_lazy_runtime_startup() {
     assert_eq!(st.pending_opens, 0);
 }
 
+fn test_transport_config() -> PenTransportConfig {
+    PenTransportConfig {
+        enforce_relay_allowlist: false,
+        ..default_pen_transport_config()
+    }
+}
+
 #[test]
 fn ffi_open_send_close_and_explained_refusals_against_go() {
     let go = GoResponder::spawn();
@@ -291,6 +304,7 @@ fn ffi_open_send_close_and_explained_refusals_against_go() {
         max_active_sockets: 4,
         max_pending_opens: 4,
         allow_loopback_direct: false,
+        enforce_relay_allowlist: false,
     })
     .expect("manager");
 
@@ -374,7 +388,7 @@ fn ffi_open_send_close_and_explained_refusals_against_go() {
 #[test]
 fn listener_error_and_panic_terminate_with_1011_without_poisoning() {
     let go = GoResponder::spawn();
-    let mgr = PenTransportManager::new(default_pen_transport_config()).expect("manager");
+    let mgr = PenTransportManager::new(test_transport_config()).expect("manager");
 
     // Case A: listener returns Err on text frame -> 1011 close, manager stays healthy.
     let (l_err, rx_err) = RecordingListener::new();
@@ -440,7 +454,7 @@ fn reentrant_callbacks_and_shutdown_inside_tokio_worker_never_deadlock_or_panic(
     let go = GoResponder::spawn();
 
     // 1. Reentrant send_text + stats from inside on_open.
-    let mgr = PenTransportManager::new(default_pen_transport_config()).expect("manager");
+    let mgr = PenTransportManager::new(test_transport_config()).expect("manager");
     let (l, rx) = RecordingListener::new();
     *l.reentrant_mgr.lock().unwrap() = Some(Arc::clone(&mgr));
     mgr.open_socket(make_open_opts(&go, "reent-1", 1, "echo"), l)
@@ -454,7 +468,7 @@ fn reentrant_callbacks_and_shutdown_inside_tokio_worker_never_deadlock_or_panic(
     mgr.shutdown();
 
     // 2. Calling shutdown() reentrantly FROM INSIDE on_open (running on a Tokio worker thread!).
-    let mgr2 = PenTransportManager::new(default_pen_transport_config()).expect("manager2");
+    let mgr2 = PenTransportManager::new(test_transport_config()).expect("manager2");
     let (l2, rx2) = RecordingListener::new();
     *l2.reentrant_mgr.lock().unwrap() = Some(Arc::clone(&mgr2));
     l2.shutdown_on_open.store(true, Ordering::Release);
@@ -475,7 +489,7 @@ fn ungranted_binary_fails_closed_1003_and_granted_z1_processor_decodes_to_text()
     let go = GoResponder::spawn();
 
     // 1. Default manager with no Z1 grant: unsolicited binary Z1 frame MUST fail closed with 1003.
-    let mgr_default = PenTransportManager::new(default_pen_transport_config()).expect("manager");
+    let mgr_default = PenTransportManager::new(test_transport_config()).expect("manager");
     let (l1, rx1) = RecordingListener::new();
     mgr_default
         .open_socket(make_open_opts(&go, "ungranted-bin", 1, "echo"), l1)
@@ -519,7 +533,7 @@ fn ungranted_binary_fails_closed_1003_and_granted_z1_processor_decodes_to_text()
     }
 
     let mgr_z1 = PenTransportManager::with_binary_processor(
-        default_pen_transport_config(),
+        test_transport_config(),
         Arc::new(MockStage1ZstdProcessor),
     )
     .expect("manager with z1 processor");
@@ -568,6 +582,7 @@ fn socket_caps_duplicate_ids_and_cancel_open_work() {
         max_active_sockets: 1,
         max_pending_opens: 2,
         allow_loopback_direct: false,
+        enforce_relay_allowlist: false,
     })
     .expect("manager");
 
@@ -604,5 +619,58 @@ fn socket_caps_duplicate_ids_and_cancel_open_work() {
     assert_eq!(l1.close_count.load(Ordering::Acquire), 1);
     assert_eq!(mgr.stats().active_sockets, 0);
     assert_eq!(mgr.stats().pending_opens, 0);
+    mgr.shutdown();
+}
+
+#[test]
+fn record_direct_addrs_populates_cache_and_phone_noise_key_only_dials_go() {
+    let go = GoResponder::spawn();
+    let mgr = PenTransportManager::new(PenTransportConfig {
+        channel: PenChannel::Release,
+        pq_mode: PenPqMode::Prefer,
+        enforce_socket_cap: true,
+        max_active_sockets: 4,
+        max_pending_opens: 4,
+        allow_loopback_direct: true,
+        enforce_relay_allowlist: false,
+    })
+    .expect("manager");
+
+    // Populate DirectAddrCache via FFI and dial using ONLY local_noise_key_b64 (empty sign key)
+    // plus learned direct address!
+    mgr.record_direct_addrs(
+        go.node_id.clone(),
+        go.noise_pub_b64.clone(),
+        vec![go.addr.clone()],
+    )
+    .expect("record_direct_addrs");
+
+    let keys = pen_new_identity().expect("keys");
+    let (l, rx) = RecordingListener::new();
+    mgr.open_socket(
+        PenOpenOptions {
+            socket_id: "learned-direct".into(),
+            generation: 1,
+            node_id: go.node_id.clone(),
+            remote_noise_pub_b64: go.noise_pub_b64.clone(),
+            local_noise_key_b64: keys.noise_key_b64,
+            local_sign_key_b64: String::new(),
+            relays: vec![],
+            fallback_relays: vec![],
+            direct: vec![],
+            service: "echo".into(),
+            ws_path: "/ws".into(),
+            timeout_ms: 10_000,
+        },
+        l,
+    )
+    .expect("open learned direct");
+
+    match wait_for(&rx, Duration::from_secs(10), |e| {
+        matches!(e, RecordedEvent::Open { .. })
+    }) {
+        RecordedEvent::Open { path, .. } => assert_eq!(path, PenPathKind::Direct),
+        _ => unreachable!(),
+    }
     mgr.shutdown();
 }

@@ -1,7 +1,9 @@
 package expo.modules.goatpenrs
 
 import android.util.Base64
+import expo.modules.goatpenrs.core.PenChannel
 import expo.modules.goatpenrs.core.PenOpenOptions
+import expo.modules.goatpenrs.core.defaultPenTransportConfig
 import expo.modules.goatpenrs.core.penNewIdentity
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -31,9 +33,18 @@ class GoatPenRsModule : Module() {
   @Synchronized
   private fun ensureTransport(): GoatPenTransportBridge {
     if (destroyed) throw IllegalStateException("module destroyed")
-    return transport ?: GoatPenTransportBridge(
-      emit = { name, body -> sendEvent(name, body) },
-    ).also { transport = it }
+    return transport ?: run {
+      val pkg = appContext.reactContext?.packageName ?: ""
+      val isDevBuild = pkg.startsWith("si.goat.goat2.mobile.dev")
+      val cfg = defaultPenTransportConfig().copy(
+        channel = if (isDevBuild) PenChannel.DEV else PenChannel.RELEASE,
+        enforceRelayAllowlist = true,
+      )
+      GoatPenTransportBridge(
+        config = cfg,
+        emit = { name, body -> sendEvent(name, body) },
+      ).also { transport = it }
+    }
   }
 
   /**
@@ -205,6 +216,11 @@ class GoatPenRsModule : Module() {
 
     Function("penForgetNodeRelayWinner") { nodeId: String ->
       existingTransport()?.forgetNodeRelayWinner(nodeId)
+    }
+
+    Function("penRecordDirectAddrs") { nodeId: String, remoteNoisePub: String, addrs: List<String> ->
+      ensureTransport().recordDirectAddrs(nodeId, remoteNoisePub, addrs)
+      true
     }
 
     Function("penForgetDirectAddrs") { nodeId: String ->

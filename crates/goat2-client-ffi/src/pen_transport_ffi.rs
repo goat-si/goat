@@ -23,7 +23,7 @@ use goat2_mobile_transport::pen::client::{
     BoundedOutboundQueue, DEFAULT_WRITE_TIMEOUT, InboundBinaryOutcome, InboundBinaryProcessor,
     MAX_WS_FRAME_BYTES, OutboundWsFrame, PassThroughBinaryProcessor, PenClientError,
     PenDialOptions, SocketNegotiationState, WinningPathKind, dial_pen_session,
-    send_inner_ws_message, splice_pen_stream, upgrade_inner_websocket,
+    send_inner_ws_message, splice_pen_stream, upgrade_inner_websocket_with_cancel,
 };
 use goat2_mobile_transport::pen::identity::{
     PenIdentity, decode_b64url, encode_b64url, node_id as derive_node_id,
@@ -112,6 +112,8 @@ pub struct PenTransportConfig {
     pub max_pending_opens: u32,
     /// Test-only escape hatch allowing `127.0.0.1` / `::1` direct candidates. Must be `false` in production.
     pub allow_loopback_direct: bool,
+    /// When true (production default), enforces `channel`'s compiled relay allowlist and fallback list.
+    pub enforce_relay_allowlist: bool,
 }
 
 impl Default for PenTransportConfig {
@@ -123,6 +125,7 @@ impl Default for PenTransportConfig {
             max_active_sockets: DEFAULT_MAX_ACTIVE_SOCKETS,
             max_pending_opens: DEFAULT_MAX_PENDING_OPENS,
             allow_loopback_direct: false,
+            enforce_relay_allowlist: true,
         }
     }
 }
@@ -346,6 +349,12 @@ enum SlotPhase {
     Closed,
 }
 
+#[derive(Default)]
+struct CallbackOrderGate {
+    open_in_progress: bool,
+    deferred_close: Option<PenCloseEvent>,
+}
+
 struct SocketSlot {
     socket_id: String,
     generation: u64,
@@ -353,6 +362,7 @@ struct SocketSlot {
     listener: Arc<dyn PenSocketListener>,
     phase: Mutex<SlotPhase>,
     path_kind: Mutex<PenPathKind>,
+    callback_gate: Mutex<CallbackOrderGate>,
     closed: AtomicBool,
     cancel: Arc<Notify>,
     canceled_flag: Arc<AtomicBool>,
@@ -548,7 +558,8 @@ impl PenTransportManager {
         listener: Arc<dyn PenSocketListener>,
     ) -> Result<(), PenTransportError> {
         guard_ffi(Some(&self.inner.panics_caught), || {
-            let (dial_opts, identity) = parse_open_options(&options, &self.inner.config)?;
+            let (dial_opts, identity) =
+                parse_open_options(&options, &self.inner.config, &self.inner.direct_cache)?;
             let handle = self.inner.ensure_runtime_handle()?;
 
             let is_speech = options.ws_path.starts_with("/api/speech/")
@@ -560,6 +571,7 @@ impl PenTransportManager {
                 listener,
                 phase: Mutex::new(SlotPhase::Pending),
                 path_kind: Mutex::new(PenPathKind::Unknown),
+                callback_gate: Mutex::new(CallbackOrderGate::default()),
                 closed: AtomicBool::new(false),
                 cancel: Arc::new(Notify::new()),
                 canceled_flag: Arc::new(AtomicBool::new(false)),
@@ -827,6 +839,37 @@ impl PenTransportManager {
         });
     }
 
+    /// Records learned direct addresses (LAN / mDNS / MagicDNS hints) for `node_id` bound to
+    /// `remote_noise_pub_b64`, populating `DirectAddrCache` for subsequent dials.
+    pub fn record_direct_addrs(
+        &self,
+        node_id: String,
+        remote_noise_pub_b64: String,
+        addrs: Vec<String>,
+    ) -> Result<(), PenTransportError> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            let raw = decode_b64url(&remote_noise_pub_b64).map_err(|e| {
+                PenTransportError::InvalidArgument {
+                    reason: format!("invalid remote_noise_pub_b64: {e}"),
+                }
+            })?;
+            let noise_pub: [u8; 32] =
+                raw.try_into()
+                    .map_err(|_| PenTransportError::InvalidArgument {
+                        reason: "remote_noise_pub_b64 must decode to 32 bytes".into(),
+                    })?;
+            let epochs = self.inner.direct_cache.current_epoch(&node_id);
+            self.inner.direct_cache.store_if_current(
+                &node_id,
+                noise_pub,
+                epochs,
+                addrs,
+                self.inner.config.allow_loopback_direct,
+            );
+            Ok(())
+        })
+    }
+
     pub fn forget_direct_addrs(&self, node_id: String) {
         let _ = guard_ffi(Some(&self.inner.panics_caught), || {
             self.inner.direct_cache.forget_node(&node_id);
@@ -945,6 +988,7 @@ where
 fn parse_open_options(
     options: &PenOpenOptions,
     config: &PenTransportConfig,
+    direct_cache: &DirectAddrCache,
 ) -> Result<(PenDialOptions, PenIdentity), PenTransportError> {
     if options.socket_id.is_empty() || options.socket_id.len() > 128 {
         return Err(PenTransportError::InvalidArgument {
@@ -961,11 +1005,6 @@ fn parse_open_options(
             reason: "ws_path must start with single '/'".into(),
         });
     }
-    if options.relays.is_empty() && options.direct.is_empty() {
-        return Err(PenTransportError::InvalidArgument {
-            reason: "at least one relay or direct address is required".into(),
-        });
-    }
     let remote_pub_vec =
         decode_b64url(&options.remote_noise_pub_b64).map_err(|e| {
             PenTransportError::InvalidArgument {
@@ -978,6 +1017,16 @@ fn parse_open_options(
             .map_err(|_| PenTransportError::InvalidArgument {
                 reason: "remote_noise_pub_b64 must decode to 32 bytes".into(),
             })?;
+    if options.relays.is_empty()
+        && options.direct.is_empty()
+        && direct_cache
+            .get(&options.node_id, remote_noise_pub)
+            .is_empty()
+    {
+        return Err(PenTransportError::InvalidArgument {
+            reason: "at least one relay or direct address is required".into(),
+        });
+    }
 
     let local_noise_vec =
         decode_b64url(&options.local_noise_key_b64).map_err(|e| {
@@ -1040,6 +1089,7 @@ fn parse_open_options(
         ask_refusal: true,
         timeout: Duration::from_millis(timeout_ms),
         allow_loopback_direct: config.allow_loopback_direct,
+        enforce_relay_allowlist: config.enforce_relay_allowlist,
         fallback_relays: options.fallback_relays.clone(),
     };
     Ok((dial_opts, identity))
@@ -1110,8 +1160,6 @@ fn finish_socket_once(
         }
     }
 
-    // Lock is dropped BEFORE invoking foreign `on_close`. `slot` retains `slot.listener` until
-    // `on_close` returns.
     let event = PenCloseEvent {
         socket_id: slot.socket_id.clone(),
         generation: slot.generation,
@@ -1121,6 +1169,18 @@ fn finish_socket_once(
         refusal_reason,
         error,
     };
+    // Serialize terminal `on_close` strictly after any in-progress `on_open` without ever holding
+    // a lock across a foreign callback.
+    {
+        let mut gate = slot
+            .callback_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if gate.open_in_progress {
+            gate.deferred_close = Some(event);
+            return;
+        }
+    }
     let _ = invoke_listener_fallible(inner, || slot.listener.on_close(event));
 }
 
@@ -1130,6 +1190,7 @@ async fn run_socket_lifecycle(
     dial_opts: PenDialOptions,
     identity: PenIdentity,
 ) {
+    let deadline_start = std::time::Instant::now();
     let dial_res = dial_pen_session(
         &dial_opts,
         &identity,
@@ -1162,7 +1223,20 @@ async fn run_socket_lifecycle(
     }
 
     let (duplex, mut outer_close_rx) = splice_pen_stream(outer_link, session);
-    let ws = match upgrade_inner_websocket(duplex, &dial_opts.node_id, &dial_opts.ws_path).await {
+    let upgrade_timeout = dial_opts
+        .timeout
+        .saturating_sub(deadline_start.elapsed())
+        .max(Duration::from_millis(250));
+    let ws = match upgrade_inner_websocket_with_cancel(
+        duplex,
+        &dial_opts.node_id,
+        &dial_opts.ws_path,
+        upgrade_timeout,
+        &slot.cancel,
+        &slot.canceled_flag,
+    )
+    .await
+    {
         Ok(ws) => ws,
         Err(err) => {
             let (code, refusal_reason, reason) = map_client_error(&err);
@@ -1186,7 +1260,8 @@ async fn run_socket_lifecycle(
     let path_kind: PenPathKind = winning_path.into();
     *slot.path_kind.lock().unwrap_or_else(|e| e.into_inner()) = path_kind;
 
-    // Transition Pending -> Active under lock BEFORE emitting `on_open`.
+    // Transition Pending -> Active and arm `open_in_progress` BEFORE releasing locks so a
+    // concurrent `cancel_open`/`shutdown` can NEVER deliver `on_close` before `on_open`.
     {
         let mut guard = inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if guard.shutdown || slot.closed.load(Ordering::Acquire) {
@@ -1206,6 +1281,14 @@ async fn run_socket_lifecycle(
         if *phase_guard != SlotPhase::Pending {
             return;
         }
+        let mut gate = slot
+            .callback_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.closed.load(Ordering::Acquire) {
+            return;
+        }
+        gate.open_in_progress = true;
         *phase_guard = SlotPhase::Active;
         guard.pending_opens = guard.pending_opens.saturating_sub(1);
         guard.active_sockets += 1;
@@ -1213,10 +1296,36 @@ async fn run_socket_lifecycle(
     }
 
     // Invoke `on_open` outside all locks.
-    if let Err(err_msg) = invoke_listener_fallible(&inner, || {
+    let open_res = invoke_listener_fallible(&inner, || {
         slot.listener
             .on_open(slot.socket_id.clone(), slot.generation, path_kind)
-    }) {
+    });
+
+    // Clear `open_in_progress` and check if a concurrent `finish_socket_once` deferred `on_close`.
+    let deferred_close = {
+        let mut gate = slot
+            .callback_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        gate.open_in_progress = false;
+        gate.deferred_close.take()
+    };
+    if let Some(close_ev) = deferred_close {
+        let (mut sink, _stream) = ws.split();
+        let _ = send_inner_ws_message(
+            &mut sink,
+            WsMessage::Close(Some(CloseFrame {
+                code: CloseCode::from(close_ev.code),
+                reason: close_ev.reason.clone().into(),
+            })),
+            CLOSE_FLUSH_TIMEOUT,
+        )
+        .await;
+        let _ = invoke_listener_fallible(&inner, || slot.listener.on_close(close_ev));
+        return;
+    }
+
+    if let Err(err_msg) = open_res {
         let (mut sink, _stream) = ws.split();
         let _ = send_inner_ws_message(
             &mut sink,
@@ -1369,8 +1478,19 @@ async fn run_socket_lifecycle(
                             proc_ref,
                         )
                     };
-                    if let Some(ack_bytes) = ack_frame {
-                        let _ = slot_r.outbound.try_push(OutboundWsFrame::Binary(ack_bytes));
+                    if let Some(ack_bytes) = ack_frame
+                        && let Err(e) = slot_r.outbound.try_push(OutboundWsFrame::Binary(ack_bytes))
+                    {
+                        let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
+                            code: 1011,
+                            reason: "s2 ack queue full".into(),
+                        });
+                        return Some((
+                            1011,
+                            "s2 ack queue full".into(),
+                            false,
+                            Some(e.to_string()),
+                        ));
                     }
                     match outcome {
                         InboundBinaryOutcome::DecodedText(text) => {
@@ -1435,15 +1555,19 @@ async fn run_socket_lifecycle(
         }
     };
 
+    tokio::pin!(writer_task);
     let (code, reason, clean, error) = tokio::select! {
         r = reader_task => {
+            // Drain any terminal Close frame (e.g. 1003 or 1011) queued by reader_task so the
+            // peer receives the protocol/listener error close frame before the socket drops.
             slot.outbound.close_now();
+            let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, &mut writer_task).await;
             match r {
                 Some(res) => res,
                 None => (close_code::NORMAL, String::new(), true, None),
             }
         }
-        w = writer_task => w,
+        w = &mut writer_task => w,
     };
 
     // If outer link closed with a Pen-specific close code (e.g. 4400/4408) while inner WS saw
@@ -1474,7 +1598,15 @@ fn map_client_error(err: &PenClientError) -> (u16, Option<String>, String) {
             };
             (*code, authenticated_reason.clone(), msg)
         }
-        PenClientError::Closed { code, reason } => (*code, None, reason.clone()),
+        // Never forward untrusted relay close reason text into `reason`/`error`.
+        PenClientError::Closed { code, .. } => (*code, None, format!("closed ({code})")),
+        PenClientError::OverCap => (close_code::OVER_CAP, None, "over cap (4430)".into()),
+        PenClientError::Offline => (close_code::OFFLINE, None, "node offline (4404)".into()),
+        PenClientError::RelayAuth(_) => (
+            close_code::RELAY_AUTH,
+            None,
+            "relay auth refused (4403)".into(),
+        ),
         PenClientError::Timeout => (close_code::TIMEOUT, None, "pen open timed out".into()),
         PenClientError::Canceled => (close_code::NORMAL, None, "canceled".into()),
         other => (

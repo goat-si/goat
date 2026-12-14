@@ -641,6 +641,82 @@ pub fn decode_pairing_qr(
     })
 }
 
+// ---- Compiled channel relay allowlists (pen/internal/relays/relays.go) ----
+
+const COMPILED_RELEASE_RELAYS: &str = include_str!("../../../../pen/internal/relays/release.txt");
+const COMPILED_DEV_RELAYS: &str = include_str!("../../../../pen/internal/relays/dev.txt");
+
+fn parse_relay_list_file(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+/// Checked-in Pen 2 relay allowlist for `channel` (`pen/internal/relays/relays.go:List`).
+pub fn compiled_relays(channel: ChannelTag) -> Vec<String> {
+    match channel {
+        ChannelTag::Release => parse_relay_list_file(COMPILED_RELEASE_RELAYS),
+        ChannelTag::Dev => parse_relay_list_file(COMPILED_DEV_RELAYS),
+    }
+}
+
+/// Filters `offered` to URLs present on `channel`'s compiled allowlist, preserving offered order
+/// and canonical spelling (`pen/internal/relays/relays.go:Allowed`).
+pub fn allowed_relays(channel: ChannelTag, offered: &[String]) -> Vec<String> {
+    let mut listed = std::collections::HashMap::<String, String>::new();
+    for s in compiled_relays(channel) {
+        if let Ok(origin) = relay_origin(&s) {
+            listed.insert(origin, s);
+        }
+    }
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut out = Vec::new();
+    for s in offered {
+        let Ok(origin) = relay_origin(s) else {
+            continue;
+        };
+        let https = format!("https://{}", origin.trim_start_matches("wss://"));
+        let trimmed = s.trim_end_matches('/');
+        if trimmed != origin && trimmed != https {
+            continue;
+        }
+        if let Some(canonical) = listed.get(&origin)
+            && seen.insert(origin)
+        {
+            out.push(canonical.clone());
+        }
+    }
+    out
+}
+
+/// Computes fallback relays from `channel`'s compiled allowlist (`pen/mobile/mobile.go:fallbackFor`).
+/// Returns empty unless at least one `saved` relay is already on `channel`'s allowlist (so a
+/// relay-less machine stays on its direct addresses, and a node on custom relays is not searched on
+/// unrelated compiled relays).
+pub fn fallback_relays_for(
+    channel: ChannelTag,
+    direct: &[String],
+    saved: &[String],
+) -> Vec<String> {
+    let allowed = compiled_relays(channel);
+    let on_list: std::collections::HashSet<String> = allowed.iter().map(|u| relay_key(u)).collect();
+    if !saved.iter().any(|u| on_list.contains(&relay_key(u))) {
+        return Vec::new();
+    }
+    let mut already: std::collections::HashSet<String> =
+        saved.iter().map(|u| relay_key(u)).collect();
+    for d in direct {
+        already.insert(relay_key(d));
+    }
+    allowed
+        .into_iter()
+        .filter(|u| already.insert(relay_key(u)))
+        .collect()
+}
+
+
 /// Encode a pairing QR payload into a `<scheme>://pair?pen=<b64>` link.
 pub fn format_pairing_link(scheme: &str, payload: &[u8]) -> String {
     format!("{scheme}://pair?pen={}", encode_b64url(payload))

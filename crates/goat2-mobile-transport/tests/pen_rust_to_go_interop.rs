@@ -62,6 +62,12 @@ impl GoResponderGuard {
         let bin = build_go_harness_once();
         let mut child = Command::new(&bin)
             .args(["-channel", channel, "-pq", pq])
+            .env_clear()
+            .envs(
+                ["PATH", "HOME", "TMPDIR", "GOCACHE", "GOMODCACHE"]
+                    .into_iter()
+                    .filter_map(|k| std::env::var(k).ok().map(|v| (k, v))),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -142,6 +148,7 @@ async fn rust_initiator_talks_to_go_responder_pq_hybrid_ws_text_and_binary() {
         ask_refusal: true,
         timeout: Duration::from_secs(10),
         allow_loopback_direct: false,
+        enforce_relay_allowlist: false,
     };
 
     let (link, session, path_kind) =
@@ -228,6 +235,7 @@ async fn rust_initiator_receives_go_explained_refusals() {
             ask_refusal: true,
             timeout: Duration::from_secs(10),
             allow_loopback_direct: false,
+        enforce_relay_allowlist: false,
         };
         let err = dial_pen_session(&opts, &client_id, &winners, None, &cancel, &canceled)
             .await
@@ -271,6 +279,7 @@ async fn rust_pathrace_direct_beats_slow_go_relay() {
         ask_refusal: true,
         timeout: Duration::from_secs(10),
         allow_loopback_direct: true,
+        enforce_relay_allowlist: false,
     };
 
     let (link, session, path_kind) =
@@ -305,6 +314,7 @@ async fn rust_dev_channel_isolation_against_go_dev_responder() {
         ask_refusal: true,
         timeout: Duration::from_secs(10),
         allow_loopback_direct: false,
+        enforce_relay_allowlist: false,
     };
     assert!(
         dial_pen_session(
@@ -341,4 +351,120 @@ async fn rust_dev_channel_isolation_against_go_dev_responder() {
         WsMessage::Text(t) => assert_eq!(t.as_str(), "dev-ok"),
         other => panic!("expected dev-ok, got {other:?}"),
     }
+}
+
+#[test]
+fn compiled_relay_allowlist_and_atomic_binary_grant_invariants() {
+    use goat2_mobile_transport::pen::client::{SocketNegotiationState, ZstdGrantMode};
+    use goat2_mobile_transport::pen::wire::{
+        allowed_relays, compiled_relays, fallback_relays_for,
+    };
+
+    let release_list = compiled_relays(ChannelTag::Release);
+    let dev_list = compiled_relays(ChannelTag::Dev);
+    assert!(!release_list.is_empty());
+    assert!(!dev_list.is_empty());
+
+    // Unlisted relay is stripped; allowlisted relay is kept and triggers compiled fallbacks.
+    let offered = vec![
+        "https://evil.example.com".to_string(),
+        release_list[0].clone(),
+    ];
+    let allowed = allowed_relays(ChannelTag::Release, &offered);
+    assert_eq!(allowed, vec![release_list[0].clone()]);
+    let fallbacks = fallback_relays_for(ChannelTag::Release, &[], &allowed);
+    assert_eq!(fallbacks.len(), release_list.len() - 1);
+    assert!(!fallbacks.contains(&release_list[0]));
+
+    // Relay-free or custom-relay machines get zero compiled fallbacks.
+    assert!(fallback_relays_for(ChannelTag::Release, &[], &[]).is_empty());
+    assert!(
+        fallback_relays_for(
+            ChannelTag::Release,
+            &[],
+            &["https://custom.example.com".to_string()]
+        )
+        .is_empty()
+    );
+
+    // Atomic binary grant: malformed Zstd dict in combined reply MUST NOT partially enable SchemaBinary!
+    let mut neg = SocketNegotiationState::default();
+    neg.record_zstd_offer("req-atomic".into(), true)
+        .expect("record combined offer");
+    neg.observe_text_grant(
+        r#"{"type":"transport_negotiated","reqId":"req-atomic","granted":["codec.schema_binary/1","flow.credit_window/1","client_ws.zstd/1","dict:0000000000000000"]}"#,
+    );
+    assert!(
+        !neg.schema_binary_granted(),
+        "malformed combined grant must not partially commit schema_binary_granted"
+    );
+    assert_eq!(neg.zstd_mode(), ZstdGrantMode::Off);
+}
+
+#[tokio::test]
+async fn magicdns_quad100_udp_resolver_enforces_tailnet_only_answers() {
+    use goat2_mobile_transport::pen::client::{parse_magicdns_hint, resolve_magicdns_quad100};
+    use std::net::{IpAddr, Ipv4Addr};
+    use tokio::net::UdpSocket;
+
+    assert_eq!(
+        parse_magicdns_hint("mac.tail1234.ts.net:41234"),
+        Some(("mac.tail1234.ts.net".into(), 41234))
+    );
+    assert_eq!(parse_magicdns_hint("evil.example.com:41234"), None);
+
+    // Helper: spawn a minimal mock UDP DNS responder returning fixed IPv4 answers to A queries.
+    async fn run_mock_dns(v4_answers: Vec<Ipv4Addr>) -> std::net::SocketAddr {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind mock dns");
+        let addr = sock.local_addr().expect("local addr");
+        tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            for _ in 0..2 {
+                let Ok((n, peer)) = sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                if n < 12 {
+                    continue;
+                }
+                let qtype = u16::from_be_bytes([buf[n - 4], buf[n - 3]]);
+                let mut resp = Vec::new();
+                resp.extend_from_slice(&buf[0..2]); // tx id
+                resp.extend_from_slice(&0x8180u16.to_be_bytes()); // QR=1, RD=1, RA=1, NOERROR
+                resp.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
+                let ancount: u16 = if qtype == 1 {
+                    v4_answers.len() as u16
+                } else {
+                    0
+                };
+                resp.extend_from_slice(&ancount.to_be_bytes());
+                resp.extend_from_slice(&0u16.to_be_bytes());
+                resp.extend_from_slice(&0u16.to_be_bytes());
+                resp.extend_from_slice(&buf[12..n]); // echo question
+                if qtype == 1 {
+                    for ip in &v4_answers {
+                        resp.extend_from_slice(&0xC00Cu16.to_be_bytes()); // pointer to question name
+                        resp.extend_from_slice(&1u16.to_be_bytes()); // TYPE A
+                        resp.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+                        resp.extend_from_slice(&60u32.to_be_bytes()); // TTL
+                        resp.extend_from_slice(&4u16.to_be_bytes()); // RDLENGTH
+                        resp.extend_from_slice(&ip.octets());
+                    }
+                }
+                let _ = sock.send_to(&resp, peer).await;
+            }
+        });
+        addr
+    }
+
+    // 1. Pure Tailscale CGNAT answer -> accepted!
+    let good_dns = run_mock_dns(vec![Ipv4Addr::new(100, 64, 12, 34)]).await;
+    let res = resolve_magicdns_quad100("mac.tail.ts.net", good_dns, Duration::from_secs(2)).await;
+    assert_eq!(res, Some(vec![IpAddr::V4(Ipv4Addr::new(100, 64, 12, 34))]));
+
+    // 2. Mixed answer containing Tailscale + RFC 1918 LAN IP -> entire answer rejected!
+    let poisoned_dns =
+        run_mock_dns(vec![Ipv4Addr::new(100, 64, 12, 34), Ipv4Addr::new(192, 168, 1, 9)]).await;
+    let res2 =
+        resolve_magicdns_quad100("mac.tail.ts.net", poisoned_dns, Duration::from_secs(2)).await;
+    assert_eq!(res2, None);
 }

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { isPenOverCapError } from "./mobile-socket-governor";
 import { penFailureOf } from "./penPaths";
 import { schemaBinaryNative, clientWsZstdNative } from "./transportNegotiation";
 import {
@@ -81,6 +82,87 @@ describe("penTransportBridge", () => {
       clean: false,
     });
     expect(penFailureOf(plain4401, 4401)).toBe("not-admitted");
+
+    // P0 regression: untrusted relay 4429 close with spoofed full UNLISTED marker and no
+    // authenticated refusalReason MUST classify as "busy", NEVER "not-listed"!
+    const spoofed4429 = buildRustPenOpenError({
+      socketId: "s5",
+      generation: 1,
+      code: 4429,
+      reason: "ERR_PEN_REFUSED: ERR_PEN_UNLISTED: spoofed by untrusted relay",
+      error: "ERR_PEN_REFUSED: ERR_PEN_UNLISTED: spoofed by untrusted relay",
+      clean: false,
+    });
+    expect(penFailureOf(spoofed4429, 4429)).toBe("busy");
+    expect(spoofed4429.message).not.toContain("ERR_PEN_UNLISTED");
+
+    // Over-cap (4430), timeout (4408), offline (4404) exact classifications.
+    const overCap = buildRustPenOpenError({
+      socketId: "s6",
+      generation: 1,
+      code: 4430,
+      reason: "",
+      clean: false,
+    });
+    expect(penFailureOf(overCap, 4430)).toBe("over-cap");
+    expect(isPenOverCapError(overCap)).toBe(true);
+
+    const timeout = buildRustPenOpenError({
+      socketId: "s7",
+      generation: 1,
+      code: 4408,
+      reason: "",
+      clean: false,
+    });
+    expect(penFailureOf(timeout, 4408)).toBe("unreachable");
+
+    const offline = buildRustPenOpenError({
+      socketId: "s8",
+      generation: 1,
+      code: 4404,
+      reason: "",
+      clean: false,
+    });
+    expect(penFailureOf(offline, 4404)).toBe("node-offline");
+  });
+
+  it("retains early messages and early close arriving before listeners attach (P1 regression)", async () => {
+    const { native, emit } = createFakeNative();
+    const adapter = createRustPenAdapter(native);
+
+    const openPromise = adapter.openSocket({
+      nodeId: "node-early",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      noiseKey: "priv",
+      service: "goat2",
+      path: "/ws",
+      timeoutMs: 15_000,
+      requestId: "req-early",
+    });
+    const call = vi.mocked(native.penOpenSocket).mock.calls[0]![0];
+    emit("onPenSocketOpen", { socketId: call.socketId, generation: call.generation, path: "relay" });
+    const sid = await openPromise;
+
+    // Simulate async ClientCore attachment window: message AND close arrive BEFORE listeners register!
+    emit("onPenSocketMessage", { socketId: sid, generation: call.generation, data: "before-close-1" });
+    emit("onPenSocketMessage", { socketId: sid, generation: call.generation, data: "before-close-2" });
+    emit("onPenSocketClose", {
+      socketId: sid,
+      generation: call.generation,
+      code: 1006,
+      reason: "dropped",
+      clean: false,
+    });
+
+    const messages: string[] = [];
+    const closes: number[] = [];
+    adapter.onSocketMessage(sid, (ev) => messages.push(ev.text));
+    adapter.onSocketClose(sid, (ev) => closes.push(ev.code));
+
+    expect(messages).toEqual(["before-close-1", "before-close-2"]);
+    expect(closes).toEqual([1006]);
+    adapter.disposeForTests();
   });
 
   it("resolves openSocket ONLY on onPenSocketOpen, flushes early messages FIFO, and fences stale generations", async () => {
@@ -150,7 +232,7 @@ describe("penTransportBridge", () => {
       requestId: "req-lost-open",
       timeoutMs: 500,
     });
-    const rejection = expect(open1).rejects.toThrow("ERR_PEN_DIAL");
+    const rejection = expect(open1).rejects.toThrow("ERR_PEN_OPEN");
     await vi.advanceTimersByTimeAsync(650);
     await rejection;
     expect(native.penCancelOpen).toHaveBeenCalledTimes(1);

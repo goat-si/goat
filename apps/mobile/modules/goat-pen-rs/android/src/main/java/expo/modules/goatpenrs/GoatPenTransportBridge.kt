@@ -111,6 +111,10 @@ class GoatPenTransportBridge(
     existingManager()?.forgetNodeRelayWinner(nodeId)
   }
 
+  fun recordDirectAddrs(nodeId: String, remoteNoisePub: String, addrs: List<String>) {
+    ensureManager().recordDirectAddrs(nodeId, remoteNoisePub, addrs)
+  }
+
   fun forgetDirectAddrs(nodeId: String) {
     existingManager()?.forgetDirectAddrs(nodeId)
   }

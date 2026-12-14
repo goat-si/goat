@@ -20,6 +20,7 @@ const NATIVE_MODULE = "GoatPenRs";
 export const MAX_EARLY_BUFFER_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_OPEN_WATCHDOG_GRACE_MS = 5_000;
 export const DEFAULT_CLOSE_SETTLEMENT_GRACE_MS = 1_500;
+const CLOSED_SLOT_RETENTION_MS = 30_000;
 
 export interface RustPenOpenEvent {
   readonly socketId: string;
@@ -81,6 +82,11 @@ export interface RustPenNativeModule {
   readonly penSocketPath: (socketId: string) => string;
   readonly penForgetRelayWinners: () => void;
   readonly penForgetNodeRelayWinner: (nodeId: string) => void;
+  readonly penRecordDirectAddrs?: (
+    nodeId: string,
+    remoteNoisePub: string,
+    addrs: readonly string[],
+  ) => boolean;
   readonly penForgetDirectAddrs?: (nodeId: string) => void;
   readonly penClearDirectAddrs?: () => void;
   readonly addListener: (
@@ -123,6 +129,7 @@ interface SocketSlot {
   openReject?: (error: Error) => void;
   openWatchdog?: ReturnType<typeof setTimeout>;
   closeWatchdog?: ReturnType<typeof setTimeout>;
+  retentionTimer?: ReturnType<typeof setTimeout>;
   messageListener?: (event: { readonly socketId: string; readonly text: string }) => void;
   closeListener?: (event: {
     readonly socketId: string;
@@ -165,9 +172,13 @@ function isRustPenNative(candidate: unknown): candidate is RustPenNativeModule {
 }
 
 /**
- * Formats a pre-open refusal/close into the exact CodedError shape `penPaths.ts:penFailureOf`
- * expects. NEVER synthesizes `ERR_PEN_UNLISTED:` or `ERR_PEN_UNREGISTERED:` from unauthenticated
- * WebSocket close reason text — ONLY from `event.refusalReason` (authenticated Noise Message 2).
+ * Formats a pre-open refusal/close into the exact CodedError shape `penPaths.ts:penFailureOf` and
+ * `mobile-socket-governor.ts:isPenOverCapError` expect.
+ *
+ * SECURITY INVARIANT (P0): NEVER incorporates untrusted `event.reason` or `event.error` strings
+ * into the error message. Authenticated refusal markers (`ERR_PEN_UNLISTED:` /
+ * `ERR_PEN_UNREGISTERED:`) are emitted ONLY from the typed authenticated `event.refusalReason`
+ * produced by Noise Message 2 `Refusal`.
  */
 export function buildRustPenOpenError(event: RustPenCloseEvent): Error {
   const codeVal = event.code;
@@ -184,15 +195,32 @@ export function buildRustPenOpenError(event: RustPenCloseEvent): Error {
     );
   }
   if (event.refusalReason !== undefined || codeVal === 4401) {
-    const suffix =
-      event.refusalReason !== undefined && event.refusalReason.length > 0
-        ? `machine refused connection (${event.refusalReason})`
-        : "machine refused connection";
-    return Object.assign(new Error(`ERR_PEN_REFUSED: ${suffix}`), { code: "ERR_PEN_REFUSED" });
+    return Object.assign(new Error("ERR_PEN_REFUSED: machine refused connection"), {
+      code: "ERR_PEN_REFUSED",
+    });
   }
-  const detail = event.error ?? (event.reason.length > 0 ? event.reason : `closed ${codeVal}`);
-  return Object.assign(new Error(`ERR_PEN_DIAL: ${detail}`), {
-    code: codeVal === 4408 ? "ERR_PEN_TIMEOUT" : "ERR_PEN_DIAL",
+  if (codeVal === 4430) {
+    return Object.assign(new Error("ERR_PEN_OVER_CAP: connection limit reached (4430)"), {
+      code: "ERR_PEN_OVER_CAP",
+    });
+  }
+  if (codeVal === 4404) {
+    return Object.assign(new Error("ERR_PEN_OPEN: machine offline (4404)"), {
+      code: "ERR_PEN_OPEN",
+    });
+  }
+  if (codeVal === 4429) {
+    return Object.assign(new Error("ERR_PEN_OPEN: relay busy (4429)"), {
+      code: "ERR_PEN_OPEN",
+    });
+  }
+  if (codeVal === 4408) {
+    return Object.assign(new Error("ERR_PEN_OPEN: timed out (4408)"), {
+      code: "ERR_PEN_OPEN",
+    });
+  }
+  return Object.assign(new Error(`ERR_PEN_OPEN: connection failed (code ${codeVal})`), {
+    code: "ERR_PEN_OPEN",
   });
 }
 
@@ -238,6 +266,20 @@ export function createRustPenAdapter(
       clearTimeout(slot.closeWatchdog);
       slot.closeWatchdog = undefined;
     }
+    if (slot.retentionTimer !== undefined) {
+      clearTimeout(slot.retentionTimer);
+      slot.retentionTimer = undefined;
+    }
+  }
+
+  function removeSlot(slot: SocketSlot): void {
+    clearSlotTimers(slot);
+    if (slotsBySocketId.get(slot.socketId) === slot) {
+      slotsBySocketId.delete(slot.socketId);
+    }
+    if (socketIdByRequestId.get(slot.requestId) === slot.socketId) {
+      socketIdByRequestId.delete(slot.requestId);
+    }
   }
 
   function settleSlotClosed(
@@ -253,14 +295,12 @@ export function createRustPenAdapter(
     if (slot.closed) return;
     slot.closed = true;
     clearSlotTimers(slot);
-    if (slotsBySocketId.get(slot.socketId) === slot) {
-      slotsBySocketId.delete(slot.socketId);
-    }
     if (socketIdByRequestId.get(slot.requestId) === slot.socketId) {
       socketIdByRequestId.delete(slot.requestId);
     }
 
     if (!slot.opened) {
+      removeSlot(slot);
       const reject = slot.openReject;
       slot.openResolve = undefined;
       slot.openReject = undefined;
@@ -286,11 +326,18 @@ export function createRustPenAdapter(
       ...(event.error !== undefined ? { error: event.error } : {}),
     };
     if (slot.closeListener !== undefined) {
+      removeSlot(slot);
       const listener = slot.closeListener;
       slot.closeListener = undefined;
       listener(closePayload);
     } else {
+      // Retain slot in `slotsBySocketId` until `onSocketMessage` + `onSocketClose` attach so
+      // early messages and the close event arriving during async ClientCore attachment are NEVER
+      // lost (matches Go adapter `apps/mobile/modules/goat-pen/index.ts:936-955`).
       slot.pendingClose = closePayload;
+      slot.retentionTimer = setTimeout(() => {
+        removeSlot(slot);
+      }, CLOSED_SLOT_RETENTION_MS);
     }
   }
 
@@ -490,7 +537,6 @@ export function createRustPenAdapter(
         const flushed = slot.earlyMessages.splice(0);
         slot.earlyBytes = 0;
         for (const text of flushed) {
-          if (slot.closed) break;
           listener({ socketId, text });
         }
       }
@@ -509,6 +555,7 @@ export function createRustPenAdapter(
         if (slot.pendingClose !== undefined) {
           const pending = slot.pendingClose;
           slot.pendingClose = undefined;
+          removeSlot(slot);
           listener({ socketId, ...pending });
         } else {
           slot.closeListener = listener;

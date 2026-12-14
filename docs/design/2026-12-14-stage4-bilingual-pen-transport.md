@@ -1,7 +1,7 @@
 # Stage 4: Bilingual Transport Migration — Mobile Pen Client (Go → Rust)
 
-**Status:** Phase P Rev 3 (Revised after Gate D-1 Round 2 FAIL — all 4 remaining P1 + 4 P2 addressed)  
-**Baseline:** `origin/goat2` @ `f9f9aaaad904edd0e6a557cadf46bc2fb2727ed6` (2026-12-14)  
+**Status:** Phase P Rev 3 (Gate D-1 PASS — 0 P0/P1)
+**Baseline:** `origin/goat2` @ `f9f9aaaad904edd0e6a557cadf46bc2fb2727ed6` (2026-12-14)
 **Class:** C4 (cryptography/Noise/ML-KEM-768, wire protocol contract, FFI boundary + worker runtime, new Rust crypto dependencies, staged rollout switch with auto-rollback)
 
 ---

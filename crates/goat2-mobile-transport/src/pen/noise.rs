@@ -921,13 +921,15 @@ impl InitiatorHandshake {
                 return Err(NoiseError::BadMessage2);
             }
             let m = Zeroizing::new(kem_random);
-            let (ct_arr, ss_arr) = ek.encapsulate_deterministic(&B32::from(*m));
+            let (ct_arr, mut ss_arr) = ek.encapsulate_deterministic(&B32::from(*m));
             let ct = ct_arr.as_slice().to_vec();
             if ct.len() != MLKEM768_CT_LEN {
+                ss_arr.as_mut_slice().zeroize();
                 return Err(NoiseError::InvalidMlKem);
             }
             let mut ss = Zeroizing::new([0u8; 32]);
             ss.copy_from_slice(ss_arr.as_slice());
+            ss_arr.as_mut_slice().zeroize();
             let (h_i2r, h_r2i) =
                 derive_hybrid_keys(self.channel, &mut ss, &k_i2r, &k_r2i, &h, &ct);
             let hybrid_send = CipherState::new(*h_i2r, 0, interval);
@@ -1182,9 +1184,10 @@ impl PendingResponderSession {
             }
             let ct_arr: [u8; MLKEM768_CT_LEN] =
                 ct.as_slice().try_into().map_err(|_| NoiseError::InvalidMlKem)?;
-            let ss_arr = dk.decapsulate(&Array::from(ct_arr));
+            let mut ss_arr = dk.decapsulate(&Array::from(ct_arr));
             let mut ss = Zeroizing::new([0u8; 32]);
             ss.copy_from_slice(ss_arr.as_slice());
+            ss_arr.as_mut_slice().zeroize();
             let k_i2r = *self.recv.key_bytes();
             let k_r2i = *self.send.key_bytes();
             let (h_i2r, h_r2i) = derive_hybrid_keys(

@@ -47,7 +47,11 @@ public final class GoatPenRsModule: Module {
     }
     if let transport { return transport }
     let events = self.events
-    let created = GoatPenTransportBridge(emit: { name, body in
+    let isDevBuild = Bundle.main.bundleIdentifier?.hasPrefix("si.goat.goat2.mobile.dev") == true
+    var cfg = defaultPenTransportConfig()
+    cfg.channel = isDevBuild ? .dev : .release
+    cfg.enforceRelayAllowlist = true
+    let created = GoatPenTransportBridge(config: cfg, emit: { name, body in
       events.send(name, body)
     })
     transport = created
@@ -234,6 +238,15 @@ public final class GoatPenRsModule: Module {
 
     Function("penForgetNodeRelayWinner") { (nodeId: String) in
       self.existingTransport()?.forgetNodeRelayWinner(nodeId: nodeId)
+    }
+
+    Function("penRecordDirectAddrs") { (nodeId: String, remoteNoisePub: String, addrs: [String]) throws -> Bool in
+      try self.ensureTransport().recordDirectAddrs(
+        nodeId: nodeId,
+        remoteNoisePub: remoteNoisePub,
+        addrs: addrs
+      )
+      return true
     }
 
     Function("penForgetDirectAddrs") { (nodeId: String) in

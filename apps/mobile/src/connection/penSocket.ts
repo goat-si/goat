@@ -513,6 +513,7 @@ export class PenSocket implements Socket.WebSocketLike {
       }
       const noiseKey = await this.options.loadNoiseKey();
       if (this.readyState !== 0) return;
+      let useRust = false;
       let Pen: typeof PenModule | undefined;
       if (
         this.options.purpose !== "pairing" &&
@@ -520,18 +521,24 @@ export class PenSocket implements Socket.WebSocketLike {
       ) {
         const rustAdapter = await resolveRustPenAdapter();
         if (this.readyState !== 0) return;
-        if (rustAdapter !== null && markPenTransportRustActivated()) {
+        if (rustAdapter !== null) {
           Pen = rustAdapter as unknown as typeof PenModule;
+          useRust = true;
         } else {
           freezePenTransportFallbackToGo();
         }
       }
-      Pen ??= await import("@goat/mobile-pen-native");
-      if (this.readyState !== 0) return;
-      this.native = Pen;
       const direct = [...(this.options.direct ?? [])];
       const relays = dialPenRelays(await loadPenRelays(), this.options.relays, direct);
       if (this.readyState !== 0) return;
+      if (useRust && !markPenTransportRustActivated()) {
+        freezePenTransportFallbackToGo();
+        useRust = false;
+        Pen = undefined;
+      }
+      Pen ??= await import("@goat/mobile-pen-native");
+      if (this.readyState !== 0) return;
+      this.native = Pen;
       if (this.options.preferDirect === true) {
         await forgetRelayWinnerWithin(Pen, this.options.nodeId, FORGET_NODE_RELAY_WINNER_WAIT_MS);
         if (this.readyState !== 0) return;

@@ -33,24 +33,26 @@ use crate::pen::noise::{
 use crate::pen::pathrace::{
     CandidateKind, DirectAddrCache, RaceCandidate, RelayWinnerCache, direct_head_start,
     direct_ws_url, fallback_head_start, is_node_refusal_code, plan_candidates, primary_head_start,
-    validate_direct_socket_addr,
+    validate_direct_socket_addr, validate_magicdns_answer,
 };
 use crate::pen::stream::{MAX_STREAM_DATA, PenStreamState, StreamRecord};
 use crate::pen::wire::{
     ChannelTag, DIAL_RACE_TIMEOUT, HANDSHAKE_TIMEOUT, INBOUND_SILENCE_WATCHDOG, MAX_RELAY_MESSAGE,
     PING_INTERVAL, POST_CONFIRM_RECV_QUEUE_BYTES, PRE_CONFIRM_RECV_QUEUE_BYTES, RelayAckTracker,
-    close_code, effective_relay_close_code, is_control_stream, websocket_url,
+    allowed_relays, close_code, effective_relay_close_code, fallback_relays_for, is_control_stream,
+    websocket_url,
 };
 use futures_util::{SinkExt, StreamExt};
 use rustls::RootCertStore;
 use rustls::crypto::ring::default_provider as ring_crypto_provider;
 use std::collections::VecDeque;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
-use tokio::net::TcpStream;
+use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -146,7 +148,11 @@ pub struct PenDialOptions {
     pub timeout: Duration,
     /// Only enabled by loopback/interop tests (`127.0.0.1` / `::1`). Production keeps this `false`.
     pub allow_loopback_direct: bool,
-    /// Optional fallback relays (only raced when `relays` is non-empty!).
+    /// When true (production default), filters `relays` against `channel`'s compiled allowlist
+    /// (`pen/internal/relays/{release,dev}.txt`) and appends compiled fallback relays.
+    pub enforce_relay_allowlist: bool,
+    /// Optional explicit fallback relays (tests); when `enforce_relay_allowlist` is true, compiled
+    /// channel fallback relays are computed automatically via `fallback_relays_for`.
     pub fallback_relays: Vec<String>,
 }
 
@@ -218,7 +224,10 @@ pub struct OuterLink {
 }
 
 enum OuterWrite {
-    Binary(Vec<u8>),
+    Binary {
+        data: Vec<u8>,
+        ack: Option<oneshot::Sender<Result<(), PenClientError>>>,
+    },
     Close(u16),
 }
 
@@ -234,12 +243,33 @@ impl OuterLink {
 
     async fn send_binary(&self, data: Vec<u8>) -> Result<(), PenClientError> {
         self.tx
-            .send(OuterWrite::Binary(data))
+            .send(OuterWrite::Binary { data, ack: None })
             .await
             .map_err(|_| PenClientError::Closed {
                 code: close_code::ABNORMAL,
                 reason: "outer link closed".into(),
             })
+    }
+
+    /// Sends one binary record and awaits the actual outer WebSocket write/flush completion
+    /// (`pen/internal/relay/socket.go:576-586`), so PathRace confirmation only succeeds after the
+    /// network write completes.
+    async fn send_binary_flushed(&self, data: Vec<u8>) -> Result<(), PenClientError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.tx
+            .send(OuterWrite::Binary {
+                data,
+                ack: Some(ack_tx),
+            })
+            .await
+            .map_err(|_| PenClientError::Closed {
+                code: close_code::ABNORMAL,
+                reason: "outer link closed".into(),
+            })?;
+        ack_rx.await.map_err(|_| PenClientError::Closed {
+            code: close_code::ABNORMAL,
+            reason: "outer link writer ended".into(),
+        })?
     }
 
     async fn recv_binary(&mut self) -> Result<Vec<u8>, PenClientError> {
@@ -338,9 +368,22 @@ async fn dial_outer_ws(
                 }
                 cmd = out_rx.recv() => {
                     match cmd {
-                        Some(OuterWrite::Binary(data)) => {
-                            if sink.send(WsMessage::Binary(data.into())).await.is_err() {
-                                break;
+                        Some(OuterWrite::Binary { data, ack }) => {
+                            let res = sink.send(WsMessage::Binary(data.into())).await;
+                            match res {
+                                Ok(()) => {
+                                    if let Some(tx) = ack {
+                                        let _ = tx.send(Ok(()));
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(tx) = ack {
+                                        let _ = tx.send(Err(PenClientError::Transport(format!(
+                                            "outer ws write failed: {e}"
+                                        ))));
+                                    }
+                                    break;
+                                }
                             }
                         }
                         Some(OuterWrite::Close(code)) => {
@@ -436,20 +479,25 @@ async fn dial_outer_ws(
                         }
                     } else {
                         let eff = effective_relay_close_code(raw_code, &reason);
+                        // Match Go `pen/internal/relay/socket.go:164-174`: discard untrusted relay
+                        // close reason strings so an untrusted relay can never spoof authenticated
+                        // refusal markers (e.g. `ERR_PEN_UNLISTED:`).
                         match eff {
-                            close_code::RELAY_AUTH => PenClientError::RelayAuth(reason),
+                            close_code::RELAY_AUTH => {
+                                PenClientError::RelayAuth("relay auth refused".into())
+                            }
                             close_code::OVER_CAP => PenClientError::OverCap,
                             close_code::OFFLINE => PenClientError::Offline,
                             close_code::NOT_ADMITTED | close_code::CRYPTO => {
                                 PenClientError::Refused {
                                     code: eff,
-                                    reason,
+                                    reason: format!("closed {eff}"),
                                     authenticated_reason: None,
                                 }
                             }
                             other => PenClientError::Closed {
                                 code: other,
-                                reason,
+                                reason: format!("closed {other}"),
                             },
                         }
                     };
@@ -560,16 +608,43 @@ pub async fn dial_pen_session(
     cancel: &Notify,
     canceled_flag: &AtomicBool,
 ) -> Result<(OuterLink, NoiseSession, WinningPathKind), PenClientError> {
+    const MAX_DIRECT_CANDIDATES: usize = 16;
     let mut direct_urls = Vec::new();
+    let mut magic_names: Vec<(String, u16)> = Vec::new();
+    let push_direct = |urls: &mut Vec<String>, url: String| {
+        if urls.len() < MAX_DIRECT_CANDIDATES && !urls.contains(&url) {
+            urls.push(url);
+        }
+    };
     for raw in &opts.direct {
         if let Some(addr) = validate_direct_socket_addr(raw, opts.allow_loopback_direct) {
-            direct_urls.push(direct_ws_url(addr, &opts.node_id));
+            push_direct(&mut direct_urls, direct_ws_url(addr, &opts.node_id));
+        } else if let Some((host, port)) = parse_magicdns_hint(raw) {
+            magic_names.push((host, port));
         }
     }
     if let Some(cache) = direct_cache {
         for raw in cache.get(&opts.node_id, opts.remote_noise_pub) {
             if let Some(addr) = validate_direct_socket_addr(&raw, opts.allow_loopback_direct) {
-                direct_urls.push(direct_ws_url(addr, &opts.node_id));
+                push_direct(&mut direct_urls, direct_ws_url(addr, &opts.node_id));
+            } else if let Some((host, port)) = parse_magicdns_hint(&raw) {
+                magic_names.push((host, port));
+            }
+        }
+    }
+    // Resolve MagicDNS `<name>.ts.net:<port>` hints exclusively via Quad100 (`100.100.100.100:53`)
+    // and validate every returned IP against Tailscale CGNAT/ULA prefixes (`validate_magicdns_answer`).
+    for (host, port) in magic_names {
+        if direct_urls.len() >= MAX_DIRECT_CANDIDATES {
+            break;
+        }
+        let quad100 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 100, 100, 100)), 53);
+        if let Some(ips) = resolve_magicdns_quad100(&host, quad100, MAGICDNS_LOOKUP_TIMEOUT).await {
+            for ip in ips {
+                let sock = SocketAddr::new(ip, port);
+                if validate_direct_socket_addr(&sock.to_string(), false).is_some() {
+                    push_direct(&mut direct_urls, direct_ws_url(sock, &opts.node_id));
+                }
             }
         }
     }
@@ -581,13 +656,21 @@ pub async fn dial_pen_session(
         }
         Some(ws)
     };
-    let relay_urls: Vec<String> = opts
-        .relays
+    let effective_relays: Vec<String> = if opts.enforce_relay_allowlist {
+        allowed_relays(opts.channel, &opts.relays)
+    } else {
+        opts.relays.clone()
+    };
+    let effective_fallbacks: Vec<String> = if opts.enforce_relay_allowlist {
+        fallback_relays_for(opts.channel, &direct_urls, &effective_relays)
+    } else {
+        opts.fallback_relays.clone()
+    };
+    let relay_urls: Vec<String> = effective_relays
         .iter()
         .filter_map(|r| build_relay_ws(r))
         .collect();
-    let fallback_urls: Vec<String> = opts
-        .fallback_relays
+    let fallback_urls: Vec<String> = effective_fallbacks
         .iter()
         .filter_map(|r| build_relay_ws(r))
         .collect();
@@ -921,7 +1004,7 @@ async fn run_race_once(
                     })
                 })?;
                 for rec in records {
-                    if let Err(e) = link.send_binary(rec).await {
+                    if let Err(e) = link.send_binary_flushed(rec).await {
                         link.close(close_code::NORMAL).await;
                         return Err(if is_direct {
                             RaceInternalError::DirectConfirmFailed
@@ -998,7 +1081,14 @@ pub fn splice_pen_stream(
                     Ok(ct) => ct,
                     Err(_) => return Some(close_code::CRYPTO),
                 };
-                if link_tx.send(OuterWrite::Binary(ct)).await.is_err() {
+                if link_tx
+                    .send(OuterWrite::Binary {
+                        data: ct,
+                        ack: None,
+                    })
+                    .await
+                    .is_err()
+                {
                     return Some(close_code::ABNORMAL);
                 }
             }
@@ -1224,24 +1314,49 @@ impl SocketNegotiationState {
         if reply.error.is_some() {
             return;
         }
-        // Validate SchemaBinary subset.
+        // Reject any grant containing a token this socket did not offer (matches
+        // `apps/mobile/src/connection/transportNegotiation.ts:124-136`).
+        let mut offered_set = std::collections::HashSet::<&str>::new();
+        if self.offered_caps.is_some() {
+            offered_set.insert(CODEC_SCHEMA_BINARY_V1);
+            offered_set.insert(FLOW_CREDIT_WINDOW_V1);
+        }
+        if self.offered_zstd {
+            offered_set.insert(CLIENT_WS_ZSTD_CAP);
+        }
+        if self.offered_zstd_dict {
+            offered_set.insert(CLIENT_WS_ZSTD_DICT_CAP);
+        }
+        if reply
+            .granted
+            .iter()
+            .any(|t| !offered_set.contains(t.as_str()))
+        {
+            return;
+        }
+        // Validate BOTH SchemaBinary and Zstd subsets into local candidates first; only commit
+        // once the entire grant is valid so a malformed combined grant never partially activates.
         let sb_tokens: Vec<&str> = reply
             .granted
             .iter()
             .map(String::as_str)
             .filter(|t| *t != CLIENT_WS_ZSTD_CAP && !t.starts_with(CLIENT_WS_ZSTD_DICT_PREFIX))
             .collect();
-        if let Some(offer_caps) = self.offered_caps {
-            if let Ok(granted_caps) = Capabilities::from_tokens(sb_tokens.iter().copied())
-                && let Ok(accepted) = accept_grant(offer_caps, granted_caps)
-            {
-                self.schema_binary_granted = accepted.binary_allowed();
+        let next_sb_granted = if let Some(offer_caps) = self.offered_caps {
+            let Ok(granted_caps) = Capabilities::from_tokens(sb_tokens.iter().copied()) else {
+                return;
+            };
+            let Ok(accepted) = accept_grant(offer_caps, granted_caps) else {
+                return;
+            };
+            accepted.binary_allowed()
+        } else {
+            if !sb_tokens.is_empty() {
+                // Host granted SchemaBinary tokens we never offered -> refuse entire grant.
+                return;
             }
-        } else if !sb_tokens.is_empty() {
-            // Host granted SchemaBinary tokens we never offered -> refuse grant.
-            return;
-        }
-        // Validate Z1 zstd subset.
+            false
+        };
         let granted_zstd = reply.granted.iter().any(|t| t == CLIENT_WS_ZSTD_CAP);
         let dict_tokens: Vec<&str> = reply
             .granted
@@ -1255,19 +1370,23 @@ impl SocketNegotiationState {
         if !dict_tokens.is_empty() && !granted_zstd {
             return;
         }
-        if !reply.dict_mismatch && granted_zstd {
+        let next_zstd_mode = if !reply.dict_mismatch && granted_zstd {
             if dict_tokens.is_empty() {
-                self.zstd_mode = ZstdGrantMode::Raw;
+                ZstdGrantMode::Raw
             } else if dict_tokens.len() == 1
                 && dict_tokens[0] == CLIENT_WS_ZSTD_DICT_CAP
                 && self.offered_zstd_dict
             {
-                self.zstd_mode = ZstdGrantMode::Dict;
+                ZstdGrantMode::Dict
             } else {
-                // Unrecognized or mismatched dictionary hash fails closed to Off.
-                self.zstd_mode = ZstdGrantMode::Off;
+                // Unrecognized or mismatched dictionary hash -> refuse combined grant atomically.
+                return;
             }
-        }
+        } else {
+            ZstdGrantMode::Off
+        };
+        self.schema_binary_granted = next_sb_granted;
+        self.zstd_mode = next_zstd_mode;
     }
 
     pub fn schema_binary_granted(&self) -> bool {
@@ -1433,6 +1552,7 @@ pub struct BoundedOutboundQueue {
 struct OutboundQueueInner {
     frames: VecDeque<OutboundWsFrame>,
     queued_bytes: usize,
+    pending_close: Option<(u16, String)>,
     closed: bool,
 }
 
@@ -1442,6 +1562,7 @@ impl BoundedOutboundQueue {
             inner: std::sync::Mutex::new(OutboundQueueInner {
                 frames: VecDeque::with_capacity(MAX_OUTBOUND_QUEUE_FRAMES),
                 queued_bytes: 0,
+                pending_close: None,
                 closed: false,
             }),
             notify: Notify::new(),
@@ -1460,18 +1581,27 @@ impl BoundedOutboundQueue {
                 reason: "socket closed".into(),
             });
         }
-        let is_close = matches!(frame, OutboundWsFrame::Close { .. });
-        if !is_close
-            && (guard.frames.len() >= MAX_OUTBOUND_QUEUE_FRAMES
-                || guard.queued_bytes.saturating_add(len) > MAX_OUTBOUND_QUEUE_BYTES)
+        if let OutboundWsFrame::Close { code, reason } = frame {
+            // Keep Close in a dedicated terminal slot so data frames strictly obey 64 frames / 8 MiB
+            // while close always delivers cleanly.
+            let bounded_reason = if reason.len() > 123 {
+                reason.chars().take(123).collect()
+            } else {
+                reason
+            };
+            guard.pending_close = Some((code, bounded_reason));
+            guard.closed = true;
+            drop(guard);
+            self.notify.notify_one();
+            return Ok(());
+        }
+        if guard.frames.len() >= MAX_OUTBOUND_QUEUE_FRAMES
+            || guard.queued_bytes.saturating_add(len) > MAX_OUTBOUND_QUEUE_BYTES
         {
             return Err(PenClientError::Backpressure);
         }
         guard.queued_bytes = guard.queued_bytes.saturating_add(len);
         guard.frames.push_back(frame);
-        if is_close {
-            guard.closed = true;
-        }
         drop(guard);
         self.notify.notify_one();
         Ok(())
@@ -1484,6 +1614,9 @@ impl BoundedOutboundQueue {
                 if let Some(frame) = guard.frames.pop_front() {
                     guard.queued_bytes = guard.queued_bytes.saturating_sub(frame.byte_len());
                     return Some(frame);
+                }
+                if let Some((code, reason)) = guard.pending_close.take() {
+                    return Some(OutboundWsFrame::Close { code, reason });
                 }
                 if guard.closed {
                     return None;
@@ -1536,6 +1669,193 @@ pub async fn upgrade_inner_websocket(
         .await
         .map_err(|e| PenClientError::Transport(format!("inner ws upgrade: {e}")))?;
     Ok(ws)
+}
+
+/// Bounded and cancellable inner HTTP/1.1 WebSocket upgrade (`apps/mobile/modules/goat-pen/go/socket.go:309-314`).
+pub async fn upgrade_inner_websocket_with_cancel(
+    io: DuplexStream,
+    node_id: &str,
+    ws_path: &str,
+    timeout: Duration,
+    cancel: &Notify,
+    canceled_flag: &AtomicBool,
+) -> Result<WebSocketStream<DuplexStream>, PenClientError> {
+    if canceled_flag.load(Ordering::Acquire) {
+        return Err(PenClientError::Canceled);
+    }
+    let fut = upgrade_inner_websocket(io, node_id, ws_path);
+    tokio::pin!(fut);
+    tokio::select! {
+        res = &mut fut => res,
+        _ = tokio::time::sleep(timeout) => Err(PenClientError::Timeout),
+        _ = cancel.notified() => Err(PenClientError::Canceled),
+    }
+}
+
+// ---- Quad100 MagicDNS resolver (pen/mobile/magicnames.go) ----
+
+const MAGICDNS_LOOKUP_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+/// Parses a `<name>.<tailnet>.ts.net:<port>` MagicDNS hint into `(hostname, port)`.
+pub fn parse_magicdns_hint(raw: &str) -> Option<(String, u16)> {
+    let trimmed = raw.trim();
+    let (host, port_str) = trimmed.rsplit_once(':')?;
+    let port: u16 = port_str.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let host_clean = host.trim_end_matches('.').to_ascii_lowercase();
+    if !host_clean.ends_with(".ts.net") || host_clean.len() > 253 {
+        return None;
+    }
+    if host_clean.split('.').any(|label| {
+        label.is_empty()
+            || label.len() > 63
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return None;
+    }
+    Some((host_clean, port))
+}
+
+fn build_dns_query(tx_id: u16, host: &str, qtype: u16) -> Option<Vec<u8>> {
+    let mut pkt = Vec::with_capacity(64);
+    pkt.extend_from_slice(&tx_id.to_be_bytes());
+    pkt.extend_from_slice(&0x0100u16.to_be_bytes()); // standard recursive query
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT = 1
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        pkt.push(label.len() as u8);
+        pkt.extend_from_slice(label.as_bytes());
+    }
+    pkt.push(0); // root label
+    pkt.extend_from_slice(&qtype.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+    Some(pkt)
+}
+
+fn skip_dns_name(pkt: &[u8], mut off: usize) -> Option<usize> {
+    let mut jumps = 0usize;
+    loop {
+        let len = *pkt.get(off)?;
+        if len == 0 {
+            return Some(off + 1);
+        }
+        if (len & 0xC0) == 0xC0 {
+            if off + 1 >= pkt.len() {
+                return None;
+            }
+            return Some(off + 2);
+        }
+        if (len & 0xC0) != 0 {
+            return None;
+        }
+        off = off.checked_add(1 + usize::from(len))?;
+        if off > pkt.len() || jumps > 64 {
+            return None;
+        }
+        jumps += 1;
+    }
+}
+
+/// Parses A (1) and AAAA (28) answer records from an RFC 1035 DNS UDP response packet.
+pub fn parse_dns_response_ips(pkt: &[u8], expected_tx_id: u16) -> Option<Vec<IpAddr>> {
+    if pkt.len() < 12 {
+        return None;
+    }
+    let tx_id = u16::from_be_bytes([pkt[0], pkt[1]]);
+    let flags = u16::from_be_bytes([pkt[2], pkt[3]]);
+    if tx_id != expected_tx_id || (flags & 0x8000) == 0 || (flags & 0x000F) != 0 {
+        return None;
+    }
+    let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]);
+    let ancount = u16::from_be_bytes([pkt[6], pkt[7]]);
+    let mut off = 12usize;
+    for _ in 0..qdcount {
+        off = skip_dns_name(pkt, off)?;
+        off = off.checked_add(4)?; // QTYPE + QCLASS
+        if off > pkt.len() {
+            return None;
+        }
+    }
+    let mut ips = Vec::new();
+    for _ in 0..ancount {
+        off = skip_dns_name(pkt, off)?;
+        if off + 10 > pkt.len() {
+            return None;
+        }
+        let rtype = u16::from_be_bytes([pkt[off], pkt[off + 1]]);
+        let rclass = u16::from_be_bytes([pkt[off + 2], pkt[off + 3]]);
+        let rdlen = usize::from(u16::from_be_bytes([pkt[off + 8], pkt[off + 9]]));
+        off += 10;
+        if off + rdlen > pkt.len() {
+            return None;
+        }
+        let rdata = &pkt[off..off + rdlen];
+        off += rdlen;
+        if rclass == 1 && rtype == 1 && rdlen == 4 {
+            ips.push(IpAddr::V4(Ipv4Addr::new(
+                rdata[0], rdata[1], rdata[2], rdata[3],
+            )));
+        } else if rclass == 1 && rtype == 28 && rdlen == 16 {
+            let octets: [u8; 16] = rdata.try_into().ok()?;
+            ips.push(IpAddr::V6(Ipv6Addr::from(octets)));
+        }
+    }
+    Some(ips)
+}
+
+async fn query_dns_once(
+    dns_server: SocketAddr,
+    host: &str,
+    qtype: u16,
+    tx_id: u16,
+    timeout: Duration,
+) -> Option<Vec<IpAddr>> {
+    let query = build_dns_query(tx_id, host, qtype)?;
+    let bind_addr = if dns_server.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let sock = UdpSocket::bind(bind_addr).await.ok()?;
+    sock.connect(dns_server).await.ok()?;
+    sock.send(&query).await.ok()?;
+    let mut buf = [0u8; 1500];
+    let n = tokio::time::timeout(timeout, sock.recv(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
+    parse_dns_response_ips(&buf[..n], tx_id)
+}
+
+/// Resolves a MagicDNS hostname exclusively against `dns_server` (`100.100.100.100:53` in
+/// production) and validates EVERY returned IP with `validate_magicdns_answer`. If ANY IP falls
+/// outside Tailscale `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, the entire answer is rejected.
+pub async fn resolve_magicdns_quad100(
+    host: &str,
+    dns_server: SocketAddr,
+    timeout: Duration,
+) -> Option<Vec<IpAddr>> {
+    let mut all_ips = Vec::new();
+    let (v4, v6) = tokio::join!(
+        query_dns_once(dns_server, host, 1, 0x4750, timeout),
+        query_dns_once(dns_server, host, 28, 0x4751, timeout),
+    );
+    if let Some(ips) = v4 {
+        all_ips.extend(ips);
+    }
+    if let Some(ips) = v6 {
+        all_ips.extend(ips);
+    }
+    validate_magicdns_answer(&all_ips)
 }
 
 /// Write one WebSocket message with `DEFAULT_WRITE_TIMEOUT` deadline (15s).
