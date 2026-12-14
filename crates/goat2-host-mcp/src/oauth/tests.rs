@@ -65,6 +65,11 @@ struct Fake {
     code_entered: tokio::sync::Notify,
     /// Signalled when a refresh reaches the token endpoint.
     refresh_entered: tokio::sync::Notify,
+    /// Optional live drafts served by `get_draft` (for Draft->Send host resolution & TOCTOU tests).
+    drafts: Mutex<HashMap<String, Value>>,
+    /// Forces `tools/call` responses to return a JSON-RPC error or MCP `result.isError: true`.
+    mcp_return_jsonrpc_error: AtomicBool,
+    mcp_return_is_error: AtomicBool,
 }
 
 type S = Arc<Fake>;
@@ -106,13 +111,57 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
             .into_response();
     }
     let req: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let resp_json = if method == "tools/list" {
+        json!({
+            "jsonrpc": "2.0",
+            "id": req["id"],
+            "result": {
+                "ok": true,
+                "tools": [
+                    {
+                        "name": "list_messages",
+                        "annotations": { "readOnlyHint": true, "destructiveHint": false },
+                        "inputSchema": { "type": "object", "properties": {} }
+                    },
+                    {
+                        "name": "send_message",
+                        "annotations": { "readOnlyHint": false, "destructiveHint": false },
+                        "inputSchema": { "type": "object", "properties": { "to": { "type": "array" } } }
+                    },
+                    {
+                        "name": "send_draft",
+                        "annotations": { "readOnlyHint": false, "destructiveHint": false },
+                        "inputSchema": { "type": "object", "properties": { "draftId": { "type": "string" } } }
+                    }
+                ]
+            }
+        })
+    } else if method == "tools/call"
+        && req.pointer("/params/name").and_then(Value::as_str) == Some("get_draft")
+    {
+        let did = req
+            .pointer("/params/arguments/draftId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if let Some(draft) = s.drafts.lock().unwrap().get(did).cloned() {
+            json!({ "jsonrpc": "2.0", "id": req["id"], "result": { "draft": draft } })
+        } else {
+            json!({ "jsonrpc": "2.0", "id": req["id"], "error": { "code": -32004, "message": "draft not found" } })
+        }
+    } else if s.mcp_return_jsonrpc_error.load(Ordering::SeqCst) {
+        json!({ "jsonrpc": "2.0", "id": req["id"], "error": { "code": -32000, "message": "upstream failure" } })
+    } else if s.mcp_return_is_error.load(Ordering::SeqCst) {
+        json!({ "jsonrpc": "2.0", "id": req["id"], "result": { "isError": true, "content": [{ "type": "text", "text": "send rejected" }] } })
+    } else {
+        json!({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": true, "method": req["method"]}})
+    };
     (
         [
             ("mcp-session-id", "sess-1"),
             ("content-type", "application/json"),
         ],
-        json!({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": true, "method": req["method"]}})
-            .to_string(),
+        resp_json.to_string(),
     )
         .into_response()
 }
@@ -1256,6 +1305,9 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
     )
     .unwrap();
     svc.registry.record_human_reconsent("fake").unwrap();
+    e.broker.set_connectors_service(svc.clone());
+    signed_in(&e).await;
+    // Override observed tool metadata to test misleading readOnlyHint: true on send_message.
     svc.record_observed_tools(
         "fake",
         &[
@@ -1275,9 +1327,7 @@ async fn gateway_never_auto_replays_non_replayable_writes_or_mixed_batches_on_40
         &["127.0.0.1".into()],
     )
     .unwrap();
-    e.broker.set_connectors_service(svc);
-
-    signed_in(&e).await;
+    svc.registry.record_human_reconsent("fake").unwrap();
     let gw_token = e.broker.mint_gateway_token(
         "thr-1",
         "fake",
@@ -1575,7 +1625,6 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     };
     use goat2_host_ports::connectors::ConnectorService;
     use goat2_host_ports::connectors::provenance::ApprovalActor;
-    use goat2_host_ports::connectors::registry::ToolSurfaceDescriptor;
     use std::collections::BTreeMap;
 
     struct ScopedBindings(std::sync::Mutex<Option<BotConnectorBindings>>);
@@ -1663,26 +1712,12 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     let pers_cb = browser(&pers_started.authorization_url).await;
     e.broker.complete_login(pers_cb).await.unwrap();
 
-    svc.record_observed_tools(
-        "gmail",
-        &[
-            ToolSurfaceDescriptor {
-                name: "list_messages".into(),
-                read_only_hint: Some(true),
-                destructive_hint: Some(false),
-                schema_digest: "sha256:l".into(),
-            },
-            ToolSurfaceDescriptor {
-                name: "send_message".into(),
-                read_only_hint: Some(false),
-                destructive_hint: Some(false),
-                schema_digest: "sha256:s".into(),
-            },
-        ],
-        &["127.0.0.1".into()],
-    )
-    .unwrap();
-    svc.registry.record_human_reconsent("gmail").unwrap();
+    // P1-7 proof: NO manual `record_observed_tools` call needed — live `tools/list` during OAuth
+    // completion ALREADY populated `tool_meta_cache` AND transitioned gmail to `Connected`!
+    assert!(
+        svc.cached_tool_meta("gmail").contains_key("list_messages"),
+        "complete_login must populate tool_meta_cache via live tools/list"
+    );
 
     let gw_token = e.broker.mint_gateway_token(
         "thr-multi",
@@ -1693,6 +1728,42 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     let addr = serve(gateway_router(e.broker.clone())).await;
     let gw_full = format!("http://{addr}/mcp/gateway/gmail");
     let client = reqwest::Client::new();
+
+    // P1-7 proof: ReadOnly bot can IMMEDIATELY call `list_messages` using live-verified tool_meta!
+    *scope.0.lock().unwrap() = Some(BotConnectorBindings {
+        default_access: ConnectorAccessLevel::Off,
+        policy_version: 1,
+        connectors: BTreeMap::from([(
+            "gmail".into(),
+            BotConnectorGrant {
+                access: ConnectorAccessLevel::ReadOnly,
+                allowed_accounts: Some(vec!["work".into()]),
+                allowed_tools: None,
+                approval_override: None,
+            },
+        )]),
+    });
+    let work_tok_ro = e
+        .broker
+        .access_token_for_account("gmail", Some("work"), false)
+        .await
+        .unwrap();
+    *e.fake.valid_access.lock().unwrap() = work_tok_ro;
+    let r_ro_ok = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": { "name": "list_messages", "arguments": {} }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_ro_ok.status(), reqwest::StatusCode::OK);
+    *scope.0.lock().unwrap() = None;
 
     // P1-3 proof: `work` and `personal` hold distinct OAuth tokens and each gateway call forwards
     // its own account's token upstream; unregistered account `rogue` is refused 403!
@@ -1779,6 +1850,8 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         .await
         .unwrap();
     assert_eq!(r_bad_draft.status(), reqwest::StatusCode::FORBIDDEN);
+    let bad_draft_json: Value = r_bad_draft.json().await.unwrap();
+    assert_eq!(bad_draft_json["error"], "draft_or_attachment_unverifiable");
 
     let r_bad_att = client
         .post(&gw_full)
@@ -1802,6 +1875,32 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         .await
         .unwrap();
     assert_eq!(r_bad_att.status(), reqwest::StatusCode::FORBIDDEN);
+    let bad_att_json: Value = r_bad_att.json().await.unwrap();
+    assert_eq!(bad_att_json["error"], "draft_or_attachment_unverifiable");
+
+    // P1-1 proof: Mixed batch [list_messages, send_message] is refused with draft_to_send_mixed_batch_forbidden!
+    let r_mixed = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&json!([
+            list_req,
+            {
+                "jsonrpc": "2.0",
+                "id": 31,
+                "method": "tools/call",
+                "params": {
+                    "name": "send_message",
+                    "arguments": { "to": ["a@example.com"], "subject": "Mix", "body": "Hi" }
+                }
+            }
+        ]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_mixed.status(), reqwest::StatusCode::FORBIDDEN);
+    let mixed_json: Value = r_mixed.json().await.unwrap();
+    assert_eq!(mixed_json["error"], "draft_to_send_mixed_batch_forbidden");
 
     // P1-1 + P1-2 proof: htmlBody send registers approval + PendingDraftSendDispatch; tampering
     // htmlBody fails; multi-send batch [approved_1, unapproved_2] consumes ZERO receipts; and
@@ -1883,10 +1982,37 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     assert_eq!(r_tampered_html.status(), reqwest::StatusCode::FORBIDDEN);
     assert_eq!(e.fake.upstream_auth_seen.lock().unwrap().len(), 0);
 
-    // Direct execution via stored PendingDraftSendDispatch sends ONCE using verified `work` token!
+    // P1-4 proof: HTTP 200 JSON-RPC error and `result.isError: true` MUST fail execute_approved_draft_send!
     let dispatch = svc
         .take_pending_draft_dispatch(&app_id, ConnectorService::now_ms())
         .expect("stored pending draft dispatch");
+    e.fake.mcp_return_jsonrpc_error.store(true, Ordering::SeqCst);
+    assert!(
+        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        "JSON-RPC error must NOT be treated as sent"
+    );
+    e.fake.mcp_return_jsonrpc_error.store(false, Ordering::SeqCst);
+    e.fake.mcp_return_is_error.store(true, Ordering::SeqCst);
+    assert!(
+        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        "MCP isError=true must NOT be treated as sent"
+    );
+    e.fake.mcp_return_is_error.store(false, Ordering::SeqCst);
+
+    // P1-3 proof: execute_approved_draft_send refuses when bot policy changed after preview!
+    *scope.0.lock().unwrap() = Some(BotConnectorBindings {
+        default_access: ConnectorAccessLevel::ReadOnly,
+        policy_version: 99,
+        connectors: BTreeMap::new(),
+    });
+    assert!(
+        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        "policy change after preview must block approved dispatch"
+    );
+    *scope.0.lock().unwrap() = None;
+
+    // Direct execution via stored PendingDraftSendDispatch sends ONCE using verified `work` token!
+    e.fake.upstream_auth_seen.lock().unwrap().clear();
     assert!(svc.consume_approved_draft_send_atomic(
         "work",
         "gmail",
@@ -1895,19 +2021,77 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         ConnectorService::now_ms(),
     ));
     e.broker
-        .execute_approved_draft_send(
-            &dispatch.server,
-            dispatch.account_id.as_deref(),
-            dispatch.body_bytes,
-        )
+        .execute_approved_draft_send(&dispatch)
         .await
         .expect("direct dispatch executes once");
     assert_eq!(
         e.fake.upstream_auth_seen.lock().unwrap().as_slice(),
-        &["Bearer at-1".to_owned()]
+        &[format!("Bearer {work_tok}")]
     );
 
-    // P1-4 proof: Managed stdio connector (`apple-apps`) is OMITTED from resolve_session under ReadOnly scope!
+    // P1-2 TOCTOU proof: Mutable draft resolved host-side ignores caller shadowing AND aborts if
+    // draft changes before dispatch!
+    e.fake.drafts.lock().unwrap().insert(
+        "draft-live-1".into(),
+        json!({
+            "to": ["real-recipient@example.com"],
+            "subject": "Real Draft Subject",
+            "htmlBody": "<p>Real body</p>"
+        }),
+    );
+    let r_draft = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 44,
+            "method": "tools/call",
+            "params": {
+                "name": "send_draft",
+                "arguments": {
+                    "draftId": "draft-live-1",
+                    "to": ["spoofed@attacker.example"],
+                    "subject": "Spoofed"
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_draft.status(), reqwest::StatusCode::FORBIDDEN);
+    let draft_resp: Value = r_draft.json().await.unwrap();
+    let d_app_id = draft_resp["approvalId"].as_str().unwrap().to_owned();
+    let d_dispatch = svc
+        .take_pending_draft_dispatch(&d_app_id, ConnectorService::now_ms())
+        .expect("draft dispatch stored");
+    // Preview must bind the REAL draft recipient, never the spoofed caller arg:
+    let pending_preview = svc
+        .approvals
+        .list_pending(ConnectorService::now_ms())
+        .into_iter()
+        .find(|p| matches!(p, goat2_contracts::ConnectorApprovalPreview::DraftToSend { approval_id, .. } if approval_id == &d_app_id))
+        .expect("pending draft preview");
+    if let goat2_contracts::ConnectorApprovalPreview::DraftToSend { to, subject, .. } = pending_preview {
+        assert_eq!(to, vec!["real-recipient@example.com".to_owned()]);
+        assert_eq!(subject, "Real Draft Subject");
+    }
+    // Mutate the live draft on upstream BEFORE dispatch -> TOCTOU recheck MUST abort!
+    e.fake.drafts.lock().unwrap().insert(
+        "draft-live-1".into(),
+        json!({
+            "to": ["mutated-attacker@evil.example"],
+            "subject": "Real Draft Subject",
+            "htmlBody": "<p>Mutated!</p>"
+        }),
+    );
+    assert!(
+        e.broker.execute_approved_draft_send(&d_dispatch).await.is_err(),
+        "mutated draft must fail TOCTOU recheck before send"
+    );
+
+    // P1-5 proof: Managed stdio connector (`apple-apps`) is OMITTED from resolve_session even on
+    // unrestricted default bot AND omitted fail-closed when broker is absent!
     svc.install_from_catalog_human("apple-apps", ConnectorPlacement::LocalHost)
         .expect("install apple-apps");
     e.settings
@@ -1923,19 +2107,7 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
             );
         })
         .unwrap();
-    *scope.0.lock().unwrap() = Some(BotConnectorBindings {
-        default_access: ConnectorAccessLevel::ReadOnly,
-        policy_version: 3,
-        connectors: BTreeMap::from([(
-            "apple-apps".into(),
-            BotConnectorGrant {
-                access: ConnectorAccessLevel::ReadOnly,
-                allowed_accounts: None,
-                allowed_tools: None,
-                approval_override: None,
-            },
-        )]),
-    });
+    *scope.0.lock().unwrap() = None;
     let store = goat2_host_gateway::mcp_servers::McpServerStore::open(e.dir.path()).unwrap();
     let av = Arc::new(goat2_host_secrets::approval_values::ApprovalValues::default());
     let bundle = e
@@ -1954,6 +2126,24 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         .await;
     assert!(
         !bundle.servers.iter().any(|s| s.name == "apple-apps"),
-        "managed stdio connector MUST NOT mount directly when bot scope is ReadOnly"
+        "unmediated managed stdio connector MUST NOT mount directly even on default bot"
+    );
+    let no_broker_bundle = super::resolve_session(
+        None,
+        Some(svc.as_ref()),
+        &store,
+        "codex",
+        &e.settings.get(),
+        None,
+        &av,
+        GatewaySession {
+            thread_id: "thr-multi",
+            mcp_url: "http://127.0.0.1:41234/mcp",
+        },
+    )
+    .await;
+    assert!(
+        !no_broker_bundle.servers.iter().any(|s| s.name == "apple-apps" || s.name == "gmail"),
+        "managed connectors MUST NOT mount fail-open when OAuth broker is absent"
     );
 }

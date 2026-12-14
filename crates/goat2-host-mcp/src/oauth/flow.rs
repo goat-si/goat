@@ -534,13 +534,27 @@ impl McpOAuthBroker {
                 .save(&record)
                 .map_err(|_| McpOAuthErrorCode::Store)?;
         }
-        // P1-6: Transition the registered connector to `Connected` + `Healthy` upon OAuth completion.
-        if let Some(svc) = self.connectors_service() {
-            svc.mark_oauth_connected(
+        // P1-7: Mark account authenticated, then run live `tools/list` host verification to
+        // populate tool metadata and transition `NeedsAuth -> Connected` (or `NeedsReconsent`).
+        // Never falsely promote a connector to `Connected` without verified `tools/list`.
+        if let Some(svc) = self.connectors_service()
+            && svc.registry.get(&p.server).is_some()
+        {
+            svc.mark_oauth_account_authenticated(
                 &p.server,
                 p.account_id.as_deref(),
                 p.account_label.as_deref(),
             );
+            if let Err(err) = self
+                .verify_and_sync_connector_surface(
+                    &p.server,
+                    p.account_id.as_deref(),
+                    p.account_id.is_none(),
+                )
+                .await
+            {
+                svc.mark_verification_degraded(&p.server, &err);
+            }
         }
         tracing::info!(server = %p.server, "MCP OAuth sign-in completed");
         Ok(p.server)

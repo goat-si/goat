@@ -671,20 +671,22 @@ async fn post_update(
             }
         }
     }
-    if enabled_changed
-        && let Some(server) = mcp_server_input_for_record(&rec)
-    {
+    // P1-6: Use `PatchMcpServer` when toggling `enabled` so existing user headers & env secrets
+    // are NEVER wiped out by an empty-map upsert.
+    if enabled_changed {
         let rid = format!("conn-toggle-{}", uuid::Uuid::new_v4().simple());
         if let Err(err) = s
             .host
-            .command(goat2_contracts::ClientFrame::UpsertMcpServer {
+            .command(goat2_contracts::ClientFrame::PatchMcpServer {
                 req_id: rid.clone(),
                 client_request_id: rid,
                 name: rec.id.clone(),
-                server,
+                enabled: Some(rec.enabled),
+                remove_keys: Vec::new(),
                 machine: None,
             })
             .await
+            && err.code != goat2_contracts::AgentSurfaceErrorCode::NotFound
         {
             return finish(
                 &s,
@@ -739,7 +741,21 @@ async fn post_uninstall(
         Ok(v) => v,
         Err(r) => return *r,
     };
-    // P1-5: Clean up MCP server settings, OAuth tokens, proxy slots, and registry together.
+    // P1-6: Propagate OAuth revoke failure so uninstall never deletes registry while live tokens stay.
+    if let Some(api) = s.host.mcp_oauth_api()
+        && let Err(code) = api.revoke(&req.connector_id).await
+        && code != goat2_contracts::McpOAuthErrorCode::NotHttpServer
+    {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::CONFLICT,
+                json!({ "code": "oauth_revoke_failed", "message": code.message() }),
+            ),
+        );
+    }
+    // P1-5: Clean up MCP server settings, proxy slots, and registry together.
     let rid = format!("conn-uninstall-{}", uuid::Uuid::new_v4().simple());
     if let Err(err) = s
         .host
@@ -760,9 +776,6 @@ async fn post_uninstall(
                 json!({ "code": "mcp_remove_failed", "message": err.message }),
             ),
         );
-    }
-    if let Some(api) = s.host.mcp_oauth_api() {
-        let _ = api.revoke(&req.connector_id).await;
     }
     svc.proxy_pool.evict_connector(&req.connector_id);
     svc.health.reset(&req.connector_id);
@@ -916,11 +929,11 @@ async fn post_decide_approval(
             {
                 match preview.as_ref() {
                     goat2_contracts::ConnectorApprovalPreview::InstallPreview { .. } => {
-                        if let Some(rec) = svc.registry.get(connector_id)
+                        if let Some(mut rec) = svc.registry.get(connector_id)
                             && let Some(server) = mcp_server_input_for_record(&rec)
                         {
                             let rid = format!("conn-approve-{}", uuid::Uuid::new_v4().simple());
-                            let _ = s
+                            if let Err(err) = s
                                 .host
                                 .command(goat2_contracts::ClientFrame::UpsertMcpServer {
                                     req_id: rid.clone(),
@@ -929,7 +942,28 @@ async fn post_decide_approval(
                                     server,
                                     machine: None,
                                 })
-                                .await;
+                                .await
+                            {
+                                // P1-6: Do not discard approved-install upsert errors; disable and report.
+                                rec.enabled = false;
+                                rec.onboarding_state = ConnectorOnboardingState::Failed;
+                                rec.health = goat2_contracts::ConnectorHealthStatus::Refused;
+                                rec.health_detail = Some(err.message.clone());
+                                let _ = svc.registry.upsert(rec);
+                                return finish(
+                                    &s,
+                                    &headers,
+                                    json_response(
+                                        StatusCode::BAD_REQUEST,
+                                        json!({
+                                            "code": "mcp_upsert_failed",
+                                            "message": err.message,
+                                            "decided": true,
+                                            "approved": false
+                                        }),
+                                    ),
+                                );
+                            }
                         }
                     }
                     goat2_contracts::ConnectorApprovalPreview::DraftToSend {
@@ -981,14 +1015,7 @@ async fn post_decide_approval(
                                     ),
                                 );
                             }
-                            return match api
-                                .execute_approved_draft_send(
-                                    &dispatch.server,
-                                    dispatch.account_id.as_deref(),
-                                    dispatch.body_bytes,
-                                )
-                                .await
-                            {
+                            return match api.execute_approved_draft_send(&dispatch).await {
                                 Ok(result) => finish(
                                     &s,
                                     &headers,
@@ -1294,6 +1321,7 @@ mod tests {
         store: Arc<dyn goat2_host_store::ThreadStore>,
         bots: std::sync::Mutex<Vec<goat2_contracts::BotProfile>>,
         upserted_mcp: std::sync::Mutex<Vec<(String, bool)>>,
+        patched_mcp: std::sync::Mutex<Vec<(String, Option<bool>)>>,
         removed_mcp: std::sync::Mutex<Vec<String>>,
     }
 
@@ -1352,6 +1380,10 @@ mod tests {
                         | goat2_contracts::McpServerInput::Stdio { enabled, .. } => enabled,
                     };
                     self.upserted_mcp.lock().unwrap().push((name, enabled));
+                    Ok(goat2_contracts::CommandValue::default())
+                }
+                goat2_contracts::ClientFrame::PatchMcpServer { name, enabled, .. } => {
+                    self.patched_mcp.lock().unwrap().push((name, enabled));
                     Ok(goat2_contracts::CommandValue::default())
                 }
                 goat2_contracts::ClientFrame::RemoveMcpServer { name, .. } => {
@@ -1454,6 +1486,7 @@ mod tests {
             store,
             bots: std::sync::Mutex::new(vec![sample_bot]),
             upserted_mcp: std::sync::Mutex::new(Vec::new()),
+            patched_mcp: std::sync::Mutex::new(Vec::new()),
             removed_mcp: std::sync::Mutex::new(Vec::new()),
         });
         let host: Arc<dyn WsHost> = fake_host.clone();
@@ -1632,7 +1665,8 @@ mod tests {
             "catalog install must upsert settings.mcp_servers enabled=true for OAuth & gateway"
         );
 
-        // P1-5: Disable syncs enabled=false in settings.mcp_servers; uninstall sends RemoveMcpServer!
+        // P1-6: Disable patches enabled=false via PatchMcpServer (preserving headers/env);
+        // uninstall sends RemoveMcpServer!
         let disable_resp = client
             .post(format!("{base}{CONNECTORS_UPDATE_PATH}"))
             .bearer_auth("tok-secret")
@@ -1643,12 +1677,12 @@ mod tests {
         assert_eq!(disable_resp.status(), reqwest::StatusCode::OK);
         assert!(
             fake_host
-                .upserted_mcp
+                .patched_mcp
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(n, en)| n == "github" && !*en),
-            "disabling connector must sync enabled=false to settings.mcp_servers"
+                .any(|(n, en)| n == "github" && *en == Some(false)),
+            "disabling connector must use PatchMcpServer (never wiping headers/env)"
         );
 
         let uninstall_resp = client

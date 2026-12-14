@@ -50,13 +50,12 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     fn take_mobile_return_scheme(&self, _state: &str) -> Option<String> {
         None
     }
-    /// Dispatches a human-approved Draft-to-Send JSON-RPC body once to the upstream MCP server
-    /// using the verified account's OAuth token (never resending on 401).
+    /// Dispatches a human-approved Draft-to-Send envelope once to the upstream MCP server after
+    /// re-checking live connector state, bot policy, account token binding, mutable draft hash,
+    /// and upstream JSON-RPC success (never resending on 401).
     async fn execute_approved_draft_send(
         &self,
-        _server: &str,
-        _account_id: Option<&str>,
-        _body_bytes: Vec<u8>,
+        _dispatch: &crate::connectors::PendingDraftSendDispatch,
     ) -> Result<serde_json::Value, String> {
         Err("Draft-to-Send dispatch is not supported by this OAuth broker.".to_owned())
     }

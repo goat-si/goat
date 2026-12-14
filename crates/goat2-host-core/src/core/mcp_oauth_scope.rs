@@ -100,6 +100,7 @@ impl Host {
     ) -> crate::mcp_servers::ResolvedExternalMcpBundle {
         goat2_host_mcp::oauth::resolve_session(
             self.inner.mcp.oauth().map(|b| b.as_ref()),
+            self.inner.mcp.connectors().map(|c| c.as_ref()),
             store,
             driver_kind,
             settings,

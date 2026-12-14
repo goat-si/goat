@@ -36,11 +36,9 @@ impl McpOAuthApi for McpOAuthBroker {
 
     async fn execute_approved_draft_send(
         &self,
-        server: &str,
-        account_id: Option<&str>,
-        body_bytes: Vec<u8>,
+        dispatch: &goat2_host_ports::connectors::PendingDraftSendDispatch,
     ) -> Result<serde_json::Value, String> {
-        McpOAuthBroker::execute_approved_draft_send(self, server, account_id, body_bytes).await
+        McpOAuthBroker::execute_approved_draft_send(self, dispatch).await
     }
 
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {

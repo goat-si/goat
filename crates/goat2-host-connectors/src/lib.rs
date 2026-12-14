@@ -43,7 +43,11 @@ type DraftSendReceiptKey = (String, String, String, u64);
 #[derive(Debug, Clone)]
 pub struct PendingDraftSendDispatch {
     pub server: String,
+    pub thread_id: String,
     pub account_id: Option<String>,
+    pub explicit_account: bool,
+    pub tool_name: String,
+    pub draft_id: Option<String>,
     pub body_bytes: Vec<u8>,
     pub effective_payload_hash: String,
     pub policy_version: u64,
@@ -176,8 +180,8 @@ impl ConnectorService {
             onboarding_state: initial_state,
             accounts: Vec::new(),
             custom_instructions: None,
-            surface_hash: surface_hash.clone(),
-            consented_surface_hash: Some(surface_hash),
+            surface_hash,
+            consented_surface_hash: None,
             health: initial_health,
             health_detail: entry.guidance_note,
             spec: ConnectorTierSpec::Mcp {
@@ -465,18 +469,41 @@ impl ConnectorService {
                     "Draft '{did}' could not be resolved by the host; refusing unverified send."
                 )));
             };
+            // P1-2: Validate resolved_draft contains recognizable email/draft content (reject
+            // arbitrary empty or non-draft JSON results fail-closed).
+            let has_email_field = ["to", "cc", "bcc", "subject", "body", "bodyText", "textBody", "text", "htmlBody", "bodyHtml", "html"]
+                .iter()
+                .any(|k| {
+                    draft_obj
+                        .get(*k)
+                        .or_else(|| draft_obj.get("message").and_then(|m| m.get(*k)))
+                        .is_some_and(|v| match v {
+                            Value::String(s) => !s.trim().is_empty(),
+                            Value::Array(a) => !a.is_empty(),
+                            _ => false,
+                        })
+                });
+            if !has_email_field {
+                return Err(DraftEmailBuildError::UnverifiableDraft(format!(
+                    "Draft '{did}' returned no verifiable email fields; refusing unverified send."
+                )));
+            }
             let canonical_bytes = serde_json::to_vec(draft_obj).unwrap_or_default();
             (draft_obj, Some(sha256_hex(&canonical_bytes)))
         } else {
             (args, None)
         };
 
+        // P1-2: When a `draftId` is present, read strictly from the authoritative host-fetched
+        // `resolved_draft` so caller-supplied args can NEVER shadow or alter the preview/hash.
         let lookup = |key: &str| -> Option<&Value> {
-            args.get(key).or_else(|| {
+            if draft_id.is_some() {
                 effective_src
                     .get(key)
                     .or_else(|| effective_src.get("message").and_then(|m| m.get(key)))
-            })
+            } else {
+                args.get(key)
+            }
         };
 
         let str_list = |key: &str| -> Vec<String> {
@@ -725,18 +752,19 @@ impl ConnectorService {
         Ok(())
     }
 
-    /// Transitions a registered connector to `Connected` + `Healthy` after OAuth sign-in completes,
-    /// updating or adding its account slot with `needs_sign_in = false` via the host-verified
-    /// registry transition.
-    pub fn mark_oauth_connected(
+    /// Updates (or adds) an OAuth account slot with `needs_sign_in = false` after OAuth token
+    /// exchange completes. Does NOT transition the connector to `Connected` on its own: live
+    /// `tools/list` verification via [`Self::record_observed_tools`] performs the verified
+    /// transition (P1-7).
+    pub fn mark_oauth_account_authenticated(
         &self,
         connector_id: &str,
         account_id: Option<&str>,
         account_label: Option<&str>,
     ) {
-        let Some(rec) = self.registry.get(connector_id) else {
+        if self.registry.get(connector_id).is_none() {
             return;
-        };
+        }
         let acct_id = account_id.unwrap_or("default").to_owned();
         let label_owned = account_label.map(str::to_owned);
         let _ = self.registry.update_accounts(connector_id, |accounts| {
@@ -756,12 +784,18 @@ impl ConnectorService {
                 });
             }
         });
-        if rec.onboarding_state != ConnectorOnboardingState::PendingApproval {
-            let _ = self
-                .registry
-                .mark_host_verified(connector_id, rec.surface_hash);
+    }
+
+    /// Marks a connector degraded when live `tools/list` verification fails after sign-in (never
+    /// falsely promoting an unverified connector to `Connected`).
+    pub fn mark_verification_degraded(&self, connector_id: &str, detail: &str) {
+        if let Some(mut rec) = self.registry.get(connector_id)
+            && rec.onboarding_state != ConnectorOnboardingState::PendingApproval
+        {
+            rec.health = ConnectorHealthStatus::Degraded;
+            rec.health_detail = Some(detail.to_owned());
+            let _ = self.registry.upsert(rec);
         }
-        self.health.reset(connector_id);
     }
 
     /// Transitions a registered connector back to `NeedsAuth` when its OAuth session is revoked.
@@ -1249,6 +1283,19 @@ mod tests {
         let rec = svc
             .install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
             .unwrap();
+        let initial = svc
+            .record_observed_tools(
+                &rec.id,
+                &[ToolSurfaceDescriptor {
+                    name: "list_messages".into(),
+                    read_only_hint: Some(true),
+                    destructive_hint: Some(false),
+                    schema_digest: "d1".into(),
+                }],
+                &["gmailmcp.googleapis.com".into()],
+            )
+            .unwrap();
+        assert_eq!(initial.onboarding_state, ConnectorOnboardingState::Connected);
         let updated = svc
             .record_observed_tools(
                 &rec.id,
@@ -1270,7 +1317,7 @@ mod tests {
                 &["gmailmcp.googleapis.com".into()],
             )
             .unwrap();
-        // First observation widened surface from empty -> NeedsReconsent!
+        // Subsequent surface widening -> NeedsReconsent!
         assert_eq!(
             updated.onboarding_state,
             ConnectorOnboardingState::NeedsReconsent

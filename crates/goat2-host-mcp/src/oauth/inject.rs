@@ -78,7 +78,8 @@ impl McpOAuthBroker {
     /// gateway. A server the thread's scope refuses is left out; so is one whose gateway address
     /// cannot be built. Each gateway token is registered with the approval values so approval
     /// prompts never show it.
-    pub async fn resolve_session(
+    #[allow(clippy::too_many_arguments)]
+pub async fn resolve_session(
         &self,
         store: &McpServerStore,
         driver_kind: &str,
@@ -99,7 +100,6 @@ impl McpOAuthBroker {
             .await;
         let mut guards = Vec::new();
         let connectors_svc = self.connectors_service();
-        let bot_bindings = self.bot_bindings_for(session.thread_id);
         bundle.servers.retain_mut(|server| {
             // Universal host scope enforcement: any server excluded by BotTools or BotConnectorBindings
             // is omitted from the session mount regardless of transport.
@@ -108,44 +108,18 @@ impl McpOAuthBroker {
                 return false;
             }
             if !gateway.contains(&server.name) {
-                // P1-4: Direct unmediated mounts (e.g. managed stdio connectors like `apple-apps`
-                // or non-gateway transports) MUST NOT bypass host-enforced connector policies:
-                // refuse direct mount when the connector is disabled/pending, requires Draft->Send
-                // approval, or the bot has narrowed connector access (ReadOnly/Off/account/tool limits).
+                // P1-5: Any connector registered in `ConnectorService` that cannot be mediated
+                // through `/mcp/gateway/<server>` (e.g. direct stdio) MUST be omitted from direct
+                // engine mount regardless of bot scope so host policies (D5, ReadOnly, redaction,
+                // surface verification) can never be bypassed.
                 if let Some(svc) = &connectors_svc
-                    && let Some(rec) = svc.registry.get(&server.name)
+                    && svc.registry.get(&server.name).is_some()
                 {
-                    if !rec.enabled
-                        || rec.onboarding_state
-                            == goat2_contracts::ConnectorOnboardingState::PendingApproval
-                    {
-                        return false;
-                    }
-                    if matches!(
-                        rec.spec,
-                        goat2_contracts::ConnectorTierSpec::Mcp {
-                            requires_draft_to_send_approval: true,
-                            ..
-                        }
-                    ) {
-                        return false;
-                    }
-                    if let Some(ref bindings) = bot_bindings {
-                        let grant = bindings.connectors.get(&server.name);
-                        let effective = grant.map(|g| g.access).unwrap_or(bindings.default_access);
-                        let has_sub_limits = grant.is_some_and(|g| {
-                            g.allowed_accounts.is_some() || g.allowed_tools.is_some()
-                        });
-                        if effective != goat2_contracts::ConnectorAccessLevel::ReadWrite
-                            || has_sub_limits
-                        {
-                            tracing::debug!(
-                                server = %server.name,
-                                "omitting direct stdio/non-gateway managed connector under restricted bot scope"
-                            );
-                            return false;
-                        }
-                    }
+                    tracing::debug!(
+                        server = %server.name,
+                        "omitting unmediated managed connector from direct engine mount"
+                    );
+                    return false;
                 }
                 return true;
             }
@@ -172,9 +146,12 @@ impl McpOAuthBroker {
 }
 
 /// The host's single entry for a session's external MCP servers: through the broker when it is
-/// open, otherwise the plain resolution (no server is routed through the gateway).
+/// open; when the broker is absent, any managed connector registered in `connectors` is omitted
+/// fail-closed so no managed connector ever mounts without host mediation (P1-5).
+#[allow(clippy::too_many_arguments)]
 pub async fn resolve_session(
     broker: Option<&McpOAuthBroker>,
+    connectors: Option<&goat2_host_ports::connectors::ConnectorService>,
     store: &McpServerStore,
     driver_kind: &str,
     settings: &HostSettings,
@@ -196,9 +173,15 @@ pub async fn resolve_session(
                 .await
         }
         None => {
-            store
+            let mut bundle = store
                 .resolve_for_driver_kind(driver_kind, settings, secret_reader, approval_values)
-                .await
+                .await;
+            if let Some(svc) = connectors {
+                bundle
+                    .servers
+                    .retain(|server| svc.registry.get(&server.name).is_none());
+            }
+            bundle
         }
     }
 }
