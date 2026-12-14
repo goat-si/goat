@@ -402,6 +402,6 @@
 }
 
 @container file-header (max-width: 25rem) {
-  [data-files-root-switcher] > span { display: none; }
+  [data-files-root-name] { display: none; }
   .goat2-md-mode-btn { padding-inline: var(--spacing); }
 }

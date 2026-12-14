@@ -1375,7 +1375,7 @@ export default function FilePreviewPanel({
             ref={breadcrumbRef}
             hideScrollbars
             scrollFade
-            className="min-w-16 flex-1"
+            className="min-w-12 flex-1"
             data-file-breadcrumbs
           >
             <div className="flex h-full w-max min-w-full items-center text-xs">

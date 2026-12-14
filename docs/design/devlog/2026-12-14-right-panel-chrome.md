@@ -43,3 +43,9 @@ Chromium, English, default scale, 700px dock unless stated. Count rows above the
 - On the working branch, 195 Chromium cases, 171 unit cases and seven bot link and resizing e2es passed before adding further keyboard and drag coverage. The 520px keyboard test caught a 41px filter row. Compact padding now keeps it under 40px.
 - On 840410d931 Chromium downloaded mixed.pdf and rendered the PDF.js and Markdown fixtures. See the PR for final checks and captures.
 - NOT RUN: native desktop installation, mobile, release suite and physical devices. This is a web presentation change.
+
+## Review follow-up
+
+The first implementation at 1dc0bff533 removed the active folder's navigation target along with the duplicate name. Regression 4315033934 failed with a missing root button. The filename trail now survives a click on the root name, with the adjacent arrow reserved for switching folders. The popout test opens the actual More portal. The PDF download remains available during loading and retry.
+
+The three affected Chromium suites passed 39 cases after this fix. A 520px dock left 303px beside the tree after the outer border. The measured header used exactly 303px by 38px in Edit, Preview and Source in both themes. The independent design linter also flags the existing global blockquote edge and token palette in apps/web/src/index.css. The sidebar change leaves those rules untouched.

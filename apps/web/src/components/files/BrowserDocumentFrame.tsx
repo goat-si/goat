@@ -117,7 +117,7 @@ export function BrowserDocumentFrame(props: {
 }) {
   const key = props.documentKey ?? props.src;
   return props.pdf ? (
-    <Suspense fallback={<FileSurfaceLoading />}>
+    <Suspense fallback={<FileSurfaceLoading action={props.trailingAction} />}>
       <PdfFilePreview
         trailingAction={props.trailingAction}
         key={props.documentId ?? key}

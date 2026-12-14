@@ -71,7 +71,7 @@ function PdfResource(props: PdfFilePreviewProps & PdfViewProps) {
       })
       .finally(() => setRetrying(false));
   };
-  if (retrying) return <FileSurfaceLoading />;
+  if (retrying) return <FileSurfaceLoading action={props.trailingAction} />;
   if (error) return <FileSurfaceFailure action={props.trailingAction} message={error} onRetry={retry} />;
   return (
     <PdfSession
@@ -101,7 +101,7 @@ function PdfSession(props: {
     return (
       <FileSurfaceFailure action={props.trailingAction} message={pdf.error ?? "Could not open this PDF."} onRetry={props.retry} />
     );
-  if (!pdf.document) return <FileSurfaceLoading />;
+  if (!pdf.document) return <FileSurfaceLoading action={props.trailingAction} />;
   return (
     <PdfDocument
       trailingAction={props.trailingAction}

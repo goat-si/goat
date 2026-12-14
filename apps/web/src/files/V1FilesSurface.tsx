@@ -342,19 +342,6 @@ export function V1FilesSurface({
       <PanelRightIcon className="size-3.5" />
     </Button>
   );
-  const rootSwitcher = (
-    <FilesRootSwitcher
-      defaultCwd={cwd}
-      activeRoot={activeRoot}
-      isCustomRoot={isCustomRoot}
-      projectRoot={projectRoot}
-      isWorktree={isWorktree}
-      threadId={threadRef.threadId}
-      remoteMachine={remoteMachine}
-      onSelectRoot={handleSelectBrowseRoot}
-      onResetRoot={handleResetBrowseRoot}
-    />
-  );
   const openFile = (path: string) => {
     // When browsing a subfolder inside the workspace (`subRel`), keep opened files workspace-relative
     // so editing, Live WYSIWYG, disk watching, and drag stay enabled without falling into read-only host mode.
@@ -377,6 +364,22 @@ export function V1FilesSurface({
       revealId: (previous?.revealId ?? 0) + 1,
       folderTrail,
     }));
+  const rootSwitcher = (
+    <FilesRootSwitcher
+      defaultCwd={cwd}
+      activeRoot={activeRoot}
+      isCustomRoot={isCustomRoot}
+      projectRoot={projectRoot}
+      isWorktree={isWorktree}
+      threadId={threadRef.threadId}
+      remoteMachine={remoteMachine}
+      onSelectRoot={handleSelectBrowseRoot}
+      onResetRoot={handleResetBrowseRoot}
+      onOpenRoot={selected && isPathInsideBrowseRoot(selected.path, activeRoot, subRel)
+        ? () => navigateFolder(subRel ?? activeRoot, selected.folderTrail ?? selected.path)
+        : undefined}
+    />
+  );
   // The open file follows changes on disk (PRD part3/files.md change detection; v1 rereads only on its own workspace
   // mutations or Refresh). Its folder is watched like an open tree folder (the host shares one OS watch per folder);
   // a change there bumps the viewer's workspaceMutationId, v1's own "the workspace changed" signal, so the viewer

@@ -545,6 +545,7 @@ export function FilesRootSwitcher({
   remoteMachine,
   onSelectRoot,
   onResetRoot,
+  onOpenRoot,
 }: {
   readonly defaultCwd: string;
   readonly activeRoot: string;
@@ -555,10 +556,29 @@ export function FilesRootSwitcher({
   readonly remoteMachine: MachineRef | null;
   readonly onSelectRoot: (root: string) => void;
   readonly onResetRoot: () => void;
+  readonly onOpenRoot?: (() => void) | undefined;
 }) {
   const t = useWebT();
   const [open, setOpen] = useState(false);
   const activeName = folderDisplayName(activeRoot);
+  const rootLabel = (
+    <>
+      {isCustomRoot ? (
+        <FolderOpenIcon className="size-3.5 shrink-0 text-foreground" />
+      ) : (
+        <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
+      )}
+      <span
+        data-files-root-name=""
+        className={cn(
+          "truncate text-xs",
+          isCustomRoot ? "font-medium text-foreground" : "text-muted-foreground",
+        )}
+      >
+        {activeName}
+      </span>
+    </>
+  );
 
   return (
     <div
@@ -566,6 +586,21 @@ export function FilesRootSwitcher({
       data-files-active-root={activeRoot}
       data-files-custom-root={isCustomRoot ? "true" : "false"}
     >
+      {onOpenRoot ? (
+        <HintTooltip label={activeRoot}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="min-w-0 max-w-32 gap-1 px-1"
+            data-files-open-root=""
+            aria-label={activeName}
+            onClick={onOpenRoot}
+          >
+            {rootLabel}
+          </Button>
+        </HintTooltip>
+      ) : null}
       <Popover open={open} onOpenChange={setOpen}>
         <HintTooltip
           label={
@@ -580,25 +615,13 @@ export function FilesRootSwitcher({
                 type="button"
                 variant="ghost"
                 size="xs"
-                className="h-7 min-w-0 max-w-36 gap-1 px-1.5"
+                className={onOpenRoot ? "size-6 p-0" : "h-7 min-w-0 max-w-36 gap-1 px-1.5"}
                 aria-label={t("files.rootSwitcher.switchLabel")}
                 data-files-root-switcher
               />
             }
           >
-            {isCustomRoot ? (
-              <FolderOpenIcon className="size-3.5 shrink-0 text-foreground" />
-            ) : (
-              <FolderIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            )}
-            <span
-              className={cn(
-                "truncate text-xs",
-                isCustomRoot ? "font-medium text-foreground" : "text-muted-foreground",
-              )}
-            >
-              {activeName}
-            </span>
+            {onOpenRoot ? null : rootLabel}
             <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground" />
           </PopoverTrigger>
         </HintTooltip>

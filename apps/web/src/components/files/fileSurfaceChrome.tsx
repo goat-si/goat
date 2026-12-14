@@ -113,7 +113,7 @@ export function FileSurfaceNotice(props: { readonly children: ReactNode }) {
   );
 }
 
-export function FileSurfaceLoading(props: { readonly className?: string }) {
+export function FileSurfaceLoading(props: { readonly className?: string; readonly action?: ReactNode }) {
   return (
     <div
       role="status"
@@ -124,6 +124,7 @@ export function FileSurfaceLoading(props: { readonly className?: string }) {
       )}
     >
       <Spinner size="lg" />
+      {props.action}
     </div>
   );
 }
