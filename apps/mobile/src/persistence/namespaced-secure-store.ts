@@ -27,11 +27,37 @@ export interface SecretStore {
   setItem(key: string, value: string, options?: SecretStoreOptions): void;
 }
 
+// Consumers of a particular key can drop derived state when that item is replaced.
+// The observer receives neither key names nor values.
+const changes = new Map<string, Set<() => void>>();
+export function subscribeNativeSecretChange(key: string, invalidate: () => void) {
+  const listeners = changes.get(key) ?? new Set<() => void>();
+  changes.set(key, listeners);
+  listeners.add(invalidate);
+  return () => {
+    listeners.delete(invalidate);
+    if (listeners.size === 0 && changes.get(key) === listeners) changes.delete(key);
+  };
+}
+
+function changed(key: string) {
+  for (const invalidate of changes.get(key) ?? []) invalidate();
+}
+
 export const nativeSecretStore: SecretStore = {
   getItemAsync: (...args) => SecureStore.getItemAsync(...args),
-  setItemAsync: (...args) => SecureStore.setItemAsync(...args),
-  deleteItemAsync: (...args) => SecureStore.deleteItemAsync(...args),
-  setItem: (...args) => SecureStore.setItem(...args),
+  async setItemAsync(...args) {
+    await SecureStore.setItemAsync(...args);
+    changed(args[0]);
+  },
+  async deleteItemAsync(...args) {
+    await SecureStore.deleteItemAsync(...args);
+    changed(args[0]);
+  },
+  setItem(...args) {
+    SecureStore.setItem(...args);
+    changed(args[0]);
+  },
 };
 
 export { WHEN_UNLOCKED_THIS_DEVICE_ONLY } from "expo-secure-store";

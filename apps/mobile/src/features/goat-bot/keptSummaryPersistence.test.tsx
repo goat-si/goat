@@ -275,7 +275,7 @@ vi.mock("../../native/native-layout-metrics", () => ({
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentSession } from "../../state/session";
 import { penMachineRecords, penMachineTarget } from "../../connection/penMachines";
-import { secureStore } from "../../persistence/namespaced-secure-store";
+import { nativeSecretStore, secureStore } from "../../persistence/namespaced-secure-store";
 import {
   botSummaryCloudAccountKey,
   botSummaryGlobalPurgeKey,
@@ -288,6 +288,7 @@ import { HomeRouteScreen } from "../home/HomeRouteScreen";
 import { AdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import {
   connectionRefusedAtom,
+  keptAtom,
   installKeptSummaryPersistence,
   refuseConnection,
   setReadRefresher,
@@ -659,7 +660,7 @@ it("persists a Pen roster without HTTP auth and fences key rotation, refusal and
   expect(await app.restore()).toBeNull();
 });
 
-it.each(["sign-out", "revoked", "switched"])("clears account-approved Pen rows before catalog removal on %s", async (change) => {
+it.each(["sign-out", "revoked", "switched", "alternate", "rotation", "deletion", "refusal", "removed"])("clears account-approved Pen rows before catalog removal on %s", async (change) => {
   using device = phone();
   const session = createMobileCloudSessionController();
   const nodeId = "a".repeat(26);
@@ -677,17 +678,28 @@ it.each(["sign-out", "revoked", "switched"])("clears account-approved Pen rows b
   setReadRefresher(app.registry, () => {});
   await penMachineRecords(secureStore).set(nodeId, JSON.stringify(machine));
   fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  const pen = { target, profile: Option.none() };
+  const primary = app.registry.get(environmentCatalog.catalogValueAtom).entries.get(env);
+  const entry = change === "alternate" ? { ...primary, alternateRoutes: [pen] } : { enabled: true, ...pen };
   app.registry.set(environmentCatalog.catalogValueAtom as never, {
-    entries: new Map([[env, { enabled: true, target, profile: Option.none() }]]), isReady: true,
+    entries: new Map([[env, entry]]), isReady: true,
   } as never);
   app.registry.set(environmentSession.preparedConnectionValueAtom(env) as never,
     Option.some({ target, httpAuthorization: null }) as never);
   await app.save("Account Scout");
   expect(keptRows(device)).toHaveLength(1);
-  if (change === "sign-out") await session.signOut();
-  else if (change === "revoked") await session.markMachineRevoked(nodeId, now);
+  app.registry.set(keptAtom("bots", env), { bots: [bot] });
+  expect(app.registry.get(connectionRefusedAtom(env))).toBe(false);
+  if (change === "rotation") await nativeSecretStore.setItemAsync(machine.phoneKeyRef, "replacement");
+  else if (change === "deletion") await nativeSecretStore.deleteItemAsync(machine.phoneKeyRef);
+  else if (change === "refusal")
+    await penMachineRecords(secureStore).set(nodeId, JSON.stringify({ ...machine, refusedAt: now }));
+  else if (change === "removed") await penMachineRecords(secureStore).remove(nodeId);
+  else if (change === "sign-out") await session.signOut();
+  else if (change === "revoked" || change === "alternate") await session.markMachineRevoked(nodeId, now);
   else await session.applySignedInPayload({ ...account, accountId: "second" });
   expect(app.registry.get(connectionRefusedAtom(env))).toBe(true);
+  expect(app.registry.get(keptAtom("bots", env))).toBeNull();
   await vi.waitFor(() => expect(keptRows(device)).toHaveLength(0));
 });
 

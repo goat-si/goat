@@ -1,5 +1,5 @@
 import { forgetNewBotEnvironment } from "@goat2/client-runtime/goatBot";
-import { removedWithRelay } from "@goat2/client-runtime/connection";
+import { connectionRoutes, removedWithRelay } from "@goat2/client-runtime/connection";
 import {
   ChannelListBotsResult,
   ChannelListOpenAsksResult,
@@ -23,6 +23,10 @@ type Persistence = {
   ) => Promise<ReadonlyArray<string>>;
   readonly accountAtom: Atom.Atom<string | null>;
   readonly pairingAtom?: (id: EnvironmentId) => Atom.Atom<string | null>;
+  readonly followPairings?: (
+    registry: AtomRegistry.AtomRegistry,
+    invalidate: (id: EnvironmentId) => void,
+  ) => () => void;
   readonly observeAccount?: (accountId: string | null) => Promise<void>;
   readonly startMaintenance?: (onChange: () => void, onFailure: () => void) => () => void;
 };
@@ -69,11 +73,13 @@ function followPenAccount(
     );
     if (!switched && revoked.size === 0) return;
     for (const [id, entry] of registry.get(environmentCatalog.catalogValueAtom).entries) {
-      const target = entry.target;
       if (
-        target._tag === "Goat2PenConnectionTarget" &&
-        target.phoneKeyRef === phoneKeyRef &&
-        (switched || revoked.has(target.nodeId))
+        connectionRoutes(entry).some(
+          ({ target }) =>
+            target._tag === "Goat2PenConnectionTarget" &&
+            target.phoneKeyRef === phoneKeyRef &&
+            (switched || revoked.has(target.nodeId)),
+        )
       )
         refuseConnection(registry, id);
     }
@@ -98,6 +104,9 @@ export function installKeptSummaryPersistence(
       for (const kind of KEPT_KINDS) startOver(registry, id, kind, false);
     purgeKeptSummaries(registry);
   });
+  const stopPairings = persistence.followPairings?.(registry, (id) => {
+    if (!registry.get(connectionRefusedAtom(id))) refuseConnection(registry, id);
+  });
   const stopPen = penAccount && followPenAccount(registry, penAccount);
   const stopMaintenance = persistence.startMaintenance?.(
     () => noteSummaryChange(registry),
@@ -106,6 +115,7 @@ export function installKeptSummaryPersistence(
   return () => {
     stopAccount();
     stopPen?.();
+    stopPairings?.();
     stopMaintenance?.();
     installed.delete(registry);
   };

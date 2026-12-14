@@ -22,7 +22,7 @@ import {
 } from "../../state/foreground-resume-coordinator";
 
 import { environmentCatalog } from "../../connection/catalog";
-import { penMachineRecords } from "../../connection/penMachines";
+import { penMachineRecords, subscribePenMachineRecords } from "../../connection/penMachines";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { runtime } from "../../lib/runtime";
 import {
@@ -32,7 +32,11 @@ import {
   botSummaryPurgeKey,
   MobileDatabase,
 } from "../../persistence/mobile-database";
-import { nativeSecretStore, secureStore } from "../../persistence/namespaced-secure-store";
+import {
+  nativeSecretStore,
+  secureStore,
+  subscribeNativeSecretChange,
+} from "../../persistence/namespaced-secure-store";
 import { environmentSession } from "../../state/session";
 import { createKeptSummaryStore, type KeptKind } from "./keptSummaryStore";
 
@@ -226,6 +230,46 @@ const resolveScopes = createRuntimeCommand(connectionAtomRuntime, {
   }),
 });
 
+// Keychain writes can revoke a pairing without replacing the catalog entry. Follow
+// every authorized Pen route, including an alternate behind a preferred LAN path.
+function followPairings(
+  registry: AtomRegistry.AtomRegistry,
+  invalidate: (id: EnvironmentId) => void,
+) {
+  let release: Array<() => void> = [];
+  const stop = registry.subscribe(
+    environmentCatalog.catalogValueAtom,
+    (catalog) => {
+      for (const dispose of release) dispose();
+      release = [];
+      for (const [id, entry] of catalog.entries) {
+        for (const { target } of connectionRoutes(entry)) {
+          if (target._tag !== "Goat2PenConnectionTarget") continue;
+          release.push(subscribeNativeSecretChange(target.phoneKeyRef, () => invalidate(id)));
+          release.push(
+            subscribePenMachineRecords(secureStore, (nodeId, machine) => {
+              if (target.nodeId !== nodeId) return;
+              if (
+                !machine ||
+                machine.refusedAt !== undefined ||
+                machine.environmentId !== id ||
+                machine.phoneKeyRef !== target.phoneKeyRef ||
+                machine.noisePub !== target.noisePub
+              )
+                invalidate(id);
+            }),
+          );
+        }
+      }
+    },
+    { immediate: true },
+  );
+  return () => {
+    stop();
+    for (const dispose of release) dispose();
+  };
+}
+
 export function createMobileKeptSummaryPersistence() {
   const store = openStore();
   let accountLoad: Promise<string | null> | undefined;
@@ -272,6 +316,7 @@ export function createMobileKeptSummaryPersistence() {
     store,
     accountAtom,
     pairingAtom,
+    followPairings,
     observeAccount,
     startMaintenance(onChange: () => void, onFailure: () => void) {
       const maintain = async () => {
