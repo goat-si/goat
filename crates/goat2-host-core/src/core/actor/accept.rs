@@ -350,6 +350,7 @@ impl Actor {
             None,
             None,
             Some(retry_input_id),
+            None,
         ))
     }
 
@@ -371,6 +372,7 @@ impl Actor {
             child_report,
             approved,
             None,
+            None,
         ))
     }
 
@@ -385,6 +387,7 @@ impl Actor {
         child_report: Option<(&ChildOutcome, &str)>,
         approved: Option<&crate::bot::escalation::Pending>,
         retry_input_id: Option<InputId>,
+        resume: Option<goat2_host_ports::core::persistence::ResumeGuard>,
     ) -> Result<InputAck, Refusal> {
         if matches!(input.from, InputSource::System)
             && let Some(origin) = input
@@ -593,7 +596,9 @@ impl Actor {
             && !input.client_request_id.starts_with(CONTINUATION_PREFIX)
             && input.kind != Some(InputKind::MergeBack);
         let is_retry_admission = retry_input_id.is_some();
-        let input_id = retry_input_id.unwrap_or_else(|| InputId::new(new_id("in")));
+        let input_id = retry_input_id
+            .or_else(|| resume.as_ref().map(|r| r.input_id.clone()))
+            .unwrap_or_else(|| InputId::new(new_id("in")));
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
         let person_on_bot = card.kind == ThreadKind::Bot
             && input.from.is_human()
@@ -653,6 +658,15 @@ impl Actor {
         let mut wrote_before = false;
         // A human can resume a completed child directly from its thread. Register the new
         // round before admitting the input so restart settlement can find the child.
+        if let Some(guard) = &resume
+            && !input
+                .target_boundary
+                .as_ref()
+                .is_some_and(|b| self.can_resume(&card, guard, b))
+        {
+            return Err(persistence::stale());
+        }
+        let mut reset_child_report = false;
         if accepted.from.is_human()
             && matches!(self.phase, Phase::Idle)
             && let Some(parent) = &card.parent
@@ -671,12 +685,18 @@ impl Actor {
                 let child_fold = self.host.inner.store.fold(&self.id);
                 let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
                 if child_fold.is_some_and(|fold| fold.report.is_some()) {
-                    self.write(vec![LogEvent::ThreadChanged(Box::new(
-                        goat2_contracts::ThreadChanged {
-                            report: Some(None),
-                            ..Default::default()
-                        },
-                    ))])?;
+                    if resume.is_some() {
+                        // Keep the checked cursor exact. Clear the report together with
+                        // the input instead of advancing the child's log before admission.
+                        reset_child_report = true;
+                    } else {
+                        self.write(vec![LogEvent::ThreadChanged(Box::new(
+                            goat2_contracts::ThreadChanged {
+                                report: Some(None),
+                                ..Default::default()
+                            },
+                        ))])?;
+                    }
                 }
                 self.host
                     .append(
@@ -709,6 +729,14 @@ impl Actor {
         // write in between).
         let build = |card: &ThreadCard| {
             let mut events = pre.clone();
+            if reset_child_report {
+                events.push(LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        report: Some(None),
+                        ..Default::default()
+                    },
+                )));
+            }
             if let Some(change) = crate::thread_actions::on_input_accepted(
                 card,
                 automatic,
@@ -729,6 +757,12 @@ impl Actor {
                 .inner
                 .store
                 .append_recovery_decided(&self.id, boundary, &mut |card| {
+                    if resume
+                        .as_ref()
+                        .is_some_and(|guard| !self.can_resume(card, guard, boundary))
+                    {
+                        return Vec::new();
+                    }
                     // Store slot -> runtime mutex; runtime_update closures do not take store locks.
                     // For another thread its run can end after this snapshot and before the append.
                     let caller_live = input
@@ -747,30 +781,54 @@ impl Actor {
                         build(card)
                     }
                 })
-                .map_err(|err| {
+                .or_else(|err| {
+                    if resume.is_some() && matches!(err, crate::store::StoreError::InvalidCursor(_))
+                    {
+                        return Ok(None);
+                    }
                     tracing::error!(thread = %self.id, %err, "checked admission failed");
                     self.trip_fence();
-                    Refusal::new(
+                    Err(Refusal::new(
                         Reason::UnknownOutcome,
                         "checked input admission has an unknown outcome",
-                    )
-                })?
-                .ok_or_else(|| {
-                    if caller_ended {
-                        return Refusal::passing(
-                            Reason::NoActiveRun,
-                            "the calling run is no longer active, so nothing was written",
-                        );
-                    }
-                    if archived {
-                        return Refusal::new(Reason::NotAllowed, "merge target is archived");
-                    }
-                    self.trip_fence();
-                    Refusal::new(
-                        Reason::UnknownOutcome,
-                        "checked input admission returned no events",
-                    )
+                    ))
                 })?;
+            if resume.is_some() && appended.is_none() {
+                drop(_ordered);
+                if wrote_before && let Some(parent) = &card.parent {
+                    self.host
+                        .append(
+                            &parent.thread_id,
+                            vec![LogEvent::ChildReported(ChildReported {
+                                child_thread_id: self.id.clone(),
+                                child_run_id: None,
+                                status: ChildResultStatus::NotStarted,
+                                summary: "The paused session changed before resume.".into(),
+                                child_cursor: boundary.clone(),
+                            })],
+                        )
+                        .map_err(|_| {
+                            Refusal::new(Reason::Internal, "cannot close child registration")
+                        })?;
+                }
+                return Err(persistence::stale());
+            }
+            let appended = appended.ok_or_else(|| {
+                if caller_ended {
+                    return Refusal::passing(
+                        Reason::NoActiveRun,
+                        "the calling run is no longer active, so nothing was written",
+                    );
+                }
+                if archived {
+                    return Refusal::new(Reason::NotAllowed, "merge target is archived");
+                }
+                self.trip_fence();
+                Refusal::new(
+                    Reason::UnknownOutcome,
+                    "checked input admission returned no events",
+                )
+            })?;
             self.host.publish(&self.id, &appended);
             if appended
                 .lines

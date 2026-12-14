@@ -51,6 +51,22 @@ impl Actor {
         }
         match result {
             Ok(handle) => {
+                // A provider can return a fresh thread even when given a resume id.
+                // Reject that handle before registering it or replacing session memory.
+                if self.pending_goal_control.is_none()
+                    && let Some(card) = self.host.inner.store.card(&self.id)
+                    && !self.valid_resume_batch(
+                        &card,
+                        &self.batch_after_continuation_rule(&self.pending()),
+                        Some(&handle.engine_ref),
+                    )
+                {
+                    handle.session.shutdown().await;
+                    self.host.revoke_tokens(&self.id);
+                    self.fail_before_send(permit, "The paused session could not be restored.")
+                        .await;
+                    return;
+                }
                 // External MCP servers are registered once when the provider process starts. If a
                 // server write raced that start, never admit a process built from the older epoch.
                 if !mcp_server_snapshot_is_current(
@@ -471,6 +487,8 @@ impl Actor {
                                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
                                 let wait = self.new_wait(&run_id);
                                 self.phase = Phase::Running(ActiveRun {
+                                    persistent: false,
+                                    pause_requested: false,
                                     wait,
                                     run_id,
                                     turn_id,

@@ -291,6 +291,9 @@ struct ActiveRun {
     /// yet: nothing is steered into it, and a person's send starts the next run once it ends
     /// (v1 Orchestrator.ts:5563-5571, no steer into a run a Stop reached).
     stopping: bool,
+    /// Actual turn settings, independent of later changes to the card.
+    persistent: bool,
+    pause_requested: bool,
     /// Interrupted on its own ([Host::interrupt_thread]): its wait-mode children are not stopped
     /// when it ends, only released from their waits.
     no_cascade: bool,
@@ -877,6 +880,7 @@ mod finish;
 mod handle;
 mod handle_permits;
 mod permit;
+mod persistence;
 mod preparation;
 mod resolve;
 mod session;

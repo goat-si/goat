@@ -75,6 +75,11 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         }
+        if !self.valid_resume_batch(&card, &batch, self.session.as_ref().map(|s| &s.engine_ref)) {
+            self.fail_before_send(permit, "The paused session could not be restored.")
+                .await;
+            return;
+        }
         // A continuation the engine offered runs alone, through start_continuation; it is
         // consumed by this start whatever the engine answers.
         let continuation = match batch.as_slice() {
@@ -484,7 +489,16 @@ impl Actor {
                     } else {
                         Vec::new()
                     };
-                    let first = if !self.host.begin_start_dispatch(&self.id, &run_id) {
+                    let first = if batch.iter().any(|q| goat2_host_ports::core::persistence::is_resume(&q.input_id))
+                        && self.host.inner.store.card(&self.id).is_none_or(|live| {
+                            settings.model_selection != live.engine.model_selection
+                                || !self.valid_resume_batch(&live, &batch, self.session.as_ref().map(|s| &s.engine_ref))
+                        })
+                    {
+                        TurnStartResult::Declined {
+                            reason: "The paused session changed before dispatch.".to_owned(),
+                        }
+                    } else if !self.host.begin_start_dispatch(&self.id, &run_id) {
                         // Stop arrived before engine dispatch was armed: never send the input to
                         // the engine; finish cleanly as Interrupted (Person) with the input held
                         // queued.
@@ -674,6 +688,8 @@ impl Actor {
                     run_id,
                     turn_id,
                     permit,
+                    persistent: settings.model_selection.persistence_mode() == Some(true),
+                    pause_requested: false,
                     runtime_mode: Box::new(settings.runtime_mode.clone()),
                     engine_requests: Vec::new(),
                     signins: Vec::new(),
@@ -882,6 +898,8 @@ impl Actor {
                     run_id,
                     turn_id: String::new(),
                     permit,
+                    persistent: settings.model_selection.persistence_mode() == Some(true),
+                    pause_requested: false,
                     runtime_mode: Box::new(settings.runtime_mode.clone()),
                     engine_requests: Vec::new(),
                     signins: Vec::new(),

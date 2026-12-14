@@ -271,6 +271,19 @@ impl Actor {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.memory_forced_withdrawn);
+        if !for_goal
+            && next_batch
+                .iter()
+                .any(|q| goat2_host_ports::core::persistence::is_resume(&q.input_id))
+            && (rotate.is_some()
+                || pending_handoff_fresh
+                || memory_forced_withdrawn
+                || !self.valid_resume_batch(&card, &next_batch, card.engine_ref.as_ref()))
+        {
+            self.fail_before_send(permit, "The paused session is no longer available.")
+                .await;
+            return;
+        }
         self.memory_reset_pending = false;
         // An interrupt sent out of band for a stopped start of this session names no turn, and the
         // engine applies it to whatever it dispatches when it lands: no turn goes to this session
