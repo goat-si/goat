@@ -19,6 +19,7 @@ describe("direct WebSocket native Z1 ingress", () => {
     expect(codec?.consumeGrant(grant(tokens, "other"))).toBe(false);
     expect(() => codec?.decode(frame)).toThrow(/not negotiated/);
     expect(codec?.consumeGrant(grant(mode === "raw" ? [tokens[0]!] : tokens))).toBe(true);
+    expect(() => codec?.decode(new Uint8Array(8 * 1024 * 1024 + 9))).toThrow(/wire limit/);
     expect(codec?.decode(frame)).toBe('{"type":"pong"}');
     expect(native.decodeClientWsZstd).toHaveBeenLastCalledWith(frame, mode);
     expect(codec?.consumeGrant(grant([]))).toBe(false);
@@ -30,6 +31,7 @@ describe("direct WebSocket native Z1 ingress", () => {
     const socket = { readyState: 1, send: vi.fn() };
     const load = vi.fn(async () => native);
     expect(await offerDirectWsZstd(socket, [], "one", load)).toBeNull();
+    expect(await offerDirectWsZstd(socket, tokens, "x".repeat(129), load)).toBeNull();
     expect(load).not.toHaveBeenCalled();
     expect(await offerDirectWsZstd(socket, tokens, "one", async () => null)).toBeNull();
     expect(await offerDirectWsZstd(socket, tokens, "one", async () => ({}))).toBeNull();

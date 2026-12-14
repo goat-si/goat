@@ -32,3 +32,11 @@ The first aggregate run passed 2,333 Rust tests with 10 existing live or environ
 ignores. The Codex expiry and adoption tests each passed 50 runs under CPU load. A second run
 of the eight-crate Windows GNU all-target check passed with the wrapper change. The Expo Xcode
 template retained one leading check after two generations and the extracted shell parsed.
+
+## Mobile thread audit
+
+At `14fef4e7cf`, all eight touched crates passed the locked test run (2,335 passed, 10 existing
+ignores). The wider mobile suite flagged the four new Expo entries in the freeze guard. The
+direct adapter now bounds request ids and wire bytes before a synchronous native call. The guard
+records the execution thread and bounded work for both platforms. The focused suite including
+the freeze guard passed 145 tests with one macOS-only skip.
