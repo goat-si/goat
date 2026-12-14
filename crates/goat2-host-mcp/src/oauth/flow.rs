@@ -795,19 +795,27 @@ impl McpOAuthBroker {
                 self.attempt_pending_revocation(&mut pending).await;
             }
         }
-        // Also revoke any multi-account records belonging to `server`.
+        // P1-5: Strictly propagate index, load, pending-revocation, and removal errors for ALL
+        // multi-account records belonging to `server` so uninstall/revoke never silently succeeds
+        // while live account tokens remain stored.
         let acct_prefix = format!("{server}#account-");
-        if let Ok(keys) = self.store.indexed_servers() {
-            for key in keys {
-                if !key.starts_with(&acct_prefix) {
-                    continue;
-                }
-                if let Ok(Some(acct_rec)) = self.store.load(&key) {
-                    let pending = self.enqueue_pending_revocation(&acct_rec)?;
-                    let _ = self.store.remove(&key);
-                    if let Some(mut pending) = pending {
-                        self.attempt_pending_revocation(&mut pending).await;
-                    }
+        let keys = self.store.indexed_servers().map_err(map_store_error)?;
+        for key in keys {
+            if !key.starts_with(&acct_prefix) {
+                continue;
+            }
+            let acct_lock = self.refresh_lock(&key);
+            let _acct_flight = acct_lock.lock().await;
+            {
+                let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                pending.retain(|p| p.storage_key != key);
+                self.bump_sign_in_epoch(&key);
+            }
+            if let Some(acct_rec) = self.store.load(&key).map_err(map_store_error)? {
+                let pending = self.enqueue_pending_revocation(&acct_rec)?;
+                self.store.remove(&key).map_err(map_store_error)?;
+                if let Some(mut pending) = pending {
+                    self.attempt_pending_revocation(&mut pending).await;
                 }
             }
         }

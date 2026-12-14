@@ -303,8 +303,8 @@ impl McpOAuthBroker {
                     "Connector '{server}' is disabled or requires re-consent before sending."
                 ));
             }
+            // P1-3: Always validate named account registration even if the last account was removed.
             if let Some(req_acct) = account_id
-                && !rec.accounts.is_empty()
                 && !rec.accounts.iter().any(|a| a.id == req_acct)
             {
                 return Err(format!(
@@ -345,8 +345,9 @@ impl McpOAuthBroker {
                 ));
             }
         };
-        // P1-3: Never fall back to default token when an explicit named account was selected.
-        let allow_legacy_fallback = !dispatch.explicit_account;
+        // P1-3: Never fall back to a server-only default token whenever ANY named account is selected
+        // (whether explicit header or implicit default account).
+        let allow_legacy_fallback = account_id.is_none();
         let token = self
             .access_token_for_account(server, account_id, allow_legacy_fallback)
             .await
@@ -417,11 +418,22 @@ impl McpOAuthBroker {
         if !status.is_success() {
             return Err(format!("Upstream MCP server returned HTTP {}.", status.as_u16()));
         }
-        // P1-4: Strictly require valid JSON without JSON-RPC `error` or MCP `result.isError`.
+        // P1-4: Strictly require JSON-RPC 2.0 + matching request `id` + non-null `result` + no
+        // `error` + not `result.isError == true` (reject `{}` or mismatched-id responses!).
         let parsed: Value = serde_json::from_str(&redacted)
             .map_err(|_| "Upstream MCP server returned a non-JSON response.".to_owned())?;
+        if parsed.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err("Upstream MCP server response missing jsonrpc='2.0'.".to_owned());
+        }
+        let expected_id = parsed_body.get("id");
+        if expected_id.is_some() && parsed.get("id") != expected_id {
+            return Err("Upstream MCP server response id did not match Draft-to-Send request id.".to_owned());
+        }
         if parsed.get("error").is_some() {
             return Err("Upstream MCP server returned a JSON-RPC error for Draft-to-Send.".to_owned());
+        }
+        if parsed.get("result").is_none_or(Value::is_null) {
+            return Err("Upstream MCP server response missing non-null result for Draft-to-Send.".to_owned());
         }
         if parsed.pointer("/result/isError") == Some(&Value::Bool(true)) {
             return Err("Upstream MCP tool reported isError=true for Draft-to-Send.".to_owned());
@@ -623,8 +635,9 @@ async fn handle_gateway(
         if let Some(svc) = broker.connectors_service()
             && let Some(rec) = svc.registry.get(&server)
         {
+            // P1-3: Always validate an explicitly requested account against `rec.accounts` even if
+            // the last account was removed (`rec.accounts.is_empty()`).
             if let Some(ref req_acct) = requested_account
-                && !rec.accounts.is_empty()
                 && !rec.accounts.iter().any(|a| a.id == *req_acct)
             {
                 return refusal(
@@ -651,7 +664,7 @@ async fn handle_gateway(
                     .verify_and_sync_connector_surface(
                         &server,
                         active_account.as_deref(),
-                        !explicit_account_header,
+                        active_account.is_none(),
                     )
                     .await
                     .is_ok()
@@ -716,7 +729,7 @@ async fn handle_gateway(
                         &grant.upstream_url,
                         &server,
                         resolved_account.as_deref(),
-                        !explicit_account_header,
+                        resolved_account.is_none(),
                         did,
                     )
                     .await
@@ -857,7 +870,6 @@ async fn handle_gateway(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let explicit_account_header = requested_account.is_some();
     let active_account = requested_account.or_else(|| {
         broker.connectors_service().and_then(|svc| {
             svc.registry.get(&server).and_then(|rec| {
@@ -869,7 +881,8 @@ async fn handle_gateway(
             })
         })
     });
-    let allow_legacy_fallback = !explicit_account_header;
+    // P1-3: Never fall back to a server-only default token when a named account is active.
+    let allow_legacy_fallback = active_account.is_none();
     let is_non_oauth_managed = broker.connectors_service().is_some_and(|svc| {
         svc.registry.get(&server).is_some_and(|rec| {
             matches!(
@@ -997,13 +1010,15 @@ async fn resolve_upstream_draft_for_url(
         .ok()?;
     let checked = broker.guard.check(upstream_url, policy).await.ok()?;
     let client = broker.guard.streaming_client_for(&checked).ok()?;
+    // P1-2: Request `format: "FULL_CONTENT"` per official Gmail MCP `get_draft` contract so full
+    // recipients (`toRecipients`/`ccRecipients`/`bccRecipients`), HTML body, and attachments are returned.
     let body = json!({
         "jsonrpc": "2.0",
         "id": "goat-host-resolve-draft",
         "method": "tools/call",
         "params": {
             "name": "get_draft",
-            "arguments": { "draftId": draft_id, "id": draft_id }
+            "arguments": { "draftId": draft_id, "id": draft_id, "format": "FULL_CONTENT" }
         }
     });
     let resp = client
@@ -1045,14 +1060,31 @@ async fn resolve_upstream_draft_for_url(
     } else {
         return None;
     };
-    let looks_like_draft = ["to", "cc", "bcc", "subject", "body", "bodyText", "textBody", "text", "htmlBody", "bodyHtml", "html"]
-        .iter()
-        .any(|k| {
-            candidate
-                .get(*k)
-                .or_else(|| candidate.get("message").and_then(|m| m.get(*k)))
-                .is_some()
-        });
+    let looks_like_draft = [
+        "toRecipients",
+        "ccRecipients",
+        "bccRecipients",
+        "sender",
+        "plaintextBody",
+        "to",
+        "cc",
+        "bcc",
+        "subject",
+        "body",
+        "bodyText",
+        "textBody",
+        "text",
+        "htmlBody",
+        "bodyHtml",
+        "html",
+    ]
+    .iter()
+    .any(|k| {
+        candidate
+            .get(*k)
+            .or_else(|| candidate.get("message").and_then(|m| m.get(*k)))
+            .is_some()
+    });
     looks_like_draft.then_some(candidate)
 }
 

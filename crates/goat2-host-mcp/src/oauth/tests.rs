@@ -67,9 +67,11 @@ struct Fake {
     refresh_entered: tokio::sync::Notify,
     /// Optional live drafts served by `get_draft` (for Draft->Send host resolution & TOCTOU tests).
     drafts: Mutex<HashMap<String, Value>>,
-    /// Forces `tools/call` responses to return a JSON-RPC error or MCP `result.isError: true`.
+    /// Forces `tools/call` responses to return a JSON-RPC error, MCP `isError: true`, `{}` or wrong id.
     mcp_return_jsonrpc_error: AtomicBool,
     mcp_return_is_error: AtomicBool,
+    mcp_return_empty_object: AtomicBool,
+    mcp_return_wrong_id: AtomicBool,
 }
 
 type S = Arc<Fake>;
@@ -140,6 +142,11 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
     } else if method == "tools/call"
         && req.pointer("/params/name").and_then(Value::as_str) == Some("get_draft")
     {
+        assert_eq!(
+            req.pointer("/params/arguments/format").and_then(Value::as_str),
+            Some("FULL_CONTENT"),
+            "host get_draft resolution must request FULL_CONTENT"
+        );
         let did = req
             .pointer("/params/arguments/draftId")
             .and_then(Value::as_str)
@@ -149,6 +156,10 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
         } else {
             json!({ "jsonrpc": "2.0", "id": req["id"], "error": { "code": -32004, "message": "draft not found" } })
         }
+    } else if s.mcp_return_empty_object.load(Ordering::SeqCst) {
+        json!({})
+    } else if s.mcp_return_wrong_id.load(Ordering::SeqCst) {
+        json!({ "jsonrpc": "2.0", "id": "wrong-id-999", "result": { "ok": true } })
     } else if s.mcp_return_jsonrpc_error.load(Ordering::SeqCst) {
         json!({ "jsonrpc": "2.0", "id": req["id"], "error": { "code": -32000, "message": "upstream failure" } })
     } else if s.mcp_return_is_error.load(Ordering::SeqCst) {
@@ -1445,7 +1456,10 @@ async fn gateway_enforces_live_gmail_draft_to_send_approval_once_and_bot_scopes(
             );
         })
         .unwrap();
-    let started = e.broker.begin_login(login("gmail"), REDIRECT).await.unwrap();
+    let mut gmail_login = login("gmail");
+    gmail_login.account_id = Some("work".into());
+    gmail_login.account_label = Some("Work".into());
+    let started = e.broker.begin_login(gmail_login, REDIRECT).await.unwrap();
     let cb = browser(&started.authorization_url).await;
     e.broker.complete_login(cb).await.unwrap();
 
@@ -1998,6 +2012,37 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         "MCP isError=true must NOT be treated as sent"
     );
     e.fake.mcp_return_is_error.store(false, Ordering::SeqCst);
+    e.fake.mcp_return_empty_object.store(true, Ordering::SeqCst);
+    assert!(
+        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        "HTTP 200 empty object must NOT be treated as sent"
+    );
+    e.fake.mcp_return_empty_object.store(false, Ordering::SeqCst);
+    e.fake.mcp_return_wrong_id.store(true, Ordering::SeqCst);
+    assert!(
+        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        "HTTP 200 mismatched JSON-RPC id must NOT be treated as sent"
+    );
+    e.fake.mcp_return_wrong_id.store(false, Ordering::SeqCst);
+
+    // P1-1 proof: Two identical sends in a pure batch get TWO distinct approvalIds and TWO dispatches!
+    let r_dup_batch = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&json!([html_send_2, html_send_2]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_dup_batch.status(), reqwest::StatusCode::FORBIDDEN);
+    let dup_json: Value = r_dup_batch.json().await.unwrap();
+    let dup_approvals = dup_json["approvals"].as_array().unwrap();
+    assert_eq!(dup_approvals.len(), 2);
+    assert_ne!(
+        dup_approvals[0]["approvalId"].as_str().unwrap(),
+        dup_approvals[1]["approvalId"].as_str().unwrap(),
+        "identical sends in a batch must get distinct approvalIds and never overwrite dispatches"
+    );
 
     // P1-3 proof: execute_approved_draft_send refuses when bot policy changed after preview!
     *scope.0.lock().unwrap() = Some(BotConnectorBindings {
@@ -2029,13 +2074,18 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         &[format!("Bearer {work_tok}")]
     );
 
-    // P1-2 TOCTOU proof: Mutable draft resolved host-side ignores caller shadowing AND aborts if
-    // draft changes before dispatch!
+    // P1-2 TOCTOU proof: Mutable draft using official Gmail MCP fields (`sender`, `toRecipients`,
+    // `ccRecipients`, `bccRecipients`, `plaintextBody`, `htmlBody`) ignores caller shadowing AND
+    // aborts if draft changes before dispatch!
     e.fake.drafts.lock().unwrap().insert(
         "draft-live-1".into(),
         json!({
-            "to": ["real-recipient@example.com"],
+            "sender": "owner@example.com",
+            "toRecipients": ["real-recipient@example.com"],
+            "ccRecipients": ["cc-real@example.com"],
+            "bccRecipients": ["bcc-real@example.com"],
             "subject": "Real Draft Subject",
+            "plaintextBody": "Real plaintext body",
             "htmlBody": "<p>Real body</p>"
         }),
     );
@@ -2065,22 +2115,34 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     let d_dispatch = svc
         .take_pending_draft_dispatch(&d_app_id, ConnectorService::now_ms())
         .expect("draft dispatch stored");
-    // Preview must bind the REAL draft recipient, never the spoofed caller arg:
+    // Preview must bind REAL official Gmail draft recipients/bcc/sender, never spoofed caller args:
     let pending_preview = svc
         .approvals
         .list_pending(ConnectorService::now_ms())
         .into_iter()
         .find(|p| matches!(p, goat2_contracts::ConnectorApprovalPreview::DraftToSend { approval_id, .. } if approval_id == &d_app_id))
         .expect("pending draft preview");
-    if let goat2_contracts::ConnectorApprovalPreview::DraftToSend { to, subject, .. } = pending_preview {
+    if let goat2_contracts::ConnectorApprovalPreview::DraftToSend {
+        from_label,
+        to,
+        cc,
+        bcc,
+        subject,
+        ..
+    } = pending_preview
+    {
+        assert_eq!(from_label, "owner@example.com");
         assert_eq!(to, vec!["real-recipient@example.com".to_owned()]);
+        assert_eq!(cc, vec!["cc-real@example.com".to_owned()]);
+        assert_eq!(bcc, vec!["bcc-real@example.com".to_owned()]);
         assert_eq!(subject, "Real Draft Subject");
     }
     // Mutate the live draft on upstream BEFORE dispatch -> TOCTOU recheck MUST abort!
     e.fake.drafts.lock().unwrap().insert(
         "draft-live-1".into(),
         json!({
-            "to": ["mutated-attacker@evil.example"],
+            "sender": "owner@example.com",
+            "toRecipients": ["mutated-attacker@evil.example"],
             "subject": "Real Draft Subject",
             "htmlBody": "<p>Mutated!</p>"
         }),
@@ -2088,6 +2150,24 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
     assert!(
         e.broker.execute_approved_draft_send(&d_dispatch).await.is_err(),
         "mutated draft must fail TOCTOU recheck before send"
+    );
+
+    // P1-3 proof: Removing the LAST named account causes gateway AND approved dispatch to refuse!
+    svc.registry
+        .update_accounts("gmail", |accounts| accounts.clear())
+        .unwrap();
+    let r_removed_last = client
+        .post(&gw_full)
+        .header(header::AUTHORIZATION, format!("Bearer {gw_token}"))
+        .header("x-goat-connector-account", "work")
+        .json(&list_req)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_removed_last.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(
+        e.broker.execute_approved_draft_send(&dispatch).await.is_err(),
+        "dispatch for removed last account must fail even when accounts list is empty"
     );
 
     // P1-5 proof: Managed stdio connector (`apple-apps`) is OMITTED from resolve_session even on

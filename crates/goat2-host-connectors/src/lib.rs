@@ -469,20 +469,38 @@ impl ConnectorService {
                     "Draft '{did}' could not be resolved by the host; refusing unverified send."
                 )));
             };
-            // P1-2: Validate resolved_draft contains recognizable email/draft content (reject
-            // arbitrary empty or non-draft JSON results fail-closed).
-            let has_email_field = ["to", "cc", "bcc", "subject", "body", "bodyText", "textBody", "text", "htmlBody", "bodyHtml", "html"]
-                .iter()
-                .any(|k| {
-                    draft_obj
-                        .get(*k)
-                        .or_else(|| draft_obj.get("message").and_then(|m| m.get(*k)))
-                        .is_some_and(|v| match v {
-                            Value::String(s) => !s.trim().is_empty(),
-                            Value::Array(a) => !a.is_empty(),
-                            _ => false,
-                        })
-                });
+            // P1-2: Validate resolved_draft contains recognizable official Gmail MCP or inline
+            // email/draft fields (reject arbitrary empty or non-draft JSON results fail-closed).
+            let has_email_field = [
+                "toRecipients",
+                "ccRecipients",
+                "bccRecipients",
+                "sender",
+                "plaintextBody",
+                "to",
+                "cc",
+                "bcc",
+                "subject",
+                "body",
+                "bodyText",
+                "textBody",
+                "text",
+                "htmlBody",
+                "bodyHtml",
+                "html",
+            ]
+            .iter()
+            .any(|k| {
+                draft_obj
+                    .get(*k)
+                    .or_else(|| draft_obj.get("message").and_then(|m| m.get(*k)))
+                    .is_some_and(|v| match v {
+                        Value::String(s) => !s.trim().is_empty(),
+                        Value::Array(a) => !a.is_empty(),
+                        Value::Object(o) => !o.is_empty(),
+                        _ => false,
+                    })
+            });
             if !has_email_field {
                 return Err(DraftEmailBuildError::UnverifiableDraft(format!(
                     "Draft '{did}' returned no verifiable email fields; refusing unverified send."
@@ -506,23 +524,55 @@ impl ConnectorService {
             }
         };
 
-        let str_list = |key: &str| -> Vec<String> {
-            match lookup(key) {
-                Some(Value::Array(arr)) => arr
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-                Some(Value::String(s)) => s
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|p| !p.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-                _ => Vec::new(),
+        let extract_address = |val: &Value| -> Option<String> {
+            if let Some(s) = val.as_str() {
+                let t = s.trim();
+                return (!t.is_empty()).then(|| t.to_owned());
             }
+            if let Some(obj) = val.as_object() {
+                for field in ["email", "emailAddress", "address", "value"] {
+                    if let Some(s) = obj.get(field).and_then(Value::as_str) {
+                        let t = s.trim();
+                        if !t.is_empty() {
+                            return Some(t.to_owned());
+                        }
+                    }
+                }
+            }
+            None
+        };
+
+        let recipient_list = |keys: &[&str]| -> Vec<String> {
+            let mut out = Vec::new();
+            for key in keys {
+                match lookup(key) {
+                    Some(Value::Array(arr)) => {
+                        for item in arr {
+                            if let Some(addr) = extract_address(item) {
+                                out.push(addr);
+                            }
+                        }
+                    }
+                    Some(Value::String(s)) => {
+                        for part in s.split(',') {
+                            let t = part.trim();
+                            if !t.is_empty() {
+                                out.push(t.to_owned());
+                            }
+                        }
+                    }
+                    Some(other) => {
+                        if let Some(addr) = extract_address(other) {
+                            out.push(addr);
+                        }
+                    }
+                    None => {}
+                }
+                if !out.is_empty() {
+                    break;
+                }
+            }
+            out
         };
 
         let mut attachments: Vec<(String, String, String)> = Vec::new();
@@ -555,7 +605,8 @@ impl ConnectorService {
             }
         }
 
-        let body_text_full = lookup("body")
+        let body_text_full = lookup("plaintextBody")
+            .or_else(|| lookup("body"))
             .or_else(|| lookup("bodyText"))
             .or_else(|| lookup("textBody"))
             .or_else(|| lookup("text"))
@@ -570,18 +621,20 @@ impl ConnectorService {
             .unwrap_or_default()
             .to_owned();
 
+        let from_label = lookup("sender")
+            .or_else(|| lookup("from"))
+            .or_else(|| lookup("fromLabel"))
+            .and_then(extract_address)
+            .unwrap_or_else(|| account_id.to_owned());
+
         Ok(EffectiveEmailPayload {
             account_id: account_id.to_owned(),
             connector_id: connector_id.to_owned(),
             action: action.to_owned(),
-            from_label: lookup("from")
-                .or_else(|| lookup("fromLabel"))
-                .and_then(Value::as_str)
-                .unwrap_or(account_id)
-                .to_owned(),
-            to: str_list("to"),
-            cc: str_list("cc"),
-            bcc: str_list("bcc"),
+            from_label,
+            to: recipient_list(&["toRecipients", "to"]),
+            cc: recipient_list(&["ccRecipients", "cc"]),
+            bcc: recipient_list(&["bccRecipients", "bcc"]),
             subject: lookup("subject")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
@@ -629,8 +682,10 @@ impl ConnectorService {
         })
     }
 
-    /// Registers (or returns an existing unexpired) pending human-only `DraftToSend` approval card
-    /// bound to the complete effective email payload hash.
+    /// Registers a fresh distinct pending human-only `DraftToSend` approval card bound to the
+    /// complete effective email payload hash. Always allocates a unique `approval_id` per send
+    /// request so identical sends across a batch or across distinct threads never collide or
+    /// overwrite each other's dispatch envelope (P1-1).
     pub fn register_or_get_draft_to_send_approval(
         &self,
         payload: &EffectiveEmailPayload,
@@ -638,22 +693,6 @@ impl ConnectorService {
         now_ms: i64,
     ) -> ConnectorApprovalPreview {
         let effective_hash = payload.effective_payload_hash();
-        for existing in self.approvals.list_pending(now_ms) {
-            if let ConnectorApprovalPreview::DraftToSend {
-                ref connector_id,
-                ref account_id,
-                ref effective_payload_hash,
-                policy_version,
-                ..
-            } = existing
-                && connector_id == &payload.connector_id
-                && account_id == &payload.account_id
-                && effective_payload_hash == &effective_hash
-                && policy_version == payload.policy_version
-            {
-                return existing;
-            }
-        }
         let preview_src = if !payload.body_text_full.is_empty() {
             payload.body_text_full.as_str()
         } else {
