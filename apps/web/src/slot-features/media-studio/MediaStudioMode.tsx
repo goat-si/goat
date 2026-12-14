@@ -14,7 +14,7 @@ import { ensureMediaCapabilitiesLoaded } from "../../media-gen/capabilitiesStore
 import { AlertSmallIcon, GalleryIcon, KeyIcon, MediaImageIcon, MediaVideoIcon, StarIcon, CloseSmallIcon } from "../../media-gen/icons.tsx";
 import { MediaGallery, MediaGalleryEmpty, MediaGallerySkeleton } from "./MediaGallery.tsx";
 import { MediaLightbox } from "../../media-gen/MediaLightbox.tsx";
-import { MediaMaskPainter } from "./MediaMaskPainter.tsx";
+import { deferredOverlay } from "../../lib/deferredOverlay.tsx";
 import { MediaPromptBar } from "./MediaPromptBar.tsx";
 import { MediaProvidersPanel } from "./MediaProvidersPanel.tsx";
 import {
@@ -30,6 +30,11 @@ import { useMediaStudioController } from "./useMediaStudioController.ts";
 import { uploadMediaInputViaApi } from "../../media-gen/api.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
 import "../../media-gen/media-studio.css";
+
+const MediaMaskPainter = deferredOverlay(
+  () => import("./MediaMaskPainter.tsx").then((m) => m.MediaMaskPainter),
+  (props) => props.onCancel(),
+);
 
 const FILTER_LABEL = {
   all: "mediaGen.filter.all",

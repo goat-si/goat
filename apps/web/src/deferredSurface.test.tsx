@@ -6,6 +6,7 @@ import { act, Component, lazy, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferredSurface } from "./deferredSurface.ts";
+import { deferredOverlay } from "./lib/deferredOverlay.tsx";
 import { DeferredLoadFailedToast } from "./DeferredLoadFailed.tsx";
 import { LazyRouteBoundary, LazyRouteLoaded } from "./components/LazyRouteBoundary.tsx";
 import { SurfaceChunkLoadError, surfaceLoadError } from "./components/RootErrorBoundary.tsx";
@@ -119,7 +120,7 @@ it("dismissing the failure toast cancels the owner, and a later successful load 
   vi.spyOn(toastManager, "close").mockImplementation(() => {});
   const load = vi.fn<() => Promise<typeof Panel>>().mockRejectedValueOnce(chunkError()).mockResolvedValueOnce(Panel);
   const onCancel = vi.fn();
-  const Dialog = deferredSurface(load, { failed: ({ retry }) => <DeferredLoadFailedToast retry={retry} onCancel={onCancel} /> });
+  const Dialog = deferredOverlay(load, onCancel);
   const root = createRoot(node);
   act(() => root.render(<Dialog label="update" />));
   await flush();

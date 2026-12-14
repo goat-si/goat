@@ -526,17 +526,21 @@ describe("chat card and composer button", () => {
       expect(document.querySelector("[data-media-lightbox]")).toBeNull();
       expect(document.querySelector("[data-media-lightbox-closing]")).toBeNull();
       expect(document.activeElement?.getAttribute("data-media-tile")).toBe("ml_b");
-      await view.unmount();
 
-      const { MediaMaskPainter } = await import("../slot-features/media-studio/MediaMaskPainter.tsx");
-      const onCancel = vi.fn();
-      const maskView = await mountNode(createElement(MediaMaskPainter, { src: "data:image/png;base64,AA==", onCancel, onDone: vi.fn() }));
+      await act(async () => view.container.querySelector<HTMLButtonElement>('[data-media-action="edit"]')!.click());
+      const mask = view.container.querySelector<HTMLButtonElement>("[data-media-mask]")!;
+      expect(document.querySelector("[data-media-mask-painter]")).toBeNull();
+      mask.focus();
+      await act(async () => mask.click());
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(document.activeElement).toBe(document.querySelector("[data-media-mask-painter]"));
       expect(document.querySelector('[aria-label="Small"]')).not.toBeNull();
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
       });
-      expect(onCancel).toHaveBeenCalledTimes(1);
-      await maskView.unmount();
+      expect(document.querySelector("[data-media-mask-painter]")).toBeNull();
+      expect(document.activeElement).toBe(mask);
+      await view.unmount();
     } finally {
       delete document.documentElement.dataset.reducedMotion;
     }

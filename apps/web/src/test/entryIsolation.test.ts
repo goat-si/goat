@@ -64,6 +64,14 @@ describe("web entry chunk isolation", () => {
     expect(leaks).toEqual([]);
   });
 
+  it.each([
+    ["app/Workspace.tsx", "bot-home/SplitThreadDialog.tsx"],
+    ["slot-features/media-studio/feature.tsx", "slot-features/media-studio/MediaMaskPainter.tsx"],
+  ])("keeps optional overlays out of the static graph of %s", (entry, overlay) => {
+    const modules = staticGraph(join(src, entry));
+    expect(modules.has(join(src, overlay))).toBe(false);
+  });
+
   it("keeps voice model management out of the composer until it is requested", () => {
     const composer = staticGraph(join(src, "components/chat/ComposerVoiceButton.tsx"));
     expect(composer.has(join(src, "deferredDialog.ts"))).toBe(true);
