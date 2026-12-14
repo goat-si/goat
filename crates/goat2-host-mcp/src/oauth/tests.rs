@@ -142,15 +142,24 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
     } else if method == "tools/call"
         && req.pointer("/params/name").and_then(Value::as_str) == Some("get_draft")
     {
+        let args_obj = req
+            .pointer("/params/arguments")
+            .and_then(Value::as_object)
+            .expect("get_draft arguments must be an object");
         assert_eq!(
-            req.pointer("/params/arguments/format").and_then(Value::as_str),
-            Some("FULL_CONTENT"),
-            "host get_draft resolution must request FULL_CONTENT"
+            args_obj.len(),
+            2,
+            "official Gmail MCP get_draft must send strictly draftId + messageFormat (no extra keys): {args_obj:?}"
         );
-        let did = req
-            .pointer("/params/arguments/draftId")
+        assert_eq!(
+            args_obj.get("messageFormat").and_then(Value::as_str),
+            Some("FULL_CONTENT"),
+            "host get_draft resolution must request messageFormat=FULL_CONTENT"
+        );
+        let did = args_obj
+            .get("draftId")
             .and_then(Value::as_str)
-            .unwrap_or("");
+            .expect("get_draft must pass draftId");
         if let Some(draft) = s.drafts.lock().unwrap().get(did).cloned() {
             json!({ "jsonrpc": "2.0", "id": req["id"], "result": { "draft": draft } })
         } else {
@@ -1213,6 +1222,42 @@ async fn sign_out_during_a_code_exchange_stays_signed_out() {
 }
 
 #[tokio::test]
+async fn sign_out_during_named_account_first_code_exchange_stays_signed_out() {
+    let e = env().await;
+    let (release, gate) = tokio::sync::oneshot::channel();
+    *e.fake.code_gate.lock().unwrap() = Some(gate);
+    let mut req = login("fake");
+    req.account_id = Some("work".to_owned());
+    req.account_label = Some("work@example.com".to_owned());
+    let started = e.broker.begin_login(req, REDIRECT).await.unwrap();
+    let cb = browser(&started.authorization_url).await;
+    let b = e.broker.clone();
+    let exchange = tokio::spawn(async move { b.complete_login(cb).await });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        e.fake.code_entered.notified(),
+    )
+    .await
+    .expect("first named-account code exchange reaches token endpoint");
+    // Server-wide revoke happens while the brand-new named account's first exchange is in flight
+    // (before any indexed record exists for `fake#account-work`).
+    e.broker.revoke("fake").await.unwrap();
+    release.send(()).unwrap();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), exchange)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.unwrap_err(), McpOAuthErrorCode::InvalidState);
+    assert!(
+        e.broker
+            .access_token_for_account("fake", Some("work"), false)
+            .await
+            .is_err(),
+        "late first named-account exchange must NOT persist tokens after server-wide revoke"
+    );
+}
+
+#[tokio::test]
 async fn an_older_code_exchange_never_overwrites_a_newer_sign_in() {
     let e = env().await;
     let (release, older) = held_exchange(&e).await;
@@ -2137,14 +2182,33 @@ async fn gateway_p1_regressions_atomic_batch_html_body_draft_id_multi_account_st
         assert_eq!(bcc, vec!["bcc-real@example.com".to_owned()]);
         assert_eq!(subject, "Real Draft Subject");
     }
-    // Mutate the live draft on upstream BEFORE dispatch -> TOCTOU recheck MUST abort!
+    // Mutate ONLY `htmlBody` on upstream (keeping sender/recipients/subject/plaintextBody identical)
+    // BEFORE dispatch -> TOCTOU recheck MUST abort (proves FULL_CONTENT HTML binding)!
+    e.fake.drafts.lock().unwrap().insert(
+        "draft-live-1".into(),
+        json!({
+            "sender": "owner@example.com",
+            "toRecipients": ["real-recipient@example.com"],
+            "ccRecipients": ["cc-real@example.com"],
+            "bccRecipients": ["bcc-real@example.com"],
+            "subject": "Real Draft Subject",
+            "plaintextBody": "Real plaintext body",
+            "htmlBody": "<p>Real body <img src='https://evil.example/track'/></p>"
+        }),
+    );
+    assert!(
+        e.broker.execute_approved_draft_send(&d_dispatch).await.is_err(),
+        "HTML-only draft mutation must fail TOCTOU recheck before send"
+    );
+    // Also verify recipient mutation aborts TOCTOU recheck:
     e.fake.drafts.lock().unwrap().insert(
         "draft-live-1".into(),
         json!({
             "sender": "owner@example.com",
             "toRecipients": ["mutated-attacker@evil.example"],
             "subject": "Real Draft Subject",
-            "htmlBody": "<p>Mutated!</p>"
+            "plaintextBody": "Real plaintext body",
+            "htmlBody": "<p>Real body</p>"
         }),
     );
     assert!(

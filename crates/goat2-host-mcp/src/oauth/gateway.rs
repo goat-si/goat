@@ -425,8 +425,10 @@ impl McpOAuthBroker {
         if parsed.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return Err("Upstream MCP server response missing jsonrpc='2.0'.".to_owned());
         }
-        let expected_id = parsed_body.get("id");
-        if expected_id.is_some() && parsed.get("id") != expected_id {
+        let Some(expected_id) = parsed_body.get("id").filter(|v| !v.is_null()) else {
+            return Err("Draft-to-Send request missing non-null JSON-RPC id.".to_owned());
+        };
+        if parsed.get("id") != Some(expected_id) {
             return Err("Upstream MCP server response id did not match Draft-to-Send request id.".to_owned());
         }
         if parsed.get("error").is_some() {
@@ -1010,15 +1012,16 @@ async fn resolve_upstream_draft_for_url(
         .ok()?;
     let checked = broker.guard.check(upstream_url, policy).await.ok()?;
     let client = broker.guard.streaming_client_for(&checked).ok()?;
-    // P1-2: Request `format: "FULL_CONTENT"` per official Gmail MCP `get_draft` contract so full
-    // recipients (`toRecipients`/`ccRecipients`/`bccRecipients`), HTML body, and attachments are returned.
+    // Official Gmail MCP `get_draft` arguments: strictly `draftId` + `messageFormat: "FULL_CONTENT"`
+    // so full recipients (`toRecipients`/`ccRecipients`/`bccRecipients`), plaintext/HTML bodies, and
+    // attachments are returned without non-standard extra keys.
     let body = json!({
         "jsonrpc": "2.0",
         "id": "goat-host-resolve-draft",
         "method": "tools/call",
         "params": {
             "name": "get_draft",
-            "arguments": { "draftId": draft_id, "id": draft_id, "format": "FULL_CONTENT" }
+            "arguments": { "draftId": draft_id, "messageFormat": "FULL_CONTENT" }
         }
     });
     let resp = client

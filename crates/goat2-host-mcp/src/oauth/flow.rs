@@ -60,6 +60,9 @@ pub(crate) struct PendingLogin {
     /// The storage key's sign-in epoch this login started under; it may only store its tokens while
     /// the epoch is unchanged (no sign-out and no newer sign-in started since).
     epoch: u64,
+    /// Server-wide revocation generation captured when this login started; prevents a late first
+    /// named-account code exchange from committing after a server-wide `revoke(server)`.
+    server_revoke_gen: u64,
 }
 
 /// Returns the host-configured verified HTTPS SEP-991 CIMD metadata URL (`GOAT2_MCP_CIMD_URL`),
@@ -197,6 +200,18 @@ impl McpOAuthBroker {
         let epoch = epochs.entry(server.to_owned()).or_default();
         *epoch = epoch.wrapping_add(1);
         *epoch
+    }
+
+    fn server_revoke_gen_key(server: &str) -> String {
+        format!("\0revoke:{server}")
+    }
+
+    fn server_revoke_generation(&self, server: &str) -> u64 {
+        self.sign_in_epoch(&Self::server_revoke_gen_key(server))
+    }
+
+    fn bump_server_revoke_generation(&self, server: &str) -> u64 {
+        self.bump_sign_in_epoch(&Self::server_revoke_gen_key(server))
     }
 
     async fn register_client(
@@ -375,8 +390,10 @@ impl McpOAuthBroker {
             pending.remove(0);
         }
         // Taken under the pending lock, like the sign-out's bump, so the newest started sign-in
-        // (or a later sign-out) always wins over an older exchange still in flight.
+        // (or a later server-wide or per-account sign-out) always wins over an older exchange still
+        // in flight.
         let epoch = self.bump_sign_in_epoch(&storage_key);
+        let server_revoke_gen = self.server_revoke_generation(&req.server);
         if req.return_to_mobile_app
             && let Some(ref scheme) = req.mobile_scheme
         {
@@ -402,6 +419,7 @@ impl McpOAuthBroker {
             scopes,
             expires_at_ms,
             epoch,
+            server_revoke_gen,
         });
         drop(pending);
         self.note_change();
@@ -507,12 +525,24 @@ impl McpOAuthBroker {
             allow_loopback_endpoints: p.discovered.policy.allow_loopback,
         };
         {
-            let lock = self.refresh_lock(&p.storage_key);
-            let _flight = lock.lock().await;
-            // A sign-out happened or a newer sign-in started while this code was being exchanged:
-            // the person's latest choice wins, so these tokens are dropped.
-            if self.sign_in_epoch(&p.storage_key) != p.epoch {
+            // Acquire in deterministic order (`server` -> `storage_key`, matching `revoke`) so a
+            // concurrent server-wide `revoke(server)` and a late named-account commit serialize
+            // cleanly without deadlock.
+            let server_lock = self.refresh_lock(&p.server);
+            let _server_flight = server_lock.lock().await;
+            let acct_lock = (p.storage_key != p.server).then(|| self.refresh_lock(&p.storage_key));
+            let _acct_flight = match acct_lock.as_ref() {
+                Some(lock) => Some(lock.lock().await),
+                None => None,
+            };
+            // A sign-out (account-level or server-wide) happened or a newer sign-in started while
+            // this code was being exchanged: the person's latest choice wins, so these tokens are
+            // revoked and dropped.
+            if self.sign_in_epoch(&p.storage_key) != p.epoch
+                || self.server_revoke_generation(&p.server) != p.server_revoke_gen
+            {
                 tracing::info!(server = %p.server, "MCP OAuth sign-in superseded during the code exchange");
+                self.revoke_upstream(&record).await;
                 return Err(McpOAuthErrorCode::InvalidState);
             }
             // The server was removed or its URL changed while the person signed in (#5560): these tokens are for a
@@ -776,21 +806,17 @@ impl McpOAuthBroker {
         let lock = self.refresh_lock(server);
         let _flight = lock.lock().await;
         let _changed = NoteOnDrop(self);
-        let rec = self
-            .store
-            .load(server)
-            .map_err(|_| McpOAuthErrorCode::Store)?;
+        let rec = self.store.load(server).map_err(map_store_error)?;
         {
             let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             pending.retain(|p| p.server != server);
             self.bump_sign_in_epoch(server);
+            self.bump_server_revoke_generation(server);
         }
         self.drop_server_grants(server);
         if let Some(rec) = rec {
             let pending = self.enqueue_pending_revocation(&rec)?;
-            self.store
-                .remove(server)
-                .map_err(|_| McpOAuthErrorCode::Store)?;
+            self.store.remove(server).map_err(map_store_error)?;
             if let Some(mut pending) = pending {
                 self.attempt_pending_revocation(&mut pending).await;
             }
