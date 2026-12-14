@@ -165,13 +165,15 @@ export async function loadHostFromLocation(loc: Location = window.location): Pro
 
 // The popout does not mount Workspace. Subscribe here too, before either composer
 // can accept text or files, and keep the authenticated shell through later refreshes.
-function InitialAccount({ children }: { children: ReactNode }) {
+function InitialAccount({ children, offline }: { children: ReactNode; offline: ReactNode }) {
   const pending = useInitialAccountPending();
   const client = useClient();
-  return pending && client.storageScope?.startsWith("volatile:") ? <RouteSuspenseFallback /> : children;
+  const closed = useHostSelector((s) => s.connection === "closed" || Boolean(s.accessRefused), Object.is);
+  if (!pending || !client.storageScope?.startsWith("volatile:")) return children;
+  return closed && offline ? offline : <RouteSuspenseFallback />;
 }
 
-export function HostProvider({ value, children }: { value: HostContextValue; children: ReactNode }) {
+export function HostProvider({ value, children, offline }: { value: HostContextValue; children: ReactNode; offline?: ReactNode }) {
   const hostedSession = value.hostedSession;
   const liveHosted = useSyncExternalStore(
     hostedSession ? hostedSession.subscribe : NOOP_SUBSCRIBE,
@@ -208,7 +210,7 @@ export function HostProvider({ value, children }: { value: HostContextValue; chi
     document.addEventListener("visibilitychange", syncVisibility);
     return () => document.removeEventListener("visibilitychange", syncVisibility);
   }, [resolvedValue.client]);
-  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{local ? <InitialAccount>{children}</InitialAccount> : children}</Ctx.Provider>;
+  return <Ctx.Provider key={resolvedValue.client.rendererSession} value={resolvedValue}>{local ? <InitialAccount offline={offline}>{children}</InitialAccount> : children}</Ctx.Provider>;
 }
 
 /**
@@ -475,12 +477,31 @@ export function useThread(threadId: string | null): ThreadResult {
   return withThreadMeta(derived, view?.caughtUp ?? false, view?.hasOlder ?? false);
 }
 
-/** The raw view of a thread (log lines, streaming text) for the v1 timeline; subscribe with useThread. */
+// The timeline also projects requests directly from log lines, independently of
+// the dock. Keep replay cursors and the live fold intact in the client.
+const displayViews = new WeakMap<ThreadView, ThreadView>();
+function displayView(view: ThreadView | undefined, open: boolean) {
+  if (!view || (open && view.caughtUp && !view.subscriptionError)) return view;
+  const saved = displayViews.get(view);
+  if (saved) return saved;
+  const lines = view.lines.filter((line) => line.type !== "request.opened" && line.type !== "request.resolved" &&
+    !(line.type === "item.completed" && (line.item.type === "user_input_request" || line.item.type === "approval_request")))
+    .map((line) => line.type === "checkpoint" ? { ...line, fold: { ...line.fold, openRequests: [] } } : line);
+  const checkpointFold = view.checkpointFold;
+  const safe = { ...view, lines, ...(checkpointFold ? { checkpointFold: { ...checkpointFold, openRequests: [] } } : {}) };
+  displayViews.set(view, safe);
+  return safe;
+}
+
+/** Display view of the thread. Only a live caught-up subscription can show its requests. */
 export function useThreadView(threadId: string | null): ThreadView | undefined {
   // Slice-scoped subscription: streaming deltas on other threads or card updates never wake this hook.
   const { client } = useHostContext();
   return useSyncExternalStore(
     threadSubscriberFor(client, threadId),
-    () => (threadId ? client.getSnapshot().state.threads[threadId] : undefined),
+    () => {
+      const snapshot = client.getSnapshot();
+      return threadId ? displayView(snapshot.state.threads[threadId], snapshot.connection === "open") : undefined;
+    },
   );
 }

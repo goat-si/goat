@@ -94,7 +94,7 @@ let accountEpoch = 0;
 let accountSwitch: { readonly deviceCode: string; readonly fromAccountId: string } | null = null;
 let loginAbort: AbortController | null = null;
 let completeInFlight = false;
-let statusRefreshInFlight = false;
+let statusRefreshInFlight: string | null = null;
 let statusRead = 0;
 let testConfigOverride: FleetHostHttpConfig | null | undefined;
 let testFetchOverride: FetchLike | undefined;
@@ -193,7 +193,7 @@ function stopLoginTimers(): void {
     removeFocusListeners = null;
   }
   completeInFlight = false;
-  statusRefreshInFlight = false;
+  statusRefreshInFlight = null;
 }
 
 function activeConfig(): FleetHostHttpConfig | null {
@@ -284,11 +284,11 @@ export async function refreshCloudAccountStatus(opts?: {
   if (state.fakeMode !== null) return state.data;
   const config = activeConfig();
   if (!config) return null;
-  if (opts?.silent && !opts.immediate && statusRefreshInFlight) return state.data;
-  const read = ++statusRead;
   const key = configKey(config);
+  if (opts?.silent && !opts.immediate && statusRefreshInFlight === key) return state.data;
+  const read = ++statusRead;
   hydratedForKey = key;
-  statusRefreshInFlight = true;
+  statusRefreshInFlight = key;
   clearPenRetryTimer();
   const epoch = accountEpoch;
   const prevAuth = state.data?.authenticated ?? null;
@@ -407,7 +407,7 @@ export async function refreshCloudAccountStatus(opts?: {
     return null;
   } finally {
     if (read === statusRead) {
-      statusRefreshInFlight = false;
+      statusRefreshInFlight = null;
       if (settledForKey !== key && penRetryTimer === null) {
         settledForKey = key;
         for (const listener of listeners) listener();
@@ -937,7 +937,7 @@ export function useCloudAccountStore<T>(first: ((snapshot: CloudAccountStoreSnap
 export function useInitialAccountPending(): boolean {
   return useCloudAccountStore(() => {
     const config = activeConfig();
-    return config !== null && settledForKey !== configKey(config);
+    return config === null ? settledForKey === null : settledForKey !== configKey(config);
   });
 }
 
