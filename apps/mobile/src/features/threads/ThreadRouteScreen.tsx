@@ -18,7 +18,7 @@ import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTu
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@goat2/client-runtime/worktree-setup";
 import { StackActions, useNavigation, useRoute } from "@react-navigation/native";
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useDeferredValue, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { remotePanelCapability, subscribeRemotePanelCapability } from "@goat2/client/remote-capabilities";
 import * as Option from "effect/Option";
 import {
@@ -423,7 +423,10 @@ function ThreadRouteContent(
   );
   const selectedThreadDetailMeta = props.selectedThreadDetailMeta;
   const selectedThreadDetail = useSelectedThreadProjection()?.projection ?? null;
-  const auxiliaryQueriesEnabled = shouldLoadThreadAuxiliaryQueries({
+  // A resolved creation can still have the local id in route.params. Publish
+  // the resolved binding immediately so the draft editor survives the handoff.
+  const auxiliaryReady = useDeferredValue(true, false);
+  const auxiliaryQueriesEnabled = auxiliaryReady && shouldLoadThreadAuxiliaryQueries({
     hasDetail: selectedThreadDetailMeta.hasDetail,
     hasPendingCreation: selectedThreadCreation !== null,
   });

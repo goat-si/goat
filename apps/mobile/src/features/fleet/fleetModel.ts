@@ -490,6 +490,8 @@ export function buildFleetMachineSummaries(
 }
 
 export interface FleetUiState {
+  /** Session-only. A hidden page may have missed a switch away and back. */
+  readonly selectionRevision: number;
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly pinnedIds: ReadonlyArray<EnvironmentId>;
   readonly recentIds: ReadonlyArray<EnvironmentId>;
@@ -503,6 +505,7 @@ interface PersistedFleetUiState {
 }
 
 const INITIAL_FLEET_UI_STATE: FleetUiState = {
+  selectionRevision: 0,
   selectedEnvironmentId: null,
   pinnedIds: [],
   recentIds: [],
@@ -597,18 +600,24 @@ function syncFleetUiToSteadyShells(state: FleetUiState): void {
 }
 
 function emitFleetUiState(
-  next: FleetUiState,
+  next: Omit<FleetUiState, "selectionRevision">,
   options?: { readonly persist?: boolean; readonly syncSteadyShells?: boolean },
 ) {
-  currentFleetUiState = next;
+  const { selectedEnvironmentId, selectionRevision } = currentFleetUiState;
+  currentFleetUiState = {
+    ...next,
+    selectionRevision: selectedEnvironmentId === next.selectedEnvironmentId
+      ? selectionRevision
+      : selectionRevision + 1,
+  };
   selectMobileFleetMachine(
     next.selectedEnvironmentId === null ? null : parseRemoteMachineKey(next.selectedEnvironmentId),
   );
   if (options?.persist) {
-    persistFleetUiState(next);
+    persistFleetUiState(currentFleetUiState);
   }
   if (options?.syncSteadyShells) {
-    syncFleetUiToSteadyShells(next);
+    syncFleetUiToSteadyShells(currentFleetUiState);
   }
   for (const listener of listeners) {
     listener();
@@ -624,17 +633,17 @@ export function hydrateFleetUiStateFromStore(
 ): FleetUiState {
   const persisted = readPersistedFleetUiState(kv);
   if (persisted !== null) {
-    const next: FleetUiState = {
+    const next = {
       selectedEnvironmentId: persisted.selectedEnvironmentId,
       pinnedIds: persisted.pinnedIds,
       recentIds: persisted.recentIds,
       switcherOpen: false,
     };
     emitFleetUiState(next, { persist: false, syncSteadyShells: true });
-    return next;
+    return currentFleetUiState;
   }
 
-  const next: FleetUiState = {
+  const next = {
     selectedEnvironmentId: appAtomRegistry.get(focusedMachineIdAtom),
     pinnedIds: sanitizeEnvironmentIdList(
       appAtomRegistry.get(pinnedMachineIdsAtom),
@@ -647,7 +656,7 @@ export function hydrateFleetUiStateFromStore(
     switcherOpen: false,
   };
   emitFleetUiState(next, { persist: false, syncSteadyShells: false });
-  return next;
+  return currentFleetUiState;
 }
 
 // Keep fleetModel synchronized when steadyShells atoms are updated externally (e.g. recordMachineFocus).

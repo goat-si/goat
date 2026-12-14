@@ -1,3 +1,4 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
 import { goatBotName } from "@goat2/client-runtime/goatBot";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
@@ -6,7 +7,7 @@ import { isThreadWorking } from "@goat2/client-runtime/state/thread-inbox";
 import type { BotProfile, EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { RegistryContext } from "@effect/atom-react";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
-import { use, useContext, useLayoutEffect, useRef, useState } from "react";
+import { use, useDeferredValue, useContext, useLayoutEffect, useRef, useState } from "react";
 import { Alert, AppState, Platform, ScrollView, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -427,6 +428,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
     gt("Paired machine");
 
   const selectedEnvId = fleetUi.selectedEnvironmentId;
+  const switchingMachine = useDeferredValue(selectedEnvId) !== selectedEnvId;
   const homeRef = botRef && botRef.environmentId === roster.environmentId && roster.readable !== false
     ? scopeThreadRef(botRef.environmentId, botRef.threadId)
     : null;
@@ -620,6 +622,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
         }
       />
 
+      {switchingMachine ? <TransitionRows /> : (
       <ScrollView
         className="flex-1"
         contentContainerStyle={{ paddingBottom: bottomClearance }}
@@ -800,6 +803,7 @@ export function BotsTabScreen(props: { readonly onOpenAccountMenu: () => void })
           </View>
         ) : null}
       </ScrollView>
+      )}
 
       <FleetSwitcherSheet
         open={fleetSheetOpen}

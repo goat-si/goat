@@ -1,6 +1,7 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
 import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@goat2/contracts";
-import { use, useEffect, useState } from "react";
+import { use, useDeferredValue, useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -141,7 +142,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
     }
   });
   const [override, setOverride] = useState<{
-    shared: EnvironmentId | null;
+    revision: number;
     id: EnvironmentId;
   } | null>(null);
 
@@ -150,8 +151,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const fleetMachines = useFleetMachines();
   const sharedId = fleetUi.selectedEnvironmentId;
   // A new shared selection takes precedence over an earlier Library-only choice.
-  // oxlint-disable-next-line goat/react-effect-budget -- Clear an override when its shared-filter context changes.
-  useEffect(() => setOverride(null), [sharedId]);
+  const localChoice = override?.revision === fleetUi.selectionRevision ? override : null;
   const latestActivity = new Map<string, number>();
   for (const machine of hotShell?.machines ?? []) {
     latestActivity.set(machine.id, machine.lastActivityMs);
@@ -173,7 +173,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
       a.label.localeCompare(b.label) ||
       String(a.environmentId).localeCompare(String(b.environmentId)),
   );
-  const candidate = override?.shared === sharedId ? override.id : sharedId;
+  const candidate = localChoice?.id ?? sharedId;
   // A remote machine is reached through the paired host; the phone cannot browse its files or memory,
   // so Library names it and says so instead of showing another machine's data.
   const remoteMachine =
@@ -189,10 +189,13 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         .find((env) => env !== undefined) ??
       null);
   const effectiveEnvId = remoteMachine?.environmentId ?? activeEnvironment?.environmentId ?? null;
+  const settledSegment = useDeferredValue(segment);
+  const settledMachine = useDeferredValue(effectiveEnvId);
+  const switching = settledSegment !== segment || settledMachine !== effectiveEnvId;
   const chosenMachineLabel = remoteMachine?.label ?? activeEnvironment?.environmentLabel ?? null;
 
   const chooseMachine = (id: EnvironmentId) => {
-    setOverride({ shared: sharedId, id });
+    setOverride({ revision: fleetUi.selectionRevision, id });
     recordRecentFleetMachine(id);
     // Only a browsable machine counts as Library's last-used one; a remote pick must not erase it.
     if (parseRemoteMachineKey(id) !== null) return;
@@ -219,7 +222,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const supportsBotLibrary = activeCapabilities?.goatBotLibrary === true;
   const supportsBotNotes = activeCapabilities?.goatBotNotes === true;
 
-  const environmentProjects = activeEnvironment
+  const environmentProjects = activeEnvironment && segment === "files" && !switching
     ? projects.filter((project) => project.environmentId === activeEnvironment.environmentId)
     : [];
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -459,7 +462,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         contentContainerStyle={{ paddingBottom: bottomClearance }}
         showsVerticalScrollIndicator={false}
       >
-        {demoEnabled ? (
+        {switching ? <TransitionRows /> : demoEnabled ? (
           <View className="px-4">
             {(segment === "memory" ? MEMORY_TAXONOMY_ROWS : DEMO_FILES_ROWS).map((row) => (
               <Pressable

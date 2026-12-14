@@ -11,11 +11,9 @@ const mocks = vi.hoisted(() => ({
   dock: null as null | { onNewTask: () => void; onNewTerminal?: () => void; composer?: string },
 }));
 
-vi.mock("./ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
 vi.mock("../terminal/NewTerminalSheet", () => ({
   NewTerminalSheet: () => <div data-testid="new-terminal-sheet" />,
 }));
-vi.mock("./ThreadsTabFilterChips", () => ({ ThreadsTabFilterChips: () => null }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", Version: "18.0", select: (s: Record<string, unknown>) => s.ios },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -75,8 +73,16 @@ vi.mock("../showcase/mobilePreviewDemo", () => ({
   setMobilePreviewDemoState: () => {},
   useMobilePreviewDemoState: () => ({ enabled: false, accountName: "G" }),
 }));
-vi.mock("../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
+vi.mock("../home/HomeRouteScreen", () => ({
+  HomeRouteScreen: ({ onNewTerminal }: { onNewTerminal?: () => void }) => (
+    <div data-testid={onNewTerminal ? "phone-home" : "native-home"} />
+  ),
+}));
 vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
+vi.mock("./WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: ({ title }: { title: ReactNode }) => title,
+  WorkspaceTabHeaderTitle: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("./WorkspaceMuseDock", () => ({
   WorkspaceMuseDock: (props: { onNewTask: () => void; onNewTerminal?: () => void; composer?: string }) => {
     mocks.dock = props;
@@ -123,7 +129,7 @@ async function renderRoot() {
   mocks.dock = null;
   const container = document.createElement("div");
   const root = createRoot(container);
-  await act(async () => root.render(<WorkspaceRootScreen />));
+  await act(async () => root.render(<WorkspaceRootScreen route={{ params: { tab: "threads" } }} />));
   return { container, unmount: () => act(() => root.unmount()) };
 }
 
@@ -147,13 +153,24 @@ describe("iPhone Threads Compose", () => {
   });
 
   it("keeps the Terminals filter's + on the terminal launcher", async () => {
+    const frames: FrameRequestCallback[] = [];
+    using _frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
     setThreadsTabFilter("terminals");
     const view = await renderRoot();
     try {
-    expect(mocks.dock?.composer).toBe("terminal");
-    await act(async () => mocks.dock!.onNewTerminal!());
-    expect(view.container.querySelector('[data-testid="new-terminal-sheet"]')).not.toBeNull();
-    expect(mocks.startNewTask).not.toHaveBeenCalled();
+      expect(view.container.querySelector('[data-testid="phone-home"]')).toBeNull();
+      act(() => frames.splice(0).forEach((cb) => cb(0)));
+      act(() => frames.splice(0).forEach((cb) => cb(16)));
+      const home = view.container.querySelector('[data-testid="phone-home"]');
+      expect(home).not.toBeNull();
+      expect(mocks.dock?.composer).toBe("terminal");
+      await act(async () => setThreadsTabFilter("all"));
+      expect(view.container.querySelector('[data-testid="phone-home"]')).toBe(home);
+      expect(mocks.dock?.composer).toBe("thread");
+      await act(async () => setThreadsTabFilter("terminals"));
+      await act(async () => mocks.dock!.onNewTerminal!());
+      expect(view.container.querySelector('[data-testid="new-terminal-sheet"]')).not.toBeNull();
+      expect(mocks.startNewTask).not.toHaveBeenCalled();
     } finally {
       view.unmount();
     }

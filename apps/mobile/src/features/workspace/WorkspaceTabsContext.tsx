@@ -35,14 +35,17 @@ export function WorkspaceTabsProvider(props: {
   const selected = resolveSelectedNavigationTab(order, hidden, state.selectedTab);
   if (selected && selected !== state.selectedTab) dispatch({ type: "select", tab: selected });
   const activeTab = useRef(state.selectedTab);
-  const markedTab = useRef(state.selectedTab);
+  const markedRevision = useRef(state.selectionRevision);
   useLayoutEffect(() => {
     activeTab.current = state.selectedTab;
-    // Only a change of tab closes a NAV-01 mark (never this provider mounting).
-    if (markedTab.current === state.selectedTab) return;
-    markedTab.current = state.selectedTab;
-    if (isPerfTracingEnabled()) afterNextPaint(() => markNavPainted("NAV-01"));
-  }, [state.selectedTab]);
+    const revision = state.selectionRevision;
+    if (markedRevision.current === revision) return;
+    markedRevision.current = revision;
+    if (!isPerfTracingEnabled()) return;
+    afterNextPaint(() => {
+      if (markedRevision.current === revision) markNavPainted("NAV-01");
+    });
+  }, [state.selectedTab, state.selectionRevision]);
   const isTabActive = useCallback((tab: WorkspaceSearchTab) => activeTab.current === tab, []);
   const scrollOffsets = useRef<Record<WorkspaceSearchTab, number>>({
     bots: 0,

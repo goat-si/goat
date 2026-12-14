@@ -1,3 +1,5 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
+import { useWorkspaceTabs } from "./workspace-tabs-context";
 import { threadMachineKey } from "../fleet/threadMachine";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@goat2/client-runtime/environment";
@@ -13,7 +15,7 @@ import type {
 } from "@goat2/contracts";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { use, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -293,6 +295,10 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
   const gt = useSafeGT();
   const focused = useIsFocused();
   const tabActivity = use(NativeWorkspaceTabActivityContext);
+  // Retain presentation choices only. Decision sessions and pending approval
+  // cleanup still belong to the focused child.
+  const [viewMode, setViewMode] = useState<InboxViewMode>("grouped");
+  const [kindFilter, setKindFilter] = useState<InboxKindFilter>("all");
   const inboxVisible = focused && (tabActivity?.active ?? true);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
@@ -353,6 +359,10 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
 
       {inboxVisible ? (
         <FocusedInboxContent
+          viewMode={viewMode}
+          setViewMode={setViewMode}
+          kindFilter={kindFilter}
+          setKindFilter={setKindFilter}
           session={session}
           isFocused={() => navigation.isFocused() && (tabActivity?.isActive() ?? true)}
           summaryCount={summary.count}
@@ -365,6 +375,10 @@ export function InboxTabScreen(props: { readonly onOpenAccountMenu: () => void }
 }
 
 function FocusedInboxContent(props: {
+  readonly viewMode: InboxViewMode;
+  readonly setViewMode: (mode: InboxViewMode) => void;
+  readonly kindFilter: InboxKindFilter;
+  readonly setKindFilter: (filter: InboxKindFilter) => void;
   readonly session: ReturnType<typeof useDecisionInboxSessionState>;
   readonly isFocused: () => boolean;
   readonly summaryCount: number;
@@ -378,8 +392,9 @@ function FocusedInboxContent(props: {
   const workspace = useWorkspaceState();
   const { savedConnectionsById } = useSavedRemoteConnections();
 
-  const [viewMode, setViewMode] = useState<InboxViewMode>("grouped");
-  const [kindFilter, setKindFilter] = useState<InboxKindFilter>("all");
+  const { viewMode, setViewMode, kindFilter, setKindFilter } = props;
+  const tabs = useWorkspaceTabs();
+  const [contentOffset] = useState(() => ({ x: 0, y: tabs?.getScrollOffset("inbox") ?? 0 }));
   const machineFilterId = fleetUi.selectedEnvironmentId;
   const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
   const [unreachableExpanded, setUnreachableExpanded] = useState(false);
@@ -606,7 +621,11 @@ function FocusedInboxContent(props: {
     offlineEnvironmentIds,
   });
 
-  const filteredQueue = queue.filter((item) => {
+  const settledMachine = useDeferredValue(machineFilterId);
+  const settledKind = useDeferredValue(kindFilter);
+  const settledMode = useDeferredValue(viewMode);
+  const switching = settledMachine !== machineFilterId || settledKind !== kindFilter || settledMode !== viewMode;
+  const filteredQueue = switching ? [] : queue.filter((item) => {
     if (
       machineFilterId !== null &&
       threadMachineKey({ environmentId: item.ref.environmentId, id: item.ref.threadId }) !==
@@ -777,6 +796,8 @@ function FocusedInboxContent(props: {
       ) : (
         <ScrollView
           className="flex-1"
+          contentOffset={contentOffset}
+          onScroll={(event) => tabs?.recordScrollOffset("inbox", Math.max(0, event.nativeEvent.contentOffset.y))}
           contentContainerStyle={{
             paddingHorizontal: 16,
             paddingTop: 6,
@@ -902,7 +923,7 @@ function FocusedInboxContent(props: {
             </ScrollView>
           ) : null}
 
-          {props.demo.enabled ? (
+          {switching ? <TransitionRows /> : props.demo.enabled ? (
             props.demo.inbox.map((item) => (
               <DemoInboxCard key={item.id} item={item} onAction={dismissMobileDemoInboxItem} />
             ))

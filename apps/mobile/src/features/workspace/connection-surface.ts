@@ -8,6 +8,7 @@ import {
 import type { WorkspaceTab } from "./workspace-tabs-state";
 
 let homeInboxTabActive = false;
+let currentPublisher: symbol | null = null;
 
 /** Whether the Home workspace currently displays the Inbox tab (not covered by Settings). */
 export function isHomeInboxTabActive(): boolean {
@@ -59,9 +60,14 @@ export function reportConnectionRoute(state: unknown): void {
 export function useConnectionSurfaceTab(tab: WorkspaceTab, settingsOpen: boolean): void {
   // oxlint-disable-next-line goat/react-effect-budget -- reports the visible tab to the connection controller, an external system outside React
   useEffect(() => {
+    const publisher = Symbol();
+    currentPublisher = publisher;
     homeInboxTabActive = tab === "inbox" && !settingsOpen;
     setMobileConnectionTab(tab, settingsOpen);
     return () => {
+      // A split controller can stay presented for one frame after its successor publishes.
+      if (currentPublisher !== publisher) return;
+      currentPublisher = null;
       homeInboxTabActive = false;
     };
   }, [tab, settingsOpen]);

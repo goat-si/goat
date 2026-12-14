@@ -1,4 +1,5 @@
 import "./goatBotNativeModules.testkit";
+import "./mobileBotWorkSafeArea.testkit";
 import type { GoatBotTaskCard } from "@goat2/client-runtime/goatBot";
 import { useState } from "react";
 import React, { act, type ReactNode } from "react";
@@ -15,9 +16,6 @@ import { AsyncResult } from "effect/reactivity";
 const nativePlatform = vi.hoisted(() => ({ OS: "ios" as "ios" | "android" }));
 vi.mock("../../state/session", () => ({ useEnvironmentScope: () => true }));
 
-vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }),
-}));
 vi.mock("react-native", () => ({
   Platform: nativePlatform,
   AccessibilityInfo: { announceForAccessibility: () => {} },

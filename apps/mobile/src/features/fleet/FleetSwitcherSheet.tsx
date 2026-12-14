@@ -1,6 +1,7 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
 import type { EnvironmentId } from "@goat2/contracts";
 import { LegendList } from "@legendapp/list/react-native";
-import { useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -93,8 +94,13 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FleetHealthFilter>("all");
 
+  const opened = useDeferredValue(props.open, false);
+  const deferredFilter = useDeferredValue(filter);
+  const deferredQuery = useDeferredValue(query);
+  if (!props.open) return null;
+
   const counts = computeFleetCounts(props.machines);
-  const listItems = buildFleetSwitcherListItems(props.machines, {
+  const listItems = !opened || deferredQuery !== query || deferredFilter !== filter ? null : buildFleetSwitcherListItems(props.machines, {
     query,
     filter,
     pinnedIds: props.pinnedIds,
@@ -102,8 +108,6 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
     includeAllOption: props.allowAllOption,
     preserveOrder: props.preserveOrder,
   });
-
-  if (!props.open) return null;
 
   const filterChips: ReadonlyArray<{
     readonly id: FleetHealthFilter;
@@ -465,7 +469,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
           </ScrollView>
 
           {/* Virtualized 30-machine list */}
-          {listItems.length > 0 ? (
+          {listItems === null ? <TransitionRows /> : listItems.length > 0 ? (
             <LegendList
               data={listItems}
               keyExtractor={(item) => item.id}

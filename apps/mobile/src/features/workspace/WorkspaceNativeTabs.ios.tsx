@@ -57,6 +57,7 @@ const TabRenderSlot = memo(function TabRenderSlot(props: {
 function RetainedWorkspaceTab(props: {
   readonly destination: TabDestination;
   readonly active: boolean;
+  readonly presented: boolean;
   readonly immediate: boolean;
   readonly prewarm: boolean;
   readonly ready: boolean;
@@ -93,7 +94,7 @@ function RetainedWorkspaceTab(props: {
       setRetained((current) => {
         if (
           current !== null &&
-          (!current.prewarming || (current.source === workspace && current.children === children))
+          (immediate || !current.prewarming || (current.source === workspace && current.children === children))
         ) {
           return current;
         }
@@ -112,7 +113,7 @@ function RetainedWorkspaceTab(props: {
         };
       });
     }
-  }, [active, prewarm, workspace, children, destination]);
+  }, [active, prewarm, workspace, children, destination, immediate]);
   const content = active
     ? { source: workspace, workspace, children, prewarming: false }
     : retained;
@@ -125,10 +126,11 @@ function RetainedWorkspaceTab(props: {
   const activity = useMemo(
     () => ({
       active,
+      presented: props.presented,
       prewarming: content?.prewarming === true,
       isActive,
     }),
-    [active, content?.prewarming, isActive],
+    [active, props.presented, content?.prewarming, isActive],
   );
   const [optionsByRoute, setOptionsByRoute] = useState<ReadonlyMap<string, object>>(new Map());
   // Stable, so writers and the cleanups that depend on them don't re-run on every write.
@@ -231,6 +233,25 @@ export function WorkspaceNativeTabs(props: {
   }
   const visibleScreenKey = visibleController?.slot ?? selectedScreenKey;
   const request = { selectedScreenKey: visibleScreenKey, baseProvenance: provenance };
+  // Compact slots bypass readySlots. Remember visits as well as idle mounts so a
+  // tap overtaking the queue never schedules a second mount of the same controller.
+  const [warmed, setWarmed] = useState<readonly string[]>([]);
+  const selectedIdentity = selectedController?.identity;
+  if (compactTabs && selectedIdentity && !warmed.includes(selectedIdentity)) {
+    setWarmed([...warmed, selectedIdentity]);
+  }
+  const next = compactTabs && !props.hidden && !workspace.settingsOpen
+    ? slots.find(({ slot, identity }) =>
+        slot !== "settings" && slot !== selectedScreenKey && !warmed.includes(identity))?.identity
+    : undefined;
+  // oxlint-disable-next-line goat/react-effect-budget -- schedule only one passive phone shell per idle turn
+  useEffect(() => {
+    if (!next) return;
+    const idle = requestIdleCallback(() => {
+      setWarmed((current) => current.includes(next) ? current : [...current, next]);
+    });
+    return () => cancelIdleCallback(idle);
+  }, [next, selectedIdentity]);
   const [prewarm, setPrewarm] = useState(false);
   const canPrewarm = layout.usesSplitView && readySlots.size > 0;
   // oxlint-disable-next-line goat/react-effect-budget -- prewarms hidden column pages after the visible tab settles
@@ -297,8 +318,11 @@ export function WorkspaceNativeTabs(props: {
                 destination={destination}
                 identity={identity}
                 active={slot === selectedScreenKey}
+                presented={slot === visibleScreenKey}
                 immediate={compactTabs}
-                prewarm={prewarm && layout.usesSplitView && destination !== "library" && destination !== "inbox"}
+                prewarm={compactTabs
+                  ? !settings && warmed.includes(identity)
+                  : prewarm && layout.usesSplitView && destination !== "library" && destination !== "inbox"}
                 ready={compactTabs || ready}
                 setReady={setReady}
               >

@@ -11,8 +11,6 @@ const mocks = vi.hoisted(() => ({
   selectedTab: "threads" as "bots" | "threads" | "inbox" | "library",
 }));
 
-// MUX-4 children render nothing here.
-vi.mock("../workspace/ThreadsTerminalsView", () => ({ ThreadsTerminalsView: () => null }));
 vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null }));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios", Version: "18.0" },
@@ -129,6 +127,10 @@ vi.mock("../workspace/LibraryTabScreen", () => ({
 vi.mock("../workspace/ThreadsTabDemoView", () => ({
   ThreadsTabDemoView: () => <div data-testid="threads-tab-demo-view">Demo Threads</div>,
 }));
+vi.mock("../workspace/WorkspaceTabHeader", () => ({
+  WorkspaceTabHeader: ({ title }: { title: ReactNode }) => title,
+  WorkspaceTabHeaderTitle: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("../workspace/ThreadsTabHeader", () => ({
   ThreadsTabHeader: () => <div data-testid="threads-tab-header" />,
 }));
@@ -199,9 +201,14 @@ describe("ThreadsTabLive", () => {
 
     const host = document.createElement("div");
     const root = createRoot(host);
-    act(() => {
-      root.render(<WorkspaceRootScreen />);
-    });
+    const frames: FrameRequestCallback[] = [];
+    using _frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+    act(() => root.render(<WorkspaceRootScreen />));
+    expect(host.querySelector('[data-testid="threads-tab-header"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="transition-rows"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="home-route-screen"]')).toBeNull();
+    act(() => frames.splice(0).forEach((cb) => cb(0)));
+    act(() => frames.splice(0).forEach((cb) => cb(16)));
 
     expect(host.querySelector('[data-testid="home-route-screen"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="threads-tab-demo-view"]')).toBeNull();

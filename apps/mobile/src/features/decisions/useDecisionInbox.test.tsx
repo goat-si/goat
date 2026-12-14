@@ -1115,6 +1115,8 @@ vi.mock("../home/thread-swipe-actions", () => ({
 }));
 vi.mock("../home/FabScrollContext", () => ({ useFabScroll: () => () => {} }));
 vi.mock("../workspace/WorkspaceTabsContext", () => ({ useWorkspaceTabs: () => null }));
+// Standalone Home has no phone launcher or native terminal subscriptions.
+vi.mock("../workspace/ThreadsTerminalsView", () => ({}));
 vi.mock("../home/ThreadListFilters", () => ({ ThreadListFilters: () => null }));
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ themeVariables: { "--color-drawer": "white" } }),

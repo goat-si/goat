@@ -2,7 +2,7 @@
 import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@goat2/contracts";
 import type { EnvironmentThreadShell } from "@goat2/client-runtime/state/shell";
 import * as Option from "effect/Option";
-import { act, createElement, useEffect, type ReactNode } from "react";
+import { Profiler, act, createElement, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { submittedThreadParams } from "./thread-route-state";
@@ -700,7 +700,9 @@ describe("ThreadRouteScreen resolved creation threadId handoff", () => {
     const owner = {};
     setRemotePanelCapability(ENV_ID, owner, true);
     initSubmittedDraftStack();
-    const root = createRoot(document.createElement("div"));
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const commits: Array<string | null> = [];
     mocks.cwd = "/repo";
     mocks.inspectorSupported = true;
     mocks.gitActionsEnabled = [];
@@ -713,8 +715,18 @@ describe("ThreadRouteScreen resolved creation threadId handoff", () => {
     try {
       await act(async () => {
         const route = currentThreadRoute();
-        root.render(createElement(ThreadRouteScreen, { key: route.key, route: route as unknown as ThreadRouteScreenProps["route"] }));
+        root.render(
+          <Profiler id="creation" onRender={() => {
+            commits.push(container.querySelector('[data-testid="thread-screen-binding"]')?.getAttribute("data-thread-id") ?? null);
+          }}>
+            <ThreadRouteScreen key={route.key} route={route as unknown as ThreadRouteScreenProps["route"]} />
+          </Profiler>,
+        );
       });
+      // A host id is already known. Never replace the live keyboard host with
+      // a queueing shell bound to the submitted draft's old local id.
+      expect(commits[0]).toBe(remote.id);
+      expect(mocks.gitActionsEnabled[0]).toBe(false);
       expect(mocks.gitActionsEnabled).toContain(true);
       expect(mocks.gitStateEnabled).toContain(true);
       expect(mocks.header?.gitControls.canOpenFiles).toBe(true);

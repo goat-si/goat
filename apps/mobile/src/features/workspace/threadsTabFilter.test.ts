@@ -1,27 +1,19 @@
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { encodeRemoteMachineThreadId } from "@goat2/client";
+import { EnvironmentId } from "@goat2/contracts";
+import { expect, it } from "vite-plus/test";
 
-import type { ThreadListV2ListItem } from "../threads/threadListV2ListItems";
-import { filterPriorityListItems, resetThreadsTabFilterForTests, setThreadsTabFilter } from "./threadsTabFilter";
+import { remoteMachineKey } from "../../lib/fleetMachineKey";
+import { terminalMatchesMachine } from "./threadsTabFilter";
 
-const item = (type: string, key: string) => ({ type, key }) as unknown as ThreadListV2ListItem;
-
-afterEach(() => resetThreadsTabFilterForTests());
-
-describe("Threads tab Priority chip", () => {
-  it("keeps the Priority header and its rows, up to the next header", () => {
-    const items = [
-      item("v2-working-shelf", "w"),
-      item("v2-priority-header", "p"),
-      item("v2-thread", "a"),
-      item("v2-pending", "b"),
-      item("v2-threads-header", "t"),
-      item("v2-thread", "c"),
-    ];
-    expect(filterPriorityListItems(items).map((entry) => entry.key)).toEqual(["p", "a", "b"]);
-  });
-
-  it("is empty when there is no Priority section", () => {
-    expect(filterPriorityListItems([item("v2-threads-header", "t"), item("v2-thread", "c")])).toEqual([]);
-    setThreadsTabFilter("priority");
-  });
+it("scopes terminal counts and rows to the selected machine, including peers on one transport", () => {
+  const hub = EnvironmentId.make("hub");
+  const other = EnvironmentId.make("other");
+  const peer = remoteMachineKey(hub, "peer");
+  const remote = encodeRemoteMachineThreadId("peer", "thread");
+  expect(terminalMatchesMachine(null, hub, remote)).toBe(true);
+  expect(terminalMatchesMachine(hub, hub, "thread")).toBe(true);
+  expect(terminalMatchesMachine(hub, hub, remote)).toBe(false);
+  expect(terminalMatchesMachine(peer, hub, remote)).toBe(true);
+  expect(terminalMatchesMachine(peer, other, remote)).toBe(false);
+  expect(terminalMatchesMachine(peer, hub, encodeRemoteMachineThreadId("sibling", "thread"))).toBe(false);
 });

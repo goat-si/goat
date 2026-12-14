@@ -13,7 +13,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { useThreadDetail, useThreadVisibleTurnItems } from "../../state/use-thread-detail";
 import type { MobileTaskChips } from "./mobileBotTaskStatus";
 import Animated, { FadeIn, ReduceMotion } from "react-native-reanimated";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 const ThreadActions = lazy(async () => ({ default: (await import("./MobileGeneralThreadActions")).MobileGeneralThreadActions }));
 const noTick = () => () => {};
@@ -41,7 +41,6 @@ export function MobileGeneralWorkTimeline(props: {
   const { entry: { row }, worker, connected } = props;
   const { task, view } = row;
   const copy = generalWorkCopy(useFormattingLocale());
-  const insets = useSafeAreaInsets();
   const reduceMotion = useReduceMotionEnabled();
   const shell = useThreadShell(scopeThreadRef(worker.environmentId, worker.threadId));
   const mayOperate = useEnvironmentScope(worker.environmentId, AuthOrchestrationOperateScope);
@@ -86,14 +85,14 @@ export function MobileGeneralWorkTimeline(props: {
   return (
     <View className="flex-1 bg-screen">
       <View className="flex-row items-center justify-between">
-        <Pressable accessibilityRole="button" onPress={props.onBack} className="min-h-12 min-w-12 justify-center">
+        <Pressable accessibilityRole="button" onPress={props.onBack} className="min-h-14 min-w-14 justify-center">
           <Text className="text-foreground">‹ {copy.back}</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" onPress={props.onDetails} className="min-h-12 min-w-12 justify-center">
+        <Pressable accessibilityRole="button" onPress={props.onDetails} className="min-h-14 min-w-14 justify-center">
           <Text className="text-foreground-muted">{copy.details}</Text>
         </Pressable>
       </View>
-      <ScrollView className="flex-1" contentContainerClassName="pb-8">
+      <ScrollView className="flex-1" contentContainerClassName="pt-2 pb-8">
         <Text accessibilityRole="header" className="text-lg font-semibold text-foreground">{task.title}</Text>
         <View className="flex-row items-center gap-2 py-1">
           <View className="size-2 rounded-full bg-foreground-muted" />
@@ -105,10 +104,10 @@ export function MobileGeneralWorkTimeline(props: {
           {ownThread ? connected && shell && mayOperate && (
             <Suspense fallback={null}><ThreadActions thread={shell} /></Suspense>
           ) : connected && props.canUpdate && <>
-            <Pressable accessibilityRole="button" className="min-h-12 justify-center" onPress={() => props.update({ taskId: task.taskId, pinned: !view.pinnedAt })}>
+            <Pressable accessibilityRole="button" className="min-h-14 min-w-14 justify-center" onPress={() => props.update({ taskId: task.taskId, pinned: !view.pinnedAt })}>
               <Text className="text-foreground">{view.pinnedAt ? copy.unpin : copy.pin}</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" className="min-h-12 justify-center" onPress={() => props.update({ taskId: task.taskId, done: !view.doneAt })}>
+            <Pressable accessibilityRole="button" className="min-h-14 min-w-14 justify-center" onPress={() => props.update({ taskId: task.taskId, done: !view.doneAt })}>
               <Text className="text-foreground">{view.doneAt ? copy.reopen : copy.done}</Text>
             </Pressable>
           </>}
@@ -138,24 +137,26 @@ export function MobileGeneralWorkTimeline(props: {
         <Text className="pt-4 text-sm text-foreground-muted">{copy.note}</Text>
       </ScrollView>
       <Modal visible={!!step || (selected === "result" && !!result)} transparent animationType={reduceMotion ? "none" : "slide"} onRequestClose={close}>
-        <View className="flex-1 justify-end bg-backdrop">
-          <Pressable accessibilityLabel={copy.close} onPress={close} className="flex-1" />
-          <View className="max-h-[75%] rounded-t-3xl bg-screen px-5 pb-8 pt-3" accessibilityViewIsModal>
-            <View style={{ paddingBottom: insets.bottom }} className="shrink">
-              <View className="h-1 w-9 self-center rounded-full bg-border" />
-              <View className="flex-row items-center justify-between gap-3">
-                <Text className="flex-1 font-semibold text-foreground">{step ? generalStepName(step, copy) : copy.result}</Text>
-                <Pressable accessibilityRole="button" className="min-h-12 min-w-12 justify-center" onPress={close}>
-                  <Text className="text-foreground">{copy.close}</Text>
-                </Pressable>
-              </View>
-              <ScrollView contentContainerClassName="gap-3 pb-4">
-                <Text selectable className="text-foreground">{step ? step.details.join("\n\n") || step.label || task.title :
-                  selected === "result" && result ? [...result.files, result.text].join("\n\n") : ""}</Text>
-              </ScrollView>
+        <SafeAreaProvider style={{ flex: 1 }}>
+          <View className="flex-1 justify-end bg-backdrop">
+            <Pressable accessibilityLabel={copy.close} onPress={close} className="flex-1" />
+            <View className="max-h-[75%] rounded-t-3xl bg-screen px-5 pb-8 pt-3" accessibilityViewIsModal>
+              <SafeAreaView edges={["bottom", "left", "right"]} style={{ flexShrink: 1 }}>
+                <View className="h-1 w-9 self-center rounded-full bg-border" />
+                <View className="flex-row items-center justify-between gap-3">
+                  <Text className="flex-1 font-semibold text-foreground">{step ? generalStepName(step, copy) : copy.result}</Text>
+                  <Pressable accessibilityRole="button" className="min-h-14 min-w-14 justify-center" onPress={close}>
+                    <Text className="text-foreground">{copy.close}</Text>
+                  </Pressable>
+                </View>
+                <ScrollView contentContainerClassName="gap-3 pb-4">
+                  <Text selectable className="text-foreground">{step ? step.details.join("\n\n") || step.label || task.title :
+                    selected === "result" && result ? [...result.files, result.text].join("\n\n") : ""}</Text>
+                </ScrollView>
+              </SafeAreaView>
             </View>
           </View>
-        </View>
+        </SafeAreaProvider>
       </Modal>
     </View>
   );
