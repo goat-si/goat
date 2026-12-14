@@ -134,11 +134,12 @@ pub struct PeerMcpProxyPool {
 }
 
 impl PeerMcpProxyPool {
-    /// Opens (or initializes) `<data_dir>/connectors/peer_bot_bindings.json`.
+    /// Opens (or initializes) `<data_dir>/connector_peer_bot_bindings.json` (kept strictly outside
+    /// `<data_dir>/connectors/` so `ConnectorRegistry::open` never treats it as a connector manifest).
     /// Missing file starts empty (fail-closed: no peer authorized until explicitly bound).
     /// Corrupt/unreadable file marks `corrupt_bindings = true` and fails closed for all peer calls.
     pub fn open(data_dir: &Path) -> Self {
-        let path = data_dir.join("connectors").join("peer_bot_bindings.json");
+        let path = data_dir.join("connector_peer_bot_bindings.json");
         let (bindings, corrupt) = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<BTreeMap<String, BTreeSet<String>>>(&bytes)
             {
@@ -156,13 +157,8 @@ impl PeerMcpProxyPool {
         }
     }
 
-    /// Replaces the authorized peer node IDs for `bot_id`, persisting atomically BEFORE updating
-    /// in-memory state. Empty slice revokes all remote peers for `bot_id`.
-    pub fn set_bot_authorized_peers(
-        &self,
-        bot_id: &str,
-        peer_node_ids: &[String],
-    ) -> Result<(), String> {
+    /// Validates peer node IDs without mutating state.
+    pub fn validate_peer_node_ids(peer_node_ids: &[String]) -> Result<BTreeSet<String>, String> {
         let mut next_peers = BTreeSet::new();
         for raw in peer_node_ids {
             let trimmed = raw.trim();
@@ -172,6 +168,17 @@ impl PeerMcpProxyPool {
             }
             next_peers.insert(trimmed.to_owned());
         }
+        Ok(next_peers)
+    }
+
+    /// Replaces the authorized peer node IDs for `bot_id`, persisting atomically BEFORE updating
+    /// in-memory state. Empty slice revokes all remote peers for `bot_id`.
+    pub fn set_bot_authorized_peers(
+        &self,
+        bot_id: &str,
+        peer_node_ids: &[String],
+    ) -> Result<(), String> {
+        let next_peers = Self::validate_peer_node_ids(peer_node_ids)?;
         let mut guard = self
             .peer_bot_bindings
             .lock()

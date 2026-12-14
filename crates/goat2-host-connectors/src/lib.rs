@@ -1745,6 +1745,34 @@ mod tests {
                 ..
             }
         ));
+        // Even with `bindings == None` (default user thread), unconsented account surface MUST be denied!
+        assert!(matches!(
+            BotScopeEvaluator::evaluate_jsonrpc_body(
+                &acct_a_again,
+                Some("personal"),
+                None,
+                &pers_meta,
+                &rw_call
+            ),
+            ScopeDecision::Deny {
+                code: "connector_needs_reconsent",
+                ..
+            }
+        ));
+        // Persisting peer-bot bindings MUST NOT pollute `connectors/` or trigger corrupt manifests on reopen!
+        svc.proxy_pool
+            .set_bot_authorized_peers("bot-scout", &["peer-node-alpha".to_owned()])
+            .unwrap();
+        let reopened = ConnectorService::open(svc.data_dir()).unwrap();
+        assert!(
+            !reopened.registry.has_corrupt_manifests(),
+            "peer_bot_bindings file must not trigger corrupt manifest detection on reopen"
+        );
+        assert!(
+            reopened
+                .proxy_pool
+                .is_peer_authorized_for_bot("peer-node-alpha", "bot-scout")
+        );
         let ro_call = json!({
             "jsonrpc": "2.0",
             "id": 100,

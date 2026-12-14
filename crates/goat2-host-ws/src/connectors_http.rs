@@ -371,7 +371,43 @@ async fn post_bot_scope(
         Ok(v) => v,
         Err(r) => return r,
     };
-    if let Some(peers) = req.authorized_peer_node_ids.as_ref() {
+    // Validate `authorizedPeerNodeIds` upfront (pure check, zero side effects) so a later
+    // scope/bot validation or `UpdateBot` failure never leaves a peer authorization persisted.
+    if let Some(peers) = req.authorized_peer_node_ids.as_ref()
+        && let Err(err) =
+            goat2_host_ports::connectors::peer_proxy::PeerMcpProxyPool::validate_peer_node_ids(
+                peers,
+            )
+    {
+        return finish(
+            &s,
+            &headers,
+            json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "code": "invalid_peer_binding", "message": err }),
+            ),
+        );
+    }
+    if req.connectors.is_none()
+        && req.connector_id.is_none()
+        && req.access.is_none()
+        && let Some(peers) = req.authorized_peer_node_ids.as_ref()
+    {
+        if !s
+            .host
+            .bots()
+            .into_iter()
+            .any(|b| b.bot_id.as_str() == req.bot_id)
+        {
+            return finish(
+                &s,
+                &headers,
+                json_response(
+                    StatusCode::NOT_FOUND,
+                    json!({ "code": "bot_not_found", "message": "Bot not found." }),
+                ),
+            );
+        }
         let svc = match service_or_503(&s, &headers) {
             Ok(v) => v,
             Err(r) => return *r,
@@ -381,18 +417,16 @@ async fn post_bot_scope(
                 &s,
                 &headers,
                 json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({ "code": "invalid_peer_binding", "message": err }),
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({ "code": "peer_binding_persist_failed", "message": err }),
                 ),
             );
         }
-        if req.connectors.is_none() && req.connector_id.is_none() && req.access.is_none() {
-            return finish(
-                &s,
-                &headers,
-                json_response(StatusCode::OK, json!({ "ok": true })),
-            );
-        }
+        return finish(
+            &s,
+            &headers,
+            json_response(StatusCode::OK, json!({ "ok": true })),
+        );
     }
     let merged_bindings = if let Some(explicit) = req.connectors {
         explicit
@@ -442,6 +476,14 @@ async fn post_bot_scope(
             ),
         );
     };
+    let svc_for_peers = if req.authorized_peer_node_ids.is_some() {
+        match service_or_503(&s, &headers) {
+            Ok(v) => Some(v),
+            Err(r) => return *r,
+        }
+    } else {
+        None
+    };
     let rid = format!("conn-bot-scope-{}", uuid::Uuid::new_v4().simple());
     let frame = goat2_contracts::ClientFrame::UpdateBot {
         req_id: rid.clone(),
@@ -462,11 +504,25 @@ async fn post_bot_scope(
         connectors: Some(merged_bindings),
     };
     match s.host.command(frame).await {
-        Ok(val) => finish(
-            &s,
-            &headers,
-            json_response(StatusCode::OK, json!({ "ok": true, "bot": val.bot })),
-        ),
+        Ok(val) => {
+            if let (Some(svc), Some(peers)) = (svc_for_peers, req.authorized_peer_node_ids.as_ref())
+                && let Err(err) = svc.proxy_pool.set_bot_authorized_peers(&req.bot_id, peers)
+            {
+                return finish(
+                    &s,
+                    &headers,
+                    json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        json!({ "code": "peer_binding_persist_failed", "message": err }),
+                    ),
+                );
+            }
+            finish(
+                &s,
+                &headers,
+                json_response(StatusCode::OK, json!({ "ok": true, "bot": val.bot })),
+            )
+        }
         Err(err) => finish(
             &s,
             &headers,
