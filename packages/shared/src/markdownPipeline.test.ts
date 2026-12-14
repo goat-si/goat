@@ -620,11 +620,32 @@ function renderEmphasis(markdown: string, math = false) {
   const shape = (node: Node): string =>
     node.type === "text"
       ? (node.value ?? "")
-      : node.tagName === "strong" || node.tagName === "em" || node.tagName === "code"
+      : node.tagName === "strong" || node.tagName === "em" || node.tagName === "del" || node.tagName === "code"
         ? `<${node.tagName}>${(node.children ?? []).map(shape).join("")}</${node.tagName}>`
         : (node.children ?? []).map(shape).join("");
   return shape(processor.runSync(processor.parse(markdown)) as Node);
 }
+
+it.each([
+    ["잠시 뒤 `.3` 올라가면 거기에 **버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + `IMG_3390~3392` 수정(#6016)**까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다.", "잠시 뒤 <code>.3</code> 올라가면 거기에 <strong>버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + <code>IMG_3390~3392</code> 수정(#6016)</strong>까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다."],
+    ["그때**「중요」**하다", "그때<strong>「중요」</strong>하다"],
+    ["이것은**\"인용\"**입니다", "이것은<strong>\"인용\"</strong>입니다"],
+    ["日本語**(注)**の", "日本語<strong>(注)</strong>の"],
+    ["中文**（说明）**的", "中文<strong>（说明）</strong>的"],
+    ["~~취소(1)~~도", "<del>취소(1)</del>도"],
+    ["中~~【注意】~~文", "中<del>【注意】</del>文"],
+    ["이거**`코드`**야", "이거<strong><code>코드</code></strong>야"],
+    ["*기울임(예)*을", "<em>기울임(예)</em>을"],
+    ["***굵은기울임(예)***도", "<em><strong>굵은기울임(예)</strong></em>도"],
+    ["한국어__(설명)__은", "한국어<strong>(설명)</strong>은"],
+    ["日本語_「引用」_に", "日本語<em>「引用」</em>に"],
+    ["__한글(강조)__입니다", "<strong>한글(강조)</strong>입니다"],
+    ["foo_bar_baz snake_case_ident", "foo_bar_baz snake_case_ident"],
+    ["**미완성(예)", "**미완성(예)"],
+    ["**끝!**에서", "<strong>끝!</strong>에서"],
+])("renders CJK delimiters and preserves literals: %s", (markdown, expected) => {
+  expect(renderEmphasis(markdown)).toBe(expected);
+});
 
 it("closes CJK strong emphasis that ends in punctuation right before the next word", () => {
   const render = (markdown: string) => renderEmphasis(markdown);
