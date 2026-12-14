@@ -118,11 +118,16 @@ describe("AccountMeshJoinPanel & CloudAuthGate mesh-join states", () => {
 
   it("offers a fresh login when Pen has no eligible members to retry in the background", () => {
     const snap = buildFakeAccountSnapshot("auth-gate-mesh-waiting");
-    const snapshotOverride = { ...snap, data: { ...snap.data!, meshJoin: { ...snap.data!.meshJoin!, requiresSignIn: true } } };
-    const { container } = mountGate({ snapshotOverride });
+    const snapshotOverride = { ...snap, lastLoginProvider: "github" as const, data: { ...snap.data!,
+      providers: { ...snap.data!.providers, github: "enabled" as const },
+      meshJoin: { ...snap.data!.meshJoin!, requiresSignIn: true } } };
+    const onHostedSignIn = vi.fn();
+    const { container } = mountGate({ snapshotOverride, onHostedSignIn });
     expect(container.querySelector("[data-mesh-join-retry-signin]")?.textContent).toContain("Sign in again");
     expect(container.querySelector("[data-mesh-join-use-local]")).not.toBeNull();
     expect(container.textContent).not.toContain("continues in the background");
+    act(() => container.querySelector<HTMLButtonElement>("[data-mesh-join-retry-signin]")?.click());
+    expect(onHostedSignIn).toHaveBeenCalledWith("github");
   });
 
   it("renders waiting_for_online_member and conflict_non_solo states cleanly", () => {

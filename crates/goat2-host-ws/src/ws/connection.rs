@@ -188,12 +188,20 @@ pub(super) async fn connection(
         watches
             .into_iter()
             .map(|(kind, mut rx)| {
-                rx.borrow_and_update();
+                let mut generation = *rx.borrow_and_update();
                 let tx = tx.clone();
                 AbortOnDrop(tokio::spawn(async move {
                     while rx.changed().await.is_ok() {
-                        rx.borrow_and_update();
-                        send(&tx, HostFrame::sign_in_changed(kind));
+                        let current = *rx.borrow_and_update();
+                        let signal = if kind == goat2_contracts::SignInChangeKind::Account
+                            && current != generation
+                        {
+                            goat2_contracts::SignInChangeKind::AccountSignedOut
+                        } else {
+                            kind
+                        };
+                        generation = current;
+                        send(&tx, HostFrame::sign_in_changed(signal));
                     }
                 }))
             })

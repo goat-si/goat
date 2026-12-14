@@ -329,12 +329,22 @@ async fn the_callback_completes_at_pen_under_the_account_lock() {
     release.send(()).unwrap();
     let callback = callback.await.unwrap().unwrap();
     assert!(changed.has_changed().unwrap());
-    assert_eq!(*changed.borrow_and_update(), 1);
+    assert_eq!(*changed.borrow_and_update(), 0);
     assert_eq!(callback.status(), reqwest::StatusCode::OK);
     assert!(!callback.text().await.unwrap().contains("://open"));
     let _released = tokio::time::timeout(std::time::Duration::from_secs(10), lock.lock())
         .await
         .expect("the lock is released once Pen answered");
+    drop(_released);
+    let logout = test_http()
+        .post(format!("{desktop}/api/account/logout"))
+        .bearer_auth("secret-ui-token")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(logout.status().is_success());
+    assert_eq!(*changed.borrow_and_update(), 1);
     desktop_handle.abort();
     auth_handle.abort();
 }
@@ -511,5 +521,66 @@ async fn waiting_and_terminal_join_states_never_claim_a_previous_identity() {
         );
         handle.abort();
     }
+    server.abort();
+}
+
+#[tokio::test]
+async fn logout_during_login_start_cannot_repopulate_the_handoff_store() {
+    struct SlowStart(Arc<RecordingPenClient>, Notify, Notify);
+    #[async_trait]
+    impl PenAccountClient for SlowStart {
+        async fn call(
+            &self,
+            req: Value,
+            timeout: std::time::Duration,
+        ) -> Result<Value, PenAccountError> {
+            if req["op"] == "account.login" {
+                self.1.notify_one();
+                self.2.notified().await;
+            }
+            self.0.call(req, timeout).await
+        }
+    }
+    let pen = Arc::new(SlowStart(
+        recording_pen(&Arc::default()),
+        Notify::new(),
+        Notify::new(),
+    ));
+    let (auth, calls, server) = spawn_mock_auth_server(None).await;
+    let (base, host) = desktop_app(pen.clone(), None, &auth).await;
+    let client = test_http();
+    let start = tokio::spawn(
+        client
+            .post(format!("{base}/api/account/login"))
+            .bearer_auth("secret-ui-token")
+            .json(&json!({"provider":"google","localCallbackOrigin":base}))
+            .send(),
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), pen.1.notified())
+        .await
+        .unwrap();
+    let logout = client
+        .post(format!("{base}/api/account/logout"))
+        .bearer_auth("secret-ui-token")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(logout.status().is_success());
+    pen.2.notify_one();
+    assert_eq!(
+        start.await.unwrap().unwrap().status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    let paste = client
+        .post(format!("{base}/api/account/login/handoff"))
+        .bearer_auth("secret-ui-token")
+        .json(&json!({"handoffCode":"stale-code"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paste.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(calls.lock().unwrap().is_empty());
+    host.abort();
     server.abort();
 }

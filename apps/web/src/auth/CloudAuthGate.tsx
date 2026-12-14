@@ -311,7 +311,7 @@ export function CloudAuthGate({
     snap.pendingLogin === null && !isWaitlistState && activeMeshJoin === null && snap.meshJoinCompleted === true;
   const railStep = isMeshJoinReady || inviteSuccess ? 3 : activeMeshJoin !== null || isWaitlistState ? 2 : 1;
   const preferredRetryProvider: CloudAuthProvider =
-    data?.account?.provider === "github" && githubEnabled ? "github" : "google";
+    (snap.lastLoginProvider ?? data?.account?.provider) === "github" && githubEnabled ? "github" : "google";
   // The machine that approved this join, by the Pen node id Pen keeps on the joined status (qrApproverNodeId). Never by
   // its name (queuedBy): with the approver offline another online machine may share it (issue 5551).
   const readyRemoteMachine = isMeshJoinReady

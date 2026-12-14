@@ -106,6 +106,7 @@ pub(super) async fn post_login(
                             return r;
                         }
                         // Reserved last, just before Pen: a refused or invalid request never spends a start (#5588).
+                        let generation = state.pending_handoffs.generation();
                         let reserved_at = std::time::Instant::now();
                         if let Err(retry_after) = state.login_starts.try_reserve(reserved_at) {
                             let mut r = login_start_throttled(retry_after);
@@ -190,6 +191,18 @@ pub(super) async fn post_login(
                                                     &handoff_nonce,
                                                 )
                                             });
+                                        // Do not let a late start put a nonce back after logout cleared this directory.
+                                        let _account = state.mutation_lock.lock().await;
+                                        if state.pending_handoffs.generation() != generation {
+                                            let mut r = json_response(
+                                                StatusCode::CONFLICT,
+                                                json!({
+                                                    "error":"sign_in_cancelled", "message":"Sign-in cancelled by sign-out."
+                                                }),
+                                            );
+                                            attach_origin_cors(&state.http_guard, &headers, &mut r);
+                                            return r;
+                                        }
                                         let prior_account = state
                                             .last_seen_account_id
                                             .lock()

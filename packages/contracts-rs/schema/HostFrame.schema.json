@@ -28340,7 +28340,7 @@
       "type": "string"
     },
     "SignInChangeKind": {
-      "description": "Which sign-in this machine runs changed (`sign_in_changed`): a browser sign-in for an HTTP MCP\nserver (`/api/mcp/oauth/*`) or the GitHub App device sign-in (`forge_github_app`).",
+      "description": "Which sign-in this machine runs changed (`sign_in_changed`): a browser sign-in for an HTTP MCP\nserver, the GitHub App device sign-in or the local GOAT account.",
       "oneOf": [
         {
           "const": "mcpOAuth",
@@ -28355,6 +28355,11 @@
         {
           "const": "account",
           "description": "The local account changed. Re-read GET /api/account/status.",
+          "type": "string"
+        },
+        {
+          "const": "accountSignedOut",
+          "description": "Discard outstanding sign-ins before re-reading account status after sign-out or unbind.",
           "type": "string"
         }
       ]

@@ -416,6 +416,8 @@ impl LoginStartLimiter {
 /// router), so a sign-out, unbind or deletion through either clears the pending sign-ins and the
 /// account state the other would use, and both count against one sign-in start limit.
 pub(crate) struct SharedAccountCaches {
+    // Last sign-out generation. A later completion may coalesce with the wake, but cannot
+    // hide the sign-out from an already connected window.
     changes: tokio::sync::watch::Sender<u64>,
     redeemed_cache: Arc<Mutex<Option<(String, EarlyAccessPayload, std::time::Instant)>>>,
     last_seen_account_id: Arc<Mutex<Option<String>>>,
@@ -430,7 +432,8 @@ impl SharedAccountCaches {
     }
 
     pub(crate) fn changed(&self) {
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        self.changes
+            .send_replace(self.pending_handoffs.generation());
     }
 
     fn fresh() -> Arc<Self> {

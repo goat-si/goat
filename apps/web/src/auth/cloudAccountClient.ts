@@ -256,7 +256,15 @@ export function configureCloudAccountFakeScene(scene: AuthGateFakeScene | null):
 
 // An account push is only an invalidation. The authenticated HTTP read or the existing
 // completion request must confirm this window's pending sign-in before it takes focus.
-export function reconcileAccountReturn() {
+export function reconcileAccountReturn(kind: "account" | "accountSignedOut" = "account") {
+  if (kind === "accountSignedOut" && state.fakeMode === null) {
+    accountEpoch += 1;
+    accountSwitch = null;
+    stopLoginTimers();
+    clearMeshJoinPollTimer();
+    writeSkippedLocalFlag(false);
+    emit({ ...makeInitialSnapshot(), phase: "loading", skippedLocal: false });
+  }
   return refreshCloudAccountStatus({ silent: true, immediate: true });
 }
 
@@ -622,6 +630,7 @@ export async function beginCloudSignIn(provider: CloudAuthProvider): Promise<Acc
       ...state,
       busyAction: null,
       pendingLogin: login,
+      lastLoginProvider: provider,
       skippedLocal: false,
       meshJoinCompleted: false,
       loginExpired: false,

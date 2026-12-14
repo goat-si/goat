@@ -168,6 +168,25 @@ describe("cloudAccountClient sign-out and account-switch races", () => {
     cancelCloudSignIn();
   });
 
+  it("invalidates a late manual reply when another window signs out while this one is anonymous", async () => {
+    const manual = deferred<Response>();
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/login")) return jsonResponse(loginBody("another-window"));
+      if (String(input).endsWith("/complete")) return new Promise<Response>(() => undefined);
+      if (String(input).endsWith("/handoff")) return manual.promise;
+      return jsonResponse(statusBody(null));
+    });
+    __resetCloudAccountStoreForTests({ config: CONFIG, fetchImpl });
+    await refreshCloudAccountStatus();
+    await beginCloudSignIn("google");
+    const pending = submitCloudLoginHandoff("synthetic");
+    await reconcileAccountReturn("accountSignedOut");
+    manual.resolve(jsonResponse(statusBody("old")));
+    await pending;
+    expect(getCloudAccountHttpBridge().snapshot.data?.authenticated).toBe(false);
+    expect(getCloudAccountHttpBridge().snapshot.pendingLogin).toBeNull();
+  });
+
   it("drops a status read that started before sign-out instead of restoring the signed-out account", async () => {
     const staleStatus = deferred<Response>();
     let statusCalls = 0;

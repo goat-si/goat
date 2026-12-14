@@ -395,7 +395,13 @@ fn confirmed_login(status: &AccountStatusPayload) -> bool {
     !status.deletion_pending
         && match status.mesh_join.as_ref().map(|join| join.state.as_str()) {
             Some("joining" | "pending_approval" | "waiting_for_online_member") => true,
-            None | Some("joined") => status.authenticated && status.account.is_some(),
+            None | Some("joined") => {
+                status.authenticated
+                    && status
+                        .account
+                        .as_ref()
+                        .is_some_and(|account| !account.account_id.is_empty())
+            }
             Some(_) => false,
         }
 }

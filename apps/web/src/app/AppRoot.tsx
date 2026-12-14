@@ -125,7 +125,7 @@ export function WithProviders({ children }: { children: ReactNode }) {
     const stopKeybindingsHost = connectKeybindingsHost(client);
     // A sign-in this machine runs (MCP server, GitHub App) changed: the open Settings card re-reads it at once.
     const stopSignInChanged = client.watchSignInChanged((kind) => {
-      if (kind === "account") void reconcileAccountReturn();
+      if (kind === "account" || kind === "accountSignedOut") void reconcileAccountReturn(kind);
       else requestSignInReconcile(kind);
     });
     installStorageCleanupSettingsWrite(async (patch) => { const result = await client.updateStorageCleanupSettings(patch); if (!result.ok) throw new Error(result.error?.message ?? "Worktree cleanup settings failed."); });
