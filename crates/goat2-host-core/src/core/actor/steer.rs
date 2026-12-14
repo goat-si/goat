@@ -96,8 +96,17 @@ impl Actor {
         if let Some(session) = &self.session {
             classify_engine_inputs(&session.driver, std::slice::from_ref(q), &mut inputs);
         }
-        self.apply_turn_skills_and_sender(&cwd, std::slice::from_ref(q), &mut inputs)
+        let skills_injected = self
+            .apply_turn_skills_and_sender(&cwd, std::slice::from_ref(q), &mut inputs)
             .await;
+        if let Some(svc) = self.host.inner.mcp.connectors() {
+            svc.provenance.record_steer(
+                self.id.as_str(),
+                run_id.as_str(),
+                is_person_queued(q),
+                skills_injected,
+            );
+        }
         if q.source.is_human() {
             crate::bot::frame_steer(&self.host, &self.id, &mut inputs);
         }

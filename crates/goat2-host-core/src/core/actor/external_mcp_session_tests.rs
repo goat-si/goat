@@ -91,6 +91,7 @@ async fn revoke_vault(host: &Host, bot: &goat2_contracts::BotProfile) {
         exclude_shared_memory: None,
         capabilities: Some(caps),
         tools: None,
+        connectors: None,
         approved_fallbacks: None,
     })
     .await

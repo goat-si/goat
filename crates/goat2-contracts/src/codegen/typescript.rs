@@ -507,6 +507,15 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<CodexHookStateUpdate>(&cfg)?;
         export::<CodexHooksRequest>(&cfg)?;
         export::<CodexHooksResult>(&cfg)?;
+        export::<ConnectorManifestRecord>(&cfg)?;
+        export::<BotConnectorBindings>(&cfg)?;
+        export::<StandingGrantRecord>(&cfg)?;
+        export::<StarterCatalogEntry>(&cfg)?;
+        export::<ConnectorFailureHint>(&cfg)?;
+        export::<ConnectorApprovalPreview>(&cfg)?;
+        export::<ConnectorsSnapshot>(&cfg)?;
+        export::<ConnectorApprovalDecisionRequest>(&cfg)?;
+        export::<ApprovalOrigin>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)

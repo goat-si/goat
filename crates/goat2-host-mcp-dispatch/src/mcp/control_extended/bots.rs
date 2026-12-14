@@ -436,6 +436,7 @@ pub(super) async fn handle_bot_update(host: &Host, caller: &Caller, args: Value)
     let frame = ClientFrame::UpdateBot {
         machine: None,
         tools: None,
+        connectors: None,
         req_id: "mcp".to_owned(),
         client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
         bot_id: bot_id.clone(),

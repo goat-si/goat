@@ -1,3 +1,4 @@
+import "./i18n/groups/settings.ts";
 import { HostErrorText } from "./i18n/HostErrorText";
 // Settings › Skills & MCP page (/settings/integrations):
 // - AgentToolsSection (agentToolListing, enableAgentThemeWrites, disabledBuiltInSkills via HostSettings / update_settings)
@@ -52,6 +53,7 @@ import { Textarea } from "./components/ui/textarea";
 import { randomUUID } from "./lib/utils";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { McpOAuthRow } from "./McpOAuthRow";
+import { ConnectorsHubSection } from "./settings/connectors/ConnectorsHubSection.tsx";
 import { useHostSkillsMcpSettings, type HostSkillsMcpState } from "./skillsMcpHost";
 import {
   AGENT_TOOL_LISTING_LABEL_KEYS,
@@ -106,11 +108,21 @@ function SettingsReadIssueNotice({ issue }: { readonly issue: HostSettingsReadIs
   );
 }
 
-export function SkillsMcpSettingsScreen() {
+export function SkillsMcpSettingsScreen({
+  onOpenChannel,
+}: {
+  readonly onOpenChannel?: ((platform: string) => void) | undefined;
+} = {}) {
   const host = useHostSkillsMcpSettings();
   return (
     <FallbackToastProviders>
       <SettingsPageContainer>
+        <ConnectorsHubSection
+          remoteMachineId={host.remoteTarget?.nodeId ?? null}
+          targetLabel={host.targetLabel}
+          isLive={host.status === "live"}
+          onOpenChannel={onOpenChannel}
+        />
         <AgentToolsSection host={host} />
         <McpServersSection host={host} />
         <GlobalSkillsSection host={host} />

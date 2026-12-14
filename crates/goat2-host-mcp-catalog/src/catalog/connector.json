@@ -1,0 +1,264 @@
+[
+  {
+    "path": "connector.list",
+    "name": "goat_connector_list",
+    "summary": "List installed personal connectors, status, placement, and accounts",
+    "description": "List installed Tier 1/2/3 connectors with health status, machine placement, and account metadata (zero raw secrets). Local control plane only.",
+    "effect": "read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "includeCatalog": {
+          "type": "boolean",
+          "description": "Include Wave 1 starter catalog presets in the response."
+        }
+      }
+    },
+    "examples": [
+      { "title": "List connectors", "args": {} }
+    ]
+  },
+  {
+    "path": "connector.status",
+    "name": "goat_connector_status",
+    "summary": "Inspect one connector's health, accounts, scopes, and surface hash",
+    "description": "Read detailed status, account slots, custom instructions, and surface consent state for one connector. Local control plane only.",
+    "effect": "read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 }
+      },
+      "required": ["connectorId"]
+    },
+    "examples": [
+      { "title": "Check Gmail connector status", "args": { "connectorId": "gmail" } }
+    ]
+  },
+  {
+    "path": "connector.authenticate",
+    "name": "goat_connector_authenticate",
+    "summary": "Trigger OAuth sign-in or write-only secret handoff for a connector",
+    "description": "Inspect auth mode and initiate sign-in guidance or secret handoff for an approved connector. Never exposes raw tokens. Local control plane only.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Initiates user-facing authentication flow without accessing raw credentials.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "connector.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "required": ["connectorId", "clientRequestId"]
+    },
+    "examples": [
+      { "title": "Authenticate Notion", "args": { "connectorId": "notion", "clientRequestId": "auth-1" } }
+    ]
+  },
+  {
+    "path": "connector.restart",
+    "name": "goat_connector_restart",
+    "summary": "Reset pooled slots and health probe state for an approved connector",
+    "description": "Evict pooled proxy slots and reset health state for an enabled, approved connector. Refused on unapproved drafts. Local control plane only.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Resets runtime slots for an already-approved connector.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "connector.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "required": ["connectorId", "clientRequestId"]
+    },
+    "examples": [
+      { "title": "Restart Apple Apps MCP", "args": { "connectorId": "apple-apps", "clientRequestId": "rst-1" } }
+    ]
+  },
+  {
+    "path": "connector.set_instructions",
+    "name": "goat_connector_set_instructions",
+    "summary": "Set custom instructions for one connector (up to 4096 chars)",
+    "description": "Update per-connector custom instructions injected into turns using that connector. Owner turn only; local control plane only.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Modifies connector metadata instructions on an owner turn.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "connector.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "instructions": { "type": "string", "maxLength": 4096 },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "required": ["connectorId", "instructions", "clientRequestId"]
+    },
+    "examples": [
+      { "title": "Set Linear instructions", "args": { "connectorId": "linear", "instructions": "Default to team ENG.", "clientRequestId": "inst-1" } }
+    ]
+  },
+  {
+    "path": "connector.manage_accounts",
+    "name": "goat_connector_manage_accounts",
+    "summary": "Rename, set default, or remove multi-account slots on a connector",
+    "description": "Manage named account slots (rename, set_default, remove) for a connector without touching raw tokens. Local control plane only.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Updates non-secret account slot metadata and evicts removed account slots.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "connector.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "action": { "type": "string", "enum": ["rename", "set_default", "remove"] },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "required": ["connectorId", "action", "accountId", "clientRequestId"]
+    },
+    "examples": [
+      { "title": "Rename Gmail account", "args": { "connectorId": "gmail", "action": "rename", "accountId": "work", "label": "Work Mail", "clientRequestId": "acct-1" } }
+    ]
+  },
+  {
+    "path": "connector.ask_owner_share",
+    "name": "goat_connector_ask_owner_share",
+    "summary": "Request owner delegation of a personal connector to a bot",
+    "description": "Open a decision request asking the owner to share a personal connector with scope once, this_bot, or all_team_bots. Local control plane only.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Requests human consent via decision.request without granting access directly.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "connector.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "scope": { "type": "string", "enum": ["once", "this_bot", "all_team_bots"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "required": ["connectorId", "scope", "reason", "clientRequestId"]
+    },
+    "examples": [
+      { "title": "Ask owner to share Linear", "args": { "connectorId": "linear", "scope": "this_bot", "reason": "Triage weekly bugs", "clientRequestId": "share-1" } }
+    ]
+  },
+  {
+    "path": "connector.draft_manifest",
+    "name": "goat_connector_draft_manifest",
+    "summary": "Validate and dry-run preview a connector specification without enabling it",
+    "description": "Statically validate domains, non-Turing constraints, and read/write/external-send classification without mutating live connectors or making network probes. Local control plane only.",
+    "effect": "read",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "actions": { "type": "array", "items": { "type": "object" } },
+        "decisionReceiptHash": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["connectorId", "displayName"]
+    },
+    "examples": [
+      { "title": "Preview custom API connector", "args": { "connectorId": "my-api", "displayName": "My API", "url": "https://api.example.com/mcp" } }
+    ]
+  },
+  {
+    "path": "connector.install",
+    "name": "goat_connector_install",
+    "summary": "Draft a connector install (enabled=false) and request human-only approval",
+    "description": "Register a connector in PendingApproval state (always enabled=false) with a single human-only preview approval card. Hard-refused (install_requires_user_decision) during turns with untrusted/indirect provenance. Local control plane only.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Guarded by host TurnProvenanceGuard and human-only immutable approval_hash.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "connector.status",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "command": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "args": { "type": "array", "items": { "type": "string" } },
+        "scopes": { "type": "array", "items": { "type": "string" } },
+        "machineId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "required": ["connectorId", "displayName", "clientRequestId"]
+    },
+    "examples": [
+      { "title": "Draft Notion MCP install", "args": { "connectorId": "notion", "displayName": "Notion", "url": "https://mcp.notion.com/mcp", "clientRequestId": "inst-notion-1" } }
+    ]
+  },
+  {
+    "path": "connector.uninstall",
+    "name": "goat_connector_uninstall",
+    "summary": "Request owner confirmation to uninstall a connector",
+    "description": "Open a durable owner decision request to review uninstalling a connector in Settings -> Connectors (never silently revokes credentials). Hard-refused during untrusted provenance turns. Local control plane only.",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Requests human confirmation via decision.request; destructive removal requires Settings -> Connectors.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "connector.list",
+    "requires": "thread",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectorId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "confirmedByUser": { "type": "boolean" },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "required": ["connectorId", "clientRequestId"]
+    },
+    "examples": [
+      { "title": "Request Notion connector uninstall", "args": { "connectorId": "notion", "clientRequestId": "uninst-1" } }
+    ]
+  }
+]

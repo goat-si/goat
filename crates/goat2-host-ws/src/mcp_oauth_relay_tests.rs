@@ -43,6 +43,8 @@ impl McpOAuthApi for Broker {
         McpOAuthStatusResponse {
             connections: vec![McpOAuthConnection {
                 server: format!("{}-server", self.name),
+                account_id: None,
+                account_label: None,
                 state: McpOAuthState::SignedOut,
                 issuer: None,
                 scopes: vec![],

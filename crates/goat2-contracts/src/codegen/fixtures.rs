@@ -362,6 +362,15 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "genui_intent",
         "codex_hooks_request",
         "codex_hooks_result",
+        "connector_manifest_record",
+        "bot_connector_bindings",
+        "standing_grant_record",
+        "starter_catalog_entry",
+        "connector_failure_hint",
+        "connector_approval_preview",
+        "connectors_snapshot",
+        "connector_approval_decision_request",
+        "approval_origin",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

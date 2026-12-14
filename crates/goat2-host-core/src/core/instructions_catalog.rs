@@ -304,6 +304,21 @@ pub(super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "device.close",
         ],
     },
+    CatalogGroup {
+        label: "Connectors",
+        paths: &[
+            "connector.list",
+            "connector.status",
+            "connector.authenticate",
+            "connector.restart",
+            "connector.set_instructions",
+            "connector.manage_accounts",
+            "connector.ask_owner_share",
+            "connector.draft_manifest",
+            "connector.install",
+            "connector.uninstall",
+        ],
+    },
 ];
 
 /// Direct cell tools rule (`- Direct cells: ...`), or `None` when none are served.

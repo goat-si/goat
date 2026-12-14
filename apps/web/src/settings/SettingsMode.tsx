@@ -26,6 +26,7 @@ export const SETTINGS_SECURITY_SYSTEM_PATH = "/settings/security-system";
 
 // Legacy paths preserved as constants for permanent redirects and backward compatibility.
 export const SETTINGS_CONTROL_PATH = "/settings/control";
+export const SETTINGS_CONNECTORS_PATH = "/settings/connectors";
 export const SETTINGS_GOAT_BOT_PATH = "/settings/goat-bot";
 export const SETTINGS_INTEGRATIONS_PATH = "/settings/integrations";
 export const SETTINGS_KEYBINDINGS_PATH = "/settings/keybindings";
@@ -245,7 +246,11 @@ export function resolveSettingsRoute(
       redirected: true,
     };
   }
-  if (path === SETTINGS_SKILLS_MCP_PATH || path === SETTINGS_INTEGRATIONS_PATH) {
+  if (
+    path === SETTINGS_SKILLS_MCP_PATH ||
+    path === SETTINGS_INTEGRATIONS_PATH ||
+    path === SETTINGS_CONNECTORS_PATH
+  ) {
     return {
       kind: "settings",
       canonicalPath: SETTINGS_SKILLS_MCP_PATH,

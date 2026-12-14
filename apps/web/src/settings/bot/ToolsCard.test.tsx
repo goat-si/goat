@@ -173,5 +173,72 @@ describe("Settings > Bots > Tools", () => {
     expect(button(tools, "Save")!.disabled).toBe(true);
     expect(updates(transport)).toHaveLength(0);
   });
+
+  it("defaults unscoped bot connector access to read_write and preserves explicit empty allowedAccounts []", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          machineId: "local",
+          isLocal: true,
+          botConnectorScopesSupported: true,
+          connectors: [
+            {
+              id: "gmail",
+              displayName: "Gmail",
+              tier: "tier1_mcp",
+              origin: "catalog",
+              placement: { kind: "remote_url" },
+              enabled: true,
+              onboardingState: "connected",
+              accounts: [
+                { id: "work", label: "Work", authKind: "oauth", isDefault: true, needsSignIn: false },
+                { id: "personal", label: "Personal", authKind: "oauth", isDefault: false, needsSignIn: false },
+              ],
+              surfaceHash: "sha256:a",
+              health: "healthy",
+              spec: {
+                tierKind: "mcp",
+                transport: "streamable_http",
+                url: "https://gmailmcp.googleapis.com/mcp/v1",
+                args: [],
+                oauth_supported: true,
+                byo_client_id_supported: true,
+                requires_macos_automation: false,
+                requires_draft_to_send_approval: true,
+              },
+            },
+          ],
+          catalog: [],
+          channels: [],
+          standingGrants: [],
+          pendingApprovals: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    try {
+      const { transport, host } = await mount({ botTools: true });
+      await flush();
+      const tools = card(host)!;
+      const rwBtn = tools.querySelector<HTMLButtonElement>('[data-bot-connector-access="gmail:read_write"]');
+      expect(rwBtn).not.toBeNull();
+      expect(rwBtn!.getAttribute("aria-checked")).toBe("true");
+
+      // Clicking "personal" while "All accounts" is active narrows to ["work"] (excludes personal).
+      const personalBtn = tools.querySelector<HTMLButtonElement>('[data-bot-connector-account="gmail:personal"]')!;
+      act(() => personalBtn.click());
+      // Clicking "work" removes the last account -> explicit empty [] (NOT reverting to undefined/all!).
+      const workBtn = tools.querySelector<HTMLButtonElement>('[data-bot-connector-account="gmail:work"]')!;
+      act(() => workBtn.click());
+      expect(tools.querySelector('[data-bot-connector-no-accounts="gmail"]')).not.toBeNull();
+
+      await act(async () => { button(tools, "Save")!.click(); });
+      await flush();
+      const sent = updates(transport).at(-1) as Extract<ClientFrame, { type: "update_bot" }>;
+      expect(sent.connectors?.connectors?.gmail?.allowedAccounts).toEqual([]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
 

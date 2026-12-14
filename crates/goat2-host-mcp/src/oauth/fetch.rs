@@ -8,8 +8,10 @@ use serde_json::Value;
 
 use super::net_guard::{EndpointPolicy, GuardRefusal, NetGuard};
 
-/// Largest metadata, registration or token response read.
+/// Largest metadata or token response read (256 KiB).
 pub const MAX_OAUTH_RESPONSE_BYTES: usize = 256 * 1024;
+/// Largest RFC 7591 Dynamic Client Registration response read (1 MiB).
+pub const MAX_DCR_RESPONSE_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FetchError {
@@ -42,7 +44,7 @@ pub enum Body<'a> {
     Form(&'a [(&'a str, &'a str)]),
 }
 
-/// One guarded request.
+/// One guarded request with the default [MAX_OAUTH_RESPONSE_BYTES] cap.
 pub async fn send(
     guard: &NetGuard,
     policy: EndpointPolicy,
@@ -51,6 +53,31 @@ pub async fn send(
     body: Body<'_>,
     basic: Option<(&str, &str)>,
     extra: HeaderMap,
+) -> Result<Fetched, FetchError> {
+    send_with_limit(
+        guard,
+        policy,
+        method,
+        url,
+        body,
+        basic,
+        extra,
+        MAX_OAUTH_RESPONSE_BYTES,
+    )
+    .await
+}
+
+/// One guarded request enforcing an explicit streaming byte cap `max_bytes`.
+#[allow(clippy::too_many_arguments)] // -- low-level guarded HTTP fetch mirrors send() plus explicit streaming byte cap
+pub async fn send_with_limit(
+    guard: &NetGuard,
+    policy: EndpointPolicy,
+    method: reqwest::Method,
+    url: &str,
+    body: Body<'_>,
+    basic: Option<(&str, &str)>,
+    extra: HeaderMap,
+    max_bytes: usize,
 ) -> Result<Fetched, FetchError> {
     let checked = guard.check(url, policy).await.map_err(FetchError::Guard)?;
     let client = guard.client_for(&checked).map_err(FetchError::Guard)?;
@@ -86,7 +113,7 @@ pub async fn send(
         .map(str::to_owned);
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|_| FetchError::Network)? {
-        if body.len() + chunk.len() > MAX_OAUTH_RESPONSE_BYTES {
+        if body.len() + chunk.len() > max_bytes {
             return Err(FetchError::TooLarge);
         }
         body.extend_from_slice(&chunk);

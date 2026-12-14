@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Request body for `POST /api/connectors/approvals/approve`.",
+  "properties": {
+    "approvalHash": {
+      "type": "string"
+    },
+    "approvalId": {
+      "type": "string"
+    },
+    "approve": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "approvalId",
+    "approvalHash",
+    "approve"
+  ],
+  "title": "ConnectorApprovalDecisionRequest",
+  "type": "object"
+}

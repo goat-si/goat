@@ -1,0 +1,141 @@
+{
+  "$defs": {
+    "ConnectorAuthMode": {
+      "description": "Honest per-provider authentication mode shown in catalog & setup flows.",
+      "enum": [
+        "oauth_dcr",
+        "oauth_cimd_or_byo",
+        "oauth_byo_client_id",
+        "local_stdio",
+        "first_party_channel",
+        "phase2_declarative"
+      ],
+      "type": "string"
+    },
+    "ConnectorCatalogCategory": {
+      "description": "Catalog category grouping for Hub filters.",
+      "enum": [
+        "official_remote_mcp",
+        "google_workspace",
+        "local_desktop_mcp",
+        "first_party_channel",
+        "declarative_template"
+      ],
+      "type": "string"
+    },
+    "ConnectorTier": {
+      "description": "Connector execution tier.",
+      "enum": [
+        "tier1_mcp",
+        "tier2_declarative",
+        "tier3_sidecar"
+      ],
+      "type": "string"
+    },
+    "DeclarativeRecipeKind": {
+      "description": "Non-Turing Phase 2 declarative recipe classification (D2=A metadata hook).",
+      "enum": [
+        "generic_rest_api_key",
+        "inbound_outbound_webhook",
+        "smart_home_rest"
+      ],
+      "type": "string"
+    },
+    "StarterCatalogAvailability": {
+      "description": "Availability of a starter catalog entry.",
+      "enum": [
+        "ready",
+        "phase2_declarative"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Builtin Wave 1 starter catalog entry.",
+  "properties": {
+    "authMode": {
+      "$ref": "#/$defs/ConnectorAuthMode"
+    },
+    "availability": {
+      "$ref": "#/$defs/StarterCatalogAvailability"
+    },
+    "byoClientIdSupported": {
+      "default": false,
+      "type": "boolean"
+    },
+    "category": {
+      "$ref": "#/$defs/ConnectorCatalogCategory"
+    },
+    "channelPlatform": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "defaultUrl": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "description": {
+      "type": "string"
+    },
+    "displayName": {
+      "type": "string"
+    },
+    "guidanceNote": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "macosOnly": {
+      "default": false,
+      "type": "boolean"
+    },
+    "oauthSupported": {
+      "default": false,
+      "type": "boolean"
+    },
+    "phase2RecipeKind": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DeclarativeRecipeKind"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "requiresAppRegistration": {
+      "default": false,
+      "type": "boolean"
+    },
+    "requiresDraftToSendApproval": {
+      "default": false,
+      "type": "boolean"
+    },
+    "tier": {
+      "$ref": "#/$defs/ConnectorTier"
+    },
+    "transport": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "displayName",
+    "category",
+    "tier",
+    "availability",
+    "authMode",
+    "description",
+    "transport"
+  ],
+  "title": "StarterCatalogEntry",
+  "type": "object"
+}

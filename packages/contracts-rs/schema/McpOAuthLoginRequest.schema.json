@@ -3,12 +3,37 @@
   "additionalProperties": false,
   "description": "`POST /api/mcp/oauth/login`.",
   "properties": {
+    "accountId": {
+      "description": "Optional multi-account identifier (`None` = default account).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "accountLabel": {
+      "description": "Optional human-readable label for this account slot.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "clientId": {
       "description": "A pre-registered public client id, used when the server has no Dynamic Client Registration\n(or instead of it).",
       "type": [
         "string",
         "null"
       ]
+    },
+    "mobileScheme": {
+      "description": "Registered mobile build scheme (`goat2`, `goat2-dev`, `goat2-preview`) when returning to mobile.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "returnToMobileApp": {
+      "description": "When true, callback completion redirects back to the registered mobile app scheme with\nstate + result only (never raw tokens or codes).",
+      "type": "boolean"
     },
     "scopes": {
       "description": "Scopes to request; absent uses the server's advertised `scopes_supported` or none.",

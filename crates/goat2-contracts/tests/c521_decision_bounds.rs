@@ -54,6 +54,14 @@ fn huge(n: usize) -> Value {
     v["pending"]["threadId"] = json!(host_id);
     v["pending"]["requestId"] = json!(host_id);
     v["pending"]["approval"] = json!({"kind": "command", "prompt": ctl(n)});
+    v["approvalOrigin"] = json!({
+        "threadId": host_id,
+        "parentThreadId": host_id,
+        "botName": ctl(n),
+        "role": ctl(n),
+        "depth": 3
+    });
+    v["externalSendWarning"] = json!(ctl(n));
     v
 }
 

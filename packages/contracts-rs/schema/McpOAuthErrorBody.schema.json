@@ -39,6 +39,11 @@
           "type": "string"
         },
         {
+          "const": "dcr_forbidden",
+          "description": "Dynamic Client Registration was refused with HTTP 401/403; enter a pre-registered client ID.",
+          "type": "string"
+        },
+        {
           "const": "token_exchange",
           "description": "The authorization code exchange failed.",
           "type": "string"
@@ -66,6 +71,11 @@
         {
           "const": "store",
           "description": "The encrypted token store could not be read or written.",
+          "type": "string"
+        },
+        {
+          "const": "store_locked",
+          "description": "The encrypted token store is locked (keychain master key mismatch or sealed bundle tamper).",
           "type": "string"
         },
         {

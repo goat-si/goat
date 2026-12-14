@@ -821,9 +821,9 @@ impl Actor {
         cwd: &str,
         batch: &[QueuedInput],
         inputs: &mut [crate::engine::EngineInput],
-    ) {
+    ) -> bool {
         if batch.is_empty() || inputs.is_empty() {
-            return;
+            return false;
         }
         // Capture the trusted original before skill bodies, sender notes, screen context, or
         // side-chat/fork material can be interpreted as part of the author's message.
@@ -996,15 +996,18 @@ impl Actor {
                         }
                         eng.text.push_str(&block);
                     }
-                    eng
+                    (eng, !skill_text.is_empty() || !eligible.is_empty())
                 })
                 .collect::<Vec<_>>()
         })
         .await;
+        let mut skills_injected = false;
         if let Ok(texts) = transformed {
-            for (eng, updated) in inputs.iter_mut().zip(texts) {
+            for (eng, (updated, used_skill)) in inputs.iter_mut().zip(texts) {
                 *eng = updated;
+                skills_injected |= used_skill;
             }
         }
+        skills_injected
     }
 }

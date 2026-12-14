@@ -306,6 +306,8 @@ pub fn remote_inbox_items(hub: &goat2_mesh::remote::RemoteCards) -> Vec<Decision
                 escalation: None,
                 pending: None,
                 truncated: true,
+                approval_origin: None,
+                external_send_warning: None,
             };
             item.clamp_for_wire();
             item.truncated = true;

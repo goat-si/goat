@@ -22,7 +22,8 @@ use spans::{
 /// Exact values handed to running children, redacted by every call below while registered.
 pub mod live;
 pub use live::{
-    LiveSecret, MIN_LIVE_SECRET_BYTES, live_secret_count, redact_live_values, register_live_secret,
+    LiveSecret, LiveSecretGroup, MIN_LIVE_SECRET_BYTES, StreamingRedactor, live_secret_count,
+    max_live_secret_len, redact_live_values, register_live_secret, register_live_secret_variants,
 };
 /// Child `argv` scrubbing before persisting shell traces, audit records, or spill files.
 pub mod argv;

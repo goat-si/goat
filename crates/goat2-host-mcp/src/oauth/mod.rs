@@ -44,6 +44,16 @@ pub use net_guard::NetGuard;
 /// when a session starts and again on every gateway call.
 pub trait McpOAuthScope: Send + Sync {
     fn allows(&self, thread_id: &str, server: &str) -> bool;
+
+    /// Returns the owning bot's connector bindings for `thread_id`, if any.
+    fn bot_bindings(&self, _thread_id: &str) -> Option<goat2_contracts::BotConnectorBindings> {
+        None
+    }
+
+    /// Returns the human-visible approval origin (bot name, role, parent thread, depth) for `thread_id`.
+    fn approval_origin(&self, _thread_id: &str) -> Option<goat2_contracts::ApprovalOrigin> {
+        None
+    }
 }
 
 /// Current time in Unix milliseconds.
@@ -73,6 +83,15 @@ pub struct McpOAuthBroker {
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     grants: Mutex<gateway::GatewayGrants>,
     scope: RwLock<Option<Arc<dyn McpOAuthScope>>>,
+    /// Optional Layer-3 connector service for gateway scope, D5 policy, and replay-safety checks.
+    connectors: RwLock<Option<Arc<goat2_host_ports::connectors::ConnectorService>>>,
+    /// Set to `true` when host startup failed to open `ConnectorService`; triggers fail-closed omission.
+    connectors_init_failed: std::sync::atomic::AtomicBool,
+    /// Registered mobile build schemes keyed by OAuth `state` when `return_to_mobile_app == true`.
+    mobile_return_schemes: Mutex<HashMap<String, String>>,
+    /// Live 3-form redaction guards for active OAuth bearer/refresh tokens and BYO client secrets,
+    /// kept alive while the credential is in use and zeroized on rotation or revocation.
+    live_redaction_guards: Mutex<HashMap<String, goat2_secret_redaction::LiveSecretGroup>>,
     /// Bumped on every sign-in state change ([McpOAuthBroker::watch_changes]).
     changes: tokio::sync::watch::Sender<u64>,
     /// Wakes [McpOAuthBroker::spawn_record_reconcile] whenever a pending revocation is queued so
@@ -99,6 +118,10 @@ impl McpOAuthBroker {
             refresh_locks: Mutex::new(HashMap::new()),
             grants: Mutex::new(gateway::GatewayGrants::default()),
             scope: RwLock::new(None),
+            connectors: RwLock::new(None),
+            connectors_init_failed: std::sync::atomic::AtomicBool::new(false),
+            mobile_return_schemes: Mutex::new(HashMap::new()),
+            live_redaction_guards: Mutex::new(HashMap::new()),
             changes: tokio::sync::watch::channel(0).0,
             revoke_wake: Arc::new(tokio::sync::Notify::new()),
         }
@@ -132,12 +155,117 @@ impl McpOAuthBroker {
         *self.scope.write().unwrap_or_else(|e| e.into_inner()) = Some(scope);
     }
 
+    /// Attaches the host's `ConnectorService` for D5 policy, bot scopes, and 401 replay-safety checks.
+    pub fn set_connectors_service(
+        &self,
+        service: Arc<goat2_host_ports::connectors::ConnectorService>,
+    ) {
+        *self.connectors.write().unwrap_or_else(|e| e.into_inner()) = Some(service);
+    }
+
+    pub fn connectors_service(
+        &self,
+    ) -> Option<Arc<goat2_host_ports::connectors::ConnectorService>> {
+        self.connectors
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_connectors_init_failed(&self, failed: bool) {
+        self.connectors_init_failed
+            .store(failed, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn connectors_init_failed(&self) -> bool {
+        self.connectors_init_failed
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Returns `true` when `(server, account_id)` has no valid connection or is marked `needs_sign_in`.
+    pub fn needs_sign_in(&self, server: &str, account_id: Option<&str>) -> bool {
+        let settings = self.settings.get();
+        let Some(url) = Self::http_url(&settings, server) else {
+            return false;
+        };
+        match self.store.load_account(server, account_id) {
+            Ok(Some(rec)) if rec.resource_for(&url) => rec.needs_sign_in,
+            _ => true,
+        }
+    }
+
     pub(crate) fn scope_allows(&self, thread_id: &str, server: &str) -> bool {
         self.scope
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .is_some_and(|s| s.allows(thread_id, server))
+    }
+
+    pub(crate) fn bot_bindings_for(
+        &self,
+        thread_id: &str,
+    ) -> Option<goat2_contracts::BotConnectorBindings> {
+        self.scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|s| s.bot_bindings(thread_id))
+    }
+
+    pub(crate) fn approval_origin_for(&self, thread_id: &str) -> goat2_contracts::ApprovalOrigin {
+        self.scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|s| s.approval_origin(thread_id))
+            .unwrap_or(goat2_contracts::ApprovalOrigin {
+                thread_id: goat2_contracts::ThreadId::from(thread_id),
+                parent_thread_id: None,
+                bot_name: None,
+                role: Some("agent".to_owned()),
+                depth: 0,
+            })
+    }
+
+    pub fn take_mobile_return_scheme(&self, state: &str) -> Option<String> {
+        self.mobile_return_schemes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(state)
+    }
+
+    /// Registers a secret's 3 wire forms (raw, JSON-escaped, URL-encoded) in the global live
+    /// redaction table under `slot_key`, replacing and zeroizing any prior guard for that slot.
+    pub(crate) fn register_live_secret(&self, slot_key: &str, secret: &str) {
+        if let Some(group) = goat2_secret_redaction::register_live_secret_variants(secret) {
+            self.live_redaction_guards
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(slot_key.to_owned(), group);
+        }
+    }
+
+    /// Drops and zeroizes exact live redaction guards for one `storage_key` without touching any
+    /// other server or account whose name shares a prefix.
+    pub(crate) fn clear_live_secrets_for_storage_key(&self, storage_key: &str) {
+        let mut guards = self
+            .live_redaction_guards
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guards.remove(&format!("oauth:{storage_key}:access"));
+        guards.remove(&format!("oauth:{storage_key}:refresh"));
+    }
+
+    /// Drops and zeroizes live redaction guards for `server` and all of its `#account-*` slots
+    /// using strict delimiter matching (`:` or `#account-`) so sibling servers like `gmail2` are untouched.
+    pub(crate) fn clear_live_secrets_for_server_all(&self, server: &str) {
+        let bare_prefix = format!("oauth:{server}:");
+        let acct_prefix = format!("oauth:{server}#account-");
+        self.live_redaction_guards
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k, _| !k.starts_with(&bare_prefix) && !k.starts_with(&acct_prefix));
     }
 
     /// The configured URL of HTTP server `name`.
@@ -152,6 +280,8 @@ impl McpOAuthBroker {
     pub fn connection(&self, settings: &HostSettings, name: &str) -> McpOAuthConnection {
         let signed_out = |error| McpOAuthConnection {
             server: name.to_owned(),
+            account_id: None,
+            account_label: None,
             state: McpOAuthState::SignedOut,
             issuer: None,
             scopes: Vec::new(),

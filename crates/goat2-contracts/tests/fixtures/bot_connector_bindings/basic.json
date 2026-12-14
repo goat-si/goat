@@ -1,0 +1,16 @@
+{
+  "connectors": {
+    "gmail": {
+      "access": "read_only",
+      "allowedAccounts": [
+        "work"
+      ],
+      "allowedTools": [
+        "search_messages"
+      ],
+      "approvalOverride": "always_ask"
+    }
+  },
+  "defaultAccess": "off",
+  "policyVersion": 2
+}

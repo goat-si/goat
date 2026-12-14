@@ -1,0 +1,25 @@
+{
+  "accountId": "work",
+  "approvalHash": "sha256:def456",
+  "approvalId": "cap_draft_1",
+  "attachmentNames": [
+    "q4-summary.pdf"
+  ],
+  "bcc": [
+    "audit@example.com"
+  ],
+  "bodyPreview": "Attached is the Q4 summary.",
+  "cc": [],
+  "connectorId": "gmail",
+  "draftId": "draft_42",
+  "effectivePayloadHash": "sha256:feedbeef",
+  "enforcedEvenAtFullAccess": true,
+  "expiresAtMs": 1765671000000,
+  "fromLabel": "Work <work@example.com>",
+  "kind": "draft_to_send",
+  "policyVersion": 1,
+  "subject": "Q4 Summary",
+  "to": [
+    "lead@example.com"
+  ]
+}

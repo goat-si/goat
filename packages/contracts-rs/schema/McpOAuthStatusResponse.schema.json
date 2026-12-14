@@ -12,12 +12,31 @@
           "const": "static",
           "description": "A client id the person entered.",
           "type": "string"
+        },
+        {
+          "const": "cimd",
+          "description": "SEP-991 Client ID Metadata Document (only when host CIMD metadata URL is configured).",
+          "type": "string"
         }
       ]
     },
     "McpOAuthConnection": {
       "description": "One HTTP MCP server's OAuth connection, metadata only.",
       "properties": {
+        "accountId": {
+          "description": "Optional multi-account identifier (`None` = default account for backward compatibility).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accountLabel": {
+          "description": "Optional human-readable label for this account slot.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "client": {
           "anyOf": [
             {
@@ -123,6 +142,11 @@
           "type": "string"
         },
         {
+          "const": "dcr_forbidden",
+          "description": "Dynamic Client Registration was refused with HTTP 401/403; enter a pre-registered client ID.",
+          "type": "string"
+        },
+        {
           "const": "token_exchange",
           "description": "The authorization code exchange failed.",
           "type": "string"
@@ -150,6 +174,11 @@
         {
           "const": "store",
           "description": "The encrypted token store could not be read or written.",
+          "type": "string"
+        },
+        {
+          "const": "store_locked",
+          "description": "The encrypted token store is locked (keychain master key mismatch or sealed bundle tamper).",
           "type": "string"
         },
         {

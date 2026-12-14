@@ -1042,6 +1042,7 @@ async fn a_cards_answer_carries_the_bots_work_rows() {
     let (_dir, host, url) = setup().await;
     let bot = BotProfile {
         runtime_mode: None,
+        connectors: None,
         bot_id: "b".into(),
         name: "Ops".into(),
         purpose: "test".into(),
@@ -1134,6 +1135,7 @@ async fn cards_initial_live_and_epoch_reset() {
     let bot = BotProfile {
         runtime_mode: None,
         tools: None,
+        connectors: None,
         bot_id: "b".into(),
         name: "bot".into(),
         purpose: "test".into(),
@@ -5220,6 +5222,7 @@ fn test_bot(bot_id: &str, instructions: Option<String>) -> BotProfile {
     BotProfile {
         runtime_mode: None,
         tools: None,
+        connectors: None,
         bot_id: bot_id.into(),
         name: "bot".into(),
         purpose: "test".into(),
@@ -6074,6 +6077,8 @@ fn decision(id: &str, context: &str) -> goat2_contracts::DecisionItem {
         escalation: None,
         pending: None,
         truncated: false,
+        approval_origin: None,
+        external_send_warning: None,
     }
 }
 

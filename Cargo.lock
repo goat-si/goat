@@ -2061,6 +2061,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-host-connectors"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "goat2-contracts",
+ "goat2-engine-api",
+ "goat2-host-api",
+ "goat2-host-gateway",
+ "goat2-host-kit",
+ "goat2-host-peer",
+ "goat2-host-secrets",
+ "goat2-secret-redaction",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "goat2-host-control-runtime"
 version = "0.0.0"
 dependencies = [
@@ -2418,6 +2443,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-mesh",
  "goat2-sandbox",
+ "goat2-secret-redaction",
  "hmac",
  "jsonschema",
  "libc",
@@ -2654,6 +2680,7 @@ dependencies = [
  "goat2-host-api",
  "goat2-host-assets",
  "goat2-host-checkpoint",
+ "goat2-host-connectors",
  "goat2-host-cua",
  "goat2-host-device",
  "goat2-host-diagnostics",
@@ -3093,6 +3120,7 @@ dependencies = [
  "goat2-host-worktree",
  "goat2-mesh",
  "goat2-mobile-transport",
+ "goat2-secret-redaction",
  "goat2-thread-store",
  "libc",
  "reqwest",

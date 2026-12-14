@@ -22,20 +22,32 @@ impl McpOAuthBroker {
     /// the record and the settings read here are the ones a refresh or a sign-in would write against. Does nothing
     /// while the settings cannot speak for `server`: the whole file cannot be read (its defaults list no servers), or
     /// `server`'s own entry cannot be read (#5720; every other server is still checked).
+    /// Extracts the real MCP server name from an indexed storage key (`server` or `server#account-<id>`).
+    fn server_of_storage_key(storage_key: &str) -> &str {
+        storage_key
+            .split_once("#account-")
+            .map(|(server, _)| server)
+            .unwrap_or(storage_key)
+    }
+
     pub(super) async fn retire_stale_locked(
         &self,
-        server: &str,
+        storage_key: &str,
     ) -> Result<bool, McpOAuthErrorCode> {
+        let server = Self::server_of_storage_key(storage_key);
         if !self.settings.knows_mcp_server(server) {
             return Ok(false);
         }
         let settings = self.settings.get();
-        let rec = match self.store.load(server) {
+        let rec = match self.store.load(storage_key) {
             Ok(Some(rec)) => rec,
             Ok(None) => return Ok(false),
             // A record that cannot be opened (another seal key, a damaged file) holds nothing usable or revocable. A
             // configured HTTP server's is left for its next sign-in to replace, as before; any other is deleted here.
             Err(error) => {
+                if error.kind() == "locked" {
+                    return Err(McpOAuthErrorCode::StoreLocked);
+                }
                 if Self::http_url(&settings, server).is_some() {
                     tracing::warn!(
                         server,
@@ -45,7 +57,7 @@ impl McpOAuthBroker {
                     return Ok(false);
                 }
                 self.store
-                    .remove(server)
+                    .remove(storage_key)
                     .map_err(|_| McpOAuthErrorCode::Store)?;
                 self.note_change();
                 tracing::info!(
@@ -60,14 +72,17 @@ impl McpOAuthBroker {
             return Ok(false);
         }
         // A sign-in started for another URL ends with the record; one started at the current URL goes on.
-        self.drop_pending_not_at(server, Self::http_url(&settings, server).as_deref());
-        self.drop_server_grants(server);
+        self.drop_pending_not_at(
+            &rec.server,
+            Self::http_url(&settings, &rec.server).as_deref(),
+        );
+        self.drop_server_grants(&rec.server);
         let pending = self.enqueue_pending_revocation(&rec)?;
         self.store
-            .remove(server)
+            .remove(storage_key)
             .map_err(|_| McpOAuthErrorCode::Store)?;
         tracing::info!(
-            server,
+            server = %rec.server,
             "MCP OAuth record of a removed or retargeted server signed out"
         );
         if let Some(mut pending) = pending {

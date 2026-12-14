@@ -1611,6 +1611,7 @@ fn start_main_bot(
             capabilities: None,
             approved_fallbacks: None,
             tools: None,
+            connectors: None,
         },
     )?;
     host.subscribe(&parent)?;

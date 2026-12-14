@@ -378,7 +378,11 @@ async fn remote_revoke(
         return oauth_error(&s, &headers, McpOAuthErrorCode::InvalidRequest);
     }
     match target {
-        Target::Local => match s.api.revoke(&req.server).await {
+        Target::Local => match s
+            .api
+            .revoke_account(&req.server, req.account_id.as_deref())
+            .await
+        {
             Ok(()) => finish(&s, &headers, json_response(StatusCode::OK, s.api.status())),
             Err(code) => oauth_error(&s, &headers, code),
         },
@@ -457,7 +461,10 @@ async fn peer_revoke(
     if !goat2_contracts::is_valid_mcp_server_name(&req.server) {
         return peer_error(McpOAuthErrorCode::InvalidRequest);
     }
-    match api.revoke(&req.server).await {
+    match api
+        .revoke_account(&req.server, req.account_id.as_deref())
+        .await
+    {
         Ok(()) => json_response(StatusCode::OK, api.status()),
         Err(code) => peer_error(code),
     }

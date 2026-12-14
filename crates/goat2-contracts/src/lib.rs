@@ -31,6 +31,7 @@ pub mod codegen;
 pub mod codex_hooks;
 pub mod computer_use_permissions;
 pub mod connect;
+pub mod connector;
 pub mod context;
 pub mod cua_snapshot;
 pub mod cursor;
@@ -170,6 +171,7 @@ pub use computer_use_permissions::{
     ComputerUseProbeStatusKnown, ComputerUseReadiness, ComputerUseReadinessKnown,
 };
 pub use connect::*;
+pub use connector::*;
 pub use context::*;
 pub use cua_snapshot::*;
 pub use cursor::*;

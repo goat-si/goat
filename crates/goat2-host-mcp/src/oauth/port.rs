@@ -30,8 +30,75 @@ impl McpOAuthApi for McpOAuthBroker {
         McpOAuthBroker::complete_login(self, callback).await
     }
 
+    fn take_mobile_return_scheme(&self, state: &str) -> Option<String> {
+        McpOAuthBroker::take_mobile_return_scheme(self, state)
+    }
+
+    async fn execute_approved_draft_send(
+        &self,
+        dispatch: &goat2_host_ports::connectors::PendingDraftSendDispatch,
+    ) -> Result<serde_json::Value, String> {
+        McpOAuthBroker::execute_approved_draft_send(self, dispatch).await
+    }
+
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode> {
         McpOAuthBroker::revoke(self, server).await
+    }
+
+    async fn revoke_account(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+    ) -> Result<(), McpOAuthErrorCode> {
+        McpOAuthBroker::revoke_account(self, server, account_id).await
+    }
+
+    fn save_sealed_connector_secret(
+        &self,
+        slot_key: &str,
+        plaintext: &[u8],
+    ) -> Result<(), McpOAuthErrorCode> {
+        McpOAuthBroker::save_sealed_connector_secret(self, slot_key, plaintext)
+    }
+
+    async fn resolve_peer_draft(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        allow_legacy_fallback: bool,
+        upstream_url: &str,
+        draft_id: &str,
+    ) -> Option<serde_json::Value> {
+        McpOAuthBroker::resolve_peer_draft(
+            self,
+            server,
+            account_id,
+            allow_legacy_fallback,
+            upstream_url,
+            draft_id,
+        )
+        .await
+    }
+
+    async fn forward_peer_mcp_call(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        allow_legacy_fallback: bool,
+        is_non_oauth_managed: bool,
+        upstream_url: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(u16, Vec<u8>), String> {
+        McpOAuthBroker::forward_peer_mcp_call(
+            self,
+            server,
+            account_id,
+            allow_legacy_fallback,
+            is_non_oauth_managed,
+            upstream_url,
+            payload,
+        )
+        .await
     }
 
     fn watch_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {

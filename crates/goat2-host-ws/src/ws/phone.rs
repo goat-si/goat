@@ -470,6 +470,18 @@ pub fn phone_router_with_services_and_mode(
         .artifacts
         .clone()
         .map(|r| r.route_layer(axum::middleware::from_fn(temporary_web_read_only_http)));
+    let connectors_phone_routes = services
+        .account_data_dir
+        .clone()
+        .or_else(|| host.files_internal_dir())
+        .map(|dir| {
+            crate::connectors_http::phone_router(host.clone(), dir).route_layer(
+                axum::middleware::from_fn_with_state(
+                    auth.clone(),
+                    require_owner_phone_account_access,
+                ),
+            )
+        });
     let account_routes = services
         .account_router
         .clone()
@@ -565,6 +577,9 @@ pub fn phone_router_with_services_and_mode(
     }
     if let Some(account) = account_routes {
         router = router.merge(account);
+    }
+    if let Some(connectors_phone) = connectors_phone_routes {
+        router = router.merge(connectors_phone);
     }
     router.layer(axum::middleware::from_fn_with_state(
         auth,

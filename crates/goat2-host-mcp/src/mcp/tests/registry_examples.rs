@@ -538,7 +538,8 @@ fn registry_examples_decode() {
                 // Slack and Discord tools are decoded by goat2-host-channels behind McpHost.
                 p if matches!(p, "surface.describe" | "surface.call")
                     || goat2_contracts::SlackToolTier::of_path(p).is_some()
-                    || goat2_contracts::is_discord_tool_path(p) =>
+                    || goat2_contracts::is_discord_tool_path(p)
+                    || p.starts_with("connector.") =>
                 {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
                     assert!(

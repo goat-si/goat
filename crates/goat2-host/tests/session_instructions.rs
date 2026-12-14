@@ -555,6 +555,7 @@ async fn bot_threads_retain_existing_bot_persona_and_brief_without_regression() 
         runtime_mode: None,
         machine: None,
         tools: None,
+        connectors: None,
         req_id: "bot-update".into(),
         client_request_id: "bot-update".into(),
         bot_id,

@@ -801,6 +801,13 @@ fn lenient_live_heads_poke<'de, D: serde::Deserializer<'de>>(
     Ok(raw.and_then(|v| serde_json::from_value(v).ok()))
 }
 
+/// Peer serves `POST /peer/mcp/proxy/{connector_id}`: cross-machine execution of this machine's
+/// external MCP connectors under [PeerCapability::ExecuteRemoteMcp] with zero raw token transit.
+pub const MESH_CAP_REMOTE_MCP_PROXY: &str = "remote_mcp.proxy/1";
+
+/// Peer HTTP route prefix for cross-machine external MCP proxy execution (never on UI listener).
+pub const PEER_MCP_PROXY_PREFIX: &str = "/peer/mcp/proxy/";
+
 /// The peer router's authenticated remote-dispatch RPC path (Pen 2 streams only).
 pub const PEER_RPC_PATH: &str = "/mesh/rpc";
 
@@ -838,6 +845,8 @@ pub enum PeerCapability {
     ManageThreads,
     /// Read and modify host settings and provider instances (including binary paths); full peers only.
     ManageSettings,
+    /// Execute external MCP connectors hosted on this machine over `/peer/mcp/proxy/{id}`; full peers only.
+    ExecuteRemoteMcp,
 }
 
 /// Role assigned to a mesh peer for fail-closed capability checks in [PeerAccess::peer_may].

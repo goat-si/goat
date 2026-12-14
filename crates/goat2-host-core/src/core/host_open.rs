@@ -480,11 +480,14 @@ impl Host {
                 read_refreshes: Mutex::new(HashMap::new()),
                 mcp: host_mcp::McpState::new(
                     Arc::new(remote_mcp_tunnel::RemoteMcpController::new(
-                        data_dir_for_remote_mcp,
+                        data_dir_for_remote_mcp.clone(),
                     )),
                     external_mailboxes,
                     mcp_servers,
                     mcp_oauth,
+                    goat2_host_ports::connectors::ConnectorService::open(&data_dir_for_remote_mcp)
+                        .inspect_err(|err| tracing::error!(%err, "ConnectorService open failed; failing closed"))
+                        .ok(),
                 ),
                 screen: host_screen::ScreenState::new(
                     Arc::new(

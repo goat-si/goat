@@ -482,6 +482,7 @@ fn create_bot_with_id_chosen_by(
     let profile = BotProfile {
         runtime_mode,
         tools: None,
+        connectors: None,
         bot_id,
         name,
         purpose,
@@ -1056,6 +1057,7 @@ mod tests {
         let profile = BotProfile {
             runtime_mode: None,
             tools: None,
+            connectors: None,
             bot_id: BotId::new("goat"),
             name: "GOAT".into(),
             purpose: "Main".into(),
@@ -1233,6 +1235,7 @@ mod tests {
                 final_confirm: None,
                 machine: None,
                 tools: None,
+                connectors: None,
                 req_id: "r".into(),
                 client_request_id: "ub-defer".into(),
                 bot_id: main.bot_id.clone(),
@@ -1374,6 +1377,7 @@ mod tests {
                 final_confirm: None,
                 machine: None,
                 tools: None,
+                connectors: None,
                 req_id: "r".into(),
                 client_request_id: "ub-defer-dis".into(),
                 bot_id: main.bot_id.clone(),

@@ -10,6 +10,7 @@ pub fn is_host_secret_env_key(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     (upper.starts_with("GOAT2_") && (upper.ends_with("_TOKEN") || upper.ends_with("_SECRET")))
         || upper.starts_with("GOAT2_GATEWAY_")
+        || upper == "GOAT2_KEYCHAIN_MASTER_KEY_HEX"
         || (upper.starts_with("PEN_") && upper.ends_with("_SECRET"))
 }
 

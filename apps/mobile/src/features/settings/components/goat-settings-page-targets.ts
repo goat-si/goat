@@ -7,5 +7,6 @@ export type GoatSettingsPageTarget =
   | "SettingsAccountDelete"
   | "SettingsGoatBot"
   | "SettingsChannels"
+  | "SettingsConnectors"
   | "SettingsHubNodes"
   | "SettingsDecisionInbox";

@@ -5152,6 +5152,7 @@ async fn restricted_bot_remote_launch_keeps_a_no_personal_surface() {
             exclude_shared_memory: None,
             final_confirm: None,
             tools: None,
+            connectors: None,
             approved_fallbacks: None,
         })
         .await
