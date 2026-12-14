@@ -1,4 +1,7 @@
-import { mapProviderUsageWindowToV1 } from "@goat2/client-runtime/goat2/usage-ledger";
+import {
+  mapProviderUsageWindowToV1,
+  type Goat2FleetUsageUpdate,
+} from "@goat2/client-runtime/goat2/usage-ledger";
 import { View } from "react-native";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -9,26 +12,36 @@ import { maskedAccount, UsageQuotaRow } from "./UsageQuotaRow";
 
 // Fleet readings have no local account actions. Keep each instance under the machine
 // that reported it, even if another instance has the same account key or reset times.
-export function UsagePeerLimits({ peer, now }: { readonly peer: UsagePeer; readonly now: number }) {
+export function UsagePeerLimits({
+  peer,
+  reading,
+  now,
+}: {
+  readonly peer: UsagePeer;
+  readonly reading: Goat2FleetUsageUpdate["machines"][number] | undefined;
+  readonly now: number;
+}) {
   const gt = useSafeGT();
   const colors = useProviderColors();
-  const providers = peer.reading?.providers.filter((entry) =>
-    entry.usage?.providerInstanceId === entry.instanceId,
-  ) ?? [];
+  const providers = Array.isArray(reading?.providers)
+    ? reading.providers.filter((entry) => entry?.usage && entry.usage.providerInstanceId === entry.instanceId)
+    : [];
   return (
     <View className="gap-3">
       <Text className="text-base font-goat-medium text-foreground">
         {peer.machine.name || peer.machine.nodeId}
       </Text>
       {!peer.online || !providers.length ? (
-        <Text className="text-sm text-foreground-muted">{peer.online ? gt("No reading") : gt("Offline")}</Text>
+        <Text className="text-sm text-foreground-muted">
+          {peer.online ? gt("No reading") : gt("Offline")}
+        </Text>
       ) : null}
       {providers.map(({ driver, instanceId, usage }) => {
         const kind = usageProviderKind(driver);
         const windows = Array.isArray(usage.windows)
           ? usage.windows.map(mapProviderUsageWindowToV1).filter((window) => window !== null)
           : [];
-        const stale = !peer.online || peer.reading?.state !== "online" || usage.status !== undefined;
+        const stale = !peer.online || reading?.state !== "online" || usage.status !== undefined;
         return (
           <View key={instanceId} className="gap-3 rounded-xl bg-grouped-card p-4">
             <View className="flex-row flex-wrap items-center gap-2">
@@ -37,7 +50,9 @@ export function UsagePeerLimits({ peer, now }: { readonly peer: UsagePeer; reado
                 {kind ? PROVIDER_LABEL[kind] : driver}
               </Text>
               {usage.accountLabel ? (
-                <Text className="text-xs text-foreground-muted">{maskedAccount(usage.accountLabel)}</Text>
+                <Text className="text-xs text-foreground-muted">
+                  {maskedAccount(usage.accountLabel)}
+                </Text>
               ) : null}
             </View>
             {!windows.length || stale ? (
@@ -46,8 +61,13 @@ export function UsagePeerLimits({ peer, now }: { readonly peer: UsagePeer; reado
               </Text>
             ) : null}
             {windows.map((window) => (
-              <UsageQuotaRow key={window.id} label={window.label} window={window}
-                now={now} color={colors[kind ?? "codex"]} />
+              <UsageQuotaRow
+                key={window.id}
+                label={window.label}
+                window={window}
+                now={now}
+                color={colors[kind ?? "codex"]}
+              />
             ))}
           </View>
         );

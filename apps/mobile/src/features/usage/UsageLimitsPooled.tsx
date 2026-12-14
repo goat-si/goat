@@ -82,7 +82,7 @@ const VERDICT_CLASS = {
 } as const;
 
 function rowName(row: LimitBoardRow) {
-  if (row.name) return row.name;
+  if (row.name) return row.name.includes("@") ? maskedAccount(row.name) : row.name;
   if (row.email) return maskedAccount(row.email);
   return DRIVER_LABEL[row.driver] ?? getProviderClient(row.driver)?.label ?? String(row.driver);
 }

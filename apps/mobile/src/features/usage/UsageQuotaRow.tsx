@@ -11,7 +11,12 @@ export function maskedAccount(email: string): string {
   return parts ? `${parts[1]}•••@${parts[2]}` : "••••••@••••••";
 }
 
-export function UsageQuotaRow({ label, window, now, color }: {
+export function UsageQuotaRow({
+  label,
+  window,
+  now,
+  color,
+}: {
   readonly label: string;
   readonly window: ServerProviderUsageWindow;
   readonly now: number;
@@ -23,18 +28,25 @@ export function UsageQuotaRow({ label, window, now, color }: {
   return (
     <View className="gap-1.5">
       <View className="flex-row flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-        <Text numberOfLines={1} className="max-w-full text-xs text-foreground-muted">{label}</Text>
+        <Text numberOfLines={1} className="max-w-full text-xs text-foreground-muted">
+          {label}
+        </Text>
         <View className="ml-auto flex-row items-baseline gap-2">
           <Text numberOfLines={1} className="text-xs font-goat-medium tabular-nums text-foreground">
             {gt("{percent}% left", { percent: remaining })}
           </Text>
           {reset ? (
-            <Text numberOfLines={1} className="text-xs tabular-nums text-foreground-muted">{reset}</Text>
+            <Text numberOfLines={1} className="text-xs tabular-nums text-foreground-muted">
+              {reset}
+            </Text>
           ) : null}
         </View>
       </View>
       <View className="h-1 w-full overflow-hidden rounded-full bg-subtle">
-        <View className="h-full rounded-full" style={{ width: `${remaining}%`, backgroundColor: color }} />
+        <View
+          className="h-full rounded-full"
+          style={{ width: `${remaining}%`, backgroundColor: color }}
+        />
       </View>
     </View>
   );

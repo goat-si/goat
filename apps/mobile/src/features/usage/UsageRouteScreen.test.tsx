@@ -39,6 +39,7 @@ interface MockPresentation {
 }
 
 const mockState = vi.hoisted(() => ({
+  header: [] as { label: string; onPress: () => void }[],
   korean: false,
   snapshots: [] as unknown[],
   feeds: new Map<string, unknown>(),
@@ -60,7 +61,7 @@ vi.mock("@goat2/client/fleet-interest", () => ({
 vi.mock("../../state/fleetUsage", () => ({ useFleetUsageReadings: () => mockState.feeds }));
 vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("react-native", () => ({
-  Platform: { OS: "android" },
+  Platform: { OS: "ios" },
   View: ({ children, className }: { children?: ReactNode; className?: string }) => <div className={className}>{children}</div>,
   Pressable: ({
     children,
@@ -155,6 +156,7 @@ vi.mock("../../state/use-atom-command", () => ({
 
 vi.mock("../../lib/appState", () => ({
   useReduceMotionEnabled: () => false,
+  useAppActive: () => true,
 }));
 
 vi.mock("../../lib/openExternalUrl", () => ({
@@ -269,7 +271,12 @@ vi.mock("../settings/components/SettingsSection", () => ({
 }));
 
 vi.mock("../../native/StackHeader", () => ({
-  NativeStackScreenOptions: () => null,
+  NativeStackScreenOptions: ({ options }: { options: {
+    unstable_headerRightItems: () => { menu: { items: typeof mockState.header } }[];
+  } }) => {
+    mockState.header = options.unstable_headerRightItems()[0]?.menu.items ?? [];
+    return null;
+  },
 }));
 
 vi.mock("../layout/native-glass-header-items", () => ({
@@ -581,13 +588,14 @@ describe("UsageRouteScreen", () => {
       usedPercent: 0, resetsAt: new Date(mockState.limitsNow + 289 * 60_000).toISOString() };
     mockState.presentations.set(ENV_ID, {
       entry: { target: { _tag: "Goat2PenConnectionTarget", label: "Hub" } },
-      serverConfig: { providers: [{ ...provider, auth: { ...provider.auth, email: "b•••@example.com" },
+      serverConfig: { providers: [{ ...provider, auth: { ...provider.auth, email: ko ? "b•••@example.com" : "billing@example.com" },
         usageLimits: { ...provider.usageLimits!, windows: [window] } }] },
     });
     const view = renderScreen();
     view.container.style.width = "390px";
     try {
       expect(view.container.textContent).toContain("b•••@example.com");
+      expect(view.container.innerHTML).not.toContain("billing@example.com");
       const texts = Array.from(view.container.querySelectorAll("span"));
       for (const value of [window.label, ko ? "100% 남음" : "100% left", "↻ 4h 49m"]) {
         const cell = texts.find((node) => node.textContent === value);
@@ -605,12 +613,12 @@ describe("UsageRouteScreen", () => {
     const peers = ["mini", "studio", "quiet"].map((name) => ({ nodeId: name, name: name.toUpperCase() }));
     mockState.snapshots = [{ environmentId: ENV_ID, localNodeId: "hub",
       machines: peers.map((machine) => ({ status: { machine, state: "online" } })) }];
-    mockState.feeds.set(ENV_ID, peers.slice(0, 2).map((machine) => ({
+    mockState.feeds.set(ENV_ID, new Map(peers.slice(0, 2).map((machine) => [machine.nodeId, {
       machine, state: "online", providers: [{ instanceId: "codex", driver: "codex",
         usage: { providerInstanceId: "codex", checkedAt: new Date(mockState.limitsNow).toISOString(),
           accountKey: "same-key", accountLabel: "p•••@example.com",
           windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 19 }] } }],
-    })));
+    }])));
     mockState.tabParam = "limits";
     const view = renderScreen();
     try {
@@ -618,7 +626,9 @@ describe("UsageRouteScreen", () => {
       expect(view.container.textContent).toContain("QUIET");
       expect(view.container.textContent?.split("81% left")).toHaveLength(3);
       expect(view.container.textContent?.split("p•••@example.com")).toHaveLength(3);
-      clickLabel(view.container, "menu:peer:mini");
+      const mini = mockState.header.find((item) => item.label === "MINI");
+      expect(mini).toBeDefined();
+      act(() => mini?.onPress());
       expect(view.container.textContent).toContain("MINI");
       expect(view.container.textContent).not.toContain("STUDIO");
       expect(view.container.textContent).not.toContain("72% left");
@@ -628,6 +638,11 @@ describe("UsageRouteScreen", () => {
       clickLabel(view.container, "menu:machine:quiet");
       await settle();
       expect(mockState.scopedReads.at(-1)?.input).toEqual({ target: { machine: peers[2] } });
+      const fleet = mockState.header.find((item) => item.label === "All machines");
+      expect(fleet).toBeDefined();
+      act(() => fleet?.onPress());
+      await settle();
+      expect(mockState.scopedReads.at(-1)?.input).toEqual({ target: { fleet: true } });
       clickLabel(view.container, "menu:all");
       expect(view.container.textContent).toContain("Live thread snapshots");
     } finally {
