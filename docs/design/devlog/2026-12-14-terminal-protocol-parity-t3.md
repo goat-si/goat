@@ -33,3 +33,16 @@ Negotiate size control on the shared hc attach, preserve guarded resize order an
 - First suite run on the completed implementation at `4b3d54cec2` passed 1318 tests, zero failed, three ignored. The independent Opus review found one P1 in the handshake. A partial method inventory could prevent adoption. A new duplex test reproduced that refusal, then passed with per-call validation.
 - Round one follow-up also requires explicit attach confirmation to depend on size reports alone. A report itself remains authoritative. Repeated running statuses update web protocol state without republishing the buffer or clearing write errors. Shared-attach semantics are documented on the client.
 - With the fix, ran all three ignored `real_hc_` tests serially on the terminal test binary with checksum-verified Linux hc 0.1.21 and 0.1.22. History, adoption after active terminals finish, and recovery after binary replacement all passed.
+
+## Final review and verification
+
+- On `9137f0871fa28973f88032a6f29eef3302b43960`, the second read-only C-Gate review by `anthropic/claude-opus-5-5` at high effort confirmed the P1 resolved. PASS with no open P0 or P1. No merge authorized.
+- Rechecked formatting, strict Clippy for all targets in the three crates, layer manifests, discipline, dSYM count, 2452 shared-client tests and 52 focused web tests after the follow-up. All passed. The checks and tests use the same commands above, with four workers on the final shared-client run.
+- `cargo test -p goat2-host-terminal -p goat2-host-ports -p goat2-contracts` passed 1319 tests, zero failed and three ignored. All three ignored cases passed separately as described above. `pnpm -r typecheck` passed again across the workspace.
+- `pnpm check:ratchets` passed again after round two. The requested suites brought the worktree target slightly above its 15 GB budget. Free space remained above 340 GB. Managed cleanup owns the target.
+
+## Open gaps
+
+- NOT RUN: real size-control frame 7 on a newer daemon. The shipped Linux 0.1.22 protocol does not advertise it.
+- NOT RUN: paired mobile, packaged desktop and multi-machine visual checks. T3 provides the shared subscription state. T2 and T4 own presentation. The legacy mobile event adapter still discards this metadata when translating to its older event model.
+- NOT RUN: local full host/workspace Rust gates outside the three requested crates. The PR opts into changed-crate Rust tests, full workspace Clippy and web CI.
