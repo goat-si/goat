@@ -26,18 +26,16 @@ pub const PROBES_PER_FOLDER: usize = 2;
 /// blocking pool, so stuck folders can never use it all up.
 pub const PROBES_IN_FLIGHT: usize = 256;
 
-/// After a probe timed out, the folder answers "not responding" at once for this long (and for as
-/// long as a probe of it has been running longer than [PROBE_TIMEOUT]).
+/// Ordinary probes fail fast for this long while a timed-out probe remains parked.
 pub const NOT_RESPONDING_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Why a bounded probe gave up.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FsGateError {
-    /// The folder did not answer within [PROBE_TIMEOUT] (or did not answer recently).
-    #[error(
-        "The workspace folder is not responding ({path}): the disk, network share or permission prompt it waits on did not answer within 5 seconds. Try again later."
-    )]
-    NotResponding { path: String },
+    /// A running probe missed its deadline, or an earlier stall prevented this check.
+    #[error("The workspace folder is not responding ({path}): {reason}. Try again later.",
+        reason = if *.cached { "an earlier folder check is still pending" } else { "the disk, network share or permission prompt did not answer within 5 seconds" })]
+    NotResponding { path: String, cached: bool },
     /// Too many probes waited for this folder (or for the host) to finish in time.
     #[error(
         "The workspace folder is busy ({path}): too many folder checks are waiting. Try again shortly."
@@ -49,7 +47,7 @@ pub enum FsGateError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotRespondingFolder {
     pub path: PathBuf,
-    /// When the oldest probe that is still stuck started (else when the last one timed out).
+    /// When the oldest unresolved probe started.
     pub since: SystemTime,
     /// Probes running longer than [PROBE_TIMEOUT] (each holds one blocking thread).
     pub stuck_probes: usize,
@@ -60,7 +58,17 @@ struct Running {
     started: Instant,
     wall: SystemTime,
     /// Its caller's deadline passed: stuck from then on, whatever its own start time says.
-    timed_out: bool,
+    backoff_until: Option<Instant>,
+    /// A newer workspace read succeeded. Keep this run and both permits until it exits.
+    superseded: bool,
+}
+
+impl Running {
+    fn stuck(&self, now: Instant) -> bool {
+        !self.superseded
+            && (self.backoff_until.is_some()
+                || now.saturating_duration_since(self.started) >= PROBE_TIMEOUT)
+    }
 }
 
 struct Folder {
@@ -70,8 +78,6 @@ struct Folder {
     /// Admitted probes still waiting for a permit: the folder (and its semaphore) stays while any
     /// wait, so a pruned and re-created entry can never let more than [PROBES_PER_FOLDER] run.
     waiting: usize,
-    until: Option<Instant>,
-    since: Option<SystemTime>,
 }
 
 impl Folder {
@@ -80,21 +86,19 @@ impl Folder {
             permits: Arc::new(Semaphore::new(PROBES_PER_FOLDER)),
             running: HashMap::new(),
             waiting: 0,
-            until: None,
-            since: None,
         }
     }
 
     /// Probes whose caller's deadline passed, and probes running longer than the bound (also the
     /// ones whose caller went away before its deadline, a cancelled request): none goes unnoticed.
-    fn stuck(&self, now: Instant) -> impl Iterator<Item = &Running> {
-        self.running.values().filter(move |run| {
-            run.timed_out || now.saturating_duration_since(run.started) >= PROBE_TIMEOUT
-        })
+    fn stuck(&self, now: Instant) -> impl Iterator<Item = (u64, &Running)> {
+        self.running
+            .iter()
+            .filter_map(move |(&id, run)| run.stuck(now).then_some((id, run)))
     }
 
     fn not_responding(&self, now: Instant) -> bool {
-        self.until.is_some_and(|until| now < until) || self.stuck(now).next().is_some()
+        self.stuck(now).next().is_some()
     }
 
     fn idle(&self, now: Instant) -> bool {
@@ -189,8 +193,8 @@ impl Gate {
         self.folders.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The folder's permits, or "not responding" at once while it is known not to answer.
-    fn admit(&self, key: &Path) -> Result<Admission, FsGateError> {
+    /// A recovery never queues for the folder. It can use only a spare permit.
+    fn admit(&self, key: &Path, workspace: bool) -> Result<Admission, FsGateError> {
         let now = Instant::now();
         let mut folders = self.lock();
         if folders.map.len() >= folders.prune_at {
@@ -200,13 +204,30 @@ impl Gate {
             .map
             .entry(key.to_path_buf())
             .or_insert_with(Folder::new);
-        if folder.not_responding(now) {
-            return Err(FsGateError::NotResponding { path: display(key) });
+        let mut recovery = None;
+        let mut reserved = None;
+        if let Some((id, run)) = folder.stuck(now).next() {
+            let until = run
+                .backoff_until
+                .unwrap_or(run.started + PROBE_TIMEOUT + NOT_RESPONDING_BACKOFF);
+            if !workspace && now < until {
+                return Err(cached(key));
+            }
+            reserved = Some(
+                folder
+                    .permits
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| cached(key))?,
+            );
+            recovery = Some(id);
         }
         folder.waiting += 1;
         Ok(Admission {
             key: key.to_path_buf(),
             permits: folder.permits.clone(),
+            recovery,
+            reserved,
         })
     }
 
@@ -225,28 +246,34 @@ impl Gate {
             .get(key)
             .is_some_and(|folder| folder.not_responding(now))
         {
-            FsGateError::NotResponding { path: display(key) }
+            cached(key)
         } else {
             FsGateError::Busy { path: display(key) }
         }
     }
 
-    fn started(&self, key: &Path, op: &Op) {
+    fn started(&self, key: &Path, op: &Op, recovery: Option<u64>) -> Result<(), FsGateError> {
         let mut folders = self.lock();
-        op.started.store(true, Ordering::SeqCst);
-        folders
+        let folder = folders
             .map
-            .entry(key.to_path_buf())
-            .or_insert_with(Folder::new)
-            .running
-            .insert(
-                op.id,
-                Running {
-                    started: Instant::now(),
-                    wall: SystemTime::now(),
-                    timed_out: false,
-                },
-            );
+            .get_mut(key)
+            .ok_or_else(|| FsGateError::Busy { path: display(key) })?;
+        let now = Instant::now();
+        // A different probe may have stalled while this one waited in either queue.
+        if folder.stuck(now).any(|(id, _)| Some(id) != recovery) {
+            return Err(cached(key));
+        }
+        op.started.store(true, Ordering::SeqCst);
+        folder.running.insert(
+            op.id,
+            Running {
+                started: now,
+                wall: SystemTime::now(),
+                backoff_until: None,
+                superseded: false,
+            },
+        );
+        Ok(())
     }
 
     fn finished(&self, key: &Path, op: &Op) {
@@ -256,9 +283,22 @@ impl Gate {
             .map
             .get_mut(key)
             .and_then(|folder| folder.running.remove(&op.id))
-            .is_some_and(|run| run.timed_out || run.started.elapsed() >= PROBE_TIMEOUT);
+            .is_some_and(|run| run.stuck(Instant::now()));
         drop(folders);
         if was_stuck {
+            changed();
+        }
+    }
+
+    fn recovered(&self, key: &Path, id: u64) {
+        let mut folders = self.lock();
+        if let Some(run) = folders
+            .map
+            .get_mut(key)
+            .and_then(|folder| folder.running.get_mut(&id))
+        {
+            run.superseded = true;
+            drop(folders);
             changed();
         }
     }
@@ -270,30 +310,37 @@ impl Gate {
         if op.finished.load(Ordering::SeqCst) {
             return None;
         }
-        if !op.started.load(Ordering::SeqCst) {
-            return Some(FsGateError::Busy { path: display(key) });
-        }
-        let folder = folders
+        let Some(run) = folders
             .map
-            .entry(key.to_path_buf())
-            .or_insert_with(Folder::new);
-        folder.until = Some(Instant::now() + NOT_RESPONDING_BACKOFF);
-        let started = folder.running.get_mut(&op.id).map(|run| {
-            run.timed_out = true;
-            run.wall
-        });
-        folder.since = started.or(folder.since).or_else(|| Some(SystemTime::now()));
+            .get_mut(key)
+            .and_then(|folder| folder.running.get_mut(&op.id))
+        else {
+            return Some(FsGateError::Busy { path: display(key) });
+        };
+        run.backoff_until = Some(Instant::now() + NOT_RESPONDING_BACKOFF);
         drop(folders);
         changed();
         if let Some(hook) = NOT_RESPONDING_HOOK.get() {
             hook(key);
         }
-        Some(FsGateError::NotResponding { path: display(key) })
+        Some(FsGateError::NotResponding {
+            path: display(key),
+            cached: false,
+        })
+    }
+}
+
+fn cached(key: &Path) -> FsGateError {
+    FsGateError::NotResponding {
+        path: display(key),
+        cached: true,
     }
 }
 
 /// An admitted probe waiting for its folder's permit; dropped once it holds one (or gave up).
 struct Admission {
+    recovery: Option<u64>,
+    reserved: Option<OwnedSemaphorePermit>,
     key: PathBuf,
     permits: Arc<Semaphore>,
 }
@@ -322,6 +369,7 @@ impl Drop for AbortUnstarted {
 
 /// Runs the probe's bookkeeping when the blocking closure ends, also when it panics.
 struct Finish {
+    recovery: Option<u64>,
     key: PathBuf,
     op: Arc<Op>,
 }
@@ -336,21 +384,47 @@ impl Drop for Finish {
 ///
 /// At most [PROBES_PER_FOLDER] probes of one folder (and [PROBES_IN_FLIGHT] on the host) run at
 /// once. A probe that does not return in time marks the folder not responding: later probes of it
-/// answer [FsGateError::NotResponding] at once until the stuck probe returns and the backoff ends.
+/// answer [FsGateError::NotResponding] at once until the stuck probe returns or its backoff ends.
 pub async fn probe<T, F>(path: impl AsRef<Path>, f: F) -> Result<T, FsGateError>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
+    probe_inner(path.as_ref(), f, None).await
+}
+
+/// A workspace preflight (including Retry) can check a reconnected folder during backoff.
+/// Only a timely, successful read by a live caller proves an older stall is stale.
+pub async fn probe_workspace<F>(path: &Path, f: F) -> Result<std::io::Result<()>, FsGateError>
+where
+    F: FnOnce() -> std::io::Result<()> + Send + 'static,
+{
+    probe_inner(path, f, Some(Result::is_ok)).await
+}
+
+async fn probe_inner<T, F>(
+    path: &Path,
+    f: F,
+    success: Option<fn(&T) -> bool>,
+) -> Result<T, FsGateError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
     let gate = gate();
-    let key = path.as_ref().to_path_buf();
+    let key = path.to_path_buf();
     let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
-    let admission = gate.admit(&key)?;
-    let folder_permit =
-        match tokio::time::timeout_at(deadline, admission.permits.clone().acquire_owned()).await {
+    let mut admission = gate.admit(&key, success.is_some())?;
+    let recovery = admission.recovery;
+    let folder_permit = match admission.reserved.take() {
+        Some(permit) => permit,
+        None => match tokio::time::timeout_at(deadline, admission.permits.clone().acquire_owned())
+            .await
+        {
             Ok(Ok(permit)) => permit,
             _ => return Err(gate.late(&key)),
-        };
+        },
+    };
     drop(admission);
     let slot = match tokio::time::timeout_at(deadline, gate.in_flight.clone().acquire_owned()).await
     {
@@ -359,6 +433,7 @@ where
     };
     let op = Arc::new(Op::new());
     let finish = Finish {
+        recovery,
         key: key.clone(),
         op: op.clone(),
     };
@@ -375,7 +450,16 @@ where
         },
     };
     match joined {
-        Ok(value) => Ok(value),
+        Ok(result) => {
+            let value = result?;
+            if let Some(id) = recovery
+                && success.is_some_and(|ok| ok(&value))
+                && tokio::time::Instant::now() <= deadline
+            {
+                gate.recovered(&key, id);
+            }
+            Ok(value)
+        }
         Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
         Err(_) => Err(FsGateError::Busy {
             path: display(&key),
@@ -393,7 +477,8 @@ where
     let gate = gate();
     let key = path.as_ref().to_path_buf();
     let deadline = Instant::now() + PROBE_TIMEOUT;
-    let admission = gate.admit(&key)?;
+    let mut admission = gate.admit(&key, false)?;
+    let recovery = admission.recovery;
     let acquire = |semaphore: &Arc<Semaphore>| -> Option<OwnedSemaphorePermit> {
         let mut pause = Duration::from_millis(1);
         loop {
@@ -411,7 +496,11 @@ where
             }
         }
     };
-    let Some(folder_permit) = acquire(&admission.permits) else {
+    let Some(folder_permit) = admission
+        .reserved
+        .take()
+        .or_else(|| acquire(&admission.permits))
+    else {
         return Err(gate.late(&key));
     };
     drop(admission);
@@ -420,6 +509,7 @@ where
     };
     let op = Arc::new(Op::new());
     let finish = Finish {
+        recovery,
         key: key.clone(),
         op: op.clone(),
     };
@@ -449,12 +539,12 @@ where
     };
     let wait = deadline.saturating_duration_since(Instant::now());
     match rx.recv_timeout(wait) {
-        Ok(value) => Ok(value),
+        Ok(result) => result,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => match gate.timed_out(&key, &op) {
             Some(err) => Err(err),
             None => rx.recv().map_err(|_| FsGateError::Busy {
                 path: display(&key),
-            }),
+            })?,
         },
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(FsGateError::Busy {
             path: display(&key),
@@ -466,16 +556,16 @@ fn run<T>(
     finish: Finish,
     permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
     f: impl FnOnce() -> T,
-) -> T {
-    gate().started(&finish.key, &finish.op);
+) -> Result<T, FsGateError> {
+    gate().started(&finish.key, &finish.op, finish.recovery)?;
     maybe_block(&finish.key);
     let value = f();
     drop(finish);
     drop(permits);
-    value
+    Ok(value)
 }
 
-/// Whether probes of `path` answer "not responding" at once right now.
+/// Whether `path` has an unresolved stall, even if a recovery check can run.
 pub fn is_not_responding(path: impl AsRef<Path>) -> bool {
     let now = Instant::now();
     gate()
@@ -485,21 +575,20 @@ pub fn is_not_responding(path: impl AsRef<Path>) -> bool {
         .is_some_and(|folder| folder.not_responding(now))
 }
 
-/// Every folder answering "not responding" right now, oldest first.
+/// Every folder with an unresolved stall, oldest first.
 pub fn not_responding_folders() -> Vec<NotRespondingFolder> {
     let now = Instant::now();
     let mut out: Vec<NotRespondingFolder> = gate()
         .lock()
         .map
         .iter()
-        .filter(|(_, folder)| folder.not_responding(now))
-        .map(|(path, folder)| {
-            let oldest = folder.stuck(now).map(|run| run.wall).min();
-            NotRespondingFolder {
+        .filter_map(|(path, folder)| {
+            let since = folder.stuck(now).map(|(_, run)| run.wall).min()?;
+            Some(NotRespondingFolder {
                 path: path.clone(),
-                since: oldest.or(folder.since).unwrap_or_else(SystemTime::now),
+                since,
                 stuck_probes: folder.stuck(now).count(),
-            }
+            })
         })
         .collect();
     out.sort_by_key(|f| f.since);
@@ -751,7 +840,7 @@ mod tests {
             again.elapsed()
         );
 
-        // Released, the stuck probes return and stop counting (the backoff still answers).
+        // A late response clears its own backoff and lets an immediate retry run.
         drop(folder);
         let deadline = Instant::now() + Duration::from_secs(10);
         while not_responding_folders()
@@ -764,10 +853,8 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(
-            is_not_responding(&stuck),
-            "the backoff holds after the probes returned"
-        );
+        assert!(!is_not_responding(&stuck));
+        assert_eq!(rt.block_on(probe(&stuck, is_dir(&stuck))), Ok(true));
         rt.shutdown_timeout(Duration::from_secs(5));
     }
 
@@ -852,15 +939,116 @@ mod tests {
         rt.shutdown_timeout(Duration::from_secs(5));
     }
 
+    #[test]
+    fn recovery_rechecks_queued_work_and_uses_only_the_spare_slot() {
+        let rt = runtime();
+        let dir = TestDir::new();
+        let key = dir.path();
+        // Hold a real permit and advance the first probe to its deadline without sleeping.
+        let old = Op::new();
+        let first = gate().admit(key, false).unwrap();
+        let _permit = first.permits.clone().try_acquire_owned().unwrap();
+        let queued = gate().admit(key, false).unwrap();
+        gate().started(key, &old, None).unwrap();
+        gate().timed_out(key, &old).unwrap();
+        assert_eq!(
+            gate().started(key, &Op::new(), queued.recovery),
+            Err(cached(key))
+        );
+        drop(queued);
+        assert_eq!(probe_blocking(key, || true), Err(cached(key)));
+        let retry = gate().admit(key, true).unwrap();
+        assert_eq!(first.permits.available_permits(), 0);
+        assert!(matches!(
+            gate().admit(key, true),
+            Err(FsGateError::NotResponding { cached: true, .. })
+        ));
+        drop(retry);
+        // Neither an OS error nor a panic certifies that the workspace is readable.
+        let failed = rt.block_on(probe_workspace(key, || {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }));
+        assert_eq!(
+            failed.unwrap().unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert!(is_not_responding(key));
+        let path = key.to_owned();
+        let panic = rt.block_on(async {
+            tokio::spawn(async move { probe_workspace(&path, || panic!("failed recovery")).await })
+                .await
+        });
+        assert!(panic.unwrap_err().is_panic());
+        assert!(is_not_responding(key));
+
+        gate()
+            .lock()
+            .map
+            .get_mut(key)
+            .unwrap()
+            .running
+            .get_mut(&old.id)
+            .unwrap()
+            .backoff_until = Some(Instant::now());
+        assert_eq!(probe_blocking(key, || true), Ok(true));
+        let changes = watch_changes();
+        rt.block_on(probe_workspace(key, || Ok(())))
+            .unwrap()
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert!(!is_not_responding(key));
+        assert_eq!(first.permits.available_permits(), PROBES_PER_FOLDER - 1);
+        assert_eq!(rt.block_on(probe(key, || true)), Ok(true));
+        gate().finished(key, &old);
+    }
+
+    #[test]
+    fn a_cancelled_or_late_recovery_cannot_retire_an_older_stall() {
+        let rt = runtime();
+        let dir = TestDir::new();
+        let key = dir.path();
+        let old = Op::new();
+        let first = gate().admit(key, false).unwrap();
+        let _permit = first.permits.clone().try_acquire_owned().unwrap();
+        gate().started(key, &old, None).unwrap();
+        gate().timed_out(key, &old).unwrap();
+
+        for cancel in [true, false] {
+            let folder = stick(key);
+            let path = key.to_owned();
+            let task = rt.spawn(async move { probe_workspace(&path, || Ok(())).await });
+            assert!(folder.wait_entered(1, Duration::from_secs(10)));
+            if cancel {
+                task.abort();
+                assert!(rt.block_on(task).unwrap_err().is_cancelled());
+            } else {
+                assert!(matches!(
+                    rt.block_on(task).unwrap(),
+                    Err(FsGateError::NotResponding { cached: false, .. })
+                ));
+            }
+            folder.release();
+            // The released closure has finished its bookkeeping once its permit is free.
+            let _returned = rt.block_on(async {
+                tokio::time::timeout(Duration::from_secs(10), first.permits.acquire())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+            assert!(is_not_responding(key));
+        }
+        gate().finished(key, &old);
+    }
+
     /// An admitted probe keeps its folder through a prune: a re-admission shares the same permits,
     /// so no prune can let more than PROBES_PER_FOLDER probes of one folder run.
     #[test]
     fn a_prune_keeps_folders_with_admitted_probes() {
         let dir = TestDir::new();
         let path = dir.path().join("admitted");
-        let admission = gate().admit(&path).unwrap();
+        let admission = gate().admit(&path, false).unwrap();
         gate().lock().prune(Instant::now());
-        let again = gate().admit(&path).unwrap();
+        let again = gate().admit(&path, false).unwrap();
         assert!(Arc::ptr_eq(&admission.permits, &again.permits));
         drop((admission, again));
         gate().lock().prune(Instant::now());
