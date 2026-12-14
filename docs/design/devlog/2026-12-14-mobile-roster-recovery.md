@@ -19,3 +19,9 @@ Paths below are relative to `apps/mobile/src` unless otherwise marked. The scree
 - `useMobileBotRoster.ts` and `useOfflineBotSummary.ts` separate actionable profiles from projected names and avatars. One foreground retry per failure episode, manual retry in both roster surfaces and the existing Machines action for disconnected Home. A successful empty listing wins.
 - Focused verification with `pnpm --filter @goat/mobile test useMobileBotRoster.hydration.test.tsx keptSummaryPersistence.test.tsx BotsTabScreen.test.tsx useKeptPerComputer.test.tsx MobileBotRoster.refusal.test.tsx useMobileBotRoster.test.tsx cloudAccountService.test.tsx MobileBotRoster.test.tsx` passed 161/161. Mobile typecheck, oxlint and i18n passed. React Compiler reported zero bailouts in ten changed production files. First full mobile run before the last edge cases passed 10,358 tests with one skipped. Final-head checks and both reviews belong to the PR evidence.
 - NOT RUN: iOS Simulator, physical-device confirmation and device frame timing. The coordinator owns the paired Release Hermes run. No shared runtime files changed.
+
+## Credential provenance and recovery review
+
+At `8541a05315f7a1aff57660c2c2ba63e1b3b67c8a` the first review identified that a bearer re-pair can reuse a route ID. The new same-URL tests failed with an old listing in the new scope, and a follow-up test exposed the held names while preparation was absent. An unprepared answer now requires a new read even for a single route. No unbound full profile goes into memory. Catalog re-registration rechecks bearer authority. A pending write with a known fingerprint still retries when account hydration finishes.
+
+A failed refresh carrying a previous success now yields only display rows. A new transport failure after restart offers retry while keeping prior profiles fenced. Both failed before the repair. The same focused command passed 165/165 and mobile typecheck passed.

@@ -7,6 +7,7 @@ import {
   type ChannelListBotsResult,
 } from "@goat2/contracts";
 import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { act, useLayoutEffect } from "react";
@@ -500,7 +501,7 @@ it("shows only the new pairing's own disk rows during a switch and purges on den
   expect(app.names()).toEqual([]);
 });
 
-it.each(["account", "pairing", "observation"])(
+it.each(["account", "observation"])(
   "saves the same answer after late %s even after tab unmount",
   async (late) => {
     await using app = await phone(false);
@@ -513,7 +514,6 @@ it.each(["account", "pairing", "observation"])(
     await act(async () => {
       app.link("connected", true);
       if (late === "account") app.registry.set(app.accountAtom, null);
-      if (late === "pairing") app.registry.set(app.pairing, null);
       app.registry.set(query, AsyncResult.success(prior));
     });
     expect(app.disk.size).toBe(0);
@@ -522,7 +522,6 @@ it.each(["account", "pairing", "observation"])(
     await act(async () => {
       observed = true;
       if (late === "account") app.registry.set(app.accountAtom, "account");
-      if (late === "pairing") app.registry.set(app.pairing, "a");
       if (late === "observation") await observeKeptSummaryAccount(app.registry, "account");
     });
     expect(app.disk.get("botsa")).toContain("One");
@@ -669,4 +668,100 @@ it("never assigns an unprepared answer to one of several catalog routes by guess
   rememberKeptAnswer(app.registry, env, "bots", { timestamp: now, value: prior });
   await act(async () => app.registry.set(app.pairing, "b"));
   expect(app.disk.size).toBe(0);
+});
+
+it.each(["a", "b"])(
+  "requires a fresh listing after late preparation at the same URL (credential %s)",
+  async (credential) => {
+    await using app = await phone(false);
+    const entry = {
+      enabled: true,
+      target: {
+        _tag: "BearerConnectionTarget",
+        environmentId: env,
+        connectionId: "bearer:home:https://studio.test",
+      },
+      profile: Option.none(),
+    };
+    await act(async () => {
+      app.registry.set(catalog, { isReady: true, entries: new Map([[env, entry]]) });
+      app.link("connected", true);
+      app.registry.set(app.pairing, null);
+      app.registry.set(query, AsyncResult.success(prior));
+    });
+    expect(app.disk.size).toBe(0);
+    await act(async () => app.link("disconnected"));
+    await app.remount();
+    expect(app.member().member).toBeNull();
+    expect(app.names()).toEqual([]);
+    const first = app.commits.length;
+    await act(async () => {
+      app.registry.set(catalog, { isReady: true, entries: new Map([[env, { ...entry }]]) });
+      app.registry.set(app.pairing, credential);
+    });
+    expect(app.disk.size).toBe(0);
+    expect(app.commits.slice(first).flat()).not.toContain("One");
+    expect(app.member().member).toBeNull();
+    await act(async () => app.link("connected", true));
+    expect(app.registry.get(query).waiting).toBe(true);
+    await act(async () => app.registry.set(query, AsyncResult.success(next)));
+    expect(app.names()).toEqual(["Renamed", "New"]);
+    expect(app.disk.get("bots" + credential)).toContain("Renamed");
+  },
+);
+
+it("treats a transport failure's previousSuccess as display-only", async () => {
+  await using app = await phone(false);
+  const success = AsyncResult.success(prior);
+  await act(async () => {
+    app.link("connected", true);
+    app.registry.set(query, success);
+  });
+  await act(async () =>
+    app.registry.set(
+      query,
+      AsyncResult.failure(Cause.fail(new Error("reset")), {
+        previousSuccess: Option.some(success),
+      }),
+    ),
+  );
+  expect(app.names()).toEqual(["One", "Two"]);
+  expect(app.current().listedBots).toBeNull();
+  expect(app.member().member).toBeNull();
+});
+
+it("retries a new transport failure while a restart still fences all old profiles", async () => {
+  await using app = await phone();
+  await act(async () => app.link("connected", true));
+  await act(async () => startOver(app.registry, env, "bots"));
+  await act(async () => app.registry.set(query, timeout()));
+  expect(app.names()).toEqual([]);
+  expect(app.current().canRetryBots).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(app.registry.get(query).waiting).toBe(true);
+  expect(app.names()).toEqual([]);
+});
+
+it("fences a held projection during same-URL bearer re-registration before preparation", async () => {
+  await using app = await phone();
+  const entry = () => ({
+    enabled: true,
+    target: {
+      _tag: "BearerConnectionTarget",
+      environmentId: env,
+      connectionId: "bearer:home:https://studio.test",
+    },
+    profile: Option.none(),
+  });
+  const register = () =>
+    app.registry.set(catalog, { isReady: true, entries: new Map([[env, entry()]]) });
+  await act(async () => register());
+  expect(app.names()).toEqual(["One", "Two"]);
+  await act(async () => {
+    app.link("connected");
+    app.registry.set(app.pairing, null);
+  });
+  expect(app.names()).toEqual(["One", "Two"]);
+  await act(async () => register());
+  expect(app.names()).toEqual([]);
 });

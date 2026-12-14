@@ -240,22 +240,25 @@ export function useKeptRead<A>(
     if (!unchanged) return;
     if (pairingAtom && registry.get(pairingAtom) !== pairing) return;
     if (keepInMemory && settled !== null) {
+      // A temporary detach does not invalidate a previously bound answer. A
+      // new answer without a prepared credential cannot become a cached profile.
+      const unbound =
+        pairingAtom &&
+        !pairing &&
+        (stamp?.scope === "" || stamp?.expires !== expiry || settled !== stored);
+      const scope = unbound ? "" : (pairing ?? stamp?.scope ?? null);
       if (
         botComputer !== null &&
         readAt !== undefined &&
-        (stamp === null || stamp.expires !== expiry || (stamp.scope === null && pairing !== null))
+        (stamp?.expires !== expiry || stamp?.scope !== scope)
       )
         registry.set(keptBotStampAtom(botComputer), {
           expires: readAt + KEPT_SUMMARY_TTL,
-          scope:
-            pairing ??
-            stamp?.scope ??
-            (registry.get(environmentCatalog.catalogValueAtom).entries.get(botComputer)
-              ?.alternateRoutes?.length
-              ? ""
-              : null),
+          // The sentinel forces a fresh read when a route appears, even after remount.
+          scope,
         });
-      if (settled !== stored) store(settled);
+      const cached = unbound ? null : settled;
+      if (cached !== stored) store(cached);
     }
     if (answer !== null && !offline) rememberKeptAnswer(registry, environmentId, kind, answer);
   }, [
@@ -284,13 +287,10 @@ export function useKeptRead<A>(
     readable,
     store,
   ]);
-  if (stale || denied || !readable || expired || switched)
-    return {
-      data: null,
-      display: null,
-      routeRestart: !denied && !!pairing && restart?.route === pairing,
-    };
-  if (live.data !== null) return { data: live.data, display: null };
+  if (stale || denied || !readable || expired || switched) return { data: null, display: null };
+  // A failed query can still expose its previous success through AsyncResult.value.
+  if (live.data !== null && (kind !== "bots" || live.error === null))
+    return { data: live.data, display: null };
   if (offline || live.isDisabled || (live.isPending && live.error === null))
     return { data: stored, display: null };
   // A failed read must not grant actions from an old profile. Only the roster

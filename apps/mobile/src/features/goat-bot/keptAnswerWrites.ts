@@ -1,6 +1,5 @@
 import { deadlineStore } from "@goat2/client/clock";
 import { connectionRoutes, type ConnectionCatalogEntry } from "@goat2/client-runtime/connection";
-import * as Equal from "effect/Equal";
 import {
   ChannelListBotsResult,
   ChannelListOpenAsksResult,
@@ -23,11 +22,12 @@ export function samePairings(before?: ConnectionCatalogEntry, after?: Connection
     previous.length === routes.length &&
     previous.every(({ target, profile }, index) => {
       const next = routes[index];
-      if (!next || !Equal.equals(profile, next.profile)) return false;
+      if (!next) return false;
       const peer = next.target;
-      if (target === peer) return true;
+      if (target === peer && profile === next.profile) return true;
+      // A new bearer registration at the same URL can carry a new token.
       if (target?._tag !== "Goat2PenConnectionTarget" || peer?._tag !== target._tag)
-        return Equal.equals(target, peer);
+        return false;
       return (
         target.environmentId === peer.environmentId &&
         target.nodeId === peer.nodeId &&
@@ -84,12 +84,12 @@ export function createAnswerWrites(
     const lease = store.lease(id);
     const pairing = persistence.pairingAtom?.(id);
     const route = () => (pairing ? registry.get(pairing) : null);
-    let original = route();
+    const original = route();
     let account = registry.get(accountAtom);
     let entry = registry.get(environmentCatalog.catalogValueAtom).entries.get(id);
-    // With more than one possible origin we need another live read after
-    // preparation. A scope for the newly preferred route proves nothing about this answer.
-    if (pairing && original === null && entry?.alternateRoutes?.length) return;
+    // Even a single bearer route keeps its ID when re-paired at the same URL.
+    // Without a fingerprint the roster must refresh once preparation finishes.
+    if (pairing && !original) return;
     let attempt = 0;
     const disposers: Array<() => void> = [];
     function finish() {
@@ -108,7 +108,6 @@ export function createAnswerWrites(
         (account !== null && owner !== null && account !== owner)
       )
         return finish();
-      original ??= next;
       account ??= owner;
       if ((pairing && !next) || (account !== null && owner === null)) return;
       const [scope] = await persistence.scopes(registry, id, true);

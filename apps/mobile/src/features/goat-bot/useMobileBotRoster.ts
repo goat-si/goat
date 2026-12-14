@@ -10,7 +10,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { syncMobileGoatBotMembers } from "./mobileGoatBotMembers";
-import { useComputerReadable, useKeptRead } from "./useKeptPerComputer";
+import { useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
 import { useKeptBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
 
 type SummaryRow = NonNullable<OfflineBotSummary["bots"]>["data"][number];
@@ -61,11 +61,7 @@ function useMobileBotProfiles(botId?: string) {
         })
       : null,
   );
-  const {
-    data: listed,
-    display: kept,
-    routeRestart,
-  } = useKeptRead("bots", environmentId, profiles, !connected);
+  const { data: listed, display: kept } = useKeptRead("bots", environmentId, profiles, !connected);
   const bots = supportsProfiles === false ? undefined : listed?.bots;
   return {
     selected,
@@ -75,7 +71,6 @@ function useMobileBotProfiles(botId?: string) {
     supportsMembers,
     profiles,
     kept,
-    routeRestart,
     bots,
     loadingHome: home.prefsLoading,
   };
@@ -91,7 +86,6 @@ export function useMobileBotRoster() {
     supportsMembers,
     profiles,
     kept,
-    routeRestart,
     bots,
     loadingHome,
   } = useMobileBotProfiles();
@@ -123,10 +117,11 @@ export function useMobileBotRoster() {
     ? { summary, bots: summaryEntries(summary.bots.data) }
     : { summary: null, bots: summary === undefined || loadingHome ? [] : full };
   const readable = useComputerReadable(environmentId);
+  const restarting = useComputerStartingOver(profiles.error != null ? environmentId : null);
   const active = useAppActive();
   const retried = useRef<string | null>(null);
   const retry =
-    (readable || routeRestart) && !denied && profiles.error !== null && !profiles.isPending
+    (readable || restarting) && !denied && profiles.error !== null && !profiles.isPending
       ? profiles.refresh
       : null;
   const settled = profiles.successResult !== null;
