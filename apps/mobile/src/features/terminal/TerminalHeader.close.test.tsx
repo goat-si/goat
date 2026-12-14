@@ -120,3 +120,38 @@ it("keeps Android's trash button and adds no second close to its menu", async ()
   );
   expect(menuItems).not.toContain("Close terminal");
 });
+
+it("exposes Browse mode toggle in header action and options menu when wired", async () => {
+  const onToggleBrowseMode = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  roots.push(root);
+  await act(() =>
+    root.render(
+      <TerminalHeader
+        subtitle="goat2"
+        isEnvironmentReady
+        canOperateTerminal
+        browseMode={false}
+        fontSize={12}
+        terminalId="1"
+        sessions={[]}
+        status={{ status: "running", hasRunningSubprocess: false }}
+        workspaceRoot="/work/goat2"
+        onBack={() => {}}
+        onCloseTerminal={() => {}}
+        onDecreaseFontSize={() => {}}
+        onIncreaseFontSize={() => {}}
+        onOpenNewTerminal={() => {}}
+        onSelectTerminal={() => {}}
+        onToggleBrowseMode={onToggleBrowseMode}
+      />,
+    ),
+  );
+  const browseButtons = [...container.querySelectorAll("button")].filter(
+    (button) => button.textContent === "Browse mode",
+  );
+  expect(browseButtons.length).toBeGreaterThanOrEqual(2);
+  await act(() => browseButtons[0]?.click());
+  expect(onToggleBrowseMode).toHaveBeenCalledOnce();
+});

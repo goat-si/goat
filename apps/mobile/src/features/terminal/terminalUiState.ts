@@ -47,3 +47,30 @@ export function cacheTerminalGridSize(
 export function resetTerminalUiStateCaches() {
   terminalGridSizeCache.clear();
 }
+
+/**
+ * Returns true when the phone's fitted grid differs from the host's active shared PTY grid
+ * (or the host explicitly reports another viewer leads size control), so the user can tap
+ * to fit the PTY to phone width.
+ */
+export function shouldShowFitTerminalPill(input: {
+  readonly sharedGrid: TerminalGridSize | null;
+  readonly localGrid: TerminalGridSize | null;
+  readonly leads?: boolean | undefined;
+  readonly canOperate: boolean;
+  readonly isRunning: boolean;
+}): boolean {
+  if (!input.canOperate || !input.isRunning || input.localGrid === null) {
+    return false;
+  }
+  if (input.leads === false) {
+    return true;
+  }
+  if (input.sharedGrid === null) {
+    return false;
+  }
+  return (
+    input.sharedGrid.cols !== input.localGrid.cols ||
+    input.sharedGrid.rows !== input.localGrid.rows
+  );
+}

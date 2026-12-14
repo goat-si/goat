@@ -153,8 +153,138 @@ expect(registered([.alternate, .shift]), TerminalHardwareKeyMap.metaShiftInputs,
 expect(registered([.control, .alternate]), TerminalHardwareKeyMap.controlInputs, "control meta chords are registered")
 expect(key(.character("w"), [.control, .alternate]), esc + "\u{17}", "ctrl alt w is ESC ctrl w")
 
+// IME flush: commits any pending Korean/CJK composition before hardware/toolbar keys or paste
+// and clears the mirror so subsequent typing never deletes across the inserted control sequence.
+var flushKorean = TerminalTextInputMirror()
+_ = flushKorean.update(to: "하")
+expect(flushKorean.flush(currentText: "한"), del + "한", "flush emits uncommitted Korean syllable delta")
+expect(flushKorean.mirrored, "", "flush clears mirror context")
+expect(flushKorean.update(to: "가"), "가", "next syllable after flush sends no stray DEL")
+
+var flushSynced = TerminalTextInputMirror()
+_ = flushSynced.update(to: "나")
+expect(flushSynced.flush(currentText: "나"), "", "flush on synced text sends nothing")
+expect(flushSynced.update(to: "다"), "다", "typing after synced flush starts cleanly")
+
+var flushMarked = TerminalTextInputMirror()
+_ = flushMarked.update(to: "にほ")
+expect(flushMarked.flush(currentText: "日本"), del + del + "日本", "flush commits marked CJK conversion")
+expect(flushMarked.update(to: "a"), "a", "ASCII after marked flush starts cleanly")
+
+// Resize convergence tracker: bounded display-link guard against dropped IOSurface frames.
+private func expectAction(
+  _ actual: TerminalResizeConvergenceAction,
+  _ expected: TerminalResizeConvergenceAction,
+  _ name: String,
+  line: Int = #line
+) {
+  if actual != expected {
+    failures += 1
+    print("FAIL \(name) (line \(line)): got \(actual), expected \(expected)")
+  }
+}
+
+var conv = TerminalResizeConvergenceTracker()
+expectAction(
+  conv.tick(now: 0, visible: true, layerPixelWidth: 100, layerPixelHeight: 100),
+  .stop,
+  "inactive convergence stops immediately"
+)
+if conv.beginResize(pixelWidth: 0, pixelHeight: 100, now: 1.0) {
+  failures += 1
+  print("FAIL zero-width resize must not arm convergence")
+}
+
+// Settles after minSettleSeconds (0.35s) of continuous pixel-size match.
+_ = conv.beginResize(pixelWidth: 1179, pixelHeight: 1500, now: 10.0)
+expectAction(
+  conv.tick(now: 10.05, visible: true, layerPixelWidth: 1179, layerPixelHeight: 2000),
+  .redrawAndContinue,
+  "mismatch keeps redrawing"
+)
+expectAction(
+  conv.tick(now: 10.10, visible: true, layerPixelWidth: 1179, layerPixelHeight: 1500),
+  .redrawAndContinue,
+  "first match starts min settle window"
+)
+expectAction(
+  conv.tick(now: 10.30, visible: true, layerPixelWidth: 1179, layerPixelHeight: 1500),
+  .redrawAndContinue,
+  "match below 0.35s keeps redrawing"
+)
+// Brief mismatch resets the settle window.
+expectAction(
+  conv.tick(now: 10.35, visible: true, layerPixelWidth: 1179, layerPixelHeight: 1501),
+  .redrawAndContinue,
+  "late mismatch resets settle timer"
+)
+expectAction(
+  conv.tick(now: 10.40, visible: true, layerPixelWidth: 1179, layerPixelHeight: 1500),
+  .redrawAndContinue,
+  "rematch restarts settle window"
+)
+expectAction(
+  conv.tick(now: 10.76, visible: true, layerPixelWidth: 1179, layerPixelHeight: 1500),
+  .redrawAndStop,
+  "continuous match >= 0.35s finishes with final redraw"
+)
+if conv.isActive {
+  failures += 1
+  print("FAIL convergence should be inactive after redrawAndStop")
+}
+
+// Bounded by maxDeadlineSeconds (1.0s) even if layer never matches or size changes mid-animation.
+_ = conv.beginResize(pixelWidth: 800, pixelHeight: 600, now: 20.0)
+_ = conv.beginResize(pixelWidth: 800, pixelHeight: 600, now: 20.8)
+_ = conv.beginResize(pixelWidth: 810, pixelHeight: 600, now: 20.9)
+expectAction(
+  conv.tick(now: 20.95, visible: true, layerPixelWidth: 700, layerPixelHeight: 600),
+  .redrawAndContinue,
+  "still active before 1.0s deadline"
+)
+expectAction(
+  conv.tick(now: 21.01, visible: true, layerPixelWidth: 700, layerPixelHeight: 600),
+  .redrawAndStop,
+  "stops strictly at 1.0s max deadline from burst start even after changed size"
+)
+
+// Occlusion/background pauses immediately (0 background Metal work) and resumes cleanly on foreground.
+_ = conv.beginResize(pixelWidth: 900, pixelHeight: 1200, now: 30.0)
+expectAction(
+  conv.tick(now: 30.05, visible: false, layerPixelWidth: 900, layerPixelHeight: 1200),
+  .pause,
+  "occluded or backgrounded surface pauses immediately"
+)
+if !conv.isPausedForOcclusion || !conv.isActive {
+  failures += 1
+  print("FAIL paused convergence should stay armed until visibility returns")
+}
+if !conv.resumeAfterOcclusion(now: 40.0) {
+  failures += 1
+  print("FAIL resumeAfterOcclusion should restart armed convergence")
+}
+expectAction(
+  conv.tick(now: 40.02, visible: true, layerPixelWidth: 900, layerPixelHeight: 1200),
+  .redrawAndContinue,
+  "resumed convergence starts fresh settle window"
+)
+expectAction(
+  conv.tick(now: 40.40, visible: true, layerPixelWidth: 900, layerPixelHeight: 1200),
+  .redrawAndStop,
+  "resumed convergence settles after 0.35s"
+)
+
+// Cancel tears down immediately.
+_ = conv.beginResize(pixelWidth: 900, pixelHeight: 1200, now: 50.0)
+conv.cancel()
+expectAction(
+  conv.tick(now: 50.05, visible: true, layerPixelWidth: 100, layerPixelHeight: 100),
+  .stop,
+  "cancelled convergence stops immediately"
+)
+
 if failures > 0 {
   print("\(failures) failure(s)")
   exit(1)
 }
-print("TerminalTextInputMirror, TerminalSurfaceVisibility and TerminalHardwareKeyMap: all checks passed")
+print("TerminalTextInputMirror, TerminalSurfaceVisibility, TerminalHardwareKeyMap and TerminalResizeConvergence: all checks passed")

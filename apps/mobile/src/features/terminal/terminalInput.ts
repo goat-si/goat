@@ -11,6 +11,9 @@ export type ModifiedTerminalInput =
   | { readonly kind: "paste" };
 
 const UNSAFE_PASTE_BYTES = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+const BRACKETED_PASTE_START = "\u001b[200~";
+const BRACKETED_PASTE_END = "\u001b[201~";
+const EMBEDDED_BRACKET_MARKERS = /\u001b\[20[01]~/g;
 
 /** Line and page navigation keys for the terminal key bar, as xterm sends them unmodified. */
 export const TERMINAL_NAVIGATION_KEYS = [
@@ -73,6 +76,24 @@ export function resolveModifiedTerminalInput(input: {
 /** No DECSET 2004 state, so omit bracket markers. Strip unsafe controls and use CR; raw-mode TUIs read LF as Ctrl+J. */
 export function encodeTerminalPaste(text: string): string {
   return text.replace(UNSAFE_PASTE_BYTES, " ").replace(/\r\n|\n/g, "\r");
+}
+
+/**
+ * Encodes multi-line text from the Compose Sheet as a single bracketed paste with optional CR.
+ * Strips embedded bracketed-paste markers and unsafe control bytes so user text cannot break out
+ * of bracketed paste mode, while preserving Korean/Unicode text and tabs intact.
+ */
+export function encodeBracketedTerminalPaste(
+  text: string,
+  options: { readonly sendEnter: boolean },
+): string {
+  if (text.length === 0) return "";
+  const sanitized = text
+    .replace(EMBEDDED_BRACKET_MARKERS, "")
+    .replace(UNSAFE_PASTE_BYTES, " ")
+    .replace(/\r\n|\n/g, "\r");
+  const payload = `${BRACKETED_PASTE_START}${sanitized}${BRACKETED_PASTE_END}`;
+  return options.sendEnter ? `${payload}\r` : payload;
 }
 
 export function chunkTerminalWrite(data: string): ReadonlyArray<string> {

@@ -54,7 +54,12 @@ interface TerminalResizeEvent {
 export interface TerminalSurfaceHandle {
   /** The text fallback focuses its input; the native view follows `keyboardFocusRequest`. */
   readonly focusKeyboard: () => void;
+  /** Flushes any active native IME composition and returns the pending delta to serialize before toolbar keys or paste. */
+  readonly flushComposition: () => Promise<string>;
 }
+
+const NATIVE_SURFACE_STYLE = { flex: 1 } as const;
+const EMPTY_SHARED_GRID: ReadonlyArray<number> = [];
 
 interface TerminalSurfaceProps extends ViewProps {
   readonly ref?: Ref<TerminalSurfaceHandle>;
@@ -117,6 +122,7 @@ const FallbackTerminalSurface = memo(function FallbackTerminalSurface({
       inputRef.current?.blur();
       requestAnimationFrame(() => inputRef.current?.focus());
     },
+    flushComposition: () => Promise.resolve(""),
   }));
 
   return (
@@ -219,23 +225,48 @@ export const TerminalSurface = memo(function TerminalSurface(props: TerminalSurf
   return <ReadyTerminalSurface key={props.terminalKey} {...props} buffer={buffer} />;
 });
 
-const ReadyTerminalSurface = memo(function ReadyTerminalSurface(props: ReadyTerminalSurfaceProps) {
+const ReadyTerminalSurface = memo(function ReadyTerminalSurface({
+  ref,
+  ...props
+}: ReadyTerminalSurfaceProps) {
   const fontSize = props.fontSize ?? MOBILE_TYPOGRAPHY.label.fontSize;
   const { themeAppearance, themeId } = useAppearancePreferences();
   const theme = props.theme ?? getMobileTerminalTheme(themeId, themeAppearance);
-  const { onInput, onResize } = props;
+  const { onCapture, onInput, onResize } = props;
   const NativeTerminalSurfaceView = resolveNativeTerminalSurfaceView();
   const hasNativeSurface = Boolean(NativeTerminalSurfaceView);
   const gridCols = props.grid?.cols;
   const gridRows = props.grid?.rows;
   const sharedGrid = useMemo(
-    () => (gridCols !== undefined && gridRows !== undefined ? [gridCols, gridRows] : []),
+    () => (gridCols !== undefined && gridRows !== undefined ? [gridCols, gridRows] : EMPTY_SHARED_GRID),
     [gridCols, gridRows],
   );
+  const themeConfig = useMemo(() => buildGhosttyThemeConfig(theme), [theme]);
   const streaming = supportsNativeTerminalOutput();
   const nativeRef = useRef<NativeTerminalSurfaceHandle>(null);
+  const fallbackRef = useRef<TerminalSurfaceHandle>(null);
   const writerRef = useRef<ReturnType<typeof createTerminalOutputWriter> | null>(null);
   const [nativeReady, setNativeReady] = useState(false);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focusKeyboard: () => {
+        fallbackRef.current?.focusKeyboard();
+      },
+      flushComposition: () => {
+        const view = nativeRef.current;
+        if (view === null || typeof view.flushComposition !== "function") {
+          return Promise.resolve("");
+        }
+        // Preserve `view` as the `this` receiver for Expo's native module view method dispatch.
+        return Promise.resolve(view.flushComposition()).then((flushed) =>
+          typeof flushed === "string" ? flushed : "",
+        );
+      },
+    }),
+    [],
+  );
 
   useEffect(() => {
     const view = nativeRef.current;
@@ -288,6 +319,13 @@ const ReadyTerminalSurface = memo(function ReadyTerminalSurface(props: ReadyTerm
     [onResize],
   );
 
+  const handleNativeCapture = useCallback(
+    (event: NativeSyntheticEvent<{ readonly text: string }>) => {
+      onCapture?.(event.nativeEvent.text);
+    },
+    [onCapture],
+  );
+
   if (NativeTerminalSurfaceView) {
     return (
       <View style={props.style}>
@@ -305,16 +343,16 @@ const ReadyTerminalSurface = memo(function ReadyTerminalSurface(props: ReadyTerm
           initialBuffer={streaming ? "" : props.buffer}
           fontSize={fontSize}
           sharedGrid={sharedGrid}
-          style={{ flex: 1 }}
-          themeConfig={buildGhosttyThemeConfig(theme)}
+          style={NATIVE_SURFACE_STYLE}
+          themeConfig={themeConfig}
           onInput={handleNativeInput}
           onResize={handleNativeResize}
           captureRequest={props.captureRequest}
-          onCapture={(event) => props.onCapture?.(event.nativeEvent.text)}
+          onCapture={handleNativeCapture}
         />
       </View>
     );
   }
 
-  return <FallbackTerminalSurface {...props} fontSize={fontSize} theme={theme} />;
+  return <FallbackTerminalSurface ref={fallbackRef} {...props} fontSize={fontSize} theme={theme} />;
 });

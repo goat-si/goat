@@ -192,6 +192,23 @@ private extension UIColor {
   }
 }
 
+private final class ConvergenceDisplayLinkProxy: NSObject {
+  weak var target: GoatTerminalView?
+
+  init(target: GoatTerminalView) {
+    self.target = target
+  }
+
+  @objc
+  func handleTick(_ displayLink: CADisplayLink) {
+    guard let target else {
+      displayLink.invalidate()
+      return
+    }
+    target.handleConvergenceDisplayLinkTick(displayLink)
+  }
+}
+
 public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
   private static let minimumVerticalScrollStepPoints: CGFloat = 18
   private static let verticalScrollStepMultiplier: CGFloat = 1.15
@@ -216,6 +233,10 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
   private var visibility = TerminalSurfaceVisibilityTracker()
   /// Output arrived while the surface was occluded; it draws once it shows again.
   private var drawPending = false
+  /// Bounded display-link guard that re-draws after resize until the IOSurface layer settles.
+  private var resizeConvergence = TerminalResizeConvergenceTracker()
+  private var convergenceDisplayLink: CADisplayLink?
+  private var targetSurfacePointSize: CGSize = .zero
   private var lifecycleObservers: [NSObjectProtocol] = []
 
   let onInput = EventDispatcher()
@@ -289,7 +310,9 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
 
   var readOnly = false {
     didSet {
+      guard oldValue != readOnly else { return }
       if readOnly {
+        flushInputComposition()
         inputField.resignFirstResponder()
       }
     }
@@ -323,6 +346,7 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
 
   var backgroundColorHex: String = "#24292e" {
     didSet {
+      guard oldValue != backgroundColorHex else { return }
       backgroundColorValue = UIColor(hexString: backgroundColorHex)
       applyTheme()
     }
@@ -370,8 +394,8 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
       self?.emitInput("\u{7F}")
     }
     inputField.onInsert = { [weak self] data in
-      // A hardware key moves the shell's cursor or line, so the keyboard's context no longer matches it.
-      self?.resetInputContext()
+      // Flush active Korean/CJK composition before a hardware key moves the shell's cursor or line.
+      self?.flushInputComposition()
       self?.emitInput(data)
     }
 
@@ -411,6 +435,7 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
   }
 
   deinit {
+    stopConvergenceDisplayLink()
     lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
     destroySurface()
   }
@@ -458,8 +483,8 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
     // Some software keyboards deliver Return through this delegate instead of
     // textFieldShouldReturn, so normalize that path too.
     if string.contains("\n") || string.contains("\r") {
+      flushInputComposition()
       emitInput(TerminalInputSequence.normalizingReturn(string))
-      resetInputContext()
       return false
     }
     // Let the field keep the edit: CJK keyboards compose against the text they inserted.
@@ -468,8 +493,8 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
   }
 
   public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    flushInputComposition()
     emitInput(TerminalInputSequence.carriageReturn)
-    resetInputContext()
     return false
   }
 
@@ -486,10 +511,32 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
 
   @objc
   private func resetInputContext() {
+    if inputField.markedTextRange != nil {
+      inputField.unmarkText()
+    }
     if !(inputField.text ?? "").isEmpty {
       inputField.text = ""
     }
     inputMirror.reset()
+  }
+
+  /// Flushes any uncommitted IME composition (e.g. active Korean syllable or marked CJK text)
+  /// and resets the hidden text field so subsequent hardware/sticky toolbar keys or paste never
+  /// split or delete across composing text. Returns the flushed delta so JS can serialize it
+  /// strictly before a toolbar action without RN event-bridge ordering races.
+  @discardableResult
+  func flushInputComposition(emit: Bool = true) -> String {
+    let pending = inputMirror.flush(currentText: inputField.text ?? "")
+    if inputField.markedTextRange != nil {
+      inputField.unmarkText()
+    }
+    if !(inputField.text ?? "").isEmpty {
+      inputField.text = ""
+    }
+    if emit && !pending.isEmpty {
+      emitInput(pending)
+    }
+    return pending
   }
 
   @objc
@@ -626,6 +673,9 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
   }
 
   private func destroySurface() {
+    stopConvergenceDisplayLink()
+    resizeConvergence.cancel()
+    targetSurfacePointSize = .zero
     if let surface {
       ghostty_surface_set_write_callback(surface, nil, nil)
       ghostty_surface_free(surface)
@@ -745,9 +795,89 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
         ghostty_surface_set_size(surface, surfaceWidth, surfaceHeight)
       }
     }
-    configureIOSurfaceLayers(size: CGSize(width: CGFloat(surfaceWidth) / scale, height: CGFloat(surfaceHeight) / scale))
+    let targetPointSize = CGSize(
+      width: CGFloat(surfaceWidth) / scale,
+      height: CGFloat(surfaceHeight) / scale
+    )
+    targetSurfacePointSize = targetPointSize
+    configureIOSurfaceLayers(size: targetPointSize)
     redrawSurface()
+    armResizeConvergence(pixelWidth: Int(surfaceWidth), pixelHeight: Int(surfaceHeight))
     emitResize(cols: fittedCols, rows: fittedRows)
+  }
+
+  private func armResizeConvergence(pixelWidth: Int, pixelHeight: Int) {
+    guard surface != nil else { return }
+    let armed = resizeConvergence.beginResize(
+      pixelWidth: pixelWidth,
+      pixelHeight: pixelHeight,
+      now: CACurrentMediaTime()
+    )
+    guard armed else {
+      stopConvergenceDisplayLink()
+      return
+    }
+    guard visibility.state.visible else {
+      resizeConvergence.pauseForOcclusion()
+      stopConvergenceDisplayLink()
+      drawPending = true
+      return
+    }
+    startConvergenceDisplayLinkIfNeeded()
+  }
+
+  private func startConvergenceDisplayLinkIfNeeded() {
+    guard convergenceDisplayLink == nil, visibility.state.visible, surface != nil else { return }
+    let proxy = ConvergenceDisplayLinkProxy(target: self)
+    let displayLink = CADisplayLink(target: proxy, selector: #selector(ConvergenceDisplayLinkProxy.handleTick(_:)))
+    displayLink.add(to: .main, forMode: .common)
+    convergenceDisplayLink = displayLink
+  }
+
+  private func stopConvergenceDisplayLink() {
+    convergenceDisplayLink?.invalidate()
+    convergenceDisplayLink = nil
+  }
+
+  private func observedIOSurfaceLayerPixelSize() -> (width: Int, height: Int) {
+    let targetLayer = terminalViewport.layer.sublayers?.first ?? terminalViewport.layer
+    let layerScale = targetLayer.contentsScale > 0 ? targetLayer.contentsScale : contentScaleFactor
+    let width = Int((targetLayer.bounds.width * layerScale).rounded())
+    let height = Int((targetLayer.bounds.height * layerScale).rounded())
+    return (width, height)
+  }
+
+  fileprivate func handleConvergenceDisplayLinkTick(_ displayLink: CADisplayLink) {
+    guard surface != nil else {
+      resizeConvergence.cancel()
+      stopConvergenceDisplayLink()
+      return
+    }
+    let observed = observedIOSurfaceLayerPixelSize()
+    let action = resizeConvergence.tick(
+      now: CACurrentMediaTime(),
+      visible: visibility.state.visible,
+      layerPixelWidth: observed.width,
+      layerPixelHeight: observed.height
+    )
+    switch action {
+    case .redrawAndContinue:
+      if targetSurfacePointSize.width > 0, targetSurfacePointSize.height > 0 {
+        configureIOSurfaceLayers(size: targetSurfacePointSize)
+      }
+      redrawSurface()
+    case .redrawAndStop:
+      if targetSurfacePointSize.width > 0, targetSurfacePointSize.height > 0 {
+        configureIOSurfaceLayers(size: targetSurfacePointSize)
+      }
+      redrawSurface()
+      stopConvergenceDisplayLink()
+    case .pause:
+      drawPending = true
+      stopConvergenceDisplayLink()
+    case .stop:
+      stopConvergenceDisplayLink()
+    }
   }
 
   private func redrawSurface() {
@@ -765,10 +895,23 @@ public final class GoatTerminalView: ExpoView, UITextFieldDelegate {
 
   private func updateVisibility(_ change: (inout TerminalSurfaceVisibility) -> Void) {
     guard let visible = visibility.apply(change) else { return }
+    if !visible {
+      resizeConvergence.pauseForOcclusion()
+      stopConvergenceDisplayLink()
+    }
     guard let surface else { return }
     ghostty_surface_set_occlusion(surface, visible)
-    if visible && drawPending {
-      redrawSurface()
+    if visible {
+      let resumedConvergence = resizeConvergence.resumeAfterOcclusion(now: CACurrentMediaTime())
+      if drawPending || resumedConvergence {
+        if targetSurfacePointSize.width > 0, targetSurfacePointSize.height > 0 {
+          configureIOSurfaceLayers(size: targetSurfacePointSize)
+        }
+        redrawSurface()
+      }
+      if resumedConvergence {
+        startConvergenceDisplayLinkIfNeeded()
+      }
     }
   }
 

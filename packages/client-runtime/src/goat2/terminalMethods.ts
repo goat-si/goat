@@ -87,6 +87,10 @@ function toV1TerminalSummary(
   clientTerminalId: string,
   worktreePath?: string | null,
 ): V1TerminalSummary {
+  const extra = summary as TerminalSummary & {
+    readonly programState?: unknown;
+    readonly needsYou?: unknown;
+  };
   return {
     threadId: summary.threadId,
     terminalId: clientTerminalId,
@@ -99,7 +103,9 @@ function toV1TerminalSummary(
     hasRunningSubprocess: summary.live,
     label: summary.title.slice(0, 128),
     updatedAt: new Date().toISOString(),
-  };
+    ...(extra.programState !== undefined ? { programState: extra.programState } : {}),
+    ...(typeof extra.needsYou === "boolean" ? { needsYou: extra.needsYou } : {}),
+  } as V1TerminalSummary;
 }
 
 function envRegistryFor(environmentId: string): Map<string, string> {
@@ -248,11 +254,54 @@ function mapTerminalError(
   return new TerminalRequestError({ message: "Terminal operation failed" });
 }
 
+const MAX_RETAINED_TERMINAL_CURSORS = 256;
+const environmentTerminalCursors = new Map<string, { readonly epoch: number; readonly position: number }>();
+
+function terminalCursorKey(environmentId: string, threadId: string, hostTerminalId: string): string {
+  return `${environmentId}\0${threadId}\0${hostTerminalId}`;
+}
+
+function rememberTerminalCursor(
+  environmentId: string,
+  threadId: string,
+  hostTerminalId: string,
+  cursor: { readonly epoch: number; readonly position: number },
+): void {
+  const key = terminalCursorKey(environmentId, threadId, hostTerminalId);
+  environmentTerminalCursors.delete(key);
+  environmentTerminalCursors.set(key, cursor);
+  while (environmentTerminalCursors.size > MAX_RETAINED_TERMINAL_CURSORS) {
+    const oldest = environmentTerminalCursors.keys().next();
+    if (oldest.done === true) break;
+    environmentTerminalCursors.delete(oldest.value);
+  }
+}
+
+function readTerminalCursor(
+  environmentId: string,
+  threadId: string,
+  hostTerminalId: string,
+): { readonly epoch: number; readonly position: number } | undefined {
+  return environmentTerminalCursors.get(terminalCursorKey(environmentId, threadId, hostTerminalId));
+}
+
+function forgetTerminalCursor(
+  environmentId: string,
+  threadId: string,
+  hostTerminalId: string,
+): void {
+  environmentTerminalCursors.delete(terminalCursorKey(environmentId, threadId, hostTerminalId));
+}
+
 function toSnapshot(
   summary: TerminalSummary,
   clientTerminalId: string,
   worktreePath?: string | null,
 ): TerminalSessionSnapshot {
+  const extra = summary as TerminalSummary & {
+    readonly programState?: unknown;
+    readonly leads?: unknown;
+  };
   return {
     threadId: summary.threadId,
     terminalId: clientTerminalId,
@@ -267,7 +316,10 @@ function toSnapshot(
     updatedAt: new Date().toISOString(),
     cols: summary.cols,
     rows: summary.rows,
-  };
+    hostTerminalId: summary.terminalId,
+    ...(extra.programState !== undefined ? { programState: extra.programState } : {}),
+    ...(typeof extra.leads === "boolean" ? { leads: extra.leads } : {}),
+  } as TerminalSessionSnapshot;
 }
 
 export function openGoat2Terminal(
@@ -291,6 +343,7 @@ export function openGoat2Terminal(
         new TerminalRequestError({ message: "Host did not return a terminal summary" }),
       );
     }
+    forgetTerminalCursor(environmentId, input.threadId, terminal.terminalId);
     rememberTerminalId(wire, environmentId, input.threadId, input.terminalId, terminal.terminalId);
     publishTerminalMetadata(wire, {
       type: "upsert",
@@ -313,23 +366,31 @@ export function openGoat2Terminal(
 function subscribeTerminalStream(
   wire: Wire,
   input: {
+    readonly environmentId: string;
     readonly threadId: string;
     readonly clientTerminalId: string;
     readonly hostTerminalId: string;
     readonly snapshot: TerminalSessionSnapshot;
     readonly cols: number;
     readonly rows: number;
+    readonly resume?: boolean | undefined;
   },
 ): Stream.Stream<TerminalAttachStreamEvent, TerminalError> {
   // A replay keeps the shared grid the host last reported; the attach-time grid may be stale.
   let grid = { cols: input.snapshot.cols, rows: input.snapshot.rows };
   // A replay never revives a terminal: output does not turn an exited session running either.
   let status = input.snapshot.status;
+  let lastProgramState = (input.snapshot as { readonly programState?: unknown }).programState;
+  const resumeAfter =
+    input.resume === true
+      ? readTerminalCursor(input.environmentId, input.threadId, input.hostTerminalId)
+      : undefined;
   const liveStream = wire
     .subscribe({
       type: "subscribe_terminal",
       ...(decodeRemoteMachineThreadId(input.threadId) ? { threadId: input.threadId } : {}),
       terminalId: input.hostTerminalId,
+      ...(resumeAfter !== undefined ? { after: resumeAfter } : {}),
       cols: input.cols,
       rows: input.rows,
       // The host then says the shared grid (others' resizes too); an older host ignores this.
@@ -338,6 +399,12 @@ function subscribeTerminalStream(
     .pipe(
       Stream.flatMap((frame) => {
         if (frame.type === "terminal_output") {
+          rememberTerminalCursor(
+            input.environmentId,
+            input.threadId,
+            input.hostTerminalId,
+            frame.cursor,
+          );
           // An empty reset is a clear (the host's terminal_clear): erase in place, keeping the modes
           // the program negotiated and sending it no resize, as v1 publishes `cleared`.
           if (frame.reset && frame.data.length === 0) {
@@ -361,7 +428,11 @@ function subscribeTerminalStream(
                 status,
                 history: frame.data,
                 updatedAt: new Date().toISOString(),
-              },
+                hostTerminalId: input.hostTerminalId,
+                byteOffset: frame.cursor.position,
+                cursorEpoch: frame.cursor.epoch,
+                ...(lastProgramState !== undefined ? { programState: lastProgramState } : {}),
+              } as TerminalSessionSnapshot,
             });
           }
           if (frame.data.length === 0) return Stream.empty;
@@ -371,10 +442,14 @@ function subscribeTerminalStream(
             terminalId: input.clientTerminalId,
             data: frame.data,
             sequence: frame.cursor.position,
-          });
+            byteOffset: frame.cursor.position,
+            cursorEpoch: frame.cursor.epoch,
+            hostTerminalId: input.hostTerminalId,
+          } as TerminalAttachStreamEvent);
         }
         if (frame.type === "terminal_exited") {
           status = "exited";
+          forgetTerminalCursor(input.environmentId, input.threadId, input.hostTerminalId);
           return Stream.succeed<TerminalAttachStreamEvent>({
             type: "exited",
             threadId: input.threadId,
@@ -384,8 +459,11 @@ function subscribeTerminalStream(
           });
         }
         if (frame.type === "terminal_status") {
+          const statusFrame = frame as typeof frame & { readonly programState?: unknown };
+          lastProgramState = statusFrame.programState;
           if (frame.status === "exited") {
             status = "exited";
+            forgetTerminalCursor(input.environmentId, input.threadId, input.hostTerminalId);
             return Stream.succeed<TerminalAttachStreamEvent>({
               type: "exited",
               threadId: input.threadId,
@@ -404,13 +482,38 @@ function subscribeTerminalStream(
             });
           }
           status = frame.status === "starting" ? "starting" : "running";
-          return Stream.empty;
+          return Stream.succeed<TerminalAttachStreamEvent>({
+            type: "activity",
+            threadId: input.threadId,
+            terminalId: input.clientTerminalId,
+            hasRunningSubprocess: status === "running",
+            label: input.snapshot.label,
+            programState: statusFrame.programState,
+          } as TerminalAttachStreamEvent);
         }
         if (frame.type === "terminal_resume") {
-          if (frame.resumed) status = "running";
-          return Stream.empty;
+          if (frame.resumed) {
+            status = "running";
+            rememberTerminalCursor(
+              input.environmentId,
+              input.threadId,
+              input.hostTerminalId,
+              frame.cursor,
+            );
+          }
+          return Stream.succeed<TerminalAttachStreamEvent>({
+            type: "activity",
+            threadId: input.threadId,
+            terminalId: input.clientTerminalId,
+            hasRunningSubprocess: status === "running",
+            label: input.snapshot.label,
+            resumed: frame.resumed,
+            hostTerminalId: input.hostTerminalId,
+            cursorEpoch: frame.cursor.epoch,
+          } as TerminalAttachStreamEvent);
         }
         if (frame.type === "terminal_resized") {
+          const resizeFrame = frame as typeof frame & { readonly leads?: unknown };
           grid = { cols: frame.cols, rows: frame.rows };
           // v1 carries shared PTY grid changes on `activity` (contracts terminal.ts TerminalActivityEvent).
           return Stream.succeed<TerminalAttachStreamEvent>({
@@ -421,7 +524,8 @@ function subscribeTerminalStream(
             label: "",
             cols: frame.cols,
             rows: frame.rows,
-          });
+            ...(typeof resizeFrame.leads === "boolean" ? { leads: resizeFrame.leads } : {}),
+          } as TerminalAttachStreamEvent);
         }
         return Stream.empty;
       }),
@@ -429,6 +533,26 @@ function subscribeTerminalStream(
         mapTerminalError(error, { threadId: input.threadId, terminalId: input.clientTerminalId }),
       ),
     );
+  // When resuming with a saved byte cursor, do NOT emit an empty snapshot upfront (that would wipe
+  // already-buffered output). The host either confirms with `terminal_resume` + delta output or
+  // sends `terminal_output { reset: true }` if a full replay is needed.
+  if (resumeAfter !== undefined) {
+    return Stream.concat(
+      Stream.succeed<TerminalAttachStreamEvent>({
+        type: "activity",
+        threadId: input.threadId,
+        terminalId: input.clientTerminalId,
+        hasRunningSubprocess: status === "running",
+        label: input.snapshot.label,
+        ...(grid.cols !== undefined && grid.rows !== undefined
+          ? { cols: grid.cols, rows: grid.rows }
+          : {}),
+        hostTerminalId: input.hostTerminalId,
+        ...(lastProgramState !== undefined ? { programState: lastProgramState } : {}),
+      } as TerminalAttachStreamEvent),
+      liveStream,
+    );
+  }
   return Stream.concat(
     Stream.succeed<TerminalAttachStreamEvent>({ type: "snapshot", snapshot: input.snapshot }),
     liveStream,
@@ -497,12 +621,14 @@ export function attachGoat2Terminal(
         terminal: toV1TerminalSummary({ ...summary, threadId: input.threadId }, input.terminalId, input.worktreePath),
       });
       return subscribeTerminalStream(wire, {
+        environmentId,
         threadId: input.threadId,
         clientTerminalId: input.terminalId,
         hostTerminalId: summary.terminalId,
         snapshot: toSnapshot({ ...summary, threadId: input.threadId }, input.terminalId, input.worktreePath),
         cols,
         rows,
+        resume: input.resume,
       });
     }).pipe(
       Effect.mapError((error) =>
@@ -539,6 +665,7 @@ export function observeGoat2Terminal(
         terminal: toV1TerminalSummary({ ...summary, threadId: input.threadId }, input.terminalId),
       });
       return subscribeTerminalStream(wire, {
+        environmentId,
         threadId: input.threadId,
         clientTerminalId: input.terminalId,
         hostTerminalId: summary.terminalId,
@@ -621,6 +748,8 @@ export function restartGoat2Terminal(
         new TerminalRequestError({ message: "Host did not return a restarted terminal summary" }),
       );
     }
+    forgetTerminalCursor(environmentId, input.threadId, hostId);
+    forgetTerminalCursor(environmentId, input.threadId, terminal.terminalId);
     rememberTerminalId(wire, environmentId, input.threadId, input.terminalId, terminal.terminalId);
     publishTerminalMetadata(wire, {
       type: "upsert",
@@ -650,6 +779,7 @@ export function closeGoat2Terminal(
       const { environmentId } = yield* wire.hello;
       const hostId = resolveHostTerminalId(wire, environmentId, input.threadId, clientTerminalId);
       yield* wire.command({ type: "terminal_close", terminalId: hostId, ...(decodeRemoteMachineThreadId(input.threadId) ? { threadId: input.threadId } : {}) });
+      forgetTerminalCursor(environmentId, input.threadId, hostId);
       forgetTerminalId(wire, environmentId, input.threadId, clientTerminalId);
       publishTerminalMetadata(wire, {
         type: "remove",

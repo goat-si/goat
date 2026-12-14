@@ -3,7 +3,7 @@ import {
   EMPTY_TERMINAL_BUFFER_STATE,
   terminalOutputReplay,
 } from "@goat2/client-runtime/state/terminal";
-import { act, useImperativeHandle, useLayoutEffect, type ReactNode } from "react";
+import { act, createRef, useImperativeHandle, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { NativeSyntheticEvent } from "react-native";
 import { expect, it, vi } from "vite-plus/test";
@@ -13,13 +13,33 @@ import type { NativeTerminalSurfaceProps } from "./nativeTerminalModule";
 const mocks = vi.hoisted(() => ({
   revision: null as number | null,
   initialBuffers: [] as string[],
+  capturedProps: [] as Array<Pick<NativeTerminalSurfaceProps, "sharedGrid" | "themeConfig" | "style" | "onCapture">>,
   mounts: vi.fn(),
   unmounts: vi.fn(),
   write: vi.fn(async (_data: string, _reset: boolean) => {}),
+  flushComposition: vi.fn(async () => "한"),
 }));
 
-function RawView({ ref: nativeRef, initialBuffer, onResize }: NativeTerminalSurfaceProps) {
-  useImperativeHandle(nativeRef, () => ({ writeOutput: mocks.write }));
+function RawView({
+  ref: nativeRef,
+  initialBuffer,
+  onResize,
+  sharedGrid,
+  themeConfig,
+  style,
+  onCapture,
+}: NativeTerminalSurfaceProps) {
+  useImperativeHandle(nativeRef, () => ({
+    nativeTag: 42,
+    writeOutput: mocks.write,
+    flushComposition() {
+      // Receiver-sensitive check: calling detached without `this` returns empty string!
+      return (this as { readonly nativeTag?: number } | undefined)?.nativeTag === 42
+        ? mocks.flushComposition()
+        : Promise.resolve("");
+    },
+  }));
+  mocks.capturedProps.push({ sharedGrid, themeConfig, style, onCapture });
   useLayoutEffect(() => {
     mocks.mounts();
     return () => {
@@ -54,13 +74,26 @@ vi.mock("./terminalTheme", () => ({
   getMobileTerminalTheme: () => ({}),
 }));
 
-import { TerminalSurface } from "./NativeTerminalSurface";
+import { TerminalSurface, type TerminalSurfaceHandle } from "./NativeTerminalSurface";
+
+const STABLE_THEME = {
+  background: "#171B22",
+  foreground: "#F1F2F4",
+  mutedForeground: "#9EA3B0",
+  border: "#272D38",
+  cursor: "#F1F2F4",
+  palette: [],
+};
+const NOOP = () => {};
 
 function setup(revision: number | null) {
   mocks.revision = revision;
   mocks.initialBuffers = [];
+  mocks.capturedProps = [];
   mocks.write.mockReset();
   mocks.write.mockResolvedValue(undefined);
+  mocks.flushComposition.mockReset();
+  mocks.flushComposition.mockResolvedValue("한");
   mocks.mounts.mockClear();
   mocks.unmounts.mockClear();
   const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
@@ -77,7 +110,9 @@ function setup(revision: number | null) {
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(container as unknown as HTMLElement);
+  const surfaceRef = createRef<TerminalSurfaceHandle>();
   return {
+    surfaceRef,
     async render(
       state: typeof EMPTY_TERMINAL_BUFFER_STATE,
       terminalKey = "environment:thread:term-1",
@@ -85,6 +120,7 @@ function setup(revision: number | null) {
       await act(async () => {
         root.render(
           <TerminalSurface
+            ref={surfaceRef}
             terminalKey={terminalKey}
             output={state.version === 0 ? null : state.output}
             buffer={
@@ -95,8 +131,10 @@ function setup(revision: number | null) {
                   : terminalOutputReplay(state.output)
             }
             isRunning
-            onInput={() => {}}
-            onResize={() => {}}
+            theme={STABLE_THEME as never}
+            onCapture={NOOP}
+            onInput={NOOP}
+            onResize={NOOP}
           />,
         );
       });
@@ -169,3 +207,31 @@ it.each([null, 1])(
     }
   },
 );
+
+it("keeps native surface props referentially stable during streaming output and forwards flushComposition", async () => {
+  await using harness = setup(1);
+  let state = applyTerminalAttachStreamEvent(EMPTY_TERMINAL_BUFFER_STATE, {
+    type: "output",
+    threadId: "thread",
+    terminalId: "term-1",
+    data: "chunk-1",
+  });
+  await harness.render(state);
+  const first = mocks.capturedProps.at(-1)!;
+  state = applyTerminalAttachStreamEvent(state, {
+    type: "output",
+    threadId: "thread",
+    terminalId: "term-1",
+    data: "chunk-2",
+  });
+  await harness.render(state);
+  const second = mocks.capturedProps.at(-1)!;
+  expect(second.sharedGrid).toBe(first.sharedGrid);
+  expect(second.style).toBe(first.style);
+  expect(second.themeConfig).toBe(first.themeConfig);
+  expect(second.onCapture).toBe(first.onCapture);
+
+  const flushed = await harness.surfaceRef.current?.flushComposition();
+  expect(flushed).toBe("한");
+  expect(mocks.flushComposition).toHaveBeenCalledTimes(1);
+});
