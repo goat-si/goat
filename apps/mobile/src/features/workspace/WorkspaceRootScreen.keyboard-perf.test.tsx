@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -45,7 +45,7 @@ vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
 }));
 vi.mock("../../native/v5-workspace-context", async () => {
   const React = await import("react");
-  return { NativePrimaryColumnContext: React.createContext(null) };
+  return { NativeWorkspaceTabActivityContext: React.createContext(null), NativePrimaryColumnContext: React.createContext(null) };
 });
 vi.mock("../../native/native-layout-metrics", () => ({
   useDeviceType: () => "phone",
@@ -56,7 +56,7 @@ vi.mock("../../native/native-layout-metrics", () => ({
 vi.mock("./navigation-tabs", () => ({
   useEnabledNavigationTabs: () => ["threads", "inbox"],
   useNavigationTabOrder: () => ["threads", "inbox"],
-  useHiddenNavigationTabs: () => [],
+  useHiddenNavigationTabs: () => ["bots", "library"],
 }));
 vi.mock("./useWorkspaceSurface", () => ({
   useWorkspaceSurface: () => ({ className: "bg-screen" }),
@@ -75,10 +75,20 @@ vi.mock("../showcase/mobilePreviewDemo", () => ({
   setMobilePreviewDemoState: () => {},
   useMobilePreviewDemoState: () => ({ enabled: false, accountName: "G" }),
 }));
-vi.mock("../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => <div>HOME</div> }));
-vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => null }));
+const body = vi.hoisted(() => ({ live: 0, mounts: 0 }));
+vi.mock("../home/HomeRouteScreen", () => ({
+  HomeRouteScreen() {
+    const [id] = useState(() => ++body.mounts);
+    useEffect(() => {
+      body.live++;
+      return () => { body.live--; };
+    }, []);
+    return <div>HOME-{id}</div>;
+  },
+}));
+vi.mock("./ThreadsTabHeader", () => ({ ThreadsTabHeader: () => <header>Threads</header> }));
 vi.mock("./WorkspaceMuseDock", () => ({
-  WorkspaceMuseDock: () => null,
+  WorkspaceMuseDock: () => <footer>Dock</footer>,
   museDockBottomClearance: () => 112,
 }));
 vi.mock("./AccountMenuPopover", () => ({
@@ -120,4 +130,58 @@ describe("WorkspaceRootScreen iPhone keyboard isolation", () => {
       await act(async () => root.unmount());
     }
   });
+});
+
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
+
+it("prewarms a passive iPhone root, commits header and dock before Home, and reconnects the same body", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const frames = new Map<number, FrameRequestCallback>();
+  let sequence = 0;
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    frames.set(++sequence, cb);
+    return sequence;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  const flush = () => act(() => {
+    const jobs = [...frames.values()];
+    frames.clear();
+    jobs.forEach((cb) => cb(0));
+  });
+  body.mounts = 0;
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const render = (active: boolean, prewarming = false) => act(() => root.render(
+    <NativeWorkspaceTabActivityContext value={{ active, prewarming, isActive: () => active }}>
+      <WorkspaceRootScreen />
+    </NativeWorkspaceTabActivityContext>,
+  ));
+  try {
+    render(false, true);
+    flush();
+    expect(body.mounts).toBe(0);
+    expect(host.querySelector("footer")).toBeNull();
+    render(true);
+    expect(host.textContent).toContain("Threads");
+    expect(host.textContent).toContain("Dock");
+    expect(body.mounts).toBe(0);
+    render(false);
+    flush();
+    expect(body.live).toBe(0);
+    render(true);
+    flush();
+    flush();
+    expect(host.textContent).toContain("HOME-1");
+    expect(body.live).toBe(1);
+    render(false);
+    expect(body.live).toBe(0);
+    render(true);
+    expect(host.textContent).toContain("HOME-1");
+    expect(body.live).toBe(1);
+    expect(frames.size).toBe(0);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+  expect(body.live).toBe(0);
 });

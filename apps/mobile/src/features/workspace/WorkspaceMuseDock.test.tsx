@@ -217,24 +217,27 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const pendingForever = new Promise<never>(() => {});
 function renderDockBesideSlowTab(host: HTMLElement) {
   let switchTab: (tab: NavigationTab) => void = () => {};
-  function SlowTabContent() {
-    const [tab, setTab] = useState<NavigationTab>("bots");
-    switchTab = setTab;
+  function SlowTabContent({ tab }: { tab: NavigationTab }) {
     if (tab !== "bots") use(pendingForever);
     return <div data-testid="tab-content">{tab}</div>;
   }
-  mocks.selectTab.mockImplementation((tab) => switchTab(tab));
-  const root = createRoot(host);
-  act(() => {
-    root.render(
+  function Workspace() {
+    const [selected, setSelected] = useState<NavigationTab>("bots");
+    switchTab = setSelected;
+    mocks.workspace.state = initialWorkspaceTabsState(selected);
+    return (
       <>
-        <Suspense fallback={<div data-testid="tab-fallback" />}>
-          <SlowTabContent />
+        <header>{selected}</header>
+        <Suspense fallback={<div data-testid="tab-fallback">{selected}</div>}>
+          <SlowTabContent tab={selected} />
         </Suspense>
         <WorkspaceMuseDock onNewTask={() => {}} />
-      </>,
+      </>
     );
-  });
+  }
+  mocks.selectTab.mockImplementation((tab) => switchTab(tab));
+  const root = createRoot(host);
+  act(() => root.render(<Workspace />));
   const tab = (name: NavigationTab) =>
     host.querySelector(`[data-testid="muse-tab-${name}"]`) as HTMLButtonElement;
   return { root, tab };
@@ -348,38 +351,38 @@ describe("WorkspaceMuseDock", () => {
     expect(tab("inbox").getAttribute("aria-selected")).toBe("true");
     expect(tab("bots").getAttribute("aria-selected")).toBe("false");
     expect(dockIndicator().position.value).toEqual({ spring: 2 });
-    // ...and the old tab stays on screen until it is (no blank fallback).
-    expect(host.querySelector('[data-testid="tab-fallback"]')).toBeNull();
-    expect(host.querySelector('[data-testid="tab-content"]')?.textContent).toBe("bots");
+    expect(host.querySelector("header")?.textContent).toBe("inbox");
+    expect(host.querySelector('[data-testid="tab-fallback"]')?.textContent).toBe("inbox");
 
     await act(async () => {
       root.unmount();
     });
   });
 
-  it("never swallows a rapid tap: going Inbox -> Library -> Bots while the switch is pending reaches each tab", async () => {
+  it("keeps the shell, accessibility selection and pill together across interrupted taps", () => {
     const host = document.createElement("div");
     const { root, tab } = renderDockBesideSlowTab(host);
-
-    await act(async () => {
-      tab("inbox").click();
-    });
-    await act(async () => {
-      tab("library").click();
-    });
-    expect(tab("library").getAttribute("aria-selected")).toBe("true");
-    expect(dockIndicator().position.value).toEqual({ spring: 3 });
-    // Back to the tab that is still committed: the tap must count, not look like a re-tap.
-    await act(async () => {
-      tab("bots").click();
-    });
-    expect(mocks.selectTab.mock.calls.map(([name]) => name)).toEqual(["inbox", "library", "bots"]);
-    expect(tab("bots").getAttribute("aria-selected")).toBe("true");
-    expect(dockIndicator().position.value).toEqual({ spring: 0 });
-
-    await act(async () => {
-      root.unmount();
-    });
+    try {
+      for (const [index, name] of ["bots", "threads", "inbox", "library", "bots"].entries()) {
+        act(() => tab(name as NavigationTab).click());
+        expect(host.querySelector("header")?.textContent).toBe(name);
+        expect(host.querySelector('[aria-selected="true"]')).toBe(tab(name as NavigationTab));
+        expect(dockIndicator().target.value).toBe(index % 4);
+      }
+      act(() => {
+        tab("threads").click();
+        tab("inbox").click();
+        tab("library").click();
+        tab("bots").click();
+      });
+      expect(host.querySelector("header")?.textContent).toBe("bots");
+      expect(dockIndicator().target.value).toBe(0);
+      expect(mocks.selectTab.mock.calls.map(([name]) => name)).toEqual([
+        "threads", "inbox", "library", "bots", "threads", "inbox", "library", "bots",
+      ]);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("jumps the pill without a spring under Reduce Motion", async () => {

@@ -1,3 +1,4 @@
+import { exportPerfReport, setPerfTracingEnabled } from "../../perf/perfTrace";
 import { act, createContext, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { NativeStackView } from "@react-navigation/native-stack";
@@ -131,7 +132,7 @@ vi.mock("react-native-screens", () => ({
 }));
 vi.mock("./AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => ({
-    layout: { usesSplitView: true, listPaneWidth: 300 },
+    layout: { usesSplitView: !harness.compactTabs, listPaneWidth: 300 },
     panes: { primarySidebarVisible: true },
     toggleAuxiliaryPane: harness.dismissInspector,
     openWorkspaceTab: harness.selectTab,
@@ -139,7 +140,7 @@ vi.mock("./AdaptiveWorkspaceLayout", () => ({
 }));
 vi.mock("./adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({
-    layout: { usesSplitView: true, listPaneWidth: 300 },
+    layout: { usesSplitView: !harness.compactTabs, listPaneWidth: 300 },
     panes: { primarySidebarVisible: true },
     toggleAuxiliaryPane: harness.dismissInspector,
     openWorkspaceTab: harness.selectTab,
@@ -152,7 +153,7 @@ vi.mock("../../native/NativeWorkspaceColumns", () => ({
   useNativeWorkspaceColumnsSupported: () => true,
 }));
 vi.mock("../../native/native-layout-metrics", () => ({
-  useDeviceType: () => "duo-unfolded",
+  useDeviceType: () => harness.compactTabs ? "phone" : "duo-unfolded",
   useNativeLayoutMetrics: () => null,
 }));
 vi.mock("../../native/NativeColumnContent.ios", () => ({
@@ -407,5 +408,41 @@ it("switches Tabs.Host in the same commit without rAF hold on compact iPhone and
     expect(screen.slot("first")?.textContent).toContain("Home:bots");
   } finally {
     consoleError.mockRestore();
+  }
+});
+
+it("warms only one compact primary per idle turn and never opens Settings", () => {
+  using screen = setup();
+  harness.compactTabs = true;
+  screen.render();
+  const mounted = () => ["first", "second", "third", "fourth", "settings"]
+    .filter((key) => screen.slot(key)?.textContent?.includes("Home:"));
+  expect(mounted()).toEqual(["first"]);
+  screen.prewarmDuringIdle();
+  expect(mounted()).toEqual(["first", "second"]);
+  screen.tapUnreadyTab("fourth");
+  expect(screen.request?.selectedScreenKey).toBe("fourth");
+  expect(mounted()).toEqual(["first", "second", "fourth"]);
+  screen.prewarmDuringIdle();
+  screen.prewarmDuringIdle();
+  expect(mounted()).toEqual(["first", "second", "third", "fourth"]);
+  expect(screen.request?.selectedScreenKey).toBe("fourth");
+});
+
+it("does not let a previous paint close the next NAV-01", () => {
+  using screen = setup();
+  harness.compactTabs = true;
+  setPerfTracingEnabled(true);
+  try {
+    screen.render();
+    screen.tapUnreadyTab("second");
+    screen.commitNativeFrame();
+    screen.tapUnreadyTab("third");
+    screen.commitNativeFrame();
+    expect(exportPerfReport().openNavMarks).toContain("NAV-01");
+    screen.commitNativeFrame();
+    expect(exportPerfReport().metrics["NAV-01"]).toMatchObject({ count: 1, abandoned: 1 });
+  } finally {
+    setPerfTracingEnabled(false);
   }
 });

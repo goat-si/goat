@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { EnvironmentId } from "@goat2/contracts";
-import { act, type ReactNode } from "react";
+import { Activity, act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -935,6 +935,34 @@ describe("LibraryTabScreen live production data", () => {
     const { host, unmount } = renderLibrary();
     expect(host.querySelector('[data-testid="library-machine-pill"]')?.textContent).toBe("B");
     unmount();
+  });
+
+  it("keeps a local pick on reveal but never revives it after the shared machine changes", () => {
+    mocks.workspace.environments = ["A", "B", "C"].map((id) => ({
+      environmentId: id, environmentLabel: "Mac " + id, connectionState: "connected",
+    }));
+    selectFleetMachine(EnvironmentId.make("A"));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const render = (mode: "visible" | "hidden") => act(() => root.render(
+      <Activity mode={mode}><LibraryTabScreen onOpenAccountMenu={() => {}} /></Activity>,
+    ));
+    const pill = () => host.querySelector<HTMLButtonElement>('[data-testid="library-machine-pill"]')!;
+    try {
+      render("visible");
+      act(() => pill().click());
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="fleet-machine-B"]')!.click());
+      expect(pill().textContent).toContain("Mac B");
+      render("hidden");
+      render("visible");
+      expect(pill().textContent).toContain("Mac B");
+      act(() => selectFleetMachine(EnvironmentId.make("C")));
+      expect(pill().textContent).toContain("Mac C");
+      act(() => selectFleetMachine(EnvironmentId.make("A")));
+      expect(pill().textContent).toContain("Mac A");
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("searches fleets larger than eight and keeps a single-machine shared filter unchanged", () => {
