@@ -51,6 +51,12 @@ it("reads a PR head offline only inside its pairing and TTL and purges on revoca
         now += DISPLAY_TTL;
         expect(Option.getOrNull(yield* store!.load(id, "list"))).toBeNull();
         yield* store!.save(id, "list", "new");
+        const { refuseCachedQueries } = yield* Effect.promise(
+          () => import("../persistence/pairedDisplayCache"),
+        );
+        refuseCachedQueries(id, { cause: { code: "permission_denied" } });
+        expect(Option.getOrNull(yield* store!.load(id, "list"))).toBeNull();
+        yield* store!.save(id, "list", "fresh");
         clearDisplayData(id);
         expect(Option.getOrNull(yield* store!.load(id, "list"))).toBeNull();
       }).pipe(Effect.provide(layer), Effect.provideService(MobileDatabase, db as never)),

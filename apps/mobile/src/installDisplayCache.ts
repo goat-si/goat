@@ -3,6 +3,7 @@ import { EnvironmentId } from "@goat2/contracts";
 import { environmentCatalog } from "./connection/catalog";
 import { defaultHotShellKvStore } from "./persistence/hot-shell-store";
 import { loadCrypto } from "./native/lazyNativeModules";
+import { resumeCacheBlocked } from "./connection/resumeCacheRetirement";
 import { penMachineRecords } from "./connection/penMachines";
 import { secureStore } from "./persistence/namespaced-secure-store";
 import {
@@ -143,6 +144,7 @@ export function installDisplayCache<L>(
         clearDisplayData(id);
       }
       for (const id of catalog.entries.keys()) {
+        if (!watched.has(id) && resumeCacheBlocked(id)) clearResume?.(id);
         if (!watched.has(id))
           watched.set(id, {
             identity: identity(id),

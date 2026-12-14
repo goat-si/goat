@@ -1,3 +1,4 @@
+import { vi } from "vite-plus/test";
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, type FilesystemBrowseEntry, WS_METHODS } from "@goat2/contracts";
 import * as Deferred from "effect/Deferred";
@@ -20,6 +21,26 @@ import {
 } from "./runtimeTestSupport.ts";
 
 describe("cached environment lifecycle", () => {
+  it.effect("rotates persisted query atoms when the owner changes and reports denial to the cache", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const { installQueryCacheOwner } = yield* Effect.promise(() => import("./runtime.ts"));
+      let generation = "a";
+      const failed = vi.fn();
+      const harness = yield* makeEnvironmentQueryHarness(Effect.fail(new Error("denied")), {
+        persistence: { load: () => Effect.succeedNone, save: () => Effect.void },
+      });
+      const stop = installQueryCacheOwner(harness.runtime, { generation: () => generation, failed });
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => { stop(); registry.dispose(); }));
+      const target = { environmentId: QUERY_ENVIRONMENT.environmentId, input: undefined };
+      const a = harness.family(target);
+      generation = "b";
+      const b = harness.family(target);
+      expect(a).not.toBe(b);
+      yield* readEnvironmentQuery(registry, b).pipe(Effect.exit);
+      expect(failed).toHaveBeenCalledWith(target.environmentId, expect.any(Error));
+    })),
+  );
   it.effect.each([
     { completedTtlMs: undefined, subscriptions: 2 },
     { completedTtlMs: 60_000, subscriptions: 1 },

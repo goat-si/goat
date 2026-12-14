@@ -265,6 +265,38 @@ describe("ArtifactsBrowser", () => {
     act(() => root.unmount());
   });
 
+  it("does not overwrite the viewer index when Library refreshes on return", async () => {
+    const { openArtifactCache } = await import("./useArtifactCache");
+    const library = await openArtifactCache(ENV);
+    const viewer = await openArtifactCache(ENV);
+    viewer.writeDetail({ artifact: A, versions: [v(2)] }, Date.now());
+    viewer.writeText(A.artifactId, "artv_2", "sha2", "Saved", Date.now());
+    await act(async () => {});
+    library.writeList([A], Date.now(), { complete: true });
+    await act(async () => {});
+    const cold = await openArtifactCache(ENV);
+    expect(cold.readDetail(A.artifactId)?.value.artifact).toEqual(A);
+    await cold.warmText?.(A.artifactId, "artv_2", "sha2");
+    expect(cold.readText(A.artifactId, "artv_2", "sha2")?.value).toBe("Saved");
+  });
+
+  it.each(["get", "read"] as const)("evicts a deleted copy when %s returns not_found", async (method) => {
+    mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
+    mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));
+    mocks.read.mockResolvedValue(AsyncResult.success({ text: "Removed" }));
+    const first = await render(true);
+    await click(q(first.host, "artifact-row-art_a"));
+    await first.unmount();
+    mocks[method].mockResolvedValueOnce(AsyncResult.failure(Cause.fail({ code: "not_found" })));
+    const second = await render(true);
+    await click(q(second.host, "artifact-row-art_a"));
+    expect(second.host.textContent).not.toContain("Removed");
+    await second.unmount();
+    const offline = await render(false);
+    expect(offline.host.textContent).not.toContain(A.title);
+    await offline.unmount();
+  });
+
   it("validates a rename, toggles the star and confirms deletion", async () => {
     mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
     mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2), v(1)] }));

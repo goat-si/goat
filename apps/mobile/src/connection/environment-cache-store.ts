@@ -20,6 +20,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { readHotShellSnapshotSync } from "../persistence/hot-shell-store";
 import * as MobileDatabase from "../persistence/mobile-database";
@@ -80,6 +81,8 @@ function loadDecodedCache<A, B>(input: {
   readonly decode: (raw: string) => Effect.Effect<A, unknown>;
   readonly select: (value: A) => Option.Option<B>;
 }): Effect.Effect<Option.Option<B>, Persistence.ConnectionPersistenceError> {
+  if (resumeCacheBlocked(input.environmentId)) return Effect.succeedNone;
+  const epoch = resumeEpoch(input.environmentId);
   return input.database.loadCache(input.environmentId, input.kind, input.cacheKey).pipe(
     Effect.mapError(mapDatabaseError(input.operation)),
     Effect.flatMap(
@@ -87,7 +90,7 @@ function loadDecodedCache<A, B>(input: {
         onNone: () => Effect.succeed(Option.none<B>()),
         onSome: (raw) =>
           input.decode(raw).pipe(
-            Effect.map(input.select),
+            Effect.map((record) => epoch === resumeEpoch(input.environmentId) ? input.select(record) : Option.none<B>()),
             Effect.catch((cause) =>
               Effect.logWarning("Discarding corrupt mobile client cache record.", {
                 environmentId: input.environmentId,
@@ -206,10 +209,12 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     snapshot: Parameters<typeof makeShellCacheRecord>[1],
     origin: Parameters<typeof makeShellCacheRecord>[2],
   ) {
+    const epoch = resumeEpoch(environmentId);
     const write = (previous: ShellRowsState | undefined) =>
       planShellRowsWrite(previous, environmentId, snapshot, origin).pipe(
         Effect.mapError((cause) => persistenceError("save-shell", cause)),
         Effect.flatMap((planned) =>
+          epoch !== resumeEpoch(environmentId) ? Effect.succeed({ result: "retired", next: planned.next }) :
           saveRows(planned.write).pipe(
             Effect.tapError(() => Effect.sync(() => shellRowsByEnv.delete(environmentId))),
             Effect.mapError(mapDatabaseError("save-shell")),
@@ -220,7 +225,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
     let saved = yield* write(shellRowsByEnv.get(environmentId));
     // The rows were cleared behind this store (Settings clears through MobileDatabase): rewrite all.
     if (saved.result === "stale") saved = yield* write(undefined);
-    shellRowsByEnv.set(environmentId, saved.next);
+    if (epoch === resumeEpoch(environmentId)) shellRowsByEnv.set(environmentId, saved.next);
   });
 
   const collectProtectedKeys = () => {
@@ -294,26 +299,31 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
         Effect.flatMap((raw) => database.saveCache(environmentId, "shell", "meta", 1, raw)),
         Effect.mapError((cause) => persistenceError("save-shell", cause)),
       ),
-    loadShell: Effect.fn("MobileEnvironmentCache.loadShell")((environmentId) =>
-      (database.loadShellRows === undefined
+    loadShell: Effect.fn("MobileEnvironmentCache.loadShell")((environmentId) => {
+      if (resumeCacheBlocked(environmentId)) return Effect.succeedNone;
+      const epoch = resumeEpoch(environmentId);
+      return (database.loadShellRows === undefined
         ? loadLegacyShell(environmentId)
         : loadShellFromRows(environmentId, database.loadShellRows)
       ).pipe(
         Effect.zipWith(
           Effect.promise(() => projectFaviconDatabaseCache.hydrate()),
-          (snapshot) => snapshot,
+          (snapshot) => epoch === resumeEpoch(environmentId) ? snapshot : Option.none(),
           { concurrent: true },
         ),
-      ),
-    ),
+      );
+    }),
     saveShell: Effect.fn("MobileEnvironmentCache.saveShell")(
       function* (environmentId, snapshot, origin) {
+        if (resumeCacheBlocked(environmentId)) return;
+        const epoch = resumeEpoch(environmentId);
         if (database.saveShellRows !== undefined) {
           yield* saveShellRows(database.saveShellRows, environmentId, snapshot, origin);
         } else {
           const payload = yield* encodeStoredShellSnapshot(
             makeShellCacheRecord(environmentId, snapshot, origin),
           ).pipe(Effect.mapError((cause) => persistenceError("save-shell", cause)));
+          if (epoch !== resumeEpoch(environmentId)) return;
           yield* database
             .saveCache(
               environmentId,
@@ -360,12 +370,15 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* (
       }),
     ),
     saveThread: Effect.fn("MobileEnvironmentCache.saveThread")(function* (environmentId, snapshot) {
+      if (resumeCacheBlocked(environmentId)) return;
+      const epoch = resumeEpoch(environmentId);
       const threadId = snapshot.projection.thread.id;
       const payload = yield* encodeStoredThreadSnapshot({
         environmentId,
         threadId,
         snapshot,
       }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
+      if (epoch !== resumeEpoch(environmentId)) return;
       yield* database
         .saveCache(environmentId, "thread", threadId, COMPACT_THREAD_CACHE_SCHEMA_VERSION, payload)
         .pipe(Effect.mapError(mapDatabaseError("save-thread")));
@@ -525,7 +538,7 @@ export const loadTailThreadPage = Effect.fn("MobileEnvironmentCache.loadTailThre
         );
       }
       const row = rows[index];
-      if (row === undefined) continue;
+      if (row === undefined || resumeCacheBlocked(row.environmentId)) continue;
       const parsed = yield* decodeStoredThreadSnapshot(row.payload).pipe(
         Effect.map(Option.some),
         Effect.catch(() =>

@@ -14,7 +14,7 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import { Sheet } from "../../components/ui/Sheet";
 import { useSafeGT, type SafeGTFn } from "../../i18n/safeGT";
 import { loadSharing } from "../../native/lazyNativeModules";
-import { queryDenied } from "../../state/queryDenied";
+import { queryDenied, queryFailureMatches } from "../../persistence/queryDenied";
 import { useArtifactCache } from "./useArtifactCache";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { GoatBotMarkdown } from "../goat-bot/GoatBotMarkdown";
@@ -264,6 +264,21 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
     return true;
   }, [cache]);
 
+  const stopOnMissing = useCallback((result: AsyncResult.AsyncResult<unknown, unknown>, id: string) => {
+    if (!AsyncResult.isFailure(result) || !queryFailureMatches(Cause.squash(result.cause),
+      ["not_found", "artifact_not_found", "not-found", "version_not_found"])) return false;
+    openSeq.current++;
+    readSeq.current++;
+    listSeq.current++;
+    cache.remove(id);
+    setViewer(null);
+    setSheet(null);
+    setList((previous) => previous.phase === "ready"
+      ? { ...previous, records: previous.records.filter((item) => item.artifactId !== id) }
+      : { phase: "error", message: "" });
+    return true;
+  }, [cache]);
+
   const notePinned = useCallback((detail: ArtifactDetail) => {
     setPinnedIds((prev) => {
       const next = new Set(prev);
@@ -339,7 +354,7 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
           input: { artifactId: artifact.artifactId, version: version.version },
         });
         if (seq !== readSeq.current || cache.current?.() === false) return;
-        if (stopOnDenial(result)) return;
+        if (stopOnDenial(result) || stopOnMissing(result, artifact.artifactId)) return;
         if (AsyncResult.isSuccess(result)) {
           cache.writeText(artifact.artifactId, version.versionId, version.contentSha256, result.value.text, Date.now());
           next = { phase: "ready", text: result.value.text, source: { kind: "live" } };
@@ -355,7 +370,7 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
       if (readSeq.current !== seq) return;
       setViewer((prev) => (mine(prev) && prev !== null ? { ...prev, text: next } : prev));
     },
-    [cache, props.connected, props.environmentId, stopOnDenial],
+    [cache, props.connected, props.environmentId, stopOnDenial, stopOnMissing],
   );
 
   const openArtifact = useCallback(
@@ -385,7 +400,7 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
           input: { artifactId: artifact.artifactId },
         });
         if (openSeq.current !== seq || cache.current?.() === false) return;
-        if (stopOnDenial(result)) return;
+        if (stopOnDenial(result) || stopOnMissing(result, artifact.artifactId)) return;
         if (AsyncResult.isSuccess(result)) {
           detail = result.value;
           cache.writeDetail(result.value, Date.now());
@@ -395,7 +410,7 @@ function ScopedArtifacts(props: ArtifactsBrowserProps & { cache: ArtifactCache }
       }
       if (reading === readSeq.current) await showVersion(artifact, detail, wanted);
     },
-    [cache, notePinned, props.connected, props.environmentId, props.initialArtifact, props.initialVersion, showVersion, stopOnDenial],
+    [cache, notePinned, props.connected, props.environmentId, props.initialArtifact, props.initialVersion, showVersion, stopOnDenial, stopOnMissing],
   );
 
   const togglePin = useCallback(

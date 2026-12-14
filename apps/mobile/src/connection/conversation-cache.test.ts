@@ -345,6 +345,16 @@ describe("a clear that fails", () => {
 describe("clearing the conversation cache from Settings", () => {
   beforeEach(() => setLaunchConversationCache(null));
 
+  it("never returns a baseline loaded across a completed revocation", async () => {
+    const { cache, native } = setup();
+    const late = Promise.withResolvers<{ seq: number; payload: string }>();
+    vi.mocked(native.loadBaseline).mockReturnValueOnce(late.promise);
+    const loading = cache.loadBaseline("a", "t");
+    await cache.clearEnvironment("a");
+    late.resolve({ seq: 1, payload: JSON.stringify(baseline("t", 1)) });
+    expect(await loading).toBeNull();
+  });
+
   it("clears through the cache this launch uses", async () => {
     const launch = { clearAll: vi.fn(async () => {}), clearEnvironment: vi.fn(async () => {}) };
     setLaunchConversationCache(launch);

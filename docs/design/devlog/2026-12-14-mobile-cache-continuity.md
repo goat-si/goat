@@ -176,3 +176,12 @@ TypeScript call expressions at `385c147bec`, relative to `apps/mobile/src`. The 
 | `state/use-terminal-session.ts:50` | `terminalEnvironment.metadata` | input.environmentId === null &#124;&#124; !canRead | Live authorization |
 | `state/use-terminal-session.ts:89` | `terminalEnvironment.metadata` | input.environmentId === null &#124;&#124; !canRead | Live authorization |
 | `state/use-thread-pr.ts:97` | `pullRequestSummaryAtom` | pullRequestRef === null | Live or input-dependent |
+
+## Review and follow-up
+
+Static review of `2199071d4c` identified five blocking cases. Screen fixtures were updated in `dae4a5303b`. The full mobile run during review passed 10,310 tests with one skipped. This was intermediate evidence.
+
+- Nested forge permission failures exposed the previous PR response. The owner generation now participates in persisted query identity, page membership and detail mounting. An authorization failure advances a durable PR fence. The generation is local only and does not enter the RPC input.
+- A pairing replacement also needs to retire native conversations and SQLite rows. Block reads while the old cache is clearing and reject earlier asynchronous completions. Keep this separate from transient transport changes.
+- Library and its viewer need one shared metadata index. A definitive missing result evicts the open copy. A network failure keeps the copy.
+- Observed red on all six focused cases covering the above failures and the late native answer. The corrected subset passed 57 tests. The native and SQLite clear subset passed 48. An additional same-ID work case went from visible after retirement to hidden, with 55 bot tests passing. Both package typechecks passed.

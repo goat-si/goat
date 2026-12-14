@@ -1,6 +1,7 @@
 import type { ChannelListBotThreadsResult } from "@goat2/contracts";
 import { useMemo, useState } from "react";
-import { queryDenied } from "../../state/queryDenied";
+import { useDisplayGeneration } from "../../persistence/pairedDisplayCache";
+import { queryDenied } from "../../persistence/queryDenied";
 import type { EnvironmentQueryView } from "../../state/query";
 
 /** A refused read can still carry its previous success. Only a new answer unlocks the scope. */
@@ -20,6 +21,13 @@ export function useWorkRefused<T>(scope: string, query: EnvironmentQueryView<T>,
  */
 export const goatBotWorkListScope = (environmentId: string | null, botId: string | null) =>
   JSON.stringify([environmentId, botId]);
+
+/** Removal, re-pairing or account replacement retires the old work even if the id is reused. */
+export function useWorkScope(environmentId: string | null, botId: string | null) {
+  const generation = useDisplayGeneration(environmentId ?? "");
+  const scope = goatBotWorkListScope(environmentId, botId);
+  return generation ? JSON.stringify([scope, generation]) : scope;
+}
 
 /** The work list the chat keeps for its computer and bot, for Home when it has none of its own. */
 export interface GoatBotKeptWork {

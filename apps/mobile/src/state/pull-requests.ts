@@ -20,6 +20,7 @@ import {
   type PullRequestStatsCache,
   type PullRequestListPages,
 } from "../features/pull-requests/pullRequestList";
+import { queryGeneration } from "../persistence/pairedDisplayCache";
 import { connectionAtomRuntime } from "../connection/runtime";
 
 // While capabilities are unknown, read exactly the persisted head without issuing a host request.
@@ -43,18 +44,24 @@ const pullRequestListPagesTargets = new WeakMap<
   { readonly environmentId: EnvironmentId; readonly input: PullRequestListInput }
 >();
 /** The pages loaded past each listing's head, keyed by {@link pullRequestListPagesKey}. */
-export const pullRequestListPagesFamily = Atom.family((key: string) => {
+const pagesByOwner = Atom.family((serialized: string) => {
+  const [key] = JSON.parse(serialized) as [string, string];
   const atom = Atom.make<PullRequestListPages | null>(null).pipe(Atom.setIdleTTL(5 * 60_000));
   pullRequestListPagesTargets.set(atom, JSON.parse(key));
   return atom;
 });
 
+export const pullRequestListPagesFamily = (key: string) =>
+  pagesByOwner(JSON.stringify([key, queryGeneration(JSON.parse(key).environmentId)]));
+
 /** Diff stats each environment has answered so far, so rows keep them when they scroll away. */
-export const pullRequestListStatsFamily = Atom.family((_environmentId: string) =>
+const statsByOwner = Atom.family((_environmentId: string) =>
   Atom.make<PullRequestStatsCache>(EMPTY_PULL_REQUEST_STATS_CACHE).pipe(
     Atom.setIdleTTL(5 * 60_000),
   ),
 );
+
+export const pullRequestListStatsFamily = (id: string) => statsByOwner(JSON.stringify([id, queryGeneration(id)]));
 
 export const composerPullRequests = createPullRequestEnvironmentAtoms(connectionAtomRuntime, {
   // Rows on pages past each listing's head; the head itself is patched where it is cached.

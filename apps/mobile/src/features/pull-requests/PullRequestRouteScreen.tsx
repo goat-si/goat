@@ -96,7 +96,8 @@ import {
   type PullRequestParams,
 } from "./usePullRequestDiff";
 import { PullRequestReadStatus } from "./PullRequestPresentation";
-import { queryDenied } from "../../state/queryDenied";
+import { useQueryGenerations, queryGeneration } from "../../persistence/pairedDisplayCache";
+import { queryDenied } from "../../persistence/queryDenied";
 import { useSafeGT } from "../../i18n/safeGT";
 import { usePullRequestFilesSection } from "./PullRequestFiles";
 import { usePullRequestMaintainerEdits } from "./usePullRequestMaintainerEdits";
@@ -160,6 +161,11 @@ function PullRequestOverview(props: {
 }
 
 export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestParams>) {
+  const generation = useQueryGenerations([route.params.environmentId]);
+  return <PullRequestForOwner key={generation} route={route} />;
+}
+
+function PullRequestForOwner({ route }: StaticScreenProps<PullRequestParams>) {
   const gt = useSafeGT();
   const returnToList = useAndroidWorkspaceBack();
   const { layout } = useAdaptiveWorkspaceLayout();
@@ -244,7 +250,9 @@ export function PullRequestRouteScreen({ route }: StaticScreenProps<PullRequestP
   const { refresh: refreshDetail } = result;
   useFocusEffect(refreshDetail);
   const pr = usePullRequestLiveChecks(params, result.data);
-  const summary = queryDenied(result.cause) ? undefined : params.initialSummary;
+  const generation = queryGeneration(params.environmentId);
+  const summary = queryDenied(result.cause) || (generation && generation !== "0:0:0")
+    ? undefined : params.initialSummary;
   const identity = pr ?? summary;
   const terminology = sourceControlClients.get(identity?.provider).changeRequest;
   const permissions = usePullRequestPermissions(params, pr);

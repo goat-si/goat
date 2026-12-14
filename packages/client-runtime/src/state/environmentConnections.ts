@@ -10,6 +10,19 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type * as RpcSession from "../rpc/session.ts";
 import { followStreamInEnvironment } from "./environmentStreams.ts";
 
+/** A platform can bind persisted reads to a pairing lifetime without changing the RPC input. */
+interface QueryCacheOwner {
+  generation(id: EnvironmentIdType): string;
+  failed(id: EnvironmentIdType, error: unknown): void;
+}
+export const queryCacheOwners = new WeakMap<object, QueryCacheOwner>();
+export function installQueryCacheOwner(runtime: object, owner: QueryCacheOwner) {
+  queryCacheOwners.set(runtime, owner);
+  return () => {
+    if (queryCacheOwners.get(runtime) === owner) queryCacheOwners.delete(runtime);
+  };
+}
+
 type EnvironmentConnection = readonly [
   SupervisorConnectionState,
   Option.Option<RpcSession.RpcSession>,

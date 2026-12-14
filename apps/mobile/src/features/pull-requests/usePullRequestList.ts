@@ -3,7 +3,8 @@ import {
   pullRequestHostAnswer,
   pullRequestPendingEditsFor,
 } from "@goat2/client-runtime/state/pull-requests";
-import { queryDenied } from "../../state/queryDenied";
+import { useQueryGenerations } from "../../persistence/pairedDisplayCache";
+import { queryDenied } from "../../persistence/queryDenied";
 import { RegistryContext, useAtomMount, useAtomSubscribe, useAtomValue } from "@effect/atom-react";
 import { executeAtomQuery, squashAtomCommandFailure } from "@goat2/client-runtime/state/runtime";
 import type { EnvironmentId, PullRequestListInput } from "@goat2/contracts";
@@ -34,10 +35,10 @@ import {
 
 type ListTarget = { readonly cacheOnly?: boolean; readonly environmentId: EnvironmentId; readonly input: PullRequestListInput };
 const sourcesFamily = Atom.family((key: string) => {
-  const targets: readonly ListTarget[] = JSON.parse(key);
+  const [targets, owners]: [ListTarget[], string] = JSON.parse(key);
   return Atom.make((get) =>
     targets.map(({ cacheOnly, ...target }) => {
-      const result = cacheOnly ? get(cachedPullRequestList(JSON.stringify(target))) : get(composerPullRequests.list(target));
+      const result = cacheOnly ? get(cachedPullRequestList(JSON.stringify({ ...target, owners }))) : get(composerPullRequests.list(target));
       const denied = result._tag === "Failure" && queryDenied(Cause.squash(result.cause));
       const head = denied ? null : Option.getOrNull(AsyncResult.value(
         cacheOnly ? result : get(pullRequestHostAnswer(composerPullRequests.list(target))),
@@ -79,7 +80,8 @@ export function usePullRequestList(
   const registry = use(RegistryContext);
   const scopeKey = JSON.stringify(targets);
   const activeScope = useRef(scopeKey);
-  const sources = useAtomValue(sourcesFamily(scopeKey));
+  const owners = useQueryGenerations(targets.map((target) => target.environmentId));
+  const sources = useAtomValue(sourcesFamily(JSON.stringify([targets, owners])));
   const requests = useRef<{
     page?: AbortController;
     refresh?: AbortController;
@@ -100,7 +102,7 @@ export function usePullRequestList(
       requests.current.refresh?.abort();
       requests.current = {};
     };
-  }, [scopeKey, activeScope]);
+  }, [scopeKey, activeScope, owners]);
 
   const loadMore = useCallback(
     async (retry = false) => {

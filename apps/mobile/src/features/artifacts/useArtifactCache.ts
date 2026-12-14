@@ -9,14 +9,46 @@ import { ARTIFACT_PREFIX, createArtifactCache, type ArtifactCache } from "./arti
 // Hydrate the small index separately. A version body is decrypted only when that version opens.
 const metadata = "artifact-index";
 const failures = () => console.warn("Could not update the offline artifact copy.");
+// Library and viewer are separate routes. One index per pairing prevents either route's
+// refresh overwriting details added by the other, including before an encrypted write finishes.
+const shared = new WeakMap<
+  NonNullable<typeof displayStore>,
+  Map<
+    string,
+    {
+      generation: string;
+      entries: Promise<Map<string, string>>;
+    }
+  >
+>();
+async function indexFor(id: string) {
+  const store = displayStore;
+  if (!store) return new Map<string, string>();
+  const machines =
+    shared.get(store) ??
+    new Map<string, { generation: string; entries: Promise<Map<string, string>> }>();
+  shared.set(store, machines);
+  const generation = store.generation(id);
+  const previous = machines.get(id);
+  if (previous?.generation === generation) return previous.entries;
+  const entries = store
+    .read(id, metadata)
+    .then((raw) => new Map<string, string>(raw ? JSON.parse(raw) : []))
+    .catch(() => {
+      failures();
+      return new Map<string, string>();
+    });
+  machines.set(id, { generation, entries });
+  return entries;
+}
+
 export async function openArtifactCache(id: string): Promise<ArtifactCache> {
   const store = displayStore;
   const generation = store?.generation(id);
   const base = ARTIFACT_PREFIX + ":" + id + ":text:";
   let closed = false;
   const current = () => !closed && displayStore === store && store?.generation(id) === generation;
-  const raw = await store?.read(id, metadata).catch(failures);
-  const entries = new Map<string, string>(raw ? JSON.parse(raw) : []);
+  const entries = await indexFor(id);
   const texts = new Map<string, string>();
   let scheduled = false;
   function saveIndex() {

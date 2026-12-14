@@ -1,3 +1,4 @@
+import { queryDenied } from "./queryDenied";
 import { useSyncExternalStore } from "react";
 import type { HotShellKvStore } from "./hot-shell-store";
 
@@ -22,6 +23,18 @@ export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: 
   const pending = new Map<string, object>();
   let global = 0;
   const generation = (id: string) => global + ":" + (generations.get(id) ?? 0);
+  const denied = new Set<string>();
+  const queryEpochs = new Map<string, number>();
+  const queryGeneration = (id: string) => generation(id) + ":" + (queryEpochs.get(id) ?? 0);
+  const queryKey = (id: string) => INDEX + ":queries:" + JSON.stringify(id);
+  function refuseQueries(id: string) {
+    const key = queryKey(id);
+    kv.setStringSync(key, String(Number(kv.getStringSync(key) ?? "0") + 1));
+    if (denied.has(id)) return false;
+    denied.add(id);
+    queryEpochs.set(id, (queryEpochs.get(id) ?? 0) + 1);
+    return true;
+  }
   function index(): [string, string][] {
     const entries: unknown = JSON.parse(kv.getStringSync(INDEX) ?? "[]");
     if (!Array.isArray(entries)) throw new Error("Invalid display cache index");
@@ -40,6 +53,8 @@ export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: 
     );
   }
   function clear(id?: string, kind?: string) {
+    if (id === undefined) denied.clear();
+    else denied.delete(id);
     if (id === undefined) global++;
     else generations.set(id, (generations.get(id) ?? 0) + 1);
     const key = revocationKey(id);
@@ -57,7 +72,7 @@ export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: 
     const key = keyOf(id, kind);
     const raw = kv.getStringSync(key);
     if (raw === null) return null;
-    const value = await unpack(id, key, raw);
+    const value = await unpack(id, key, raw, false);
     if (epoch !== generation(id) || kv.getStringSync(key) !== raw) return null;
     return value;
   }
@@ -68,7 +83,7 @@ export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: 
     pending.set(key, request);
     const current = () => epoch === generation(id) && pending.get(key) === request;
     try {
-      const sealed = await pack(id, key, value);
+      const sealed = await pack(id, key, value, false);
       if (!sealed || !current()) return;
       const entries = index();
       if (!entries.some(([machine, item]) => machine === id && item === kind))
@@ -79,14 +94,23 @@ export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: 
     }
   }
   // Larger query payloads live in the cache database. A durable epoch also rejects racing saves.
-  async function pack(id: string, key: string, value: string) {
+  const proof = (id: string, query: boolean) =>
+    query ? fence(id) + ":" + kv.getStringSync(queryKey(id)) : fence(id);
+  async function pack(id: string, key: string, value: string, query = true) {
     const epoch = generation(id);
+    const stamp = proof(id, query);
     const [owner] = await scopes(id, true);
     if (!owner || generation(id) !== epoch) return null;
-    const raw = await seal(JSON.stringify({ id, key, owner, at: now(), fence: fence(id), value }));
-    return generation(id) === epoch ? raw : null;
+    const raw = await seal(JSON.stringify({ id, key, owner, at: now(), fence: stamp, value }));
+    if (generation(id) !== epoch || proof(id, query) !== stamp) return null;
+    return raw;
   }
-  async function unpack(id: string, key: string, raw: string): Promise<string | null> {
+  async function unpack(
+    id: string,
+    key: string,
+    raw: string,
+    query = true,
+  ): Promise<string | null> {
     const epoch = generation(id);
     const [payload, owners] = await Promise.all([open(raw), scopes(id, false)]);
     const item = JSON.parse(payload);
@@ -94,7 +118,7 @@ export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: 
       item.id === id &&
       item.key === key &&
       owners.includes(item.owner) &&
-      item.fence === fence(id) &&
+      item.fence === proof(id, query) &&
       Number.isSafeInteger(item.at) &&
       item.at <= now() &&
       now() - item.at < DISPLAY_TTL &&
@@ -108,6 +132,8 @@ export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: 
     clear,
     remove,
     generation,
+    queryGeneration,
+    refuseQueries,
     scopes,
     pack,
     unpack,
@@ -143,6 +169,18 @@ export function clearDisplayData(id?: string, kind?: string) {
   } finally {
     for (const listener of listeners) listener();
   }
+}
+export function queryGeneration(id: string) {
+  return displayStore?.queryGeneration(id) ?? "";
+}
+export function refuseCachedQueries(id: string, error: unknown) {
+  if (!queryDenied(error) || !displayStore?.refuseQueries(id)) return;
+  for (const listener of listeners) listener();
+}
+export function useQueryGenerations(ids: readonly string[]) {
+  return useSyncExternalStore(subscribe, () =>
+    JSON.stringify(ids.map((id) => [id, queryGeneration(id)])),
+  );
 }
 export function useDisplayGenerations(ids: readonly string[]) {
   return useSyncExternalStore(subscribe, () =>

@@ -95,7 +95,7 @@ import {
 } from "./mobileGoatBotEnsure";
 import {
   type GoatBotKeptWork,
-  goatBotWorkListScope,
+  useWorkScope,
   useKeptWhileOffline,
   useWorkRefused,
 } from "./useKeptWhileOffline";
@@ -552,7 +552,7 @@ export function useMobileGoatBotSession(
   );
   // Offline the list is not read; the last answer for this computer and bot still decides which
   // task cards the chat leaves to Home, and Home gets that same answer to list them from.
-  const workScope = goatBotWorkListScope(environmentId, member?.botId ?? null);
+  const workScope = useWorkScope(environmentId, member?.botId ?? null);
   const refusedWork = useWorkRefused(workScope, threads, environment?.refused === true);
   const keptList = useKeptWhileOffline(
     refusedWork ? null : threads.data,

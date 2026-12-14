@@ -3,6 +3,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import { useContext, useEffect, useState } from "react";
 import { environmentCatalog } from "../../connection/catalog";
+import { useDisplayGeneration } from "../../persistence/pairedDisplayCache";
 import { useDeadlinePassed } from "../../lib/clock";
 import { getKeptSummaryPersistence, keptReadEpochAtom, staleAtom } from "./keptPerComputerStore";
 import { KEPT_SUMMARY_TTL } from "./keptSummaryStore";
@@ -25,12 +26,14 @@ function useWaitingCount(id: EnvironmentId | null, live: Count | null, waiting: 
   const account = useAtomValue(persistence?.accountAtom ?? noAccount);
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const entry = id === null ? undefined : catalog.entries.get(id);
-  const epoch = useAtomValue(id === null ? noEpoch : keptReadEpochAtom(id));
+  const generation = useDisplayGeneration(id ?? "");
+  const readEpoch = useAtomValue(id === null ? noEpoch : keptReadEpochAtom(id));
+  const epoch = generation + ":" + readEpoch;
   const stale = useAtomValue(id === null ? noRestart : staleAtom("asks", id));
   const readable = useComputerReadable(id);
   const allowed = readable && stale === null && entry?.enabled === true;
   const [held, setHeld] = useState<{
-    id: typeof id; entry: typeof entry; account: typeof account; epoch: number; count: Count;
+    id: typeof id; entry: typeof entry; account: typeof account; epoch: string; count: Count;
   } | null>(null);
   const count = allowed && held?.id === id && held.entry === entry &&
     held.account === account && held.epoch === epoch ? held.count : null;

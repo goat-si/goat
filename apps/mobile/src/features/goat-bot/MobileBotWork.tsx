@@ -55,7 +55,7 @@ import { choreWorker, MobileGeneralWorkTimeline } from "./MobileGeneralWorkTimel
 import { MobileBotPeek } from "./MobileBotPeek";
 import { mobileBotWorkDetails } from "./mobileBotWorkDetails";
 import { useMobileHomeCurrentWork } from "./useMobileHomeCurrentWork";
-import { type GoatBotKeptWork, goatBotWorkListScope, useKeptChildren, useKeptWork, useWorkRefused } from "./useKeptWhileOffline";
+import { type GoatBotKeptWork, useWorkScope, useKeptChildren, useKeptWork, useWorkRefused } from "./useKeptWhileOffline";
 import { useMobileBotWorkHistory } from "./useMobileBotWorkHistory";
 import { useMobileHistoryAnnouncements } from "./useMobileHistoryAnnouncements";
 import { useAfterSheetGone } from "./useAfterSheetGone";
@@ -191,7 +191,7 @@ export function MobileBotWork(props: {
       : null,
   );
   const threadScope = JSON.stringify([environmentId, member?.threadId ?? home.botRef?.threadId]);
-  const workScope = goatBotWorkListScope(environmentId, member?.botId ?? null);
+  const workScope = useWorkScope(environmentId, member?.botId ?? null);
   const refused = useWorkRefused(workScope, threads, selected?.refused === true);
   const enabled = supported && !refused;
   const offline = selected?.connected !== true;
@@ -220,7 +220,7 @@ export function MobileBotWork(props: {
     loaded: threads.successResult !== null,
     home: threads,
     enabled: enabled && open && !props.taskId,
-    scope: JSON.stringify([workOwner, sheet.generation]),
+    scope: JSON.stringify([workScope, workOwner, sheet.generation]),
     refused,
     owner: workOwner,
     fallbackTasks: chatTasks,

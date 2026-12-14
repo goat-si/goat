@@ -282,6 +282,23 @@ function makeDatabase() {
 }
 
 describe("mobile SQLite environment cache store", () => {
+  it.effect("blocks SQLite hydration while a previous pairing is being cleared", () =>
+    Effect.gen(function* () {
+      const { retireResumeCache } = yield* Effect.promise(() => import("./resumeCacheRetirement"));
+      const memory = makeDatabase();
+      const store = yield* make().pipe(Effect.provideService(MobileDatabase.MobileDatabase, memory.database));
+      yield* store.saveThread(ENVIRONMENT_ID, threadSnapshotWithItems());
+      expect(Option.isSome(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID))).toBe(true);
+      const gate = Promise.withResolvers<void>();
+      const clearing = retireResumeCache(ENVIRONMENT_ID, () => gate.promise);
+      expect(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID)).toEqual(Option.none());
+      yield* store.clear(ENVIRONMENT_ID);
+      gate.resolve();
+      yield* Effect.promise(() => clearing);
+      expect(yield* store.loadThread(ENVIRONMENT_ID, THREAD_ID)).toEqual(Option.none());
+    }),
+  );
+
   it.effect("persists shell age metadata independently and clears it with the environment", () =>
     Effect.gen(function* () {
       const memory = makeDatabase();

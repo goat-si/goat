@@ -754,6 +754,24 @@ it("lists read-only cached work through missing config and pending query until a
   expect(home()?.textContent).not.toContain("Cached work");
 });
 
+it("does not resurrect work after the same id is re-paired while offline", async () => {
+  const { installDisplayStore, clearDisplayData } = await import("../../persistence/pairedDisplayCache");
+  const { createMemoryKvBackend } = await import("../../persistence/hot-shell-store");
+  const stop = installDisplayStore({ kv: createMemoryKvBackend(), now: Date.now,
+    scopes: async () => [], seal: async (s) => s, open: async (s) => s });
+  try {
+    state.rows = [task("t1", "Prior pairing", "worker")];
+    await open();
+    state.connected = false;
+    await open();
+    expect(home()?.textContent).toContain("Prior pairing");
+    await act(async () => clearDisplayData("env"));
+    expect(home()?.textContent).not.toContain("Prior pairing");
+  } finally {
+    stop();
+  }
+});
+
 it("drops previous data on denial and never borrows it on a later disconnect", async () => {
   state.rows = [task("t1", "Denied work", "worker")];
   await open();

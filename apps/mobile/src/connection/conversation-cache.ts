@@ -1,3 +1,4 @@
+import { resumeCacheBlocked } from "./resumeCacheRetirement";
 import { loadExpo } from "../native/lazyNativeModules";
 import type { HotShellKvStore } from "../persistence/hot-shell-store";
 import {
@@ -130,6 +131,8 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
   // removed comes back.
   let clearAllFailed = false;
   const failedEnvironmentClears = new Set<string>();
+  let clearGeneration = 0;
+  const environmentGenerations = new Map<string, number>();
   const report = (operation: string, cause: unknown) => {
     try {
       options.onError?.(operation, cause);
@@ -235,11 +238,13 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
     failedEnvironmentClears.delete(environmentId);
   };
   const clearAll = async () => {
+    clearGeneration++;
     pending.clear();
     writeIndex([]);
     await runClearAll();
   };
   const clearEnvironment = async (environmentId: string) => {
+    environmentGenerations.set(environmentId, (environmentGenerations.get(environmentId) ?? 0) + 1);
     for (const [scope, entry] of pending) {
       if (entry.environmentId === environmentId) pending.delete(scope);
     }
@@ -251,6 +256,9 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
     loadCursor: () => null,
     saveCursor: () => undefined,
     loadBaseline: async (environmentId, threadId) => {
+      if (resumeCacheBlocked(environmentId)) return null;
+      const all = clearGeneration;
+      const generation = environmentGenerations.get(environmentId);
       const scope = conversationCacheScope(environmentId, threadId);
       const held = pending.get(scope);
       if (held?.kind === "remove") return null;
@@ -267,7 +275,7 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
         report("load", cause);
         return null;
       }
-      if (loaded === null) return null;
+      if (loaded === null || clearGeneration !== all || generation !== environmentGenerations.get(environmentId)) return null;
       const decoded = codec.decode(loaded.payload, threadId);
       if (decoded !== null && decoded.cursor.seq === loaded.seq) {
         touch(scope, threadId);
@@ -279,6 +287,7 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
       return null;
     },
     saveBaseline: (environmentId, threadId, baseline) => {
+      if (baseline !== null && resumeCacheBlocked(environmentId)) return Promise.resolve();
       const scope = conversationCacheScope(environmentId, threadId);
       const encoded = baseline === null ? null : codec.encode(baseline);
       if (baseline === null || encoded === null) {
