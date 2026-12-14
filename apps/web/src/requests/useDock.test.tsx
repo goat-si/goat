@@ -8,8 +8,9 @@ import { HostProvider } from "../host/HostProvider.tsx";
 import { deriveThreadCached } from "../host/HostProvider.tsx";
 import { useComposerDock } from "./useDock.tsx";
 
-const captured = vi.hoisted(() => ({ resolve: null as null | ((body: { requestId: string; outcome: string }) => Promise<string | null>) }));
-vi.mock("../surfaces.ts", () => ({ V1Boundary: ({ children }: { children: unknown }) => children, useV1RequestDock: (input: { resolve: typeof captured.resolve }) => {
+const captured = vi.hoisted(() => ({ scope: null as string | null, resolve: null as null | ((body: { requestId: string; outcome: string }) => Promise<string | null>) }));
+vi.mock("../surfaces.ts", () => ({ V1Boundary: ({ children }: { children: unknown }) => children, useV1RequestDock: (input: { draftScope: string; resolve: typeof captured.resolve }) => {
+  captured.scope = input.draftScope;
   captured.resolve = input.resolve;
   return { active: null, drawer: null, primary: null, missingItems: false };
 } }));
@@ -39,4 +40,18 @@ it("shows localized peer update guidance when remote control is outdated", async
   act(() => root.unmount());
   end();
   client.close();
+});
+
+it("never reuses set-aside messages on the next client's same thread", () => {
+  function Dock() { useComposerDock({ threadId: "t", openRequests: [], requestItems: {}, hasOlder: false, draft: "", setDraft: () => {} }); return null; }
+  const render = () => {
+    const { client } = connectedClient(makeBotCard("t"));
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(<HostProvider value={{ client, desktop: false, build: null, now: () => new Date() }}><Dock /></HostProvider>));
+    const key = captured.scope;
+    act(() => root.unmount());
+    client.close();
+    return key;
+  };
+  expect(render()).not.toBe(render());
 });

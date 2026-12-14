@@ -201,3 +201,31 @@ it("isolates account changes on the same endpoint, including queued work", async
     stop();
   }
 });
+
+it("a cold owner must be confirmed before a saved shell or outbox can hydrate", () => {
+  const host = createHostFromLocation(loc("?host=ws://localhost:1/ws&token=cold-fixture"))!;
+  try {
+    expect(host.client.storageScope?.startsWith("volatile:")).toBe(true);
+    expect(host.client.getSnapshot().fromCache).toBe(false);
+  } finally {
+    host.client.close();
+  }
+});
+
+it("retires a different desktop credential even with storage blocked", () => {
+  const blocked = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("disabled"); });
+  let next!: (endpoint: { wsUrl: string; token: string }) => void;
+  const wsUrl = "ws://localhost:1/ws";
+  window.goat2Host = { wsUrl, token: "fixture-a", onHostEndpointChanged(cb) { next = cb; return () => {}; } };
+  const host = createHostFromLocation(loc(""))!;
+  try {
+    host.client.sendMessage({ threadId: "t" }, "held draft", "followup");
+    next({ wsUrl, token: "fixture-b" });
+    expect(host.client.getSnapshot().intentionallyClosed).toBe(true);
+    expect(host.localSession!.getSnapshot().client.getSnapshot().outbox).toEqual([]);
+  } finally {
+    blocked.mockRestore();
+    host.localSession?.getSnapshot().client.close();
+    delete window.goat2Host;
+  }
+});
