@@ -1,3 +1,4 @@
+import { resumeCacheBlocked } from "../connection/resumeCacheRetirement";
 import {
   AVAILABLE_CONNECTION_STATE,
   presentConnectionState,
@@ -124,8 +125,14 @@ export function refreshHotShellSnapshotAtom(
   return snapshot;
 }
 
+const retiredSnapshots = new WeakSet<object>();
+
 /** Drop a removed computer before the throttled writer can borrow its cards again. */
 export function forgetHotShellMachine(id: EnvironmentId) {
+  if (appAtomRegistry.get(liveMachineIdsAtom).includes(id)) {
+    const snapshot = appAtomRegistry.get(environmentShell.stateValueAtom(id)).snapshot;
+    if (Option.isSome(snapshot)) retiredSnapshots.add(snapshot.value);
+  }
   const previous = appAtomRegistry.get(hotShellSnapshotAtom) ?? readHotShellSnapshotSync();
   if (!previous) return;
   const machines = previous.machines.filter((machine) => machine.id !== id);
@@ -481,6 +488,7 @@ export function buildHotShellSnapshotFromRegistry(
   let hasAnyLoadedSnapshot = false;
 
   for (const environmentId of enabledIds) {
+    if (resumeCacheBlocked(environmentId)) continue;
     const entry = catalog.entries.get(environmentId);
     if (entry === undefined) continue;
     const isLive = liveIdSet.has(environmentId);
@@ -488,6 +496,7 @@ export function buildHotShellSnapshotFromRegistry(
     let connection: SupervisorConnectionState | null = null;
     if (isLive) {
       shellState = registry.get(environmentShell.stateValueAtom(environmentId));
+      if (Option.isSome(shellState.snapshot) && retiredSnapshots.has(shellState.snapshot.value)) continue;
       connection = AsyncResult.getOrElse(
         registry.get(environmentCatalog.stateAtom(environmentId)),
         () => AVAILABLE_CONNECTION_STATE,

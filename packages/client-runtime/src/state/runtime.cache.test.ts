@@ -38,7 +38,7 @@ describe("cached environment lifecycle", () => {
       const b = harness.family(target);
       expect(a).not.toBe(b);
       yield* readEnvironmentQuery(registry, b).pipe(Effect.exit);
-      expect(failed).toHaveBeenCalledWith(target.environmentId, expect.any(Error));
+      expect(failed).toHaveBeenCalledWith(target.environmentId, expect.any(Error), expect.any(String));
     })),
   );
   it.effect.each([

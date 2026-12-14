@@ -160,6 +160,8 @@ describe("ArtifactsBrowser", () => {
     mocks.list.mockResolvedValueOnce(AsyncResult.success({ records: [A], complete: true }));
     const first = await render(true);
     await first.unmount();
+    installDisplayStore({ kv: defaultHotShellKvStore, now: Date.now, scopes: async () => ["pair"],
+      seal: async (value) => value, open: async (value) => value });
     const next = Promise.withResolvers<unknown>();
     mocks.list.mockReturnValueOnce(next.promise);
     const { host, unmount } = await render(true);
@@ -230,6 +232,27 @@ describe("ArtifactsBrowser", () => {
     expect((await openArtifactCache(ENV)).readDetail(A.artifactId)).toBeNull();
   });
 
+  it("invalidates every artifact writer when one open route is denied", async () => {
+    const { openArtifactCache } = await import("./useArtifactCache");
+    const library = await openArtifactCache(ENV);
+    const viewer = await openArtifactCache(ENV);
+    viewer.clear();
+    library.writeList([A], Date.now());
+    await act(async () => {});
+    expect((await openArtifactCache(ENV)).readList()).toBeNull();
+  });
+
+  it("does not erase the fleet or PRs when only an artifact read was refused", async () => {
+    const { displayStore } = await import("../../persistence/pairedDisplayCache");
+    await displayStore!.write(ENV, "fleet", "peer");
+    const pr = await displayStore!.pack(ENV, "pr", "list");
+    mocks.list.mockResolvedValue(AsyncResult.failure(Cause.fail({ code: "permission_denied" })));
+    const { unmount } = await render(true);
+    expect(await displayStore!.read(ENV, "fleet")).toBe("peer");
+    expect(await displayStore!.unpack(ENV, "pr", pr!)).toBe("list");
+    await unmount();
+  });
+
   it("removes the whole open copy when a mutation reports permission loss", async () => {
     mocks.list.mockResolvedValue(AsyncResult.success({ records: [A], complete: true }));
     mocks.get.mockResolvedValue(AsyncResult.success({ artifact: A, versions: [v(2)] }));
@@ -274,6 +297,9 @@ describe("ArtifactsBrowser", () => {
     await act(async () => {});
     library.writeList([A], Date.now(), { complete: true });
     await act(async () => {});
+    // A new store has no shared in-memory index from the previous application.
+    installDisplayStore({ kv: defaultHotShellKvStore, now: Date.now, scopes: async () => ["pair"],
+      seal: async (value) => value, open: async (value) => value });
     const cold = await openArtifactCache(ENV);
     expect(cold.readDetail(A.artifactId)?.value.artifact).toEqual(A);
     await cold.warmText?.(A.artifactId, "artv_2", "sha2");

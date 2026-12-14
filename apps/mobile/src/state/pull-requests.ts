@@ -70,7 +70,8 @@ export const composerPullRequests = createPullRequestEnvironmentAtoms(connection
       for (const atom of registry.getNodes().keys()) {
         const listing =
           typeof atom === "string" ? undefined : pullRequestListPagesTargets.get(atom);
-        if (listing === undefined || listing.environmentId !== target.environmentId) continue;
+        if (listing === undefined || listing.environmentId !== target.environmentId ||
+            atom !== pullRequestListPagesFamily(JSON.stringify(listing))) continue;
         registry.update(atom as Atom.Writable<PullRequestListPages | null>, (pages) => {
           if (pages === null) return pages;
           const entries = patchPullRequestListEntries(
@@ -89,7 +90,8 @@ export const composerPullRequests = createPullRequestEnvironmentAtoms(connection
       for (const atom of registry.getNodes().keys()) {
         const listing =
           typeof atom === "string" ? undefined : pullRequestListPagesTargets.get(atom);
-        if (listing === undefined || listing.environmentId !== target.environmentId) continue;
+        if (listing === undefined || listing.environmentId !== target.environmentId ||
+            atom !== pullRequestListPagesFamily(JSON.stringify(listing))) continue;
         registry.update(atom as Atom.Writable<PullRequestListPages | null>, (pages) => {
           if (pages === null) return pages;
           const entries = editHeldPullRequestListEntries(

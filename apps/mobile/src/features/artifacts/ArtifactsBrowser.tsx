@@ -204,6 +204,8 @@ function denied(cause: Cause.Cause<unknown>): boolean {
 
 export function ArtifactsBrowser(props: ArtifactsBrowserProps) {
   const cache = useArtifactCache(props.environmentId);
+  const gt = useSafeGT();
+  if (cache === "denied") return <Text className="text-foreground-muted">{gt("Could not load artifacts")}</Text>;
   return cache === null ? <AppActivityIndicator /> : (
     <ScopedArtifacts key={props.environmentId} {...props} cache={cache} />
   );

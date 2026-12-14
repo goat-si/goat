@@ -10,7 +10,7 @@ export function queryFailureMatches(error: unknown, codes: readonly string[]): b
       )
     )
       return true;
-    error = failure.cause;
+    error = failure.cause ?? (error as { error?: unknown }).error;
   }
   return false;
 }
@@ -23,6 +23,10 @@ export function queryDenied(error: unknown): boolean {
     "access_denied",
     "forbidden",
     "unauthorized",
+    "unauthenticated",
+    "authentication_required",
+    "cli_unauthenticated",
+    "cli-unauthenticated",
     "permission_denied",
     "not_authorized",
   ]);

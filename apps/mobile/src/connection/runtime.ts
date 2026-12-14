@@ -637,7 +637,7 @@ export function clearMobileResumeData(environmentId: string) {
     const threadId = key.slice(prefix.length);
     // Disambiguate legacy concatenated keys with the thread id stored in the value itself.
     const baselineKey = THREAD_BASELINE_KEY_PREFIX + key;
-    if (threadId.includes(":") && !parsePersistedThreadBaseline(kv.getStringSync(baselineKey), threadId))
+    if ((threadId.includes(":") || environmentId.includes(":")) && !parsePersistedThreadBaseline(kv.getStringSync(baselineKey), threadId))
       return true;
     kv.deleteKeySync(baselineKey);
     kv.deleteKeySync(THREAD_CURSOR_KEY_PREFIX + key);

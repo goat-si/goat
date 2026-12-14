@@ -541,7 +541,8 @@ export function actionPatchedQuery<Input, A, E>(
       pendingRead,
       apply: Effect.fnUntraced(
         function* (registry, environmentId, reference, reply, readsBeforeSend) {
-          if (environmentId !== target.environmentId || !options.concerns(target.input, reference))
+          // A retired reader can remain mounted for its idle TTL. Never patch it into a new owner's cache.
+          if (environmentId !== target.environmentId || query !== source(target) || !options.concerns(target.input, reference))
             return;
           const pending = pendingRead(registry);
           // A read sent before the action may miss its result, and so may one sent before the host
@@ -572,6 +573,7 @@ export function actionPatchedQuery<Input, A, E>(
           if (next === shown.value)
             return lacking || (unrefreshed && pending !== undefined) ? reread() : undefined;
           yield* options.onAnswer?.(target, next, registry) ?? Effect.void;
+          if (query !== source(target)) return;
           const mounted = [atom, reader].some(
             (shownBy) => (registry.getNodes().get(shownBy)?.listeners.size ?? 0) > 0,
           );

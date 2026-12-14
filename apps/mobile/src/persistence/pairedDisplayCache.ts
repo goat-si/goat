@@ -23,15 +23,17 @@ export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: 
   const pending = new Map<string, object>();
   let global = 0;
   const generation = (id: string) => global + ":" + (generations.get(id) ?? 0);
-  const denied = new Set<string>();
+  const denied = new Map<string, Set<string>>();
   const queryEpochs = new Map<string, number>();
   const queryGeneration = (id: string) => generation(id) + ":" + (queryEpochs.get(id) ?? 0);
   const queryKey = (id: string) => INDEX + ":queries:" + JSON.stringify(id);
-  function refuseQueries(id: string) {
+  function refuseQueries(id: string, resource: string) {
     const key = queryKey(id);
     kv.setStringSync(key, String(Number(kv.getStringSync(key) ?? "0") + 1));
-    if (denied.has(id)) return false;
-    denied.add(id);
+    const refused = denied.get(id) ?? new Set<string>();
+    if (refused.has(resource)) return false;
+    refused.add(resource);
+    denied.set(id, refused);
     queryEpochs.set(id, (queryEpochs.get(id) ?? 0) + 1);
     return true;
   }
@@ -103,6 +105,7 @@ export function createDisplayStore({ kv, now, scopes, seal, open, invalidate }: 
     if (!owner || generation(id) !== epoch) return null;
     const raw = await seal(JSON.stringify({ id, key, owner, at: now(), fence: stamp, value }));
     if (generation(id) !== epoch || proof(id, query) !== stamp) return null;
+    if (query) denied.get(id)?.delete(key);
     return raw;
   }
   async function unpack(
@@ -173,8 +176,8 @@ export function clearDisplayData(id?: string, kind?: string) {
 export function queryGeneration(id: string) {
   return displayStore?.queryGeneration(id) ?? "";
 }
-export function refuseCachedQueries(id: string, error: unknown) {
-  if (!queryDenied(error) || !displayStore?.refuseQueries(id)) return;
+export function refuseCachedQueries(id: string, error: unknown, resource: string) {
+  if (!queryDenied(error) || !displayStore?.refuseQueries(id, resource)) return;
   for (const listener of listeners) listener();
 }
 export function useQueryGenerations(ids: readonly string[]) {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   displayStore,
   DISPLAY_TTL,
@@ -9,6 +9,12 @@ import { ARTIFACT_PREFIX, createArtifactCache, type ArtifactCache } from "./arti
 // Hydrate the small index separately. A version body is decrypted only when that version opens.
 const metadata = "artifact-index";
 const failures = () => console.warn("Could not update the offline artifact copy.");
+const artifactEpochs = new Map<string, number>();
+const listeners = new Set<() => void>();
+const subscribe = (notify: () => void) => {
+  listeners.add(notify);
+  return () => { listeners.delete(notify); };
+};
 // Library and viewer are separate routes. One index per pairing prevents either route's
 // refresh overwriting details added by the other, including before an encrypted write finishes.
 const shared = new WeakMap<
@@ -45,9 +51,11 @@ async function indexFor(id: string) {
 export async function openArtifactCache(id: string): Promise<ArtifactCache> {
   const store = displayStore;
   const generation = store?.generation(id);
+  const artifactEpoch = artifactEpochs.get(id);
   const base = ARTIFACT_PREFIX + ":" + id + ":text:";
   let closed = false;
-  const current = () => !closed && displayStore === store && store?.generation(id) === generation;
+  const current = () => !closed && displayStore === store && store?.generation(id) === generation &&
+    artifactEpochs.get(id) === artifactEpoch;
   const entries = await indexFor(id);
   const texts = new Map<string, string>();
   let scheduled = false;
@@ -112,7 +120,13 @@ export async function openArtifactCache(id: string): Promise<ArtifactCache> {
         cache.clear();
       } finally {
         closed = true;
-        store?.clear(id);
+        entries.clear();
+        artifactEpochs.set(id, (artifactEpoch ?? 0) + 1);
+        if (store) {
+          shared.get(store)?.delete(id);
+          store.remove(id, metadata);
+        }
+        for (const notify of listeners) notify();
       }
     },
   };
@@ -120,20 +134,24 @@ export async function openArtifactCache(id: string): Promise<ArtifactCache> {
 
 export function useArtifactCache(id: string) {
   const generation = useDisplayGeneration(id);
+  const deniedAt = useSyncExternalStore(subscribe, () => artifactEpochs.get(id));
   const [loaded, setLoaded] = useState<{
     id: string;
     generation: string;
     cache: ArtifactCache;
+    openedAt: number | undefined;
   } | null>(null);
   // oxlint-disable-next-line goat/react-effect-budget -- Read encrypted, pairing-bound metadata on entry and after invalidation.
   useEffect(() => {
     let active = true;
+    const openedAt = artifactEpochs.get(id);
     void openArtifactCache(id).then((cache) => {
-      if (active) setLoaded({ id, generation, cache });
+      if (active) setLoaded({ id, generation, cache, openedAt });
     });
     return () => {
       active = false;
     };
   }, [id, generation]);
-  return loaded?.id === id && loaded.generation === generation ? loaded.cache : null;
+  if (loaded?.id !== id || loaded.generation !== generation) return null;
+  return loaded.openedAt === deniedAt ? loaded.cache : "denied";
 }

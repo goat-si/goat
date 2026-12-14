@@ -790,7 +790,8 @@ export function PullRequestFileRouteScreen(props: PullRequestFileRouteProps) {
   const navigation =
     useNavigation<NativeStackNavigationProp<ReactNavigation.RootParamList, "PullRequestFile">>();
   const ready = usePullRequestDiffEntry(navigation);
-  if (ready) return <PullRequestFileRouteContent {...props} />;
+  const generation = useQueryGenerations([props.route.params.environmentId]);
+  if (ready) return <PullRequestFileRouteContent key={generation} {...props} />;
   const title = props.route.params.commit ? gt("Commit changes") : gt("Changes");
   return (
     <View className="flex-1 bg-screen">

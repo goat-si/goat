@@ -10,6 +10,8 @@ import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-reac
 import { Atom, type AsyncResult } from "effect/reactivity";
 import { useContext, useLayoutEffect, useMemo, useState } from "react";
 
+import { useQueryGenerations } from "../../persistence/pairedDisplayCache";
+import { queryDenied } from "../../persistence/queryDenied";
 import { composerPullRequests } from "../../state/pull-requests";
 import { useEnvironmentQuery } from "../../state/query";
 import { usePullToRefresh } from "../../state/use-pull-to-refresh";
@@ -118,9 +120,10 @@ export function usePullRequestDiff(
     ...reference,
     input: { ...reference.input, ...(params.commit ? { commit: params.commit } : {}) },
   };
-  const key = JSON.stringify(target);
+  const owner = useQueryGenerations([params.environmentId]);
+  const key = JSON.stringify([owner, target]);
   const firstPageAtom = composerPullRequests.diff(target);
-  const currentFirstPage = useEnvironmentQuery(firstPageAtom).data;
+  const firstQuery = useEnvironmentQuery(firstPageAtom);
   const firstPageResult = useAtomValue(firstPageAtom);
   const registry = useContext(RegistryContext);
   const refreshFirstPage = useAtomRefresh(firstPageAtom);
@@ -140,14 +143,15 @@ export function usePullRequestDiff(
     });
   const query = useEnvironmentQuery(pageAtom(cursor));
   const loaded = state.key === key ? state.pages : NO_PAGES;
-  const pages = query.data ? retainPullRequestDiffPage(loaded, cursor, query.data) : loaded;
+  const denied = queryDenied(query.cause) || queryDenied(firstQuery.cause);
+  const pages = denied ? NO_PAGES : query.data ? retainPullRequestDiffPage(loaded, cursor, query.data) : loaded;
   if (state.key !== key || state.pages !== pages) setState({ key, cursor, pages, reloadedFrom });
 
   const paged = getCachedPullRequestDiffPages(pages, key, terminology);
-  const firstPage = pages[0]?.result ?? currentFirstPage;
+  const firstPage = denied ? null : pages[0]?.result ?? firstQuery.data;
   const revision = firstPage?.revision;
   const fileTarget = params.commit ? target : { ...target, input: { ...target.input, revision } };
-  const fileKey = JSON.stringify(fileTarget);
+  const fileKey = JSON.stringify([owner, fileTarget]);
   const [loads, setLoads] = useState({ key: fileKey, paths: NO_PATHS });
   const pageReadable =
     !view.staleDiff &&
@@ -162,7 +166,7 @@ export function usePullRequestDiff(
   const answers = useAtomValue(
     paths.length === 0
       ? NO_WITHHELD_ANSWERS
-      : composerPullRequests.withheldDiffs(JSON.stringify({ target: fileTarget, paths })),
+      : composerPullRequests.withheldDiffs(JSON.stringify({ target: fileTarget, paths, owner })),
   );
   const retained = retainWithheldDiffPaths(paths, (index) => {
     const answer = answers[index];

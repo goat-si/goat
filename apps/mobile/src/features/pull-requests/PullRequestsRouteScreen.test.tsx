@@ -307,6 +307,10 @@ describe("PullRequestsRouteScreen", () => {
       act(() => root.render(<PullRequestsRouteScreen />));
       expect(mocks.targets.map((target) => target.environmentId)).toEqual([id]);
       expect(host.querySelector('[data-testid="empty-state"]')).toBeNull();
+      mocks.pending = false;
+      mocks.environments = [{ environmentId: id, environmentLabel: "Computer", connectionState: "connected" }];
+      act(() => root.render(<PullRequestsRouteScreen key="negotiating" />));
+      expect(host.textContent).not.toContain("Environment offline");
       mocks.configs = new Map([[id, { environment: { capabilities: { pullRequests: false } } }]]);
       act(() => root.render(<PullRequestsRouteScreen key="unsupported" />));
       expect(mocks.targets).toEqual([]);

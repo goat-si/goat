@@ -651,6 +651,10 @@ describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
     expect(mobileGoat2ThreadCursorPersistence.loadBaseline("a", "channel-bot:main")).toBeNull();
     expect(mobileGoat2ShellCursorPersistence.loadCursor("a:b")).toEqual(cursor);
     expect(mobileGoat2ThreadCursorPersistence.loadBaseline("a:b", "channel-bot:main")).not.toBeNull();
+    const another = makeThreadBaseline("b:simple", 8);
+    mobileGoat2ThreadCursorPersistence.saveBaseline("a", "b:simple", another as never);
+    clearMobileResumeData("a:b");
+    expect(mobileGoat2ThreadCursorPersistence.loadBaseline("a", "b:simple")).not.toBeNull();
   });
 
   it("wires shell & thread baseline persistence onto defaultHotShellKvStore and round-trips DateTime.Utc cleanly", () => {

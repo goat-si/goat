@@ -345,6 +345,21 @@ describe("a clear that fails", () => {
 describe("clearing the conversation cache from Settings", () => {
   beforeEach(() => setLaunchConversationCache(null));
 
+  it("hides an in-flight native answer before a deferred pairing cleanup even starts", async () => {
+    const { retireResumeCache } = await import("./resumeCacheRetirement");
+    const { cache, native } = setup();
+    const late = Promise.withResolvers<{ seq: number; payload: string }>();
+    const gate = Promise.withResolvers<void>();
+    vi.mocked(native.loadBaseline).mockReturnValueOnce(late.promise);
+    const loading = cache.loadBaseline("a", "t");
+    const retire = retireResumeCache("a", async () => { await gate.promise; await cache.clearEnvironment("a"); });
+    late.resolve({ seq: 1, payload: JSON.stringify(baseline("t", 1)) });
+    const answer = await loading;
+    gate.resolve();
+    await retire;
+    expect(answer).toBeNull();
+  });
+
   it("never returns a baseline loaded across a completed revocation", async () => {
     const { cache, native } = setup();
     const late = Promise.withResolvers<{ seq: number; payload: string }>();

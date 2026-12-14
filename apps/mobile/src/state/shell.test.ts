@@ -1,3 +1,4 @@
+import { retireResumeCache } from "../connection/resumeCacheRetirement";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
@@ -237,7 +238,7 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
     } finally { dispose(); registry.dispose(); }
   });
 
-  it("writes compact L1 hot-shell snapshots via installHotShellPersistence and updates hotShellSnapshotAtom", () => {
+  it("writes compact L1 hot-shell snapshots via installHotShellPersistence and updates hotShellSnapshotAtom", async () => {
     vi.useFakeTimers();
     const registry = AtomRegistry.make();
     const envA = EnvironmentId.make("machine-a");
@@ -310,6 +311,12 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
 
       // refreshHotShellSnapshotAtom reflects synchronous L1 storage.
       expect(refreshHotShellSnapshotAtom(registry)).toEqual(directResult!.snapshot);
+      const gate = Promise.withResolvers<void>();
+      const clear = retireResumeCache(envA, () => gate.promise);
+      const rewritten = persistHotShellSnapshot(registry, { now: () => nowMs });
+      gate.resolve();
+      await clear;
+      expect(rewritten?.snapshot.cards.some((card) => card.environmentId === envA)).toBe(false);
 
       // Focusing machine propagates both machine ref and environmentId to focusMobileMachine without circular imports.
       expect(mocks.focusMobileMachine).toHaveBeenCalledWith(

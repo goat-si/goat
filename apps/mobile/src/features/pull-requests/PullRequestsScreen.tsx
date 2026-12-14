@@ -413,7 +413,8 @@ export function PullRequestsScreen(
         ListEmptyComponent={(() => {
           if (result.isPending || targets.some((target) => target.cacheOnly && environments.some(
             (item) => item.environmentId === target.environmentId &&
-              (item.connectionState === "connecting" || item.connectionState === "reconnecting"),
+              (item.connectionState === "connecting" || item.connectionState === "reconnecting" ||
+                item.connectionState === "connected"),
           ))) {
             return (
               <View className="items-center py-12">

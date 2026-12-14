@@ -699,12 +699,12 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
           const cached = Option.isSome(previous)
             ? previous
             : yield* persistence.load(target.environmentId, cacheKey);
-          if (!current()) return yield* Effect.never;
+          if (!current()) return yield* Effect.interrupt;
           if (Option.isSome(cached) && connection?.[0].phase !== "connected") return cached.value;
           if (Option.isNone(previous) && Option.isSome(cached)) yield* emit(cached.value);
           return yield* answer().pipe(
             Effect.tapError((error) => Effect.sync(() => {
-              if (current()) guard?.failed(target.environmentId, error);
+              if (current()) guard?.failed(target.environmentId, error, cacheKey);
             })),
             Effect.tap((value) => current() ? persistence.save(target.environmentId, cacheKey, value) : Effect.never),
           );

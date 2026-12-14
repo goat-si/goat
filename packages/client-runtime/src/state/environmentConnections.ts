@@ -13,7 +13,7 @@ import { followStreamInEnvironment } from "./environmentStreams.ts";
 /** A platform can bind persisted reads to a pairing lifetime without changing the RPC input. */
 interface QueryCacheOwner {
   generation(id: EnvironmentIdType): string;
-  failed(id: EnvironmentIdType, error: unknown): void;
+  failed(id: EnvironmentIdType, error: unknown, resource: string): void;
 }
 export const queryCacheOwners = new WeakMap<object, QueryCacheOwner>();
 export function installQueryCacheOwner(runtime: object, owner: QueryCacheOwner) {

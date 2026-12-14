@@ -1,4 +1,4 @@
-import { resumeCacheBlocked } from "./resumeCacheRetirement";
+import { resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
 import { loadExpo } from "../native/lazyNativeModules";
 import type { HotShellKvStore } from "../persistence/hot-shell-store";
 import {
@@ -258,6 +258,7 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
     loadBaseline: async (environmentId, threadId) => {
       if (resumeCacheBlocked(environmentId)) return null;
       const all = clearGeneration;
+      const owner = resumeEpoch(environmentId);
       const generation = environmentGenerations.get(environmentId);
       const scope = conversationCacheScope(environmentId, threadId);
       const held = pending.get(scope);
@@ -275,7 +276,7 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
         report("load", cause);
         return null;
       }
-      if (loaded === null || clearGeneration !== all || generation !== environmentGenerations.get(environmentId)) return null;
+      if (loaded === null || owner !== resumeEpoch(environmentId) || resumeCacheBlocked(environmentId) || clearGeneration !== all || generation !== environmentGenerations.get(environmentId)) return null;
       const decoded = codec.decode(loaded.payload, threadId);
       if (decoded !== null && decoded.cursor.seq === loaded.seq) {
         touch(scope, threadId);

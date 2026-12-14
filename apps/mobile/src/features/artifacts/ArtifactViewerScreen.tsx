@@ -28,6 +28,8 @@ type ViewerProps = StaticScreenProps<{
 
 export function ArtifactViewerScreen({ route }: ViewerProps) {
   const cache = useArtifactCache(route.params.environmentId);
+  const gt = useSafeGT();
+  if (cache === "denied") return <Text className="text-foreground-muted">{gt("Could not load artifacts")}</Text>;
   const key = JSON.stringify([route.params.environmentId, route.params.artifactId ?? route.params.artifact?.artifactId]);
   return cache ? <Viewer key={key} route={route} cache={cache} /> : <AppActivityIndicator />;
 }

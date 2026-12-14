@@ -51,6 +51,10 @@ it("retains previous data through a network error but hides it on a denied read"
       ),
     );
     expect(host.textContent).toBe("");
+    await act(async () => registry.set(result, AsyncResult.failure(Cause.fail({
+      _tag: "PullRequestUnavailableError", reason: "cli-unauthenticated",
+    }), { previousSuccess })));
+    expect(host.textContent).toBe("");
   } finally {
     act(() => root.unmount());
     registry.dispose();
