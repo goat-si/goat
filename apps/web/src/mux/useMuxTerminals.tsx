@@ -376,8 +376,9 @@ export function useMuxTerminals(input: {
   const stillSingle = (entity: TerminalEntity) => mounted.current && latest.current.singleTerminal === entity;
   const confirmEnd = async (entity: TerminalEntity) => {
     const { threadKey, terminalId } = entity;
-    const running = terminalRuntimeOf(threadKey, terminalId).status === "running";
-    return (!running || await confirmMuxTerminalClose(input.terminalTitle(threadKey, terminalId))) && stillSingle(entity);
+    // A disconnected PTY returns to "starting" while its process can still be live.
+    const exited = terminalRuntimeOf(threadKey, terminalId).status === "exited";
+    return (exited || await confirmMuxTerminalClose(input.terminalTitle(threadKey, terminalId))) && stillSingle(entity);
   };
   const closeSingle = async (entity: TerminalEntity) => {
     if (!(await confirmEnd(entity))) return;
@@ -414,7 +415,11 @@ export function useMuxTerminals(input: {
         if (!opened.ok) { shortcutActionToast("error", t("mux.quickTerminal.failed"), opened.error ?? undefined); return; }
         const next: TerminalEntity = { ...entity, terminalId: opened.terminalId, cwd: opened.cwd || folder };
         if (single) {
-          if (!stillSingle(entity)) return;
+          if (!stillSingle(entity)) {
+            // Navigation cancelled the replacement. Keep the original terminal and release only our unused PTY.
+            void closeMuxTerminal(client, next.threadKey, next.terminalId);
+            return;
+          }
           latest.current.onShowSingle(next);
         } else {
           if (spaceId === null || !holds(spaceId)) { openTerminalInDrawer(entity.threadKey, opened.terminalId); return; }

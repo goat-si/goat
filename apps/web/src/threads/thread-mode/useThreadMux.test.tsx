@@ -13,7 +13,7 @@ const fixture = vi.hoisted(() => {
   const client = { getSnapshot: () => snapshot, watchFleet: () => () => {} };
   const runtime = { cwd: { liveCwd: null }, manualTitle: null, status: "running", needsYou: null, everLive: true };
   return {
-    client, runtime, drawer: vi.fn(), confirm: vi.fn(), close: vi.fn(), launch: vi.fn(), start: vi.fn(),
+    threads: vi.fn(), client, runtime, drawer: vi.fn(), confirm: vi.fn(), close: vi.fn(), launch: vi.fn(), start: vi.fn(),
     toggle: (): boolean => false, narrow: false,
   };
 });
@@ -25,7 +25,7 @@ vi.mock("../../mux/useViewport.ts", () => ({ useNarrowViewport: () => fixture.na
 vi.mock("../../surfaces.ts", () => ({
   MUX_THREAD_DROP_EVENT: "goat-thread-context-drop", muxThreadDropTargetProps: () => ({}), useThreadDragPoint: () => null,
   useActiveTerminalThreadIds: () => [], useDrawerTerminalThreadIds: () => [],
-  useMuxTerminalRows: () => ({ listed: new Set(), rows: [
+  useMuxTerminalRows: (threads: string[]) => ({ listed: new Set(), rows: fixture.threads(threads) ?? [
     { threadId: "a", terminalId: "old", cwd: "/work", live: true, hostTitle: "shell", shell: "zsh", label: "shell" },
   ] }),
   useTerminalRuntimeRevision: () => 0, useTerminalSurfacesVersion: () => 0, terminalSurface: () => null,
@@ -158,6 +158,7 @@ it("clears terminal selection on navigation, including a trip through New chat",
   await click("[data-terminal-row]");
   await click("[data-other]");
   expect(get("[data-chat]").dataset.chat).toBe("b");
+  expect(fixture.threads).toHaveBeenLastCalledWith(["a", "b"]);
   await click("[data-terminal-row]");
   await click("[data-new]");
   expect(get("[data-composer-open-terminal]")).toBeTruthy();

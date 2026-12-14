@@ -24,3 +24,9 @@ On `goat/5796812c`, `e1dadb0060` keeps the standalone selection local to the thr
 ## Entry size and navigation check
 
 At `9ec235988c` the entry budget passed, but the duplicate Open chat key raised compressed entry JS by 3 bytes over `d236f43eac01`. Reusing the existing `chat.openChat` translation and updating the New chat hint across all nine mux catalogs brought the measured entry from 4,822,975 to 4,822,964 bytes raw and from 1,420,661 to 1,420,645 bytes gzip. The thread route adds about 1 KiB gzip within its first-frame budget. A separate Chromium pass on `9ec235988c` verified rename, reselecting the same thread, another thread, bot and settings round trips, and New chat.
+
+## Lifecycle review
+
+The first review found that an interrupted attachment has status `starting` while its PTY may remain live. At `e9968982fc`, `pnpm --filter @goat2/web test useThreadMux` reproduced three missing confirmations and an unused replacement PTY when navigation interrupted restart. The fix requires confirmation until exit is known, releases an unused replacement, retains visited terminal owners in the dock until the list empties, and allows opening from the current native agent view. An already open row in the active Space keeps its existing focus behavior.
+
+Observed after the changes, 17 hook tests passed. Chromium passed the reconnect cancellation case and both themed standalone cases, including the live PTY confirmation path.

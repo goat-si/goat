@@ -134,6 +134,24 @@ for (const entry of ["composer", "shortcut", "sidebar"] as const) test("New chat
   await expectStandalone(page);
 });
 
+test("reconnecting standalone terminals keep the running process on cancelled close and restart", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.locator("[data-sidebar-quick-terminal]").click();
+  await expectStandalone(page);
+  const [first] = await terminalsOf(page);
+  await endTerminal(page, first!.terminalId, "core_disconnected");
+  const retry = page.locator("[data-terminal-retry]");
+  await expect(retry).toBeVisible();
+  for (const control of ["[data-single-close]", "[data-single-restart]"]) {
+    await page.locator(control).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+    await expect(retry).toBeVisible();
+    await expect(page.locator(".goat-mux-terminals-bar")).toHaveText("Terminals (1)");
+    expect(await terminalsOf(page)).toHaveLength(1);
+  }
+});
+
 test("an explicit terminal split creates only terminals and dissolves to the selected terminal", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=1NEM-1");

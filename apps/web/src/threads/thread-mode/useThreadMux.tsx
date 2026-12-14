@@ -117,12 +117,16 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   const space = narrow ? null : activeSpace(spaces);
   // A single terminal belongs to this visit only. A same-thread sidebar click also clears it below.
   const [terminal, setTerminal] = useState<Extract<MuxEntity, { kind: "terminal" }> | null>(null);
+  // Keep visited PTYs discoverable after the activity window expires, until the host lists no terminals.
+  const [visited, setVisited] = useState<readonly string[]>([]);
   const spaceKeys = sortedUnique(spaces.spaces.flatMap((s) => spaceEntities(s).map((e) => e.threadKey)));
   const spaceCards = useHostSelector((s) => pickCards(s.state.cards, spaceKeys), sameCards);
   const activeTerminalThreads = useActiveTerminalThreadIds();
   const drawerThreads = useDrawerTerminalThreadIds();
-  const terminalThreads = sortedUnique([...spaceKeys, terminal?.threadKey ?? null, selectedKey, ...activeTerminalThreads, ...drawerThreads]);
+  const terminalThreads = sortedUnique([...spaceKeys, ...visited, selectedKey, ...activeTerminalThreads, ...drawerThreads]);
   const terminals = useMuxTerminalRows(terminalThreads);
+  const retained = visited.filter((key) => !terminals.listed.has(key) || terminals.rows.some((row) => row.threadId === key));
+  if (retained.length !== visited.length) setVisited(retained);
   // An authoritative list can also lose this PTY from a close in another window.
   const gone = terminal && terminals.listed.has(terminal.threadKey) &&
     !terminals.rows.some((row) => row.threadId === terminal.threadKey && row.terminalId === terminal.terminalId);
@@ -184,6 +188,7 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
     if (uiRef.current.threadId !== entity.threadKey || uiRef.current.nativeAgent) setUi({ threadId: entity.threadKey, nativeAgent: null });
     setTerminal(entity.kind === "terminal" ? entity : null);
     if (entity.kind === "terminal") {
+      setVisited((keys) => keys.includes(entity.threadKey) ? keys : [...keys, entity.threadKey]);
       onShowTerminal?.();
       focusMuxTerminal(entity.threadKey, entity.terminalId);
     }
@@ -220,7 +225,7 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
         shortcutActionToast("error", t("mux.quickTerminal.failed"));
         return;
       }
-      if (uiRef.current.threadId !== key || uiRef.current.nativeAgent || store.getSnapshot().spaces.activeSpaceId !== spaces.activeSpaceId) return;
+      if (uiRef.current.threadId !== key || uiRef.current.nativeAgent?.key !== ui.nativeAgent?.key || store.getSnapshot().spaces.activeSpaceId !== spaces.activeSpaceId) return;
       showSingle({ kind: "terminal", threadKey: key, terminalId: opened.terminalId, machineId: threadKeyParts(key)?.nodeId ?? "local", cwd: opened.cwd || folder });
     });
   };
