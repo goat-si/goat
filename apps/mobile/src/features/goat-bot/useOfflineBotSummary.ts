@@ -8,7 +8,7 @@ import { environmentCatalog } from "../../connection/catalog";
 import { useAppActive } from "../../lib/appState";
 import { useDeadlinePassed } from "../../lib/clock";
 import { environmentPresentations } from "../../state/presentation";
-import { getKeptSummaryPersistence, keptSummaryChangeAtom } from "./keptPerComputerStore";
+import { getKeptSummaryPersistence, keptSummaryChangeAtom, staleAtom } from "./keptPerComputerStore";
 import { KEPT_SUMMARY_TTL, type KeptSummary } from "./keptSummaryStore";
 import { isComputerReadable, useComputerReadable } from "./useKeptPerComputer";
 
@@ -21,6 +21,7 @@ const connectedComputersAtom = Atom.make(
     ),
 ).pipe(Atom.withEquality(Equal.equals));
 
+const NO_RESTART = Atom.make<number | null>(null);
 const NO_ACCOUNT = Atom.make<string | null>(null);
 export interface OfflineBotSummary {
   readonly environmentId: EnvironmentId;
@@ -47,7 +48,8 @@ export function useKeptBotSummary(
   const accountAtom = persistence?.accountAtom ?? NO_ACCOUNT;
   const account = useAtomValue(accountAtom);
   const connected = useAtomValue(connectedComputersAtom);
-  const readableNow = useComputerReadable(environmentId);
+  const restart = useAtomValue(environmentId === null ? NO_RESTART : staleAtom("bots", environmentId));
+  const readableNow = useComputerReadable(environmentId) && restart === null;
   const selected = throughReconnect && environmentId !== null;
   const live = selected && connected.has(environmentId);
   const routeAtom = selected ? persistence?.pairingAtom?.(environmentId) : undefined;
@@ -100,6 +102,7 @@ export function useKeptBotSummary(
       const presentation = registry.get(environmentPresentations.presentationsAtom).get(id);
       return (
         isComputerReadable(registry, id) &&
+        registry.get(staleAtom("bots", id)) === null &&
         presentation?.serverConfig?.environment.capabilities.goatBotProfiles !== false &&
         (presentation?.connection.phase === "connected") === live
       );

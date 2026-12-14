@@ -54,10 +54,9 @@ const readableAtom = Atom.family((key: string) => {
     const capabilities = presentation?.serverConfig?.environment.capabilities;
     if (capabilities === undefined) return !restarting;
     // A server known to list no bots has no bot-list read to wait for.
-    if (capabilities.goatBotProfiles === false) return true;
+    if (capabilities.goatBotProfiles !== true) return true;
     if (restarting) return false;
-    if (capabilities.goatBotProfiles !== true || presentation?.connection.phase !== "connected")
-      return true;
+    if (presentation?.connection.phase !== "connected") return true;
     // Refused in the render the answer arrives.
     const list = get(botListOf(environmentId, capabilities.goatBotMembers === true));
     return !(list._tag === "Failure" && accessDenied(Cause.squash(list.cause)));
@@ -269,7 +268,7 @@ export function useKeptPerComputer<A>(
   if (stale || denied || !readable || expired || switched) return null;
   if (live.data !== null) return live.data;
   // A disabled read (connected before serverConfig) is neither pending nor a failure.
-  if (offline || live.isPending || (live.error === null && !live.isSuccess)) return stored;
+  if (offline || live.isPending || live.isDisabled) return stored;
   return null;
 }
 

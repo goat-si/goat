@@ -65,6 +65,7 @@ vi.mock("../../state/query", () => ({
         profiles === null || refused !== null || state.refreshed ? null : { value: profiles },
       cause: refused,
       error: null,
+      isDisabled: query === null,
       isPending: query === "profiles" && state.refreshed,
       isSuccess: query !== null && refused === null,
       refresh: vi.fn(),
