@@ -30,10 +30,10 @@ export function loadPenRelays(): Promise<readonly string[]> {
  * The offered relays this build dials. Empty is allowed only beside direct addresses: a machine paired from a pairing
  * QR v2 without a relay this app dials (CONTRACT v1.7) is reached on its addresses alone.
  */
-export function allowedPenRelays(compiled: readonly string[], offered: readonly string[], direct: readonly string[] = []): string[] {
+export function allowedPenRelays(compiled: readonly string[], offered: readonly string[], direct: readonly string[] = [], allowCachedDirect = false): string[] {
   if (!compiled.length) throw new Error("this build has no Pen relay list");
   const relays = [...filterRelays(compiled, offered, [])];
-  if (!relays.length && !direct.length) throw new Error("no allowed Pen relays");
+  if (!relays.length && !direct.length && !allowCachedDirect) throw new Error("no allowed Pen relays");
   return relays;
 }
 
@@ -43,13 +43,13 @@ export function allowedPenRelays(compiled: readonly string[], offered: readonly 
  * dedupes the two lists as plain text, so a wss spelling of the same origin was dialed a second time and the saved
  * order fell behind the machine's. Saved targets keep their wss origins; only the dial changes spelling.
  */
-export function dialPenRelays(compiled: readonly string[], offered: readonly string[], direct: readonly string[] = []): string[] {
+export function dialPenRelays(compiled: readonly string[], offered: readonly string[], direct: readonly string[] = [], allowCachedDirect = false): string[] {
   const spelled = new Map<string, string>();
   for (const url of compiled) {
     const origin = normalizeRelayOrigin(url);
     if (origin !== null && !spelled.has(origin)) spelled.set(origin, url.replace(/\/+$/, ""));
   }
-  return allowedPenRelays(compiled, offered, direct).map((origin) => spelled.get(origin) ?? origin);
+  return allowedPenRelays(compiled, offered, direct, allowCachedDirect).map((origin) => spelled.get(origin) ?? origin);
 }
 
 export function decodeMobilePenPairQr(

@@ -53,46 +53,160 @@ for (const scheme of ["light", "dark"] as const) test(scheme + ": drag a thread 
   const first = panes.nth(0);
   const second = panes.nth(1);
   await first.locator(".goat-mux-pane-title").click();
-  await page.keyboard.press("Control+Shift+Enter");
+  await page.keyboard.press("ControlOrMeta+Shift+Enter");
   await expect(page.locator("[data-mux-zoom-pill]")).toBeVisible();
   await expect(second).toBeHidden();
   expect(await second.getAttribute("inert")).not.toBeNull();
   if (scheme === "light") await shot(page, "mux-zoomed");
-  await page.keyboard.press("Control+Shift+Enter");
+  await page.keyboard.press("ControlOrMeta+Shift+Enter");
   await expect(second).toBeVisible();
   await expect(panes).toHaveCount(2);
   expect(consoleErrors.filter((text) => /NaN|invalid value/i.test(text))).toEqual([]);
 });
 
-test("the quick terminal opens one PTY in a pane, the drawer never draws or adds one, and detaching keeps it", async ({ page }) => {
+async function expectStandalone(page: Page) {
+  const stage = page.locator("[data-mux-stage]");
+  await expect(stage).toHaveAttribute("data-mux-pane-kind", "terminal");
+  await expect(stage.locator("[data-terminal-ux=live] canvas")).toBeVisible();
+  await expect(stage.locator("[data-mux-split], [data-chat-column], [data-chat-composer-drop-target]")).toHaveCount(0);
+  await expect(page.locator("[data-terminal-owner=drawer]:visible")).toHaveCount(0);
+  await expect(stage.getByRole("button", { name: "Move terminal to drawer" })).toHaveCount(0);
+  await expect(page.locator("[data-terminal-drawer-toggle]")).toHaveAttribute("aria-pressed", "false");
+}
+
+for (const scheme of ["light", "dark"] as const) test(scheme + ": New terminal fills the stage and its sidebar row reopens the same PTY", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: scheme });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=1NEM-1");
-  const stage = page.locator("[data-mux-stage]");
-  await expect(stage).toBeVisible();
   const terminalsBar = page.locator("[data-sidebar-terminals] .goat-mux-terminals-bar");
   await expect(terminalsBar).toHaveText("Terminals (0)");
   await page.locator("[data-sidebar-quick-terminal]").click();
-  const terminalPane = page.locator("[data-mux-pane-kind=terminal]");
-  await expect(terminalPane.locator("canvas")).toHaveCount(1);
-  await expect(page.locator("[data-mux-pane-id]")).toHaveCount(2);
+  await expectStandalone(page);
+  await expect(page.locator("[data-mux-pane-id]")).toHaveCount(1);
+  await expect(page.locator("[data-sidebar-spaces]")).toHaveCount(0);
   await expect(terminalsBar).toHaveText("Terminals (1)");
-  // React's dev StrictMode subscribes, unsubscribes and subscribes the pane's hold: the drawer stays closed and empty.
-  await page.waitForTimeout(1000);
-  await expect(terminalsBar).toHaveText("Terminals (1)");
-  await expect(page.locator("[data-terminal-drawer-toggle]")).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator("[data-terminal-owner=drawer] canvas")).toHaveCount(0);
-
-  await terminalPane.locator("[data-mux-pane-close]").click();
-  await expect(page.locator("[data-mux-pane-id]")).toHaveCount(0);
-  await expect(terminalsBar).toHaveText("Terminals (1)");
   if (await terminalsBar.getAttribute("aria-expanded") === "false") await terminalsBar.click();
   const row = page.locator("[data-terminal-row]");
   await expect(row).toBeVisible();
   const label = row.locator(".goat-mux-row-label");
   expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-  if (SHOT_DIR) await page.screenshot({ path: SHOT_DIR + "/mux-terminal-row.png" });
+  const [first] = await terminalsOf(page);
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => document.fonts.ready);
+  await shot(page, "standalone-" + scheme);
+  await page.locator("[data-open-chat]").click();
+  await expect(page.locator("[data-mux-pane-id]")).toHaveCount(0);
+  await expect(terminalsBar).toHaveText("Terminals (1)");
+  await row.click();
+  await expectStandalone(page);
+  expect(await terminalsOf(page)).toEqual([first]);
+  const dialog = page.getByRole("alertdialog", { name: 'Close terminal "Demo Terminal"?' });
+  await page.locator("[data-single-close]").click();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expectStandalone(page);
+  await page.locator("[data-single-restart]").click();
+  await dialog.getByRole("button", { name: "Confirm" }).click();
+  // The fake host retains closed PTYs in snapshot(), with live=false.
+  await expect.poll(async () => (await terminalsOf(page)).map((item) => item.live)).toEqual([false, true]);
+  await expect(terminalsBar).toHaveText("Terminals (1)");
+  await expect(page.locator('[data-terminal-row="' + first!.terminalId + '"]')).toHaveCount(0);
+  await expectStandalone(page);
+  await page.locator("[data-single-close]").click();
+  await dialog.getByRole("button", { name: "Confirm" }).click();
+  await expect(page.locator("[data-mux-stage] [data-chat-composer-drop-target]").first()).toBeVisible();
+  await expect(terminalsBar).toHaveText("Terminals (0)");
 });
 
+for (const entry of ["composer", "shortcut", "sidebar"] as const) test("New chat opens a standalone terminal via " + entry + " and a narrow screen keeps it single", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/?fake=1NEM-1");
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click();
+  await expect(page.locator("[data-composer-open-terminal]")).toBeEnabled();
+  if (entry === "shortcut") await page.keyboard.press("ControlOrMeta+J");
+  else await page.locator(entry === "composer" ? "[data-composer-open-terminal]" : "[data-sidebar-quick-terminal]").click();
+  await expectStandalone(page);
+  await page.setViewportSize({ width: 680, height: 800 });
+  await expectStandalone(page);
+  await page.keyboard.press("ControlOrMeta+J");
+  await expect(page.locator("[data-chat-composer-drop-target]").first()).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+Alt+T");
+  await expectStandalone(page);
+});
+
+test("reconnecting standalone terminals keep the running process on cancelled close and restart", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.locator("[data-sidebar-quick-terminal]").click();
+  await expectStandalone(page);
+  const [first] = await terminalsOf(page);
+  await endTerminal(page, first!.terminalId, "core_disconnected");
+  const retry = page.locator("[data-terminal-retry]");
+  await expect(retry).toBeVisible();
+  for (const control of ["[data-single-close]", "[data-single-restart]"]) {
+    await page.locator(control).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+    await expect(retry).toBeVisible();
+    await expect(page.locator(".goat-mux-terminals-bar")).toHaveText("Terminals (1)");
+    expect(await terminalsOf(page)).toHaveLength(1);
+  }
+});
+
+test("an explicit terminal split creates only terminals and dissolves to the selected terminal", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.locator("[data-sidebar-quick-terminal]").click();
+  await expectStandalone(page);
+  await page.locator("[data-single-terminal] canvas").click();
+  await page.keyboard.press("ControlOrMeta+D");
+  await expect(page.locator("section[data-mux-pane-kind=terminal] canvas")).toHaveCount(2);
+  await expect(page.locator("[data-mux-split]")).toHaveAttribute("data-direction", "horizontal");
+  await page.locator("[data-space-row]").hover();
+  await page.locator("[data-space-dissolve]").click();
+  await expectStandalone(page);
+  expect(await terminalsOf(page)).toHaveLength(2);
+});
+
+test("dragging a chat onto a standalone terminal preserves the original PTY and quick launch leaves that Space", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.locator("[data-terminal-drawer-toggle]").click();
+  await expect(page.locator("[data-terminal-owner=drawer] canvas")).toBeVisible();
+  await page.locator("[data-sidebar-quick-terminal]").click();
+  await expectStandalone(page);
+  const stage = page.locator("[data-mux-stage]");
+  const row = page.locator('[data-sidebar-row="goat2-local:t-auth"][data-testid=sidebar-row-card]');
+  const box = (await stage.boundingBox())!;
+  await row.dragTo(stage, { targetPosition: { x: box.width - 30, y: box.height / 3 }, steps: 16 });
+  await expect(stage.locator("section[data-mux-pane-kind=terminal] canvas")).toHaveCount(1);
+  await expect(stage.locator("section[data-mux-pane-kind=chat]")).toHaveCount(1);
+  await expect(page.locator("[data-space-row]")).toHaveCount(1);
+  const before = await spaceRoots(page);
+  await page.locator("[data-sidebar-quick-terminal]").click();
+  await expectStandalone(page);
+  expect(await spaceRoots(page)).toEqual(before);
+});
+
+test("a terminal row dropped at the bottom of a standalone terminal makes a vertical terminal Space", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.locator("[data-sidebar-quick-terminal]").click();
+  await expectStandalone(page);
+  const bar = page.locator(".goat-mux-terminals-bar");
+  if (await bar.getAttribute("aria-expanded") === "false") await bar.click();
+  const [first] = await terminalsOf(page);
+  await page.keyboard.press("ControlOrMeta+Alt+T");
+  await expect(bar).toHaveText("Terminals (2)");
+  await expectStandalone(page);
+  const stage = page.locator("[data-mux-stage]");
+  const box = (await stage.boundingBox())!;
+  await page.locator('[data-terminal-row="' + first!.terminalId + '"]').dragTo(stage, {
+    targetPosition: { x: box.width / 2, y: box.height - 30 }, steps: 16,
+  });
+  await expect(stage.locator("[data-mux-split]")).toHaveAttribute("data-direction", "vertical");
+  await expect(stage.locator("section[data-mux-pane-kind=terminal] canvas")).toHaveCount(2);
+  expect(await terminalsOf(page)).toHaveLength(2);
+});
 
 // MUX-3: terminal lifecycle and chat x terminal workflows on the demo host. The fake host's terminals print what the
 // test hands them (OSC sequences included) and end with a chosen reason and exit code.
@@ -118,7 +232,7 @@ test("Cmd+J opens [Chat | Terminal]; OSC title and cwd follow the shell; a split
   await expect(page.locator("[data-mux-pane-id]")).toHaveCount(0);
 
   await page.locator("body").click({ position: { x: 720, y: 10 } });
-  await page.keyboard.press("Control+J");
+  await page.keyboard.press("ControlOrMeta+J");
   const panes = page.locator("[data-mux-pane-id]");
   await expect(panes).toHaveCount(2);
   const terminalPane = page.locator("[data-mux-pane-kind=terminal]").first();
@@ -129,9 +243,9 @@ test("Cmd+J opens [Chat | Terminal]; OSC title and cwd follow the shell; a split
 
   // A second Cmd+J from the terminal goes back to the chat without a new PTY; a third returns to the terminal.
   await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-mux-pane-kind]")?.getAttribute("data-mux-pane-kind") ?? null)).toBe("terminal");
-  await page.keyboard.press("Control+J");
+  await page.keyboard.press("ControlOrMeta+J");
   await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-mux-pane-kind]")?.getAttribute("data-mux-pane-kind") ?? null)).toBe("chat");
-  await page.keyboard.press("Control+J");
+  await page.keyboard.press("ControlOrMeta+J");
   await expect.poll(() => page.evaluate(() => document.activeElement?.closest("[data-mux-pane-kind]")?.getAttribute("data-mux-pane-kind") ?? null)).toBe("terminal");
   expect(await terminalsOf(page)).toHaveLength(1);
 
@@ -141,7 +255,7 @@ test("Cmd+J opens [Chat | Terminal]; OSC title and cwd follow the shell; a split
   await shot(page, "mux3-terminal-titled");
 
   await terminalPane.locator("canvas").click();
-  await page.keyboard.press("Control+D");
+  await page.keyboard.press("ControlOrMeta+D");
   await expect(panes).toHaveCount(3);
   await expect.poll(async () => (await terminalsOf(page)).length).toBe(2);
   const split = (await terminalsOf(page))[1];
@@ -152,7 +266,8 @@ test("terminal states: reconnecting freezes input with Retry, exited_error attac
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=1NEM-1");
   await expect(page.locator("[data-mux-stage]")).toBeVisible();
-  await page.locator("[data-sidebar-quick-terminal]").click();
+  // These interactions require a chat beside the terminal. Cmd+J explicitly opens that layout.
+  await page.keyboard.press("ControlOrMeta+J");
   const pane = page.locator("[data-mux-pane-kind=terminal]").first();
   await expect(pane.locator("canvas")).toHaveCount(1);
   const [terminal] = await terminalsOf(page);
@@ -223,7 +338,7 @@ test("narrow desktop: 820px overlays the sidebar and shows the Pane Switcher Str
   const panes = page.locator("[data-mux-pane-id]");
   await expect(panes).toHaveCount(2);
   await panes.nth(0).locator(".goat-mux-pane-title").click();
-  await page.keyboard.press("Control+J");
+  await page.keyboard.press("ControlOrMeta+J");
   await expect(panes).toHaveCount(3);
   await expect(page.locator("[data-mux-pane-strip]")).toHaveCount(0);
   await expect(page.locator("[data-shell-narrow]")).toHaveAttribute("data-shell-narrow", "false");
@@ -248,7 +363,7 @@ test("narrow desktop: 820px overlays the sidebar and shows the Pane Switcher Str
   await expect(page.locator("[data-mux-strip-count]")).toHaveText("2/3");
   await expect(panes.locator("visible=true")).toHaveCount(1);
   // The sidebar is an overlay here: Cmd/Ctrl+B opens it over the well and Escape closes it, the desktop preference untouched.
-  await page.keyboard.press("Control+B");
+  await page.keyboard.press("ControlOrMeta+B");
   await page.waitForTimeout(300);
   await shot(page, "mux-narrow-820-sidebar-overlay");
   await page.keyboard.press("Escape");

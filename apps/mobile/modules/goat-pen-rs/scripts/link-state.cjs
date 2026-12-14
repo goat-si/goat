@@ -32,11 +32,14 @@ const FINGERPRINT_CRATES = [
   "crates/goat2-client-core",
   "crates/goat2-client-cache",
   "crates/goat2-client-markdown",
+  "crates/goat2-mobile-transport",
 ];
 const FINGERPRINT_FILES = [
   "Cargo.toml",
   "Cargo.lock",
   "packages/contracts-rs/dict/goat2-hostframe-v1.dict",
+  "pen/internal/relays/dev.txt",
+  "pen/internal/relays/release.txt",
   "rust-toolchain.toml",
   "apps/mobile/modules/goat-pen-rs/scripts/build-goat-pen-rs.sh",
   "apps/mobile/modules/goat-pen-rs/scripts/generate-bindings.sh",

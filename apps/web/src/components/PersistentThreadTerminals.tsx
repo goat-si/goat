@@ -234,6 +234,8 @@ export function PersistentThreadTerminalDrawer({
 }
 
 export interface PersistentThreadTerminalPanelProps {
+  /** The standalone mux header owns the actions. This surface has no right-panel tab. */
+  readonly standalone?: boolean;
   readonly threadRef: ScopedThreadRef;
   readonly threadId: ThreadId;
   readonly surface: Extract<RightPanelSurface, { kind: "terminal" }>;
@@ -252,7 +254,7 @@ export interface PersistentThreadTerminalPanelProps {
 /** A right-panel terminal tab (v1 PersistentThreadTerminalPanel + usePanelTerminalActions.ts): the lifted drawer in
  * panel mode over the tab's terminal ids, which the thread's registry keeps listed and watched. */
 export function PersistentThreadTerminalPanel({
-  threadRef, threadId, surface, cwd, visible, keybindings,
+  threadRef, threadId, surface, cwd, visible, keybindings, standalone = false,
   splitShortcutLabel, splitVerticalShortcutLabel, newShortcutLabel, closeShortcutLabel,
   onAddTerminalContext,
 }: PersistentThreadTerminalPanelProps) {
@@ -312,6 +314,7 @@ export function PersistentThreadTerminalPanel({
       {terminals.summaries && (
         <ThreadTerminalDrawer
           mode="panel"
+          standalone={standalone}
           visible={visible}
           threadRef={threadRef}
           threadId={threadId}
@@ -344,7 +347,7 @@ export function PersistentThreadTerminalPanel({
           keybindings={keybindings}
         />
       )}
-      {visible && activeTerminalId !== "" && (
+      {!standalone && visible && activeTerminalId !== "" && (
         <TerminalMoveAction root={root} sidebar={terminalIds.length > 1} to="drawer"
           onMove={() => movePanelTerminalToDrawer(threadRef, surface.id, activeTerminalId)} />
       )}

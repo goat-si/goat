@@ -38,6 +38,7 @@ fn test_client<W: AsyncWriteExt + Unpin + Send + 'static>(write: W) -> HcClient 
         state: Mutex::new(State::default()),
         next_id: AtomicU64::new(1),
         closed: AtomicBool::new(false),
+        features: Features::default(),
         server_version: Some(super::super::HC_PINNED_VERSION.to_owned()),
         version_status: HcVersionStatus::Matched {
             version: super::super::HC_PINNED_VERSION.to_owned(),
@@ -571,6 +572,7 @@ async fn write_error_shuts_down_client_and_fails_pending_rpc_promptly() {
         .await
         .unwrap();
     let _keep_read_open = handshake_server.await.unwrap();
+    let mut stream = client.open_stream(42);
 
     let err = tokio::time::timeout(Duration::from_secs(2), client.call("ping", json!({})))
         .await
@@ -578,6 +580,10 @@ async fn write_error_shuts_down_client_and_fails_pending_rpc_promptly() {
         .unwrap_err();
     assert_eq!(err, HcError::Closed);
     assert!(client.is_closed());
+    assert_eq!(
+        stream.try_recv().unwrap(),
+        StreamEvent::Closed(json!({"reason":"core_disconnected"}))
+    );
 }
 
 #[cfg(unix)]
@@ -747,4 +753,75 @@ async fn send_input_with_fate_distinguishes_guard_refusal_written_and_abort_mid_
         fate2_rx.await.unwrap(),
         frame::FrameWriteFate::OutcomeUnknown
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn automatic_input_is_negotiated_and_facts_are_distinct_from_output() {
+    use super::super::fake_core::FakeCore;
+    let core = FakeCore::start(vec![]).await;
+    let (legacy, _) = HcClient::connect(&core.socket).await.unwrap();
+    assert!(matches!(
+        legacy.send_frame(1, frame::AUTOMATIC_INPUT, b"reply").await,
+        Err(HcError::Protocol(_))
+    ));
+    core.enable_size_control();
+    let (client, _) = HcClient::connect(&core.socket).await.unwrap();
+    assert!(client.features().automatic_input && client.features().size_control);
+    client
+        .send_frame(1, frame::AUTOMATIC_INPUT, b"reply")
+        .await
+        .unwrap();
+    client.call("terminal.list", json!({})).await.unwrap();
+    assert!(core.log().iter().any(|s| s.starts_with("automatic input")));
+    dispatch(
+        &client.inner,
+        frame::Frame {
+            channel: 2,
+            kind: frame::FACTS,
+            payload: b"{}".to_vec(),
+        },
+    );
+    assert_eq!(
+        client.open_stream(2).try_recv().unwrap(),
+        StreamEvent::Facts(b"{}".to_vec())
+    );
+}
+
+#[tokio::test]
+async fn older_core_can_be_adopted_despite_a_partial_or_empty_method_inventory() {
+    for methods in [json!([]), json!(["terminal.list", "events.subscribe"])] {
+        let (io, peer) = tokio::io::duplex(4096);
+        let (read, write) = tokio::io::split(io);
+        let server = tokio::spawn(async move {
+            let mut peer = BufReader::new(peer);
+            peer.read_line(&mut String::new()).await.unwrap();
+            let hello = json!({"jsonrpc":"2.0","id":0,"result":{"version":"0.1.21","generation":1,"framed":true,"methods":methods}});
+            peer.write_all(format!("{hello}\n").as_bytes())
+                .await
+                .unwrap();
+            let request = frame::read_frame(&mut peer).await.unwrap().unwrap();
+            let msg: Value = serde_json::from_slice(&request.payload).unwrap();
+            assert_eq!(msg["method"], "terminal.list");
+            let result = json!({"id":msg["id"],"result":{"terminals":[]}});
+            peer.write_all(&frame::encode(
+                0,
+                frame::DATA,
+                result.to_string().as_bytes(),
+            ))
+            .await
+            .unwrap();
+        });
+        let (client, hello) = HcClient::connect_stream(read, write).await.unwrap();
+        assert!(client.version_status().is_older());
+        if hello["methods"] != json!([]) {
+            let err = client.call("terminal.rm", json!({})).await.unwrap_err();
+            assert!(matches!(err,HcError::Protocol(msg) if msg.contains("terminal.rm")));
+        }
+        assert_eq!(
+            client.call("terminal.list", json!({})).await.unwrap()["terminals"],
+            json!([])
+        );
+        server.await.unwrap();
+    }
 }

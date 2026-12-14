@@ -5,7 +5,7 @@ import type { MachineRef } from "@goat2/contracts-rs";
 import { terminalTitle as resolveTerminalTitle } from "@goat2/client";
 import {
   launchMuxTerminal,
-  openTerminalInDrawer,
+  focusMuxTerminal,
   shortcutActionToast,
   terminalRuntimeOf,
   useActiveTerminalThreadIds,
@@ -22,14 +22,13 @@ import { machineForNode, threadKeyParts } from "../../host/threadIdentity.ts";
 import type { ThreadCard } from "../../host/wire.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
-import { stageMaxPanes } from "../../mux/dropGeometry.ts";
 import { MuxStage, platformOf } from "../../mux/MuxStage.tsx";
 import { muxShortcutLabel } from "../../mux/muxShortcuts.ts";
 import { newChatTerminalReady, resolveQuickTerminal, runNewChatTerminal, subscribeNewChatTerminalRunner } from "../../mux/newChatTerminal.ts";
 import { QuickTerminalButton } from "../../mux/QuickTerminal.tsx";
 import { SidebarTerminals, type TerminalMachine } from "../../mux/SidebarTerminals.tsx";
 import { SpacesSection } from "../../mux/SpacesSection.tsx";
-import { activeSpace, focusedEntity, paneForEntity, spaceEntities, type MuxEntity } from "../../mux/spaces.ts";
+import { activeSpace, focusedEntity, spaceEntities, type MuxEntity } from "../../mux/spaces.ts";
 import { spacesStore, useSpaces } from "../../mux/spacesStore.ts";
 import { useMuxShortcuts } from "../../mux/useMuxShortcuts.ts";
 import { useNarrowViewport } from "../../mux/useViewport.ts";
@@ -79,13 +78,6 @@ function fleetOf(key: string): FleetMachines {
   return { known: true, online: set(online), offline: set(offline) };
 }
 
-function currentStageMaxPanes(): number {
-  const stage = typeof document === "undefined" ? null : document.querySelector<HTMLElement>("[data-mux-stage]");
-  if (!stage) return 1;
-  const box = stage.getBoundingClientRect();
-  return stageMaxPanes(box.width, box.height);
-}
-
 function basename(path: string): string {
   return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
 }
@@ -106,11 +98,12 @@ export function muxTerminalTitle(row: MuxTerminalRow): string {
   }) || row.label;
 }
 
-export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled, renderChat }: {
+export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled, renderChat, onShowTerminal }: {
   readonly ui: UiState;
   readonly setUi: (patch: Partial<UiState>) => void;
   readonly selectedKey: string | null;
   readonly writableCwd: string | null;
+  readonly onShowTerminal?: (() => void) | undefined;
   readonly cardsSettled: boolean;
   /** A chat pane: the thread's column in split-pane mode (card null while it is still opening). */
   readonly renderChat: (threadKey: string, card: ThreadCard | null, pendingMachine: MachineRef | null, cards: Readonly<Record<string, ThreadCard>>, hidden: boolean) => ReactNode;
@@ -122,12 +115,22 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   const narrow = useNarrowViewport();
   const platform = platformOf();
   const space = narrow ? null : activeSpace(spaces);
+  // A single terminal belongs to this visit only. A same-thread sidebar click also clears it below.
+  const [terminal, setTerminal] = useState<Extract<MuxEntity, { kind: "terminal" }> | null>(null);
+  // Keep visited PTYs discoverable after the activity window expires, until the host lists no terminals.
+  const [visited, setVisited] = useState<readonly string[]>([]);
   const spaceKeys = sortedUnique(spaces.spaces.flatMap((s) => spaceEntities(s).map((e) => e.threadKey)));
   const spaceCards = useHostSelector((s) => pickCards(s.state.cards, spaceKeys), sameCards);
   const activeTerminalThreads = useActiveTerminalThreadIds();
   const drawerThreads = useDrawerTerminalThreadIds();
-  const terminalThreads = sortedUnique([...spaceKeys, selectedKey, ...activeTerminalThreads, ...drawerThreads]);
+  const terminalThreads = sortedUnique([...spaceKeys, ...visited, selectedKey, ...activeTerminalThreads, ...drawerThreads]);
   const terminals = useMuxTerminalRows(terminalThreads);
+  const retained = visited.filter((key) => !terminals.listed.has(key) || terminals.rows.some((row) => row.threadId === key));
+  if (retained.length !== visited.length) setVisited(retained);
+  // An authoritative list can also lose this PTY from a close in another window.
+  const gone = terminal && terminals.listed.has(terminal.threadKey) &&
+    !terminals.rows.some((row) => row.threadId === terminal.threadKey && row.terminalId === terminal.terminalId);
+  if (terminal && (space || ui.threadId !== terminal.threadKey || ui.nativeAgent || gone)) setTerminal(null);
   const fleetKey = useFleetKey(client);
   const fleet = fleetOf(fleetKey);
   const connection = useHostSelector((s) => s.connection, Object.is);
@@ -182,21 +185,26 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   };
   const showSingle = (entity: MuxEntity) => {
     store.showSingle();
-    setUi({ threadId: entity.threadKey, nativeAgent: null });
-    if (entity.kind === "terminal") openTerminalInDrawer(entity.threadKey, entity.terminalId);
+    if (uiRef.current.threadId !== entity.threadKey || uiRef.current.nativeAgent) setUi({ threadId: entity.threadKey, nativeAgent: null });
+    setTerminal(entity.kind === "terminal" ? entity : null);
+    if (entity.kind === "terminal") {
+      setVisited((keys) => keys.includes(entity.threadKey) ? keys : [...keys, entity.threadKey]);
+      onShowTerminal?.();
+      focusMuxTerminal(entity.threadKey, entity.terminalId);
+    }
   };
 
   const folder = useMuxTerminalFolder(selectedKey, writableCwd);
   const projectFolder = useMuxTerminalFolder(selectedKey, null);
   const muxTerminals = useMuxTerminals({
     client, store, narrow, platform, selectedKey, folder, projectFolder, connection, fleet,
-    rows: terminals.rows,
+    rows: terminals.rows, singleTerminal: terminal, routeKey: ui.threadId,
     machineName: (key) => machineOf(key).name,
     terminalTitle: (threadKey, terminalId) => titleOf({ kind: "terminal", threadKey, terminalId, machineId: "", cwd: "" }),
     onShowSingle: (entity) => showSingle(entity),
   });
   // The sidebar's [>_] beside + New chat: a terminal in the open chat's folder, or on the New chat screen the chat
-  // started with a terminal beside it (as the composer's Open terminal does); unavailable only when neither can be.
+  // started as the PTY owner. Both routes replace the stage without changing any saved Space.
   const newChatReady = useSyncExternalStore(subscribeNewChatTerminalRunner, newChatTerminalReady, newChatTerminalReady);
   const quickTarget = resolveQuickTerminal({
     threadReady: selectedKey !== null && folder !== null,
@@ -212,16 +220,13 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
     if (selectedKey === null || folder === null) return;
     const key = selectedKey;
     void launchMuxTerminal(client, key, folder).then((opened) => {
+      if (!muxTerminals.isMounted()) return;
       if (!opened) {
         shortcutActionToast("error", t("mux.quickTerminal.failed"));
         return;
       }
-      const entity: MuxEntity = { kind: "terminal", threadKey: key, terminalId: opened.terminalId, machineId: threadKeyParts(key)?.nodeId ?? "local", cwd: opened.cwd || folder };
-      if (narrow) { openTerminalInDrawer(key, opened.terminalId); return; }
-      const current = activeSpace(store.getSnapshot().spaces);
-      const target = current ? (paneForEntity(current, chat(key)) ?? current.layoutTree.focusedPaneId) : null;
-      const result = store.drop({ entity, sourcePaneId: null, zone: "right", targetPaneId: target, singleEntity: chat(key), maxPanes: currentStageMaxPanes() });
-      if (result.outcome !== "created_space" && result.outcome !== "split") openTerminalInDrawer(key, opened.terminalId);
+      if (uiRef.current.threadId !== key || uiRef.current.nativeAgent?.key !== ui.nativeAgent?.key || store.getSnapshot().spaces.activeSpaceId !== spaces.activeSpaceId) return;
+      showSingle({ kind: "terminal", threadKey: key, terminalId: opened.terminalId, machineId: threadKeyParts(key)?.nodeId ?? "local", cwd: opened.cwd || folder });
     });
   };
 
@@ -230,6 +235,7 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
     zoom: () => { if (space === null) return false; store.toggleZoom(space.id); return true; },
     closePane: (event) => {
       const paneId = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-mux-pane-id]")?.dataset.muxPaneId : undefined;
+      if (terminal && paneId) { void muxTerminals.closeSingle(terminal); return true; }
       if (space === null || paneId === undefined) return false;
       const result = store.detach(space.id, paneId);
       if (result.dissolvedTo) showSingle(result.dissolvedTo);
@@ -256,7 +262,7 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
   const stage = (single: ReactNode) => (
     <MuxStage
       single={single}
-      singleEntity={selectedKey !== null ? chat(selectedKey) : null}
+      singleEntity={terminal ?? (selectedKey !== null ? chat(selectedKey) : null)}
       narrow={narrow}
       platform={platform}
       store={store}
@@ -283,11 +289,13 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
 
   return {
     /** A sidebar click on a thread: inside the active Space it focuses its pane, otherwise the single view shows it. */
-    openThread: (threadKey: string) => { store.open(chat(threadKey)); },
+    openThread: (threadKey: string) => { setTerminal(null); store.open(chat(threadKey)); },
+    standalone: terminal !== null,
     stage,
     spacesSection: (
       <SpacesSection narrow={narrow} store={store} onShowSpace={(entity) => {
         const shown = activeSpace(store.getSnapshot().spaces);
+        if (!shown && entity) { showSingle(entity); return; }
         const target = entity?.kind === "chat" ? entity : shown ? spaceEntities(shown).find((e) => e.kind === "chat") ?? entity : entity;
         if (target) showThread(target.threadKey);
       }} />
@@ -301,7 +309,10 @@ export function useThreadMux({ ui, setUi, selectedKey, writableCwd, cardsSettled
         terminalTitle={muxTerminalTitle}
         quickTerminalShortcut={quickShortcut}
         onOpenTerminal={(entity) => {
-          if (store.open(entity) === "focused_in_space") return;
+          if (!narrow && store.open(entity) === "focused_in_space") {
+            focusMuxTerminal(entity.threadKey, entity.terminalId);
+            return;
+          }
           showSingle(entity);
         }}
       />

@@ -532,7 +532,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   };
   const queued = handoff.queued;
   // MUX-3 (Cmd+J on a New chat): start the chat without a first message, with the draft's model, folder, project and
-  // machine, so a terminal can open beside it. Resolves with the new thread's key, or null when it did not start.
+  // machine, so the terminal can use its folder. Resolves with the new thread's key, or null when it did not start.
   const startForTerminal = async (): Promise<string | null> => {
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return null; }
@@ -543,14 +543,18 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       if (mounted.current) setError(r.error?.message ?? webT("mux.quickTerminal.failed", undefined, locale));
       return null;
     }
-    if (mounted.current) setNewSelection(null);
+    if (!mounted.current) return null;
+    setNewSelection(null);
     resetNewThreadWorkspace();
     if (newTarget.machine) {
       const remoteKey = await waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current);
-      if (remoteKey && mounted.current) { replaceNextPlace(); onStarted(remoteKey); }
-      return remoteKey ?? null;
+      if (!remoteKey || !mounted.current) return null;
+      replaceNextPlace();
+      onStarted(remoteKey);
+      return remoteKey;
     }
-    if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
+    replaceNextPlace();
+    onStarted(r.value.threadId);
     return r.value.threadId;
   };
   // Queue edits (edit/reorder/promote/resume/cancel) have no machine field and the host forwards none of them to a
@@ -730,6 +734,12 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     running, activeRunId, stopping: stopRequested, goalPending: goalControlPending,
     hasQueue: queued.length > 0 || thread.steering.length > 0, run, stop: requestStopFromComposer,
   });
+  // Build the shortcut scope inside the ref callback. Reading draftKey in the inline bind call
+  // prevents React Compiler from caching the drop handler and live action across streamed deltas.
+  const bindPersistencePane = (pane: HTMLDivElement | null) => persistenceActions.bind(
+    JSON.stringify([draftKey, card?.epoch, displayedSelection?.instanceId, displayedSelection?.model]),
+    persistence.choice,
+  )(pane);
   const showStop = Boolean(runningPrimary && card && (!hasRunningDraft || stopRequested));
   const liveAction = useComposerLiveAction({
     scopeKey: draftKey ?? sideChatOf?.id ?? "thread:new",
@@ -765,10 +775,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{primaryActionButton}</div>
     : primaryActionButton;
   return (
-    <div data-thread-main="" ref={persistenceActions.bind(
-      JSON.stringify([draftKey, card?.epoch, displayedSelection?.instanceId, displayedSelection?.model]),
-      persistence.choice,
-    )} style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
+    <div data-thread-main="" ref={bindPersistencePane} style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
       {!card && !openingThread && startPending && <div role="status" style={{ padding: "8px 16px" }}>{webT("thread.starting", undefined, locale)}</div>}
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
           to the end and pages older history itself. */}
@@ -943,7 +950,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={threadOnRemote} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          {...(!card && !openingThread && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> } : {})}
+          contextStrip={!card && !openingThread && sideChatOf === undefined ? <NewThreadToolbar trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> : undefined}
           send={dock.primary ?? sendButton} />
       </div>
       {!card && !openingThread && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}

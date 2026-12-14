@@ -238,6 +238,17 @@ export abstract class HostClientFrames extends HostClientConnection {
       const watch = frame.subId === undefined ? undefined : this.terminalSubs.get(frame.subId);
       if (!watch || ("terminalId" in frame && frame.terminalId !== watch.terminalId)) return;
       if (frame.type === "terminal_output") watch.after = frame.cursor;
+      else if (frame.type === "terminal_exited" || frame.type === "error" || (frame.type === "terminal_status" && !frame.live)) {
+        this.terminalSnapshots.delete(watch);
+      } else if (frame.type === "terminal_status" || frame.type === "terminal_resized") {
+        const previous = this.terminalSnapshots.get(watch);
+        const programState = frame.type === "terminal_status" ? frame.programState : previous?.programState;
+        const leads = frame.type === "terminal_resized" ? frame.leads : previous?.leads;
+        this.terminalSnapshots.set(watch, {
+          ...(programState === undefined ? {} : { programState }),
+          ...(leads === undefined ? {} : { leads }),
+        });
+      }
       watch.receive(frame);
       return;
     }

@@ -1,6 +1,6 @@
 // Quick terminal (Part 7 P1-26, MUX-2): the sidebar's 32x32 [>_] keycap (Cmd+Option+T) and the New chat composer's quiet
-// "Open terminal (Cmd+J)" ghost. No dialog: the terminal opens in the open thread's folder and lands in a pane beside it.
-// Terminals are thread-scoped on the host, so on the New chat screen both start that chat and open a terminal beside it
+// "Open terminal (Cmd+J)" ghost. No dialog: the terminal opens in the open thread's folder and fills the stage.
+// Terminals are thread-scoped on the host, so on the New chat screen both start that chat and show only the terminal
 // (newChatTerminal.ts); with neither an open thread nor a New chat they say why they are unavailable.
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useWebT } from "../i18n/index.ts";

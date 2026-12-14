@@ -176,13 +176,20 @@ macro_rules! host_frame_vcs_runtime {
                 terminal_id: String,
                 cols: u16,
                 rows: u16,
+                /// Whether this host's core attach leads sizing. Absent for legacy cores.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                leads: Option<bool>,
             },
-            /// The terminal's lifecycle (`terminal_status`). Sent when a subscription starts and again
-            /// when that attach ends. Output frames stay `terminal_output`.
+            /// Full lifecycle and program snapshot on attach, activity change, recovery and exit.
+            /// A missing programState clears the last report.
             TerminalStatus {
                 sub_id: String,
                 terminal_id: String,
                 status: crate::terminal::TerminalWireStatus,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                program_state: Option<crate::terminal::TerminalProgramState>,
                 live: bool,
                 #[serde(default, skip_serializing_if = "Option::is_none")]
                 #[ts(optional)]

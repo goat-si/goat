@@ -20,6 +20,8 @@ Pod::Spec.new do |s|
   # ios/tests holds the Swift smoke test (generate-bindings.sh --check); it is not part of the app. The bindings are the
   # copy build-goat-pen-rs.sh made next to the library they were generated with, never generated/.
   s.source_files = ['ios/*.swift', 'ios/Vendor/GoatClientCore.swift']
+  # The prelinked static archive calls Apple's trust and TLS APIs.
+  s.frameworks = 'Security', 'CoreFoundation'
   s.vendored_frameworks = 'ios/Vendor/GoatClientCoreFFI.xcframework'
   s.preserve_paths = 'scripts/check-ios-artifacts.sh'
   s.script_phase = {

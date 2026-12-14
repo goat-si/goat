@@ -265,6 +265,11 @@ class GoatPenModule : Module() {
     }
     AsyncFunction("networkPathSummary") { promise: Promise -> offModuleQueue(promise, "ERR_PEN_PATH") { networkPath?.current() } }
     // What LAN discovery knows of a node (browse, resolution) for the Direct connection view.
+    Function("lanCandidates") { nodeId: String ->
+      val discovery = lanDiscovery
+      discovery?.start()
+      discovery?.candidates(nodeId) ?: ""
+    }
     AsyncFunction("lanDiscoveryStatus") { nodeId: String, promise: Promise ->
       offModuleQueue(promise, "ERR_PEN_PATH") { lanDiscovery?.status(nodeId) ?: emptyMap<String, Any>() }
     }

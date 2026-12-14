@@ -255,6 +255,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const parentScroll = useRef<{ threadId: string; offset: number; atEnd: boolean } | null>(null);
   // MUX-2: a Space's chat panes are split thread columns; the thread opened in the single view stays the canvas below.
   const mux = useThreadMux({
+    onShowTerminal: sidebarOverlay ? onDismissOverlay : undefined,
     ui, setUi, selectedKey, writableCwd: effectiveWritableThreadCwd(selected).cwd, cardsSettled: snap.cardsCaughtUp,
     renderChat: (key, card, machine, cards, hidden) => <ThreadColumn key={key} card={card} cards={cards} onStarted={open} onOpenThreadKey={openThreadKey}
       onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} splitPane hidden={hidden}
@@ -372,7 +373,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const threadComposer = useMainComposer(ui.threadId ?? NEW_THREAD_COMPOSER);
   // P3-T: the header's terminal button is v1's "Toggle terminal drawer" (PanelLayoutControls) on the drawer state the
   // mod+j binding toggles (V1ThreadTerminal), with v1's shortcut label.
-  const terminalDrawer = useThreadTerminalDrawer(selectedKey, effectiveWritableThreadCwd(selected).cwd);
+  const drawerThread = mux.standalone ? null : selectedKey;
+  const terminalDrawer = useThreadTerminalDrawer(drawerThread, effectiveWritableThreadCwd(selected).cwd);
   const [workspaceRow, setWorkspaceRow] = useState<HTMLDivElement | null>(null);
   // G34: the open thread's composer area, measured by the terminal drawer for its height cap (v1 composerReservedHeight).
   const [composerArea, setComposerArea] = useState<HTMLDivElement | null>(null);
@@ -738,7 +740,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           </V1StartedThreadCanvas>)}
         </div>
         {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <LazyNativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
-        <V1ThreadTerminal threadId={selectedKey} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
+        <V1ThreadTerminal threadId={drawerThread} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>
   );
