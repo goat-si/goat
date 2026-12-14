@@ -18,3 +18,34 @@ Test owner refusal messages and keep the local reveal fallback local. No wire or
   media and rejects sensitive, non-media and traversal inputs. Audit mobile's separate wire mapping.
 - Run focused Vitest, Chromium in both themes, typecheck, lint, ratchets, entry and discipline gates.
   Two independent reviews must clear the final commit before opening the PR.
+
+## Implementation and proof
+
+Tests `a1a030a8c7` and `e57c6f50ac`, fix `cd518f8eda`. Merged the unrelated terminal update
+`654735a28b` at `6f0917891c` before final checks. The timeline supplies the owner independently of
+the resource. The mint checks scoped keys and raw ids before either path branch. Only local threads
+try alternate project roots. Peer media errors use the existing file error translations.
+
+- Observed with `pnpm --filter @goat2/web test src/timeline/assetUrl.test.ts src/timeline/remoteMarkdownMedia.test.tsx`
+  on baseline production code after targeting the actual link button and preloading the deferred viewer:
+  10 failures, 24 passes. Both paths made zero requests. An in-workspace mismatch reached the wrong peer.
+  The intermediate mint fix also exposed an inline hook override, then a malformed-key local fallback.
+  Both failed individually before their guards. Final focused runs passed 34/34 and 114/114 including
+  the adjacent asset, atom, routing, file-link, dialog and conversation tests.
+- `cargo test --locked -p goat2-host-assets --lib host_media` passed 3/3. A disposable extension of
+  `crates/goat2-host/tests/remote_thread_view.rs` used Mesh, a thread on B and a socket and HTTP
+  server on A. It verified byte equality for two out-of-root PNGs and a sibling SVG. The owner refused
+  an env file, SSH file and symlink to it, fake PNG, text, missing file and parent traversal. The
+  existing thread-referenced download policy is unchanged. No Rust change needed.
+- Chromium with the Playwright provider mounted V1BotMarkdown on a scoped card. A temporary test
+  adapter forwarded workspace requests to the two-host fixture by WebSocket. Both themes decoded
+  the sibling inline image and clicked temporary PNG at 512 by 512. The viewer minted again on
+  mount with the same owner. No error toast.
+- Mobile at `22ac3c23ee` passes its runtime id through `apps/mobile/src/lib/markdownMedia.ts:122`.
+  `apps/mobile/src/features/threads/thread-feed/useThreadFeedMarkdown.tsx:217` skips local metadata
+  for remote media. `packages/client-runtime/src/goat2/mediaMethods.ts:325` preserves safe absolute
+  media and `packages/client-runtime/src/goat2/wire.ts:653` separates machine and id. The mobile RPC
+  and media-source suites passed 33/33. A temporary extension of the remote RPC case verified both
+  absolute paths on the outbound frame. No matching mobile bug.
+- NOT RUN: physical machines from the report, mobile device UI, full Rust workspace and release CI.
+  Final SHA checks and the two independent verdicts belong in the PR to keep the reviewed SHA fixed.
