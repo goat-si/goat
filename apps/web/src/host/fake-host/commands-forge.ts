@@ -1,3 +1,4 @@
+import { withoutPersistence } from "@goat2/client/persistence";
 // FakeHost layer 6: run() commands for project clones, keybindings, fleet updates, SSH, code join, LAN, tailnet,
 // identity, forks, checkpoints, machines and the forge (pull requests, issues, git actions).
 import {
@@ -206,7 +207,7 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
           id: forkId,
           title,
           parent: frame.parent ? { threadId: frame.parent, byItemId: "fork" } : null,
-          engine: { ...source.card.engine },
+          engine: { ...source.card.engine, modelSelection: withoutPersistence(source.card.engine.modelSelection) },
           ...(cwd === null ? {} : { effectiveCwd: cwd }),
           engineRef: null,
           status: "idle",
@@ -223,6 +224,7 @@ export abstract class FakeHostForgeCommands extends FakeHostThreadCommands {
         };
         delete forkedCard.activeRunId;
         delete forkedCard.activeRunStartedAt;
+        delete forkedCard.persistencePausedRunId;
         delete forkedCard.pinnedAt;
         delete forkedCard.pinOrderKey;
         const created = line(1, now, { type: "thread.created", kind: forkedCard.kind, title, projectId: forkedCard.projectId, botId: forkedCard.botId, parent: forkedCard.parent, forkedFrom, engine: forkedCard.engine, followUpMode: forkedCard.followUpMode, ...(workspace ? { workspace } : {}) });

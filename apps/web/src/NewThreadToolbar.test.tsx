@@ -106,3 +106,18 @@ it("NEW-CHAT-MODEL-01: persists last-used model + effort and falls back to first
     model: "m-ready",
   });
 });
+
+it("keeps ordinary effort but strips persistence from both cached and previously stored defaults", () => {
+  const model = { instanceId: "local", model: "sample" };
+  const effort = { id: "reasoningEffort", value: "low" };
+  for (const value of [true, false]) {
+    writePersistedLastUsedModel({ ...model, options: [effort, { id: "persistenceMode", value }] });
+    expect(readPersistedLastUsedModel()).toEqual({ ...model, options: [effort] });
+    expect(JSON.parse(window.localStorage.getItem(LAST_USED_MODEL_STORAGE_KEY)!)).toEqual({ ...model, options: [effort] });
+  }
+  __resetNewThreadDraftForTests();
+  window.localStorage.setItem(LAST_USED_MODEL_STORAGE_KEY, JSON.stringify({
+    ...model, options: [{ id: "reasoningEffort", value: "persistent" }],
+  }));
+  expect(readPersistedLastUsedModel()?.options ?? []).toEqual([]);
+});

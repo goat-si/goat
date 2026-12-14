@@ -42,6 +42,7 @@ import { selectCodexModel } from "./testSelectModel.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
+const origRangeRect = Range.prototype.getBoundingClientRect;
 const origMatchMedia = window.matchMedia;
 const origRAF = globalThis.requestAnimationFrame;
 const origCAF = globalThis.cancelAnimationFrame;
@@ -86,6 +87,7 @@ afterEach(() => {
   editor = null;
   cleanup = null;
   document.body.innerHTML = "";
+  Range.prototype.getBoundingClientRect = origRangeRect;
   window.matchMedia = origMatchMedia;
   globalThis.requestAnimationFrame = origRAF;
   globalThis.cancelAnimationFrame = origCAF;
@@ -176,7 +178,7 @@ function startedCard(patch: Partial<ThreadCard> = {}): ThreadCard {
   } as ThreadCard;
 }
 
-function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | null; supported?: boolean }) {
+function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | null; supported?: boolean; persistence?: boolean }) {
   const transport = new ScriptedTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const port = hostProviderPort(client);
@@ -217,11 +219,17 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | n
   );
   if (!providersSub) throw new Error("Expected subscribe_providers frame");
 
+  const entries = handoffEntries();
+  const selection = startedCard().engine.modelSelection;
+  if (opts.persistence) {
+    const model = entries.find((entry) => entry.instanceId === selection.instanceId)!.probe.models.find((item) => item.slug === selection.model)!;
+    model.capabilities!.optionDescriptors!.push({ type: "boolean", id: "persistenceMode", label: "Persistence mode" });
+  }
   act(() => {
     transport.emit({
       type: "providers",
       subId: providersSub.subId,
-      providers: handoffEntries().map((p) => p.instanceId === "codex" ? { ...p, showInteractionModeToggle: opts.supported ?? true, planMode: { supported: opts.supported ?? true } } : p),
+      providers: entries.map((p) => p.instanceId === selection.instanceId ? { ...p, showInteractionModeToggle: opts.supported ?? true, planMode: { supported: opts.supported ?? true } } : p),
       ...(opts.providerHandoff ? { providerHandoff: true } : {}),
     });
   });
@@ -590,4 +598,151 @@ it("updates a displayed command failure when the language changes", async () => 
   } finally {
     act(() => setWebLocaleForTest(null));
   }
+});
+
+describe("thread persistence", () => {
+  const toggle = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('button[aria-label="Persistence mode"]');
+  const catchUp = (transport: ScriptedTransport, card: ThreadCard) => {
+    const sub = transport.sent.find((frame): frame is Extract<ClientFrame, { type: "subscribe_thread" }> => frame.type === "subscribe_thread")!;
+    act(() => transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: card.id, cursor: { epoch: card.epoch, seq: card.appliedSeq } }));
+    return sub;
+  };
+  const persistentCard = (patch: Partial<ThreadCard> = {}) => {
+    const card = startedCard(patch);
+    card.engine.modelSelection.options = [{ id: "persistenceMode", value: true }];
+    return card;
+  };
+  it("toggles a draft both ways and starts only the opted-in draft with persistence", async () => {
+    const { host, transport } = mountThreadColumn({ card: null, persistence: true });
+    expect(toggle(host)?.getAttribute("aria-pressed")).toBe("false");
+    for (const pressed of ["true", "false", "true"]) {
+      act(() => toggle(host)!.click());
+      expect(toggle(host)?.getAttribute("aria-pressed")).toBe(pressed);
+    }
+    write("Continue the task");
+    await enter(host);
+    expect(transport.sent.find((frame) => frame.type === "start_thread")).toMatchObject({
+      modelSelection: { options: expect.arrayContaining([{ id: "persistenceMode", value: true }]) },
+    });
+  });
+
+  it("hides unsupported opt-in and permits turning off a saved mode after catalog downgrade", async () => {
+    const { host, transport, renderCard, changeCommands } = mountThreadColumn({});
+    expect(toggle(host)).toBeNull();
+    renderCard(persistentCard());
+    catchUp(transport, startedCard());
+    expect(toggle(host)?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => toggle(host)!.click());
+    expect(changeCommands()).toMatchObject([{ modelSelection: { options: expect.arrayContaining([{ id: "persistenceMode", value: false }]) } }]);
+    await act(async () => transport.emit({ type: "command_result", reqId: changeCommands()[0]!.reqId, ok: true }));
+  });
+
+  it("unlocks after a live model update without waiting for another replay cursor", async () => {
+    const card = startedCard();
+    const { host, transport, renderCard, changeCommands } = mountThreadColumn({ card, persistence: true });
+    expect(toggle(host)?.disabled).toBe(true);
+    const sub = catchUp(transport, card);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-model-chip-trigger]")!.click());
+    const panel = document.querySelector<HTMLButtonElement>('[data-persistence-toggle="panel"]')!;
+    expect(panel.getAttribute("aria-pressed")).toBe("false");
+    expect(document.querySelector('[data-option-row="persistenceMode"]')).toBeNull();
+    await act(async () => panel.click());
+    const change = changeCommands()[0]!;
+    expect(change.modelSelection?.options).toContainEqual({ id: "persistenceMode", value: true });
+    await act(async () => {
+      transport.emit({ type: "thread_event", subId: sub.subId, threadId: card.id,
+        line: { v: 1, seq: 3, at: card.updatedAt, type: "thread.changed", modelSelection: change.modelSelection! } });
+      transport.emit({ type: "command_result", reqId: change.reqId, ok: true });
+    });
+    expect(toggle(host)?.disabled).toBe(true);
+    const next = startedCard({ appliedSeq: 3, cardSeq: 3, engine: { ...card.engine, modelSelection: change.modelSelection! } });
+    renderCard(next);
+    expect(toggle(host)?.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle(host)?.disabled).toBe(false);
+    expect(panel.getAttribute("aria-pressed")).toBe("true");
+    renderCard({ ...next, epoch: "different-epoch" });
+    expect(toggle(host)?.disabled).toBe(true);
+  });
+
+  it("keeps goal and stop controls independent and restores pause after a refusal", async () => {
+    Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+    const card = persistentCard({ status: "running", activeRunId: "run-b" });
+    const { host, transport, renderCard } = mountThreadColumn({ card, persistence: true });
+    catchUp(transport, card);
+    const action = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("[data-persistence-status] button")].find((b) => b.textContent === name);
+    await act(async () => action("Pause")!.click());
+    const pause = transport.sent.find((frame): frame is Extract<ClientFrame, { type: "persistence_control" }> => frame.type === "persistence_control")!;
+    await act(async () => transport.emit({ type: "command_result", reqId: pause.reqId, ok: false,
+      error: { code: "permission_denied", reason: "not_allowed", message: "refused", retryable: false } }));
+    expect(host.textContent).toContain("refused");
+    expect(action("Pause")?.disabled).toBe(false);
+    for (const status of ["active", "activating"]) {
+      renderCard({ ...card, goal: { objective: "Keep working", status } });
+      expect(action("Pause")).toBeUndefined();
+      expect(action("Stop")?.disabled).toBe(false);
+    }
+    renderCard({ ...card, fenced: { at: card.updatedAt, reason: "log_write_failed" } });
+    expect(action("Pause")).toBeUndefined();
+    expect(toggle(host)?.disabled).toBe(true);
+    renderCard(card);
+    await act(async () => action("Stop")!.click());
+    expect(transport.sent.filter((frame) => frame.type === "stop_thread")).toMatchObject([{ threadId: card.id }]);
+    expect(transport.sent.filter((frame) => frame.type === "goal_control")).toEqual([]);
+    expect(transport.sent.filter((frame) => frame.type === "persistence_control")).toHaveLength(1);
+  });
+
+  it("allows retry on missing confirmation without inventing a paused state", async () => {
+    const card = persistentCard({ status: "running", activeRunId: "run-timeout" });
+    const { host, transport } = mountThreadColumn({ card, persistence: true });
+    catchUp(transport, card);
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const pause = host.querySelector<HTMLButtonElement>("[data-persistence-status] button")!;
+      expect(pause.textContent).toBe("Pause");
+      await act(async () => pause.click());
+      const command = transport.sent.find((frame): frame is Extract<ClientFrame, { type: "persistence_control" }> => frame.type === "persistence_control")!;
+      await act(async () => transport.emit({ type: "command_result", reqId: command.reqId, ok: true }));
+      expect(pause.disabled).toBe(true);
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_001); });
+      expect(pause.disabled).toBe(false);
+      expect(host.querySelector("[data-persistence-status] [role=alert]")).not.toBeNull();
+      expect(host.querySelector("[data-persistence-status]")?.textContent).not.toContain("Resume");
+      await act(async () => pause.click());
+      expect(transport.sent.filter((frame) => frame.type === "persistence_control")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("binds pause to the live run, blocks reentry and waits for a confirmed pause to resume", async () => {
+    const card = persistentCard({ status: "running", activeRunId: "run-a" });
+    const { host, transport, renderCard, changeCommands } = mountThreadColumn({ card, persistence: true });
+    catchUp(transport, card);
+    const action = (name: string) => [...host.querySelectorAll<HTMLButtonElement>("[data-persistence-status] button")].find((b) => b.textContent === name);
+    expect(toggle(host)?.disabled).toBe(true);
+    act(() => toggle(host)!.click());
+    expect(changeCommands()).toEqual([]);
+    expect(action("Stop")?.disabled).toBe(false);
+    expect(action("Pause")?.disabled).toBe(false);
+    await act(async () => { action("Pause")!.click(); action("Pause")!.click(); });
+    const controls = () => transport.sent.filter((f): f is Extract<ClientFrame, { type: "persistence_control" }> => f.type === "persistence_control");
+    expect(controls()).toMatchObject([{ threadId: card.id, action: "pause", expectedRunId: "run-a" }]);
+    expect(action("Resume")).toBeUndefined();
+    const pause = controls()[0]!;
+    await act(async () => transport.emit({ type: "command_result", reqId: pause.reqId, ok: true }));
+    expect(action("Pause")?.disabled).toBe(true);
+    renderCard(persistentCard({ latestRunOutcome: "interrupted" }));
+    expect(action("Resume")).toBeUndefined();
+    const paused = persistentCard({ persistencePausedRunId: "run-a", latestRunOutcome: "interrupted" });
+    renderCard({ ...paused, engineRef: null });
+    expect(action("Resume")?.disabled).toBe(true);
+    renderCard({ ...paused, handoffPending: { contextHandoffId: "move" } });
+    expect(action("Resume")?.disabled).toBe(true);
+    renderCard({ ...paused, openAsks: 1 });
+    expect(action("Resume")?.disabled).toBe(true);
+    renderCard(paused);
+    expect(action("Resume")?.disabled).toBe(false);
+    await act(async () => action("Resume")!.click());
+    expect(controls()).toMatchObject([{ action: "pause" }, { threadId: card.id, action: "resume", expectedRunId: "run-a" }]);
+  });
 });

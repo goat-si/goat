@@ -14,7 +14,9 @@ import { FakeMemory } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
 import { FakeProactiveStore } from "./proactive.ts";
 import { createDefaultFakeCodexHooksState, type FakeCodexHooksState } from "./codexHooks.ts";
-import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
+import { DEFAULT_PROACTIVE_BOT_SETTINGS, isProviderReadyForSelection, resolveCatalogFreshness } from "@goat2/client";
+import { persistenceEnabled, supportsPersistence } from "@goat2/client/persistence";
+import { modelSelectionsEqual } from "../../providers/modelTraits.ts";
 import type { ProactiveBotSettings } from "@goat2/contracts-rs";
 import { createProject,deleteProject,openProjectFolder,updateProject,type ProjectOutcome } from "../fakeProjects.ts";
 import { FakeFleetUpdateController } from "../fleetUpdateRpc.ts";
@@ -537,6 +539,13 @@ export abstract class FakeHostState {
   protected append(t: FakeThread, ev: Ev) {
     const l = line((t.lines.at(-1)?.seq ?? 0) + 1, this.opts.now(), ev);
     t.lines.push(l);
+    const selectionChanged = ev.type === "thread.changed" && ev.modelSelection &&
+      !modelSelectionsEqual(ev.modelSelection, t.card.engine.modelSelection);
+    if (t.card.persistencePausedRunId && (selectionChanged || ev.type === "input.accepted" ||
+        ev.type === "run.started" || ev.type === "session.cleared")) {
+      const { persistencePausedRunId: _paused, ...card } = t.card;
+      t.card = card;
+    }
     const touchesQueue =
       ev.type === "input.accepted" ||
       ev.type === "input.changed" ||
@@ -576,9 +585,14 @@ export abstract class FakeHostState {
   }
   /** Stop: end the active run as interrupted and hold the queue (nothing waiting starts until resume_queue or a send).
    * The thread's own children are left alone. */
-  protected stopRun(t: FakeThread) {
+  protected stopRun(t: FakeThread, pause = false) {
     const run = this.activeRun(t);
-    if (run) this.append(t, { type: "run.finished", runId: run, outcome: "interrupted", reason: "Stopped" });
+    if (run) {
+      this.append(t, { type: "run.finished", runId: run, outcome: "interrupted",
+        ...(pause ? { stoppedBy: "persistence_pause", reason: "Paused" } : { reason: "Stopped" }) });
+      const { activeRunId: _run, activeRunStartedAt: _at, ...card } = t.card;
+      t.card = pause ? { ...card, persistencePausedRunId: run } : card;
+    }
     // A Stop inside the start window: the start does not happen, the inputs wait (host: input.changed startsRun false).
     const pending = this.starts.get(t.card.id);
     if (pending) {
@@ -588,7 +602,7 @@ export abstract class FakeHostState {
     }
     // Automatically pause an active goal on USER_STOP, matching host actor semantics.
     let goalPatch: Partial<ThreadCard> = {};
-    if (t.card.goal?.status === "active") {
+    if (!pause && t.card.goal?.status === "active") {
       const pausedGoal = { ...t.card.goal, status: "paused" as const };
       this.append(t, { type: "goal.updated", goal: pausedGoal });
       goalPatch = { goal: pausedGoal };
@@ -647,12 +661,31 @@ export abstract class FakeHostState {
     this.starts.set(t.card.id, entry);
     this.touch(t, { status: "queued" });
   }
+  protected supportsPersistenceMode(selection: ThreadCard["engine"]["modelSelection"]) {
+    const providers = this.fleetProviders?.local ?? this.world.providers?.entries;
+    const entry = providers?.find((p) => p.enabled && p.instanceId === selection.instanceId);
+    const model = entry?.probe.models.find((m) => m.slug === selection.model);
+    return !!entry && isProviderReadyForSelection(entry) &&
+      resolveCatalogFreshness(entry) === "live" && supportsPersistence(model?.capabilities?.optionDescriptors);
+  }
   /** A demo run: honest about having no engine. */
   protected startDemoRun(t: FakeThread, inputIds: string[]) {
     // Any run start consumes a pending delayed start of this thread.
     const pending = this.starts.get(t.card.id);
     if (pending) { clearTimeout(pending.timer); this.starts.delete(t.card.id); }
     const runId = `run-${t.lines.length + 1}-${t.card.id}`;
+    // Opted-in demo turns stay live until a control arrives, independent of browser speed.
+    if (persistenceEnabled(t.card.engine.modelSelection) && this.supportsPersistenceMode(t.card.engine.modelSelection)) {
+      const entry = (this.fleetProviders?.local ?? this.world.providers?.entries)?.find(
+        (provider) => provider.instanceId === t.card.engine.providerInstanceId,
+      );
+      if (!entry) throw new Error("Missing demo provider for the active thread");
+      const engineRef = t.card.engineRef ?? { driver: entry.driver as import("@goat2/contracts-rs").EngineDriver, id: `demo-${t.card.id}` };
+      this.append(t, { type: "run.started", runId, inputIds, generation: 1, engineRef });
+      this.append(t, { type: "run.accepted", runId, engineTurnRef: { driver: engineRef.driver, id: runId } });
+      this.touch(t, { status: "running", activeRunId: runId, activeRunStartedAt: this.opts.now(), engineRef });
+      return;
+    }
     this.append(t, { type: "run.started", runId, inputIds, generation: 1, engineRef: null });
     this.touch(t, { status: "running" });
     setTimeout(() => {

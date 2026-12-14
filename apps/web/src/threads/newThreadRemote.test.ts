@@ -20,6 +20,9 @@ describe("remote new-thread selection", () => {
   it("preserves a compatible current or saved model when switching to a remote machine whose catalog offers it", () => {
     const remote = demoProviderEntries("2026-12-01T00:00:00Z");
     const validOnBoth = { instanceId: "codex", model: "gpt-6.1-sol" };
+    const enabled = { ...validOnBoth, options: [{ id: "persistenceMode", value: true }] };
+    expect(selectionForMachine({ machine: ":0", selection: enabled }, ":0", remote, false)).toEqual(enabled);
+    expect(selectionForMachine({ machine: ":0", selection: enabled }, "studio:1", remote, true)).toEqual({ ...validOnBoth, options: [] });
     // While the remote catalog is still loading, block (never trust the local pick yet).
     expect(selectionForMachine({ machine: ":0", selection: validOnBoth }, "studio:1", null, true)).toBeNull();
     // Once the remote catalog arrives with codex/gpt-6.1-sol enabled, preserve it instead of dropping to Choose a model.

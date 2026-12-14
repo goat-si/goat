@@ -170,6 +170,19 @@ describe("ModelChip IME guards (W7-3c)", () => {
     expect(trigger.getAttribute("aria-description")).toBe("Applying model change…");
   });
 
+  it("never exposes persistence in generic model or effort controls", async () => {
+    const altered = structuredClone(entries);
+    const model = altered.find((entry) => entry.instanceId === initialSelection.instanceId)!.probe.models.find((item) => item.slug === initialSelection.model)!;
+    model.capabilities!.optionDescriptors!.push({ type: "boolean", id: "persistenceMode", label: "Persistence mode" });
+    render(<ProvidersProvider port={makePort(altered)}><ModelChip selection={initialSelection} onChange={vi.fn()} label="Default" /></ProvidersProvider>);
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-model-effort]")!.click());
+    expect(document.querySelector('[data-extra-option="persistenceMode"]')).toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-model-chip-trigger]")!.click());
+    expect(document.querySelector("[data-model-panel]")).not.toBeNull();
+    expect(document.querySelector('[data-option-row="persistenceMode"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Persistence mode"]')).toBeNull();
+  });
+
   it("shows the provider's Fast Mode switch and changes only that option", () => {
     const altered = structuredClone(entries);
     const model = altered.find((entry) => entry.instanceId === "codex")!.probe.models.find((item) => item.slug === initialSelection.model)!;

@@ -5,6 +5,7 @@ effectiveThreadCwd
 } from "../threadCwd.ts";
 import { fakeCleanBuildArtifacts, fakeRemoveWorktree } from "../fakeWorktreeInventory.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS,isKnownTurnItem } from "@goat2/contracts-rs";
+import { persistenceEnabled, withoutPersistence } from "@goat2/client/persistence";
 import { listFakeRefs } from "../fakeRefs.ts";
 import { searchFakeThreads } from "../fakeSearch.ts";
 import { demoProjectListing, demoSearchEntries } from "../fakeWorkspace.ts";
@@ -26,7 +27,7 @@ export type ThreadCommandType =
   | "remove_phones" | "browse_directory" | "create_directory" | "workspace_create_directory" | "open_machine" | "set_machine_interest" | "set_machine_enabled"
   | "retry_machine" | "terminal_open_tui" | "terminal_list" | "terminal_close" | "terminal_clear" | "terminal_restart"
   | "list_refs" | "search_threads" | "locate_thread" | "send_input" | "resolve_request" | "work_stall_stop"
-  | "work_stall_wait" | "stop_thread" | "stop_held_turn" | "goal_control" | "stop_agents" | "resume_queue"
+  | "work_stall_wait" | "stop_thread" | "stop_held_turn" | "goal_control" | "persistence_control" | "stop_agents" | "resume_queue"
   | "hold_queue" | "list_queued" | "create_side_chat" | "pre_compact_fork"
   | "edit_queued" | "cancel_queued" | "promote_to_steer" | "reorder_queued" | "change_thread" | "delete_thread"
   | "list_delete_receipts" | "restore_deleted_thread" | "purge_delete_receipt" | "create_project" | "update_project"
@@ -457,6 +458,35 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         }
         return this.ok({ threadId: t.card.id, stopHeldTurnOutcome: "none" });
       }
+      case "persistence_control": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const { card } = t;
+        const selection = card.engine.modelSelection;
+        const started = t.lines.findLast((line) => line.type === "run.started");
+        if (started?.type !== "run.started" || started.runId !== frame.expectedRunId ||
+            !card.engineRef?.id || started.engineRef?.id !== card.engineRef.id ||
+            started.engineRef.driver !== card.engineRef.driver || card.engine.providerInstanceId !== selection.instanceId ||
+            !persistenceEnabled(selection) || !this.supportsPersistenceMode(selection) || card.handoffPending ||
+            card.fenced || card.archivedAt || card.goal?.status === "active" || card.goal?.status === "activating" ||
+            this.tuiHolds(card.id)) return this.fail("not_allowed", "Persistence is unavailable for this thread.");
+        const run = this.activeRun(t);
+        if (frame.action === "pause") {
+          if (!run || run !== frame.expectedRunId || card.activeRunId !== run) return this.fail("stale_run", "This run is no longer active.");
+          this.stopRun(t, true);
+          return this.ok({ threadId: card.id });
+        }
+        if (frame.action !== "resume" || !card.persistencePausedRunId || card.persistencePausedRunId !== frame.expectedRunId ||
+            run || card.activeRunId || card.status !== "idle" || this.starts.has(card.id) || this.queued(t).length || this.openRequestIds(t).size) {
+          return this.fail("stale_run", "This run can no longer be resumed.");
+        }
+        const inputId = `persist:demo:${frame.expectedRunId}`;
+        this.setQueueHeld(t, false);
+        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup",
+          text: "Continue the paused task.", clientRequestId: `persistence-resume:${frame.expectedRunId}`, startsRun: true });
+        this.admitStart(t, inputId);
+        return this.ok({ threadId: card.id, inputId });
+      }
       case "goal_control": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
@@ -609,7 +639,7 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         if (parent.card.archivedAt) return this.fail("not_allowed", "Unarchive the main thread before opening a new side chat.");
         const id = `t-${frame.clientRequestId}`;
         const title = frame.title?.trim() || `Side ${Object.values(this.world.threads).filter((x) => x.card.sideChatOf === parent.card.id).length + 1}`;
-        const modelSelection = frame.modelSelection ?? parent.card.engine.modelSelection;
+        const modelSelection = frame.modelSelection ?? withoutPersistence(parent.card.engine.modelSelection);
         const card = blankCard(id, "user", title, now, {
           botId: null,
           parent: null,
@@ -667,10 +697,11 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
         }
         const id = `thr-fork-${++fakeHostCounters.cardSeq}`;
         const title = frame.title?.trim() || `${source.card.title} (checkpoint)`;
-        const { contextUsage: _cu, ...sourceRest } = source.card;
+        const { contextUsage: _cu, persistencePausedRunId: _paused, ...sourceRest } = source.card;
         const forkedFrom = { threadId: source.card.id, epoch: source.card.epoch, seq: source.card.appliedSeq, runId: null };
         const card: ThreadCard = {
           ...sourceRest,
+          engine: { ...sourceRest.engine, modelSelection: withoutPersistence(sourceRest.engine.modelSelection) },
           id,
           title,
           status: "idle",
@@ -728,6 +759,9 @@ export abstract class FakeHostThreadCommands extends FakeHostStartCommands {
       case "change_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (frame.modelSelection && (persistenceEnabled(frame.modelSelection) || persistenceEnabled(t.card.engine.modelSelection)) && this.activeRun(t)) {
+          return this.fail("not_allowed", "Stop the current run before changing persistence.");
+        }
         if (frame.interactionMode === "plan" || (frame.modelSelection && frame.interactionMode !== "default" && t.card.interactionMode === "plan")) {
           let providers = this.lastProviders;
           if (providers.length === 0 && this.world.providers) this.world.providers.onList((list) => { providers = list; })();

@@ -56,6 +56,7 @@ import { forkOperation } from "../../surfaces.ts";
 import { waitForRemoteThread } from "../newThreadRemote.ts";
 import { EMPTY_CARDS, NO_RUNNING, NO_STREAMING, REMOTE_FORWARDED_WRITES } from "./constants.ts";
 import { useLocalCheckoutBranch } from "./useLocalCheckoutBranch.ts";
+import { useThreadPersistence } from "./ThreadPersistence.tsx";
 import { useThreadModelSelection, useThreadModes } from "./useThreadSelectionModes.ts";
 import { useThreadComputerUse } from "./useThreadComputerUse.ts";
 import { useThreadRunControls } from "./useThreadRunControls.ts";
@@ -203,6 +204,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const snap = useHostSelector((s) => ({
     outbox: s.outbox,
     connection: s.connection,
+    cardsReady: s.state.cardsCaughtUp && !s.state.machinesReplaying?.includes(card?.machine?.nodeId ?? ""),
     everConnected: s.everConnected,
     disconnectCount: s.disconnectCount,
     intentionallyClosed: s.intentionallyClosed,
@@ -511,6 +513,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       if (text) composer.recordSent(text);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
+      if (mounted.current) setNewSelection(null);
       resetNewThreadWorkspace();
       if (newTarget.machine) {
         shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
@@ -537,6 +540,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       if (mounted.current) setError(r.error?.message ?? webT("mux.quickTerminal.failed", undefined, locale));
       return null;
     }
+    if (mounted.current) setNewSelection(null);
     resetNewThreadWorkspace();
     if (newTarget.machine) {
       const remoteKey = await waitForRemoteThread(() => client.getSnapshot().state.cards, r.value.threadId, newTarget.machine, () => mounted.current);
@@ -714,6 +718,15 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     uploads.hasFailed;
   const stopRequested = effectiveStopButton.isStopping || activeRunStop !== null;
   const requestStopFromComposer = useStableCallback(effectiveStopButton.requestStop);
+  const persistence = useThreadPersistence({
+    card, selection: displayedSelection, provider: activeProvider, change: card ? handleThreadModelChange : setNewSelection,
+    locked: Boolean(hidden || openingThread || remoteLocked || fenced || prepFailed || snap.connection !== "open" ||
+      submitting || modelPending || hasActiveOutbox || thread.starting.length ||
+      (card ? !snap.cardsReady || !view?.caughtUp || view.subscriptionError || view.cursor?.epoch !== card.epoch ||
+        Math.max(view.cursor.seq, view.lines.at(-1)?.seq ?? 0) !== card.appliedSeq : startPending)),
+    running, activeRunId, stopping: stopRequested, goalPending: goalControlPending,
+    hasQueue: queued.length > 0 || thread.steering.length > 0, run, stop: requestStopFromComposer,
+  });
   const showStop = Boolean(runningPrimary && card && (!hasRunningDraft || stopRequested));
   const liveAction = useComposerLiveAction({
     scopeKey: draftThreadId ?? sideChatOf?.id ?? "thread:new",
@@ -820,6 +833,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         {handoffFeedback && handoffFeedback.threadId === viewId && <div style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%" }}>
           <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
         </div>}
+        {persistence.status}
         {card && <PressureHoldBanner threadId={card.id} machine={card.machine} />}
         {notice && <div role="alert" data-side-chat-notice="" style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%", color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
@@ -913,7 +927,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
             {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: !keepsSideDraft && uploads.available, onRetryPasteUpload: uploads.retry } : {})} /></>}
-          picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} preCompactionRecommended={card?.preCompactionRecommended} onPreCompactFork={preCompactFork.onPreCompactFork} preCompactForkBusy={preCompactFork.preCompactForkBusy} preCompactForkError={preCompactFork.preCompactForkError} /><ModelChip selection={displayedSelection} onChange={card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
+          picker={<div style={{ display: "flex", alignItems: "center", gap: 2, minWidth: 0, flexShrink: 1 }}><ContextUsageRing usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} preCompactionRecommended={card?.preCompactionRecommended} onPreCompactFork={preCompactFork.onPreCompactFork} preCompactForkBusy={preCompactFork.preCompactForkBusy} preCompactForkError={preCompactFork.preCompactForkError} /><ModelChip persistence={persistence.choice} disabled={persistence.choice?.enabled === true && (running || Boolean(card?.activeRunId))} scopeKey={viewId} selection={displayedSelection} onChange={card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
             {...(card?.machine ? { entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { entriesOverride: newTarget.providers } : {})} /></div>}
           voice={{ scopeKey: draftThreadId ?? sideChatOf?.id ?? "thread:new", disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           runtimeMode={runtimeMode} onRuntimeModeChange={remoteLocked || openingThread ? null : changeRuntimeMode}

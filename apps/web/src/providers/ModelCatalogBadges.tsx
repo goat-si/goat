@@ -180,6 +180,7 @@ export function ComposerExtraOptions({
     (d) =>
       !isReasoningSelect(d) &&
       d.id !== "serviceTier" &&
+      d.id !== "persistenceMode" &&
       d.id !== "fastMode",
   );
   if (descriptors.length === 0) return null;

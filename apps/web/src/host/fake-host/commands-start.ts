@@ -1,8 +1,7 @@
+import { withoutPersistence } from "@goat2/client/persistence";
 // FakeHost layer 4: run() commands for starting threads, bots, turn items, providers, settings, MCP servers,
 // global skills, memory, scheduled tasks, secrets and Dev import. The last link of run()'s switch: exhaustive.
-import {
-effectiveThreadCwd
-} from "../threadCwd.ts";
+import { effectiveThreadCwd } from "../threadCwd.ts";
 import type { BotChannelOp, BotChannelResult, ChannelConnectionConfig, ChannelLinkedUserView, ChannelPlatform, ChannelScopeOption, ManagedSecretEntry } from "@goat2/contracts-rs";
 import { DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
 import type {
@@ -46,7 +45,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
         if (frame.sideChatOf && !main) return this.fail("thread_not_found", "No such main thread.");
         if (main && (main.sideChatOf || frame.kind !== "user" || frame.parent || frame.botId)) return this.fail("not_allowed", "A side chat must be an independent user thread beside a main thread.");
         if (main?.archivedAt) return this.fail("not_allowed", "Unarchive the main thread before opening a new side chat.");
-        const modelSelection = frame.modelSelection ?? main?.engine.modelSelection;
+        const modelSelection = frame.modelSelection ?? (main && withoutPersistence(main.engine.modelSelection));
         if (!modelSelection) return this.fail("invalid_request", "modelSelection is required");
         // C5-22 / P5-W (goat2 0f9c7ad): the project the thread belongs to; its folder unless a cwd is given.
         const project = frame.projectId === undefined ? undefined : this.liveProjects().find((p) => p.id === frame.projectId);

@@ -4,6 +4,7 @@
 // "No project" is v1's scratch project (useScratchProject): GOAT 2's is the host's default folder, so a thread started
 // without a project sends no cwd. The host's projects (subscribe_projects) are published here by thread mode, so v1's
 // useProjects (seam state/entities) lists them with the scratch project.
+import { withoutPersistence } from "@goat2/client/persistence";
 import type { EnvironmentProject } from "@goat2/client-runtime/state/models";
 import { EnvironmentId, OrchestrationProjectShell, repositoryGroupingKeyOf, type ModelSelection, type ProjectId, type RepositoryIdentity, type ScopedProjectRef, type ThreadId } from "@goat2/contracts";
 import * as Option from "effect/Option";
@@ -47,7 +48,7 @@ function normalizePersistedModelSelection(raw: unknown): PersistedModelSelection
     );
     if (clean.length > 0) options = clean.map((o) => ({ id: o.id, value: o.value }));
   }
-  return options ? { instanceId: candidate.instanceId, model: candidate.model, options } : { instanceId: candidate.instanceId, model: candidate.model };
+  return options ? withoutPersistence({ instanceId: candidate.instanceId, model: candidate.model, options }) : { instanceId: candidate.instanceId, model: candidate.model };
 }
 
 let cachedLastUsedModel: PersistedModelSelection | null | undefined;

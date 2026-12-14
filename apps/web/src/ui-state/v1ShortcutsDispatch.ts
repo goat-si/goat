@@ -33,6 +33,7 @@ import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";
 import { runWithThreadConfirmation, type ConfirmDialogFn, type ThreadConfirmationSettings } from "../threads/threadConfirmations.ts";
 import { remoteActionDetail } from "../host/remoteAction.ts";
 import { canGoBackInUiHistory, canGoForwardInUiHistory } from "./history.ts";
+import { persistenceTarget } from "./persistenceTarget.ts";
 import { composerStopActions } from "./escapeStack.ts";
 import {
   deriveSidebarThreadIds,
@@ -331,6 +332,14 @@ export function dispatchDailyShortcut(
       }
       event.preventDefault();
       return true;
+
+    case "toggle_persistence": {
+      const button = persistenceTarget(doc?.activeElement);
+      if (!button || button !== persistenceTarget(focus)) return false;
+      event.preventDefault();
+      button.click();
+      return true;
+    }
 
     case "toggle_model_picker": {
       if (cur.ui.mode !== "threads" && cur.ui.mode !== "bots") return false;

@@ -24,6 +24,7 @@ export type DailyShortcutAction =
   | { readonly type: "close_active" }
   | { readonly type: "stop_turn" }
   | { readonly type: "toggle_model_picker" }
+  | { readonly type: "toggle_persistence" }
   | { readonly type: "previous_thread" }
   | { readonly type: "next_thread" }
   | { readonly type: "previous_bot" | "next_bot" | "rename_thread" }
@@ -202,6 +203,10 @@ export function resolveDailyShortcut(
   const canToggleShortcutsHelp = !ctx.inTerminal && !ctx.hasOtherOverlay && !ctx.modelPickerOpen && !ctx.commandPaletteOpen && (!ctx.hasOverlay || ctx.shortcutsHelpOpen === true);
   const canToggleCommandPalette = !ctx.hasOtherOverlay && !ctx.modelPickerOpen && !ctx.shortcutsHelpOpen && (!ctx.hasOverlay || ctx.commandPaletteOpen === true);
 
+  const persistence = mod && event.altKey && !event.shiftKey && (event.code === "KeyP" || key === "p") &&
+    !event.getModifierState?.("AltGraph") && !isImeComposingEvent(event) && !ctx.hasOverlay &&
+    !ctx.inTerminal && !ctx.inBrowserSurface && !ctx.inNonComposerInput && !ctx.inExpandedCombobox &&
+    Boolean((event.target as Element | null)?.closest?.("[data-thread-main]"));
   if (lookup) {
     const command = lookup.resolveCommand(event, {
       platform: ctx.platform,
@@ -326,6 +331,7 @@ export function resolveDailyShortcut(
         }
       }
     }
+    if (persistence) return { type: "toggle_persistence" };
     // Preserve Cmd+\ convenience fallback for rightPanel.toggle while its binding is unchanged.
     if (
       !ctx.hasOverlay &&
@@ -339,6 +345,7 @@ export function resolveDailyShortcut(
   }
 
   if (!mod) return null;
+  if (persistence) return { type: "toggle_persistence" };
 
   // Cmd+Alt+B -> toggle right panel (v1 rightPanel.toggle); Cmd+Alt+U -> toggle Activity/Projects sidebar view;
   // Cmd+Alt+1..9 (Ctrl+Alt+1..9 off macOS) -> the far-left rail's Nth destination.
