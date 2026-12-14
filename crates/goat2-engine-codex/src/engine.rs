@@ -355,6 +355,14 @@ enum DispatchPhase {
     },
 }
 
+/// An unopened or unreadable goal is not evidence that the thread is idle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GoalKnowledge {
+    Pending,
+    Unknown,
+    Verified,
+}
+
 #[derive(Clone, Copy)]
 enum GoalControl {
     Show,
@@ -469,6 +477,7 @@ struct Actor {
     /// Codex reported this thread's goal active (thread/goal/updated): it starts the next turn
     /// by itself whenever a turn completes, also right after a resume.
     goal_active: bool,
+    goal_knowledge: tokio::sync::watch::Sender<GoalKnowledge>,
     goal_revision: u64,
     goal_delivery: Arc<std::sync::Mutex<GoalDelivery>>,
     held_goal: Option<Option<goat2_contracts::ProviderGoal>>,

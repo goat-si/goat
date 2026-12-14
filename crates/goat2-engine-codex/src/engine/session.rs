@@ -53,6 +53,7 @@ pub struct CodexSession {
     /// does not own, a native subagent still working, pending work, steers or dispatch.
     pub(super) busy: Arc<std::sync::atomic::AtomicBool>,
     pub(super) goal_delivery: Arc<std::sync::Mutex<GoalDelivery>>,
+    pub(super) goal_ready: tokio::sync::watch::Receiver<GoalKnowledge>,
     pub(super) pgid: u32,
     pub(super) conn: Connection,
     pub(super) thread_id: ThreadId,
@@ -253,6 +254,13 @@ impl EngineSession for CodexSession {
         let (reply, answer) = oneshot::channel();
         let closed =
             || EngineError::Transport("The session ended before confirming the pause.".into());
+        // The bounded startup read completes on the actor. Do not block its
+        // event loop or assume a missing answer means the goal is inactive.
+        self.goal_ready
+            .clone()
+            .wait_for(|state| *state != GoalKnowledge::Pending)
+            .await
+            .map_err(|_| closed())?;
         self.commands
             .send(Command::PausePersistence {
                 turn_id: turn_id.to_owned(),

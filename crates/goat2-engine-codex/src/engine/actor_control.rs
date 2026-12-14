@@ -4,7 +4,8 @@ use super::*;
 
 impl Actor {
     pub(super) fn persistence_goal_busy(&self) -> bool {
-        self.goal_active
+        *self.goal_knowledge.borrow() != GoalKnowledge::Verified
+            || self.goal_active
             || self.goal_activating
             || self.goal_pausing > 0
             || self.held_goal.is_some()

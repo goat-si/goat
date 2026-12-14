@@ -17,7 +17,14 @@ impl Actor {
                     return;
                 }
                 self.goal_active = status == "active";
-                if let Some(goal) = provider_goal(goal) {
+                let parsed = provider_goal(goal);
+                self.goal_knowledge
+                    .send_replace(if matches!(parsed, Some(Some(_))) {
+                        GoalKnowledge::Verified
+                    } else {
+                        GoalKnowledge::Unknown
+                    });
+                if let Some(goal) = parsed {
                     self.observe_goal(goal);
                 }
                 // A goal that is no longer active ends a run held for its next turn (v1
@@ -30,6 +37,7 @@ impl Actor {
             Notification::GoalCleared { thread_id } if *thread_id == self.codex_thread => {
                 self.goal_revision = self.goal_revision.wrapping_add(1);
                 self.goal_active = false;
+                self.goal_knowledge.send_replace(GoalKnowledge::Verified);
                 self.observe_goal(None);
                 if !self.goal_activating {
                     self.release_hold();

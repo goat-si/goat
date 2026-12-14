@@ -79,11 +79,22 @@ impl Actor {
                     }
                 }
                 if revision != self.goal_revision {
+                    // A newer observation wins. A command alone does not prove inactivity.
+                    self.goal_knowledge.send_if_modified(|state| {
+                        if *state != GoalKnowledge::Pending {
+                            return false;
+                        }
+                        *state = GoalKnowledge::Unknown;
+                        true
+                    });
                     return;
                 }
                 if let Ok(value) = result
-                    && let Some(goal) = value.get("goal").and_then(provider_goal)
+                    && let Some(raw) = value.get("goal")
+                    && let Some(goal) = provider_goal(raw)
+                    && (raw.is_null() || goal.is_some())
                 {
+                    self.goal_knowledge.send_replace(GoalKnowledge::Verified);
                     self.goal_active = goal.as_ref().is_some_and(|goal| {
                         goal.status == goat2_contracts::ProviderGoalStatus::Active
                     });
@@ -91,6 +102,8 @@ impl Actor {
                     if !self.goal_active && !self.goal_activating {
                         self.release_hold();
                     }
+                } else {
+                    self.goal_knowledge.send_replace(GoalKnowledge::Unknown);
                 }
             }
             Internal::GoalActivated { generation, result } => {
@@ -347,6 +360,7 @@ impl Actor {
                         }
                     };
                     self.goal_active = false;
+                    self.goal_knowledge.send_replace(GoalKnowledge::Verified);
                     match command {
                         GoalControl::Clear => self.publish_goal(None),
                         GoalControl::Pause => {
@@ -525,6 +539,7 @@ impl Actor {
                                 == Some("paused") =>
                         {
                             self.goal_active = false;
+                            self.goal_knowledge.send_replace(GoalKnowledge::Verified);
                             let goal = value.get("goal").and_then(provider_goal).flatten();
                             self.held_goal = None;
                             self.publish_goal(goal.clone());
@@ -550,6 +565,7 @@ impl Actor {
                         Ok(value) => {
                             if let Some(cleared) = value.get("cleared").and_then(Value::as_bool) {
                                 self.goal_active = false;
+                                self.goal_knowledge.send_replace(GoalKnowledge::Verified);
                                 self.held_goal = None;
                                 self.publish_goal(None);
                                 self.release_hold();

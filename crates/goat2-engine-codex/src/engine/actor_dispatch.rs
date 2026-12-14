@@ -2,6 +2,14 @@
 
 use super::*;
 
+impl Dispatch {
+    fn is_persistence_resume(&self) -> bool {
+        self.inputs
+            .iter()
+            .any(|input| goat2_engine_api::persistence_resume_id(&input.input_id).is_some())
+    }
+}
+
 impl Actor {
     pub(super) async fn start_turn(
         &mut self,
@@ -531,6 +539,9 @@ impl Actor {
         let conn = self.conn.clone();
         let internal = self.internal.clone();
         let cwd = self.cwd.clone();
+        let mut goal_ready = dispatch
+            .is_persistence_resume()
+            .then(|| self.goal_knowledge.subscribe());
         let selection = &dispatch.settings.model_selection;
         let check = (selection.persistence_mode() == Some(true)).then(|| {
             (
@@ -565,6 +576,15 @@ impl Actor {
                 }
                 None => true,
             };
+            if supported
+                && let Some(ready) = &mut goal_ready
+                && ready
+                    .wait_for(|state| *state != GoalKnowledge::Pending)
+                    .await
+                    .is_err()
+            {
+                return; // The session ended.
+            }
             let _ = internal.send(Internal::ConfigRead {
                 attempt,
                 supported,
@@ -610,14 +630,13 @@ impl Actor {
         }
         // The native goal may have changed while the host was admitting the
         // continuation or while this connection was reading its catalog.
-        if dispatch
-            .inputs
-            .iter()
-            .any(|input| goat2_engine_api::persistence_resume_id(&input.input_id).is_some())
+        if dispatch.is_persistence_resume()
             && (dispatch.settings.model_selection.persistence_mode() != Some(true) || goal_busy)
         {
             self.finish_dispatch(TurnStartResult::Declined {
-                reason: "Cannot resume while a goal is active or persistence mode is off.".into(),
+                reason:
+                    "Cannot resume until persistence mode is on and the goal is confirmed inactive."
+                        .into(),
             });
             return;
         }
