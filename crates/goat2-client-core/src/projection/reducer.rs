@@ -228,13 +228,12 @@ impl FeedReducer {
     /// header validity -> `from_revision` match (`RevisionGap`) -> `revision > from_revision` ->
     /// sequential op evaluation `0..ops.len()`.
     pub fn apply_batch_input(&mut self, batch: RowBatchInput) -> FeedApplyOutcome {
-        let refuse = |rev: u64, reason: RowBatchRejection, op_index: i32| {
-            FeedApplyOutcome::Rejected {
+        let refuse =
+            |rev: u64, reason: RowBatchRejection, op_index: i32| FeedApplyOutcome::Rejected {
                 revision: rev,
                 reason,
                 op_index,
-            }
-        };
+            };
         if !batch.header_valid
             || batch.from_revision > MAX_SAFE_INTEGER
             || batch.revision > MAX_SAFE_INTEGER
@@ -383,7 +382,9 @@ impl<'a> BatchWork<'a> {
                 staged_appends,
             } => {
                 let &idx = base_positions.get(id)?;
-                let held = overrides.entry(idx).or_insert_with(|| base_rows[idx].clone());
+                let held = overrides
+                    .entry(idx)
+                    .or_insert_with(|| base_rows[idx].clone());
                 if let Some(staged) = staged_appends.remove(&(idx, TextLaneName::Text)) {
                     apply_staged_to_row(held, TextLaneName::Text, staged);
                 }
@@ -910,7 +911,8 @@ impl OwnedBatchCommit {
             .is_some_and(|&pos| pos > 0);
 
         if self.reset {
-            let commands = compute_reset_commands(&old_rows, &reducer.rows, &reducer.positions, prepended);
+            let commands =
+                compute_reset_commands(&old_rows, &reducer.rows, &reducer.positions, prepended);
             let reset_rows = reducer.rows.iter().map(|h| h.row.clone()).collect();
             return FeedAppliedBatch {
                 from_revision,

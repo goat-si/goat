@@ -383,9 +383,7 @@ fn the_public_surface_is_owned_and_thread_safe() {
 
 #[test]
 fn reducer_catchup_and_streaming_appends_are_incremental_and_linear() {
-    use goat2_client_core::projection::{
-        FeedApplyOutcome, FeedReducer, TextLaneDelta,
-    };
+    use goat2_client_core::projection::{FeedApplyOutcome, FeedReducer, TextLaneDelta};
 
     let mut reducer = FeedReducer::new();
     let initial_rows: Vec<FeedRow> = (0..3_000)
@@ -502,7 +500,10 @@ fn overlapping_reset_lis_commands_reconstruct_exact_order_and_kinds() {
             ],
         }],
     };
-    assert!(matches!(reducer.apply_batch(b1), FeedApplyOutcome::Applied { .. }));
+    assert!(matches!(
+        reducer.apply_batch(b1),
+        FeedApplyOutcome::Applied { .. }
+    ));
 
     // Reorder: keep b, d in ascending LIS order; move a after d; change c's kind; drop e; add x at front.
     let b2 = RowBatch {
@@ -538,7 +539,10 @@ fn overlapping_reset_lis_commands_reconstruct_exact_order_and_kinds() {
     }
     // Only LIS survivors ("b", "d") remain untouched across the remove/insert step.
     assert_eq!(
-        view_rows.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        view_rows
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
         vec!["b", "d"]
     );
     for item in &cmds.reset_inserted_positions_asc {
@@ -671,7 +675,9 @@ fn utf16_text_checked_end_handles_u64_max_without_wrapping() {
 
 #[test]
 fn large_prefix_streaming_appends_avoid_quadratic_copy_and_rollback_atomically() {
-    use goat2_client_core::projection::{FeedApplyOutcome, FeedReducer, RowBatchRejection, TextLaneDelta};
+    use goat2_client_core::projection::{
+        FeedApplyOutcome, FeedReducer, RowBatchRejection, TextLaneDelta,
+    };
 
     let mut reducer = FeedReducer::new();
     let prefix = "a".repeat(1024 * 1024); // 1 MiB held prefix
@@ -693,7 +699,10 @@ fn large_prefix_streaming_appends_avoid_quadratic_copy_and_rollback_atomically()
             }],
         }],
     };
-    assert!(matches!(reducer.apply_batch(init), FeedApplyOutcome::Applied { .. }));
+    assert!(matches!(
+        reducer.apply_batch(init),
+        FeedApplyOutcome::Applied { .. }
+    ));
 
     // 1. Atomic rollback: append on 1 MiB row followed by unknown_id leaves row completely untouched.
     let bad = RowBatch {
@@ -721,7 +730,17 @@ fn large_prefix_streaming_appends_avoid_quadratic_copy_and_rollback_atomically()
             revision: 1,
         }
     );
-    assert_eq!(reducer.row_by_id("big").unwrap().text.as_ref().unwrap().value.len(), 1024 * 1024);
+    assert_eq!(
+        reducer
+            .row_by_id("big")
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .value
+            .len(),
+        1024 * 1024
+    );
 
     // 2. 100 single-char appends on the 1 MiB row stay fast and emit exact incremental TextLaneDelta::Append.
     let start = std::time::Instant::now();
@@ -760,7 +779,14 @@ fn large_prefix_streaming_appends_avoid_quadratic_copy_and_rollback_atomically()
         elapsed.as_millis()
     );
     assert_eq!(
-        reducer.row_by_id("big").unwrap().text.as_ref().unwrap().value.len(),
+        reducer
+            .row_by_id("big")
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .value
+            .len(),
         (1024 * 1024) + 100
     );
 }

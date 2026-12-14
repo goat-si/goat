@@ -83,7 +83,11 @@ fn ffi_apply_batch_json_matches_shared_fixture() {
                 let FfiFeedApplyOutcome::Applied { batch } = outcome else {
                     panic!("{name} step {idx}: expected applied, got {outcome:?}");
                 };
-                assert_eq!(batch.revision, expect["revision"].as_u64().unwrap(), "{name} step {idx}");
+                assert_eq!(
+                    batch.revision,
+                    expect["revision"].as_u64().unwrap(),
+                    "{name} step {idx}"
+                );
                 assert_eq!(handle.revision().unwrap(), batch.revision);
                 let rows: Vec<Value> = handle
                     .rows()
@@ -317,8 +321,9 @@ fn projector_handle_streams_drains_recovers_and_is_thread_safe() {
     assert_eq!(projector.issued_revision().unwrap(), 0);
 
     // Atomic drain_into_store commits the initial seeded assistant row.
-    let FfiDrainOutcome::Applied { batch } =
-        projector.drain_into_store(Arc::clone(&store), 65_536).unwrap()
+    let FfiDrainOutcome::Applied { batch } = projector
+        .drain_into_store(Arc::clone(&store), 65_536)
+        .unwrap()
     else {
         panic!("expected Applied");
     };
@@ -346,8 +351,9 @@ fn projector_handle_streams_drains_recovers_and_is_thread_safe() {
     let changes = engine.drain_changes(65_536).unwrap();
     projector.apply_change_batch(changes).unwrap();
 
-    let FfiDrainOutcome::Applied { batch } =
-        projector.drain_into_store(Arc::clone(&store), 65_536).unwrap()
+    let FfiDrainOutcome::Applied { batch } = projector
+        .drain_into_store(Arc::clone(&store), 65_536)
+        .unwrap()
     else {
         panic!("expected streaming Applied");
     };
@@ -362,7 +368,10 @@ fn projector_handle_streams_drains_recovers_and_is_thread_safe() {
             base: 0,
         }]
     );
-    assert_eq!(store.row_at(0).unwrap().unwrap().text.unwrap().value, "hello world");
+    assert_eq!(
+        store.row_at(0).unwrap().unwrap().text.unwrap().value,
+        "hello world"
+    );
 
     // Simulate store reset/divergence: next drain_into_store gets RejectedAndReset and automatically
     // queues a recovery ResetWindow from the store's revision (0), which the next drain commits!
@@ -398,14 +407,18 @@ fn projector_handle_streams_drains_recovers_and_is_thread_safe() {
             revision: 0,
         }
     ));
-    let FfiDrainOutcome::Applied { batch } =
-        projector.drain_into_store(Arc::clone(&store), 65_536).unwrap()
+    let FfiDrainOutcome::Applied { batch } = projector
+        .drain_into_store(Arc::clone(&store), 65_536)
+        .unwrap()
     else {
         panic!("recovery drain must succeed");
     };
     assert!(batch.diff.reset);
     assert_eq!(store.row_count().unwrap(), 1);
-    assert_eq!(store.row_at(0).unwrap().unwrap().text.unwrap().value, "recovered");
+    assert_eq!(
+        store.row_at(0).unwrap().unwrap().text.unwrap().value,
+        "recovered"
+    );
 
     // Takeover via for_view respects issued_floor so old revisions cannot apply.
     let issued = projector.issued_revision().unwrap();
@@ -477,7 +490,9 @@ fn projector_rejects_unsafe_live_offsets_and_enforces_prelock_bounds() {
     ));
     // Subsequent valid drain_into_store must never get stuck in RejectedAndReset(invalid).
     assert_eq!(
-        projector.drain_into_store(Arc::clone(&store), 65_536).unwrap(),
+        projector
+            .drain_into_store(Arc::clone(&store), 65_536)
+            .unwrap(),
         FfiDrainOutcome::Empty
     );
 

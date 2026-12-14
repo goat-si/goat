@@ -321,8 +321,9 @@ fn decode_op(op: &Value) -> RowOpInput {
                 text: o.get("text")?.as_str()?.to_owned(),
             })
         })(),
-        Some("updateItem") => decode_row(o.get("row").unwrap_or(&Value::Null))
-            .map(|row| RowOp::UpdateItem { row }),
+        Some("updateItem") => {
+            decode_row(o.get("row").unwrap_or(&Value::Null)).map(|row| RowOp::UpdateItem { row })
+        }
         Some("remove") => o
             .get("ids")
             .and_then(parse_strings)

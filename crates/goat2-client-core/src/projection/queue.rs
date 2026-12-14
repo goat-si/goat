@@ -63,7 +63,9 @@ pub fn row_payload_metrics(row: &FeedRow) -> (usize, usize) {
             actions,
             ..
         } => {
-            bytes = bytes.saturating_add(opt(timestamp)).saturating_add(opt(meta));
+            bytes = bytes
+                .saturating_add(opt(timestamp))
+                .saturating_add(opt(meta));
             if let Some(items) = actions {
                 nested = items.len();
                 for a in items {
@@ -95,10 +97,14 @@ pub fn row_payload_metrics(row: &FeedRow) -> (usize, usize) {
             bytes = bytes.saturating_add(opt(label));
         }
         RowBody::Tool { title, summary, .. } => {
-            bytes = bytes.saturating_add(title.len()).saturating_add(opt(summary));
+            bytes = bytes
+                .saturating_add(title.len())
+                .saturating_add(opt(summary));
         }
         RowBody::Diff { path, turn_id, .. } => {
-            bytes = bytes.saturating_add(path.len()).saturating_add(opt(turn_id));
+            bytes = bytes
+                .saturating_add(path.len())
+                .saturating_add(opt(turn_id));
         }
         RowBody::Plan { title, items } => {
             nested = items.len();
@@ -500,7 +506,8 @@ impl OpQueue {
                         RowOp::UpdateItem { row } => {
                             check_row(row, &mut total_rows, &mut total_bytes)?;
                         }
-                        RowOp::AppendText { id, text, .. } | RowOp::ReplaceText { id, text, .. } => {
+                        RowOp::AppendText { id, text, .. }
+                        | RowOp::ReplaceText { id, text, .. } => {
                             total_bytes = total_bytes
                                 .saturating_add(id.len())
                                 .saturating_add(text.len());

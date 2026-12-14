@@ -21,9 +21,8 @@ use goat2_client_core::projection::{
     FeedReducer, FeedRow, FeedRowKind, FeedViewCommands, FollowTitle, LiveBinding,
     MAX_SAFE_INTEGER, MediaItem, MediaItemKind, MessageAction, OpCounts, PlanItem, PlanItemState,
     ProjectionError, ProjectorOptions, ProjectorStats, RowBatch, RowBatchDiff, RowBatchInput,
-    RowBatchRejection, RowBody, RowOp, RowOpInput, RowPosition, RowProjector, StatusTone,
-    TextLane, TextLaneDelta, TextLaneName, TextLaneUpdate, WorkStatus, is_http_url,
-    row_payload_metrics,
+    RowBatchRejection, RowBody, RowOp, RowOpInput, RowPosition, RowProjector, StatusTone, TextLane,
+    TextLaneDelta, TextLaneName, TextLaneUpdate, WorkStatus, is_http_url, row_payload_metrics,
 };
 use goat2_client_core::{Change, ChangeBatch, IndexNotifications, StreamScope};
 use serde_json::{Map, Value};
@@ -2078,10 +2077,7 @@ fn json_decode_batch_input(raw_json: &str) -> Result<RowBatchInput, ClientCoreEr
     let from = obj.get("fromRevision").and_then(json_safe_count);
     let rev = obj.get("revision").and_then(json_safe_count);
     let ops_arr = obj.get("ops").and_then(Value::as_array);
-    let has_more = obj
-        .get("hasMore")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let has_more = obj.get("hasMore").and_then(Value::as_bool).unwrap_or(false);
     let (Some(from_revision), Some(revision), Some(ops_arr)) = (from, rev, ops_arr) else {
         return Ok(RowBatchInput {
             header_valid: false,
@@ -2124,9 +2120,7 @@ impl std::fmt::Debug for FeedReducerHandle {
 }
 
 impl FeedReducerHandle {
-    fn lock_reducer(
-        &self,
-    ) -> Result<std::sync::MutexGuard<'_, FeedReducer>, ClientCoreError> {
+    fn lock_reducer(&self) -> Result<std::sync::MutexGuard<'_, FeedReducer>, ClientCoreError> {
         self.inner.lock().map_err(|_| ClientCoreError::Poisoned)
     }
 }
@@ -2223,14 +2217,15 @@ impl std::fmt::Debug for RowProjectorHandle {
 }
 
 impl RowProjectorHandle {
-    fn lock_projector(
-        &self,
-    ) -> Result<std::sync::MutexGuard<'_, RowProjector>, RowProjectorError> {
+    fn lock_projector(&self) -> Result<std::sync::MutexGuard<'_, RowProjector>, RowProjectorError> {
         self.inner.lock().map_err(|_| RowProjectorError::Poisoned)
     }
 }
 
-fn check_scope_bytes(scope: &StreamScope, total_bytes: &mut usize) -> Result<(), RowProjectorError> {
+fn check_scope_bytes(
+    scope: &StreamScope,
+    total_bytes: &mut usize,
+) -> Result<(), RowProjectorError> {
     let added = match scope {
         StreamScope::Thread { key } => key
             .environment_id
@@ -2528,7 +2523,10 @@ mod tests {
             panic!("intentional poison");
         })
         .join();
-        assert_eq!(projector.issued_revision(), Err(RowProjectorError::Poisoned));
+        assert_eq!(
+            projector.issued_revision(),
+            Err(RowProjectorError::Poisoned)
+        );
         assert_eq!(
             projector.drain_into_store(FeedReducerHandle::new(), 1024),
             Err(RowProjectorError::Poisoned)
@@ -2589,8 +2587,14 @@ mod tests {
             }));
         }
         let total_applied: usize = threads.into_iter().map(|t| t.join().unwrap()).sum();
-        assert!(total_applied > 1, "small budget should split into multiple batches");
+        assert!(
+            total_applied > 1,
+            "small budget should split into multiple batches"
+        );
         assert_eq!(store.row_count().unwrap(), 120);
-        assert_eq!(store.revision().unwrap(), projector.issued_revision().unwrap());
+        assert_eq!(
+            store.revision().unwrap(),
+            projector.issued_revision().unwrap()
+        );
     }
 }
