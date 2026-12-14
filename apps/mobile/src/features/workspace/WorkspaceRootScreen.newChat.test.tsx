@@ -47,7 +47,7 @@ vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
 }));
 vi.mock("../../native/v5-workspace-context", async () => {
   const React = await import("react");
-  return { NativeWorkspaceTabActivityContext: React.createContext(null), NativePrimaryColumnContext: React.createContext(null) };
+  return { NativePrimaryColumnContext: React.createContext(null) };
 });
 vi.mock("../../native/native-layout-metrics", () => ({
   useDeviceType: () => "phone",

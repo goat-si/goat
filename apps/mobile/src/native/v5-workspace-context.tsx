@@ -25,6 +25,8 @@ export function slotScreenOptions<Options extends object>(
 /** Retained tabs must not update another tab's navigation options. */
 export const NativeWorkspaceTabActivityContext = createContext<{
   readonly active: boolean;
+  /** The outgoing split controller remains visible until the target is ready. */
+  readonly presented?: boolean;
   readonly prewarming?: boolean;
   readonly isActive: () => boolean;
 } | null>(null);

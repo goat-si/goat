@@ -1,4 +1,3 @@
-import { TransitionRows } from "../../components/ui/TransitionRows";
 import { WorkspaceTabBody } from "./WorkspaceTabBody";
 import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { useEnabledNavigationTabs } from "./navigation-tabs";
@@ -9,7 +8,7 @@ import { WorkspaceSectionToolbar } from "./WorkspaceSectionToolbar";
 import { requireOptionalNativeModule } from "expo";
 import * as Linking from "expo-linking";
 import { useNavigation } from "@react-navigation/native";
-import { Activity, use, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { use, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Platform, View, useWindowDimensions } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -17,7 +16,7 @@ import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area
 import { CompactBrandTitle } from "../../components/CompactBrandTitle";
 import { AndroidScreenHeader } from "../../components/ui/AndroidScreenHeader";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
-import { NativePrimaryColumnContext, NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
+import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 import { isDuoDevice } from "../../lib/device-type";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { useWorkspaceSurface } from "./useWorkspaceSurface";
@@ -104,20 +103,10 @@ function WorkspaceRootContent(props: { readonly linkedTab?: WorkspaceTab }) {
   // iPad keeps WorkspaceSidebarTabs in WorkspaceNativeTabs, and Duo keeps its dedicated bottom bar.
   const usesMuseDock =
     !layout.usesSplitView && !isDuoDevice(deviceType) && deviceType !== "pad";
-  if (!usesMuseDock) return <WorkspaceRootKeyboardAwareBody linkedTab={props.linkedTab} />;
-  const activity = use(NativeWorkspaceTabActivityContext);
-  const active = activity?.active ?? true;
-  // Keep a real root mounted in every UIKit stack. Only the RN content below
-  // this view disconnects, including the dock, deep links and connection publisher.
-  return (
-    <View collapsable={false} className="flex-1 bg-screen">
-      {!active ? <TransitionRows /> : null}
-      {activity?.prewarming ? null : (
-        <Activity mode={active ? "visible" : "hidden"}>
-          <WorkspaceRootBody linkedTab={props.linkedTab} usesMuseDock keyboardHeight={0} />
-        </Activity>
-      )}
-    </View>
+  return usesMuseDock ? (
+    <WorkspaceRootBody linkedTab={props.linkedTab} usesMuseDock keyboardHeight={0} />
+  ) : (
+    <WorkspaceRootKeyboardAwareBody linkedTab={props.linkedTab} />
   );
 }
 

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useEffect, useState, type ReactNode } from "react";
+import { act, createContext, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -24,6 +24,8 @@ vi.mock("react-native-safe-area-context", async () => {
   const React = await import("react");
   const insets = { top: 47, bottom: 34, left: 0, right: 0 };
   return {
+    SafeAreaProvider: ({ children }: { children: ReactNode }) => children,
+    SafeAreaView: ({ children }: { children: ReactNode }) => children,
     SafeAreaInsetsContext: React.createContext(insets),
     useSafeAreaInsets: () => insets,
   };
@@ -48,6 +50,7 @@ vi.mock("../../native/v5-workspace-context", async () => {
   return { NativeWorkspaceTabActivityContext: React.createContext(null), NativePrimaryColumnContext: React.createContext(null) };
 });
 vi.mock("../../native/native-layout-metrics", () => ({
+  NativeColumnLayoutMetricsContext: createContext(null),
   useDeviceType: () => "phone",
   useDuoBottomBarInset: () => undefined,
   useNativeColumnLayoutMetrics: () => null,
@@ -118,6 +121,10 @@ vi.mock("../keyboard/hardwareKeyboardCommands", () => ({
 }));
 vi.mock("../settings/settings-navigation", () => ({ openSettings: vi.fn() }));
 
+vi.mock("@react-navigation/elements", () => ({ HeaderHeightContext: createContext(undefined) }));
+vi.mock("../../native/NativeLayoutObserver", () => ({ NativeLayoutObserver: () => null }));
+
+import { NativeColumnContent } from "../../native/NativeColumnContent.ios";
 import { WorkspaceRootScreen } from "./WorkspaceRootScreen";
 
 describe("WorkspaceRootScreen iPhone keyboard isolation", () => {
@@ -157,7 +164,7 @@ it("prewarms a passive iPhone root, commits header and dock before Home, and rec
   const root = createRoot(host);
   const render = (active: boolean, prewarming = false) => act(() => root.render(
     <NativeWorkspaceTabActivityContext value={{ active, prewarming, isActive: () => active }}>
-      <WorkspaceRootScreen />
+      <NativeColumnContent><WorkspaceRootScreen /></NativeColumnContent>
     </NativeWorkspaceTabActivityContext>,
   ));
   try {
@@ -188,4 +195,36 @@ it("prewarms a passive iPhone root, commits header and dock before Home, and rec
     vi.unstubAllGlobals();
   }
   expect(body.live).toBe(0);
+});
+
+it("disconnects a retained detail without mounting its queries during native prewarm", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  let listeners = 0;
+  function Detail() {
+    useEffect(() => {
+      listeners++;
+      return () => { listeners--; };
+    }, []);
+    return <div>Detail</div>;
+  }
+  const render = (active: boolean, prewarming = false) => act(() => root.render(
+    <NativeWorkspaceTabActivityContext value={{ active, prewarming, isActive: () => active }}>
+      <NativeColumnContent><Detail /></NativeColumnContent>
+    </NativeWorkspaceTabActivityContext>,
+  ));
+  try {
+    render(false, true);
+    expect(listeners).toBe(0);
+    render(true);
+    expect(listeners).toBe(1);
+    render(false);
+    expect(listeners).toBe(0);
+    render(true);
+    expect(listeners).toBe(1);
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+  expect(listeners).toBe(0);
 });

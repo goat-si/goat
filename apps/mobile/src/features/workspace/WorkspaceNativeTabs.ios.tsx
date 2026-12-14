@@ -57,6 +57,7 @@ const TabRenderSlot = memo(function TabRenderSlot(props: {
 function RetainedWorkspaceTab(props: {
   readonly destination: TabDestination;
   readonly active: boolean;
+  readonly presented: boolean;
   readonly immediate: boolean;
   readonly prewarm: boolean;
   readonly ready: boolean;
@@ -93,7 +94,7 @@ function RetainedWorkspaceTab(props: {
       setRetained((current) => {
         if (
           current !== null &&
-          (!current.prewarming || (current.source === workspace && current.children === children))
+          (immediate || !current.prewarming || (current.source === workspace && current.children === children))
         ) {
           return current;
         }
@@ -112,7 +113,7 @@ function RetainedWorkspaceTab(props: {
         };
       });
     }
-  }, [active, prewarm, workspace, children, destination]);
+  }, [active, prewarm, workspace, children, destination, immediate]);
   const content = active
     ? { source: workspace, workspace, children, prewarming: false }
     : retained;
@@ -125,10 +126,11 @@ function RetainedWorkspaceTab(props: {
   const activity = useMemo(
     () => ({
       active,
+      presented: props.presented,
       prewarming: content?.prewarming === true,
       isActive,
     }),
-    [active, content?.prewarming, isActive],
+    [active, props.presented, content?.prewarming, isActive],
   );
   const [optionsByRoute, setOptionsByRoute] = useState<ReadonlyMap<string, object>>(new Map());
   // Stable, so writers and the cleanups that depend on them don't re-run on every write.
@@ -316,6 +318,7 @@ export function WorkspaceNativeTabs(props: {
                 destination={destination}
                 identity={identity}
                 active={slot === selectedScreenKey}
+                presented={slot === visibleScreenKey}
                 immediate={compactTabs}
                 prewarm={compactTabs
                   ? !settings && warmed.includes(identity)
