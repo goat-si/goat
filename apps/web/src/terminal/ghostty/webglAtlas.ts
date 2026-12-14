@@ -31,7 +31,8 @@ function flags(c: GhosttyCell): number {
 export function hashRow(row: GhosttyRow): number {
   let h = 0x811c9dc5;
   for (let x = 0; x < row.cells.length; x++) {
-    const c = row.cells[x]!;
+    const c = row.cells[x];
+    if (!c) continue;
     h = Math.imul(h ^ rgb(c.foreground), 16777619);
     h = Math.imul(h ^ rgb(c.background), 16777619);
     h = Math.imul(h ^ flags(c), 16777619);
@@ -47,8 +48,9 @@ export function sameRow(a: GhosttyRow | undefined, b: GhosttyRow): boolean {
   if (a === b) return true;
   if (!a || a.cells.length !== b.cells.length) return false;
   for (let i = 0; i < a.cells.length; i++) {
-    const l = a.cells[i]!;
-    const r = b.cells[i]!;
+    const l = a.cells[i];
+    const r = b.cells[i];
+    if (!l || !r) return false;
     if (
       l.text !== r.text ||
       flags(l) !== flags(r) ||
@@ -68,7 +70,7 @@ type Emit = (slot: Slot, x: number, y: number) => void;
 export class GlyphAtlas {
   private readonly slots = new Map<string, Map<number, Slot>>();
   private readonly strengthenStems = /Mac/.test(navigator.platform);
-  private readonly raster = document.createElement("canvas").getContext("2d")!;
+  private readonly raster: CanvasRenderingContext2D;
   private readonly gl: WebGL2RenderingContext;
   private readonly flush: () => void;
   private x = 0;
@@ -76,6 +78,9 @@ export class GlyphAtlas {
   private shelf = 0;
 
   constructor(gl: WebGL2RenderingContext, flush: () => void) {
+    const raster = document.createElement("canvas").getContext("2d");
+    if (!raster) throw new Error("Cannot rasterize terminal glyphs");
+    this.raster = raster;
     this.gl = gl;
     this.flush = flush;
   }
@@ -132,7 +137,8 @@ export class GlyphAtlas {
 
   row(paint: Paint, index: number, top: number, height: number, ratio: number, emit: Emit): void {
     const { snapshot, metrics, fontSize, fontFamily, hoveredLinkRange: link } = paint;
-    const row = snapshot.rowData[index]!;
+    const row = snapshot.rowData[index];
+    if (!row) return;
     // Background seams, decorations, italic overhangs, Powerline caps and
     // complex shaping must survive fractional edges. Rasterize these as a
     // single shaped run with the reference painter, then tile it into the atlas.
@@ -151,12 +157,12 @@ export class GlyphAtlas {
             row.cells[i + 1]?.wide !== GHOSTTY_CELL_WIDE.spacerTail),
       )
     ) {
-      this.shapedRow(paint, index, top, height, ratio, emit);
+      this.shapedRow(paint, row, index, top, height, ratio, emit);
       return;
     }
     for (let i = 0; i < row.cells.length; i++) {
-      const cell = row.cells[i]!;
-      if (cell.invisible || !cell.text || cell.text === " ") continue;
+      const cell = row.cells[i];
+      if (!cell || cell.invisible || !cell.text || cell.text === " ") continue;
       const x = (paint.padding + i * metrics.width) * ratio;
       const left = Math.floor(x);
       // Preserve subpixel bearings without making every column a new glyph.
@@ -195,6 +201,7 @@ export class GlyphAtlas {
 
   private shapedRow(
     paint: Paint,
+    row: GhosttyRow,
     index: number,
     top: number,
     height: number,
@@ -213,7 +220,7 @@ export class GlyphAtlas {
       // Preserve the original rounding phase. Underlines use the nominal
       // CSS height while the background spans the snapped device pixels.
       originY: (paint.originY ?? paint.padding) + index * paint.metrics.height - top / ratio,
-      snapshot: { ...snapshot, rows: 1, cursorVisible: false, rowData: [snapshot.rowData[index]!] },
+      snapshot: { ...snapshot, rows: 1, cursorVisible: false, rowData: [row] },
       hoveredLinkRange: link
         ? {
             start: { x: link.start.x, y: link.start.y - index },

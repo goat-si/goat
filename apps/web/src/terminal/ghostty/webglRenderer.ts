@@ -71,7 +71,9 @@ class WebGLRenderer {
       throw new Error("Terminal shader link failed");
     gl.useProgram(program);
     gl.deleteProgram(program);
-    this.viewport = gl.getUniformLocation(program, "viewport")!;
+    const viewport = gl.getUniformLocation(program, "viewport");
+    if (!viewport) throw new Error("Terminal viewport unavailable");
+    this.viewport = viewport;
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
     gl.bufferData(gl.ARRAY_BUFFER, this.instances.byteLength, gl.DYNAMIC_DRAW);
     for (let i = 0; i < 2; i++) {
@@ -131,7 +133,7 @@ class WebGLRenderer {
       previous.snapshot.cols !== snapshot.cols ||
       previous.selectionBackground !== paint.selectionBackground ||
       !ghosttyColorsEqual(previous.snapshot.background, snapshot.background);
-    if (resized) {
+    if (resized || !previous) {
       canvas.width = width;
       canvas.height = height;
       canvas.style.width = context.canvas.style.width;
@@ -155,7 +157,8 @@ class WebGLRenderer {
     const origin = paint.originY ?? paint.padding;
     for (let y = 0; y < snapshot.rows; y++) {
       if (!reset && !paint.forceFull && !hoverChanged && !snapshot.dirtyRows.has(y)) continue;
-      const row = snapshot.rowData[y]!;
+      const row = snapshot.rowData[y];
+      if (!row) continue;
       const hash = hashRow(row);
       if (!reset && !hoverChanged && this.hashes[y] === hash && sameRow(this.rows[y], row))
         continue;
@@ -194,7 +197,7 @@ export class TerminalRenderer {
     this.visible = visible;
   }
 
-  private init(): void {
+  private init(target: HTMLCanvasElement): void {
     this.attempted = true;
     if (typeof WebGL2RenderingContext === "undefined") return;
     const gpu = document.createElement("canvas");
@@ -219,13 +222,13 @@ export class TerminalRenderer {
     gpu.setAttribute("aria-hidden", "true");
     gpu.addEventListener("webglcontextlost", this.lost);
     gpu.addEventListener("webglcontextrestored", this.restored);
-    this.mount.insertBefore(gpu, this.last!.context.canvas);
+    this.mount.insertBefore(gpu, target);
   }
 
   draw(paint: Paint): void {
     this.last = paint;
     try {
-      if (!this.attempted) this.init();
+      if (!this.attempted) this.init(paint.context.canvas);
       if (this.renderer && this.gpu && !this.gl?.isContextLost()) {
         this.renderer.draw(this.gpu, paint);
         this.gpu.hidden = false;

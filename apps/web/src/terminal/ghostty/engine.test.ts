@@ -138,8 +138,16 @@ it("does not re-map another layout, AltGr, Meta or composing key events", async 
     { isComposing: true },
     { ctrlKey: false },
   ]) {
-    const event = { code: "KeyC", key: "ㅊ", ctrlKey: true, ...overrides };
-    expect(hangulControl(event as KeyboardEvent)).toBeNull();
+    const event = {
+      code: "KeyC",
+      key: "ㅊ",
+      ctrlKey: true,
+      altKey: false,
+      metaKey: false,
+      isComposing: false,
+      ...overrides,
+    };
+    expect(hangulControl(event)).toBeNull();
   }
 });
 

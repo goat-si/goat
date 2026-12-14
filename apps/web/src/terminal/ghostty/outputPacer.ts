@@ -88,16 +88,17 @@ export class OutputPacer {
 
   private drain(): void {
     const start = this.head;
-    let batch = "";
+    const parts: string[] = [];
     while (this.pending && this.remaining > 0) {
-      const text = this.queue[this.head]!;
+      const text = this.queue[this.head];
+      if (text === undefined) throw new Error("Missing terminal output chunk");
       const part = text.slice(this.offset, this.offset + this.remaining);
       const { read, written } = encoder.encodeInto(part, scratch.subarray(0, this.remaining));
       if (!read) {
         this.remaining = 0;
         break;
       }
-      batch += part.slice(0, read);
+      parts.push(part.slice(0, read));
       this.remaining -= written;
       this.pendingUnits -= read;
       this.returningUnits = Math.max(0, this.returningUnits - read);
@@ -113,6 +114,6 @@ export class OutputPacer {
       this.queue = this.queue.slice(this.head);
       this.head = 0;
     }
-    if (batch) this.apply(batch);
+    if (parts.length) this.apply(parts.join(""));
   }
 }

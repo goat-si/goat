@@ -68,7 +68,8 @@ export class CursorOverlay {
     canvas.height = height;
     canvas.style.width = width / dpr + "px";
     canvas.style.height = height / dpr + "px";
-    const context = canvas.getContext("2d")!;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Terminal cursor canvas unavailable");
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
     // The reference renderer paints the cursor after the row. Suppress the
     // normal glyph, selection and decorations underneath the transparent caret.

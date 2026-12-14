@@ -68,6 +68,15 @@ function render(active: boolean) {
 
 const subscribes = () => fake.received.filter((frame) => frame.type === "subscribe_terminal").length;
 const canvases = () => box.querySelectorAll("canvas").length;
+// One mounted surface owns one persistent input target, a cursor bitmap and,
+// when admitted by the driver, one retained WebGL backing. Count all during teardown.
+function expectSurfaceLayers(surface: GhosttyTerminalSurface | undefined) {
+  expect(surfaces.filter((s) => box.contains(s.canvas))).toEqual([surface]);
+  expect(box.querySelectorAll("canvas.goat-ghostty-cursor")).toHaveLength(1);
+  const gpu = box.querySelectorAll("canvas.goat-ghostty-gpu");
+  expect(gpu.length).toBeLessThanOrEqual(1);
+  expect(canvases()).toBe(2 + gpu.length);
+}
 const frames = async (count: number) => {
   for (let i = 0; i < count; i += 1) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 };
@@ -115,7 +124,7 @@ it("suspends a terminal hidden for a minute and restores it from the retained bu
   const hiddenAt = Date.now();
   // Hidden for less than a minute: the pass keeps the surface.
   await reclaimPass(hiddenAt + 30_000);
-  expect(canvases()).toBe(1);
+  expectSurfaceLayers(surfaces[0]);
 
   // A minute later the pass suspends it: the canvas and WASM terminal go, the watch stays.
   await reclaimPass(hiddenAt + 61_000);
@@ -129,7 +138,7 @@ it("suspends a terminal hidden for a minute and restores it from the retained bu
 
   render(true);
   await expect.poll(() => surfaces.length).toBe(2);
-  await expect.poll(() => canvases()).toBe(1);
+  expectSurfaceLayers(surfaces[1]);
   await expect.poll(() => screenText(surfaces[1])).toContain("after the suspend");
   const after = screenText(surfaces[1]);
   for (let line = 1; line <= 40; line += 1) expect(after).toContain("p14-6 marker line " + line);

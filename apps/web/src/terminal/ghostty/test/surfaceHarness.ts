@@ -154,6 +154,7 @@ export function createHarness() {
     "MessageChannel",
     class {
       readonly port1 = { onmessage: null as (() => void) | null, close() {} };
+      // discipline-allow: test-fixed-sleep fake MessageChannel dispatches one task on the virtual clock, no child or elapsed-time wait
       readonly port2 = { postMessage: () => setTimeout(() => this.port1.onmessage?.(), 0) };
     },
   );

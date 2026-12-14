@@ -1,6 +1,8 @@
 // Dubeolsik puts the Latin control chords on the same physical keys. Do not
 // reinterpret other layouts, AltGr, shortcut modifiers or an IME candidate.
-export function hangulControl(event: KeyboardEvent): string | null {
+export function hangulControl(
+  event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "altKey" | "metaKey" | "isComposing">,
+): string | null {
   if (
     !event.ctrlKey ||
     event.altKey ||

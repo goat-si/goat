@@ -211,6 +211,10 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   ): Promise<GhosttyTerminalSurface> {
     const canvas = document.createElement("canvas");
     canvas.className = "block size-full cursor-text";
+    // A pinned bitmap must not contribute its old intrinsic size to a flex
+    // parent during a drag. The mount owns layout and clips any overflow.
+    canvas.style.position = "absolute";
+    canvas.style.inset = "0 auto auto 0";
     canvas.style.touchAction = "pan-x pinch-zoom";
     canvas.setAttribute("aria-hidden", "true");
     const input = document.createElement("textarea");
@@ -253,7 +257,8 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     if (!context) throw new Error("Canvas 2D is unavailable");
     context.fillStyle = `rgb(${options.theme.background.r}, ${options.theme.background.g}, ${options.theme.background.b})`;
     const paint = options.transparentBackground ? "clearRect" : "fillRect";
-    context[paint](0, 0, canvas.width, canvas.height);
+    if (options.visible !== false && !document.hidden)
+      context[paint](0, 0, canvas.width, canvas.height);
     const stopObservingI18n = subscribeI18n(updateAccessibleNames);
     try {
       const fontSize = terminalFontSize(options.font?.size);
