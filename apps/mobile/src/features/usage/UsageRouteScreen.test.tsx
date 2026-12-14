@@ -1030,6 +1030,60 @@ describe("UsageRouteScreen machines (query_usage machine / fleet)", () => {
     mockState.usageView = makeUsageView({ summary: makeUsageSummary("goat2:usage-ledger") });
   });
 
+  it.each(["peer", "report"])("does not forward a %s machine to another relay after disconnect", async (source) => {
+    const initial = mockState.usageView!;
+    const other = { ...initial.environments[0]!, environmentId: EnvironmentId.make("other"), label: "Other" };
+    const both = [...initial.environments, other];
+    mockState.usageView = { ...initial, environments: both, selectedEnvironments: both };
+    mockState.snapshots = source === "peer" ? [{
+      environmentId: ENV_ID, localNodeId: "studio",
+      machines: [{ status: { machine: { nodeId: "mini", name: "Mini" }, state: "online" } }],
+    }] : [];
+    mockState.scopedAnswer = () => ({ status: "ready", ledger: fleetAnswer });
+    const view = renderScreen();
+    try {
+      if (source === "report") {
+        clickLabel(view.container, "menu:fleet");
+        await settle();
+        clickLabel(view.container, "Show usage of: Mini");
+      } else {
+        clickLabel(view.container, "menu:peer:mini");
+      }
+      await settle();
+      expect(mockState.scopedReads.at(-1)).toEqual({
+        environmentId: ENV_ID, input: { target: { machine: { nodeId: "mini", name: "Mini" } } },
+      });
+      mockState.scopedReads = [];
+      mockState.snapshots = [];
+      mockState.usageView = { ...initial, environments: [other], selectedEnvironments: [other] };
+      clickLabel(view.container, "Cost");
+      await settle();
+      expect(mockState.scopedReads).toEqual([]);
+      expect(view.container.textContent).not.toContain("via Other");
+    } finally {
+      mockState.snapshots = [];
+      view.cleanup();
+    }
+  });
+
+  it("keeps a hidden peer out of both the ledger picker and breakdown", async () => {
+    mockState.snapshots = [{ environmentId: ENV_ID, localNodeId: "studio", machines: [
+      { status: { machine: { nodeId: "mini", name: "Mini" }, state: "online", hidden: true } },
+    ] }];
+    mockState.scopedAnswer = () => ({ status: "ready", ledger: fleetAnswer });
+    const view = renderScreen();
+    try {
+      clickLabel(view.container, "menu:fleet");
+      await settle();
+      expect(view.container.querySelector('[aria-label="menu:machine:mini"]')).toBeNull();
+      expect(view.container.textContent).not.toContain("Mini");
+      expect(view.container.textContent).toContain("Old laptop");
+    } finally {
+      mockState.snapshots = [];
+      view.cleanup();
+    }
+  });
+
   it("reads All machines through the connected host and lists each machine with its numbers or why it has none", async () => {
     mockState.scopedAnswer = (input) =>
       (input as { target: { fleet?: true } }).target.fleet ? { status: "ready", ledger: fleetAnswer } : { status: "failed" };

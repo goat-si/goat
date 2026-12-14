@@ -77,3 +77,19 @@ describe("GOAT 2 PR read adapters", () => {
     expect(error._tag).toBe("PullRequestOperationError");
   });
 });
+
+it("does not read another viewer's marks when the host cannot check the expected account", async () => {
+  const host = makeHostDouble({ command: () => ({
+    type: "command_result", ok: true, value: { pullRequestViewedFiles: { files: [], truncated: false } },
+  }) });
+  const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const wire = yield* makeGoat2Wire(host.socket);
+    yield* wire.hello;
+    recordGoat2ProjectRoot(wire, "p", "/repo");
+    return yield* Effect.exit(registerGoat2PrReadMethods()["pullRequests.filesViewed"](wire, {
+      ...input, expectedAccountId: "different-viewer",
+    }));
+  })));
+  expect(host.sent).toHaveLength(0);
+  expect(result._tag).toBe("Failure");
+});
