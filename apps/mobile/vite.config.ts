@@ -128,6 +128,7 @@ const reactTests = [
   "src/features/goat-bot/MobileBotRosterView.test.tsx",
   "src/features/goat-bot/MobileBotRosterView.face.test.tsx",
   "src/features/goat-bot/GoatBotRouteScreen.member.test.tsx",
+  "src/features/goat-bot/GoatBotRouteScreen.pool.test.tsx",
   "src/features/goat-bot/GoatBotScreen.atTag.test.tsx",
   "src/features/goat-bot/GoatBotFace.motion.test.tsx",
   "src/features/goat-bot/GoatBotShimmerText.test.tsx",

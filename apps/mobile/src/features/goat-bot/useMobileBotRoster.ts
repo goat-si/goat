@@ -56,25 +56,27 @@ function useMobileBotProfiles(botId?: string) {
   const supportsMembers = capabilities?.goatBotMembers === true;
   // The query family keys reads by the complete input. A late answer from a previous
   // owner or roster revision cannot replace this one, even when a device comes back.
-  const input = {
-    ...(supportsMembers ? { includeDeleted: true } : {}),
-    ...(poolRoute ? { expectedPoolOwner: expectedOwner(poolRoute.owner) } : {}),
-  };
-  const profiles = useEnvironmentQuery(
-    environmentId !== null &&
-      connected &&
-      supportsProfiles !== false &&
-      (supportsProfiles === true || (botId !== undefined && supportsMembers))
+  const owner = poolRoute?.owner;
+  const enabled = connected && supportsProfiles !== false &&
+    (supportsProfiles === true || (botId !== undefined && supportsMembers));
+  const list = useMemo(
+    () => environmentId !== null && enabled
       ? channelEnvironment.listBots({
           environmentId,
-          input,
+          input: {
+            ...(supportsMembers ? { includeDeleted: true } : {}),
+            ...(owner ? { expectedPoolOwner: expectedOwner(owner) } : {}),
+          },
         })
       : null,
+    [environmentId, enabled, supportsMembers, owner],
   );
-  // Keep the secondary's offline summaries separate from another computer's live profiles.
-  const relayed = poolRoute && poolRoute.owner.nodeId !== environmentId;
+  const profiles = useEnvironmentQuery(list);
+  // The per-computer cache has no cluster or generation key. Even a directly
+  // paired Hub has a different list query from an ordinary computer preview.
+  // Never let those two answers overwrite each other on every cache update.
   const { data: listed, display: kept } = useKeptRead(
-    "bots", environmentId, profiles, !connected, relayed ? "live-only" : "normal",
+    "bots", environmentId, profiles, !connected, poolRoute === undefined ? "normal" : "live-only",
   );
   const live = profiles.successResult?.value.bots;
   const bots = useMemo(() => {
@@ -211,13 +213,16 @@ export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironm
   // Hold a logical selection while the elected owner remaps physical ids. A different
   // cluster or a missing mapping must never silently open a namesake.
   const request = JSON.stringify([rosterEnvironmentId, botId]);
-  const [held, setHeld] = useState<{ request: string; cluster: string; logical: string } | null>(null);
-  const previous = held?.request === request ? held : null;
-  const moved = rosterEnvironmentId !== undefined && rosterEnvironmentId !== environmentId && !previous;
   const owner = poolRoute?.owner;
-  const logical = owner && botId && !moved ? logicalBot(owner, botId) : undefined;
-  if (held && !previous) setHeld(null);
-  else if (!previous && logical && owner) setHeld({ request, cluster: owner.clusterId, logical });
+  const differentComputer = rosterEnvironmentId !== undefined && rosterEnvironmentId !== environmentId;
+  const logical = owner && botId && !differentComputer ? logicalBot(owner, botId) : undefined;
+  const initial = logical && owner ? { request, cluster: owner.clusterId, logical } : null;
+  const [held, setHeld] = useState(initial);
+  // Capture only the first confirmed mapping for a request. A status refresh
+  // must not replace it with a new bot that now has the old physical ID.
+  const previous = held?.request === request ? held : initial;
+  if (previous !== held) setHeld(previous);
+  const moved = differentComputer && !previous;
   const physical = previous
     ? owner?.clusterId === previous.cluster ? owner.roster[previous.logical] : undefined
     : botId;

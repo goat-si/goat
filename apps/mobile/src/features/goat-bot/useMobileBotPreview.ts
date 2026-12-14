@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { decodeRemoteMachineThreadId } from "@goat2/client";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
@@ -21,8 +22,12 @@ import { useComputerReadable, useKeptPerComputer } from "./useKeptPerComputer";
  */
 export function useMobileBotPreview(
   botRef: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null,
+  pooled = false,
 ) {
-  const ref = botRef ? scopeThreadRef(botRef.environmentId, botRef.threadId) : null;
+  const ref = useMemo(
+    () => botRef ? scopeThreadRef(botRef.environmentId, botRef.threadId) : null,
+    [botRef],
+  );
   const presentation = useAtomValue(environmentPresentations.presentationsAtom).get(
     botRef?.environmentId ?? ("" as EnvironmentId),
   );
@@ -30,17 +35,23 @@ export function useMobileBotPreview(
   const connected = presentation?.connection.phase === "connected";
   // The bot list the roster reads, read here too: the roster can show another computer, and a
   // refusal of this one must stay known once it goes offline.
-  // The Hub roster already gates this preview. A local read here would inspect an
-  // unrelated set of bots and could clear a refusal of the relayed read.
-  const localId = botRef && !decodeRemoteMachineThreadId(botRef.threadId) ? botRef.environmentId : null;
-  const list = useEnvironmentQuery(
-    localId !== null && connected && capabilities?.goatBotProfiles === true
+  // A pooled preview is already gated by the owner-scoped roster, even when
+  // the phone is paired directly to the Hub and the thread ID looks local.
+  const localId = !pooled && botRef && !decodeRemoteMachineThreadId(botRef.threadId)
+    ? botRef.environmentId
+    : null;
+  const enabled = connected && capabilities?.goatBotProfiles === true;
+  const members = capabilities?.goatBotMembers === true;
+  const listAtom = useMemo(
+    () => localId !== null && enabled
       ? channelEnvironment.listBots({
           environmentId: localId,
-          input: capabilities.goatBotMembers === true ? { includeDeleted: true } : {},
+          input: members ? { includeDeleted: true } : {},
         })
       : null,
+    [localId, enabled, members],
   );
+  const list = useEnvironmentQuery(listAtom);
   useKeptPerComputer("bots", localId, list, !connected);
   const readable = useComputerReadable(botRef?.environmentId ?? null);
   const shell = useThreadShell(ref);

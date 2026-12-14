@@ -4,7 +4,7 @@ import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID, RunId, ThreadId } from "@goat2/contracts";
 import { decodeBotAttentionRequest, goatBotName } from "@goat2/client-runtime/goatBot";
 import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useMemo } from "react";
 import { Text, View } from "react-native";
 import { PerceivedLatencySkeleton } from "../../components/motion/PerceivedLatencySkeleton";
 import { useAppActive, useAppForeground } from "../../lib/appState";
@@ -59,25 +59,21 @@ export function GoatBotRouteScreen({
   const { member, main, listedBots, missing } = useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId);
   const taskId = route.params?.taskId;
   const mainChat = !taskId && botId === undefined;
-  const botRef = mainBotChat(poolRoute, saved, main);
-  const preview = useMobileBotPreview(botRef);
-  const memberChat =
-    !taskId && member !== null && member.state !== "deleted"
+  const botRef = useMemo(() => mainBotChat(poolRoute, saved, main), [poolRoute, saved, main]);
+  const memberChat = useMemo(
+    () => !taskId && member !== null && member.state !== "deleted"
       ? { environmentId: member.environmentId, threadId: member.sessionThreadId }
-      : null;
-  const memberPreview = useMobileBotPreview(memberChat);
+      : null,
+    [taskId, member],
+  );
   const manage = useMobileBotManage(member?.environmentId ?? null, goatBotName(main));
   const environmentId = botRef?.environmentId;
-  const threadId = botRef?.threadId;
-  // The conversation this chat shows and reads: the main bot's or the member's own.
-  const chat = mainChat
-    ? environmentId && threadId
-      ? { environmentId, threadId }
-      : null
-    : memberChat;
-  const chatPreview = mainChat ? preview : memberPreview;
+  // Visit only the conversation shown by this route.
+  const chat = mainChat ? botRef : memberChat;
+  const chatPreview = useMobileBotPreview(chat, poolRoute !== undefined);
   const unreadAt = chatPreview?.unread ? chatPreview.at : null;
-  const shell = useThreadShell(chat ? scopeThreadRef(chat.environmentId, chat.threadId) : null);
+  const ref = useMemo(() => chat ? scopeThreadRef(chat.environmentId, chat.threadId) : null, [chat]);
+  const shell = useThreadShell(ref);
   const conversation = chat ? `${chat.environmentId}:${chat.threadId}` : null;
   const serverTracksVisits = shell?.lastVisitedAt !== undefined;
   const newestAt = chatPreview?.at ?? null;
