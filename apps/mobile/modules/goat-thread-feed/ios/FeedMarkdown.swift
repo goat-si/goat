@@ -2,10 +2,13 @@ import Foundation
 
 /// Inline run of a markdown block.
 struct MarkdownRun: Equatable, Sendable {
-  enum Kind: String, Sendable { case text, code, bold, italic, link, image }
+  enum Kind: String, Sendable { case text, code, link, image }
   let kind: Kind
   let text: String
   var url: String? = nil
+  var bold = false
+  var italic = false
+  var strike = false
 }
 
 enum MarkdownBlock: Equatable, Sendable {
@@ -18,35 +21,73 @@ enum MarkdownBlock: Equatable, Sendable {
 }
 
 /// The feed's markdown subset (paragraphs, headings, fenced code, quotes, lists, rules; code, bold,
-/// italic, links and images inline). Same grammar as the Kotlin parser (`tests/fixtures/markdown.json`).
+/// italic, strike, links and images inline). Same grammar as the Kotlin parser (`tests/fixtures/markdown.json`).
 enum FeedMarkdown {
+  /// The cache and block parser must agree about blank lines inside fences.
+  fileprivate struct Fence {
+    let marker: Character
+    let width: Int
+    let lang: String
+
+    init?(_ line: Substring) {
+      let indent = line.prefix { $0 == " " }.count
+      guard indent <= 3 else { return nil }
+      let body = line.dropFirst(indent)
+      guard let first = body.first, first == "`" || first == "~" else { return nil }
+      let length = body.prefix { $0 == first }.count
+      guard length >= 3 else { return nil }
+      let info = body.dropFirst(length)
+      guard first != "`" || !info.contains("`") else { return nil }
+      marker = first
+      width = length
+      lang = info.trimmingCharacters(in: .whitespaces)
+    }
+
+    func closes(_ open: Fence) -> Bool {
+      marker == open.marker && width >= open.width && lang.isEmpty
+    }
+  }
+
   static func parse(_ source: String) -> [MarkdownBlock] {
     let text = source.replacingOccurrences(of: "\r\n", with: "\n")
     var blocks: [MarkdownBlock] = []
     var paragraph: [Substring] = []
     var quote: [Substring] = []
     var list: (ordered: Bool, start: Int, items: [String])?
-    var fence: (lang: String, lines: [Substring])?
+    var fence: Fence?
+    var fenceLines: [Substring] = []
+    var indented: [Substring] = []
 
     func flush() {
+      if !indented.isEmpty {
+        blocks.append(.code(lang: "", code: indented.joined(separator: "\n"), open: false))
+        indented = []
+      }
       if !paragraph.isEmpty { blocks.append(.paragraph(inline(paragraph.joined(separator: "\n")))); paragraph = [] }
       if !quote.isEmpty { blocks.append(.quote(inline(quote.joined(separator: "\n")))); quote = [] }
       if let current = list { blocks.append(.list(ordered: current.ordered, start: current.start, items: current.items.map(inline))); list = nil }
     }
 
     for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+      let marker = Fence(line)
       if let open = fence {
-        if line.hasPrefix("\u{60}\u{60}\u{60}") {
-          blocks.append(.code(lang: open.lang, code: open.lines.joined(separator: "\n"), open: false))
+        if marker?.closes(open) == true {
+          blocks.append(.code(lang: open.lang, code: fenceLines.joined(separator: "\n"), open: false))
           fence = nil
+          fenceLines = []
         } else {
-          fence?.lines.append(line)
+          fenceLines.append(line)
         }
         continue
       }
-      if line.hasPrefix("\u{60}\u{60}\u{60}") {
+      if list == nil && paragraph.isEmpty && quote.isEmpty && (line.hasPrefix("    ") || line.hasPrefix("\t")) {
+        indented.append(line.dropFirst(line.first == "\t" ? 1 : 4))
+        continue
+      }
+      if !indented.isEmpty { flush() }
+      if let marker {
         flush()
-        fence = (String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces), [])
+        fence = marker
         continue
       }
       if line.trimmingCharacters(in: .whitespaces).isEmpty { flush(); continue }
@@ -72,7 +113,7 @@ enum FeedMarkdown {
       if !quote.isEmpty { flush() }
       paragraph.append(line)
     }
-    if let open = fence { blocks.append(.code(lang: open.lang, code: open.lines.joined(separator: "\n"), open: true)) }
+    if let open = fence { blocks.append(.code(lang: open.lang, code: fenceLines.joined(separator: "\n"), open: true)) }
     flush()
     return blocks
   }
@@ -105,58 +146,208 @@ enum FeedMarkdown {
     return (true, Int(digits) ?? 1, rest.dropFirst().trimmingCharacters(in: .whitespaces))
   }
 
-  /// Inline runs; unmatched markers stay literal text.
-  static func inline(_ text: String) -> [MarkdownRun] {
-    let chars = Array(text)
-    var runs: [MarkdownRun] = []
-    var plain = ""
-    func push(_ run: MarkdownRun) {
-      if !plain.isEmpty { runs.append(MarkdownRun(kind: .text, text: plain)); plain = "" }
-      runs.append(run)
+  // Keep the CJK ranges in sync with goat2-client-markdown's inline flanking rules.
+  private static func cjk(_ c: Unicode.Scalar) -> Bool {
+    switch c.value {
+    case 0x1100...0x11ff, 0x2e80...0x2fdf, 0x3000...0x318f, 0x31a0...0x9fff,
+         0xa960...0xa97f, 0xac00...0xd7ff, 0xf900...0xfaff, 0xfe30...0xfe4f,
+         0xff00...0xffef, 0x20000...0x3ffff: return true
+    default: return false
     }
-    func find(_ needle: [Character], from: Int) -> Int? {
-      var at = from
-      while at + needle.count <= chars.count {
-        if Array(chars[at..<(at + needle.count)]) == needle { return at }
-        at += 1
+  }
+
+  private static let punctuation = CharacterSet.punctuationCharacters.union(.symbols)
+
+  private static func runEnd(_ chars: [Unicode.Scalar], _ at: Int) -> Int {
+    var end = at + 1
+    while end < chars.count && chars[end] == chars[at] { end += 1 }
+    return end
+  }
+
+  // Index opaque spans before matching emphasis. Even a long series of failed openers
+  // only visits each character a bounded number of times.
+  private static func inlineEnds(_ chars: [Unicode.Scalar]) -> [Int: Int] {
+    var ends: [Int: Int] = [:]
+    var previous: [String: Int] = [:]
+    var labels: [Int] = []
+    var parens: [Int] = []
+    var math: [Unicode.Scalar: [Int]] = [:]
+    var i = 0
+    while i < chars.count {
+      switch chars[i] {
+      case "`", "$":
+        let end = runEnd(chars, i)
+        let mark = String(String.UnicodeScalarView(chars[i..<end]))
+        if let last = previous.updateValue(i, forKey: mark) { ends[last] = i }
+        i = end
+        continue
+      case "\\":
+        if i + 1 < chars.count {
+          switch chars[i + 1] {
+          case "(": math[")", default: []].append(i)
+          case "[": math["]", default: []].append(i)
+          case ")", "]": if let open = math[chars[i + 1]]?.popLast() { ends[open] = i + 1 }
+          default: break
+          }
+        }
+        i += 2
+        continue
+      case "[": labels.append(i)
+      case "]": if let open = labels.popLast() { ends[open] = i }
+      case "(": parens.append(i)
+      case ")": if let open = parens.popLast() { ends[open] = i }
+      case "\n": labels.removeAll(); parens.removeAll()
+      case " ", "\t": parens.removeAll()
+      default: break
       }
-      return nil
+      i += 1
     }
-    func isWord(_ at: Int) -> Bool { at >= 0 && at < chars.count && (chars[at].isLetter || chars[at].isNumber) }
-    func bracketed(_ at: Int) -> (label: String, url: String, end: Int)? {
-      guard chars[at] == "[", let close = find(["]"], from: at + 1), close + 1 < chars.count, chars[close + 1] == "(",
-            let end = find([")"], from: close + 2) else { return nil }
-      let label = String(chars[(at + 1)..<close])
-      let url = String(chars[(close + 2)..<end])
-      if label.contains("\n") || url.contains("\n") || url.contains(" ") { return nil }
-      return (label, url, end)
+
+    // Tags, quoted attributes, angle autolinks and matching raw HTML elements.
+    var tags: [String: [Int]] = [:]
+    i = 0
+    while i + 1 < chars.count {
+      guard chars[i] == "<", chars[i + 1].properties.isAlphabetic || "/!?".unicodeScalars.contains(chars[i + 1]) else {
+        i += 1
+        continue
+      }
+      let start = i
+      i += 1
+      let closing = chars[i] == "/"
+      if closing { i += 1 }
+      let name = i
+      while i < chars.count && (CharacterSet.alphanumerics.contains(chars[i]) || chars[i] == "-") { i += 1 }
+      let tag = String(String.UnicodeScalarView(chars[name..<i])).lowercased()
+      var quote: Unicode.Scalar?
+      while i < chars.count {
+        let c = chars[i]
+        if let active = quote { if c == active { quote = nil } }
+        else if c == "\"" || c == "'" { quote = c }
+        else if c == ">" { break }
+        i += 1
+      }
+      if i == chars.count { break }
+      ends[start] = i
+      if !tag.isEmpty {
+        if closing, let open = tags[tag]?.popLast() { ends[open] = i }
+        else if !closing && chars[i - 1] != "/" { tags[tag, default: []].append(start) }
+      }
+      i += 1
+    }
+    return ends
+  }
+
+  private struct Token {
+    let start: Int
+    let end: Int
+    var run: MarkdownRun? = nil
+    var marker = ""
+    var delta = 0
+  }
+
+  static func inline(_ text: String) -> [MarkdownRun] {
+    if text.isEmpty { return [] }
+    guard text.utf8.contains(where: { "*_~`[".utf8.contains($0) }) else {
+      return [MarkdownRun(kind: .text, text: text)]
+    }
+    let chars = Array(text.unicodeScalars)
+    let ends = inlineEnds(chars)
+    var tokens: [Token] = []
+    var pending: [Int] = []
+    var openers: [String: [Int]] = [:]
+
+    func slice(_ start: Int, _ end: Int) -> String {
+      String(String.UnicodeScalarView(chars[start..<end]))
+    }
+
+    func delimiter(_ start: Int, _ end: Int) {
+      let ch = chars[start]
+      if end - start > 3 || (ch == "~" && end - start != 2) { return }
+      let before = start > 0 ? chars[start - 1] : " "
+      let after = end < chars.count ? chars[end] : " "
+      let bw = before.properties.isWhitespace, aw = after.properties.isWhitespace
+      let bp = punctuation.contains(before), ap = punctuation.contains(after)
+      let left = !aw && (!ap || bw || bp || cjk(before))
+      let right = !bw && (!bp || aw || ap || cjk(after))
+      let canOpen = left && (ch != "_" || !right || bp || (cjk(before) && ap))
+      let canClose = right && (ch != "_" || !left || ap || (cjk(after) && bp))
+      let mark = slice(start, end)
+      if canClose, let open = openers[mark]?.last {
+        // Discard crossing openers. Every pending token is pushed and popped at most once.
+        while let top = pending.last, top >= open {
+          pending.removeLast()
+          openers[tokens[top].marker]?.removeLast()
+        }
+        tokens[open].delta = 1
+        tokens.append(Token(start: start, end: end, marker: mark, delta: -1))
+      } else if canOpen {
+        openers[mark, default: []].append(tokens.count)
+        pending.append(tokens.count)
+        tokens.append(Token(start: start, end: end, marker: mark))
+      }
     }
 
     var at = 0
     while at < chars.count {
       let c = chars[at]
-      if c == "\u{60}", let end = find(["\u{60}"], from: at + 1), end > at + 1 {
-        push(MarkdownRun(kind: .code, text: String(chars[(at + 1)..<end]))); at = end + 1; continue
+      if c == "\\", at + 1 < chars.count {
+        if let close = ends[at] { at = close + 1; continue }
+        at = "*_~`".unicodeScalars.contains(chars[at + 1]) ? runEnd(chars, at + 1) : at + 2
+        continue
       }
-      if c == "!", at + 1 < chars.count, chars[at + 1] == "[", let link = bracketed(at + 1) {
-        push(MarkdownRun(kind: .image, text: link.label, url: link.url)); at = link.end + 1; continue
+      if c == "<", let close = ends[at] { at = close + 1; continue }
+      if c == "`" || c == "$" {
+        let end = runEnd(chars, at)
+        guard let close = ends[at] else { at = end; continue }
+        let next = close + end - at
+        if c == "`" {
+          tokens.append(Token(start: at, end: next, run: MarkdownRun(kind: .code, text: slice(end, close))))
+        }
+        at = next
+        continue
       }
-      if c == "[", let link = bracketed(at) {
-        push(MarkdownRun(kind: .link, text: link.label, url: link.url)); at = link.end + 1; continue
+      if c == "[" || (c == "!" && at + 1 < chars.count && chars[at + 1] == "[") {
+        let bracket = c == "!" ? at + 1 : at
+        if let label = ends[bracket], label + 1 < chars.count, chars[label + 1] == "(", let close = ends[label + 1] {
+          let run = MarkdownRun(kind: c == "!" ? .image : .link, text: slice(bracket + 1, label), url: slice(label + 2, close))
+          tokens.append(Token(start: at, end: close + 1, run: run))
+          at = close + 1
+          continue
+        }
       }
-      if c == "*", at + 1 < chars.count, chars[at + 1] == "*", at + 2 < chars.count, chars[at + 2] != " ",
-         let end = find(["*", "*"], from: at + 2), end > at + 2, chars[end - 1] != " " {
-        push(MarkdownRun(kind: .bold, text: String(chars[(at + 2)..<end]))); at = end + 2; continue
+      if (c == ":" && chars[at...].starts(with: "://".unicodeScalars)) ||
+          ((c == "w" || c == "W") && at + 4 <= chars.count && slice(at, at + 4).lowercased() == "www.") {
+        while at < chars.count && !chars[at].properties.isWhitespace && chars[at] != "<" && chars[at] != ">" { at += 1 }
+        continue
       }
-      if c == "*" || c == "_", at + 1 < chars.count, chars[at + 1] != " ", chars[at + 1] != c,
-         !(c == "_" && isWord(at - 1)), let end = find([c], from: at + 1), end > at + 1, chars[end - 1] != " ",
-         !(c == "_" && isWord(end + 1)) {
-        push(MarkdownRun(kind: .italic, text: String(chars[(at + 1)..<end]))); at = end + 1; continue
-      }
-      plain.append(c)
-      at += 1
+      if c == "*" || c == "_" || c == "~" {
+        let end = runEnd(chars, at)
+        delimiter(at, end)
+        at = end
+      } else { at += 1 }
     }
-    if !plain.isEmpty { runs.append(MarkdownRun(kind: .text, text: plain)) }
+
+    var runs: [MarkdownRun] = []
+    var bold = 0, italic = 0, strike = 0, plain = 0
+    func emit(_ run: MarkdownRun) {
+      var styled = run
+      styled.bold = bold > 0
+      styled.italic = italic > 0
+      styled.strike = strike > 0
+      runs.append(styled)
+    }
+    for token in tokens {
+      if token.run == nil && token.delta == 0 { continue }
+      if plain < token.start { emit(MarkdownRun(kind: .text, text: slice(plain, token.start))) }
+      if let run = token.run { emit(run) }
+      else if token.marker == "~~" { strike += token.delta }
+      else {
+        if token.marker.count >= 2 { bold += token.delta }
+        if token.marker.count != 2 { italic += token.delta }
+      }
+      plain = token.end
+    }
+    if plain < chars.count { emit(MarkdownRun(kind: .text, text: slice(plain, chars.count))) }
     return runs
   }
 }
@@ -207,27 +398,20 @@ struct MarkdownCache: Sendable {
 
   /// UTF-8 length up to and including the last blank line that is outside a code fence.
   static func lastStableBoundary(_ text: Substring) -> Int {
-    var inFence = false
+    var fence: FeedMarkdown.Fence?
     var boundary = 0
-    var lineStart = 0
-    var previousBlank = false
-    var index = 0
-    var bytes = Array(text.utf8)
-    bytes.withUnsafeMutableBufferPointer { buffer in
-      while index < buffer.count {
-        if buffer[index] == 10 {
-          let line = buffer[lineStart..<index]
-          if line.count >= 3, line[lineStart] == 96, line[lineStart + 1] == 96, line[lineStart + 2] == 96 {
-            inFence.toggle()
-            previousBlank = false
-          } else {
-            let blank = line.allSatisfy { $0 == 32 || $0 == 9 }
-            if blank && !inFence && !previousBlank { boundary = index + 1 }
-            previousBlank = blank
-          }
-          lineStart = index + 1
+    var start = text.startIndex
+    for end in text.indices where text[end] == "\n" {
+      let line = text[start..<end]
+      start = text.index(after: end)
+      if let marker = FeedMarkdown.Fence(line) {
+        if let open = fence {
+          if marker.closes(open) { fence = nil }
+        } else {
+          fence = marker
         }
-        index += 1
+      } else if fence == nil && line.allSatisfy({ $0 == " " || $0 == "\t" }) {
+        boundary = text.utf8.distance(from: text.startIndex, to: start)
       }
     }
     return boundary

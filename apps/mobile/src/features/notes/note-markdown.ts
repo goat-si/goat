@@ -1,4 +1,5 @@
 import { toggleNoteCheckbox, type NoteCheckbox } from "@goat2/client-runtime/notes";
+import { remarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
 import type { Root, RootContent } from "mdast";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
@@ -6,7 +7,7 @@ import { unified } from "unified";
 
 // Hermes cannot run the shipped WebAssembly parser, and native exposes no source positions.
 // Keep the original bytes for offsets; use the existing slot rules only as candidates, then verify native tap identity.
-const parser = unified().use(remarkParse).use(remarkGfm);
+const parser = unified().use(remarkParse).use(remarkGfm).use(remarkCjkEmphasis);
 type MobileNoteCheckbox = NoteCheckbox & { readonly text: string };
 
 function plainText(node: Root | RootContent): string {
@@ -17,7 +18,8 @@ function plainText(node: Root | RootContent): string {
 }
 
 function normalizeTaskText(text: string): string {
-  return text.normalize("NFC").replace(/\s+/gu, " ").trim();
+  // MD4C display joiners have no source positions. Compare visible labels before checking uniqueness.
+  return text.replaceAll("\u2060", "").normalize("NFC").replace(/\s+/gu, " ").trim();
 }
 
 function taskText(node: RootContent, checked: boolean | null | undefined): string | null {

@@ -1,3 +1,4 @@
+import { markdownWithCommonMarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
 import { beforeAll, expect, it } from "@effect/vitest";
 import { toggleNoteCheckbox } from "@goat2/client-runtime/notes";
 import { applyNoteCheckboxEvent, parsedNoteCheckboxes } from "./note-markdown";
@@ -394,4 +395,13 @@ it("keeps task-like starts inside multiline backticks in the identity check", ()
   const body = "    `before\n    - [ ] same\n    after`\n\n- [ ] same";
   expect(nativeTaskTexts(body)).toEqual(["same"]);
   expect(applyNativeEvent(body, { index: 0, checked: true })).toBeNull();
+});
+
+it("matches a rendered CJK task to its original offset without writing display joiners", () => {
+  const source = "- [ ] 한국어__(설명)__은 **완료(1)**까지";
+  const display = markdownWithCommonMarkCjkEmphasis(source);
+  const text = nativeTaskTexts(display)[0]!;
+  expect(applyNoteCheckboxEvent(source, { index: 0, checked: true, text })).toBe(
+    source.replace("[ ]", "[x]"),
+  );
 });

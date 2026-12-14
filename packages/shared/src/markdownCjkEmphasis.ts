@@ -1,39 +1,94 @@
 import type { Root, RootContent } from "mdast";
+import { unicodePunctuation } from "micromark-util-character";
+import type { Code, Construct, TokenizeContext } from "micromark-util-types";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 import remarkParse from "remark-parse";
-import { unified } from "unified";
+import { unified, type Processor } from "unified";
 
-// Without GFM a table is one paragraph; emphasis spanning its cells holds "|" and is vetoed below.
-const parser = unified().use(remarkParse).use(remarkCjkFriendly).freeze();
-
+const CJK = /[\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
+const PUNCTUATION = /[\p{P}\p{S}]/u;
 const WORD_JOINER = "\u2060";
-const NON_ASCII = /[\u0080-\uffff]/;
-// A star run with punctuation inside and a letter outside, the only runs this repairs.
-const REPAIRABLE_RUN = /[^\s\p{L}\p{N}*]\*+[^\s\p{P}\p{S}*]|[^\s\p{P}\p{S}*]\*+[^\s\p{L}\p{N}*]/u;
-const WHITESPACE = /^[\t\n\v\f\r \p{Zs}]$/u;
-const PUNCTUATION = /^[\p{P}\p{S}]$/u;
-const ASCII_PUNCTUATION = /^[!-\/:-@\[-`{-~]$/;
-// Native marks whose openers a newly paired emphasis could pop, and native autolink triggers.
-const NATIVE_MARK = /[$|~=+^_]/;
-const AUTOLINK_TRIGGER = /:\/\/|www\.|@/i;
 
-type Node = Root | RootContent;
-type Side = "open" | "close";
-type CharClass = "space" | "punct" | "other";
-type Emphasis = {
-  readonly start: number;
-  readonly end: number;
-  readonly size: number;
-  readonly hasLink: boolean;
-};
-
-function classify(char: string): CharClass {
-  if (char === "" || WHITESPACE.test(char)) return "space";
-  return PUNCTUATION.test(char) ? "punct" : "other";
+// Micromark exposes a UTF-16 unit at either edge. Reassemble a supplementary
+// ideograph only when the adjacent unit is a surrogate.
+function neighbour(context: TokenizeContext, code: Code, previous: boolean): Code {
+  if (code === null || code < 0xd800 || code > 0xdfff) return code;
+  const here = context.now();
+  const index = here._bufferIndex;
+  if (index < (previous ? 2 : 0)) return code;
+  const start = previous ? { ...here, _bufferIndex: index - 2 } : here;
+  const end = previous ? here : { ...here, _bufferIndex: index + 2 };
+  const pair = context.sliceSerialize({ start, end }).codePointAt(0);
+  return pair !== undefined && pair >= 0x10000 ? pair : code;
 }
 
+function cjk(code: Code): boolean {
+  return code !== null && code > 127 && CJK.test(String.fromCodePoint(code));
+}
+
+// Keep micromark's escapes, pairing, rule of three, GFM options and source positions.
+// Only its inline tokenizer sees these runs, never a code span or link destination.
+function withCjkFlanking(construct: Construct): Construct {
+  return {
+    ...construct,
+    tokenize(effects, ok, nok) {
+      const before = neighbour(this, this.previous, true);
+      return construct.tokenize.call(
+        this,
+        effects,
+        (after) => {
+          const token = this.events.at(-1)?.[1];
+          if (
+            token &&
+            (construct.name === "attention" || token.end.offset - token.start.offset === 2)
+          ) {
+            const next = neighbour(this, after, false);
+            if (cjk(before) && unicodePunctuation(next)) token._open = true;
+            if (cjk(next) && unicodePunctuation(before)) token._close = true;
+          }
+          return ok(after);
+        },
+        nok,
+      );
+    },
+  };
+}
+
+/** Install after GFM. The existing CJK plugin handles stars, but excludes intraword
+ * underscores and does not participate in the GFM strikethrough tokenizer. */
+export function remarkCjkEmphasis(this: Processor) {
+  remarkCjkFriendly.call(this);
+  for (const extension of this.data().micromarkExtensions ?? []) {
+    const text = extension.text;
+    if (!text) continue;
+    for (const [code, name] of [
+      [95, "attention"],
+      [126, "strikethrough"],
+    ] as const) {
+      const entry = text[code];
+      if (!entry) continue;
+      const wrap = (construct: Construct) =>
+        construct.name === name ? withCjkFlanking(construct) : construct;
+      text[code] = Array.isArray(entry) ? entry.map(wrap) : wrap(entry);
+    }
+  }
+}
+
+const emphasisParser = unified().use(remarkParse).use(remarkCjkEmphasis).freeze();
+const extendedParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm, { singleTilde: false })
+  .use(remarkCjkEmphasis)
+  .use(remarkMath)
+  .freeze();
+
+type Node = Root | RootContent;
+type Mark = { start: number; end: number; size: number };
+type Edit = { start: number; end: number; text: string };
+
 function charBefore(text: string, index: number): string {
-  if (index <= 0) return "";
   const low = text.charCodeAt(index - 1);
   const high = text.charCodeAt(index - 2);
   const pair = low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff;
@@ -45,149 +100,172 @@ function charAt(text: string, index: number): string {
   return codePoint === undefined ? "" : String.fromCodePoint(codePoint);
 }
 
-function isEscaped(text: string, index: number): boolean {
-  let backslashes = 0;
-  while (text[index - 1 - backslashes] === "\\") backslashes += 1;
-  return backslashes % 2 === 1;
-}
-
-/** A superset of the native parser's math spans: any "$" run to the last later run of its length. */
-function dollarSpans(text: string, start: number, end: number): Array<[number, number]> {
-  const runs: Array<[number, number]> = [];
-  for (let index = start; index < end; index += 1) {
-    if (text[index] === "\\" && ASCII_PUNCTUATION.test(text[index + 1] ?? "")) {
-      index += 1;
-      continue;
+// Only symmetric, complete delimiter runs can be passed to MD4C safely. Coalesce
+// the two nested nodes of ***x*** and reject partially consumed runs.
+function nativeMarks(source: string, block: Node) {
+  const marks = new Map<number, Mark>();
+  const codeEnds = new Map<number, number>();
+  const collect = (node: Node): boolean => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined) return false;
+    if (node.type === "inlineCode") codeEnds.set(start, end);
+    if (node.type === "text" && AUTOLINK.test(node.value)) return false;
+    if (node.type === "link" || node.type === "linkReference" || node.type === "html") return false;
+    if (node.type === "emphasis" || node.type === "strong" || node.type === "delete") {
+      const marker = source[start];
+      let size = node.type === "emphasis" ? 1 : 2;
+      let children = node.children;
+      const inner = children[0];
+      if (
+        children.length === 1 &&
+        (inner?.type === "strong" || inner?.type === "emphasis") &&
+        node.type !== inner.type &&
+        node.type !== "delete" &&
+        source[start + size] === marker
+      ) {
+        size = 3;
+        children = inner.children;
+      }
+      if (
+        source[start - 1] === marker ||
+        source[start + size] === marker ||
+        source[end - size - 1] === marker ||
+        source[end] === marker
+      )
+        return false;
+      const mark = { start, end, size };
+      marks.set(start, mark);
+      marks.set(end - size, mark);
+      return children.every(collect);
     }
-    if (text[index] !== "$") continue;
-    let runEnd = index;
-    while (runEnd < end && text[runEnd] === "$") runEnd += 1;
-    if (runEnd - index <= 2) runs.push([index, runEnd]);
-    index = runEnd - 1;
-  }
-  const spans: Array<[number, number]> = [];
-  runs.forEach(([runStart, runEnd], index) => {
-    for (let later = runs.length - 1; later > index; later -= 1) {
-      const [closerStart, closerEnd] = runs[later] ?? [0, 0];
-      if (closerEnd - closerStart !== runEnd - runStart) continue;
-      spans.push([runStart, closerEnd]);
-      return;
-    }
-  });
-  return spans;
+    return !("children" in node) || node.children.every(collect);
+  };
+  return collect(block) && marks.size ? { marks, codeEnds } : undefined;
 }
 
-/**
- * The native parser splits other runs differently under the rule of three, so a run must be one
- * emphasis, one strong, or both nested tightly as in "***x***".
- */
-function regularRun(owners: readonly Emphasis[], length: number): boolean {
-  if (owners.length === 1) return owners[0]?.size === length;
-  const [outer, inner] = [...owners].sort((a, b) => a.start - b.start || b.end - a.end);
-  return (
-    length === 3 &&
-    owners.length === 2 &&
-    outer !== undefined &&
-    inner !== undefined &&
-    outer.size + inner.size === 3 &&
-    inner.start - outer.start === outer.size &&
-    outer.end - inner.end === outer.size
-  );
-}
+const AUTOLINK = /:\/\/|www\.|@/i;
+const ESCAPABLE = /[!-\/:-@\[-`{-~]/;
 
-/** Word joiner offsets for one inline block, or none when any repair could re-pair native marks. */
-function blockInsertions(markdown: string, block: Node): number[] {
+// Walk the block once in source order. A rejected block never publishes partial
+// edits. Skip over code even when it contains native marks (e.g. `IMG_3390~3392`).
+function blockEdits(source: string, block: Node): Edit[] {
   const start = block.position?.start.offset;
   const end = block.position?.end.offset;
   if (start === undefined || end === undefined) return [];
-  const delimiters = new Map<number, { side: Side; owner: Emphasis }>();
-  const emphasis: Emphasis[] = [];
-  const code: Array<[number, number]> = [];
-  const collect = (node: Node): boolean => {
-    let hasLink = node.type === "link" || node.type === "linkReference";
-    if ("children" in node) for (const child of node.children) hasLink = collect(child) || hasLink;
-    const from = node.position?.start.offset;
-    const to = node.position?.end.offset;
-    if (from === undefined || to === undefined) return hasLink;
-    if (node.type === "inlineCode") code.push([from, to]);
-    if ((node.type === "emphasis" || node.type === "strong") && markdown[from] === "*") {
-      const owner = { start: from, end: to, size: node.type === "strong" ? 2 : 1, hasLink };
-      for (let offset = 0; offset < owner.size; offset += 1) {
-        delimiters.set(from + offset, { side: "open", owner });
-        delimiters.set(to - owner.size + offset, { side: "close", owner });
-      }
-      emphasis.push(owner);
+  const ranges = nativeMarks(source, block);
+  if (!ranges) return [];
+  const pending: Edit[] = [];
+  let depth = 0;
+  let dollar = 0;
+  const syntax = /[\\`$*|~=^_]/g;
+  const text = source.slice(start, end);
+  let match: RegExpExecArray | null;
+  while ((match = syntax.exec(text))) {
+    const i = start + match.index;
+    const codeEnd = ranges.codeEnds.get(i);
+    if (codeEnd !== undefined) {
+      syntax.lastIndex = codeEnd - start;
+      continue;
     }
-    return hasLink;
-  };
-  if ("children" in block) block.children.forEach(collect);
-  if (emphasis.length === 0) return [];
-
-  // Every native star mark must be one of web's delimiters, so both parsers pair the same runs.
-  for (let index = start; index < end; index += 1) {
-    if (markdown[index] !== "*" || delimiters.has(index) || isEscaped(markdown, index)) continue;
-    if (!code.some(([from, to]) => index >= from && index < to)) return [];
-  }
-  const spans = dollarSpans(markdown, start, end);
-  for (const node of emphasis) {
-    const lineStart = markdown.lastIndexOf("\n", node.start - 1) + 1;
-    const lineEnd = markdown.indexOf("\n", node.end);
-    if (
-      node.hasLink ||
-      NATIVE_MARK.test(markdown.slice(Math.max(node.start - 1, 0), node.end + 1)) ||
-      AUTOLINK_TRIGGER.test(markdown.slice(lineStart, lineEnd === -1 ? undefined : lineEnd)) ||
-      spans.some(([from, to]) => node.start < to && from < node.end)
-    )
-      return [];
-  }
-
-  const insertions: number[] = [];
-  const offsets = [...delimiters.keys()].sort((a, b) => a - b);
-  for (let index = 0; index < offsets.length;) {
-    const runStart = offsets[index] ?? 0;
-    let runEnd = runStart;
-    const sides = new Set<Side>();
-    const owners = new Set<Emphasis>();
-    while (offsets[index] === runEnd) {
-      const delimiter = delimiters.get(runEnd);
-      if (delimiter) {
-        sides.add(delimiter.side);
-        owners.add(delimiter.owner);
-      }
-      runEnd += 1;
-      index += 1;
+    const ch = source[i];
+    if (ch === "\\" && ESCAPABLE.test(source[i + 1] ?? "")) {
+      syntax.lastIndex++;
+      continue;
     }
-    if (sides.size > 1 || !regularRun([...owners], runEnd - runStart)) return [];
-    const before = classify(charBefore(markdown, runStart));
-    const after = classify(charAt(markdown, runEnd));
-    if (sides.has("open") && after === "punct" && before === "other") insertions.push(runEnd);
-    if (sides.has("close") && before === "punct" && after === "other") insertions.push(runStart);
+    // MD4C and remark can disagree on math boundaries. Never edit inside a
+    // potential formula or change the pairing of an overlapping delimiter.
+    if (ch === "$") {
+      if (depth) return [];
+      let j = i + 1;
+      while (source[j] === "$") j++;
+      const width = j - i;
+      if (width === dollar) dollar = 0;
+      else if (!dollar) dollar = width;
+      syntax.lastIndex = j - start;
+      continue;
+    }
+    const mark = ranges.marks.get(i);
+    if (!mark) {
+      if (depth && /[*|=^]/.test(ch ?? "")) return [];
+      if (depth && (ch === "~" || ch === "_") && source[i + 1] === ch) return [];
+      if (ch === "*") {
+        // A new opener after a space cannot consume an earlier completed pair.
+        if (!pending.length || !/\s/.test(source[i - 1] ?? "")) return [];
+        while (text[syntax.lastIndex] === "*") syntax.lastIndex++;
+      }
+      continue;
+    }
+    if (dollar) return [];
+    const opening = i === mark.start;
+    const j = i + mark.size;
+    const left =
+      CJK.test(charBefore(source, mark.start)) &&
+      PUNCTUATION.test(charAt(source, mark.start + mark.size));
+    const right =
+      CJK.test(charAt(source, mark.end)) &&
+      PUNCTUATION.test(charBefore(source, mark.end - mark.size));
+    const repair = opening ? left : right;
+    if (ch === "_" && (left || right)) {
+      // Joiners alone leave underscores intraword. Translate both ends of
+      // the proven pair in MD4C's display copy only.
+      pending.push({
+        start: i,
+        end: j,
+        text:
+          (repair && !opening ? WORD_JOINER : "") +
+          "*".repeat(mark.size) +
+          (repair && opening ? WORD_JOINER : ""),
+      });
+    } else if (repair) {
+      const offset = opening ? j : i;
+      pending.push({ start: offset, end: offset, text: WORD_JOINER });
+    }
+    depth += opening ? 1 : -1;
+    syntax.lastIndex = j - start;
   }
-  return insertions;
+  return pending;
 }
 
-/**
- * Lets a CommonMark parser find the CJK emphasis that remark-cjk-friendly finds, such as
- * "**한글(강조)**입니다", by putting a word joiner inside delimiter runs that only fail CommonMark
- * flanking. Blocks where the parsers could pair stars differently are left as written.
- */
+// Only maximal runs qualify. In particular, **한국어** and very long runs
+// of unmatched stars must not trigger a second Markdown parse.
+function needsRepair(source: string): boolean {
+  if (!/[*_~]/.test(source) || !CJK.test(source)) return false;
+  for (const { 0: run, index } of source.matchAll(/\*+|_+|~+/g)) {
+    if (run.length > 3 || (run[0] === "~" && run.length !== 2)) continue;
+    const before = charBefore(source, index);
+    const after = charAt(source, index + run.length);
+    if (
+      (CJK.test(before) && PUNCTUATION.test(after)) ||
+      (CJK.test(after) && PUNCTUATION.test(before))
+    )
+      return true;
+  }
+  return false;
+}
+
+/** Adapt only parsed CJK boundaries in MD4C's display copy. Keep source offsets
+ * untouched in remark and avoid a parse entirely on ordinary streaming chunks. */
 export function markdownWithCommonMarkCjkEmphasis(markdown: string): string {
-  if (!NON_ASCII.test(markdown) || !REPAIRABLE_RUN.test(markdown)) return markdown;
-  const insertions: number[] = [];
+  if (!needsRepair(markdown)) return markdown;
+  const source = markdown.startsWith("\uFEFF") ? markdown.slice(1) : markdown;
+  const edits: Edit[] = [];
   const visit = (node: Node) => {
-    if (node.type === "paragraph" || node.type === "heading") {
-      insertions.push(...blockInsertions(markdown, node));
+    if (node.type === "paragraph" || node.type === "heading" || node.type === "tableCell") {
+      for (const edit of blockEdits(source, node)) edits.push(edit);
     } else if ("children" in node) node.children.forEach(visit);
   };
-  visit(parser.parse(markdown));
-  if (insertions.length === 0) return markdown;
-  insertions.sort((a, b) => a - b);
-  const parts: string[] = [];
+  // Most replies only need the attention tokenizer. Avoid the GFM autolink and
+  // table scanners on that hot path.
+  const parser = /[|$]|~~/.test(source) ? extendedParser : emphasisParser;
+  visit(parser.parse(source));
+  if (edits.length === 0) return markdown;
+  const parts = [markdown.slice(0, markdown.length - source.length)];
   let offset = 0;
-  for (const insertion of insertions) {
-    parts.push(markdown.slice(offset, insertion), WORD_JOINER);
-    offset = insertion;
+  for (const edit of edits) {
+    parts.push(source.slice(offset, edit.start), edit.text);
+    offset = edit.end;
   }
-  parts.push(markdown.slice(offset));
+  parts.push(source.slice(offset));
   return parts.join("");
 }

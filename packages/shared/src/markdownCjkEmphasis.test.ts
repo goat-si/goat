@@ -10,3 +10,50 @@ describe("CommonMark CJK emphasis", () => {
     );
   });
 });
+
+it.each([
+  "`**not bold(#1)**까지`",
+  "``a ` __（설명）__는 ` b``",
+  "```md\n**(설명)**까지\n```",
+  "~~~md\n\n~~취소(1)~~도\n~~~",
+  "    **(설명)**까지",
+  "<div>\n**(설명)**까지\n</div>",
+  '<span title="가__(설명)__는">내용</span>',
+  "<https://example.com/a_b_(c)**까지>",
+  "[문서](https://example.com/a_b_(c)**까지)",
+  "https://example.com/foo_한(예)_까지",
+  "$가__(설명)__는$",
+  "$$\n**(설명)**까지\n$$",
+  "\\*\\*not bold(1)\\*\\*까지 \\_예(1)\\_를 \\~\\~한(1)\\~\\~도",
+  "**미완성(예)",
+  "foo_bar_baz snake_case_ident 한국어_일반_단어",
+  "a__(en)__b ~~strike!~~word 한국어",
+  "한글 1만~2만, 3~4일",
+])("keeps protected or non-flanking input byte-identical: %s", (input) => {
+  expect(markdownWithCommonMarkCjkEmphasis(input)).toBe(input);
+});
+
+it("keeps completed runs stable while the following token streams", () => {
+  const sentence = "**버스트 + `IMG_3390~3392` 수정(#6016)**";
+  for (const suffix of ["까", "까지", "까지 **", "까지 **다음", "까지 **다음**"]) {
+    expect(markdownWithCommonMarkCjkEmphasis(sentence + suffix)).toBe(
+      sentence.replace(")**", ")\u2060**") + suffix,
+    );
+  }
+});
+
+it("preserves a BOM, code syntax and escaped literals across multiple repairs", () => {
+  const source = "\uFEFF이거**`~~한**_~`**야 \\* **끝!**을";
+  expect(markdownWithCommonMarkCjkEmphasis(source)).toBe(
+    "\uFEFF이거**\u2060`~~한**_~`\u2060**야 \\* **끝!\u2060**을",
+  );
+});
+
+it("skips long non-candidates and handles repeated protected spans in source order", () => {
+  const hostile = "가" + "*".repeat(100_000) + "!" + "_".repeat(100_000) + "한국어";
+  expect(markdownWithCommonMarkCjkEmphasis(hostile)).toBe(hostile);
+  const unit = "**가 + `a_b~c` (1)**도 ";
+  expect(markdownWithCommonMarkCjkEmphasis(unit.repeat(512))).toBe(
+    unit.replace(")**", ")\u2060**").repeat(512),
+  );
+});

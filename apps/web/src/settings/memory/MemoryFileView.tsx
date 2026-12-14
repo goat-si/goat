@@ -1,3 +1,4 @@
+import { remarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useState, type CSSProperties } from "react";
 import Markdown, { type Components } from "react-markdown";
@@ -54,7 +55,7 @@ export interface MemoryFileViewProps {
   readonly onRetry?: (() => void) | undefined;
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkMemoryMetadata];
+const REMARK_PLUGINS = [remarkGfm, remarkCjkEmphasis, remarkMemoryMetadata];
 
 const FACT_BADGE_STYLE: CSSProperties = {
   ...text(12, FAINT),

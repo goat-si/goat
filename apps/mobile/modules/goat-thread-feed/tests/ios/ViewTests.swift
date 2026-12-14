@@ -81,6 +81,23 @@ func runViewTests() {
   check(FeedTheme.decode(themeJSON().replacingOccurrences(of: "\"#808080\"", with: "\"oklch(0.2 0 0)\"")) == nil,
         "theme refuses colors it cannot draw")
 
+  if let theme = FeedTheme.decode(themeJSON()) {
+    var links: [(url: String, image: Bool)] = []
+    let text = FeedAttributed.runs(FeedMarkdown.inline("**수정 `IMG_3390~3392` (#6016)**까지 ~~취소(1)~~도"),
+      font: theme.font(theme.body.size), line: theme.body.line, palette: .assistant(theme), theme: theme, links: &links)
+    let expected = "수정 IMG_3390~3392 (#6016)까지 취소(1)도"
+    check(text.string == expected, "nested code and Korean particles in attributed text")
+    if text.string == expected {
+      let paragraph = text.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+      check(paragraph?.lineBreakStrategy.contains(.hangulWordPriority) == true, "prefer Korean word boundaries")
+      let code = text.attribute(.font, at: 3, effectiveRange: nil) as? UIFont
+      check(code?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true, "inline code stays monospaced")
+      let strike = (expected as NSString).range(of: "취소").location
+      check(text.attribute(.strikethroughStyle, at: strike, effectiveRange: nil) != nil, "strike reaches attributed text")
+      check(text.attribute(.strikethroughStyle, at: text.length - 1, effectiveRange: nil) == nil, "particle stays unstyled")
+    }
+  }
+
   // Every kind gets its own native cell; nothing hosts React Native views.
   do {
     let feed = makeFeed(height: 3000)

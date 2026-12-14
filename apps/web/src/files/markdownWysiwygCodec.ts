@@ -133,7 +133,8 @@ function formatInlineMarks(escaped: string): string {
   out = out.replace(/__([^_\n]+)__/g, "<strong>$1</strong>");
   out = out.replace(/~~([^~\n]+)~~/g, "<s>$1</s>");
   out = out.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>");
-  out = out.replace(/(^|[\s([{"'])_([^_\n]+)_(?=$|[\s.,;:!?)\]}"'])/g, "$1<em>$2</em>");
+  // In prose a CJK neighbour can flank punctuation, never an identifier.
+  out = out.replace(/(^|[\s([{"']|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}](?=_[\p{P}\p{S}]))_([^_\n]+)_(?=$|[\s.,;:!?)\]}"']|(?<=[\p{P}\p{S}]_)[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])/gu, "$1<em>$2</em>");
   return out;
 }
 

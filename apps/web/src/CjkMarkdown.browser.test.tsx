@@ -17,6 +17,7 @@ const prefix = sentence.slice(0, sentence.indexOf("까지"));
 
 for (const theme of ["light", "dark"]) {
   it(`keeps CJK emphasis as a particle arrives and the stream settles in ${theme}`, async () => {
+    await page.viewport(800, 600);
     const html = document.documentElement;
     const dark = html.classList.contains("dark");
     html.classList.toggle("dark", theme === "dark");
@@ -44,10 +45,15 @@ for (const theme of ["light", "dark"]) {
       const paragraph = host.querySelector("p");
       await render(full, false);
       expect(host.querySelector("p")).toBe(paragraph);
+      expect(paragraph?.textContent).toBe(sentence.replaceAll("**", "").replaceAll("`", ""));
       await document.fonts.ready;
       await page.screenshot({ element: host, path: `../../../.vitest/cjk-${theme}.png` });
+      expect(getComputedStyle(paragraph!).wordBreak).toBe("keep-all");
+      expect(getComputedStyle(host.querySelectorAll("p")[2]!).wordBreak).not.toBe("keep-all");
       expect(host.querySelector("del")?.textContent).toBe("취소(1)");
       expect(host.textContent).not.toMatch(/[*_~]{2}/);
+      expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth);
+      await render("긴 주소 https://example.com/" + "a_b_c(x)".repeat(25) + " `" + "a_b".repeat(80) + "`", false);
       expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth);
       await render("https://example.com/a_b_c(x) " + "長い文字列".repeat(20) + " `" + "a_b".repeat(80) + "`", false);
       expect(host.scrollWidth).toBeLessThanOrEqual(host.clientWidth);

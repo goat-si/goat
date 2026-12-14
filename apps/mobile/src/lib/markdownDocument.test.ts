@@ -47,16 +47,23 @@ async function rendered(markdown: string) {
 
 describe("CJK emphasis in native Markdown", () => {
   it.each([
-    ["잠시 뒤 `.3` 올라가면 거기에 **버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + `IMG_3390~3392` 수정(#6016)**까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다.", "잠시 뒤 <code>.3</code> 올라가면 거기에 <b>버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + <code>IMG_3390~3392</code> 수정(#6016)</b>까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다."],
+    [
+      "잠시 뒤 `.3` 올라가면 거기에 **버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + `IMG_3390~3392` 수정(#6016)**까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다.",
+      "잠시 뒤 <code>.3</code> 올라가면 거기에 <b>버스트 리렌더 제거(#6011) + Labs/구코드 정리(#6015) + 멀티 봇 Pen 2 캐시(#6017) + 전수 캐시 지연 수정 + <code>IMG_3390~3392</code> 수정(#6016)</b>까지 한꺼번에 얹혀서 재접속·전환 반응까지 훨씬 더 빠릿해질 겁니다.",
+    ],
     ["그때**「중요」**하다", "그때<b>「중요」</b>하다"],
-    ["이것은**\"인용\"**입니다", "이것은<b>\"인용\"</b>입니다"],
+    ['이것은**"인용"**입니다', '이것은<b>"인용"</b>입니다'],
     ["日本語**(注)**の", "日本語<b>(注)</b>の"],
     ["中文**（说明）**的", "中文<b>（说明）</b>的"],
     ["~~취소(1)~~도", "<del>취소(1)</del>도"],
     ["中~~【注意】~~文", "中<del>【注意】</del>文"],
+    ["**`https://example.com/a_b`**는", "<b><code>https://example.com/a_b</code></b>는"],
     ["이거**`코드`**야", "이거<b><code>코드</code></b>야"],
     ["*기울임(예)*을", "<i>기울임(예)</i>을"],
     ["***굵은기울임(예)***도", "<i><b>굵은기울임(예)</b></i>도"],
+    ["𠮷__「例」__𠮷", "𠮷<b>「例」</b>𠮷"],
+    ["**끝~**까지", "<b>끝~</b>까지"],
+    ["**끝】**은", "<b>끝】</b>은"],
     ["한국어__(설명)__은", "한국어<b>(설명)</b>은"],
     ["日本語_「引用」_に", "日本語<i>「引用」</i>に"],
     ["__한글(강조)__입니다", "<b>한글(강조)</b>입니다"],
@@ -64,7 +71,10 @@ describe("CJK emphasis in native Markdown", () => {
     ["**미완성(예)", "**미완성(예)"],
     ["**끝!**에서", "<b>끝!</b>에서"],
   ])("renders CJK punctuation in the enriched parser: %s", async (markdown, expected) => {
-    const document = await parseMarkdown(markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX), MOBILE_FLAGS);
+    const document = await parseMarkdown(
+      markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX),
+      MOBILE_FLAGS,
+    );
     expect(inline(document, true)).toBe(expected);
     const once = markdownForNativeParsing(markdown);
     expect(markdownForNativeParsing(once)).toBe(once);
