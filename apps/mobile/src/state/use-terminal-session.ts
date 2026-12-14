@@ -1,16 +1,18 @@
 import {
   combineTerminalSessionState,
-  createTerminalPendingInputQueue,
-  createTerminalWakeDetector,
   EMPTY_TERMINAL_BUFFER_STATE,
   EMPTY_TERMINAL_SESSION_STATE,
-  TERMINAL_WAKE_POLL_INTERVAL_MS,
   terminalOutputReplay,
   type KnownTerminalSession,
-  type TerminalPendingInputSnapshot,
   type TerminalSessionState,
-  type TerminalWakeEvent,
 } from "@goat2/client-runtime/state/terminal";
+import {
+  createTerminalPendingInputQueue,
+  createTerminalWakeDetector,
+  TERMINAL_WAKE_POLL_INTERVAL_MS,
+  type TerminalPendingInputSnapshot,
+  type TerminalWakeEvent,
+} from "./terminalWakeRecovery";
 import {
   AuthTerminalReadScope,
   AuthTerminalOperateScope,

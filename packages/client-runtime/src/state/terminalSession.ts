@@ -148,66 +148,45 @@ export function terminalUtf8ByteLength(text: string): number {
   return text.length === 0 ? 0 : utf8ByteCounter.encode(text).byteLength;
 }
 
+type OptionalRecord = Readonly<Record<string, unknown>>;
+const asRecord = (source: unknown): OptionalRecord | null =>
+  typeof source === "object" && source !== null ? (source as OptionalRecord) : null;
+
+const PROGRAM_STATES = new Set(["idle", "working", "done", "blocked", "error"]);
+
 function readOptionalProgramState(source: unknown): TerminalProgramState | undefined {
-  if (typeof source !== "object" || source === null || !("programState" in source)) {
-    return undefined;
-  }
-  const candidate = (source as { readonly programState?: unknown }).programState;
-  if (typeof candidate !== "object" || candidate === null) return undefined;
-  const state = (candidate as { readonly state?: unknown }).state;
-  if (
-    state !== "idle" &&
-    state !== "working" &&
-    state !== "done" &&
-    state !== "blocked" &&
-    state !== "error"
-  ) {
-    return undefined;
-  }
-  return candidate as TerminalProgramState;
+  const candidate = asRecord(asRecord(source)?.programState);
+  return candidate !== null && typeof candidate.state === "string" && PROGRAM_STATES.has(candidate.state)
+    ? (candidate as unknown as TerminalProgramState)
+    : undefined;
 }
 
-function readOptionalLeads(source: unknown): boolean | undefined {
-  if (typeof source !== "object" || source === null || !("leads" in source)) {
-    return undefined;
-  }
-  const leads = (source as { readonly leads?: unknown }).leads;
-  return typeof leads === "boolean" ? leads : undefined;
-}
-
-function readOptionalHostTerminalId(source: unknown): string | undefined {
-  if (typeof source !== "object" || source === null || !("hostTerminalId" in source)) {
-    return undefined;
-  }
-  const value = (source as { readonly hostTerminalId?: unknown }).hostTerminalId;
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-function readOptionalCursorEpoch(source: unknown): number | undefined {
-  if (typeof source !== "object" || source === null || !("cursorEpoch" in source)) {
-    return undefined;
-  }
-  const value = (source as { readonly cursorEpoch?: unknown }).cursorEpoch;
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
-}
-
-function readOptionalResumed(source: unknown): boolean | undefined {
-  if (typeof source !== "object" || source === null || !("resumed" in source)) {
-    return undefined;
-  }
-  const value = (source as { readonly resumed?: unknown }).resumed;
+const readOptionalBool = (source: unknown, key: string): boolean | undefined => {
+  const value = asRecord(source)?.[key];
   return typeof value === "boolean" ? value : undefined;
-}
+};
 
-function readOptionalByteCursor(source: unknown, fallback: number): number {
-  if (typeof source !== "object" || source === null) return fallback;
-  const raw =
-    "byteOffset" in source
-      ? (source as { readonly byteOffset?: unknown }).byteOffset
-      : "after" in source
-        ? (source as { readonly after?: unknown }).after
-        : undefined;
-  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : fallback;
+const readOptionalNonNegInt = (source: unknown, key: string): number | undefined => {
+  const value = asRecord(source)?.[key];
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
+};
+
+const readOptionalString = (source: unknown, key: string): string | undefined => {
+  const value = asRecord(source)?.[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+};
+
+function resolvePtyIdentity(current: TerminalBufferState, source: unknown) {
+  const hostTerminalId = readOptionalString(source, "hostTerminalId") ?? current.hostTerminalId;
+  const cursorEpoch = readOptionalNonNegInt(source, "cursorEpoch") ?? current.cursorEpoch;
+  const ptyChanged =
+    (current.hostTerminalId !== undefined &&
+      hostTerminalId !== undefined &&
+      current.hostTerminalId !== hostTerminalId) ||
+    (current.cursorEpoch !== undefined &&
+      cursorEpoch !== undefined &&
+      current.cursorEpoch !== cursorEpoch);
+  return { hostTerminalId, cursorEpoch, ptyChanged };
 }
 
 let terminalAttachGeneration = 0;
@@ -230,18 +209,8 @@ function terminalBufferStateFromSnapshot(
 ): TerminalBufferState {
   const output = resetOutput(current.output, snapshot.history, maxBufferBytes);
   const programState = readOptionalProgramState(snapshot);
-  const leads = readOptionalLeads(snapshot);
-  const nextHostTerminalId = readOptionalHostTerminalId(snapshot) ?? current.hostTerminalId;
-  const nextCursorEpoch = readOptionalCursorEpoch(snapshot) ?? current.cursorEpoch;
-  const hostReplaced =
-    current.hostTerminalId !== undefined &&
-    nextHostTerminalId !== undefined &&
-    current.hostTerminalId !== nextHostTerminalId;
-  const epochChanged =
-    current.cursorEpoch !== undefined &&
-    nextCursorEpoch !== undefined &&
-    current.cursorEpoch !== nextCursorEpoch;
-  const ptyChanged = hostReplaced || epochChanged;
+  const leads = readOptionalBool(snapshot, "leads");
+  const { hostTerminalId, cursorEpoch, ptyChanged } = resolvePtyIdentity(current, snapshot);
   return {
     output,
     grid: nextGrid(current.grid, snapshot),
@@ -255,9 +224,12 @@ function terminalBufferStateFromSnapshot(
       current.version > 0 && !ptyChanged && snapshot.status === "running"
         ? current.resumeConfirmedVersion + 1
         : current.resumeConfirmedVersion,
-    ...(nextHostTerminalId !== undefined ? { hostTerminalId: nextHostTerminalId } : {}),
-    ...(nextCursorEpoch !== undefined ? { cursorEpoch: nextCursorEpoch } : {}),
-    byteCursor: readOptionalByteCursor(snapshot, output.retainedBytes),
+    ...(hostTerminalId !== undefined ? { hostTerminalId } : {}),
+    ...(cursorEpoch !== undefined ? { cursorEpoch } : {}),
+    byteCursor:
+      readOptionalNonNegInt(snapshot, "byteOffset") ??
+      readOptionalNonNegInt(snapshot, "after") ??
+      output.retainedBytes,
     ...(programState !== undefined ? { programState } : {}),
     ...(leads !== undefined ? { leads } : {}),
   };
@@ -332,17 +304,7 @@ export function applyTerminalAttachStreamEvent(
         restartVersion: current.restartVersion + 1,
       };
     case "output": {
-      const nextHostTerminalId = readOptionalHostTerminalId(event) ?? current.hostTerminalId;
-      const nextCursorEpoch = readOptionalCursorEpoch(event) ?? current.cursorEpoch;
-      const hostReplaced =
-        current.hostTerminalId !== undefined &&
-        nextHostTerminalId !== undefined &&
-        current.hostTerminalId !== nextHostTerminalId;
-      const epochChanged =
-        current.cursorEpoch !== undefined &&
-        nextCursorEpoch !== undefined &&
-        current.cursorEpoch !== nextCursorEpoch;
-      const ptyChanged = hostReplaced || epochChanged;
+      const { hostTerminalId, cursorEpoch, ptyChanged } = resolvePtyIdentity(current, event);
       return {
         ...current,
         output: appendOutput(current.output, event.data, maxBufferBytes),
@@ -353,12 +315,12 @@ export function applyTerminalAttachStreamEvent(
         resumeConfirmedVersion: ptyChanged
           ? current.resumeConfirmedVersion
           : current.resumeConfirmedVersion + 1,
-        ...(nextHostTerminalId !== undefined ? { hostTerminalId: nextHostTerminalId } : {}),
-        ...(nextCursorEpoch !== undefined ? { cursorEpoch: nextCursorEpoch } : {}),
-        byteCursor: readOptionalByteCursor(
-          event,
+        ...(hostTerminalId !== undefined ? { hostTerminalId } : {}),
+        ...(cursorEpoch !== undefined ? { cursorEpoch } : {}),
+        byteCursor:
+          readOptionalNonNegInt(event, "byteOffset") ??
+          readOptionalNonNegInt(event, "after") ??
           current.byteCursor + terminalUtf8ByteLength(event.data),
-        ),
       };
     }
     case "cleared":
@@ -391,23 +353,11 @@ export function applyTerminalAttachStreamEvent(
       };
     case "activity": {
       const grid = nextGrid(current.grid, event);
-      const hasProgramStateKey = "programState" in event;
-      const nextProgramState = hasProgramStateKey
-        ? readOptionalProgramState(event)
-        : current.programState;
-      const nextLeads = readOptionalLeads(event) ?? current.leads;
-      const nextHostTerminalId = readOptionalHostTerminalId(event) ?? current.hostTerminalId;
-      const nextCursorEpoch = readOptionalCursorEpoch(event) ?? current.cursorEpoch;
-      const resumed = readOptionalResumed(event);
-      const hostReplaced =
-        current.hostTerminalId !== undefined &&
-        nextHostTerminalId !== undefined &&
-        current.hostTerminalId !== nextHostTerminalId;
-      const epochChanged =
-        current.cursorEpoch !== undefined &&
-        nextCursorEpoch !== undefined &&
-        current.cursorEpoch !== nextCursorEpoch;
-      const ptyChanged = hostReplaced || epochChanged;
+      const nextProgramState =
+        "programState" in event ? readOptionalProgramState(event) : current.programState;
+      const nextLeads = readOptionalBool(event, "leads") ?? current.leads;
+      const { hostTerminalId, cursorEpoch, ptyChanged } = resolvePtyIdentity(current, event);
+      const resumed = readOptionalBool(event, "resumed");
       const nextRestartVersion = ptyChanged ? current.restartVersion + 1 : current.restartVersion;
       const nextResumeConfirmedVersion =
         resumed === true && !ptyChanged
@@ -417,271 +367,26 @@ export function applyTerminalAttachStreamEvent(
         grid === current.grid &&
         nextProgramState === current.programState &&
         nextLeads === current.leads &&
-        nextHostTerminalId === current.hostTerminalId &&
-        nextCursorEpoch === current.cursorEpoch &&
+        hostTerminalId === current.hostTerminalId &&
+        cursorEpoch === current.cursorEpoch &&
         nextRestartVersion === current.restartVersion &&
         nextResumeConfirmedVersion === current.resumeConfirmedVersion
       ) {
         return current;
       }
-      const next: TerminalBufferState = {
-        output: current.output,
+      return {
+        ...current,
         grid,
         status: resumed === true && current.status === "closed" ? "running" : current.status,
-        error: current.error,
-        updatedAt: current.updatedAt,
-        version: current.version,
-        lifecycleVersion: current.lifecycleVersion,
         restartVersion: nextRestartVersion,
         resumeConfirmedVersion: nextResumeConfirmedVersion,
-        ...(nextHostTerminalId !== undefined ? { hostTerminalId: nextHostTerminalId } : {}),
-        ...(nextCursorEpoch !== undefined ? { cursorEpoch: nextCursorEpoch } : {}),
-        byteCursor: current.byteCursor,
-        ...(nextProgramState !== undefined ? { programState: nextProgramState } : {}),
+        ...(hostTerminalId !== undefined ? { hostTerminalId } : {}),
+        ...(cursorEpoch !== undefined ? { cursorEpoch } : {}),
+        ...(nextProgramState !== undefined ? { programState: nextProgramState } : { programState: undefined }),
         ...(nextLeads !== undefined ? { leads: nextLeads } : {}),
       };
-      return next;
     }
   }
-}
-
-export const TERMINAL_WAKE_POLL_INTERVAL_MS = 2_000;
-export const TERMINAL_WAKE_JUMP_THRESHOLD_MS = 10_000;
-
-export interface TerminalWakeEvent {
-  readonly gapMs: number;
-  readonly reason: "clock-jump" | "foreground";
-}
-
-export interface TerminalWakeDetector {
-  /** Evaluates a 2-second poll tick and returns a wake event if the wall-clock jumped > threshold. */
-  readonly tick: (nowMs: number) => TerminalWakeEvent | null;
-  /** Marks that the mobile app entered background or inactive state. */
-  readonly markBackground: (nowMs: number) => void;
-  /** Evaluates returning to active foreground; fires immediately after background or a sleep gap. */
-  readonly onForeground: (nowMs: number) => TerminalWakeEvent | null;
-  /** Resets the baseline timestamp. */
-  readonly reset: (nowMs: number) => void;
-}
-
-export function createTerminalWakeDetector(options: {
-  readonly initialNowMs: number;
-  readonly jumpThresholdMs?: number;
-}): TerminalWakeDetector {
-  const jumpThresholdMs = options.jumpThresholdMs ?? TERMINAL_WAKE_JUMP_THRESHOLD_MS;
-  let lastSeenMs = options.initialNowMs;
-  let backgrounded = false;
-
-  return {
-    tick(nowMs) {
-      const gapMs = nowMs - lastSeenMs;
-      lastSeenMs = nowMs;
-      if (gapMs > jumpThresholdMs) {
-        backgrounded = false;
-        return { gapMs, reason: "clock-jump" };
-      }
-      return null;
-    },
-    markBackground(nowMs) {
-      backgrounded = true;
-      lastSeenMs = nowMs;
-    },
-    onForeground(nowMs) {
-      const gapMs = Math.max(0, nowMs - lastSeenMs);
-      const wasBackgrounded = backgrounded;
-      backgrounded = false;
-      lastSeenMs = nowMs;
-      if (wasBackgrounded || gapMs > jumpThresholdMs) {
-        return { gapMs, reason: "foreground" };
-      }
-      return null;
-    },
-    reset(nowMs) {
-      backgrounded = false;
-      lastSeenMs = nowMs;
-    },
-  };
-}
-
-export const DEFAULT_MAX_PENDING_TERMINAL_INPUT_ENTRIES = 64;
-export const DEFAULT_MAX_PENDING_TERMINAL_INPUT_BYTES = 16_384;
-
-export interface TerminalPendingInputSnapshot {
-  readonly holding: boolean;
-  readonly flushing: boolean;
-  readonly pendingCount: number;
-  readonly pendingBytes: number;
-  readonly droppedCount: number;
-}
-
-export interface TerminalPendingInputQueue {
-  /** Hold subsequent keystrokes during brief link verification/re-attach. Never re-enqueues in-flight writes. */
-  readonly hold: () => void;
-  /** Queue a keystroke while holding; returns false if empty or over the bounded FIFO capacity. */
-  readonly enqueue: (data: string) => boolean;
-  /** Drain queued keystrokes strictly in FIFO order. Halts without retrying an ambiguous failed write. */
-  readonly flush: (
-    write: (data: string) => Promise<boolean>,
-  ) => Promise<{ readonly flushedCount: number; readonly haltedOnAmbiguousFailure: boolean }>;
-  /** Release hold without flushing (e.g. verification passed with empty queue) or discard everything. */
-  readonly release: () => void;
-  /** Discard all queued keystrokes and exit holding mode (on terminal exit, close, or switch). */
-  readonly clear: () => void;
-  readonly getSnapshot: () => TerminalPendingInputSnapshot;
-}
-
-export function createTerminalPendingInputQueue(options?: {
-  readonly maxEntries?: number;
-  readonly maxBytes?: number;
-  readonly onChange?: (snapshot: TerminalPendingInputSnapshot) => void;
-}): TerminalPendingInputQueue {
-  const maxEntries = options?.maxEntries ?? DEFAULT_MAX_PENDING_TERMINAL_INPUT_ENTRIES;
-  const maxBytes = options?.maxBytes ?? DEFAULT_MAX_PENDING_TERMINAL_INPUT_BYTES;
-  const entries: Array<{ readonly data: string; readonly bytes: number }> = [];
-  let holding = false;
-  let flushing = false;
-  let inFlight = false;
-  let pendingBytes = 0;
-  let droppedCount = 0;
-  let holdGeneration = 0;
-  let activeDrainPromise: Promise<{
-    readonly flushedCount: number;
-    readonly haltedOnAmbiguousFailure: boolean;
-  }> | null = null;
-  let queuedFlushWriter: ((data: string) => Promise<boolean>) | null = null;
-
-  const snapshot = (): TerminalPendingInputSnapshot => ({
-    holding,
-    flushing: flushing || inFlight,
-    pendingCount: entries.length,
-    pendingBytes,
-    droppedCount,
-  });
-
-  const notify = () => {
-    options?.onChange?.(snapshot());
-  };
-
-  return {
-    hold() {
-      holdGeneration += 1;
-      queuedFlushWriter = null;
-      if (holding && !flushing) return;
-      holding = true;
-      // Preserve `inFlight` so an already outstanding write can never be overlapped by a second flush().
-      flushing = false;
-      notify();
-    },
-
-    enqueue(data) {
-      if (data.length === 0) return false;
-      const bytes = terminalUtf8ByteLength(data);
-      if (entries.length >= maxEntries || pendingBytes + bytes > maxBytes) {
-        droppedCount += 1;
-        notify();
-        return false;
-      }
-      entries.push({ data, bytes });
-      pendingBytes += bytes;
-      notify();
-      return true;
-    },
-
-    async flush(write) {
-      if (inFlight && activeDrainPromise !== null) {
-        // Strict single-flight: wait for the outstanding write to settle before starting any subsequent write.
-        holding = false;
-        queuedFlushWriter = write;
-        notify();
-        const prior = await activeDrainPromise;
-        if (prior.haltedOnAmbiguousFailure || holding || queuedFlushWriter !== write) {
-          return { flushedCount: 0, haltedOnAmbiguousFailure: prior.haltedOnAmbiguousFailure };
-        }
-        queuedFlushWriter = null;
-      }
-      const runGeneration = ++holdGeneration;
-      holding = false;
-      if (entries.length === 0) {
-        notify();
-        return { flushedCount: 0, haltedOnAmbiguousFailure: false };
-      }
-      flushing = true;
-      inFlight = true;
-      notify();
-
-      let drain: Promise<{
-        readonly flushedCount: number;
-        readonly haltedOnAmbiguousFailure: boolean;
-      }> | null = null;
-      drain = (async () => {
-        let flushedCount = 0;
-        let haltedOnAmbiguousFailure = false;
-        try {
-          while (entries.length > 0 && runGeneration === holdGeneration) {
-            // Dequeue BEFORE sending: if the link breaks mid-write, delivery to the PTY is ambiguous
-            // so this entry must never be re-sent automatically.
-            const next = entries.shift()!;
-            pendingBytes = Math.max(0, pendingBytes - next.bytes);
-            notify();
-            let ok = false;
-            try {
-              ok = await write(next.data);
-            } catch {
-              ok = false;
-            }
-            if (!ok) {
-              haltedOnAmbiguousFailure = true;
-              holding = true;
-              flushing = false;
-              queuedFlushWriter = null;
-              notify();
-              return { flushedCount, haltedOnAmbiguousFailure };
-            }
-            flushedCount += 1;
-          }
-          if (runGeneration === holdGeneration) {
-            flushing = false;
-            notify();
-          }
-          return { flushedCount, haltedOnAmbiguousFailure };
-        } finally {
-          inFlight = false;
-          if (activeDrainPromise === drain) {
-            activeDrainPromise = null;
-          }
-          if (flushing && runGeneration === holdGeneration) {
-            flushing = false;
-          }
-          notify();
-        }
-      })();
-
-      activeDrainPromise = drain;
-      return drain;
-    },
-
-    release() {
-      if (!holding && !flushing && queuedFlushWriter === null) return;
-      holdGeneration += 1;
-      queuedFlushWriter = null;
-      holding = false;
-      flushing = false;
-      notify();
-    },
-
-    clear() {
-      holdGeneration += 1;
-      queuedFlushWriter = null;
-      entries.length = 0;
-      pendingBytes = 0;
-      droppedCount = 0;
-      holding = false;
-      flushing = false;
-      notify();
-    },
-
-    getSnapshot: snapshot,
-  };
 }
 
 export function applyTerminalMetadataStreamEvent(
