@@ -1,6 +1,7 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
 import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@goat2/contracts";
-import { use, useEffect, useState } from "react";
+import { use, useDeferredValue, useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -188,6 +189,9 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         .find((env) => env !== undefined) ??
       null);
   const effectiveEnvId = remoteMachine?.environmentId ?? activeEnvironment?.environmentId ?? null;
+  const settledSegment = useDeferredValue(segment);
+  const settledMachine = useDeferredValue(effectiveEnvId);
+  const switching = settledSegment !== segment || settledMachine !== effectiveEnvId;
   const chosenMachineLabel = remoteMachine?.label ?? activeEnvironment?.environmentLabel ?? null;
 
   const chooseMachine = (id: EnvironmentId) => {
@@ -218,7 +222,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   const supportsBotLibrary = activeCapabilities?.goatBotLibrary === true;
   const supportsBotNotes = activeCapabilities?.goatBotNotes === true;
 
-  const environmentProjects = activeEnvironment
+  const environmentProjects = activeEnvironment && segment === "files" && !switching
     ? projects.filter((project) => project.environmentId === activeEnvironment.environmentId)
     : [];
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -458,7 +462,7 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         contentContainerStyle={{ paddingBottom: bottomClearance }}
         showsVerticalScrollIndicator={false}
       >
-        {demoEnabled ? (
+        {switching ? <TransitionRows /> : demoEnabled ? (
           <View className="px-4">
             {(segment === "memory" ? MEMORY_TAXONOMY_ROWS : DEMO_FILES_ROWS).map((row) => (
               <Pressable

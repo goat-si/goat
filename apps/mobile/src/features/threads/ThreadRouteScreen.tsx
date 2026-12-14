@@ -18,7 +18,7 @@ import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTu
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@goat2/client-runtime/worktree-setup";
 import { StackActions, useNavigation, useRoute } from "@react-navigation/native";
-import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useDeferredValue, useEffectEvent, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { remotePanelCapability, subscribeRemotePanelCapability } from "@goat2/client/remote-capabilities";
 import * as Option from "effect/Option";
 import {
@@ -151,6 +151,7 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
 
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   useAndroidWorkspaceBack();
+  const bodyReady = useDeferredValue(true, false);
   const connectionsReady = useConnectionsReady();
   const { selectedThread, selectedThreadRef, selectedThreadCreation } = useThreadSelection();
   const params = props.route.params ?? {};
@@ -301,6 +302,11 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
         selectedThreadKey ===
           scopedThreadKey(selectedThreadRef.environmentId, resolvedCreationThreadId)))
   ) {
+    if (!bodyReady) {
+      return withInspectorHeader(
+        <ThreadHydratingShell title={selectedThread.title} environmentId={environmentId} threadId={threadIdRaw} />,
+      );
+    }
     const resolvedFromThreadId =
       activeResolvedHandoff !== null &&
       activeResolvedHandoff.environmentId === selectedThread.environmentId &&

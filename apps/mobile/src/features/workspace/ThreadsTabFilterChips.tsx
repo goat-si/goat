@@ -1,3 +1,4 @@
+import { useDeferredValue } from "react";
 import { terminalsChipCount, type ThreadsTabFilter } from "@goat2/client";
 import { Pressable, View } from "react-native";
 
@@ -19,7 +20,8 @@ export function ThreadsTabFilterChips() {
   const connected = environments
     .filter((environment) => environment.isEnabled && environment.connectionState === "connected")
     .map((environment) => environment.environmentId);
-  const terminals = useTerminalSummariesAcross(connected);
+  const ready = useDeferredValue(true, false);
+  const terminals = useTerminalSummariesAcross(ready ? connected : []);
   const count = terminalsChipCount(terminals.map((entry) => entry.summary));
   const ink = themeVariables["--color-foreground"];
   const surface = themeVariables["--color-card"];
@@ -32,7 +34,7 @@ export function ThreadsTabFilterChips() {
         testID={"threads-filter-" + value}
         accessibilityRole="tab"
         accessibilityState={{ selected }}
-        accessibilityLabel={value === "terminals" ? gt("Terminals, {count} running", { count }) : label}
+        accessibilityLabel={value === "terminals" && ready ? gt("Terminals, {count} running", { count }) : label}
         onPress={() => setThreadsTabFilter(value)}
         hitSlop={6}
         style={{
@@ -53,7 +55,7 @@ export function ThreadsTabFilterChips() {
         <Text style={{ color: selected ? surface : ink, fontSize: 13 }}>{label}</Text>
         {value === "terminals" ? (
           <Text testID="threads-filter-terminals-count" style={{ color: selected ? surface : ink, fontSize: 13, fontVariant: ["tabular-nums"] }}>
-            {String(count)}
+            {ready ? String(count) : null}
           </Text>
         ) : null}
       </Pressable>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { EnvironmentId } from "@goat2/contracts";
-import { Activity, act, type ReactNode } from "react";
+import { Activity, Profiler, act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -329,11 +329,15 @@ import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
 const { LibraryTabScreen } = await import("./LibraryTabScreen");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-function renderLibrary() {
+function renderLibrary(onCommit?: (host: HTMLDivElement) => void) {
   const host = document.createElement("div");
   const root = createRoot(host);
   act(() => {
-    root.render(<LibraryTabScreen onOpenAccountMenu={() => {}} />);
+    root.render(
+      <Profiler id="library" onRender={() => onCommit?.(host)}>
+        <LibraryTabScreen onOpenAccountMenu={() => {}} />
+      </Profiler>,
+    );
   });
   return {
     host,
@@ -555,7 +559,12 @@ describe("LibraryTabScreen live production data", () => {
       { environmentId: "env-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
     ];
     mocks.phoneCapabilitiesById.set("env-mac", []);
-    const { host, unmount } = renderLibrary();
+    const commits: boolean[] = [];
+    const { host, unmount } = renderLibrary((view) => {
+      if (view.querySelector('[data-testid="library-segment-artifacts"][aria-selected="true"]')) {
+        commits.push(Boolean(view.querySelector('[data-testid="artifacts-browser"]')));
+      }
+    });
     const segments = [...host.querySelectorAll('[data-testid^="library-segment-"]')].map((el) =>
       el.getAttribute("data-testid"),
     );
@@ -564,6 +573,8 @@ describe("LibraryTabScreen live production data", () => {
     act(() => {
       (host.querySelector('[data-testid="library-segment-artifacts"]') as HTMLButtonElement).click();
     });
+    expect(commits[0]).toBe(false);
+    expect(commits.at(-1)).toBe(true);
     const browser = host.querySelector('[data-testid="artifacts-browser"]') as HTMLButtonElement;
     expect(browser.textContent).toBe("env-mac:connected");
     act(() => {

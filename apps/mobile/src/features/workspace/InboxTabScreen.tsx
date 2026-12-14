@@ -1,3 +1,4 @@
+import { TransitionRows } from "../../components/ui/TransitionRows";
 import { threadMachineKey } from "../fleet/threadMachine";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@goat2/client-runtime/environment";
@@ -13,7 +14,7 @@ import type {
 } from "@goat2/contracts";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { use, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { use, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -606,7 +607,11 @@ function FocusedInboxContent(props: {
     offlineEnvironmentIds,
   });
 
-  const filteredQueue = queue.filter((item) => {
+  const settledMachine = useDeferredValue(machineFilterId);
+  const settledKind = useDeferredValue(kindFilter);
+  const settledMode = useDeferredValue(viewMode);
+  const switching = settledMachine !== machineFilterId || settledKind !== kindFilter || settledMode !== viewMode;
+  const filteredQueue = switching ? [] : queue.filter((item) => {
     if (
       machineFilterId !== null &&
       threadMachineKey({ environmentId: item.ref.environmentId, id: item.ref.threadId }) !==
@@ -902,7 +907,7 @@ function FocusedInboxContent(props: {
             </ScrollView>
           ) : null}
 
-          {props.demo.enabled ? (
+          {switching ? <TransitionRows /> : props.demo.enabled ? (
             props.demo.inbox.map((item) => (
               <DemoInboxCard key={item.id} item={item} onAction={dismissMobileDemoInboxItem} />
             ))

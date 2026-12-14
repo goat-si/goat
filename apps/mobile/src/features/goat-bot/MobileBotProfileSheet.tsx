@@ -9,7 +9,7 @@ import {
   type BotAvatarCrop,
 } from "@goat2/bot-face/shapes";
 import { botProfileChanges, type BotProfileValues } from "@goat2/client-runtime/state/channels";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useDeferredValue, useRef, useState, type ReactNode } from "react";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { MobileBotColorField } from "./MobileBotColorField";
 import { MobileSheetSafeArea } from "./MobileSheetSafeArea";
@@ -81,6 +81,7 @@ export function MobileBotProfileSheet(props: {
   const create = props.mode === "create";
   // Only the role makes a main bot: a member may still carry an old literal "goat" avatar.
   const mainBot = !create && props.isMainBot === true;
+  const showPresets = useDeferredValue(true, false);
   const selectedShape = mobileBotShape(avatar);
   const avatarActions = props.avatarActions;
   const resolveInitialPreview = avatarActions?.resolveAvatarUrlToPreview;
@@ -410,7 +411,7 @@ export function MobileBotProfileSheet(props: {
                       <GoatBotFace state="idle" size={34} />
                     </Pressable>
                   ) : null}
-                  {(Object.keys(SHAPES) as MobileBotShape[]).map((shape) => (
+                  {showPresets && (Object.keys(SHAPES) as MobileBotShape[]).map((shape) => (
                     <Pressable key={shape} accessibilityRole="button" accessibilityLabel={shapeLabels[shape]}
                       accessibilityState={{ selected: !avatarImageUrl && avatar === shape, disabled: busy }} disabled={busy}
                       onPress={() => {
