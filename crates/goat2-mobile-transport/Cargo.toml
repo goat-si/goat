@@ -15,15 +15,49 @@ workspace = true
 [package.metadata.goat2]
 layer = 0
 
+[features]
+default = ["quic"]
+quic = ["dep:quinn", "dep:rustls"]
+
+[[test]]
+name = "quic_loopback"
+required-features = ["quic"]
+
 [dependencies]
-# All three are already in Cargo.lock: quinn and rustls with the ring provider only (no platform verifier,
-# no aws-lc), zstd as the host's other crates use it.
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+base64.workspace = true
+blake2 = { version = "0.10.6", default-features = false }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+data-encoding = "2"
+ed25519-dalek = { version = "2.2", default-features = false, features = ["fast", "zeroize"] }
+futures-util.workspace = true
+getrandom = "0.4"
+hmac.workspace = true
+ml-kem = { version = "0.3.8", default-features = false, features = ["zeroize"] }
+quinn = { version = "0.11", optional = true, default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+serde.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+url.workspace = true
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize.workspace = true
 zstd = "0.13"
 
+# Apple static archives are prelinked with ld -r. ring's assembly prevents
+# dead stripping there. Only the independent QUIC feature needs it on Apple.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+native-tls = "0.2.18"
+tokio-tungstenite = { workspace = true, features = ["native-tls"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "logging"] }
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+webpki-roots = "0.26"
+
 [dev-dependencies]
+# Local WSS test server only. These features are never enabled by the FFI build.
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio = { workspace = true, features = ["test-util"] }

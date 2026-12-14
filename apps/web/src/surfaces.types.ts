@@ -309,7 +309,7 @@ export declare const SidebarResizeHandle: ComponentType<{
 }>;
 
 /** Left-rail destination IDs (lifted v1 destinationRail.logic.ts via sidebar/railPrefs.ts, G23 Item D). */
-export type Goat2RailDestinationId = "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet" | "artifacts" | "media";
+export type Goat2RailDestinationId = "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet" | "artifacts" | "media" | "terminals";
 export interface Goat2RailPrefs {
   readonly order: string[];
   readonly shown: string[];
@@ -599,7 +599,9 @@ export declare const GeneralSettingsScreen: ComponentType<{
 }>;
 
 /** Settings > Skills & MCP (W4-3): AgentToolsSettings, external McpServersSettings, and GlobalSkillsSettings. */
-export declare const SkillsMcpSettingsScreen: ComponentType;
+export declare const SkillsMcpSettingsScreen: ComponentType<{
+  readonly onOpenChannel?: ((platform: string) => void) | undefined;
+}>;
 
 /** Which machine Settings › Devices edits: the connected host, or a notice for a machine it cannot reach yet. */
 export type V1DeviceSettingsTarget =

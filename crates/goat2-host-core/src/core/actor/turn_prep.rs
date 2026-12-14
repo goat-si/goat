@@ -9,20 +9,17 @@ pub(in crate::core) fn is_trusted_context_input(q: &QueuedInput) -> bool {
         || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
 }
 
-/// A person typed this message in a GOAT client (desktop, web, phone, or another of their
-/// machines' window relayed over ui_thread_control): `InputSource::User` with no agent author,
-/// no sending thread and no MCP entry. Agent, MCP, child, peer (`FOREIGN_PEER_SEND` is
-/// `InputSource::System`), Slack and system input never qualify.
-fn is_person_composed(
-    source: &InputSource,
-    created_by: Option<&goat2_contracts::Actor>,
-    sender_thread_id: Option<&ThreadId>,
-    creation_source: Option<&CreationSource>,
-) -> bool {
-    matches!(source, InputSource::User)
-        && matches!(created_by, None | Some(goat2_contracts::Actor::User))
-        && sender_thread_id.is_none()
-        && creation_source != Some(&CreationSource::Mcp)
+pub use goat2_host_ports::connectors::provenance::{
+    agent_send_mode, is_person_composed_input as is_person_composed,
+};
+
+pub(super) fn is_person_queued(q: &QueuedInput) -> bool {
+    is_person_composed(
+        &q.source,
+        q.created_by.as_ref(),
+        q.sender_thread_id.as_ref(),
+        q.creation_source.as_ref(),
+    )
 }
 
 /// Which inputs' composer context records (`contextRecords`) a thread admits and delivers,
@@ -66,14 +63,7 @@ impl ContextRecordGate {
 
     /// Delivery: do this queued input's records go into the prompt, steer and screen hints.
     pub(super) fn delivers(self, q: &QueuedInput) -> bool {
-        (self.thread && is_trusted_context_input(q))
-            || (self.person_only
-                && is_person_composed(
-                    &q.source,
-                    q.created_by.as_ref(),
-                    q.sender_thread_id.as_ref(),
-                    q.creation_source.as_ref(),
-                ))
+        (self.thread && is_trusted_context_input(q)) || (self.person_only && is_person_queued(q))
     }
 }
 
@@ -86,17 +76,6 @@ pub(in crate::core) fn is_native_skill_author(q: &QueuedInput) -> bool {
     match q.created_by {
         Some(goat2_contracts::Actor::Agent) => q.sender_thread_id.is_some(),
         _ => matches!(q.source, InputSource::User),
-    }
-}
-
-/// Effective send mode for MCP and agent-to-agent `thread.send` calls: preserves explicit
-/// `Interrupt` and leaves unknown modes untouched so validation still rejects them, while
-/// coercing omitted/`Followup`/`Collect` modes to `Steer`.
-pub fn agent_send_mode(requested: Option<InputMode>) -> Option<InputMode> {
-    match requested {
-        Some(InputMode::Interrupt) => Some(InputMode::Interrupt),
-        Some(InputMode::Unknown(u)) => Some(InputMode::Unknown(u)),
-        _ => Some(InputMode::Steer),
     }
 }
 
@@ -134,6 +113,17 @@ pub(in crate::core) fn effective_card_plan(host: &Host, card: &ThreadCard) -> bo
                     .instance_launch_args_is_plan_mode(&card.engine.provider_instance_id)))
 }
 
+fn plan_unsupported_msg(
+    provider: &goat2_contracts::ProviderInstanceId,
+    supported: bool,
+    reason: Option<&str>,
+) -> Option<String> {
+    (!supported).then(|| {
+        let r = reason.unwrap_or("Plan mode is unsupported");
+        format!("plan_mode_unsupported: Provider {provider} cannot enforce Plan mode: {r}")
+    })
+}
+
 /// Fail closed for persisted or legacy Plan cards whose selected provider cannot enforce Plan.
 pub(super) async fn unsupported_plan_reason(host: &Host, card: &ThreadCard) -> Option<String> {
     if !effective_card_plan(host, card) {
@@ -145,8 +135,6 @@ pub(super) async fn unsupported_plan_reason(host: &Host, card: &ThreadCard) -> O
         .providers
         .instance_plan_mode(host, provider, host.inner.opts.plan_mode_enabled)
         .await;
-    // The probe can outlive a thread or provider configuration change. Never use
-    // the result to start work with the card that was read before that wait.
     let Some(current) = host.inner.store.card(&card.id) else {
         return Some("thread disappeared while checking Plan mode; retry the input".into());
     };
@@ -164,15 +152,7 @@ pub(super) async fn unsupported_plan_reason(host: &Host, card: &ThreadCard) -> O
             "provider configuration changed while checking Plan mode; retry the input".into(),
         );
     }
-    (!support.supported).then(|| {
-        format!(
-            "plan_mode_unsupported: Provider {provider} cannot enforce Plan mode: {}",
-            support
-                .reason
-                .as_deref()
-                .unwrap_or("Plan mode is unsupported")
-        )
-    })
+    plan_unsupported_msg(provider, support.supported, support.reason.as_deref())
 }
 
 /// Actor handlers must never wait for a provider process: commands may hold the global
@@ -186,15 +166,7 @@ pub(super) fn unsupported_plan_reason_now(host: &Host, card: &ThreadCard) -> Opt
         .inner
         .providers
         .instance_plan_mode_now(provider, host.inner.opts.plan_mode_enabled);
-    (!support.supported).then(|| {
-        format!(
-            "plan_mode_unsupported: Provider {provider} cannot enforce Plan mode: {}",
-            support
-                .reason
-                .as_deref()
-                .unwrap_or("Plan mode is unsupported")
-        )
-    })
+    plan_unsupported_msg(provider, support.supported, support.reason.as_deref())
 }
 
 /// Recomputes the live [SessionCapabilityMask] for a running engine session from current host

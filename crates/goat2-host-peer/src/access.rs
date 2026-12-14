@@ -306,13 +306,15 @@ impl PeerAccess {
                 PeerRole::Peer,
                 PeerCapability::RemoteUpdate
                 | PeerCapability::ManageThreads
-                | PeerCapability::ManageSettings,
+                | PeerCapability::ManageSettings
+                | PeerCapability::ExecuteRemoteMcp,
             ) => true,
             (
                 PeerRole::Voter | PeerRole::Worker,
                 PeerCapability::RemoteUpdate
                 | PeerCapability::ManageThreads
-                | PeerCapability::ManageSettings,
+                | PeerCapability::ManageSettings
+                | PeerCapability::ExecuteRemoteMcp,
             ) => false,
             // Witness-only consensus voters speak the control Raft transport; they read cards and host status only.
             (

@@ -150,6 +150,12 @@ function isSupportedResource(resource: AssetResource): boolean {
 }
 
 function resolveResourceThreadId(resource: AssetResource, fallbackThreadId: string | null, environmentId: EnvironmentId): string | null {
+  // Keep the timeline as the independent owner for media, including cache hits and refreshes.
+  if (resource._tag === "media-file" && fallbackThreadId) {
+    return environmentId === GOAT2_ENVIRONMENT_ID || threadKeyParts(fallbackThreadId)
+      ? fallbackThreadId
+      : threadKey(fallbackThreadId, { nodeId: environmentId });
+  }
   if ("threadId" in resource && typeof resource.threadId === "string" && resource.threadId.length > 0) {
     if (threadKeyParts(resource.threadId)) return resource.threadId;
     if (environmentId !== GOAT2_ENVIRONMENT_ID) return threadKey(resource.threadId, { nodeId: environmentId });

@@ -1,0 +1,314 @@
+{
+  "$defs": {
+    "ConnectorAccountRef": {
+      "description": "Metadata-only reference to one signed-in account slot of a connector (zero raw tokens).",
+      "properties": {
+        "authKind": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "isDefault": {
+          "default": false,
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "needsSignIn": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "authKind"
+      ],
+      "type": "object"
+    },
+    "ConnectorHealthStatus": {
+      "description": "Runtime health status of an installed connector.",
+      "enum": [
+        "healthy",
+        "needs_auth",
+        "refused",
+        "unreachable",
+        "stopped",
+        "degraded",
+        "needs_reconsent"
+      ],
+      "type": "string"
+    },
+    "ConnectorOnboardingState": {
+      "description": "Authoritative onboarding state machine (only host verifier transitions to `Connected`).",
+      "enum": [
+        "draft",
+        "pending_approval",
+        "installing",
+        "needs_auth",
+        "auth_in_progress",
+        "verifying",
+        "connected",
+        "needs_reconsent",
+        "failed",
+        "expired",
+        "disabled"
+      ],
+      "type": "string"
+    },
+    "ConnectorOrigin": {
+      "description": "How a connector entered the host registry.",
+      "enum": [
+        "local_owner",
+        "catalog",
+        "imported_url",
+        "imported_archive",
+        "chat_drafted"
+      ],
+      "type": "string"
+    },
+    "ConnectorPlacement": {
+      "description": "Where a connector executes.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "local_host",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "machine_bound",
+              "type": "string"
+            },
+            "machineId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "machineId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "remote_url",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ConnectorTier": {
+      "description": "Connector execution tier.",
+      "enum": [
+        "tier1_mcp",
+        "tier2_declarative",
+        "tier3_sidecar"
+      ],
+      "type": "string"
+    },
+    "ConnectorTierSpec": {
+      "description": "Tier-specific connector specification.",
+      "oneOf": [
+        {
+          "properties": {
+            "args": {
+              "default": [],
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "byo_client_id_supported": {
+              "default": false,
+              "type": "boolean"
+            },
+            "command": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "oauth_supported": {
+              "default": false,
+              "type": "boolean"
+            },
+            "requires_draft_to_send_approval": {
+              "default": false,
+              "type": "boolean"
+            },
+            "requires_macos_automation": {
+              "default": false,
+              "type": "boolean"
+            },
+            "tierKind": {
+              "const": "mcp",
+              "type": "string"
+            },
+            "transport": {
+              "type": "string"
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "tierKind",
+            "transport"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "non_turing_only": {
+              "type": "boolean"
+            },
+            "recipe_kind": {
+              "$ref": "#/$defs/DeclarativeRecipeKind"
+            },
+            "schema_version": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tierKind": {
+              "const": "declarative_phase2",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tierKind",
+            "recipe_kind",
+            "schema_version",
+            "non_turing_only"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "slot_id": {
+              "type": "string"
+            },
+            "tierKind": {
+              "const": "sidecar",
+              "type": "string"
+            }
+          },
+          "required": [
+            "tierKind",
+            "slot_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DeclarativeRecipeKind": {
+      "description": "Non-Turing Phase 2 declarative recipe classification (D2=A metadata hook).",
+      "enum": [
+        "generic_rest_api_key",
+        "inbound_outbound_webhook",
+        "smart_home_rest"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Persisted and wire connector manifest record (`<dataDir>/connectors/<id>.json`, zero secrets).",
+  "properties": {
+    "accounts": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ConnectorAccountRef"
+      },
+      "type": "array"
+    },
+    "catalogPresetId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "consentedSurfaceHash": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "customInstructions": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "displayName": {
+      "type": "string"
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "health": {
+      "$ref": "#/$defs/ConnectorHealthStatus"
+    },
+    "healthDetail": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "onboardingState": {
+      "$ref": "#/$defs/ConnectorOnboardingState"
+    },
+    "origin": {
+      "$ref": "#/$defs/ConnectorOrigin"
+    },
+    "placement": {
+      "$ref": "#/$defs/ConnectorPlacement"
+    },
+    "spec": {
+      "$ref": "#/$defs/ConnectorTierSpec"
+    },
+    "surfaceHash": {
+      "type": "string"
+    },
+    "tier": {
+      "$ref": "#/$defs/ConnectorTier"
+    }
+  },
+  "required": [
+    "id",
+    "displayName",
+    "tier",
+    "origin",
+    "placement",
+    "enabled",
+    "onboardingState",
+    "surfaceHash",
+    "health",
+    "spec"
+  ],
+  "title": "ConnectorManifestRecord",
+  "type": "object"
+}

@@ -5,7 +5,7 @@ import { OpenCommandPaletteDialog } from "../components/CommandPalette.tsx";
 import { featureSlotHost } from "../feature-slots/FeatureSlot.tsx";
 import { runPerceivedPerfPrewarm } from "../lib/perceivedPerfPrewarm.ts";
 import type { Goat2RailDestinationId } from "../surfaces.types.ts";
-import { BotChatRoute, ThreadModeRoute } from "./workspaceRoutes.tsx";
+import { BotChatRoute, TerminalsRoute, ThreadModeRoute } from "./workspaceRoutes.tsx";
 
 const loadSettings = () => import("../settings/SettingsRouteContent.tsx");
 const loadFleet = () => import("../fleet/FleetMode.tsx");
@@ -37,6 +37,7 @@ const RAIL_PRELOADERS: Readonly<Record<WorkspaceRailPrewarmId, () => Promise<unk
   fleet: () => Promise.all([loadSettings(), loadFleet()]),
   artifacts: loadArtifacts,
   media: () => featureSlotHost.preload(),
+  terminals: TerminalsRoute.preload,
   threads: ThreadModeRoute.preload,
   bots: BotChatRoute.preload,
 };

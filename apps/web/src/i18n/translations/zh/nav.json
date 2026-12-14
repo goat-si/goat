@@ -18,6 +18,7 @@
   "nav.routines": "例行任务",
   "nav.searchCommands": "搜索与命令 ({shortcut})",
   "nav.settings": "设置",
+  "nav.terminals": "终端",
   "nav.threads": "线程",
   "nav.toggleRightPanel": "切换右侧面板",
   "nav.turnOffActivityView": "关闭活动视图",

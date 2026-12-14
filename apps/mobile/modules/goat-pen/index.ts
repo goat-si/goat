@@ -372,6 +372,7 @@ interface NativePen {
   forgetNodeRelayWinner?(nodeId: string): Promise<void>;
   networkPathSummary?(): Promise<string | null>;
   // LAN discovery diagnostics; absent on native builds older than this JS.
+  lanCandidates?(nodeId: string): string;
   lanDiscoveryStatus?(nodeId: string): Promise<Partial<LanDiscoveryStatus>>;
   getApprovalSigningKeyStatus?(): Promise<ApprovalSigningKeyStatus>;
   provisionApprovalSigningKey?(reason: string): Promise<ProvisionApprovalSigningKeyResult>;
@@ -619,6 +620,11 @@ export async function lanDiscoveryStatus(nodeId: string): Promise<LanDiscoverySt
   };
 }
 /** A new direct address resolved on the LAN for a node; nothing on a native build without the event. */
+// Snapshot at dial time so a probe triggered by a LAN event sees current OS candidates.
+export function lanCandidates(nodeId: string): string[] {
+  return (native.lanCandidates?.(nodeId) ?? "").split("\n").filter(Boolean);
+}
+
 export function addLanCandidateListener(listener: (event: LanCandidateEvent) => void): Subscription {
   if (typeof native.lanDiscoveryStatus !== "function") return { remove() {} };
   return native.addListener("onLanCandidateResolved", (event) => {

@@ -44,6 +44,7 @@ use crate::util::new_id;
 mod attachments_requests;
 mod child_start;
 mod child_wait;
+mod connectors;
 mod decisions_tasks;
 mod environment;
 mod handoffs;
@@ -306,6 +307,9 @@ impl McpHost for McpSurface {
                 SurfaceResult::Error { error }
             }
         }
+    }
+    async fn connector_tool(&self, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
+        self.mcp_connector_tool(caller, path, args).await
     }
     async fn provider_list(
         &self,
@@ -1660,6 +1664,15 @@ impl McpHost for McpSurface {
         caller: &Caller,
         args: goat2_contracts::DecisionAnswerInput,
     ) -> SurfaceResult {
+        // Gate D-1 P1-2: human-only connector approval records (`cap_*`) are never answerable by
+        // agents via `decision.answer`.
+        if args.id.trim().starts_with("cap_") {
+            return err(
+                ErrorCode::PermissionDenied,
+                "human_approval_required",
+                "Connector install and Draft->Send approvals require authenticated human confirmation.",
+            );
+        }
         // A worker this thread launched on another machine is answered there; no fence is held
         // across the network (the caller's run is checked live before the call, as for a remote
         // send).

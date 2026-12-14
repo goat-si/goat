@@ -1,0 +1,17 @@
+{
+  "botConnectorScopesSupported": true,
+  "catalog": [],
+  "channels": [
+    {
+      "connected": false,
+      "displayName": "Slack",
+      "platform": "slack",
+      "settingsPath": "/settings/channels"
+    }
+  ],
+  "connectors": [],
+  "isLocal": true,
+  "machineId": "local",
+  "pendingApprovals": [],
+  "standingGrants": []
+}

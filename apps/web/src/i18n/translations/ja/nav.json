@@ -18,6 +18,7 @@
   "nav.routines": "ルーティン",
   "nav.searchCommands": "検索とコマンド（{shortcut}）",
   "nav.settings": "設定",
+  "nav.terminals": "ターミナル",
   "nav.threads": "スレッド",
   "nav.toggleRightPanel": "右パネルを切り替え",
   "nav.turnOffActivityView": "アクティビティ表示をオフにする",

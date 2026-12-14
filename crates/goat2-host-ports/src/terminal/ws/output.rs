@@ -3,9 +3,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
-use goat2_contracts::terminal::TerminalWireStatus;
+use super::super::{BlockedKind, EffectiveProgramState, ProgramStateKind};
+use goat2_contracts::terminal::{
+    TerminalBlockedKind, TerminalProgramKind, TerminalProgramState, TerminalWireStatus,
+};
 use goat2_contracts::{HostFrame, TerminalCursor as WireCursor, TerminalExitReason};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
@@ -15,7 +17,33 @@ use super::super::service::{
     AttachHandle, GridChange, Subscription, TerminalCursor, TerminalError, TerminalEvent,
     TerminalInfo, TerminalService,
 };
-use super::{REPLAY_CHUNK, RESTART_WAIT};
+use super::{REPLAY_CHUNK, RESTART_WAIT, reconnect};
+
+fn program_snapshot(report: EffectiveProgramState) -> Option<TerminalProgramState> {
+    let state = match report.state {
+        ProgramStateKind::Idle => TerminalProgramKind::Idle,
+        ProgramStateKind::Working => TerminalProgramKind::Working,
+        ProgramStateKind::Done => TerminalProgramKind::Done,
+        ProgramStateKind::Blocked => TerminalProgramKind::Blocked,
+        ProgramStateKind::Error => TerminalProgramKind::Error,
+        ProgramStateKind::Clear => return None,
+    };
+    Some(TerminalProgramState {
+        state,
+        blocked_kind: report.blocked_kind.map(|kind| match kind {
+            BlockedKind::Permission => TerminalBlockedKind::Permission,
+            BlockedKind::Question => TerminalBlockedKind::Question,
+            BlockedKind::Auth => TerminalBlockedKind::Auth,
+        }),
+        title: report.title,
+        message: report.message,
+        progress: report.progress,
+        // A revision too large for JS must not break the output stream.
+        revision: report
+            .revision
+            .filter(|v| *v <= goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER),
+    })
+}
 
 fn exit_frame(sub_id: &str, terminal_id: &str, reason: &Value) -> HostFrame {
     let word = reason["reason"].as_str().unwrap_or("exited");
@@ -99,6 +127,7 @@ impl Out {
             terminal_id: self.terminal_id.clone(),
             cols: grid.cols,
             rows: grid.rows,
+            leads: grid.leads,
         })
         .await
     }
@@ -109,16 +138,23 @@ impl Out {
         live: bool,
         exit_code: Option<i32>,
         signal: Option<i32>,
+        program: Option<EffectiveProgramState>,
     ) -> bool {
         self.send(HostFrame::TerminalStatus {
             sub_id: self.sub_id.clone(),
             terminal_id: self.terminal_id.clone(),
             status,
+            program_state: program.and_then(program_snapshot),
             live,
             exit_code,
             signal,
         })
         .await
+    }
+
+    async fn program(&self, state: Option<EffectiveProgramState>) -> bool {
+        self.status(TerminalWireStatus::Running, true, None, None, state)
+            .await
     }
 
     async fn resume(&self, cursor: WireCursor, resumed: bool) -> bool {
@@ -143,7 +179,7 @@ impl Out {
         } else {
             TerminalWireStatus::Exited
         };
-        self.status(status, false, code, signal).await
+        self.status(status, false, code, signal, None).await
             && self
                 .send(exit_frame(&self.sub_id, &self.terminal_id, reason))
                 .await
@@ -292,6 +328,14 @@ pub(super) async fn stream(
     // The attach whose end was already reported: never report it again.
     let mut reported: Option<u64> = None;
     loop {
+        if reported.is_some() && pending.is_none() {
+            if !reconnect::wait(&mut disconnects, &out.sub_id).await {
+                return out.error("could not attach again to the terminal").await;
+            }
+            if !out.live.load(Ordering::SeqCst) || out.frames.is_closed() {
+                return;
+            }
+        }
         let sub = match pending.take() {
             Some(sub) => sub,
             None => match service
@@ -299,6 +343,7 @@ pub(super) async fn stream(
                 .await
             {
                 Ok(sub) => sub,
+                Err(e) if reported.is_some() && reconnect::transient(&e) => continue,
                 Err(e) => return out.error(e).await,
             },
         };
@@ -311,12 +356,8 @@ pub(super) async fn stream(
                     let _ = out.exit_with_status(&final_reason(&info)).await;
                     return;
                 }
-                Ok(_) if disconnects < 3 => {
-                    disconnects += 1;
-                    tokio::time::sleep(Duration::from_millis(250 * u64::from(disconnects))).await;
-                    continue;
-                }
-                Ok(_) => return out.error("could not attach again to the terminal").await,
+                Ok(_) => continue,
+                Err(e) if reconnect::transient(&e) => continue,
                 Err(e) => return out.error(e).await,
             }
         }
@@ -344,7 +385,10 @@ pub(super) async fn stream(
             epoch: sub.read.epoch,
             position: c.position,
         });
-        if !out.status(status, live, code, signal).await
+        let mut program = sub.program_state.filter(|_| live);
+        if !out
+            .status(status, live, code, signal, program.clone())
+            .await
             || !out
                 .resume(
                     resume_at.unwrap_or(WireCursor {
@@ -379,7 +423,11 @@ pub(super) async fn stream(
             Some(reason) => reason,
             None => {
                 disconnects = 0;
+                // After a lag, buffered changes predate the recovery snapshot.
+                let mut before_snapshot = 0_usize;
                 loop {
+                    let stale_program = before_snapshot > 0;
+                    before_snapshot = before_snapshot.saturating_sub(1);
                     match events.recv().await {
                         Ok(TerminalEvent::Output { epoch, end, .. }) => {
                             let until = TerminalCursor {
@@ -400,11 +448,16 @@ pub(super) async fn stream(
                         // resize was among the missed events. Older resizes still queued are
                         // skipped by their `seq`.
                         Err(broadcast::error::RecvError::Lagged(_)) => {
+                            let (covered, snapshot) = attach.recover_program_state(&events);
+                            before_snapshot = covered;
                             if !out.drain(&attach, &mut at).await
                                 || !out.resized(attach.grid(), &mut grid_sent).await
+                                || ((snapshot.is_some() || program.is_some())
+                                    && !out.program(snapshot.clone()).await)
                             {
                                 return;
                             }
+                            program = snapshot;
                         }
                         // Output before the resize first, then the grid it changed to.
                         Ok(TerminalEvent::Resized(grid)) => {
@@ -414,12 +467,19 @@ pub(super) async fn stream(
                                 return;
                             }
                         }
+                        Ok(TerminalEvent::ProgramStateChanged { state }) => {
+                            if !stale_program && state != program {
+                                if !out.program(state.clone()).await {
+                                    return;
+                                }
+                                program = state;
+                            }
+                        }
                         Ok(TerminalEvent::Exited { reason }) => break reason,
                         Ok(
                             TerminalEvent::Restarted
                             | TerminalEvent::Finished { .. }
-                            | TerminalEvent::LeaseHolderChanged(_)
-                            | TerminalEvent::ProgramStateChanged { .. },
+                            | TerminalEvent::LeaseHolderChanged(_),
                         ) => {}
                         Err(broadcast::error::RecvError::Closed) => {
                             break json!({"reason": "core_disconnected"});
@@ -445,10 +505,7 @@ pub(super) async fn stream(
                     AfterLoss::Stop => return,
                 }
             }
-            Some("core_disconnected") => {
-                disconnects += 1;
-                tokio::time::sleep(Duration::from_millis(250 * u64::from(disconnects))).await;
-            }
+            Some("core_disconnected") => continue,
             _ => return,
         }
     }

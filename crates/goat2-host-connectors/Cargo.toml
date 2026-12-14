@@ -1,0 +1,39 @@
+[package]
+name = "goat2-host-connectors"
+version = "0.0.0"
+description = "GOAT 2 host: Personal Extensible Bot Connectors runtime (registry, starter catalog, bot scoping, D4 provenance/approvals, D5 external-send & standing grants, health/hints, Pen 2 proxy pool)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
+[package.metadata.goat2]
+layer = 3
+
+[dependencies]
+goat2-contracts.workspace = true
+goat2-engine-api.workspace = true
+goat2-secret-redaction.workspace = true
+goat2-host-api.workspace = true
+goat2-host-gateway.workspace = true
+goat2-host-kit.workspace = true
+goat2-host-peer.workspace = true
+goat2-host-secrets.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

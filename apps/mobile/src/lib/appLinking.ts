@@ -16,7 +16,8 @@ const BLOCKED_APPROVAL_LINK_PATH =
  * browser (mobileOAuth.openSystemAuthBrowser). Android Custom Tabs hand it to the app as an ordinary deep link, so
  * without this filter React Navigation also routed it and pushed the NotFound screen over the sign-in card.
  */
-const OAUTH_CALLBACK_LINK_PATH = /^[a-z][\w+.-]*:\/*(?:[^/?#]*\/--\/)?oauth\/callback\/?(?:[?#]|$)/i;
+const OAUTH_CALLBACK_LINK_PATH =
+  /^[a-z][\w+.-]*:\/*(?:[^/?#]*\/--\/)?oauth\/(?:connector-)?callback\/?(?:[?#]|$)/i;
 
 export function shouldHandleAppLink(url: string, cloudConfigured: boolean): boolean {
   if (

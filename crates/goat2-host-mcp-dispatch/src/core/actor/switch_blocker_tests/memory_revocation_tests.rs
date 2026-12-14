@@ -306,6 +306,7 @@ async fn personal_memory_revocation_during_a_running_turn_withholds_shared_memor
                 final_confirm: None,
                 capabilities: Some(caps),
                 tools: None,
+                connectors: None,
                 approved_fallbacks: None,
             })
             .await

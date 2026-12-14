@@ -24,6 +24,33 @@ export function railTrigger(original: P.El, trigger: P.El): P.El {
   return mergeProps<"div">(trigger, { role: "button", tabIndex: 0, ...original }) as P.El;
 }
 
+/** The Terminals workspace's mark (lane T2): a terminal window with a prompt, 1.75px monochrome stroke. Plain functions,
+ * not components, so the entry carries no memo slots for them. */
+const terminalsMark = (size: number) => (
+  <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="var(--goat2-muted, currentColor)" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" style={RAIL_MARK_STYLE}>
+    <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" />
+    <path d="M6 8.25 8.5 10.5 6 12.75" />
+    <path d="M10.5 12.75h3.5" />
+  </svg>
+);
+const RAIL_MARK_STYLE = { flexShrink: 0 } as const;
+/** Drawn like the Paper rail items: 30x30 with a 15px mark. */
+const RAIL_ITEM_STYLE = { alignItems: "center", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", width: 30 } as const;
+
+const RAIL_ACTIVE: P.El = { "data-active": true, "aria-current": "page" };
+const RAIL_IDLE: P.El = { "data-active": false };
+
+/** The Terminals destination, built outside the hook so its rail item costs the entry no memo slots. */
+function terminalsDestination(active: boolean, open: () => void, label: string) {
+  return {
+    label,
+    live: true,
+    icon: terminalsMark(14),
+    onOpen: open,
+    renderRailItem: (trigger: P.El) => <div key="terminals" {...railTrigger(btn(label, open, active ? RAIL_ACTIVE : RAIL_IDLE), trigger)} data-rail-terminals="" style={RAIL_ITEM_STYLE}>{terminalsMark(15)}</div>,
+  };
+}
+
 /** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */
 export const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.state === "needs-you" ? 1 : 0);
 
@@ -234,6 +261,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
         />
       ),
     },
+    terminals: terminalsDestination(uiMode === "terminals", () => setUi({ mode: "terminals" }), webTForLocale("nav.terminals", undefined, locale)),
   };
   return meta;
 }

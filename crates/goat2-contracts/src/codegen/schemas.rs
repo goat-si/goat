@@ -437,5 +437,14 @@ pub fn render_json_schemas() -> Files {
     schema_file::<GenUiIntent>(&mut files, "GenUiIntent");
     schema_file::<CodexHooksRequest>(&mut files, "CodexHooksRequest");
     schema_file::<CodexHooksResult>(&mut files, "CodexHooksResult");
+    schema_file::<ConnectorManifestRecord>(&mut files, "ConnectorManifestRecord");
+    schema_file::<BotConnectorBindings>(&mut files, "BotConnectorBindings");
+    schema_file::<StandingGrantRecord>(&mut files, "StandingGrantRecord");
+    schema_file::<StarterCatalogEntry>(&mut files, "StarterCatalogEntry");
+    schema_file::<ConnectorFailureHint>(&mut files, "ConnectorFailureHint");
+    schema_file::<ConnectorApprovalPreview>(&mut files, "ConnectorApprovalPreview");
+    schema_file::<ConnectorsSnapshot>(&mut files, "ConnectorsSnapshot");
+    schema_file::<ConnectorApprovalDecisionRequest>(&mut files, "ConnectorApprovalDecisionRequest");
+    schema_file::<ApprovalOrigin>(&mut files, "ApprovalOrigin");
     files
 }

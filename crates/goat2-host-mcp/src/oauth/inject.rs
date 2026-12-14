@@ -39,17 +39,35 @@ pub fn gateway_url(mcp_url: &str, name: &str) -> Option<String> {
 }
 
 impl McpOAuthBroker {
-    /// Configured HTTP servers holding an OAuth record for their current URL (connected, or
-    /// needing a new sign-in so the agent hears why calls fail).
+    /// Configured HTTP servers holding an OAuth record for their current URL OR registered as
+    /// managed HTTP connectors (so every managed HTTP connector passes through host policy,
+    /// scoping, Draft->Send approval, and response redaction).
     pub fn gateway_servers(&self, settings: &HostSettings) -> BTreeSet<String> {
+        let connectors = self.connectors_service();
         settings
             .mcp_servers
             .iter()
             .filter_map(|(name, cfg)| match cfg {
-                McpServerConfig::Http { url, .. } => match self.store.load(name) {
-                    Ok(Some(rec)) if rec.resource_for(url) => Some(name.clone()),
-                    _ => None,
-                },
+                McpServerConfig::Http { url, .. } => {
+                    let acct_prefix = format!("{name}#account-");
+                    let has_oauth = matches!(
+                        self.store.load(name),
+                        Ok(Some(rec)) if rec.resource_for(url)
+                    ) || self
+                        .store
+                        .indexed_servers()
+                        .ok()
+                        .is_some_and(|keys| {
+                            keys.iter().any(|k| {
+                                k.starts_with(&acct_prefix)
+                                    && matches!(self.store.load(k), Ok(Some(rec)) if rec.resource_for(url))
+                            })
+                        });
+                    let is_managed_connector = connectors.as_ref().is_some_and(|svc| {
+                        svc.registry.get(name).is_some() || svc.registry.is_corrupt(name)
+                    }) || goat2_host_ports::connectors::catalog::find_catalog_entry(name).is_some();
+                    (has_oauth || is_managed_connector).then(|| name.clone())
+                }
                 McpServerConfig::Stdio { .. } => None,
             })
             .collect()
@@ -79,17 +97,55 @@ impl McpOAuthBroker {
             )
             .await;
         let mut guards = Vec::new();
+        let connectors_svc = self.connectors_service();
         bundle.servers.retain_mut(|server| {
+            // Universal host scope enforcement: any server excluded by BotTools or BotConnectorBindings
+            // is omitted from the session mount regardless of transport.
+            if !self.scope_allows(session.thread_id, &server.name) {
+                tracing::debug!(server = %server.name, "external MCP server outside this thread's scope");
+                return false;
+            }
             if !gateway.contains(&server.name) {
+                // P1-5 / P1-8: Any managed connector (registered, corrupt manifest, catalog preset,
+                // or when ConnectorService failed to open under a scoped bot) that cannot be
+                // mediated through `/mcp/gateway/<server>` MUST be omitted fail-closed.
+                let is_catalog =
+                    goat2_host_ports::connectors::catalog::find_catalog_entry(&server.name)
+                        .is_some();
+                let managed_or_corrupt = match &connectors_svc {
+                    Some(svc) => {
+                        svc.registry.get(&server.name).is_some()
+                            || svc.registry.is_corrupt(&server.name)
+                            || svc.registry.has_corrupt_manifests()
+                            || is_catalog
+                    }
+                    None => {
+                        self.connectors_init_failed()
+                            || is_catalog
+                            || self.bot_bindings_for(session.thread_id).is_some()
+                    }
+                };
+                if managed_or_corrupt {
+                    tracing::debug!(
+                        server = %server.name,
+                        "omitting unmediated managed or corrupt-registry connector from direct engine mount"
+                    );
+                    return false;
+                }
                 return true;
+            }
+            if let Some(svc) = &connectors_svc
+                && (svc.registry.is_corrupt(&server.name) || svc.registry.has_corrupt_manifests())
+            {
+                tracing::warn!(
+                    server = %server.name,
+                    "omitting connector while registry contains corrupt manifest(s)"
+                );
+                return false;
             }
             let ExternalMcpTransport::Http { url, headers } = &server.transport else {
                 return true;
             };
-            if !self.scope_allows(session.thread_id, &server.name) {
-                tracing::debug!(server = %server.name, "MCP OAuth server outside this thread's scope");
-                return false;
-            }
             let Some(gateway_url) = gateway_url(session.mcp_url, &server.name) else {
                 tracing::warn!(server = %server.name, "no host MCP endpoint for the OAuth gateway; leaving the server out");
                 return false;
@@ -110,9 +166,12 @@ impl McpOAuthBroker {
 }
 
 /// The host's single entry for a session's external MCP servers: through the broker when it is
-/// open, otherwise the plain resolution (no server is routed through the gateway).
+/// open; when the broker is absent, any managed connector registered in `connectors` is omitted
+/// fail-closed so no managed connector ever mounts without host mediation (P1-5).
+#[allow(clippy::too_many_arguments)] // -- host single-entry wrapper adds optional broker + ConnectorService over resolve_session
 pub async fn resolve_session(
     broker: Option<&McpOAuthBroker>,
+    connectors: Option<&goat2_host_ports::connectors::ConnectorService>,
     store: &McpServerStore,
     driver_kind: &str,
     settings: &HostSettings,
@@ -134,9 +193,23 @@ pub async fn resolve_session(
                 .await
         }
         None => {
-            store
+            let mut bundle = store
                 .resolve_for_driver_kind(driver_kind, settings, secret_reader, approval_values)
-                .await
+                .await;
+            bundle.servers.retain(|server| {
+                let is_catalog =
+                    goat2_host_ports::connectors::catalog::find_catalog_entry(&server.name)
+                        .is_some();
+                match connectors {
+                    Some(svc) => {
+                        !is_catalog
+                            && !svc.registry.has_corrupt_manifests()
+                            && svc.registry.get(&server.name).is_none()
+                    }
+                    None => false,
+                }
+            });
+            bundle
         }
     }
 }

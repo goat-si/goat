@@ -1,0 +1,2439 @@
+//! Async mobile Pen 2 WebSocket client (`PenClientSocket`):
+//!
+//! Layers (matching Go `pen/mobile` + `apps/mobile/modules/goat-pen/go/socket.go`):
+//! 1. Outer WebSocket transport to relay (`wss://.../v1/client/<nodeId>?channel=control`, using
+//!    Apple system trust or rustls with WebPKI roots) or direct listener
+//!    (`ws://<validated_ip:port>/v1/client/<nodeId>`, no proxies/redirects/credentials), with
+//!    30s `ping`/`pong` keepalive, 60s inbound silence watchdog, 64 KiB cumulative `a:<bytes>`
+//!    acknowledgements, and 1 MiB -> 16 MiB receive-queue caps (`4408` overflow).
+//! 2. `PathRace` across direct candidates and relays (`100ms`/`150ms`/`250ms` head starts,
+//!    `RelayWinnerCache`, closing losers `1000` before `Confirm()`, retrying relay-only on direct
+//!    confirm failure).
+//! 3. Noise IK handshake (`kind=0x01`, `PQMode::Prefer` ML-KEM-768 + `rekey:65536`, `refusal:1`)
+//!    with authenticated explained-refusal detection (`unlisted` / `unregistered`).
+//! 4. Inner Pen encrypted stream (`DATA`/`FIN`/`CREDIT` with 512 KiB window and 64 KiB credits)
+//!    bridged to an `AsyncRead + AsyncWrite` `DuplexStream`.
+//! 5. Inner HTTP/1.1 WebSocket upgrade (`GET <path> HTTP/1.1`, `Host: <nodeId>`) over the encrypted
+//!    Pen stream, natively supporting BOTH UTF-8 text and binary frames (SchemaBinary `GSB1` + S2
+//!    ACKs, Speech PCM16, and a Stage 1-aligned `InboundBinaryProcessor` hook for `client_ws.zstd/1`
+//!    `Z1` frames — fail-closed `1003` on unnegotiated binary).
+
+use crate::capability::{
+    CODEC_SCHEMA_BINARY_V1, Capabilities, FLOW_CREDIT_WINDOW_V1, accept_grant,
+};
+use crate::flow::AckTracker as S2AckTracker;
+use crate::frame::{
+    DecodeLimits, Frame as SbFrame, FrameKind as SbFrameKind, MAX_DECODED_BYTES, StreamId,
+    decode as decode_sb, encode as encode_sb,
+};
+use crate::pen::identity::PenIdentity;
+use crate::pen::noise::{
+    InitiatorHandshake, KIND_SESSION, NoiseError, NoiseSession, PqMode, SessionPayload,
+};
+use crate::pen::pathrace::{
+    CandidateKind, DirectAddrCache, RaceCandidate, RelayWinnerCache, direct_head_start,
+    direct_ws_url, fallback_head_start, is_node_refusal_code, plan_candidates, primary_head_start,
+    validate_direct_socket_addr, validate_magicdns_answer,
+};
+use crate::pen::stream::{MAX_STREAM_DATA, PenStreamState, StreamRecord};
+use crate::pen::wire::{
+    ChannelTag, DIAL_RACE_TIMEOUT, HANDSHAKE_TIMEOUT, INBOUND_SILENCE_WATCHDOG, MAX_RELAY_MESSAGE,
+    PING_INTERVAL, POST_CONFIRM_RECV_QUEUE_BYTES, PRE_CONFIRM_RECV_QUEUE_BYTES, RelayAckTracker,
+    allowed_relays, close_code, effective_relay_close_code, fallback_relays_for, is_control_stream,
+    websocket_url,
+};
+use futures_util::{SinkExt, StreamExt};
+use std::collections::VecDeque;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::sync::{Mutex, Notify, mpsc, oneshot};
+use tokio::task::JoinSet;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsCloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame as WsCloseFrame, WebSocketConfig};
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, client_async_with_config};
+
+pub const MAX_WS_FRAME_BYTES: usize = MAX_DECODED_BYTES; // 8 MiB
+pub const MAX_OUTBOUND_QUEUE_FRAMES: usize = 64;
+pub const MAX_OUTBOUND_QUEUE_BYTES: usize = 8 * 1024 * 1024;
+pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+pub const CLOSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(250);
+
+pub const CLIENT_WS_ZSTD_CAP: &str = "client_ws.zstd/1";
+pub const CLIENT_WS_ZSTD_DICT_PREFIX: &str = "dict:";
+pub const CLIENT_WS_ZSTD_DICT_CAP: &str = "dict:09b78446ef28d6cc";
+pub const Z1_MAGIC: [u8; 2] = *b"Z1";
+
+/// Negotiated `client_ws.zstd/1` mode per socket (aligned with Stage 1 `zstd_bridge::ClientWsZstdMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ZstdGrantMode {
+    #[default]
+    Off,
+    Raw,
+    Dict,
+}
+
+/// Outcome returned by an [`InboundBinaryProcessor`] (aligned with Stage 1's locked
+/// `goat2_client_ffi::zstd_bridge::decode_z1(&[u8], mode) -> Result<String, BridgeError>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboundBinaryOutcome {
+    DecodedText(String),
+    PassThroughBinary(Vec<u8>),
+    Reject { close_code: u16, reason: String },
+}
+
+/// Pluggable binary/Z1 processor hook. Once Stage 1 merges `zstd_bridge.rs`, a 5-line adapter
+/// implements this trait over `decode_z1(&[u8], mode)` with zero changes to `PenClientSocket`.
+pub trait InboundBinaryProcessor: Send + Sync {
+    /// Whether this processor can decode `client_ws.zstd/1` (`Z1`) frames.
+    fn supports_zstd(&self) -> bool {
+        false
+    }
+
+    fn process(&self, socket_id: &str, mode: ZstdGrantMode, payload: &[u8])
+    -> InboundBinaryOutcome;
+}
+
+/// Default processor when no Z1 decoder is installed: refuses Z1 (never advertised) and passes
+/// through speech/explicitly-allowed raw binary frames.
+#[derive(Debug, Default)]
+pub struct PassThroughBinaryProcessor;
+
+impl InboundBinaryProcessor for PassThroughBinaryProcessor {
+    fn supports_zstd(&self) -> bool {
+        false
+    }
+
+    fn process(
+        &self,
+        _socket_id: &str,
+        _mode: ZstdGrantMode,
+        payload: &[u8],
+    ) -> InboundBinaryOutcome {
+        InboundBinaryOutcome::PassThroughBinary(payload.to_vec())
+    }
+}
+
+/// Winning path kind of a Pen connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WinningPathKind {
+    Direct,
+    Relay,
+}
+
+/// Dial configuration for opening one mobile Pen WebSocket session.
+#[derive(Clone)]
+pub struct PenDialOptions {
+    pub channel: ChannelTag,
+    pub node_id: String,
+    pub remote_noise_pub: [u8; 32],
+    pub relays: Vec<String>,
+    pub direct: Vec<String>,
+    pub service: String,
+    pub ws_path: String,
+    pub pq_mode: PqMode,
+    pub offer_rekey: bool,
+    pub ask_refusal: bool,
+    pub timeout: Duration,
+    /// Only enabled by loopback/interop tests (`127.0.0.1` / `::1`). Production keeps this `false`.
+    pub allow_loopback_direct: bool,
+    /// When true (production default), filters `relays` against `channel`'s compiled allowlist
+    /// (`pen/internal/relays/{release,dev}.txt`) and appends compiled fallback relays.
+    pub enforce_relay_allowlist: bool,
+    /// Optional explicit fallback relays (tests); when `enforce_relay_allowlist` is true, compiled
+    /// channel fallback relays are computed automatically via `fallback_relays_for`.
+    pub fallback_relays: Vec<String>,
+}
+
+#[derive(Debug, Clone, Error)]
+pub enum PenClientError {
+    #[error("pen client: canceled")]
+    Canceled,
+    #[error("pen client: timeout (4408)")]
+    Timeout,
+    #[error("pen client: refused ({code}): {reason}")]
+    Refused {
+        code: u16,
+        reason: String,
+        authenticated_reason: Option<String>,
+    },
+    #[error("pen client: relay auth refused (4403): {0}")]
+    RelayAuth(String),
+    #[error("pen client: over cap (4430)")]
+    OverCap,
+    #[error("pen client: node offline (4404)")]
+    Offline,
+    #[error("pen client: no direct path answered")]
+    DirectFailed,
+    #[error("pen client: backpressure: outbound queue full")]
+    Backpressure,
+    #[error("pen client: message exceeds 8 MiB")]
+    MessageTooLarge,
+    #[error("pen client: socket closed (code {code}): {reason}")]
+    Closed { code: u16, reason: String },
+    #[error("pen client: {0}")]
+    Transport(String),
+}
+
+impl PenClientError {
+    pub fn close_code(&self) -> Option<u16> {
+        match self {
+            Self::Timeout => Some(close_code::TIMEOUT),
+            Self::Refused { code, .. } => Some(*code),
+            Self::RelayAuth(_) => Some(close_code::RELAY_AUTH),
+            Self::OverCap => Some(close_code::OVER_CAP),
+            Self::Offline => Some(close_code::OFFLINE),
+            Self::Closed { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+}
+
+// Use the platform trust store and hostname validation on Apple. This keeps
+// ring assembly out of the dead-strippable static library linked by the app.
+#[cfg(target_vendor = "apple")]
+fn apple_tls_builder() -> native_tls::TlsConnectorBuilder {
+    let mut builder = native_tls::TlsConnector::builder();
+    builder.min_protocol_version(Some(native_tls::Protocol::Tlsv12));
+    builder
+}
+
+#[cfg(target_vendor = "apple")]
+fn relay_connector() -> Result<Connector, PenClientError> {
+    apple_tls_builder()
+        .build()
+        .map(Connector::NativeTls)
+        .map_err(|e| PenClientError::Transport(format!("Apple TLS: {e}")))
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn relay_connector() -> Result<Connector, PenClientError> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    rustls_connector(roots)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn rustls_connector(roots: rustls::RootCertStore) -> Result<Connector, PenClientError> {
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| PenClientError::Transport(format!("rustls versions: {e}")))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(Connector::Rustls(Arc::new(config)))
+}
+
+// ---- Outer relay/direct WebSocket link ----
+
+pub struct OuterLink {
+    // A link is the sole owner of both halves, including during handshake and race cancellation.
+    _workers: JoinSet<()>,
+    rx: mpsc::Receiver<Result<Vec<u8>, PenClientError>>,
+    tx: mpsc::Sender<OuterWrite>,
+    queue_cap: Arc<AtomicUsize>,
+    queued_bytes: Arc<AtomicUsize>,
+    is_direct: bool,
+}
+
+enum OuterWrite {
+    Binary {
+        data: Vec<u8>,
+        ack: Option<oneshot::Sender<Result<(), PenClientError>>>,
+    },
+    Close(u16),
+}
+
+impl OuterLink {
+    pub fn is_direct(&self) -> bool {
+        self.is_direct
+    }
+
+    fn raise_queue_cap(&self) {
+        self.queue_cap
+            .store(POST_CONFIRM_RECV_QUEUE_BYTES, Ordering::Release);
+    }
+
+    async fn send_binary(&self, data: Vec<u8>) -> Result<(), PenClientError> {
+        self.tx
+            .send(OuterWrite::Binary { data, ack: None })
+            .await
+            .map_err(|_| PenClientError::Closed {
+                code: close_code::ABNORMAL,
+                reason: "outer link closed".into(),
+            })
+    }
+
+    /// Sends one binary record and awaits the actual outer WebSocket write/flush completion
+    /// (`pen/internal/relay/socket.go:576-586`), so PathRace confirmation only succeeds after the
+    /// network write completes.
+    async fn send_binary_flushed(&self, data: Vec<u8>) -> Result<(), PenClientError> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.tx
+            .send(OuterWrite::Binary {
+                data,
+                ack: Some(ack_tx),
+            })
+            .await
+            .map_err(|_| PenClientError::Closed {
+                code: close_code::ABNORMAL,
+                reason: "outer link closed".into(),
+            })?;
+        ack_rx.await.map_err(|_| PenClientError::Closed {
+            code: close_code::ABNORMAL,
+            reason: "outer link writer ended".into(),
+        })?
+    }
+
+    async fn recv_binary(&mut self) -> Result<Vec<u8>, PenClientError> {
+        match self.rx.recv().await {
+            Some(Ok(bytes)) => {
+                self.queued_bytes.fetch_sub(bytes.len(), Ordering::AcqRel);
+                Ok(bytes)
+            }
+            Some(Err(err)) => Err(err),
+            None => Err(PenClientError::Closed {
+                code: close_code::ABNORMAL,
+                reason: "outer link ended".into(),
+            }),
+        }
+    }
+
+    async fn close(&self, code: u16) {
+        let _ = tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, async {
+            let _ = self.tx.send(OuterWrite::Close(code)).await;
+            self.tx.closed().await;
+        })
+        .await;
+    }
+}
+
+async fn dial_outer_ws(
+    url: &str,
+    is_direct: bool,
+    connector: Connector,
+) -> Result<OuterLink, PenClientError> {
+    let req = url
+        .into_client_request()
+        .map_err(|e| PenClientError::Transport(format!("invalid ws url: {e}")))?;
+
+    let mut ws_cfg = WebSocketConfig::default();
+    ws_cfg.max_message_size = Some(MAX_RELAY_MESSAGE);
+    ws_cfg.max_frame_size = Some(MAX_RELAY_MESSAGE);
+
+    let ws: WebSocketStream<MaybeTlsStream<TcpStream>> = if url.starts_with("wss://") {
+        let (stream, _resp) = tokio_tungstenite::connect_async_tls_with_config(
+            req,
+            Some(ws_cfg),
+            false,
+            Some(connector),
+        )
+        .await
+        .map_err(|e| PenClientError::Transport(format!("wss connect failed: {e}")))?;
+        stream
+    } else {
+        // Direct or plain loopback ws:// — direct TCP connect, no redirects, no proxy env vars, no credentials.
+        let parsed = url::Url::parse(url)
+            .map_err(|e| PenClientError::Transport(format!("url parse: {e}")))?;
+        let port = parsed.port().unwrap_or(80);
+        // A direct candidate is already validated. Never send it through name resolution.
+        let tcp = match parsed.host() {
+            Some(url::Host::Ipv4(ip)) => TcpStream::connect(SocketAddr::new(ip.into(), port)).await,
+            Some(url::Host::Ipv6(ip)) => TcpStream::connect(SocketAddr::new(ip.into(), port)).await,
+            Some(url::Host::Domain(host)) if !is_direct => TcpStream::connect((host, port)).await,
+            _ => return Err(PenClientError::Transport("missing literal address".into())),
+        }
+        .map_err(|e| PenClientError::Transport(format!("tcp connect failed: {e}")))?;
+        let _ = tcp.set_nodelay(true);
+        let (stream, _resp) =
+            client_async_with_config(req, MaybeTlsStream::Plain(tcp), Some(ws_cfg))
+                .await
+                .map_err(|e| PenClientError::Transport(format!("ws handshake failed: {e}")))?;
+        stream
+    };
+
+    let (mut sink, mut stream) = ws.split();
+    let (in_tx, in_rx) = mpsc::channel::<Result<Vec<u8>, PenClientError>>(256);
+    let (out_tx, mut out_rx) = mpsc::channel::<OuterWrite>(128);
+    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<WsMessage>(32);
+
+    let queue_cap = Arc::new(AtomicUsize::new(PRE_CONFIRM_RECV_QUEUE_BYTES));
+    let queued_bytes = Arc::new(AtomicUsize::new(0));
+    let queue_cap_r = Arc::clone(&queue_cap);
+    let queued_bytes_r = Arc::clone(&queued_bytes);
+    let out_tx_r = out_tx.clone();
+    let mut workers = JoinSet::new();
+
+    // Writer task: serializes binary frames, text control (`ping` / `a:<bytes>`), and close frames.
+    workers.spawn(async move {
+        let mut ping_tick = tokio::time::interval(PING_INTERVAL);
+        ping_tick.tick().await;
+        loop {
+            tokio::select! {
+                _ = ping_tick.tick() => {
+                    if sink.send(WsMessage::Text("ping".into())).await.is_err() {
+                        break;
+                    }
+                }
+                ctrl = ctrl_rx.recv() => {
+                    match ctrl {
+                        Some(msg) => {
+                            if sink.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                cmd = out_rx.recv() => {
+                    match cmd {
+                        Some(OuterWrite::Binary { data, ack }) => {
+                            let res = sink.send(WsMessage::Binary(data.into())).await;
+                            match res {
+                                Ok(()) => {
+                                    if let Some(tx) = ack {
+                                        let _ = tx.send(Ok(()));
+                                    }
+                                }
+                                Err(e) => {
+                                    if let Some(tx) = ack {
+                                        let _ = tx.send(Err(PenClientError::Transport(format!(
+                                            "outer ws write failed: {e}"
+                                        ))));
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        Some(OuterWrite::Close(code)) => {
+                            let _ = sink.send(WsMessage::Close(Some(WsCloseFrame {
+                                code: WsCloseCode::from(code),
+                                reason: "".into(),
+                            }))).await;
+                            let _ = sink.close().await;
+                            break;
+                        }
+                        None => break,
+                    }
+                }
+            }
+        }
+    });
+
+    // Reader task: enforces 60s inbound silence watchdog, handles `ping`/`pong`, emits cumulative
+    // `a:<bytes>` every 64 KiB, enforces 1 MiB -> 16 MiB receive queue cap (`4408` overflow).
+    workers.spawn(async move {
+        let mut acks = RelayAckTracker::default();
+        loop {
+            let next_msg = tokio::time::timeout(INBOUND_SILENCE_WATCHDOG, stream.next()).await;
+            let item = match next_msg {
+                Ok(Some(res)) => res,
+                Ok(None) => {
+                    let _ = in_tx
+                        .send(Err(PenClientError::Closed {
+                            code: close_code::ABNORMAL,
+                            reason: "socket EOF".into(),
+                        }))
+                        .await;
+                    break;
+                }
+                Err(_) => {
+                    let _ = out_tx_r.send(OuterWrite::Close(close_code::TIMEOUT)).await;
+                    let _ = in_tx.send(Err(PenClientError::Timeout)).await;
+                    break;
+                }
+            };
+
+            match item {
+                Ok(WsMessage::Binary(bytes)) => {
+                    let len = bytes.len();
+                    if len > MAX_RELAY_MESSAGE {
+                        let _ = out_tx_r
+                            .send(OuterWrite::Close(close_code::MESSAGE_TOO_BIG))
+                            .await;
+                        let _ = in_tx
+                            .send(Err(PenClientError::Closed {
+                                code: close_code::MESSAGE_TOO_BIG,
+                                reason: "relay message > 1 MiB".into(),
+                            }))
+                            .await;
+                        break;
+                    }
+                    if let Some(ack_text) = acks.on_binary_received(len as u64) {
+                        let _ = ctrl_tx.try_send(WsMessage::Text(ack_text.into()));
+                    }
+                    let cap = queue_cap_r.load(Ordering::Acquire);
+                    let prev = queued_bytes_r.fetch_add(len, Ordering::AcqRel);
+                    if prev.saturating_add(len) > cap {
+                        queued_bytes_r.fetch_sub(len, Ordering::AcqRel);
+                        let _ = out_tx_r.send(OuterWrite::Close(close_code::TIMEOUT)).await;
+                        let _ = in_tx.send(Err(PenClientError::Timeout)).await;
+                        break;
+                    }
+                    if in_tx.send(Ok(bytes.to_vec())).await.is_err() {
+                        queued_bytes_r.fetch_sub(len, Ordering::AcqRel);
+                        break;
+                    }
+                }
+                Ok(WsMessage::Text(txt)) => {
+                    if txt == "ping" {
+                        let _ = ctrl_tx.try_send(WsMessage::Text("pong".into()));
+                    }
+                    // `pong` and `a:<n>` are control messages and reset the inbound watchdog.
+                }
+                Ok(WsMessage::Ping(p)) => {
+                    let _ = ctrl_tx.try_send(WsMessage::Pong(p));
+                }
+                Ok(WsMessage::Pong(_)) => {}
+                Ok(WsMessage::Close(frame)) => {
+                    let (raw_code, reason) = match frame {
+                        Some(f) => (u16::from(f.code), f.reason.to_string()),
+                        None => (close_code::ABNORMAL, String::new()),
+                    };
+                    let err = if is_direct {
+                        // Direct close codes are unauthenticated; suppress node refusal semantics.
+                        PenClientError::Closed {
+                            code: close_code::ABNORMAL,
+                            reason: "direct closed".into(),
+                        }
+                    } else {
+                        let eff = effective_relay_close_code(raw_code, &reason);
+                        // Match Go `pen/internal/relay/socket.go:164-174`: discard untrusted relay
+                        // close reason strings so an untrusted relay can never spoof authenticated
+                        // refusal markers (e.g. `ERR_PEN_UNLISTED:`).
+                        match eff {
+                            close_code::RELAY_AUTH => {
+                                PenClientError::RelayAuth("relay auth refused".into())
+                            }
+                            close_code::OVER_CAP => PenClientError::OverCap,
+                            close_code::OFFLINE => PenClientError::Offline,
+                            close_code::NOT_ADMITTED | close_code::CRYPTO => {
+                                PenClientError::Refused {
+                                    code: eff,
+                                    reason: format!("closed {eff}"),
+                                    authenticated_reason: None,
+                                }
+                            }
+                            other => PenClientError::Closed {
+                                code: other,
+                                reason: format!("closed {other}"),
+                            },
+                        }
+                    };
+                    let _ = in_tx.send(Err(err)).await;
+                    break;
+                }
+                Ok(WsMessage::Frame(_)) => {}
+                Err(e) => {
+                    let _ = in_tx
+                        .send(Err(PenClientError::Transport(format!(
+                            "ws read error: {e}"
+                        ))))
+                        .await;
+                    break;
+                }
+            }
+        }
+    });
+
+    Ok(OuterLink {
+        _workers: workers,
+        rx: in_rx,
+        tx: out_tx,
+        queue_cap,
+        queued_bytes,
+        is_direct,
+    })
+}
+
+async fn run_initiator_handshake(
+    mut link: OuterLink,
+    opts: &PenDialOptions,
+    identity: &PenIdentity,
+    payload: &SessionPayload,
+) -> Result<
+    (OuterLink, crate::pen::noise::PendingInitiatorSession),
+    (OuterLink, PenClientError, bool),
+> {
+    let (hs, msg1) = match InitiatorHandshake::start(
+        opts.channel,
+        KIND_SESSION,
+        &opts.node_id,
+        opts.remote_noise_pub,
+        identity,
+        None,
+        payload,
+        opts.pq_mode,
+        opts.offer_rekey,
+    ) {
+        Ok(pair) => pair,
+        Err(e) => {
+            return Err((
+                link,
+                PenClientError::Refused {
+                    code: e.close_code(),
+                    reason: e.to_string(),
+                    authenticated_reason: None,
+                },
+                false,
+            ));
+        }
+    };
+
+    if let Err(e) = link.send_binary(msg1).await {
+        return Err((link, e, false));
+    }
+
+    let msg2 = match tokio::time::timeout(HANDSHAKE_TIMEOUT, link.recv_binary()).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(e)) => return Err((link, e, false)),
+        Err(_) => return Err((link, PenClientError::Timeout, false)),
+    };
+
+    match hs.read_message2(&msg2) {
+        Ok(pending) => Ok((link, pending)),
+        Err(NoiseError::ExplainedRefusal { reason }) => Err((
+            link,
+            PenClientError::Refused {
+                code: close_code::NOT_ADMITTED,
+                reason: format!("node refused: {reason}"),
+                authenticated_reason: Some(reason),
+            },
+            false,
+        )),
+        Err(NoiseError::BadMessage2 | NoiseError::PqRequired) => Err((
+            link,
+            PenClientError::Refused {
+                code: close_code::CRYPTO,
+                reason: "message 2 did not verify".into(),
+                authenticated_reason: None,
+            },
+            true,
+        )),
+        Err(e) => Err((
+            link,
+            PenClientError::Refused {
+                code: e.close_code(),
+                reason: e.to_string(),
+                authenticated_reason: None,
+            },
+            false,
+        )),
+    }
+}
+
+/// Race direct candidates and relays (`PathRace`) and return the confirmed `NoiseSession`,
+/// `OuterLink`, and winning `WinningPathKind`.
+pub async fn dial_pen_session(
+    opts: &PenDialOptions,
+    identity: &PenIdentity,
+    winners: &RelayWinnerCache,
+    direct_cache: Option<&DirectAddrCache>,
+    cancel: &Notify,
+    canceled_flag: &AtomicBool,
+) -> Result<(OuterLink, NoiseSession, WinningPathKind), PenClientError> {
+    bounded_dial(
+        opts.timeout.min(DIAL_RACE_TIMEOUT),
+        cancel,
+        canceled_flag,
+        dial_session_inner(
+            opts,
+            identity,
+            winners,
+            direct_cache,
+            canceled_flag,
+            SessionPayload::service(&opts.service, opts.ask_refusal),
+        ),
+    )
+    .await
+}
+
+// One deadline covers discovery, both races and the actual confirmation write.
+// Register before reading the flag so notify_waiters cannot fall between them.
+async fn bounded_dial<T>(
+    timeout: Duration,
+    cancel: &Notify,
+    flag: &AtomicBool,
+    work: impl Future<Output = Result<T, PenClientError>>,
+) -> Result<T, PenClientError> {
+    let canceled = cancel.notified();
+    if flag.load(Ordering::Acquire) {
+        return Err(PenClientError::Canceled);
+    }
+    tokio::select! {
+        biased;
+        _ = canceled => Err(PenClientError::Canceled),
+        _ = tokio::time::sleep(timeout) => Err(PenClientError::Timeout),
+        result = work => result,
+    }
+}
+
+async fn dial_session_inner(
+    opts: &PenDialOptions,
+    identity: &PenIdentity,
+    winners: &RelayWinnerCache,
+    direct_cache: Option<&DirectAddrCache>,
+    canceled_flag: &AtomicBool,
+    payload: SessionPayload,
+) -> Result<(OuterLink, NoiseSession, WinningPathKind), PenClientError> {
+    const MAX_DIRECT_CANDIDATES: usize = 16;
+    let started = Instant::now();
+    let mut direct_urls = Vec::new();
+    let mut magic_names: Vec<(String, u16)> = Vec::new();
+    let push_direct = |urls: &mut Vec<String>, url: String| {
+        if urls.len() < MAX_DIRECT_CANDIDATES && !urls.contains(&url) {
+            urls.push(url);
+        }
+    };
+    let (cached_direct, cached_relays) = direct_cache
+        .map(|c| c.hints(&opts.node_id, opts.remote_noise_pub))
+        .unwrap_or_default();
+    for raw in opts.direct.iter().chain(&cached_direct) {
+        if let Some(addr) = validate_direct_socket_addr(raw, opts.allow_loopback_direct) {
+            push_direct(&mut direct_urls, direct_ws_url(addr, &opts.node_id));
+        } else if magic_names.len() < MAX_DIRECT_CANDIDATES
+            && let Some(hint) = parse_magicdns_hint(raw)
+            && !magic_names.contains(&hint)
+        {
+            magic_names.push(hint);
+        }
+    }
+    // Bound discovery as a group so multiple silent names cannot starve relay fallback.
+    if direct_urls.len() < MAX_DIRECT_CANDIDATES {
+        let queries = magic_names.into_iter().map(|(host, port)| async move {
+            let ips = resolve_magicdns_quad100(
+                &host,
+                crate::pen::pathrace::MAGICDNS_QUAD100_ADDR,
+                MAGICDNS_LOOKUP_TIMEOUT,
+            )
+            .await;
+            (ips, port)
+        });
+        for (ips, port) in futures_util::future::join_all(queries).await {
+            for ip in ips.into_iter().flatten() {
+                push_direct(
+                    &mut direct_urls,
+                    direct_ws_url(SocketAddr::new(ip, port), &opts.node_id),
+                );
+            }
+        }
+    }
+    let is_ctrl = is_control_stream(&payload.stream, &opts.service);
+    let build_relay_ws = |base: &str| -> Option<String> {
+        let mut ws = websocket_url(base, &format!("/v1/client/{}", opts.node_id)).ok()?;
+        if is_ctrl {
+            ws.push_str("?channel=control");
+        }
+        Some(ws)
+    };
+    let effective_relays: Vec<String> = if opts.enforce_relay_allowlist {
+        let mut saved = allowed_relays(opts.channel, &opts.relays);
+        if !saved.is_empty() && !cached_relays.is_empty() {
+            saved.splice(..0, cached_relays);
+            saved = allowed_relays(opts.channel, &saved);
+        }
+        saved
+    } else {
+        opts.relays.clone()
+    };
+    let effective_fallbacks: Vec<String> = if opts.enforce_relay_allowlist {
+        fallback_relays_for(opts.channel, &direct_urls, &effective_relays)
+    } else {
+        opts.fallback_relays.clone()
+    };
+    let relay_urls: Vec<String> = effective_relays
+        .iter()
+        .filter_map(|r| build_relay_ws(r))
+        .collect();
+    let fallback_urls: Vec<String> = effective_fallbacks
+        .iter()
+        .filter_map(|r| build_relay_ws(r))
+        .collect();
+
+    let candidates = plan_candidates(&direct_urls, &relay_urls, &fallback_urls);
+    if candidates.is_empty() {
+        return Err(PenClientError::Transport("relay: no relays".into()));
+    }
+
+    let first_attempt =
+        run_race_once(candidates, opts, identity, winners, &payload, canceled_flag).await;
+
+    let result = match first_attempt {
+        Ok(res) => Ok(res),
+        Err(RaceInternalError::DirectConfirmFailed) if !relay_urls.is_empty() => {
+            // Direct winner failed during Confirm(): retry relay-only.
+            let relay_only = plan_candidates(&[], &relay_urls, &fallback_urls);
+            run_race_once(relay_only, opts, identity, winners, &payload, canceled_flag)
+                .await
+                .map_err(RaceInternalError::into_client_error)
+        }
+        Err(other) => Err(other.into_client_error()),
+    };
+    if let (Ok((_, _, WinningPathKind::Relay)), Some(cache)) = (&result, direct_cache)
+        && payload.stream == "service"
+    {
+        cache.drop_raced(&opts.node_id, opts.remote_noise_pub, started, &direct_urls);
+    }
+    result
+}
+
+/// Ask the paired node over a separate authenticated kind-1 control session.
+/// Only the caller holding the pre-dial epoch can publish its result.
+pub async fn refresh_direct_addrs(
+    cache: &DirectAddrCache,
+    epoch: (u64, u64),
+    opts: &PenDialOptions,
+    identity: &PenIdentity,
+    path: WinningPathKind,
+) {
+    let node = &opts.node_id;
+    let key = opts.remote_noise_pub;
+    if !cache.begin_refresh(node, key, epoch, path == WinningPathKind::Direct) {
+        return;
+    }
+    let fetch = async {
+        let payload = SessionPayload {
+            stream: "addrs".into(),
+            name: None,
+            ..SessionPayload::service("", false)
+        };
+        let (mut link, mut session, _) = dial_session_inner(
+            opts,
+            identity,
+            &RelayWinnerCache::new(),
+            Some(cache),
+            &AtomicBool::new(false),
+            payload,
+        )
+        .await
+        .ok()?;
+        let ct = link.recv_binary().await.ok()?;
+        let record = session.recv.decrypt_record(&ct).ok()?;
+        link.close(close_code::NORMAL).await;
+        decode_address_answer(&record, opts.allow_loopback_direct)
+    };
+    if let Ok(Some((direct, offered))) = tokio::time::timeout(Duration::from_secs(10), fetch).await
+    {
+        cache.store_if_current(
+            node,
+            key,
+            epoch,
+            direct,
+            allowed_relays(opts.channel, &offered),
+        );
+    }
+}
+
+// pen/internal/directaddrs.DecodeWithRelays. A malformed optional relay
+// member must not discard a valid address list.
+fn decode_address_answer(
+    record: &[u8],
+    allow_loopback: bool,
+) -> Option<(Vec<String>, Vec<String>)> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        v: u8,
+        addrs: Vec<String>,
+        #[serde(default)]
+        relays: serde_json::Value,
+    }
+    let line = record.strip_suffix(b"\n")?;
+    if record.len() > 1024 || line.contains(&b'\n') {
+        return None;
+    }
+    let answer: Answer = serde_json::from_slice(line).ok()?;
+    if answer.v != 1 || answer.addrs.len() > 16 {
+        return None;
+    }
+    let mut direct = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in answer.addrs {
+        let addr = raw.parse::<SocketAddr>().ok()?;
+        if addr.port() == 0
+            || addr.to_string() != raw
+            || raw.contains('%')
+            || matches!(addr.ip(), IpAddr::V6(v) if v.to_ipv4_mapped().is_some())
+            || !seen.insert(addr)
+        {
+            return None;
+        }
+        if validate_direct_socket_addr(&raw, allow_loopback).is_some() {
+            direct.push(raw);
+        }
+    }
+    Some((
+        direct,
+        serde_json::from_value(answer.relays).unwrap_or_default(),
+    ))
+}
+
+enum RaceInternalError {
+    Client(PenClientError),
+    DirectConfirmFailed,
+}
+
+impl RaceInternalError {
+    fn into_client_error(self) -> PenClientError {
+        match self {
+            Self::Client(e) => e,
+            Self::DirectConfirmFailed => PenClientError::DirectFailed,
+        }
+    }
+}
+
+async fn run_race_once(
+    candidates: Vec<RaceCandidate>,
+    opts: &PenDialOptions,
+    identity: &PenIdentity,
+    winners: &RelayWinnerCache,
+    payload: &SessionPayload,
+    canceled_flag: &AtomicBool,
+) -> Result<(OuterLink, NoiseSession, WinningPathKind), RaceInternalError> {
+    let tls_config = relay_connector().map_err(RaceInternalError::Client)?;
+    let has_direct = candidates.iter().any(|c| c.kind == CandidateKind::Direct);
+    let direct_count = candidates
+        .iter()
+        .filter(|c| c.kind == CandidateKind::Direct)
+        .count();
+    let relay_count = candidates
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.kind,
+                CandidateKind::PrimaryRelay | CandidateKind::SecondaryRelay
+            )
+        })
+        .count();
+    let head_start = if has_direct && !winners.relay_won_last(&opts.node_id) {
+        direct_head_start()
+    } else {
+        Duration::ZERO
+    };
+
+    let decided = Arc::new(AtomicBool::new(false));
+    let decided_notify = Arc::new(Notify::new());
+    let direct_failed_count = Arc::new(AtomicUsize::new(0));
+    let direct_all_failed = Arc::new(Notify::new());
+    let primary_failed = Arc::new(Notify::new());
+    let relays_failed_count = Arc::new(AtomicUsize::new(0));
+    let relays_all_failed = Arc::new(Notify::new());
+
+    enum RaceMsg {
+        Winner {
+            is_direct: bool,
+            link: OuterLink,
+            pending: Box<crate::pen::noise::PendingInitiatorSession>,
+        },
+        Refusal(PenClientError),
+        Failed {
+            is_direct: bool,
+            err: PenClientError,
+        },
+    }
+
+    let (res_tx, mut res_rx) = mpsc::channel::<RaceMsg>(candidates.len().max(1));
+    let total = candidates.len();
+
+    // Dropping the race cancels stagger timers, connects and partially completed handshakes.
+    let mut candidates_in_flight = JoinSet::new();
+    for cand in candidates {
+        let tx = res_tx.clone();
+        let tls = tls_config.clone();
+        let opts_c = opts.clone();
+        let payload = payload.clone();
+        let id_bytes = (*identity.sign_seed(), *identity.noise_priv());
+        let decided_c = Arc::clone(&decided);
+        let decided_n = Arc::clone(&decided_notify);
+        let df_cnt = Arc::clone(&direct_failed_count);
+        let df_n = Arc::clone(&direct_all_failed);
+        let pf_n = Arc::clone(&primary_failed);
+        let rf_cnt = Arc::clone(&relays_failed_count);
+        let rf_n = Arc::clone(&relays_all_failed);
+
+        candidates_in_flight.spawn(async move {
+            let is_direct = cand.kind == CandidateKind::Direct;
+            // Stagger start according to PathRace head starts.
+            match cand.kind {
+                CandidateKind::Direct => {}
+                CandidateKind::PrimaryRelay => {
+                    if !head_start.is_zero() {
+                        tokio::select! {
+                            _ = tokio::time::sleep(head_start) => {}
+                            _ = df_n.notified() => {}
+                            _ = decided_n.notified() => {}
+                        }
+                    }
+                }
+                CandidateKind::SecondaryRelay => {
+                    if !head_start.is_zero() {
+                        tokio::select! {
+                            _ = tokio::time::sleep(head_start) => {}
+                            _ = df_n.notified() => {}
+                            _ = decided_n.notified() => {}
+                        }
+                    }
+                    if !decided_c.load(Ordering::Acquire) {
+                        tokio::select! {
+                            _ = tokio::time::sleep(primary_head_start()) => {}
+                            _ = pf_n.notified() => {}
+                            _ = decided_n.notified() => {}
+                        }
+                    }
+                }
+                CandidateKind::Fallback => {
+                    let wait = head_start + fallback_head_start();
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = rf_n.notified() => {}
+                        _ = decided_n.notified() => {}
+                    }
+                }
+            }
+
+            if decided_c.load(Ordering::Acquire) {
+                let _ = tx
+                    .send(RaceMsg::Failed {
+                        is_direct,
+                        err: PenClientError::Canceled,
+                    })
+                    .await;
+                return;
+            }
+
+            let mark_failed = |kind: CandidateKind| match kind {
+                CandidateKind::Direct => {
+                    if df_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= direct_count {
+                        df_n.notify_waiters();
+                    }
+                }
+                CandidateKind::PrimaryRelay => {
+                    pf_n.notify_waiters();
+                    if rf_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= relay_count {
+                        rf_n.notify_waiters();
+                    }
+                }
+                CandidateKind::SecondaryRelay => {
+                    if rf_cnt.fetch_add(1, Ordering::AcqRel) + 1 >= relay_count {
+                        rf_n.notify_waiters();
+                    }
+                }
+                CandidateKind::Fallback => {}
+            };
+
+            let link = match tokio::time::timeout(
+                DIAL_RACE_TIMEOUT,
+                dial_outer_ws(&cand.url, is_direct, tls),
+            )
+            .await
+            {
+                Ok(Ok(l)) => l,
+                Ok(Err(e)) => {
+                    mark_failed(cand.kind);
+                    let _ = tx.send(RaceMsg::Failed { is_direct, err: e }).await;
+                    return;
+                }
+                Err(_) => {
+                    mark_failed(cand.kind);
+                    let _ = tx
+                        .send(RaceMsg::Failed {
+                            is_direct,
+                            err: PenClientError::Timeout,
+                        })
+                        .await;
+                    return;
+                }
+            };
+
+            if decided_c.load(Ordering::Acquire) {
+                link.close(close_code::NORMAL).await;
+                let _ = tx
+                    .send(RaceMsg::Failed {
+                        is_direct,
+                        err: PenClientError::Canceled,
+                    })
+                    .await;
+                return;
+            }
+
+            let local_id = match PenIdentity::from_seeds(id_bytes.0, id_bytes.1) {
+                Ok(id) => id,
+                Err(e) => {
+                    link.close(close_code::NORMAL).await;
+                    let _ = tx
+                        .send(RaceMsg::Failed {
+                            is_direct,
+                            err: PenClientError::Transport(e.to_string()),
+                        })
+                        .await;
+                    return;
+                }
+            };
+
+            match run_initiator_handshake(link, &opts_c, &local_id, &payload).await {
+                Ok((link, pending)) => {
+                    if !decided_c.swap(true, Ordering::AcqRel) {
+                        decided_n.notify_waiters();
+                        let _ = tx
+                            .send(RaceMsg::Winner {
+                                is_direct,
+                                link,
+                                pending: Box::new(pending),
+                            })
+                            .await;
+                    } else {
+                        // Lost the race before confirmation: close 1000 unconfirmed.
+                        link.close(close_code::NORMAL).await;
+                        let _ = tx
+                            .send(RaceMsg::Failed {
+                                is_direct,
+                                err: PenClientError::Canceled,
+                            })
+                            .await;
+                    }
+                }
+                Err((link, err, is_bad_msg2)) => {
+                    link.close(close_code::NORMAL).await;
+                    let is_explained = matches!(
+                        &err,
+                        PenClientError::Refused {
+                            authenticated_reason: Some(_),
+                            ..
+                        }
+                    );
+                    let is_relay_node_refusal = !is_direct
+                        && err
+                            .close_code()
+                            .is_some_and(|c| is_node_refusal_code(c, is_bad_msg2));
+                    if is_explained || is_relay_node_refusal {
+                        if !decided_c.swap(true, Ordering::AcqRel) {
+                            decided_n.notify_waiters();
+                            let _ = tx.send(RaceMsg::Refusal(err)).await;
+                        } else {
+                            let _ = tx
+                                .send(RaceMsg::Failed {
+                                    is_direct,
+                                    err: PenClientError::Canceled,
+                                })
+                                .await;
+                        }
+                    } else {
+                        mark_failed(cand.kind);
+                        let _ = tx.send(RaceMsg::Failed { is_direct, err }).await;
+                    }
+                }
+            }
+        });
+    }
+    drop(res_tx);
+
+    let mut offline_err: Option<PenClientError> = None;
+    let mut last_relay_err: Option<PenClientError> = None;
+    let mut seen = 0usize;
+
+    while seen < total {
+        if canceled_flag.load(Ordering::Acquire) {
+            decided.store(true, Ordering::Release);
+            decided_notify.notify_waiters();
+            return Err(RaceInternalError::Client(PenClientError::Canceled));
+        }
+        let Some(msg) = res_rx.recv().await else {
+            break;
+        };
+        seen += 1;
+        match msg {
+            RaceMsg::Winner {
+                is_direct,
+                link,
+                pending,
+            } => {
+                if canceled_flag.load(Ordering::Acquire) {
+                    link.close(close_code::NORMAL).await;
+                    return Err(RaceInternalError::Client(PenClientError::Canceled));
+                }
+                let (records, session) = pending.confirm().map_err(|e| {
+                    RaceInternalError::Client(PenClientError::Refused {
+                        code: e.close_code(),
+                        reason: e.to_string(),
+                        authenticated_reason: None,
+                    })
+                })?;
+                for rec in records {
+                    if let Err(e) = link.send_binary_flushed(rec).await {
+                        link.close(close_code::NORMAL).await;
+                        return Err(if is_direct {
+                            RaceInternalError::DirectConfirmFailed
+                        } else {
+                            RaceInternalError::Client(e)
+                        });
+                    }
+                }
+                if canceled_flag.load(Ordering::Acquire) {
+                    // Canceled after confirm went on wire: close 1000 without recording winner.
+                    link.close(close_code::NORMAL).await;
+                    return Err(RaceInternalError::Client(PenClientError::Canceled));
+                }
+                link.raise_queue_cap();
+                if has_direct {
+                    winners.note_winner(&opts.node_id, !is_direct);
+                }
+                let path_kind = if is_direct {
+                    WinningPathKind::Direct
+                } else {
+                    WinningPathKind::Relay
+                };
+                return Ok((link, session, path_kind));
+            }
+            RaceMsg::Refusal(err) => {
+                return Err(RaceInternalError::Client(err));
+            }
+            RaceMsg::Failed { is_direct, err } => {
+                if is_direct {
+                    continue;
+                }
+                if matches!(err, PenClientError::Offline) {
+                    offline_err = Some(err);
+                } else {
+                    last_relay_err = Some(err);
+                }
+            }
+        }
+    }
+
+    if let Some(e) = offline_err {
+        return Err(RaceInternalError::Client(e));
+    }
+    if let Some(e) = last_relay_err {
+        return Err(RaceInternalError::Client(e));
+    }
+    Err(RaceInternalError::Client(PenClientError::DirectFailed))
+}
+
+// ---- Bridge encrypted NoiseSession + Pen Stream -> AsyncRead/AsyncWrite DuplexStream ----
+
+/// The consumer owns the splice lifetime even when the sender is stuck waiting
+/// for flow credit and cannot detect EOF by reading the duplex stream.
+pub struct PenIo {
+    io: DuplexStream,
+    _owner: oneshot::Sender<()>,
+}
+
+impl AsyncRead for PenIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+impl AsyncWrite for PenIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// Splice a confirmed `NoiseSession` over `OuterLink` into a bidirectional `DuplexStream` speaking
+/// Pen's `DATA`/`FIN`/`CREDIT` inner stream protocol.
+pub fn splice_pen_stream(
+    mut link: OuterLink,
+    session: NoiseSession,
+) -> (PenIo, oneshot::Receiver<Option<u16>>) {
+    let (owner, abandoned) = oneshot::channel();
+    let (client_io, mut bridge_io) = tokio::io::duplex(256 * 1024);
+    let (close_code_tx, close_code_rx) = oneshot::channel::<Option<u16>>();
+
+    tokio::spawn(async move {
+        let (mut bridge_rd, mut bridge_wr) = tokio::io::split(&mut bridge_io);
+        let state = Arc::new(Mutex::new(PenStreamState::default()));
+        let window_notify = Arc::new(Notify::new());
+        let (send_rec_tx, mut send_rec_rx) = mpsc::channel::<Vec<u8>>(64);
+        let mut send_cipher = session.send;
+        let mut recv_cipher = session.recv;
+
+        // Task 1: encrypt & write outbound stream records onto OuterLink.
+        let link_tx = link.tx.clone();
+        let encrypt_task = async move {
+            while let Some(pt) = send_rec_rx.recv().await {
+                let ct = match send_cipher.encrypt_record(&pt) {
+                    Ok(ct) => ct,
+                    Err(_) => return Some(close_code::CRYPTO),
+                };
+                if link_tx
+                    .send(OuterWrite::Binary {
+                        data: ct,
+                        ack: None,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return Some(close_code::ABNORMAL);
+                }
+            }
+            None
+        };
+
+        // Task 2: read from inner WebSocket (`bridge_rd`), chunk into <= 65518B DATA respecting 512 KiB window.
+        let st_send = Arc::clone(&state);
+        let wn_send = Arc::clone(&window_notify);
+        let rec_tx_send = send_rec_tx.clone();
+        let sender_task = async move {
+            let mut buf = vec![0u8; MAX_STREAM_DATA];
+            loop {
+                let n = match bridge_rd.read(&mut buf).await {
+                    Ok(0) => {
+                        let _ = st_send.lock().await.on_send_fin();
+                        if let Ok(rec) = StreamRecord::Fin.encode() {
+                            let _ = rec_tx_send.send(rec).await;
+                        }
+                        return None;
+                    }
+                    Ok(n) => n,
+                    Err(_) => return Some(close_code::OFFLINE),
+                };
+                let mut offset = 0usize;
+                while offset < n {
+                    let take = loop {
+                        let avail = st_send.lock().await.available_send_window();
+                        if avail > 0 {
+                            let chunk_len = (n - offset).min(avail).min(MAX_STREAM_DATA);
+                            if let Err(e) = st_send.lock().await.on_send_data(chunk_len) {
+                                return Some(e.close_code());
+                            }
+                            break chunk_len;
+                        }
+                        wn_send.notified().await;
+                    };
+                    let rec = match StreamRecord::Data(buf[offset..offset + take].to_vec()).encode()
+                    {
+                        Ok(r) => r,
+                        Err(e) => return Some(e.close_code()),
+                    };
+                    if rec_tx_send.send(rec).await.is_err() {
+                        return Some(close_code::ABNORMAL);
+                    }
+                    offset += take;
+                }
+            }
+        };
+
+        // Task 3: read ciphertext from OuterLink, decrypt, apply PenStreamState, write to `bridge_wr`, send CREDITs.
+        let st_recv = Arc::clone(&state);
+        let wn_recv = Arc::clone(&window_notify);
+        let rec_tx_recv = send_rec_tx.clone();
+        let link_reader = &mut link;
+        let reader_task = async move {
+            loop {
+                let ct = match link_reader.recv_binary().await {
+                    Ok(ct) => ct,
+                    Err(e) => return e.close_code(),
+                };
+                let pt = match recv_cipher.decrypt_record(&ct) {
+                    Ok(pt) => pt,
+                    Err(_) => {
+                        return Some(close_code::CRYPTO);
+                    }
+                };
+                let outcome = match st_recv.lock().await.on_recv_record(&pt) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        let c = e.close_code();
+
+                        return Some(c);
+                    }
+                };
+                wn_recv.notify_one();
+                if let Some(data) = outcome.data {
+                    let len = data.len();
+                    if bridge_wr.write_all(&data).await.is_err() {
+                        return Some(close_code::NORMAL);
+                    }
+                    if let Some(credit) = st_recv.lock().await.on_consumed(len)
+                        && let Ok(rec) = StreamRecord::Credit(credit).encode()
+                    {
+                        let _ = rec_tx_recv.send(rec).await;
+                    }
+                }
+                if let Some(final_credit) = outcome.credit_to_send
+                    && let Ok(rec) = StreamRecord::Credit(final_credit).encode()
+                {
+                    let _ = rec_tx_recv.send(rec).await;
+                }
+                if outcome.peer_fin {
+                    let _ = bridge_wr.shutdown().await;
+                    if outcome.clean_close {
+                        return Some(close_code::NORMAL);
+                    }
+                }
+            }
+        };
+
+        let code = {
+            let pump = async move {
+                let code = tokio::select! {
+                    c = reader_task => c,
+                    c = sender_task => c,
+                };
+                drop(send_rec_tx);
+                code
+            };
+            tokio::pin!(pump, encrypt_task);
+            // Drain FIN and any already accepted inner close before closing the outer
+            // writer. Never wait indefinitely for the peer to return stream credit.
+            let run = async {
+                tokio::select! {
+                    c = &mut pump => {
+                        if c.is_none() || c == Some(close_code::NORMAL) {
+                            let _ = tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, &mut encrypt_task).await;
+                        }
+                        c
+                    },
+                    c = &mut encrypt_task => c,
+                }
+            };
+            tokio::pin!(run);
+            tokio::select! {
+                c = &mut run => c,
+                _ = abandoned => tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, &mut run)
+                    .await.unwrap_or(Some(close_code::NORMAL)),
+            }
+        };
+        link.close(code.unwrap_or(close_code::NORMAL)).await;
+        let _ = close_code_tx.send(code);
+    });
+
+    (
+        PenIo {
+            io: client_io,
+            _owner: owner,
+        },
+        close_code_rx,
+    )
+}
+
+// ---- Per-socket binary negotiation state (SchemaBinary GSB1 + Stage 1 Z1) ----
+
+#[derive(Debug, Default)]
+pub struct SocketNegotiationState {
+    offered_req_id: Option<String>,
+    offered_caps: Option<Capabilities>,
+    offered_zstd: bool,
+    offered_zstd_dict: bool,
+    schema_binary_granted: bool,
+    zstd_mode: ZstdGrantMode,
+    s2_acks: S2AckTracker,
+}
+
+impl SocketNegotiationState {
+    pub fn record_schema_binary_offer(&mut self, req_id: String) -> Result<String, PenClientError> {
+        if req_id.is_empty() || req_id.len() > 128 {
+            return Err(PenClientError::Transport(
+                "offer reqId must be 1..=128 bytes".into(),
+            ));
+        }
+        if self.schema_binary_granted || self.offered_req_id.is_some() {
+            return Err(PenClientError::Transport(
+                "schema-binary already offered".into(),
+            ));
+        }
+        let offer = [CODEC_SCHEMA_BINARY_V1, FLOW_CREDIT_WINDOW_V1];
+        let caps = Capabilities::from_tokens(offer)
+            .map_err(|e| PenClientError::Transport(e.to_string()))?;
+        self.offered_req_id = Some(req_id.clone());
+        self.offered_caps = Some(caps);
+        let frame = serde_json::json!({
+            "type": "transport_negotiate",
+            "reqId": req_id,
+            "offer": offer,
+        })
+        .to_string();
+        Ok(frame)
+    }
+
+    /// Record an offer including `client_ws.zstd/1` + pinned dict (only callable when a Z1
+    /// `InboundBinaryProcessor` with `supports_zstd() == true` is installed).
+    pub fn record_zstd_offer(
+        &mut self,
+        req_id: String,
+        include_schema_binary: bool,
+    ) -> Result<String, PenClientError> {
+        if req_id.is_empty() || req_id.len() > 128 {
+            return Err(PenClientError::Transport(
+                "offer reqId must be 1..=128 bytes".into(),
+            ));
+        }
+        if self.offered_req_id.is_some() {
+            return Err(PenClientError::Transport(
+                "transport already offered".into(),
+            ));
+        }
+        let mut offer = Vec::new();
+        if include_schema_binary {
+            offer.push(CODEC_SCHEMA_BINARY_V1);
+            offer.push(FLOW_CREDIT_WINDOW_V1);
+            self.offered_caps = Some(
+                Capabilities::from_tokens([CODEC_SCHEMA_BINARY_V1, FLOW_CREDIT_WINDOW_V1])
+                    .map_err(|e| PenClientError::Transport(e.to_string()))?,
+            );
+        }
+        offer.push(CLIENT_WS_ZSTD_CAP);
+        offer.push(CLIENT_WS_ZSTD_DICT_CAP);
+        self.offered_req_id = Some(req_id.clone());
+        self.offered_zstd = true;
+        self.offered_zstd_dict = true;
+        let frame = serde_json::json!({
+            "type": "transport_negotiate",
+            "reqId": req_id,
+            "offer": offer,
+        })
+        .to_string();
+        Ok(frame)
+    }
+
+    /// Observe an inbound UTF-8 text frame synchronously BEFORE reading the next WebSocket frame.
+    /// Applies any valid `transport_negotiated` grant matching `offered_req_id`.
+    pub fn observe_text_grant(&mut self, text: &str) {
+        let Some(ref req_id) = self.offered_req_id else {
+            return;
+        };
+        if !text.contains("transport_negotiated") {
+            return;
+        }
+        #[derive(serde::Deserialize)]
+        struct Reply {
+            #[serde(rename = "type")]
+            msg_type: String,
+            #[serde(rename = "reqId")]
+            req_id: String,
+            #[serde(default)]
+            granted: Vec<String>,
+            #[serde(default)]
+            error: Option<String>,
+            #[serde(default, rename = "dictMismatch")]
+            dict_mismatch: bool,
+        }
+        let Ok(reply) = serde_json::from_str::<Reply>(text) else {
+            return;
+        };
+        if reply.msg_type != "transport_negotiated" || reply.req_id != *req_id {
+            return;
+        }
+        self.offered_req_id = None;
+        if reply.error.is_some() {
+            return;
+        }
+        // Reject any grant containing a token this socket did not offer (matches
+        // `apps/mobile/src/connection/transportNegotiation.ts:124-136`).
+        let mut offered_set = std::collections::HashSet::<&str>::new();
+        if self.offered_caps.is_some() {
+            offered_set.insert(CODEC_SCHEMA_BINARY_V1);
+            offered_set.insert(FLOW_CREDIT_WINDOW_V1);
+        }
+        if self.offered_zstd {
+            offered_set.insert(CLIENT_WS_ZSTD_CAP);
+        }
+        if self.offered_zstd_dict {
+            offered_set.insert(CLIENT_WS_ZSTD_DICT_CAP);
+        }
+        if reply
+            .granted
+            .iter()
+            .any(|t| !offered_set.contains(t.as_str()))
+        {
+            return;
+        }
+        // Validate BOTH SchemaBinary and Zstd subsets into local candidates first; only commit
+        // once the entire grant is valid so a malformed combined grant never partially activates.
+        let sb_tokens: Vec<&str> = reply
+            .granted
+            .iter()
+            .map(String::as_str)
+            .filter(|t| *t != CLIENT_WS_ZSTD_CAP && !t.starts_with(CLIENT_WS_ZSTD_DICT_PREFIX))
+            .collect();
+        let next_sb_granted = if let Some(offer_caps) = self.offered_caps {
+            let Ok(granted_caps) = Capabilities::from_tokens(sb_tokens.iter().copied()) else {
+                return;
+            };
+            let Ok(accepted) = accept_grant(offer_caps, granted_caps) else {
+                return;
+            };
+            accepted.binary_allowed()
+        } else {
+            if !sb_tokens.is_empty() {
+                // Host granted SchemaBinary tokens we never offered -> refuse entire grant.
+                return;
+            }
+            false
+        };
+        let granted_zstd = reply.granted.iter().any(|t| t == CLIENT_WS_ZSTD_CAP);
+        let dict_tokens: Vec<&str> = reply
+            .granted
+            .iter()
+            .map(String::as_str)
+            .filter(|t| t.starts_with(CLIENT_WS_ZSTD_DICT_PREFIX))
+            .collect();
+        if (granted_zstd || !dict_tokens.is_empty()) && !self.offered_zstd {
+            return;
+        }
+        if !dict_tokens.is_empty() && !granted_zstd {
+            return;
+        }
+        let next_zstd_mode = if !reply.dict_mismatch && granted_zstd {
+            if dict_tokens.is_empty() {
+                ZstdGrantMode::Raw
+            } else if dict_tokens.len() == 1
+                && dict_tokens[0] == CLIENT_WS_ZSTD_DICT_CAP
+                && self.offered_zstd_dict
+            {
+                ZstdGrantMode::Dict
+            } else {
+                // Unrecognized or mismatched dictionary hash -> refuse combined grant atomically.
+                return;
+            }
+        } else {
+            ZstdGrantMode::Off
+        };
+        self.schema_binary_granted = next_sb_granted;
+        self.zstd_mode = next_zstd_mode;
+    }
+
+    pub fn schema_binary_granted(&self) -> bool {
+        self.schema_binary_granted
+    }
+
+    pub fn zstd_mode(&self) -> ZstdGrantMode {
+        self.zstd_mode
+    }
+
+    /// Decode an inbound binary frame under this socket's negotiated grants.
+    /// Returns `(decoded_outcome, optional_s2_ack_bytes)`.
+    pub fn decode_inbound_binary(
+        &mut self,
+        socket_id: &str,
+        is_speech: bool,
+        payload: &[u8],
+        processor: &dyn InboundBinaryProcessor,
+    ) -> (InboundBinaryOutcome, Option<Vec<u8>>) {
+        if is_speech {
+            return (
+                InboundBinaryOutcome::PassThroughBinary(payload.to_vec()),
+                None,
+            );
+        }
+        // Z1 (`client_ws.zstd/1`): only accepted if BOTH processor supports it AND this socket was granted it!
+        if payload.len() >= 2 && payload[0..2] == Z1_MAGIC {
+            if self.zstd_mode == ZstdGrantMode::Off || !processor.supports_zstd() {
+                return (
+                    InboundBinaryOutcome::Reject {
+                        close_code: close_code::UNSUPPORTED_DATA,
+                        reason: "client_ws.zstd/1 was not negotiated on this socket".into(),
+                    },
+                    None,
+                );
+            }
+            return (processor.process(socket_id, self.zstd_mode, payload), None);
+        }
+        // SchemaBinary (`GSB1`): only accepted if this socket was granted SchemaBinary.
+        if self.schema_binary_granted {
+            if payload.len() >= 4 && &payload[0..4] == b"GSB1" {
+                match decode_sb(payload, DecodeLimits::new(false)) {
+                    Ok(frame) => match frame.kind {
+                        SbFrameKind::Ack => {
+                            return (
+                                InboundBinaryOutcome::Reject {
+                                    close_code: 1002,
+                                    reason: "unexpected S2 acknowledgement".into(),
+                                },
+                                None,
+                            );
+                        }
+                        SbFrameKind::Data(text) => {
+                            let mut ack = None;
+                            if frame.stream == StreamId::VtDelta {
+                                match self.s2_acks.on_frame(frame.seq, text.len()) {
+                                    Ok(Some(through)) => {
+                                        if let Ok(encoded) = encode_sb(
+                                            &SbFrame::ack(StreamId::VtDelta, through),
+                                            false,
+                                        ) {
+                                            ack = Some(encoded);
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        return (
+                                            InboundBinaryOutcome::Reject {
+                                                close_code: 1002,
+                                                reason: e.to_string(),
+                                            },
+                                            None,
+                                        );
+                                    }
+                                }
+                            }
+                            return (InboundBinaryOutcome::DecodedText(text), ack);
+                        }
+                    },
+                    Err(e) => {
+                        let code = match e {
+                            crate::frame::FrameError::TooLarge(_) => close_code::MESSAGE_TOO_BIG,
+                            crate::frame::FrameError::CompressionNotNegotiated => {
+                                close_code::UNSUPPORTED_DATA
+                            }
+                            crate::frame::FrameError::NotUtf8
+                            | crate::frame::FrameError::BadCompression => 1007,
+                            _ => 1002,
+                        };
+                        return (
+                            InboundBinaryOutcome::Reject {
+                                close_code: code,
+                                reason: e.to_string(),
+                            },
+                            None,
+                        );
+                    }
+                }
+            }
+            return (
+                InboundBinaryOutcome::Reject {
+                    close_code: 1002,
+                    reason: "unknown binary frame magic".into(),
+                },
+                None,
+            );
+        }
+        if self.zstd_mode != ZstdGrantMode::Off {
+            return (
+                InboundBinaryOutcome::Reject {
+                    close_code: 1002,
+                    reason: "unknown binary frame magic".into(),
+                },
+                None,
+            );
+        }
+        (
+            InboundBinaryOutcome::Reject {
+                close_code: close_code::UNSUPPORTED_DATA,
+                reason: "binary frames need transport negotiation".into(),
+            },
+            None,
+        )
+    }
+
+    pub fn encode_schema_binary_control(&self, text: String) -> Result<Vec<u8>, PenClientError> {
+        if !self.schema_binary_granted {
+            return Err(PenClientError::Closed {
+                code: close_code::UNSUPPORTED_DATA,
+                reason: "schema-binary not negotiated".into(),
+            });
+        }
+        encode_sb(&SbFrame::data(StreamId::Control, 0, text), false)
+            .map_err(|e| PenClientError::Transport(e.to_string()))
+    }
+}
+
+// ---- Bounded aggregate byte FIFO outbound queue (64 frames AND 8 MiB aggregate) ----
+
+#[derive(Debug)]
+pub enum OutboundWsFrame {
+    Text(String),
+    Binary(Vec<u8>),
+    Close { code: u16, reason: String },
+}
+
+impl OutboundWsFrame {
+    fn byte_len(&self) -> usize {
+        match self {
+            Self::Text(s) => s.len(),
+            Self::Binary(b) => b.len(),
+            Self::Close { reason, .. } => reason.len(),
+        }
+    }
+}
+
+/// Strictly bounded FIFO queue enforcing BOTH `MAX_OUTBOUND_QUEUE_FRAMES` (64) AND
+/// `MAX_OUTBOUND_QUEUE_BYTES` (8 MiB aggregate) with zero unbounded memory growth.
+pub struct BoundedOutboundQueue {
+    inner: std::sync::Mutex<OutboundQueueInner>,
+    notify: Notify,
+}
+
+struct OutboundQueueInner {
+    frames: VecDeque<OutboundWsFrame>,
+    queued_bytes: usize,
+    pending_close: Option<(u16, String)>,
+    closed: bool,
+}
+
+impl BoundedOutboundQueue {
+    pub fn new() -> Self {
+        Self {
+            inner: std::sync::Mutex::new(OutboundQueueInner {
+                frames: VecDeque::with_capacity(MAX_OUTBOUND_QUEUE_FRAMES),
+                queued_bytes: 0,
+                pending_close: None,
+                closed: false,
+            }),
+            notify: Notify::new(),
+        }
+    }
+
+    pub fn try_push(&self, frame: OutboundWsFrame) -> Result<(), PenClientError> {
+        let len = frame.byte_len();
+        if len > MAX_WS_FRAME_BYTES {
+            return Err(PenClientError::MessageTooLarge);
+        }
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.closed {
+            return Err(PenClientError::Closed {
+                code: close_code::NORMAL,
+                reason: "socket closed".into(),
+            });
+        }
+        if let OutboundWsFrame::Close { code, reason } = frame {
+            // Keep Close in a dedicated terminal slot so data frames strictly obey 64 frames / 8 MiB
+            // while close always delivers cleanly.
+            let bounded_reason = if reason.len() > 123 {
+                reason[..reason.floor_char_boundary(123)].to_owned()
+            } else {
+                reason
+            };
+            if code != close_code::NORMAL {
+                guard.frames.clear();
+                guard.queued_bytes = 0;
+            }
+            guard.pending_close = Some((code, bounded_reason));
+            guard.closed = true;
+            drop(guard);
+            self.notify.notify_one();
+            return Ok(());
+        }
+        if guard.frames.len() >= MAX_OUTBOUND_QUEUE_FRAMES
+            || guard.queued_bytes.saturating_add(len) > MAX_OUTBOUND_QUEUE_BYTES
+        {
+            return Err(PenClientError::Backpressure);
+        }
+        guard.queued_bytes = guard.queued_bytes.saturating_add(len);
+        guard.frames.push_back(frame);
+        drop(guard);
+        self.notify.notify_one();
+        Ok(())
+    }
+
+    pub async fn pop(&self) -> Option<OutboundWsFrame> {
+        loop {
+            {
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(frame) = guard.frames.pop_front() {
+                    guard.queued_bytes = guard.queued_bytes.saturating_sub(frame.byte_len());
+                    return Some(frame);
+                }
+                if let Some((code, reason)) = guard.pending_close.take() {
+                    return Some(OutboundWsFrame::Close { code, reason });
+                }
+                if guard.closed {
+                    return None;
+                }
+            }
+            self.notify.notified().await;
+        }
+    }
+
+    pub fn queued_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .queued_bytes
+    }
+
+    pub fn queued_frames(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .frames
+            .len()
+    }
+
+    pub fn close_now(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.closed = true;
+        drop(guard);
+        self.notify.notify_waiters();
+    }
+}
+
+/// Open an inner HTTP/1.1 WebSocket over a Pen `DuplexStream` (`ws://<nodeId><path>`).
+pub async fn upgrade_inner_websocket(
+    io: PenIo,
+    node_id: &str,
+    ws_path: &str,
+) -> Result<WebSocketStream<PenIo>, PenClientError> {
+    if !ws_path.starts_with('/') || ws_path.starts_with("//") {
+        return Err(PenClientError::Transport("invalid websocket path".into()));
+    }
+    let url = format!("ws://{node_id}{ws_path}");
+    let req = url
+        .into_client_request()
+        .map_err(|e| PenClientError::Transport(format!("inner ws request: {e}")))?;
+    let mut cfg = WebSocketConfig::default();
+    cfg.max_message_size = Some(MAX_WS_FRAME_BYTES);
+    cfg.max_frame_size = Some(MAX_WS_FRAME_BYTES);
+    let (ws, _resp) = client_async_with_config(req, io, Some(cfg))
+        .await
+        .map_err(|e| PenClientError::Transport(format!("inner ws upgrade: {e}")))?;
+    Ok(ws)
+}
+
+/// Bounded and cancellable inner HTTP/1.1 WebSocket upgrade (`apps/mobile/modules/goat-pen/go/socket.go:309-314`).
+pub async fn upgrade_inner_websocket_with_cancel(
+    io: PenIo,
+    node_id: &str,
+    ws_path: &str,
+    timeout: Duration,
+    cancel: &Notify,
+    canceled_flag: &AtomicBool,
+) -> Result<WebSocketStream<PenIo>, PenClientError> {
+    bounded_dial(
+        timeout,
+        cancel,
+        canceled_flag,
+        upgrade_inner_websocket(io, node_id, ws_path),
+    )
+    .await
+}
+
+// ---- Quad100 MagicDNS resolver (pen/mobile/magicnames.go) ----
+
+const MAGICDNS_LOOKUP_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+/// Parses a `<name>.<tailnet>.ts.net:<port>` MagicDNS hint into `(hostname, port)`.
+pub fn parse_magicdns_hint(raw: &str) -> Option<(String, u16)> {
+    let trimmed = raw.trim();
+    let (host, port_str) = trimmed.rsplit_once(':')?;
+    let port: u16 = port_str.parse().ok()?;
+    if port == 0 || port.to_string() != port_str {
+        return None;
+    }
+    let host_clean = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    if !host_clean.ends_with(".ts.net")
+        || host_clean.len() > 253
+        || host_clean.split('.').count() < 4
+    {
+        return None;
+    }
+    if host_clean.split('.').any(|label| {
+        label.is_empty()
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || label.len() > 63
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return None;
+    }
+    Some((host_clean, port))
+}
+
+fn build_dns_query(tx_id: u16, host: &str, qtype: u16) -> Option<Vec<u8>> {
+    let mut pkt = Vec::with_capacity(64);
+    pkt.extend_from_slice(&tx_id.to_be_bytes());
+    pkt.extend_from_slice(&0x0100u16.to_be_bytes()); // standard recursive query
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT = 1
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        pkt.push(label.len() as u8);
+        pkt.extend_from_slice(label.as_bytes());
+    }
+    pkt.push(0); // root label
+    pkt.extend_from_slice(&qtype.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
+    Some(pkt)
+}
+
+// Return the expanded wire name and advance past the encoded name only. Restrict
+// compression pointers to earlier data and bound both traversal and expanded size.
+fn dns_name(pkt: &[u8], off: &mut usize) -> Option<Vec<u8>> {
+    let mut pos = *off;
+    let mut end = None;
+    let mut name = Vec::new();
+    for _ in 0..=255 {
+        let len = usize::from(*pkt.get(pos)?);
+        if len & 0xc0 == 0xc0 {
+            let target = ((len & 63) << 8) | usize::from(*pkt.get(pos + 1)?);
+            if !(12..pos).contains(&target) {
+                return None;
+            }
+            end.get_or_insert(pos + 2);
+            pos = target;
+            continue;
+        }
+        if len > 63 || name.len() + len + 1 > 255 {
+            return None;
+        }
+        name.extend_from_slice(pkt.get(pos..pos + 1 + len)?);
+        pos += 1 + len;
+        if len == 0 {
+            *off = end.unwrap_or(pos);
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn dns_question_end(pkt: &[u8], query: &[u8]) -> Option<usize> {
+    if pkt.len() < 12 || pkt[..2] != query[..2] || pkt[2] & 0xf8 != 0x80 || pkt[4..6] != [0, 1] {
+        return None;
+    }
+    let mut off = 12;
+    let name = dns_name(pkt, &mut off)?;
+    let split = query.len() - 4;
+    if !name.eq_ignore_ascii_case(&query[12..split]) || pkt.get(off..off + 4)? != &query[split..] {
+        return None;
+    }
+    Some(off + 4)
+}
+
+fn parse_dns_response_ips(pkt: &[u8], query: &[u8]) -> Option<Vec<IpAddr>> {
+    let mut off = dns_question_end(pkt, query)?;
+    if pkt[2] & 2 != 0 || pkt[3] & 15 != 0 {
+        return None;
+    }
+    let mut ips = Vec::new();
+    let split = query.len() - 4;
+    for _ in 0..u16::from_be_bytes([pkt[6], pkt[7]]) {
+        let owner = dns_name(pkt, &mut off)?;
+        let hdr = pkt.get(off..off + 10)?;
+        off += 10;
+        let len = usize::from(u16::from_be_bytes([hdr[8], hdr[9]]));
+        let data = pkt.get(off..off + len)?;
+        off += len;
+        let ip = match u16::from_be_bytes([hdr[0], hdr[1]]) {
+            1 => IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(data).ok()?)),
+            28 => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(data).ok()?)),
+            _ => continue,
+        };
+        // Even an unrelated address poisons the whole result if outside the tailnet.
+        if !crate::pen::pathrace::is_tailscale_ip(ip) || hdr[2..4] != [0, 1] {
+            return None;
+        }
+        if owner.eq_ignore_ascii_case(&query[12..split]) && hdr[..2] == query[split..split + 2] {
+            ips.push(ip);
+        }
+    }
+    Some(ips)
+}
+
+async fn query_dns_once(server: SocketAddr, host: &str, qtype: u16) -> Option<Vec<IpAddr>> {
+    let mut id = [0; 2];
+    crate::pen::identity::fill_random(&mut id).ok()?;
+    let query = build_dns_query(u16::from_be_bytes(id), host, qtype)?;
+    let bind_addr = if server.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let sock = UdpSocket::bind(bind_addr).await.ok()?;
+    sock.connect(server).await.ok()?;
+    sock.send(&query).await.ok()?;
+    let mut buf = vec![0u8; 65535];
+    let n = sock.recv(&mut buf).await.ok()?;
+    buf.truncate(n);
+    dns_question_end(&buf, &query)?;
+    if buf[2] & 2 != 0 {
+        // Retry only a matching truncated response, over TCP to the same Quad100 endpoint.
+        let mut tcp = TcpStream::connect(server).await.ok()?;
+        tcp.write_u16(u16::try_from(query.len()).ok()?).await.ok()?;
+        tcp.write_all(&query).await.ok()?;
+        let len = tcp.read_u16().await.ok()?;
+        buf.resize(usize::from(len), 0);
+        tcp.read_exact(&mut buf).await.ok()?;
+    }
+    parse_dns_response_ips(&buf, &query)
+}
+
+/// Resolves a MagicDNS hostname exclusively against `dns_server` (`100.100.100.100:53` in
+/// production) and validates EVERY returned IP with `validate_magicdns_answer`. If ANY IP falls
+/// outside Tailscale `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, the entire answer is rejected.
+pub async fn resolve_magicdns_quad100(
+    host: &str,
+    dns_server: SocketAddr,
+    timeout: Duration,
+) -> Option<Vec<IpAddr>> {
+    let (v4, v6) = tokio::time::timeout(timeout, async {
+        tokio::join!(
+            query_dns_once(dns_server, host, 1),
+            query_dns_once(dns_server, host, 28)
+        )
+    })
+    .await
+    .ok()?;
+    let mut ips = v4?;
+    ips.extend(v6?);
+    validate_magicdns_answer(&ips)
+}
+
+/// Write one WebSocket message with `DEFAULT_WRITE_TIMEOUT` deadline (15s).
+pub async fn send_inner_ws_message<S>(
+    sink: &mut S,
+    msg: WsMessage,
+    write_timeout: Duration,
+) -> Result<(), PenClientError>
+where
+    S: futures_util::Sink<WsMessage, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    let started = Instant::now();
+    match tokio::time::timeout(write_timeout, sink.send(msg)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(PenClientError::Transport(format!("ws write error: {e}"))),
+        Err(_) => Err(PenClientError::Transport(format!(
+            "ws write timed out after {}ms",
+            started.elapsed().as_millis()
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    // Exercise the production WSS dial with a one-use test certificate. The
+    // positive case ensures the rejection cases are not just a broken server.
+    #[tokio::test]
+    async fn relay_tls_requires_trust_and_a_matching_host() {
+        use tokio_rustls::{TlsAcceptor, rustls};
+        for (name, trust, accept) in [
+            ("127.0.0.1", true, true),
+            ("127.0.0.1", false, false),
+            ("wrong.invalid", true, false),
+        ] {
+            let keys =
+                rcgen::generate_simple_self_signed(vec![name.to_owned()]).expect("certificate");
+            let cert = keys.cert.der().clone();
+            let server = rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(keys.signing_key.serialize_der())
+                    .into(),
+            )
+            .expect("server config");
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+            let url = format!(
+                "wss://{}/v1/client/test",
+                listener.local_addr().expect("addr")
+            );
+            let serve = async {
+                let (socket, _) = listener.accept().await.expect("accept");
+                if let Ok(tls) = TlsAcceptor::from(Arc::new(server)).accept(socket).await {
+                    let _ = tokio_tungstenite::accept_async(tls).await;
+                }
+            };
+            let connector = if !trust {
+                relay_connector().expect("production TLS")
+            } else {
+                #[cfg(target_vendor = "apple")]
+                {
+                    let mut builder = apple_tls_builder();
+                    builder.add_root_certificate(
+                        native_tls::Certificate::from_der(cert.as_ref()).expect("test root"),
+                    );
+                    Connector::NativeTls(builder.build().expect("test TLS"))
+                }
+                #[cfg(not(target_vendor = "apple"))]
+                {
+                    let mut roots = rustls::RootCertStore::empty();
+                    roots.add(cert).expect("test root");
+                    rustls_connector(roots).expect("test TLS")
+                }
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+                tokio::join!(dial_outer_ws(&url, false, connector), serve)
+            })
+            .await
+            .expect("bounded loopback TLS");
+            assert_eq!(
+                result.is_ok(),
+                accept,
+                "name={name}, trusted={trust}, error={:?}",
+                result.err()
+            );
+        }
+    }
+
+    async fn loopback_pair(bind: &str) -> (OuterLink, WebSocketStream<TcpStream>) {
+        let listener = TcpListener::bind(bind).await.expect("loopback");
+        let url = direct_ws_url(listener.local_addr().expect("listen address"), "node");
+        let (link, peer) = tokio::join!(
+            async {
+                dial_outer_ws(&url, true, relay_connector().expect("tls"))
+                    .await
+                    .expect("direct ws")
+            },
+            async {
+                tokio_tungstenite::accept_async(listener.accept().await.expect("accept").0)
+                    .await
+                    .expect("server ws")
+            }
+        );
+        (link, peer)
+    }
+
+    #[tokio::test]
+    async fn ipv6_direct_uses_a_literal_socket_address() {
+        let (link, _) = loopback_pair("[::1]:0").await;
+        assert!(link.is_direct());
+    }
+
+    #[tokio::test]
+    async fn dropping_outer_link_stops_both_halves_even_when_peer_stays_alive() {
+        let (link, mut peer) = loopback_pair("127.0.0.1:0").await;
+        peer.send(WsMessage::Text("ping".into()))
+            .await
+            .expect("ping");
+        assert_eq!(
+            peer.next().await.expect("reply").expect("pong"),
+            WsMessage::Text("pong".into())
+        );
+        drop(link);
+        let next = tokio::time::timeout(Duration::from_secs(1), peer.next())
+            .await
+            .expect("orphan outer socket");
+        assert!(matches!(
+            next,
+            None | Some(Err(_)) | Some(Ok(WsMessage::Close(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn terminal_error_preempts_queued_data() {
+        let q = BoundedOutboundQueue::new();
+        q.try_push(OutboundWsFrame::Text("stale".into()))
+            .expect("queue");
+        q.try_push(OutboundWsFrame::Close {
+            code: 1003,
+            reason: "protocol".into(),
+        })
+        .expect("close");
+        assert!(matches!(
+            q.pop().await,
+            Some(OutboundWsFrame::Close { code: 1003, .. })
+        ));
+        assert_eq!(q.queued_bytes(), 0);
+        assert!(q.pop().await.is_none());
+    }
+
+    async fn dns_case(fault: &str) -> Option<Vec<IpAddr>> {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.expect("udp");
+        let addr = sock.local_addr().expect("dns");
+        let serve = async {
+            let mut packet = [0; 512];
+            for _ in 0..2 {
+                let (n, peer) = sock.recv_from(&mut packet).await.expect("query");
+                let mut answer = packet[..n].to_vec();
+                answer[2] = 0x81;
+                if packet[n - 3] == 1 {
+                    answer[7] = 1;
+                    match fault {
+                        "question" => answer[13] = b'x',
+                        "type" => answer[n - 3] = 28,
+                        "class" => answer[n - 1] = 2,
+                        "truncated" => answer[2] |= 2,
+                        _ => {}
+                    }
+                    if fault == "owner" {
+                        answer.extend_from_slice(b"\x05other\xc0\x0c");
+                    } else {
+                        answer.extend_from_slice(&[0xc0, 12]);
+                    }
+                    answer.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 100, 64, 1, 9]);
+                } else if fault == "family" {
+                    answer[3] = 2;
+                }
+                sock.send_to(&answer, peer).await.expect("answer");
+            }
+        };
+        let (_, ips) = tokio::join!(
+            serve,
+            resolve_magicdns_quad100("mac.tail.ts.net", addr, Duration::from_secs(1))
+        );
+        ips
+    }
+
+    #[tokio::test]
+    async fn dns_binds_question_owner_and_both_families() {
+        assert!(dns_case("valid").await.is_some());
+        let mut accepted = Vec::new();
+        for case in ["question", "type", "class", "owner", "truncated", "family"] {
+            if dns_case(case).await.is_some() {
+                accepted.push(case);
+            }
+        }
+        assert!(accepted.is_empty(), "accepted {accepted:?}");
+    }
+
+    #[tokio::test]
+    async fn truncated_udp_retries_the_same_question_over_tcp() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("tcp");
+        let server = listener.local_addr().expect("local");
+        let udp = UdpSocket::bind(server).await.expect("udp");
+        let serve = async {
+            let mut query = [0; 512];
+            let (n, peer) = udp.recv_from(&mut query).await.expect("udp query");
+            let mut truncated = query[..n].to_vec();
+            truncated[2] = 0x83;
+            udp.send_to(&truncated, peer)
+                .await
+                .expect("truncated response");
+            let (mut conn, _) = listener.accept().await.expect("tcp fallback");
+            assert_eq!(usize::from(conn.read_u16().await.expect("length")), n);
+            let mut answer = vec![0; n];
+            conn.read_exact(&mut answer).await.expect("tcp query");
+            assert_eq!(answer, query[..n]);
+            answer[2] = 0x81;
+            answer[7] = 1;
+            answer.extend_from_slice(&[0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16]);
+            let ip = "fd7a:115c:a1e0::1".parse::<Ipv6Addr>().expect("v6");
+            answer.extend_from_slice(&ip.octets());
+            conn.write_u16(answer.len() as u16).await.expect("length");
+            conn.write_all(&answer).await.expect("tcp answer");
+            ip
+        };
+        let (ip, res) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(serve, query_dns_once(server, "node.tail.ts.net", 28))
+        })
+        .await
+        .expect("TCP retry");
+        assert_eq!(res, Some(vec![IpAddr::V6(ip)]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_confirmation_is_bounded_and_cancelable() {
+        for cancel_now in [false, true] {
+            let (tx, mut writes) = mpsc::channel(1);
+            let link = OuterLink {
+                _workers: JoinSet::new(),
+                rx: mpsc::channel(1).1,
+                tx,
+                queue_cap: Arc::new(AtomicUsize::new(0)),
+                queued_bytes: Arc::new(AtomicUsize::new(0)),
+                is_direct: true,
+            };
+            let cancel = Notify::new();
+            let flag = AtomicBool::new(false);
+            let mut write = None;
+            let (result, ()) = tokio::join!(
+                bounded_dial(Duration::from_secs(5), &cancel, &flag, async move {
+                    link.send_binary_flushed(vec![1]).await
+                }),
+                async {
+                    write = writes.recv().await;
+                    if cancel_now {
+                        flag.store(true, Ordering::Release);
+                        cancel.notify_waiters();
+                    }
+                }
+            );
+            assert!(matches!(
+                write,
+                Some(OuterWrite::Binary { ack: Some(_), .. })
+            ));
+            assert!(matches!(
+                (cancel_now, result),
+                (true, Err(PenClientError::Canceled)) | (false, Err(PenClientError::Timeout))
+            ));
+            assert!(writes.is_closed());
+        }
+    }
+
+    #[test]
+    fn address_record_is_atomic_and_bounded() {
+        let good = b"{\"v\":1,\"addrs\":[\"10.0.0.1:98\"]}\n";
+        assert_eq!(
+            decode_address_answer(good, false).expect("answer").0,
+            ["10.0.0.1:98"]
+        );
+        assert!(decode_address_answer(&good[..good.len() - 1], false).is_none());
+        assert!(decode_address_answer(&[b'x'; 1025], false).is_none());
+        for bad in [
+            "10.0.0.1:98",
+            "10.0.0.2:0",
+            "[::ffff:10.0.0.2]:80",
+            "not an address",
+        ] {
+            let s = format!("{{\"v\":1,\"addrs\":[\"10.0.0.1:98\",\"{bad}\"]}}\n");
+            assert!(decode_address_answer(s.as_bytes(), false).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn abandoned_upgrade_closes_a_peer_that_ignores_fin() {
+        use crate::pen::noise::CipherState;
+        let (link, mut peer) = loopback_pair("127.0.0.1:0").await;
+        let session = NoiseSession {
+            send: CipherState::new([1; 32], 0, 65536),
+            recv: CipherState::new([2; 32], 0, 65536),
+            handshake_hash: [0; 32],
+            remote_static: [0; 32],
+            kind: KIND_SESSION,
+            hybrid: false,
+            rekey_interval: 65536,
+        };
+        let (io, _closed) = splice_pen_stream(link, session);
+        let cancel = Notify::new();
+        let flag = AtomicBool::new(false);
+        let (res, ()) = tokio::join!(
+            upgrade_inner_websocket_with_cancel(
+                io,
+                "node",
+                "/ws",
+                Duration::from_millis(100),
+                &cancel,
+                &flag
+            ),
+            async {
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while let Some(Ok(frame)) = peer.next().await {
+                        if frame.is_close() {
+                            return;
+                        }
+                        if frame.is_binary() {
+                            let _ = peer.send(WsMessage::Text("ping".into())).await;
+                        }
+                    }
+                })
+                .await
+                .expect("splice leaked after upgrade timeout");
+            }
+        );
+        assert!(matches!(res, Err(PenClientError::Timeout)));
+    }
+}

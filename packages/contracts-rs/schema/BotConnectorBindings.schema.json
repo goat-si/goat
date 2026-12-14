@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "BotConnectorGrant": {
+      "description": "Per-connector grant attached to a bot profile.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/ConnectorAccessLevel"
+        },
+        "allowedAccounts": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "allowedTools": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "approvalOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectorApprovalMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "access"
+      ],
+      "type": "object"
+    },
+    "ConnectorAccessLevel": {
+      "description": "Bot-level connector access level (`Off | ReadOnly | ReadWrite`).",
+      "enum": [
+        "off",
+        "read_only",
+        "read_write"
+      ],
+      "type": "string"
+    },
+    "ConnectorApprovalMode": {
+      "description": "Per-connector approval override on a bot binding.",
+      "enum": [
+        "inherit",
+        "always_ask",
+        "standing_grants_allowed"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Per-bot connector bindings (`BotProfile.connectors`).",
+  "properties": {
+    "connectors": {
+      "additionalProperties": {
+        "$ref": "#/$defs/BotConnectorGrant"
+      },
+      "default": {},
+      "type": "object"
+    },
+    "defaultAccess": {
+      "$ref": "#/$defs/ConnectorAccessLevel",
+      "default": "off",
+      "description": "Fallback access level for connectors not explicitly listed in `connectors`."
+    },
+    "policyVersion": {
+      "default": 0,
+      "description": "Monotonically incremented by the host whenever bindings change.",
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "title": "BotConnectorBindings",
+  "type": "object"
+}

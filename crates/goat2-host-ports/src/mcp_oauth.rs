@@ -45,8 +45,64 @@ pub trait McpOAuthApi: Send + Sync + 'static {
     /// Finishes a sign-in from the callback; returns the server name.
     async fn complete_login(&self, callback: McpOAuthCallback)
     -> Result<String, McpOAuthErrorCode>;
-    /// Signs out of a server.
+    /// Looks up any registered mobile return scheme (`goat2`, `goat2-dev`, `goat2-preview`)
+    /// associated with a callback `state` token BEFORE or AFTER completion (metadata-only).
+    fn take_mobile_return_scheme(&self, _state: &str) -> Option<String> {
+        None
+    }
+    /// Dispatches a human-approved Draft-to-Send envelope once to the upstream MCP server after
+    /// re-checking live connector state, bot policy, account token binding, mutable draft hash,
+    /// and upstream JSON-RPC success (never resending on 401).
+    async fn execute_approved_draft_send(
+        &self,
+        _dispatch: &crate::connectors::PendingDraftSendDispatch,
+    ) -> Result<serde_json::Value, String> {
+        Err("Draft-to-Send dispatch is not supported by this OAuth broker.".to_owned())
+    }
+    /// Signs out of a server (all accounts).
     async fn revoke(&self, server: &str) -> Result<(), McpOAuthErrorCode>;
+    /// Signs out of a single named account (`Some(id)`) or all accounts (`None`) for `server`.
+    async fn revoke_account(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+    ) -> Result<(), McpOAuthErrorCode> {
+        let _ = account_id;
+        self.revoke(server).await
+    }
+    /// Seals a write-only connector vault secret (BYO OAuth client ID/secret, API key) under the
+    /// authoritative OS keychain / master key.
+    fn save_sealed_connector_secret(
+        &self,
+        _slot_key: &str,
+        _plaintext: &[u8],
+    ) -> Result<(), McpOAuthErrorCode> {
+        Err(McpOAuthErrorCode::Store)
+    }
+    /// Resolves a live upstream Gmail draft via the executing peer's OAuth broker + NetGuard.
+    async fn resolve_peer_draft(
+        &self,
+        _server: &str,
+        _account_id: Option<&str>,
+        _allow_legacy_fallback: bool,
+        _upstream_url: &str,
+        _draft_id: &str,
+    ) -> Option<serde_json::Value> {
+        None
+    }
+    /// Forwards a Pen 2 remote MCP proxy call through the executing peer's OAuth broker + NetGuard
+    /// with UTF-8-safe streaming 3-form redaction and a 16 MiB response cap.
+    async fn forward_peer_mcp_call(
+        &self,
+        _server: &str,
+        _account_id: Option<&str>,
+        _allow_legacy_fallback: bool,
+        _is_non_oauth_managed: bool,
+        _upstream_url: &str,
+        _payload: &serde_json::Value,
+    ) -> Result<(u16, Vec<u8>), String> {
+        Err("Peer MCP execution forwarding is not supported by this OAuth broker.".to_owned())
+    }
     /// Bumped whenever a server's sign-in state changes (a sign-in started, its callback ended it,
     /// or a sign-out); the UI sockets of this machine hear `sign_in_changed`. None = no feed.
     fn watch_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {

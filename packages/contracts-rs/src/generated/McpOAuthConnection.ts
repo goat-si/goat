@@ -6,7 +6,15 @@ import type { McpOAuthState } from "./McpOAuthState.ts";
 /**
  * One HTTP MCP server's OAuth connection, metadata only.
  */
-export type McpOAuthConnection = { server: string, state: McpOAuthState,
+export type McpOAuthConnection = { server: string,
+/**
+ * Optional multi-account identifier (`None` = default account for backward compatibility).
+ */
+accountId?: string,
+/**
+ * Optional human-readable label for this account slot.
+ */
+accountLabel?: string, state: McpOAuthState,
 /**
  * Authorization server issuer, once discovered.
  */

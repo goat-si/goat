@@ -28,6 +28,12 @@ const SettingsChannelsRouteScreen = deferredScreen(
     (require("./SettingsChannelsRouteScreen") as typeof import("./SettingsChannelsRouteScreen"))
       .SettingsChannelsRouteScreen,
 );
+const SettingsConnectorsRouteScreen = deferredScreen(
+  () =>
+    (
+      require("./SettingsConnectorsRouteScreen") as typeof import("./SettingsConnectorsRouteScreen")
+    ).SettingsConnectorsRouteScreen,
+);
 const SettingsGoatBotRouteScreen = deferredScreen(
   () =>
     (require("./SettingsGoatBotRouteScreen") as typeof import("./SettingsGoatBotRouteScreen"))
@@ -73,6 +79,11 @@ export function goatSettingsScreens<Options extends NativeStackNavigationOptions
       screen: SettingsChannelsRouteScreen,
       linking: "settings/channels",
       options: { ...pageOptions, title: "Channels" },
+    }),
+    SettingsConnectors: createNativeStackScreen({
+      screen: SettingsConnectorsRouteScreen,
+      linking: "settings/connectors",
+      options: { ...pageOptions, title: "Connectors" },
     }),
     SettingsHubNodes: createNativeStackScreen({
       screen: SettingsHubNodesRouteScreen,

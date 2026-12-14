@@ -1,0 +1,9 @@
+{
+  "accountId": "work",
+  "action": "send_message",
+  "connectorId": "gmail",
+  "createdAtMs": 1765670400000,
+  "grantId": "sg_1",
+  "label": "Weekly ops summary",
+  "recipientOrTarget": "team@example.com"
+}

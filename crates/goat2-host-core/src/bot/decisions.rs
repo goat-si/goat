@@ -242,6 +242,19 @@ impl<'a> Ctx<'a> {
             // C5-21: clamped only where an item leaves the host (decision.list / decision.read
             // here, the inbox feed in core): answers are checked against the full item.
             truncated: false,
+            approval_origin: super::routing::parent_thread_id(host, card).map(|pid| {
+                let bname = self
+                    .bot
+                    .as_ref()
+                    .and_then(|id| host.bot(id))
+                    .map(|b| b.name);
+                goat2_host_ports::connectors::provenance::build_approval_origin(
+                    card.id.clone(),
+                    Some(pid),
+                    bname,
+                )
+            }),
+            external_send_warning: None,
         }
     }
 }
@@ -857,6 +870,8 @@ mod tests {
             escalation: None,
             pending: None,
             truncated: false,
+            approval_origin: None,
+            external_send_warning: None,
         }
     }
 

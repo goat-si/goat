@@ -12,13 +12,15 @@
 //!   stream scheduler that always sends S0 (control) first and never holds it back.
 //! - [fallback]: QUIC first with a deadline, then the existing WebSocket path, with an outbox that
 //!   replays unacknowledged messages once and a receiver that drops the duplicates.
-//! - [quic]: QUIC endpoints with TLS 1.3 only, a pinned host certificate, 0-RTT limited to idempotent
+//! - Optional `quic` feature: QUIC endpoints with TLS 1.3 only, a pinned host certificate, 0-RTT limited to idempotent
 //!   frames, priority streams and `Endpoint::rebind` migration.
 
 pub mod capability;
 pub mod fallback;
 pub mod flow;
 pub mod frame;
+pub mod pen;
+#[cfg(feature = "quic")]
 pub mod quic;
 
 pub use capability::{Capabilities, GrantError, OfferError};

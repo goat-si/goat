@@ -38,6 +38,7 @@ fn update(bot: &BotProfile, key: &str, mode: Option<RuntimeMode>) -> ClientFrame
         final_confirm: None,
         machine: None,
         tools: None,
+        connectors: None,
         req_id: format!("req-{key}"),
         client_request_id: format!("cid-{key}"),
         bot_id: bot.bot_id.clone(),

@@ -42,6 +42,8 @@ mod connect;
 mod hc_process;
 mod io;
 mod open;
+mod resize;
+use resize::queue_resize_frame;
 mod sessions;
 mod suspend;
 
@@ -231,6 +233,8 @@ pub struct TerminalCursor {
 pub struct GridChange {
     pub cols: u16,
     pub rows: u16,
+    /// Leadership belongs to the shared hc attach, not an individual WS subscription.
+    pub leads: Option<bool>,
     pub seq: u64,
     pub at: TerminalCursor,
 }
@@ -293,67 +297,6 @@ impl Drop for Viewer {
     }
 }
 
-impl AttachHandle {
-    /// Which attach this is (a kept terminal's new shell is a new attach). Cursors take the epoch of
-    /// each read instead: a clear starts a new one within the same attach.
-    pub fn id(&self) -> u64 {
-        self.0.0.id
-    }
-
-    /// This attach's buffer from `from` (its retained start when `None` or of another epoch: a reset).
-    pub fn read(&self, from: Option<TerminalCursor>, max_bytes: usize) -> TerminalRead {
-        self.0.0.read(from, max_bytes)
-    }
-
-    pub fn exited(&self) -> Option<Value> {
-        self.0.0.exited()
-    }
-
-    /// The core reported this terminal's new shell (also when that came before this attach ended).
-    pub fn restart_seen(&self) -> bool {
-        self.0.0.restart_seen.load(Ordering::Acquire)
-    }
-
-    /// [`Self::restart_seen`], cleared: each `restarted` from the core is acted on once.
-    pub fn take_restart_seen(&self) -> bool {
-        self.0.0.restart_seen.swap(false, Ordering::AcqRel)
-    }
-
-    /// The terminal's grid as the core last applied it, `at` the end of the buffer now (after a
-    /// lagged subscription missed a [`TerminalEvent::Resized`]).
-    pub fn grid(&self) -> GridChange {
-        self.0
-            .0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .grid_now()
-    }
-
-    /// Current typing lease snapshot (for recovery after a lagged subscription).
-    pub fn lease(&self) -> TypingLeaseSnapshot {
-        let now_ms = self.0.0.lease_clock.now_ms();
-        self.0
-            .0
-            .control
-            .lease
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .snapshot(now_ms)
-    }
-
-    /// Current effective program state (for recovery after a lagged subscription).
-    pub fn program_state(&self) -> Option<EffectiveProgramState> {
-        self.0
-            .0
-            .control
-            .program_state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .effective_status()
-    }
-}
-
 struct AttachedState {
     history: BoundedHistory,
     /// The epoch of cursors into `history`: the attach's id at first, a new one after each clear.
@@ -362,123 +305,16 @@ struct AttachedState {
     /// The grid the core has: the last resize written to it, or the one it told us another client set.
     /// Changed only together with its [`TerminalEvent::Resized`], under this lock.
     size: (u16, u16),
-    /// How often `size` changed in this attach ([`GridChange::seq`]).
+    leads: Option<bool>,
+    /// How often size or leadership changed in this attach ([`GridChange::seq`]).
     size_seq: u64,
     /// Resize writes still queued, in the writer's order (registered and enqueued under
     /// `Attached::resize_order`): id, grid, and whether nothing can drop it unwritten (no guard).
-    /// Each entry leaves when its frame is written or dropped ([`QueuedResize`]).
+    /// Each entry leaves when its frame is written or dropped (see `resize`).
     queued: std::collections::VecDeque<(u64, (u16, u16), bool)>,
     next_queued: u64,
     /// Viewers and the idle timer ([suspend]).
     suspend: SuspendState,
-}
-
-impl AttachedState {
-    /// The core has this grid now: tells every subscription once, under the state lock, so a
-    /// [`Subscription::grid`] and the events after it never disagree. Output already buffered was
-    /// written under the old grid; the event says where the new one starts.
-    fn applied(&mut self, events: &broadcast::Sender<TerminalEvent>, (cols, rows): (u16, u16)) {
-        if self.size != (cols, rows) {
-            self.size = (cols, rows);
-            self.size_seq += 1;
-            let _ = events.send(TerminalEvent::Resized(self.grid_now()));
-        }
-    }
-
-    fn grid_now(&self) -> GridChange {
-        GridChange {
-            cols: self.size.0,
-            rows: self.size.1,
-            seq: self.size_seq,
-            at: TerminalCursor {
-                epoch: self.epoch,
-                position: self.history.position(),
-            },
-        }
-    }
-
-    /// Whether a resize to this grid has nothing to do: nothing is queued and the core has it, or
-    /// the newest write still queued is this grid and nothing can drop it (the writer keeps order,
-    /// so the core ends there). A guarded write may be dropped without a word, so it never settles
-    /// a later request.
-    fn settled_at(&self, grid: (u16, u16)) -> bool {
-        match self.queued.back() {
-            None => self.size == grid,
-            Some(&(_, last, sure)) => sure && last == grid,
-        }
-    }
-
-    /// Registers a resize write as queued; its [`QueuedResize`] removes it again.
-    fn queue_resize(&mut self, grid: (u16, u16), sure: bool) -> u64 {
-        self.next_queued += 1;
-        self.queued.push_back((self.next_queued, grid, sure));
-        self.next_queued
-    }
-
-    fn unqueue_resize(&mut self, id: u64) {
-        self.queued.retain(|&(queued, ..)| queued != id);
-    }
-}
-
-/// Writes a resize to the core unless it has nothing to do ([`AttachedState::settled_at`]). The
-/// grid counts as changed (and every viewer hears of it) once the frame is written. Registration
-/// and enqueue happen under `resize_order`, so the queued list keeps the writer's order; the
-/// entry leaves however the frame ends (written, refused by a guard or deadline, dropped with a
-/// closed connection, or this future cancelled while waiting for room).
-async fn queue_resize_frame(
-    attached: Arc<Attached>,
-    (cols, rows): (u16, u16),
-    allow: Option<super::client::FrameGuard>,
-) -> Result<(), TerminalError> {
-    let _order = attached.resize_order.lock().await;
-    // Inside a gated call the client adds a deadline guard, so even an unguarded write may drop.
-    let sure = allow.is_none() && goat2_engine_api::brain_deadline::call_brain_deadline().is_none();
-    let id = {
-        let mut state = attached
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.settled_at((cols, rows)) {
-            return Ok(());
-        }
-        state.queue_resize((cols, rows), sure)
-    };
-    let queued = QueuedResize(attached.clone(), id);
-    let on_sent: super::client::FrameCommit = Box::new(move || {
-        let queued = queued;
-        let mut state = queued
-            .0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.applied(&queued.0.events, (cols, rows));
-    });
-    attached
-        .client
-        .send_frame_guarded_with_commit(
-            attached.channel,
-            frame::RESIZE,
-            &frame::resize_payload(cols, rows),
-            allow,
-            Some(on_sent),
-        )
-        .await?;
-    Ok(())
-}
-
-/// One resize write still queued, owned by its commit closure: dropped once the frame is written
-/// (after the commit) or dropped unwritten (guard refused, connection closed, the caller's future
-/// cancelled while waiting for room in the writer's queue).
-struct QueuedResize(Arc<Attached>, u64);
-
-impl Drop for QueuedResize {
-    fn drop(&mut self) {
-        self.0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .unqueue_resize(self.1);
-    }
 }
 
 struct Attached {
@@ -491,6 +327,9 @@ struct Attached {
     thread_id: String,
     cwd: String,
     channel: u32,
+    /// Legacy cores can decline resize notifications for writable attaches.
+    resize_notifications: bool,
+    size_control: bool,
     client: HcClient,
     revoked: AtomicBool,
     /// Set once the attach passed its second ownership check; until then nothing reads or writes it.

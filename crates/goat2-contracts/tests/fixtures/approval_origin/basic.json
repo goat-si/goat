@@ -1,0 +1,7 @@
+{
+  "botName": "Ops Bot",
+  "depth": 1,
+  "parentThreadId": "thr_parent_1",
+  "role": "worker",
+  "threadId": "thr_child_1"
+}

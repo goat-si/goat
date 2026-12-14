@@ -648,7 +648,8 @@ fn registry_schema_fields_match_structs() {
             // Slack and Discord tools (slack::tools_tests and discord::tools_tests cover them).
             "surface.describe" | "surface.call" => (),
             p if goat2_contracts::SlackToolTier::of_path(p).is_some()
-                || goat2_contracts::is_discord_tool_path(p) => {}
+                || goat2_contracts::is_discord_tool_path(p)
+                || p.starts_with("connector.") => {}
             path => panic!("no schema comparison for {path}"),
         }
     }

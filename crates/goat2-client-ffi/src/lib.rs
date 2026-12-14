@@ -24,6 +24,7 @@ mod engine;
 mod error;
 mod indexes;
 mod listener;
+mod pen_transport_ffi;
 mod raw_ingress;
 mod records;
 mod row_batch_ffi;
@@ -43,6 +44,7 @@ pub use engine::ClientCoreEngine;
 pub use error::ClientCoreError;
 pub use indexes::{CardIndexes, child_list_key};
 pub use listener::{ActivityListener, ChangeListener, ListenerError};
+pub use pen_transport_ffi::*;
 pub use raw_ingress::{MAX_JS_ITEMS, NEVER_TAKEN_TYPES, TAKEN_TYPES, never_taken};
 pub use records::{
     ChangeSignal, EngineConfig, EngineStats, IngestFrame, IngestReport, MAX_ACTIVITY_INTERVAL_MS,

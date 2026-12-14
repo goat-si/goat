@@ -2714,6 +2714,7 @@ async fn thread_send_refuses_capability_change_before_admission() {
         exclude_shared_memory: None,
         final_confirm: None,
         tools: None,
+        connectors: None,
         approved_fallbacks: None,
     })
     .await
@@ -2802,6 +2803,7 @@ async fn vault_access_serializes_with_capability_revocation() {
         exclude_shared_memory: None,
         final_confirm: None,
         tools: None,
+        connectors: None,
         approved_fallbacks: None,
     })
     .await

@@ -40,6 +40,11 @@ vi.mock("../../i18n/I18nProvider", () => ({
 vi.mock("../../lib/clock", () => ({ useDeadlinePassed: () => false }));
 vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
+vi.mock("./components/SettingsSwitchRow", () => ({
+  SettingsSwitchRow: ({ label, value }: { label: string; value: boolean }) => (
+    <label><input type="checkbox" checked={value} readOnly />{label}</label>
+  ),
+}));
 vi.mock("./components/SettingsRow", () => ({
   SettingsRow: ({
     label,
@@ -179,6 +184,8 @@ describe("About GOAT 2 rows", () => {
         "«Legal»",
       ]);
       expect(container.textContent).toContain("«Version»");
+      expect(container.querySelector("label")?.textContent).toBe("«Rust Pen transport»");
+      expect(container.querySelector<HTMLInputElement>("input")?.checked).toBe(false);
       expect(container.textContent).not.toContain("Client Storage");
       await act(async () => root.unmount());
     } finally {

@@ -59,7 +59,10 @@ vi.mock("react-native", () => ({
     accessibilityLabel: string;
     onPress: () => void;
   }) => <button onClick={onPress}>{accessibilityLabel}</button>,
-  useWindowDimensions: () => ({ width: 390 }),
+  Switch: ({ value, onValueChange }: { value: boolean; onValueChange: (value: boolean) => void }) => (
+    <input type="checkbox" checked={value} onChange={(event) => onValueChange(event.target.checked)} />
+  ),
+  useWindowDimensions: () => ({ width: 390, fontScale: 1 }),
 }));
 vi.mock("expo-constants", () => ({
   default: {

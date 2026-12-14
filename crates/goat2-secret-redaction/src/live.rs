@@ -77,6 +77,129 @@ fn zero(bytes: &mut [u8]) {
     std::sync::atomic::compiler_fence(Ordering::SeqCst);
 }
 
+/// Multiple live secret variants (raw, JSON-escaped, URL-encoded) released and zeroized on drop.
+#[derive(Default)]
+pub struct LiveSecretGroup {
+    guards: Vec<LiveSecret>,
+}
+
+impl std::fmt::Debug for LiveSecretGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveSecretGroup")
+            .field("count", &self.guards.len())
+            .finish()
+    }
+}
+
+/// Registers 3 forms of `value` simultaneously (raw, JSON-escaped, and URL-encoded) when
+/// `value.len() >= MIN_LIVE_SECRET_BYTES`. Duplicate encoded forms are deduplicated.
+pub fn register_live_secret_variants(value: &str) -> Option<LiveSecretGroup> {
+    if value.len() < MIN_LIVE_SECRET_BYTES {
+        return None;
+    }
+    let mut forms: Vec<String> = Vec::with_capacity(3);
+    forms.push(value.to_owned());
+    if let Ok(json_lit) = serde_json::to_string(value)
+        && json_lit.len() >= 2
+    {
+        let escaped = &json_lit[1..json_lit.len() - 1];
+        if escaped.len() >= MIN_LIVE_SECRET_BYTES && !forms.iter().any(|f| f == escaped) {
+            forms.push(escaped.to_owned());
+        }
+    }
+    let url_encoded = percent_encode_uri_component(value);
+    if url_encoded.len() >= MIN_LIVE_SECRET_BYTES && !forms.iter().any(|f| f == &url_encoded) {
+        forms.push(url_encoded);
+    }
+    let guards: Vec<LiveSecret> = forms
+        .iter()
+        .filter_map(|f| register_live_secret(f))
+        .collect();
+    if guards.is_empty() {
+        None
+    } else {
+        Some(LiveSecretGroup { guards })
+    }
+}
+
+fn percent_encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.as_bytes() {
+        let unreserved = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if unreserved {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Length in bytes of the longest currently registered live secret (0 when none registered).
+pub fn max_live_secret_len() -> usize {
+    if LIVE_COUNT.load(Ordering::SeqCst) == 0 {
+        return 0;
+    }
+    let live = LIVE.read().unwrap_or_else(|p| p.into_inner());
+    live.first().map(|e| e.value.len()).unwrap_or(0)
+}
+
+/// Lookbehind streaming redactor (`hold_back = max_secret_len`) that prevents secrets split across
+/// arbitrary chunk boundaries from leaking before masking.
+pub struct StreamingRedactor {
+    buf: String,
+    min_hold_back: usize,
+}
+
+impl StreamingRedactor {
+    /// Creates a streaming redactor keeping at least `min_hold_back` bytes (and always at least
+    /// `max_live_secret_len()`) buffered across chunk boundaries.
+    pub fn new(min_hold_back: usize) -> Self {
+        Self {
+            buf: String::new(),
+            min_hold_back,
+        }
+    }
+
+    /// Appends `chunk`, redacts the buffer, and emits the safe prefix while retaining the trailing
+    /// lookbehind window for the next chunk.
+    pub fn push(&mut self, chunk: &str) -> String {
+        if chunk.is_empty() {
+            return String::new();
+        }
+        self.buf.push_str(chunk);
+        let hold_back = self.min_hold_back.max(max_live_secret_len());
+        if self.buf.len() <= hold_back {
+            return String::new();
+        }
+        let redacted = crate::redact_text(&self.buf);
+        if redacted.len() <= hold_back {
+            self.buf = redacted;
+            return String::new();
+        }
+        let mut split_at = redacted.len() - hold_back;
+        while split_at > 0 && !redacted.is_char_boundary(split_at) {
+            split_at -= 1;
+        }
+        let emit = redacted[..split_at].to_owned();
+        self.buf = redacted[split_at..].to_owned();
+        emit
+    }
+
+    /// Flushes and redacts all remaining buffered bytes at end-of-stream.
+    pub fn finish(self) -> String {
+        if self.buf.is_empty() {
+            String::new()
+        } else {
+            crate::redact_text(&self.buf)
+        }
+    }
+}
+
 /// How many values are registered right now.
 pub fn live_secret_count() -> usize {
     LIVE_COUNT.load(Ordering::SeqCst)
@@ -158,8 +281,39 @@ mod tests {
         let longer = register_live_secret(LONGER).unwrap();
         assert_eq!(crate::redact_text(&format!("<{LONGER}>")), "<[REDACTED]>");
         drop(longer);
-
         drop(guard);
+        assert_eq!(live_secret_count(), before);
+
+        // 3-form variant registration (raw, JSON-escaped, URL-encoded) + chunk-boundary streaming!
+        let special = "tok_9f/a+b\"c=1234";
+        let group = register_live_secret_variants(special).unwrap();
+        let json_form = &serde_json::to_string(special).unwrap();
+        let json_inner = &json_form[1..json_form.len() - 1];
+        let url_form = percent_encode_uri_component(special);
+        assert_eq!(
+            crate::redact_text(&format!("raw={special}")),
+            "raw=[REDACTED]"
+        );
+        assert_eq!(
+            crate::redact_text(&format!("js={json_inner}")),
+            "js=[REDACTED]"
+        );
+        assert_eq!(
+            crate::redact_text(&format!("url={url_form}")),
+            "url=[REDACTED]"
+        );
+
+        let mut streamer = StreamingRedactor::new(32);
+        let full = format!("prefix {url_form} middle {special} suffix");
+        let mut emitted = String::new();
+        for ch in full.as_bytes().chunks(5) {
+            emitted.push_str(&streamer.push(std::str::from_utf8(ch).unwrap()));
+        }
+        emitted.push_str(&streamer.finish());
+        assert!(!emitted.contains(special));
+        assert!(!emitted.contains(&url_form));
+        assert!(emitted.contains("[REDACTED]"));
+        drop(group);
         assert_eq!(live_secret_count(), before);
         assert_eq!(
             crate::redact_text(&format!("a {VALUE} b")),

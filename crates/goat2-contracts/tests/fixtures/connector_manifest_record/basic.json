@@ -1,0 +1,35 @@
+{
+  "accounts": [
+    {
+      "authKind": "oauth",
+      "id": "work",
+      "isDefault": true,
+      "label": "Work",
+      "needsSignIn": false
+    }
+  ],
+  "catalogPresetId": "gmail",
+  "consentedSurfaceHash": "sha256:abc123",
+  "customInstructions": "Prefer concise executive replies.",
+  "displayName": "Gmail",
+  "enabled": true,
+  "health": "healthy",
+  "id": "gmail",
+  "onboardingState": "connected",
+  "origin": "catalog",
+  "placement": {
+    "kind": "remote_url"
+  },
+  "spec": {
+    "args": [],
+    "byo_client_id_supported": true,
+    "oauth_supported": true,
+    "requires_draft_to_send_approval": true,
+    "requires_macos_automation": false,
+    "tierKind": "mcp",
+    "transport": "streamable_http",
+    "url": "https://gmailmcp.googleapis.com/mcp/v1"
+  },
+  "surfaceHash": "sha256:abc123",
+  "tier": "tier1_mcp"
+}

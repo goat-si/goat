@@ -154,6 +154,7 @@ pub(crate) struct BotChange {
     pub capabilities: Option<goat2_contracts::bot::BotSessionCapabilities>,
     /// `update_bot.tools` ([super::tools]); None = unchanged.
     pub tools: Option<goat2_contracts::BotTools>,
+    pub connectors: Option<goat2_contracts::BotConnectorBindings>,
     /// Replaces `BotProfile.approved_fallbacks` when present.
     pub approved_fallbacks: Option<Vec<goat2_contracts::ApprovedFallback>>,
     /// `update_bot.runtimeMode`: the bot thread's runtime mode, applied to its own thread and
@@ -318,6 +319,7 @@ pub async fn set_bot_exclude_shared_memory(
             instructions: None,
             capabilities: None,
             tools: None,
+            connectors: None,
             approved_fallbacks: None,
             runtime_mode: None,
             final_confirm: None,
@@ -351,6 +353,7 @@ pub(crate) async fn update_bot_with_memory_isolation(
     if change.runtime_mode.is_some()
         && (change.capabilities.is_some()
             || change.tools.is_some()
+            || change.connectors.is_some()
             || exclude_shared_memory.is_some())
     {
         return Err(command_error(
@@ -406,6 +409,7 @@ pub(crate) async fn update_bot_with_memory_isolation(
     let policy_fence = if change.capabilities.is_some()
         || exclude_shared_memory.is_some()
         || change.tools.is_some()
+        || change.connectors.is_some()
     {
         Some(
             host.inner
@@ -460,9 +464,17 @@ pub(crate) async fn update_bot_with_memory_isolation(
         }
         apply_memory_capabilities(b, change.capabilities, exclude_shared_memory);
         if let Some(tools) = change.tools {
-            // v1 ChannelBotProfiles.ts:326: narrowed against the stored profile, under the write.
-            tools_narrowed = goat2_contracts::BotTools::narrowed(b.tools.as_ref(), Some(&tools));
+            tools_narrowed |= goat2_contracts::BotTools::narrowed(b.tools.as_ref(), Some(&tools));
             b.tools = Some(tools);
+        }
+        if let Some(c) = change.connectors {
+            let (next, narrowed) =
+                goat2_host_ports::connectors::scope::BotScopeEvaluator::apply_bindings_change(
+                    b.connectors.as_ref(),
+                    c,
+                );
+            tools_narrowed |= narrowed;
+            b.connectors = Some(next);
         }
         if let Some(list) = change.approved_fallbacks {
             b.approved_fallbacks = list;
@@ -1326,6 +1338,7 @@ mod tests {
                     final_confirm: None,
                     machine: None,
                     tools: None,
+                    connectors: None,
                     req_id: "r-upd-arch".into(),
                     client_request_id: "c-upd-arch".into(),
                     bot_id: bot_id.clone(),
@@ -1590,6 +1603,7 @@ mod tests {
                     final_confirm: None,
                     machine: None,
                     tools: None,
+                    connectors: None,
                     req_id: "r-upd-restored".into(),
                     client_request_id: "c-upd-restored".into(),
                     bot_id: bot_id.clone(),
@@ -2000,6 +2014,7 @@ mod tests {
                 final_confirm: None,
                 machine: None,
                 tools: None,
+                connectors: None,
                 req_id: "ub-iso".into(),
                 client_request_id: "ub-iso".into(),
                 bot_id: member.bot_id.clone(),
@@ -2034,6 +2049,7 @@ mod tests {
                 final_confirm: None,
                 machine: None,
                 tools: None,
+                connectors: None,
                 req_id: "ub-caps".into(),
                 client_request_id: "ub-caps".into(),
                 bot_id: member.bot_id.clone(),

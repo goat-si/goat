@@ -5,6 +5,14 @@
  */
 export type McpOAuthLoginRequest = { server: string,
 /**
+ * Optional multi-account identifier (`None` = default account).
+ */
+accountId?: string,
+/**
+ * Optional human-readable label for this account slot.
+ */
+accountLabel?: string,
+/**
  * A pre-registered public client id, used when the server has no Dynamic Client Registration
  * (or instead of it).
  */
@@ -12,4 +20,13 @@ clientId?: string,
 /**
  * Scopes to request; absent uses the server's advertised `scopes_supported` or none.
  */
-scopes?: Array<string>, };
+scopes?: Array<string>,
+/**
+ * When true, callback completion redirects back to the registered mobile app scheme with
+ * state + result only (never raw tokens or codes).
+ */
+returnToMobileApp?: boolean,
+/**
+ * Registered mobile build scheme (`goat2`, `goat2-dev`, `goat2-preview`) when returning to mobile.
+ */
+mobileScheme?: string, };

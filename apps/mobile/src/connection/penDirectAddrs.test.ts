@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
+const rust = vi.hoisted(() => ({ forgetDirectAddrs: vi.fn(), clearDirectAddrs: vi.fn() }));
+vi.mock("./penTransportBridge", () => ({ activeRustPenAdapter: () => rust }));
 vi.mock("../persistence/namespaced-secure-store", () => ({ secureStore: {} }));
 import { clearPenDirectAddrs, forgetPenDirectAddrsForEnvironment } from "./penDirectAddrs";
 import { MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX } from "./penMachines";
@@ -26,6 +28,7 @@ describe("Pen direct addresses on unpair", () => {
     const native = { forgetDirectAddrs: vi.fn().mockResolvedValue(undefined), clearDirectAddrs: vi.fn() };
     const storage = storageWith([{ nodeId: NODE_A, environmentId: "env-a" }, { nodeId: NODE_B, environmentId: "env-b" }, { nodeId: NODE_C }]);
     await forgetPenDirectAddrsForEnvironment("env-a", storage, async () => native);
+    expect(rust.forgetDirectAddrs.mock.calls).toEqual([[NODE_A]]);
     expect(native.forgetDirectAddrs.mock.calls).toEqual([[NODE_A]]);
   });
 
@@ -38,6 +41,7 @@ describe("Pen direct addresses on unpair", () => {
   it("clears every node's addresses", async () => {
     const native = { forgetDirectAddrs: vi.fn(), clearDirectAddrs: vi.fn().mockResolvedValue(undefined) };
     await clearPenDirectAddrs(async () => native);
+    expect(rust.clearDirectAddrs).toHaveBeenCalledOnce();
     expect(native.clearDirectAddrs).toHaveBeenCalledOnce();
   });
 });

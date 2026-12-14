@@ -598,9 +598,8 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   };
 
   // Worker threads are listed in the right panel (Tasks), not in the chat (owner 2026-11-30).
-  const botThreadId = bot.threadId;
   // Cmd+F / Ctrl+F: find in the bot conversation, like a thread (owner 2026-12-10).
-  useThreadFindShortcut(botThreadId ?? null, botChatOwnsFind);
+  useThreadFindShortcut(chatKey ?? null, botChatOwnsFind);
   const startingTurn = !fenced && (thread.starting.length > 0 || hasActiveOutbox);
   // Active Work pill: the bot's running workers, unless the composer's background-work banner (same inputs as
   // V1ThreadComposerBannerStack below) already lists them while the bot is idle: a running worker is a subagent task
@@ -610,7 +609,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       ? pendingBackgroundWorkHoldsTurn({ parentThreadId: botAgentThreadKey, cards: effectiveBotCards, parentCard: bot.card, agents: agents.entries, runningItems: fenced ? BOT_NO_RUNNING : view.running, isParentRunning: running, fenced, localNodeId })
       : false;
   const showEmptyState = isBotChatEmpty({
-    hasThread: botThreadId !== null,
+    hasThread: chatKey !== null,
     caughtUp: view?.caughtUp === true,
     loadingOlder: view?.pageReqId !== null && view?.pageReqId !== undefined,
     hasOlder: thread.hasOlder,
@@ -654,18 +653,18 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     />
   ) : null;
   const transcript =
-    botThreadId && !timelineMounted ? (
+    chatKey && !timelineMounted ? (
       <BotTranscriptSkeleton />
-    ) : botThreadId && view ? (
+    ) : chatKey && view ? (
       // Scoped strictly to the transcript lane: Paper bot-home shell (header, sidebar, composer) stays outside [data-v1].
       <BotChatTranscriptLayer polish={polish} emptyState={emptyStateNode}>
       <V1Boundary
-        data-bot-timeline={botThreadId}
+        data-bot-timeline={chatKey}
         data-transcript=""
         style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, width: "100%" }}
       >
         <V1ThreadTimeline
-          threadId={botThreadId}
+          threadId={chatKey}
           variant="bot"
           enableFind
           onShowTurnDiff={onShowTurnDiff}
@@ -681,7 +680,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           isCompacting={compaction.compacting}
           awaitingUser={hasBlockingOpenRequest(thread.openRequests) ? (dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null) : null}
           awaitingRequestId={dock.activeRequestId}
-          history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(botThreadId) }}
+          history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, error: view.pageError ?? null, onLoadOlder: () => client.readOlder(chatKey) }}
           pending={pending}
           starting={startingTurn}
           locale={locale}

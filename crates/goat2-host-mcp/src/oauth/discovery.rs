@@ -24,6 +24,8 @@ pub struct Discovered {
     pub scopes: Vec<String>,
     pub token_auth_methods: Vec<String>,
     pub iss_parameter_supported: bool,
+    /// SEP-991: whether the authorization server advertises `client_id_metadata_document_supported`.
+    pub client_id_metadata_document_supported: bool,
     pub policy: EndpointPolicy,
 }
 
@@ -291,6 +293,10 @@ pub async fn discover(guard: &NetGuard, server_url: &str) -> Result<Discovered, 
         token_auth_methods: strings(meta.get("token_endpoint_auth_methods_supported")),
         iss_parameter_supported: meta
             .get("authorization_response_iss_parameter_supported")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        client_id_metadata_document_supported: meta
+            .get("client_id_metadata_document_supported")
             .and_then(Value::as_bool)
             .unwrap_or(false),
         policy,

@@ -1,0 +1,5 @@
+{
+  "actionLabel": "Sign in again",
+  "kind": "sign_in_expired",
+  "summary": "OAuth session expired; re-authenticate this connector."
+}

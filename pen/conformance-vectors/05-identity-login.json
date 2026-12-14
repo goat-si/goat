@@ -1,0 +1,315 @@
+{
+  "schema": "pen-conformance/1",
+  "node": {
+    "signSeed": "4141414141414141414141414141414141414141414141414141414141414141",
+    "noisePriv": "4242424242424242424242424242424242424242424242424242424242424242",
+    "signPubHex": "db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d",
+    "signPubB64": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+    "noisePubHex": "132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472",
+    "noisePubB64": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+    "nodeId": "tkjnfnkktjkafxr6mwqhuxfrfi",
+    "fingerprint": "82DA B32A 9AED FFB4 925A 762F 879F 6FDD 05B8 BA0A"
+  },
+  "phoneFromNoiseKey": {
+    "noisePrivHex": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
+    "signSeedHex": "7509d763575c53f103e59971ae4a44e90e10213b46f9c5ad72e9b434dc3916c4",
+    "signPubB64": "FeODgH1Mp-OPwwJK5mMFPq9Jjgdbu2UNrSKmCN8qNYI",
+    "noisePubB64": "FrfvAm43rIRbeA6yrtojCOC2PLNrKelHi-8SQt_YRTI",
+    "nodeId": "36fkfqkovnvsdtyftii455b2ty",
+    "fingerprint": "BD2F 3A9C AD3C A902 67E6 326E B3F6 6DD3 71A2 2331"
+  },
+  "loginKey": {
+    "seedHex": "4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c",
+    "pubB64": "knMI9T1nZVA9K2TBA6tapHIGqzlQLP6PmEQv21QxALc",
+    "kid": "ws6ziexx"
+  },
+  "validNodeIds": [
+    {
+      "value": "tkjnfnkktjkafxr6mwqhuxfrfi",
+      "valid": true
+    },
+    {
+      "value": "gr2q7gf5lh6pzfdnurnkvputhm",
+      "valid": true
+    },
+    {
+      "value": "short",
+      "valid": false
+    },
+    {
+      "value": "GR2Q7GF5LH6PZFDNURNKVPUTHM",
+      "valid": false
+    },
+    {
+      "value": "gr2q7gf5lh6pzfdnurnkvputh8",
+      "valid": false
+    },
+    {
+      "value": "gr2q7gf5lh6pzfdnurnkvputhm!",
+      "valid": false
+    }
+  ],
+  "validNames": [
+    {
+      "value": "box-1",
+      "valid": true
+    },
+    {
+      "value": "a",
+      "valid": true
+    },
+    {
+      "value": "my_mac.01",
+      "valid": true
+    },
+    {
+      "value": "",
+      "valid": false
+    },
+    {
+      "value": "-bad",
+      "valid": false
+    },
+    {
+      "value": "Bad",
+      "valid": false
+    },
+    {
+      "value": "has space",
+      "valid": false
+    },
+    {
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid": false
+    }
+  ],
+  "validAccountIds": [
+    {
+      "value": "acct_123:abc-1.0",
+      "valid": true
+    },
+    {
+      "value": "112233",
+      "valid": true
+    },
+    {
+      "value": "",
+      "valid": false
+    },
+    {
+      "value": "-bad",
+      "valid": false
+    },
+    {
+      "value": "acct..evil",
+      "valid": false
+    },
+    {
+      "value": "has space",
+      "valid": false
+    }
+  ],
+  "proofs": [
+    {
+      "name": "start",
+      "messageHex": "70656e2d6c6f67696e2f31207374617274db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472626f782d31",
+      "proofB64": "OhB4CTt32xoj6o1XDmkiCPELgYQlMLDAIeNtL5jIIRH5hpht_21fbQ0HivUjlsrYPUMuHHEuKn7XSO8x92wEBg"
+    },
+    {
+      "name": "poll",
+      "messageHex": "70656e2d6c6f67696e2f3120706f6c6ca0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "proofB64": "Eg9TbItE0l17rct3scNdy65e84Jv1ROW9kubqEz_w_PBGk_X6gOUel-ViQtsTKGqa_teQmc4dV9tDK2enlcZBQ"
+    },
+    {
+      "name": "forget",
+      "messageHex": "70656e2d6c6f67696e2f3120666f72676574746b6a6e666e6b6b746a6b61667872366d777168757866726669000001a1c49d377b",
+      "proofB64": "RRRCJypGBUHOxUcd3-p3B1bQrKKRLx4czlTxyFRSxTEGQz4SCCLXT_3tZYzsTwTNWe9pfH_ZNf6vXAYdCQgoBQ"
+    },
+    {
+      "name": "register",
+      "messageHex": "70656e2d6c6f67696e2f312072656769737465720248222037c71cb16ee565c8d4abb06ba2629f2a9341e00cc16b0e84e7b6b72a6161616161616161616161616161616161616161616161616161",
+      "proofB64": "1Rgy-G4rKxICONiT65eqVNbBgi2DudLu33XFYlYSMXX-hE4WSOqT5ZRVNt8I4xPJ_-0RpsVKbhpwkP4G2RSNCg"
+    },
+    {
+      "name": "entitlement_refresh",
+      "messageHex": "70656e2d6c6f67696e2f3120656e7469746c656d656e742d72656672657368616363745f30314a53544147453454455354000001a1c49d377b",
+      "proofB64": "UY7QsVy30npP-PIipT_Ioy0Cp-zR6geGLYkAgM0N_YLB1nfl5AfVJnDYN65e68zhU-gVy--5qAK5PICr4jkKBw"
+    },
+    {
+      "name": "delete_account",
+      "messageHex": "70656e2d6c6f67696e2f312064656c6574652d6163636f756e74616363745f30314a53544147453454455354000001a1c49d377b",
+      "proofB64": "D7Yd3v_sPWZE2KIM7wU3HGwadFjcHUjnWz5ViFdy9mo0Nf874tt3LcKcFsjcnJYyH-lfFVyJXUXYWK2fKVMqAg"
+    },
+    {
+      "name": "early_access_redeem",
+      "messageHex": "70656e2d6c6f67696e2f31206561726c792d6163636573732d72656465656d616363745f30314a5354414745345445535400bb4753707fa62f455cd99d1bcbd00509da2d1aa82c033b18d23a23feb2146e66000001a1c49d377b",
+      "proofB64": "yEpbARPMM2tgytT4YK-bg5R60uMT5XyZRMbBP-uqGm6tulUi6bx-BqJp5tkPR9wD2jPwltT8ILvaeTRiOdLVAw"
+    },
+    {
+      "name": "mesh_vouch",
+      "messageHex": "70656e2d6c6f67696e2f31206d6573682d766f756368616363745f30314a5354414745345445535400616161616161616161616161616161616161616161616161616100db995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f472000001a1c49d377b",
+      "proofB64": "TzZeq4zIEDvQByQmpQznDS_CvFrSDhsdiFwkqlIIWUteOuXMc3q1g8VKpIq6Xu3c53myJ7hSpafoYrW0AISoAg"
+    },
+    {
+      "name": "link_identity",
+      "messageHex": "70656e2d6c6f67696e2f31206c696e6b2d6964656e746974790248222037c71cb16ee565c8d4abb06ba2629f2a9341e00cc16b0e84e7b6b72a676f6f676c6500cdcaf8aeb60e361b485d935f88e818d7e738d769fc7b591dd44f3d45bf382eb5",
+      "proofB64": "FkTwnulLOyDHv9O7pzcziBMfzJomFhR35bcV5xSdeoDelgZh_rOIRYNgAUInjN9SG4ZP0Ba2ee4Zd72NbmPXDw"
+    },
+    {
+      "name": "apple_signin",
+      "messageHex": "70656e2d6c6f67696e2f31206170706c652d7369676e696edb995fe25169d141cab9bbba92baa01f9f2e1ece7df4cb2ac05190f37fcc1f9d132c442be010fbd57e72603328aa76e71fccc1503aae219327d14d9c9993f4722974927c8c0064692d9fdad670f3355d0e69d7beaedb84d87c2a1bd366dcbfbf1d9664478addbe4ee7186c19b2a2c98e461a77dc1e183654f36916bf9fb51cba6970686f6e652d31",
+      "proofB64": "LXvuz-nKx9Mivou_BEdvg68ipZgAH541S7Qg1mr4IpDXngkLWXltUgCrNnGD48YCEP56GhFm5_a4hVGbpSiVBA"
+    }
+  ],
+  "assertionHash": "AkgiIDfHHLFu5WXI1Kuwa6JinyqTQeAMwWsOhOe2tyo",
+  "assertionChecks": [
+    {
+      "name": "modern_valid_at_iat",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAwLCJhY2NvdW50SWQiOiJhY2N0XzAxSlNUQUdFNFRFU1QiLCJwcm92aWRlciI6ImdpdGh1YiJ9",
+      "sigB64": "sMGbBXQki5VXB7eVlXzVZN9zqnRL4nmQEis-7o3X4TBj-Q4uNwwQpI-FHZ_9Y6mGTkMLBh6jCw1ZqSPjG7fPCw",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "accountId": "acct_01JSTAGE4TEST",
+      "provider": "github",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794300000,
+      "expectedOk": true
+    },
+    {
+      "name": "modern_valid_59s_after_exp",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAwLCJhY2NvdW50SWQiOiJhY2N0XzAxSlNUQUdFNFRFU1QiLCJwcm92aWRlciI6ImdpdGh1YiJ9",
+      "sigB64": "sMGbBXQki5VXB7eVlXzVZN9zqnRL4nmQEis-7o3X4TBj-Q4uNwwQpI-FHZ_9Y6mGTkMLBh6jCw1ZqSPjG7fPCw",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "accountId": "acct_01JSTAGE4TEST",
+      "provider": "github",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794300659,
+      "expectedOk": true
+    },
+    {
+      "name": "modern_valid_60s_before_iat",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAwLCJhY2NvdW50SWQiOiJhY2N0XzAxSlNUQUdFNFRFU1QiLCJwcm92aWRlciI6ImdpdGh1YiJ9",
+      "sigB64": "sMGbBXQki5VXB7eVlXzVZN9zqnRL4nmQEis-7o3X4TBj-Q4uNwwQpI-FHZ_9Y6mGTkMLBh6jCw1ZqSPjG7fPCw",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "accountId": "acct_01JSTAGE4TEST",
+      "provider": "github",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794299940,
+      "expectedOk": true
+    },
+    {
+      "name": "modern_expired_60s_after_exp",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAwLCJhY2NvdW50SWQiOiJhY2N0XzAxSlNUQUdFNFRFU1QiLCJwcm92aWRlciI6ImdpdGh1YiJ9",
+      "sigB64": "sMGbBXQki5VXB7eVlXzVZN9zqnRL4nmQEis-7o3X4TBj-Q4uNwwQpI-FHZ_9Y6mGTkMLBh6jCw1ZqSPjG7fPCw",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "accountId": "acct_01JSTAGE4TEST",
+      "provider": "github",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794300660,
+      "expectedOk": false
+    },
+    {
+      "name": "modern_future_61s_before_iat",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAwLCJhY2NvdW50SWQiOiJhY2N0XzAxSlNUQUdFNFRFU1QiLCJwcm92aWRlciI6ImdpdGh1YiJ9",
+      "sigB64": "sMGbBXQki5VXB7eVlXzVZN9zqnRL4nmQEis-7o3X4TBj-Q4uNwwQpI-FHZ_9Y6mGTkMLBh6jCw1ZqSPjG7fPCw",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "accountId": "acct_01JSTAGE4TEST",
+      "provider": "github",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794299939,
+      "expectedOk": false
+    },
+    {
+      "name": "modern_wrong_account_id",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAwLCJhY2NvdW50SWQiOiJhY2N0XzAxSlNUQUdFNFRFU1QiLCJwcm92aWRlciI6ImdpdGh1YiJ9",
+      "sigB64": "sMGbBXQki5VXB7eVlXzVZN9zqnRL4nmQEis-7o3X4TBj-Q4uNwwQpI-FHZ_9Y6mGTkMLBh6jCw1ZqSPjG7fPCw",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "accountId": "acct_OTHER",
+      "provider": "github",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794300000,
+      "expectedOk": false
+    },
+    {
+      "name": "modern_bad_signature",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAwLCJhY2NvdW50SWQiOiJhY2N0XzAxSlNUQUdFNFRFU1QiLCJwcm92aWRlciI6ImdpdGh1YiJ9",
+      "sigB64": "T8GbBXQki5VXB7eVlXzVZN9zqnRL4nmQEis-7o3X4TBj-Q4uNwwQpI-FHZ_9Y6mGTkMLBh6jCw1ZqSPjG7fPCw",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "accountId": "acct_01JSTAGE4TEST",
+      "provider": "github",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794300000,
+      "expectedOk": false
+    },
+    {
+      "name": "legacy_empty_provider_defaults_google",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAwfQ",
+      "sigB64": "wmKhbo8UKr6DuDtLUMA6tY6xEe-AGCtuyx4O91T97buV4So6ykmYOwRYj_gliG40U9SMpdQrPdOr-IeUwgS3BQ",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "provider": "google",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794300000,
+      "expectedOk": true
+    },
+    {
+      "name": "legacy_wrong_provider_github",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAwfQ",
+      "sigB64": "wmKhbo8UKr6DuDtLUMA6tY6xEe-AGCtuyx4O91T97buV4So6ykmYOwRYj_gliG40U9SMpdQrPdOr-IeUwgS3BQ",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "provider": "github",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794300000,
+      "expectedOk": false
+    },
+    {
+      "name": "reject_lifetime_601s",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAxfQ",
+      "sigB64": "BwaVl1KltZQIAsgovBeYV0cwJrZ7ojGb7NG8qHbCmOZ--t5-79WaI8mHiIIIRVZb6sd9bkMQ2SJ4Bl3rC7b1BA",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794300000,
+      "expectedOk": false
+    },
+    {
+      "name": "reject_duplicate_json_key",
+      "bodyB64": "eyJ2IjoxLCJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJwZXJzb25AZXhhbXBsZS5jb20iLCJzaWduUHViIjoiMjVsZjRsRnAwVUhLdWJ1NmtycWdINTh1SHM1OTlNc3F3RkdRODNfTUg1MCIsIm5vaXNlUHViIjoiRXl4RUstQVEtOVYtY21BektLcDI1eF9Nd1ZBNnJpR1RKOUZObkptVDlISSIsImlhdCI6MTc5NDMwMDAwMCwiZXhwIjoxNzk0MzAwNjAwfQ",
+      "sigB64": "i_zKCgVFiJAtdD-qcE38cfcCbLeqo2EdIdw4evfZKczb6jmwnki0DXi9q7a7EQLH7KG_3eoukJCSz4CwrKZkCg",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794300000,
+      "expectedOk": false
+    },
+    {
+      "name": "reject_control_char_email",
+      "bodyB64": "eyJ2IjoxLCJpc3MiOiJodHRwczovL2F1dGgudHJ5Z29hdC5haSIsImtpZCI6IndzNnppZXh4Iiwic3ViIjoiMTEyMjMzNDQ1NTY2Nzc4ODk5MDAwIiwiZW1haWwiOiJhXHUwMDFiWzJKYkBleGFtcGxlLmNvbSIsInNpZ25QdWIiOiIyNWxmNGxGcDBVSEt1YnU2a3JxZ0g1OHVIczU5OU1zcXdGR1E4M19NSDUwIiwibm9pc2VQdWIiOiJFeXhFSy1BUS05Vi1jbUF6S0twMjV4X013VkE2cmlHVEo5Rk5uSm1UOUhJIiwiaWF0IjoxNzk0MzAwMDAwLCJleHAiOjE3OTQzMDA2MDB9",
+      "sigB64": "xYAj2-Jrvd6P1fq0UmKoG5zK5VP-7JHTYcuZ5Exsql6X1xOCRy9sSq_yz_bV3jFnKts-UTjk_LhTrP4EFFjUBg",
+      "iss": "https://auth.trygoat.ai",
+      "sub": "112233445566778899000",
+      "signPub": "25lf4lFp0UHKubu6krqgH58uHs599MsqwFGQ83_MH50",
+      "noisePub": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+      "nowUnix": 1794300000,
+      "expectedOk": false
+    }
+  ]
+}

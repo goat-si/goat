@@ -261,7 +261,8 @@ impl Actor {
         )
         .await;
         classify_engine_inputs(&driver, &batch, &mut inputs);
-        self.apply_turn_skills_and_sender(&cwd, &batch, &mut inputs)
+        let skills_injected = self
+            .apply_turn_skills_and_sender(&cwd, &batch, &mut inputs)
             .await;
         if let Ok(Some(input)) = &portable {
             inputs.insert(0, input.clone());
@@ -408,6 +409,19 @@ impl Actor {
                 &start_stop_notify,
             )
             .await;
+        if let Some(svc) = self.host.inner.mcp.connectors() {
+            let direct = !batch.is_empty() && batch.iter().all(is_person_queued);
+            svc.provenance.record_run_start(
+                self.id.as_str(),
+                run_id.as_str(),
+                direct,
+                is_background_wake,
+                card.kind == ThreadKind::Bot,
+                card.parent.is_some(),
+                pending_recall_receipt.is_some(),
+                skills_injected,
+            );
+        }
         #[cfg(any(test, feature = "test-support"))]
         crate::core::commands::pause_test_memory(&format!("recall-pause:{}", self.id)).await;
         let mut memory_gate: Option<Arc<dyn crate::engine::SendGate>> = None;

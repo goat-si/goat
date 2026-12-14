@@ -676,6 +676,14 @@ pub trait WsHost: Send + Sync + 'static {
         self.desktop_screen_supervisor()
             .and_then(|supervisor| supervisor.chrome_bridge_broker())
     }
+    /// Unified Personal Extensible Bot Connectors service (Phase 1, Layer 3).
+    fn connectors_service(&self) -> Option<Arc<crate::connectors::ConnectorService>> {
+        None
+    }
+    /// Live 1st-party channel connection status summaries (Slack, Discord, Telegram) for Connectors Hub.
+    fn connector_channel_summaries(&self) -> Vec<goat2_contracts::ConnectorChannelSummary> {
+        crate::connectors::catalog::default_channel_summaries(false, false, false)
+    }
     /// This host's test-only overflow trigger (the mesh test switch, debug builds only); None everywhere else.
     fn overflow_trigger(&self) -> Option<Arc<crate::ws::OverflowTrigger>> {
         None
@@ -2520,6 +2528,21 @@ pub trait McpHost: Send + Sync + 'static {
             ErrorCode::Unavailable,
             "not_supported",
             "machine.color_set is not supported here",
+            false,
+        )
+    }
+    /// Runs one local-control-plane-only `connector.*` tool for `caller` (Phase 1).
+    async fn connector_tool(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: serde_json::Value,
+    ) -> SurfaceResult {
+        let _ = (caller, path, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "connectors_unavailable",
+            "Connector service is not available on this host.",
             false,
         )
     }

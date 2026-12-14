@@ -994,6 +994,47 @@
       ],
       "type": "object"
     },
+    "ApprovalOrigin": {
+      "description": "Subagent / child-thread attribution attached to connector and external-send approval cards.",
+      "properties": {
+        "botName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "depth": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parentThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object"
+    },
     "ApprovedFallback": {
       "description": "One pre-approved backup model of a bot (`BotProfile.approvedFallbacks`, in the order tried).\nAn entry on another provider than the bot's own carries the person's consent.",
       "properties": {
@@ -1819,6 +1860,72 @@
       ],
       "type": "object"
     },
+    "BotConnectorBindings": {
+      "description": "Per-bot connector bindings (`BotProfile.connectors`).",
+      "properties": {
+        "connectors": {
+          "additionalProperties": {
+            "$ref": "#/$defs/BotConnectorGrant"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "defaultAccess": {
+          "$ref": "#/$defs/ConnectorAccessLevel",
+          "default": "off",
+          "description": "Fallback access level for connectors not explicitly listed in `connectors`."
+        },
+        "policyVersion": {
+          "default": 0,
+          "description": "Monotonically incremented by the host whenever bindings change.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "BotConnectorGrant": {
+      "description": "Per-connector grant attached to a bot profile.",
+      "properties": {
+        "access": {
+          "$ref": "#/$defs/ConnectorAccessLevel"
+        },
+        "allowedAccounts": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "allowedTools": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "approvalOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ConnectorApprovalMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "access"
+      ],
+      "type": "object"
+    },
     "BotFace": {
       "description": "A bot's face, drawn by `packages/bot-face` or a host-stored custom avatar image.",
       "properties": {
@@ -1934,6 +2041,17 @@
             "$ref": "#/$defs/BotChatTab"
           },
           "type": "array"
+        },
+        "connectors": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotConnectorBindings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Per-connector access, account and tool bindings (`Off | ReadOnly | ReadWrite`). Absent\ninherits the default owner policy (D5 external-send and email guards still enforced)."
         },
         "defaultModelSelection": {
           "$ref": "#/$defs/ModelSelection",
@@ -6277,6 +6395,24 @@
         }
       ]
     },
+    "ConnectorAccessLevel": {
+      "description": "Bot-level connector access level (`Off | ReadOnly | ReadWrite`).",
+      "enum": [
+        "off",
+        "read_only",
+        "read_write"
+      ],
+      "type": "string"
+    },
+    "ConnectorApprovalMode": {
+      "description": "Per-connector approval override on a bot binding.",
+      "enum": [
+        "inherit",
+        "always_ask",
+        "standing_grants_allowed"
+      ],
+      "type": "string"
+    },
     "ConsentScope": {
       "anyOf": [
         {
@@ -6530,6 +6666,17 @@
             "null"
           ]
         },
+        "approvalOrigin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Subagent / child-thread lineage when a delegated run opens a connector approval card."
+        },
         "botId": {
           "anyOf": [
             {
@@ -6572,6 +6719,13 @@
           ]
         },
         "expiresAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "externalSendWarning": {
+          "description": "Optional external-send safety warning badge displayed on approval cards.",
           "type": [
             "string",
             "null"
@@ -30363,6 +30517,14 @@
       ],
       "type": "object"
     },
+    "TerminalBlockedKind": {
+      "enum": [
+        "permission",
+        "question",
+        "auth"
+      ],
+      "type": "string"
+    },
     "TerminalCursor": {
       "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
       "properties": {
@@ -30405,6 +30567,66 @@
           "type": "string"
         }
       ]
+    },
+    "TerminalProgramKind": {
+      "description": "Effective activity of a program inside a running terminal.",
+      "enum": [
+        "idle",
+        "working",
+        "done",
+        "blocked",
+        "error"
+      ],
+      "type": "string"
+    },
+    "TerminalProgramState": {
+      "description": "Sanitized, bounded program metadata. Revisions are optional on older cores and native reports.",
+      "properties": {
+        "blockedKind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalBlockedKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "revision": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/TerminalProgramKind"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
     },
     "TerminalStatusQuality": {
       "description": "v1 turn `terminalStatusQuality`.",
@@ -38663,6 +38885,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "leads": {
+          "description": "Whether this host's core attach leads sizing. Absent for legacy cores.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "rows": {
           "format": "uint16",
           "maximum": 65535,
@@ -38690,7 +38919,7 @@
       "type": "object"
     },
     {
-      "description": "The terminal's lifecycle (`terminal_status`). Sent when a subscription starts and again\nwhen that attach ends. Output frames stay `terminal_output`.",
+      "description": "Full lifecycle and program snapshot on attach, activity change, recovery and exit.\nA missing programState clears the last report.",
       "properties": {
         "exitCode": {
           "format": "int32",
@@ -38701,6 +38930,16 @@
         },
         "live": {
           "type": "boolean"
+        },
+        "programState": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalProgramState"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "signal": {
           "format": "int32",

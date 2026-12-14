@@ -131,6 +131,10 @@ impl Actor {
             (_, outcome) => (outcome, reason),
         };
         self.host.finish_cursor_run(run.run_id.as_str());
+        if let Some(svc) = self.host.inner.mcp.connectors() {
+            svc.provenance
+                .clear_run(self.id.as_str(), run.run_id.as_str());
+        }
         self.workspace_hold = None;
         // Publish the end alongside the phase change, before any async cleanup.
         self.host.runtime_update(&self.id, |rt| {
