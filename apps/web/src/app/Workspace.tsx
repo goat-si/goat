@@ -74,7 +74,7 @@ import { AccountJoinDock } from "../onboarding/AccountJoinDock.tsx";
 import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
 import { WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner, WorkspaceStatusBannerFallback } from "./workspaceParts.tsx";
-import { BotChatRoute, SplitThreadPaneRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
+import { BotChatRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
@@ -792,6 +792,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         now={now}
       /><LazyRouteLoaded route="artifacts-content" /></Suspense></LazyRouteBoundary>
     );
+  } else if (ui.mode === "terminals") {
+    // Lane T2: the dedicated Terminals workspace (no chat timeline, composer or drawer), its own chunk.
+    screen = <TerminalsRoute top={renderTopBar(<TopBarTitle>{webT("nav.terminals")}</TopBarTitle>, stamp)} rail={rail} wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null} setUi={setUi} />;
   } else if (ui.mode === "media") {
     const mediaTop = renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp);
     screen = (

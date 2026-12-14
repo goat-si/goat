@@ -1,8 +1,10 @@
 // GOAT 2 seam (G23 Item D / Issue #5): adapts verbatim-lifted v1 components/sidebar/destinationRail.logic.ts
-// to GOAT 2's left-rail middle destinations (Inbox, Usage, Pulls, Memory, Routines, Fleet, Artifacts, Media). The bots'
+// to GOAT 2's left-rail middle destinations (Inbox, Usage, Pulls, Memory, Routines, Fleet, Artifacts, Media, Terminals). The bots'
 // Activity feed joins this list when Part 10 builds it; a saved order that still names "activity" is ignored.
 // Artifacts (GOAT Artifacts P1-D) is GOAT 2's own: v1's lifted logic never knew it, so it is resolved here (shown by
 // default while the host has artifacts) and the verbatim v1 file stays as lifted.
+// Terminals (lane T2, the dedicated terminal workspace) is GOAT 2's own too: shown by default unless the person hid it,
+// and last in the default order so every existing destination keeps its place and its Cmd+Option+N slot.
 // Visibility decisions for shared v1 IDs delegate directly to v1's resolveRailItems & setRailItemShown, while
 // ordering preserves GOAT 2's 7-destination order plus any foreign/v1-only IDs.
 import {
@@ -24,6 +26,7 @@ export const GOAT2_RAIL_DESTINATIONS = [
   "fleet",
   "artifacts",
   "media",
+  "terminals",
 ] as const;
 
 export type Goat2RailDestinationId = (typeof GOAT2_RAIL_DESTINATIONS)[number];
@@ -110,6 +113,7 @@ export function resolveGoat2RailDestinations(
       // setRailItemShown keeps an id in only one of shown/hidden: shown unless the person hid it.
       return { id, shown: context?.artifactsAvailable === true && !normalized.hidden.includes(id) };
     }
+    if (id === "terminals") return { id, shown: !normalized.hidden.includes(id) };
     const v1Shown = v1Resolved.get(id);
     if (v1Shown !== undefined) {
       return { id, shown: v1Shown };
