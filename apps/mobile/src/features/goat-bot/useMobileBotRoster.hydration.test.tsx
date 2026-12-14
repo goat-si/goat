@@ -359,3 +359,25 @@ it("retains the original pairing of a settled answer across a transient missing 
   expect(app.names()).toEqual([]);
   for (const names of app.commits.slice(before)) expect(names).toEqual([]);
 });
+
+it.each([true, false])(
+  "restores the same account after transient detach (disk seed %s)",
+  async (seed) => {
+    await using app = await phone(seed);
+    if (!seed) {
+      await act(async () => {
+        app.link("connected", true);
+        app.registry.set(query, AsyncResult.success(prior));
+      });
+      await act(async () => app.link("disconnected"));
+    }
+    expect(app.names()).toEqual(["One", "Two"]);
+    await act(async () => app.registry.set(app.accountAtom, null));
+    await act(async () => app.registry.set(app.accountAtom, "account"));
+    expect(app.names()).toEqual(["One", "Two"]);
+    await act(async () => app.registry.set(app.accountAtom, null));
+    await act(async () => app.registry.set(app.accountAtom, "different"));
+    expect(app.names()).toEqual([]);
+    expect(app.disk.size).toBe(0);
+  },
+);

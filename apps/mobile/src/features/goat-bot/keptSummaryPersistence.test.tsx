@@ -282,10 +282,12 @@ import {
   layer,
   MobileDatabase,
 } from "../../persistence/mobile-database";
+import { createMobileCloudSessionController, MOBILE_CLOUD_NOISE_KEY, mobileCloudSession } from "../cloud/mobileCloudSession";
 import { cloudAccountService } from "../cloud/cloudAccountService";
 import { HomeRouteScreen } from "../home/HomeRouteScreen";
 import { AdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import {
+  connectionRefusedAtom,
   installKeptSummaryPersistence,
   refuseConnection,
   setReadRefresher,
@@ -356,7 +358,7 @@ function phone() {
     return sqlite.prepare("SELECT cache_key, payload FROM client_cache ORDER BY cache_key").all();
   }
 
-  function open() {
+  function open(session = mobileCloudSession) {
     fixture.open.mockImplementation(async () => {
       const sqlite = new NodeSqlite.DatabaseSync(filename);
       if (!sqlite.prepare("PRAGMA user_version").get()?.user_version)
@@ -401,7 +403,7 @@ function phone() {
     const registry = AtomRegistry.make();
     fixture.registry = registry;
     const persistence = createMobileKeptSummaryPersistence();
-    const uninstall = installKeptSummaryPersistence(registry, persistence);
+    const uninstall = installKeptSummaryPersistence(registry, persistence, { session, phoneKeyRef: MOBILE_CLOUD_NOISE_KEY });
     const profile = new BearerConnectionProfile({
       environmentId: env,
       connectionId: "lan",
@@ -655,6 +657,38 @@ it("persists a Pen roster without HTTP auth and fences key rotation, refusal and
   expect(await app.restore()).toBeNull();
   await records.remove(machine.nodeId);
   expect(await app.restore()).toBeNull();
+});
+
+it.each(["sign-out", "revoked", "switched"])("clears account-approved Pen rows before catalog removal on %s", async (change) => {
+  using device = phone();
+  const session = createMobileCloudSessionController();
+  const nodeId = "a".repeat(26);
+  const machine = {
+    nodeId, noisePub: "fixture-public", phoneKeyRef: MOBILE_CLOUD_NOISE_KEY,
+    environmentId: env, label: "Studio", relays: [], pairedAt: now,
+  };
+  const target = penMachineTarget(machine, env, machine.label);
+  const account = {
+    accountId: "first", email: "fixture@example.invalid", provider: "google" as const,
+    members: [{ nodeId, name: machine.label, noisePub: machine.noisePub, relays: [] }],
+  };
+  await session.applySignedInPayload(account);
+  await using app = device.open(session);
+  setReadRefresher(app.registry, () => {});
+  await penMachineRecords(secureStore).set(nodeId, JSON.stringify(machine));
+  fixture.secureItems.set(machine.phoneKeyRef, "fixture-private");
+  app.registry.set(environmentCatalog.catalogValueAtom as never, {
+    entries: new Map([[env, { enabled: true, target, profile: Option.none() }]]), isReady: true,
+  } as never);
+  app.registry.set(environmentSession.preparedConnectionValueAtom(env) as never,
+    Option.some({ target, httpAuthorization: null }) as never);
+  await app.save("Account Scout");
+  expect(keptRows(device)).toHaveLength(1);
+  if (change === "sign-out") await session.signOut();
+  else if (change === "revoked") await session.markMachineRevoked(nodeId, now);
+  else await session.applySignedInPayload({ ...account, accountId: "second" });
+  expect(app.registry.get(connectionRefusedAtom(env))).toBe(true);
+  await vi.waitFor(() => expect(keptRows(device)).toHaveLength(0));
 });
 
 it("rejects an in-flight live scope when the same computer changes its prepared pairing", async () => {

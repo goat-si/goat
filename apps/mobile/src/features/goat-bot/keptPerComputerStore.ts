@@ -37,30 +37,75 @@ const noteSummaryChange = (registry: AtomRegistry.AtomRegistry) =>
   registry.update(keptSummaryChangeAtom, (value) => value + 1);
 const reportStorageFailure = () => console.warn("Could not update the offline bot summary.");
 
+interface PenAccount {
+  readonly phoneKeyRef: string;
+  readonly session: {
+    subscribe(listener: () => void): () => void;
+    getSnapshot(): {
+      readonly account: {
+        readonly accountId: string;
+        readonly machines: readonly { readonly nodeId: string; readonly revokedAt?: number }[];
+      } | null;
+    };
+  };
+}
+
+// Account-approved Pen machines use a separate phone identity from the managed relay.
+// Its sign-out removes the keychain record before the catalog necessarily changes.
+function followPenAccount(
+  registry: AtomRegistry.AtomRegistry,
+  { session, phoneKeyRef }: PenAccount,
+) {
+  let previous = session.getSnapshot().account;
+  return session.subscribe(() => {
+    const account = session.getSnapshot().account;
+    if (account === previous) return;
+    const switched = previous !== null && previous.accountId !== account?.accountId;
+    previous = account;
+    const revoked = new Set(
+      account?.machines
+        .filter((machine) => machine.revokedAt !== undefined)
+        .map((machine) => machine.nodeId),
+    );
+    if (!switched && revoked.size === 0) return;
+    for (const [id, entry] of registry.get(environmentCatalog.catalogValueAtom).entries) {
+      const target = entry.target;
+      if (
+        target._tag === "Goat2PenConnectionTarget" &&
+        target.phoneKeyRef === phoneKeyRef &&
+        (switched || revoked.has(target.nodeId))
+      )
+        refuseConnection(registry, id);
+    }
+  });
+}
+
 export function installKeptSummaryPersistence(
   registry: AtomRegistry.AtomRegistry,
   persistence: Persistence,
+  penAccount?: PenAccount,
 ): () => void {
   installed.set(registry, persistence);
+  // A temporary Clerk detach also sets null. Keep the last identity for comparison on
+  // reattach. Explicit sign-out already purges summaries and refuses relay-only machines.
   let account = registry.get(persistence.accountAtom);
   const stopAccount = registry.subscribe(persistence.accountAtom, (next) => {
-    const previous = account;
+    if (next === null || account === next) return;
+    const switched = account !== null;
     account = next;
-    if (previous === next) return;
-    for (const id of registry.get(environmentCatalog.catalogValueAtom).entries.keys()) {
-      // Initial account discovery must still allow its own disk summary to hydrate.
-      if (previous !== null || registry.get(keptAtom("bots", id)) !== null)
-        startOver(registry, id, "bots");
-    }
-    // A transient detach also sets null. The cloud service owns durable sign-out purges.
-    if (previous !== null && next !== null) purgeKeptSummaries(registry);
+    if (!switched) return;
+    for (const id of registry.get(environmentCatalog.catalogValueAtom).entries.keys())
+      for (const kind of KEPT_KINDS) startOver(registry, id, kind, false);
+    purgeKeptSummaries(registry);
   });
+  const stopPen = penAccount && followPenAccount(registry, penAccount);
   const stopMaintenance = persistence.startMaintenance?.(
     () => noteSummaryChange(registry),
     reportStorageFailure,
   );
   return () => {
     stopAccount();
+    stopPen?.();
     stopMaintenance?.();
     installed.delete(registry);
   };

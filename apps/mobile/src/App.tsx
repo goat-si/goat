@@ -18,6 +18,7 @@ import {
 import { ProjectChipIconRasterizer } from "./native/ProjectChipIconImages";
 import { ThreadArrangementHost } from "./features/threads/ThreadArrangementHost";
 import * as Dialog from "./components/ui/Dialog";
+import { accountPenPairing } from "./features/cloud";
 import { installCloudAccountService } from "./features/cloud/CloudAuthProvider";
 import { IncomingShareProvider } from "./features/sharing/IncomingShareProvider";
 import { useAppearancePreferences } from "./features/settings/appearance/AppearancePreferencesProvider";
@@ -154,7 +155,7 @@ const appServiceDisposers = [
   installPermissionUpdateNotice(),
   installThreadOutboxDelivery(),
   installComposerAttachmentUploads(),
-  installKeptSummaryPersistence(appAtomRegistry, mobileKeptSummaryPersistence),
+  installKeptSummaryPersistence(appAtomRegistry, mobileKeptSummaryPersistence, accountPenPairing),
   installCloudAccountService(),
   followKeptPerComputerCatalog(appAtomRegistry),
   installHotShellPersistence(appAtomRegistry),

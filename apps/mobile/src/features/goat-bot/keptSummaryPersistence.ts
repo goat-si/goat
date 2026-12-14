@@ -124,8 +124,8 @@ const pairingAtom = Atom.family((id: EnvironmentId) =>
     const auth = prepared.httpAuthorization;
     if (auth?._tag === "Bearer") return sha256HexUtf8(JSON.stringify([id, "bearer", auth.token]));
     const account = get(accountAtom);
-    if (auth?._tag === "Dpop" && account !== null)
-      return sha256HexUtf8(JSON.stringify([id, "relay", account]));
+    if (auth?._tag === "Dpop")
+      return account === null ? null : sha256HexUtf8(JSON.stringify([id, "relay", account]));
     return "";
   }),
 );
