@@ -15,7 +15,7 @@ const linkedWithProjectless = { threads: [{ id: "t0", projectId: null, title: "P
 
 describe("GOAT 2 PR read adapters", () => {
   it("exports handlers without modifying the registered method map", () => {
-    expect(Object.keys(registerGoat2PrReadMethods()).sort()).toEqual(["pullRequests.activity", "pullRequests.diff", "pullRequests.diffFileContents", "pullRequests.linkedThreads"].sort());
+    expect(Object.keys(registerGoat2PrReadMethods()).sort()).toEqual(["pullRequests.activity", "pullRequests.filesViewed", "pullRequests.diff", "pullRequests.diffFileContents", "pullRequests.linkedThreads"].sort());
   });
   it("forwards all read inputs and maps host results to v1 schemas", async () => {
     const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {

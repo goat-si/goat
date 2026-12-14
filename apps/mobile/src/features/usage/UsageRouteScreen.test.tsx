@@ -39,6 +39,9 @@ interface MockPresentation {
 }
 
 const mockState = vi.hoisted(() => ({
+  korean: false,
+  snapshots: [] as unknown[],
+  feeds: new Map<string, unknown>(),
   tabParam: undefined as string | undefined,
   fleetVisible: false,
   presentations: new Map<EnvironmentId, MockPresentation>(),
@@ -50,9 +53,15 @@ const mockState = vi.hoisted(() => ({
   scopedAnswer: (_input: unknown): Goat2ScopedUsageLedgerResult => ({ status: "unsupported" }),
 }));
 
+vi.mock("@goat2/client/fleet-interest", () => ({
+  getMobileFleetSnapshots: () => mockState.snapshots,
+  subscribeMobileFleetSnapshots: () => () => {},
+}));
+vi.mock("../../state/fleetUsage", () => ({ useFleetUsageReadings: () => mockState.feeds }));
+vi.mock("react-native-svg", () => ({ default: () => null, Path: () => null }));
 vi.mock("react-native", () => ({
   Platform: { OS: "android" },
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  View: ({ children, className }: { children?: ReactNode; className?: string }) => <div className={className}>{children}</div>,
   Pressable: ({
     children,
     onPress,
@@ -177,7 +186,7 @@ vi.mock("../../components/ui/ScreenScrollView", () => ({
 }));
 
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppText: ({ children, numberOfLines }: { children?: ReactNode; numberOfLines?: number }) => <span data-lines={numberOfLines}>{children}</span>,
 }));
 
 vi.mock("../../components/ui/AppSymbol", () => ({
@@ -242,9 +251,9 @@ vi.mock("../../components/ui/SegmentedControl", () => ({
 }));
 
 vi.mock("../settings/components/SettingsScreen", () => ({
-  SettingsScreen: ({ title, children }: { title: string; children?: ReactNode }) => (
+  SettingsScreen: ({ title, trailing, children }: { title: string; trailing?: ReactNode; children?: ReactNode }) => (
     <div>
-      <h1>{title}</h1>
+      <h1>{title}</h1>{trailing}
       {children}
     </div>
   ),
@@ -271,16 +280,17 @@ vi.mock("./ChatGptUsageSummary", () => ({
   ChatGptUsageSummary: () => null,
 }));
 
-vi.mock("./UsageDailyChart", () => ({
-  UsageDailyChart: (props: { readonly days: readonly string[]; readonly kind?: string }) => (
+vi.mock("./UsageDailyChart", async (importOriginal) => {
+  const { UsageDailyChart } = await importOriginal<typeof import("./UsageDailyChart")>();
+  return { UsageDailyChart: (props: import("./UsageDailyChart").UsageDailyChartProps) => (
     <div
       data-testid="usage-daily-chart"
       data-kind={props.kind ?? "bar"}
       data-columns={props.days.length}
       data-first={props.days[0]}
-    />
-  ),
-}));
+    ><UsageDailyChart {...props} /></div>
+  ) };
+});
 
 vi.mock("./UsageTokenHeatmap", () => ({
   UsageTokenHeatmap: (props: { readonly heatmap: { readonly activeDays: number; readonly weeks: number } }) => (
@@ -310,6 +320,7 @@ vi.mock("./UsageLimitsSection", () => ({
 }));
 
 vi.mock("./usageProviders", () => ({
+  PROVIDER_ORDER: ["codex", "claude"],
   PROVIDER_LABEL: {
     claude: "Claude",
     codex: "Codex",
@@ -348,7 +359,7 @@ vi.mock("./usageProviders", () => ({
 
 vi.mock("../../i18n/safeGT", () => ({
   useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
-    vars
+    mockState.korean && source === "{percent}% left" ? `${vars?.percent}% 남음` : vars
       ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
           vars[key] === undefined ? match : String(vars[key]),
         )
@@ -550,6 +561,80 @@ describe("UsageRouteScreen", () => {
     mockState.usageView = makeUsageView({
       summary: makeUsageSummary(GOAT2_SNAPSHOT_PRICING_SOURCE),
     });
+  });
+
+  it("opens a populated iOS token chart from Remaining", () => {
+    mockState.usageView = makeUsageView({ summary: makeUsageSummary("goat2:usage-ledger") });
+    const view = renderScreen();
+    try {
+      act(() => findButton(view.container, "Tokens & cost")?.click());
+      expect(view.container.querySelector('[data-testid="usage-daily-chart"] button')).not.toBeNull();
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it.each([false, true])("keeps quota text atomic and labels distinguishable at phone width (ko=%s)", (ko) => {
+    mockState.korean = ko;
+    const provider = makeCodexProviderWithLimits();
+    const window = { ...provider.usageLimits!.windows[0]!, label: "Claude and GPT models · 5-hour",
+      usedPercent: 0, resetsAt: new Date(mockState.limitsNow + 289 * 60_000).toISOString() };
+    mockState.presentations.set(ENV_ID, {
+      entry: { target: { _tag: "Goat2PenConnectionTarget", label: "Hub" } },
+      serverConfig: { providers: [{ ...provider, auth: { ...provider.auth, email: "b•••@example.com" },
+        usageLimits: { ...provider.usageLimits!, windows: [window] } }] },
+    });
+    const view = renderScreen();
+    view.container.style.width = "390px";
+    try {
+      expect(view.container.textContent).toContain("b•••@example.com");
+      const texts = Array.from(view.container.querySelectorAll("span"));
+      for (const value of [window.label, ko ? "100% 남음" : "100% left", "↻ 4h 49m"]) {
+        const cell = texts.find((node) => node.textContent === value);
+        expect(cell?.dataset.lines, value).toBe("1");
+        expect(view.container.textContent?.split(value)).toHaveLength(2);
+      }
+      expect(view.container.querySelector(".w-full.overflow-hidden")).not.toBeNull();
+    } finally {
+      mockState.korean = false;
+      view.cleanup();
+    }
+  });
+
+  it("shows Pen peers without additional phone pairings and routes the selected peer through its hub", async () => {
+    const peers = ["mini", "studio", "quiet"].map((name) => ({ nodeId: name, name: name.toUpperCase() }));
+    mockState.snapshots = [{ environmentId: ENV_ID, localNodeId: "hub",
+      machines: peers.map((machine) => ({ status: { machine, state: "online" } })) }];
+    mockState.feeds.set(ENV_ID, peers.slice(0, 2).map((machine) => ({
+      machine, state: "online", providers: [{ instanceId: "codex", driver: "codex",
+        usage: { providerInstanceId: "codex", checkedAt: new Date(mockState.limitsNow).toISOString(),
+          accountKey: "same-key", accountLabel: "p•••@example.com",
+          windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 19 }] } }],
+    })));
+    mockState.tabParam = "limits";
+    const view = renderScreen();
+    try {
+      expect(findButton(view.container, "Fleet")).toBeDefined();
+      expect(view.container.textContent).toContain("QUIET");
+      expect(view.container.textContent?.split("81% left")).toHaveLength(3);
+      expect(view.container.textContent?.split("p•••@example.com")).toHaveLength(3);
+      clickLabel(view.container, "menu:peer:mini");
+      expect(view.container.textContent).toContain("MINI");
+      expect(view.container.textContent).not.toContain("STUDIO");
+      expect(view.container.textContent).not.toContain("72% left");
+      act(() => findButton(view.container, "Tokens & cost")?.click());
+      await settle();
+      expect(mockState.scopedReads.at(-1)).toEqual({ environmentId: ENV_ID, input: { target: { machine: peers[0] } } });
+      clickLabel(view.container, "menu:machine:quiet");
+      await settle();
+      expect(mockState.scopedReads.at(-1)?.input).toEqual({ target: { machine: peers[2] } });
+      clickLabel(view.container, "menu:all");
+      expect(view.container.textContent).toContain("Live thread snapshots");
+    } finally {
+      mockState.snapshots = [];
+      mockState.feeds.clear();
+      view.cleanup();
+    }
   });
 
   it("opens on Remaining by default when Fleet is hidden and renders Codex limits", () => {
